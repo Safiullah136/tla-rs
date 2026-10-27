@@ -182,11 +182,15 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
 }
 
 /// The evidence the environment's log holds.
-pub open spec fn begun(env: Seq<Entry>, t: int) -> bool { replay(env).initial_floor.dom().contains(t) }
+/// [GC] A begun transaction above the safe point: the TSO began it, and the safe point has not passed it (P-GC1:
+/// the clients' promise; an advance past `t` takes the evidence from every command of `t`, which is what the GC
+/// worker's resolve phase, P-GC3, promises never happens to a live one).
+pub open spec fn begun(env: Seq<Entry>, t: int) -> bool { replay(env).initial_floor.dom().contains(t) && t > replay(env).safe_point }
 pub open spec fn ticketed(env: Seq<Entry>, t: int, cts: int) -> bool {
     replay(env).tickets.dom().contains(t) && replay(env).tickets[t] == cts
 }
-pub open spec fn snapshotted(env: Seq<Entry>, ts: int) -> bool { replay(env).snapshots.contains(ts) }
+/// [GC] A snapshot timestamp above the safe point (P-GC2).
+pub open spec fn snapshotted(env: Seq<Entry>, ts: int) -> bool { replay(env).snapshots.contains(ts) && ts > replay(env).safe_point }
 /// The evidence the store's own log holds: the primary replied that `t` committed at `cts`.
 pub open spec fn authorized(log: Seq<Entry>, t: int, cts: int) -> bool {
     replay(log).commit_auth.dom().contains(t) && replay(log).commit_auth[t] == cts
@@ -1203,9 +1207,12 @@ pub open spec fn issue_label(t: int, ts: int) -> TLabel {
 /// `Begin{t}`: a fresh transaction (above the clock).
 pub proof fn lemma_env_begin(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int)
     requires store_composed(cfg, log, env, sched), cfg.c.dom().contains(t), t > replay(env).clock,
+        t > replay(env).safe_point, // [GC] a new transaction is above the safe point (the TSO's clock is)
     ensures ({
         let env2 = action_seg(cfg, env, begin_label(t));
         &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& replay(env2).safe_point == replay(env).safe_point // [GC] no host event advances the safe point
+        &&& replay(env2).initial_floor.dom() == replay(env).initial_floor.dom().insert(t)
         &&& begun(env2, t) && replay(env2).initial_floor[t] == cfg.c[t].initial_floor
         &&& forall|u: int| #[trigger] begun(env, u) ==> begun(env2, u)
         &&& forall|u: int| u != t && #[trigger] begun(env2, u) ==> begun(env, u) && replay(env2).initial_floor[u] == replay(env).initial_floor[u]
@@ -1240,6 +1247,7 @@ pub proof fn lemma_env_cancel(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched
     ensures ({
         let env2 = action_seg(cfg, env, cancel_label(t));
         &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& replay(env2).safe_point == replay(env).safe_point // [GC] no host event advances the safe point
         &&& replay(env2).cancelled == replay(env).cancelled.insert(t)
         &&& replay(env2).initial_floor == replay(env).initial_floor && replay(env2).tickets == replay(env).tickets
         &&& replay(env2).snapshots == replay(env).snapshots && replay(env2).clock == replay(env).clock
@@ -1270,9 +1278,11 @@ pub proof fn lemma_env_cancel(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched
 /// `Snapshot{ts}`: a read timestamp (above the clock).
 pub proof fn lemma_env_snapshot(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, ts: int)
     requires store_composed(cfg, log, env, sched), ts > replay(env).clock,
+        ts > replay(env).safe_point, // [GC] P-GC2
     ensures ({
         let env2 = action_seg(cfg, env, snapshot_label(ts));
         &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& replay(env2).safe_point == replay(env).safe_point // [GC] no host event advances the safe point
         &&& snapshotted(env2, ts)
         &&& replay(env2).initial_floor == replay(env).initial_floor && replay(env2).tickets == replay(env).tickets
         &&& replay(env2).cancelled == replay(env).cancelled && replay(env2).clock == ts
@@ -1302,6 +1312,7 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
     ensures ({
         let env2 = action_seg(cfg, env, issue_label(t, ts));
         &&& store_composed(cfg, log, env2, sched.push(1))
+        &&& replay(env2).safe_point == replay(env).safe_point // [GC] no host event advances the safe point
         &&& ticketed(env2, t, ts)
         &&& replay(env2).initial_floor == replay(env).initial_floor && replay(env2).snapshots == replay(env).snapshots
         &&& replay(env2).cancelled == replay(env).cancelled && replay(env2).clock == ts

@@ -81,6 +81,8 @@ pub struct Proj {
     pub bypass: Set<(int, int)>,
     /// `Begin{t}`'s contribution to the spec's `lower[t]`.
     pub initial_floor: Map<int, int>,
+    /// [GC] The environment's safe point (`AdvanceSafePoint`); a store's stays 0.
+    pub safe_point: int,
 }
 
 pub open spec fn proj_init() -> Proj {
@@ -91,6 +93,7 @@ pub open spec fn proj_init() -> Proj {
         commit_auth: Map::empty(), abort_auth: Set::empty(),
         clock: 0, snapshots: Set::empty(), tickets: Map::empty(), cancelled: Set::empty(),
         bypass: Set::empty(), initial_floor: Map::empty(),
+        safe_point: 0,
     }
 }
 
@@ -118,6 +121,8 @@ pub enum Field {
     Cancelled(int),
     Bypass(int, int),
     InitialFloor(int),
+    /// [GC] the environment's safe point
+    SafePoint,
 }
 
 /// The new value of a field: present with its payload, or removed (`None`; only a lock is ever removed).
@@ -140,7 +145,7 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
         },
         Field::Installed(t, k) => match v {
             Some(c) => Proj { installed: s.installed.insert((t, k), c), ..s },
-            None => s,
+            None => Proj { installed: s.installed.remove((t, k)), ..s }, // [GC] a collection
         },
         Field::Rollback(t, k) => match v {
             Some(_) => Proj { rollback: s.rollback.insert((t, k)), ..s },
@@ -182,6 +187,10 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
         Field::Bypass(t, r) => Proj { bypass: s.bypass.insert((t, r)), ..s },
         Field::InitialFloor(t) => match v {
             Some(f) => Proj { initial_floor: s.initial_floor.insert(t, f), ..s },
+            None => s,
+        },
+        Field::SafePoint => match v {
+            Some(sp) => Proj { safe_point: sp, ..s },
             None => s,
         },
     }
@@ -259,12 +268,20 @@ pub struct Ev {
     /// [T3b-4 step 2b-3] `fenced(t)`: a secondary of `t` carries a fence record (the resolver's knowledge from
     /// `check_secondary_locks`); the primary's async lock may then be rolled back
     pub fenced: bool,
+    /// [GC] `AdvanceSafePoint`'s claim: every standing lock's transaction is above the new safe point (the GC
+    /// worker's resolve phase, P-GC3)
+    pub locks_above: bool,
+    /// [GC] a collection's reading of the environment's safe point: `g.safe_point == sp`
+    pub safe_point: Option<int>,
+    /// [GC] the action's transaction (a read's timestamp) is above the environment's safe point: P-GC1 / P-GC2, the
+    /// clients' promise, carried as evidence by every prewrite, abort decision, fence and read
+    pub above_sp: bool,
 }
 
 pub open spec fn no_ev() -> Ev {
     Ev { begun: false, decided_against: false, ticket: None, commit: None, snapshot: false,
          pending: false, all_locked: false, lower_ok: false, ticket_ok: false, fallen_back: false,
-         mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false, fenced: false }
+         mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false, fenced: false, locks_above: false, safe_point: None, above_sp: false }
 }
 
 /// The label of a closed segment: the spec action and the evidence.
@@ -307,6 +324,12 @@ pub open spec fn supported(a: Action) -> bool {
         Action::FenceSecondary { .. } => true,
         // [T3b-4] the async decision, recorded at the primary
         Action::DecideAsync { .. } => true,
+        // [GC-3] the safe point's advance and the collections
+        Action::AdvanceSafePoint { .. } => true,
+        Action::GcVersion { .. } => true,
+        Action::GcDelete { .. } => true,
+        Action::GcNeutral { .. } => true,
+        Action::GcFence { .. } => true,
         _ => false,
     }
 }
@@ -316,7 +339,8 @@ pub open spec fn supported(a: Action) -> bool {
 pub open spec fn env_action(a: Action) -> bool {
     match a {
         Action::Begin { .. } | Action::Snapshot { .. } | Action::IssueCommit { .. }
-        | Action::Cancel { .. } | Action::AuthorizeBypass { .. } | Action::Stutter => true,
+        | Action::Cancel { .. } | Action::AuthorizeBypass { .. } | Action::Stutter
+        | Action::AdvanceSafePoint { .. } => true, // [GC]
         _ => false,
     }
 }
@@ -325,7 +349,8 @@ pub open spec fn env_action(a: Action) -> bool {
 pub open spec fn action_home(cfg: TCfg, a: Action) -> int {
     match a {
         Action::Prewrite { key, .. } | Action::ResolveCommit { key, .. } | Action::ResolveAbort { key, .. }
-        | Action::Collapse { key, .. } | Action::PrewriteAsync { key, .. } | Action::FenceSecondary { key, .. } => home_of(cfg, key),
+        | Action::Collapse { key, .. } | Action::PrewriteAsync { key, .. } | Action::FenceSecondary { key, .. }
+        | Action::GcVersion { key, .. } | Action::GcDelete { key, .. } | Action::GcNeutral { key, .. } | Action::GcFence { key, .. } => home_of(cfg, key), // [GC]
         Action::ReadKey { read } | Action::ReadThrough { read } => home_of(cfg, read.key),
         Action::CommitPrimary { txn } | Action::AbortPrimary { txn } | Action::PushMin { txn, .. } | Action::DecideAsync { txn, .. }
         | Action::ObserveStatus { txn } => primary_home(cfg, txn),
@@ -343,9 +368,10 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
     let c = cfg.c;
     match a {
         Action::Begin { txn: t } => is_env(cfg, i) && c.dom().contains(t) && t > s.clock,
-        Action::Snapshot { ts } => is_env(cfg, i) && ts > s.clock,
+        Action::Snapshot { ts } => is_env(cfg, i) && ts > s.clock && ts > s.safe_point, // [GC] P-GC2
         Action::Prewrite { txn: t, key: k } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& ev.above_sp // [GC] P-GC1
             &&& ev.begun                                   // `s.lower.dom().contains(t)`: evidence
             &&& !s.locks.dom().contains(k)                 // local
             &&& !s.installed.dom().contains((t, k))         // local
@@ -365,6 +391,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
         // record's minimum is `max(request's, computed)`), so that the primary's `lock_min` is `lower[t]`
         Action::PrewriteAsync { txn: t, key: k, min } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& ev.above_sp // [GC] P-GC1
             &&& ev.begun
             &&& !s.locks.dom().contains(k)
             &&& !s.installed.dom().contains((t, k))
@@ -410,6 +437,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
         },
         Action::ReadKey { read: r } => {
             &&& !is_env(cfg, i) && home_of(cfg, r.key) == i && cfg.home.dom().contains(r.key)
+            &&& ev.above_sp // [GC] P-GC2
             &&& ev.snapshot
             &&& readable_local(cfg, s, r)
             &&& latest_local(cfg, s, r)
@@ -417,6 +445,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
         // [T1c] the primary's store aborts `t`: not committed (its own field); the lock, if `t`'s, goes
         Action::AbortPrimary { txn: t } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && primary_home(cfg, t) == i
+            &&& ev.above_sp // [GC] P-GC1: the primary's records may be collected below the safe point
             &&& ev.begun
             &&& !s.commits.dom().contains(t)
             // [T3b] an async-locked primary (its own fields) is not rolled back, unless `t` fell back (evidence)
@@ -439,6 +468,40 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& s.locks.dom().contains(c[t].primary) && s.locks[c[t].primary] == t
             &&& s.lock_min.dom().contains(c[t].primary) && lower >= s.lock_min[c[t].primary]
         },
+        // [GC] the environment advances the safe point: that the stores' locks are above it is the event's claim
+        // (the GC worker's resolve phase, checked on the composed state by `ev_ok`)
+        Action::AdvanceSafePoint { sp } => is_env(cfg, i) && sp >= s.safe_point && ev.locks_above,
+        // [GC] a store collects a data version it holds: at or below the safe point (the environment's, carried as
+        // evidence), shadowed by a newer installed data version at or below it (local: a record carries its commit
+        // timestamp)
+        Action::GcVersion { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
+            &&& ev.safe_point is Some
+            &&& s.installed.dom().contains((t, k)) && c[t].data_keys.contains(k) && s.installed[(t, k)] <= ev.safe_point.unwrap()
+            &&& exists|u: int| #[trigger] s.installed.dom().contains((u, k)) && c.dom().contains(u) && c[u].data_keys.contains(k)
+                && s.installed[(t, k)] < s.installed[(u, k)] && s.installed[(u, k)] <= ev.safe_point.unwrap()
+        },
+        // [GC] a store collects a `Delete` it holds: at or below the safe point, the only installed data version at or
+        // below it
+        Action::GcDelete { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
+            &&& ev.safe_point is Some
+            &&& s.installed.dom().contains((t, k)) && c[t].deletes.contains(k) && s.installed[(t, k)] <= ev.safe_point.unwrap()
+            &&& forall|u: int| #[trigger] s.installed.dom().contains((u, k)) && c.dom().contains(u) && c[u].data_keys.contains(k) && u != t
+                ==> s.installed[(u, k)] > ev.safe_point.unwrap()
+        },
+        // [GC] a store collects a neutral record it holds, at or below the safe point
+        Action::GcNeutral { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
+            &&& ev.safe_point is Some
+            &&& s.installed.dom().contains((t, k)) && !c[t].data_keys.contains(k) && s.installed[(t, k)] <= ev.safe_point.unwrap()
+        },
+        // [GC] a store collects a fence it holds, its transaction at or below the safe point
+        Action::GcFence { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
+            &&& ev.safe_point is Some
+            &&& s.fence.contains((t, k)) && t <= ev.safe_point.unwrap()
+        },
         // [T1c] a store collapses a rollback record it holds (local)
         Action::Collapse { txn: t, key: k } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
@@ -449,6 +512,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
         // record of `t` on it (both local)
         Action::FenceSecondary { txn: t, key: k } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& ev.above_sp // [GC] P-GC1
             &&& ev.begun
             &&& k != c[t].primary
             &&& !(s.locks.dom().contains(k) && s.locks[k] == t)
@@ -558,6 +622,12 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
             pushed: s.pushed.insert(t, lower), lock_min: s.lock_min.insert(c[t].primary, lower), ..s
         },
         Action::Collapse { txn: t, key: k } => Proj { rollback: s.rollback.remove((t, k)), ..s },
+        // [GC]
+        Action::AdvanceSafePoint { sp } => Proj { safe_point: sp, ..s },
+        Action::GcVersion { txn: t, key: k } => Proj { installed: s.installed.remove((t, k)), ..s },
+        Action::GcDelete { txn: t, key: k } => Proj { installed: s.installed.remove((t, k)), ..s },
+        Action::GcNeutral { txn: t, key: k } => Proj { installed: s.installed.remove((t, k)), ..s },
+        Action::GcFence { txn: t, key: k } => Proj { fence: s.fence.remove((t, k)), ..s },
         Action::FenceSecondary { txn: t, key: k } => Proj { fence: s.fence.insert((t, k)), ..s }, // [T3b-3]
         Action::DecideAsync { txn: t, ts } => Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), commit_auth: s.commit_auth.insert(t, ts), ..s }, // [T3b-4] [step 2b] the decision is its own authority
         Action::Cancel { txn: t } => Proj { cancelled: s.cancelled.insert(t), ..s },
@@ -623,6 +693,12 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
         },
         Action::PushMin { txn: t, lower } => seq![(Field::Pushed(t), Some(lower)), (Field::LockMin(c[t].primary), Some(lower))],
         Action::Collapse { txn: t, key: k } => seq![(Field::Rollback(t, k), None)],
+        // [GC]
+        Action::AdvanceSafePoint { sp } => seq![(Field::SafePoint, Some(sp))],
+        Action::GcVersion { txn: t, key: k } => seq![(Field::Installed(t, k), None)],
+        Action::GcDelete { txn: t, key: k } => seq![(Field::Installed(t, k), None)],
+        Action::GcNeutral { txn: t, key: k } => seq![(Field::Installed(t, k), None)],
+        Action::GcFence { txn: t, key: k } => seq![(Field::Fence(t, k), None)],
         Action::FenceSecondary { txn: t, key: k } => seq![(Field::Fence(t, k), Some(0int))], // [T3b-3]
         Action::DecideAsync { txn: t, ts } => seq![(Field::Commit(t), Some(ts)), (Field::Decided(t), Some(ts)), (Field::CommitAuth(t), Some(ts))], // [T3b-4] [step 2b]
         Action::Cancel { txn: t } => seq![(Field::Cancelled(t), Some(0int))],
@@ -898,6 +974,12 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
         Action::Collapse { txn: t, key: k } => {
             lemma_apply_sets_1(s, fs);
         },
+        // [GC]
+        Action::AdvanceSafePoint { sp } => { lemma_apply_sets_1(s, fs); },
+        Action::GcVersion { txn: t, key: k } => { lemma_apply_sets_1(s, fs); },
+        Action::GcDelete { txn: t, key: k } => { lemma_apply_sets_1(s, fs); },
+        Action::GcNeutral { txn: t, key: k } => { lemma_apply_sets_1(s, fs); },
+        Action::GcFence { txn: t, key: k } => { lemma_apply_sets_1(s, fs); },
         Action::Cancel { txn: t } => {
             lemma_apply_sets_1(s, fs);
         },

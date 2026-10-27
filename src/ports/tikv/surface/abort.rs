@@ -606,7 +606,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         record == !rolls_back(v, kb, t),
         record ==> rb_put_ok(v, kb, t, b), // [T3b-5 step 3c] a rollback record at a free slot, or the overlapped write flagged
         forall|c: int| !(#[trigger] installs(v, kb, t, c)),
-        kid(kb) == cfg.c[t].primary ==> ev.begun,
+        kid(kb) == cfg.c[t].primary ==> ev.begun && ev.above_sp, // [GC] above the safe point (`abort_ev`)
         kid(kb) != cfg.c[t].primary ==> ev.decided_against,
         // [T3b-5 step 3c-ii] the mark of a mismatching async lock: written exactly with a record at a free slot when the
         // lock's minimum is at or below `t`; it is that lock with `t` marked; without it, a `Rollback` record under such a
@@ -692,6 +692,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             assert(async_own(v, kb, t));
             assert(ev.fenced || ev.not_all_mins);
         }
+        assert(ev.above_sp); // [GC] the evidence at the primary
         assert(local_guard(cfg, i, s, ev, a));
     } else {
         assert(local_guard(cfg, i, s, ev, a));
@@ -1261,7 +1262,7 @@ pub open spec fn fence_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, ol
 pub open spec fn fence_view(v: MvccView, kb: Seq<u8>, t: int, b: Seq<u8>) -> MvccView { abort_view(v, kb, t, b, true, false, false) }
 
 /// The evidence of a fence: the transaction begun (the request's start timestamp).
-pub open spec fn fence_ev() -> Ev { Ev { begun: true, ..no_ev() } }
+pub open spec fn fence_ev() -> Ev { Ev { begun: true, above_sp: true, ..no_ev() } } // [GC]
 
 pub open spec fn fence_label(k: int, t: int) -> TLabel {
     TLabel { action: Action::FenceSecondary { txn: t, key: k }, ev: fence_ev() }
@@ -2688,7 +2689,7 @@ pub open spec fn async_own(v: MvccView, kb: Seq<u8>, t: int) -> bool {
 /// primary's lock is the transaction's own async one, that it is fenced (the resolver's knowledge: a secondary's
 /// fence record); elsewhere the decision against it.
 pub open spec fn abort_ev(cfg: TCfg, v: MvccView, kb: Seq<u8>, t: int) -> Ev {
-    if kid(kb) == cfg.c[t].primary { Ev { begun: true, fenced: async_own(v, kb, t), ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } }
+    if kid(kb) == cfg.c[t].primary { Ev { begun: true, fenced: async_own(v, kb, t), above_sp: true, ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } } // [GC] at the primary: above the safe point (`begun`)
 }
 
 /// The lock on `kb` is the transaction's own.

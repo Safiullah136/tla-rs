@@ -235,3 +235,28 @@ above which nothing is installed).
 What this fixes for the port (GC-4/6): the Couple's primary-store clauses must admit "or collected" exactly where
 `wf` does; a certificate for an abort decision must carry `t > safe_point`; and the hosts must take P-GC1 for
 prewrites, aborts, fences and reads only.
+
+## 8. GC-3: the ghost-log layer and the composition (2026-10-26)
+
+`ghost_log.rs`: the projection carries `safe_point` (the environment node's; a store's stays 0, `store_ok`),
+`Field::SafePoint`, and `Field::Installed(t, k)` set to `None` now removes the record (it was a no-op: nothing
+removed a record before). The five actions are supported, with their local guards: `AdvanceSafePoint` at the
+environment node, `sp` at or above its own safe point, the stores' locks above `sp` as the event's *claim*
+(`Ev.locks_above`, checked on the composed state by `ev_ok` — P-GC3 is an environment-level fact no single node
+sees); the four collections at the key's store, their timestamps read off the records (`installed[(t, k)]` is the
+commit timestamp, which the partition ties to the primary store's `commits`), the safe point read as evidence
+(`Ev.safe_point`, checked against the environment's). `compose.rs`: `global.safe_point` is the environment node's;
+five lift lemmas (`lemma_compose_advance_safe_point`, `_gc_version`, `_gc_delete`, `_gc_neutral`, `_gc_fence`).
+
+**The evidence of being above the safe point.** The spec's guards (§7) need `t > safe_point` at a prewrite, an
+abort decision, a fence, and `ts > safe_point` at a read; a store does not know the safe point, so the fact is
+evidence: `Ev.above_sp`, required by those five local guards and checked by `ev_ok`. In the port it costs nothing
+new to carry: `begun(env, t)` — the evidence every prewrite, abort decision and fence already has — now *means*
+"the TSO began `t`, and the safe point has not passed it" (`replay(env).initial_floor ∋ t && t > replay(env).safe_point`),
+and `snapshotted(env, ts)` likewise. So every command's stable evidence is above the safe point by definition, the
+evidence constructors set `above_sp`, and the bridge's `lemma_ev_*` discharge `ev_ok` as before. What changes hands:
+the environment events `Begin { t }` / `Snapshot { ts }` require `t` / `ts` above the safe point (the TSO's clock
+is: the safe point is behind the clock — the hosts' `env_begin` / `env_snapshot_ts` premises), and an advance past
+`t` takes the evidence from every command of `t` — which is what P-GC3 says never happens to a live one (GC-6: the
+host's premise on the advance, as `effect_disjoint` is on the async prewrite). Verified: the protocol layer and the
+bridge 125/0 (`lemma_compose_*` for the five actions first try), the whole crate below.

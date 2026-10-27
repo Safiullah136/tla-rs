@@ -850,7 +850,7 @@ pub open spec fn fresh_start(s: Proj, k: int, t: int) -> bool {
 }
 
 /// The evidence a prewrite request carries: `Begin{t}` (its start timestamp).
-pub open spec fn prewrite_ev() -> Ev { Ev { begun: true, ..no_ev() } }
+pub open spec fn prewrite_ev() -> Ev { Ev { begun: true, above_sp: true, ..no_ev() } } // [GC] above the safe point: `begun`
 
 pub open spec fn prewrite_label(k: int, t: int) -> TLabel {
     TLabel { action: Action::Prewrite { txn: t, key: k }, ev: prewrite_ev() }
@@ -1047,7 +1047,7 @@ pub open spec fn lock_record_async_ok(l: Lock) -> bool {
 
 /// [T3b-2] The evidence of an async prewrite: the transaction begun; `fb`: it fell back (the fence waived, roadmap §5
 /// T3b-2 step C: the fallback step's classic record stands in the log first).
-pub open spec fn prewrite_async_ev(fb: bool) -> Ev { Ev { begun: true, fallen_back: fb, ..no_ev() } }
+pub open spec fn prewrite_async_ev(fb: bool) -> Ev { Ev { begun: true, fallen_back: fb, above_sp: true, ..no_ev() } } // [GC]
 
 pub open spec fn prewrite_async_label(k: int, t: int, min: int, fb: bool) -> TLabel {
     TLabel { action: Action::PrewriteAsync { txn: t, key: k, min }, ev: prewrite_async_ev(fb) }
@@ -1231,7 +1231,7 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
 // ---------------------------------------------------------------------------------------------------
 
 /// The evidence a read carries: `Snapshot{ts}` (its read timestamp).
-pub open spec fn read_ev() -> Ev { Ev { snapshot: true, ..no_ev() } }
+pub open spec fn read_ev() -> Ev { Ev { snapshot: true, above_sp: true, ..no_ev() } } // [GC] above the safe point: `snapshotted`
 
 /// The read the getter certifies: the key, the timestamp, the newest data version's writer (0 when none).
 pub open spec fn read_of(v: MvccView, kb: Seq<u8>, ts: int) -> Read {
@@ -1331,6 +1331,7 @@ pub proof fn lemma_read_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, key: Key, 
 /// `store_facts` of store `i` follows from the spec's `wf` on the composed state, through `global_chars`.
 pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     requires crate::protocol::TiKV::model::config_ok(cfg.c), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n, // [T3b-4 step 2] `config_ok`: the primary is a key
+        global(cfg, ds).safe_point == 0, // [GC-3] no record collected yet (GC-4 maintains `store_facts` along the collections instead)
     ensures store_facts(cfg, i, ds.stores[i]),
 {
     let s = ds.stores[i];
@@ -1380,6 +1381,7 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
         assert(g.async_decided.contains(t) && g.commits.dom().contains(t));
         let p = cfg.c[t].primary;
         assert(cfg.c[t].keys.contains(p));
+        assert(g.commits[t] == g.tickets[t] && t < g.tickets[t] && 0 < t); // [GC] a commit is above the start, above 0: not collected
         assert(g.installed.contains((t, p)) || crate::protocol::TiKV::model::owns(g, t, p));
         assert(hosted(cfg, p) && home_of(cfg, p) == i);
         if crate::protocol::TiKV::model::owns(g, t, p) { assert(g.mins.dom().contains(p)); }

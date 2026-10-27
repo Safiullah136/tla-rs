@@ -315,6 +315,7 @@ pub open spec fn env_grows(env0: Seq<Entry>, env1: Seq<Entry>) -> bool {
     &&& forall|t: int| #[trigger] replay(env0).initial_floor.dom().contains(t) ==> replay(env1).initial_floor.dom().contains(t)
     &&& forall|t: int| #[trigger] replay(env0).tickets.dom().contains(t) ==> replay(env1).tickets.dom().contains(t) && replay(env1).tickets[t] == replay(env0).tickets[t]
     &&& forall|t: int| #[trigger] replay(env0).cancelled.contains(t) ==> replay(env1).cancelled.contains(t)
+    &&& replay(env1).safe_point == replay(env0).safe_point // [GC] the host's events leave the safe point (an advance is GC-6's event, with its premise)
 }
 
 /// The stable part of readiness is monotone in the environment's evidence.

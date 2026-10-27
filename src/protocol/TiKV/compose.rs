@@ -95,7 +95,7 @@ pub open spec fn global(cfg: TCfg, ds: DState) -> State {
         // [T3b] the recorded minima are the stores'; the classic line decides nothing from them; [T3b-3] the fences
         // are the stores' (`check_secondary_locks`)
         mins: gmap(ds, cfg.n, |s: Proj| f_mins(s)), async_decided: gdecided(cfg, ds).dom(), fence: gset(ds, cfg.n, |s: Proj| f_fence(s)),
-        safe_point: 0, // [GC-2] the environment node's from GC-3 on (no `AdvanceSafePoint` is composed yet)
+        safe_point: ds.env.safe_point, // [GC-3] the environment node's
     }
 }
 
@@ -126,6 +126,7 @@ pub open spec fn store_ok(cfg: TCfg, s: Proj, i: int) -> bool {
         && s.commits.dom().contains(t) && s.commits[t] == s.decided[t]
     &&& s.clock == 0 && s.snapshots.is_empty() && s.tickets.dom().is_empty() && s.cancelled.is_empty()
     &&& s.bypass.is_empty() && s.initial_floor.dom().is_empty()
+    &&& s.safe_point == 0 // [GC] the environment's
 }
 
 /// The environment node holds only the environment projection.
@@ -322,12 +323,14 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
         Action::Prewrite { txn: t, .. } => {
             &&& (ev.begun ==> g.lower.dom().contains(t))
             &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t))
+            &&& (ev.above_sp ==> t > g.safe_point) // [GC]
         },
         // [T3b] the async prewrite: as `Prewrite`, plus the fallback claim
         Action::PrewriteAsync { txn: t, .. } => {
             &&& (ev.begun ==> g.lower.dom().contains(t))
             &&& (ev.decided_against ==> g.aborted.contains(t) || g.cancelled.contains(t))
             &&& (ev.fallen_back ==> fallen_back(cfg.c, g, t))
+            &&& (ev.above_sp ==> t > g.safe_point) // [GC]
         },
         Action::IssueCommit { txn: t, ts } => {
             &&& (ev.pending ==> pending(g, t))
@@ -346,14 +349,15 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
             ev.commit.is_some() ==> g.commit_auth.dom().contains(t) && g.commit_auth[t] == ev.commit.unwrap()
         },
         Action::ObserveStatus { txn: t } => ev.begun ==> g.lower.dom().contains(t),
-        Action::ReadKey { read: r } => ev.snapshot ==> g.snapshots.contains(r.ts),
+        Action::ReadKey { read: r } => (ev.snapshot ==> g.snapshots.contains(r.ts)) && (ev.above_sp ==> r.ts > g.safe_point), // [GC]
         // [T1c]
         Action::AbortPrimary { txn: t } => (ev.begun ==> g.lower.dom().contains(t))
             && (ev.not_all_mins ==> !all_mins(cfg.c, g, t)) // [T3b]
-            && (ev.fenced ==> crate::protocol::TiKV::model::fenced(cfg.c, g, t)), // [T3b-4 step 2b-3]
+            && (ev.fenced ==> crate::protocol::TiKV::model::fenced(cfg.c, g, t)) // [T3b-4 step 2b-3]
+            && (ev.above_sp ==> t > g.safe_point), // [GC]
         Action::ResolveAbort { txn: t, .. } => ev.decided_against ==> g.abort_auth.contains(t) || g.cancelled.contains(t) || crate::protocol::TiKV::model::fenced(cfg.c, g, t), // [T3b-4 step 2b-3] or fenced
         Action::PushMin { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t),
-        Action::FenceSecondary { txn: t, .. } => ev.begun ==> g.lower.dom().contains(t), // [T3b-3]
+        Action::FenceSecondary { txn: t, .. } => (ev.begun ==> g.lower.dom().contains(t)) && (ev.above_sp ==> t > g.safe_point), // [T3b-3] [GC]
         // [T3b-4] the async decision's claims
         Action::DecideAsync { txn: t, ts } => {
             &&& (ev.begun ==> g.lower.dom().contains(t))
@@ -365,6 +369,11 @@ pub open spec fn ev_ok(cfg: TCfg, g: State, label: TLabel) -> bool {
         },
         Action::Cancel { txn: t } => (ev.pending ==> pending(g, t))
             && (ev.no_mins ==> forall|k: int| !(owns(g, t, k) && #[trigger] g.mins.dom().contains(k))), // [T3b]
+        // [GC] the advance's claim (the GC worker's resolve phase: no standing lock at or below the new safe point); a
+        // collection's reading of the environment's safe point
+        Action::AdvanceSafePoint { sp } => ev.locks_above ==> forall|k: int| #[trigger] g.locks.dom().contains(k) ==> g.locks[k] > sp,
+        Action::GcVersion { .. } | Action::GcDelete { .. } | Action::GcNeutral { .. } | Action::GcFence { .. } =>
+            ev.safe_point is Some ==> g.safe_point == ev.safe_point.unwrap(),
         _ => true,
     }
 }
@@ -735,6 +744,12 @@ pub proof fn lemma_compose_action(cfg: TCfg, ds: DState, i: int, label: TLabel, 
         Action::PrewriteAsync { txn: t, key: k, min } => lemma_compose_prewrite_async(cfg, ds, i, label, s_),
         Action::FenceSecondary { txn: t, key: k } => lemma_compose_fence_secondary(cfg, ds, i, label, s_), // [T3b-3]
         Action::DecideAsync { txn: t, ts } => lemma_compose_decide_async(cfg, ds, i, label, s_), // [T3b-4]
+        // [GC]
+        Action::AdvanceSafePoint { sp } => lemma_compose_advance_safe_point(cfg, ds, i, label, s_),
+        Action::GcVersion { txn: t, key: k } => lemma_compose_gc_version(cfg, ds, i, label, s_),
+        Action::GcDelete { txn: t, key: k } => lemma_compose_gc_delete(cfg, ds, i, label, s_),
+        Action::GcNeutral { txn: t, key: k } => lemma_compose_gc_neutral(cfg, ds, i, label, s_),
+        Action::GcFence { txn: t, key: k } => lemma_compose_gc_fence(cfg, ds, i, label, s_),
         _ => { assert(false); },
     }
 }
@@ -766,6 +781,7 @@ proof fn lemma_compose_fence_secondary(cfg: TCfg, ds: DState, i: int, label: TLa
     assert(s == ds.stores[i]);
     assert(!owns(g, t, k));
     assert(!g.installed.contains((t, k)));
+    assert(t > g.safe_point); // [GC] the evidence
     assert(enabled(c, g, label.action));
     assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.mins == s.mins && s_.installed == s.installed && s_.reads == s.reads
         && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed
@@ -1093,9 +1109,15 @@ proof fn lemma_compose_snapshot(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
         Action::Snapshot { ts } => {
     assert(i == cfg.n);
     assert(ds_.stores == ds.stores);
+    assert(s == ds.env);
+    assert(g.safe_point == s.safe_point); // [GC]
     assert(enabled(c, g, label.action));
     lemma_store_fields_same(cfg, ds, ds_);
     lemma_global_chars(cfg, ds_);
+    assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+        && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+        if hosted(cfg, k2) { assert(ds_.stores[home_of(cfg, k2)] == ds.stores[home_of(cfg, k2)]); }
+    }
     assert(g_.locks =~= g.locks);
     assert(g_.lower =~= g.lower);
     assert(g_ == apply(c, g, label.action));
@@ -1134,9 +1156,15 @@ proof fn lemma_compose_issue_commit(cfg: TCfg, ds: DState, i: int, label: TLabel
     // evidence; the ticket map gains `t`
     assert(i == cfg.n);
     assert(ds_.stores == ds.stores);
+    assert(s == ds.env);
+    assert(g.safe_point == s.safe_point); // [GC]
     assert(enabled(c, g, label.action));
     lemma_store_fields_same(cfg, ds, ds_);
     lemma_global_chars(cfg, ds_);
+    assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+        && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+        if hosted(cfg, k2) { assert(ds_.stores[home_of(cfg, k2)] == ds.stores[home_of(cfg, k2)]); }
+    }
     assert(g_.locks =~= g.locks);
     assert(g_.lower =~= g.lower);
     // [T3b-4] no decision of `t` (pending): the joined tickets gain `t` as the environment's do
@@ -1195,6 +1223,7 @@ proof fn lemma_compose_prewrite_async(cfg: TCfg, ds: DState, i: int, label: TLab
         assert(g.commits.dom().contains(u));
     }
     assert(!g.fence.contains((t, k)));
+    assert(t > g.safe_point); // [GC] the evidence
     assert(prewrite_ok(c, g, t, k));
     // the fence: the reads at `k` are this store's
     if c[t].data_keys.contains(k) && !ev.fallen_back {
@@ -1418,6 +1447,7 @@ proof fn lemma_compose_prewrite(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
         assert(ds.stores[primary_home(cfg, u)].commits[u] == s.installed[(u, k)]);
         assert(g.commits.dom().contains(u));
     }
+    assert(t > g.safe_point); // [GC] the evidence
     assert(enabled(c, g, label.action));
     assert(store_ok(cfg, s_, i)) by {
         assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies hosted(cfg, k2) && home_of(cfg, k2) == i by {}
@@ -1994,6 +2024,7 @@ proof fn lemma_compose_read_key(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
             assert(g.commits[t] == s.installed[(t, k)]);
         }
     }
+    assert(r.ts > g.safe_point); // [GC] the evidence
     assert(enabled(c, g, label.action));
     assert(store_ok(cfg, s_, i)) by {
         assert forall|r2: Read| #[trigger] s_.reads.contains(r2) implies hosted(cfg, r2.key) && home_of(cfg, r2.key) == i by {}
@@ -2150,6 +2181,7 @@ proof fn lemma_compose_abort_primary(cfg: TCfg, ds: DState, i: int, label: TLabe
             if owns(g, t, p) { assert(s.locks.dom().contains(p) && s.locks[p] == t); }
         }
     }
+    assert(t > g.safe_point); // [GC] the evidence
     assert(enabled(c, g, label.action));
     let owned = s.locks.dom().contains(p) && s.locks[p] == t;
     assert(s_.commits == s.commits && s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.pushed == s.pushed
@@ -2580,6 +2612,10 @@ proof fn lemma_compose_cancel(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: 
     assert(enabled(c, g, label.action));
     lemma_store_fields_same(cfg, ds, ds_);
     lemma_global_chars(cfg, ds_);
+    assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+        && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+        if hosted(cfg, k2) { assert(ds_.stores[home_of(cfg, k2)] == ds.stores[home_of(cfg, k2)]); }
+    }
     assert(g_.locks =~= g.locks);
     assert(g_.lower =~= g.lower);
     assert(g_.cancelled =~= g.cancelled.insert(t));
@@ -2653,6 +2689,517 @@ proof fn lemma_compose_collapse(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
             if hosted(cfg, q) && home_of(cfg, q) == i { assert(ds_.stores[i].mins == s_.mins); }
         }
     }
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        assert(ds.stores[j].installed.dom().contains(q) && ds.stores[j].installed[q] == ds_.stores[j].installed[q]);
+        let ph = primary_home(cfg, q.0);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits);
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].locks == ds.stores[ph].locks && ds_.stores[ph].commits == ds.stores[ph].commits
+            && ds_.stores[ph].aborted == ds.stores[ph].aborted);
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        let u = ds.stores[j].locks[k2];
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+
+/// [GC] `AdvanceSafePoint { sp }` at the environment node: `sp` at or above the node's own safe point; that every
+/// store's lock is above `sp` is the event's claim (`ev_ok`); the composed safe point becomes `sp`, nothing else
+/// moves.
+proof fn lemma_compose_advance_safe_point(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is AdvanceSafePoint,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::AdvanceSafePoint { sp } => {
+    assert(i == cfg.n);
+    assert(ds_.stores == ds.stores);
+    assert(s == ds.env);
+    assert(g.safe_point == s.safe_point);
+    assert(enabled(c, g, label.action));
+    assert(s_ == (Proj { safe_point: sp, ..s }));
+    lemma_store_fields_same(cfg, ds, ds_);
+    lemma_global_chars(cfg, ds_);
+    assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+        && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+        if hosted(cfg, k2) { assert(ds_.stores[home_of(cfg, k2)] == ds.stores[home_of(cfg, k2)]); }
+    }
+    assert(g_.locks =~= g.locks);
+    assert(g_.lower =~= g.lower) by {
+        assert forall|u: int| #![auto] g_.lower.dom().contains(u) implies g_.lower[u] == g.lower[u] by {
+            assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        }
+    }
+    assert(g_.tickets =~= g.tickets);
+    assert(g_ == apply(c, g, label.action));
+    assert(env_ok(ds_.env));
+    assert forall|j: int, k: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k) implies lock_min_ok(cfg, ds_, j, k) by {
+        let u = ds.stores[j].locks[k];
+        assert(lock_min_ok(cfg, ds, j, k));
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+/// [GC] `GcVersion` at the key's store: the record is the store's own; it goes, nothing else moves; the guard's
+/// timestamps are the records' (the partition ties a record's commit timestamp to its primary store's `commits`), the
+/// safe point the environment's (the evidence).
+proof fn lemma_compose_gc_version(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is GcVersion,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::GcVersion { txn: t, key: k } => {
+    assert(i == home_of(cfg, k) && i < cfg.n);
+    assert(hosted(cfg, k));
+    assert(s == ds.stores[i]);
+    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.installed.contains((t, k)));
+    assert(g.commits.dom().contains(t) && g.commits[t] == s.installed[(t, k)]) by {
+        assert(ds.stores[i].installed.dom().contains((t, k)));
+        let ph = primary_home(cfg, t);
+        assert(ds.stores[ph].commits.dom().contains(t) && ds.stores[ph].commits[t] == ds.stores[i].installed[(t, k)]);
+    }
+    let u = choose|u: int| #[trigger] s.installed.dom().contains((u, k)) && c.dom().contains(u) && c[u].data_keys.contains(k)
+        && s.installed[(t, k)] < s.installed[(u, k)] && s.installed[(u, k)] <= ev.safe_point.unwrap();
+    assert(g.installed.contains((u, k)));
+    assert(g.commits.dom().contains(u) && g.commits[u] == s.installed[(u, k)]) by {
+        let ph = primary_home(cfg, u);
+        assert(ds.stores[ph].commits.dom().contains(u) && ds.stores[ph].commits[u] == ds.stores[i].installed[(u, k)]);
+    }
+    assert(g.installed.contains((u, k)) && c[u].data_keys.contains(k) && g.commits[t] < g.commits[u] && g.commits[u] <= g.safe_point);
+    assert(enabled(c, g, label.action));
+    assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed.remove((t, k)) && s_.reads == s.reads
+        && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed
+        && s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.rollback == s.rollback && s_.fence == s.fence);
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|q: (int, int)| #[trigger] s_.installed.dom().contains(q) implies hosted(cfg, q.1) && home_of(cfg, q.1) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+            if hosted(cfg, k2) && home_of(cfg, k2) == i { assert(ds_.stores[i].locks == s.locks); }
+        }
+    }
+    assert(g_.installed =~= g.installed.remove((t, k))) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.remove((t, k)).contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i {
+                assert(ds_.stores[i].installed.dom().contains(q) == s.installed.remove((t, k)).dom().contains(q));
+            }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.fence =~= g.fence) by {
+        assert forall|q: (int, int)| #![auto] g_.fence.contains(q) == g.fence.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].fence == s.fence); }
+        }
+    }
+    assert(g_.reads =~= g.reads) by {
+        assert forall|r: Read| #![auto] g_.reads.contains(r) == g.reads.contains(r) by {
+            if hosted(cfg, r.key) && home_of(cfg, r.key) == i { assert(ds_.stores[i].reads == s.reads); }
+        }
+    }
+    lemma_store_fields_same_tx(cfg, ds, ds_, i);
+    assert(g_.lower =~= g.lower);
+    assert(g_.mins =~= g.mins) by {
+        assert forall|q: int| #![auto] g_.mins.dom().contains(q) || (g.mins).dom().contains(q) implies
+            g_.mins.dom().contains(q) == (g.mins).dom().contains(q)
+            && (g_.mins.dom().contains(q) ==> g_.mins[q] == (g.mins)[q]) by {
+            if hosted(cfg, q) && home_of(cfg, q) == i { assert(ds_.stores[i].mins == s_.mins); }
+        }
+    }
+    assert(g_.safe_point == g.safe_point);
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        assert(ds.stores[j].installed.dom().contains(q) && ds.stores[j].installed[q] == ds_.stores[j].installed[q]);
+        let ph = primary_home(cfg, q.0);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits);
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].locks == ds.stores[ph].locks && ds_.stores[ph].commits == ds.stores[ph].commits
+            && ds_.stores[ph].aborted == ds.stores[ph].aborted);
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        let u = ds.stores[j].locks[k2];
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+/// [GC] `GcDelete` at the key's store: the record is the store's own; it goes, nothing else moves; the guard's
+/// timestamps are the records' (the partition ties a record's commit timestamp to its primary store's `commits`), the
+/// safe point the environment's (the evidence).
+proof fn lemma_compose_gc_delete(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is GcDelete,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::GcDelete { txn: t, key: k } => {
+    assert(i == home_of(cfg, k) && i < cfg.n);
+    assert(hosted(cfg, k));
+    assert(s == ds.stores[i]);
+    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.installed.contains((t, k)));
+    assert(g.commits.dom().contains(t) && g.commits[t] == s.installed[(t, k)]) by {
+        assert(ds.stores[i].installed.dom().contains((t, k)));
+        let ph = primary_home(cfg, t);
+        assert(ds.stores[ph].commits.dom().contains(t) && ds.stores[ph].commits[t] == ds.stores[i].installed[(t, k)]);
+    }
+    assert forall|u: int| #[trigger] g.installed.contains((u, k)) && c[u].data_keys.contains(k) && u != t implies g.commits[u] > g.safe_point by {
+        assert(ds.stores[i].installed.dom().contains((u, k)));
+        assert(tx_known(cfg, u));
+        let ph = primary_home(cfg, u);
+        assert(ds.stores[ph].commits.dom().contains(u) && ds.stores[ph].commits[u] == ds.stores[i].installed[(u, k)]);
+        assert(g.commits[u] == s.installed[(u, k)]);
+    }
+    assert(enabled(c, g, label.action));
+    assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed.remove((t, k)) && s_.reads == s.reads
+        && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed
+        && s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.rollback == s.rollback && s_.fence == s.fence);
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|q: (int, int)| #[trigger] s_.installed.dom().contains(q) implies hosted(cfg, q.1) && home_of(cfg, q.1) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+            if hosted(cfg, k2) && home_of(cfg, k2) == i { assert(ds_.stores[i].locks == s.locks); }
+        }
+    }
+    assert(g_.installed =~= g.installed.remove((t, k))) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.remove((t, k)).contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i {
+                assert(ds_.stores[i].installed.dom().contains(q) == s.installed.remove((t, k)).dom().contains(q));
+            }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.fence =~= g.fence) by {
+        assert forall|q: (int, int)| #![auto] g_.fence.contains(q) == g.fence.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].fence == s.fence); }
+        }
+    }
+    assert(g_.reads =~= g.reads) by {
+        assert forall|r: Read| #![auto] g_.reads.contains(r) == g.reads.contains(r) by {
+            if hosted(cfg, r.key) && home_of(cfg, r.key) == i { assert(ds_.stores[i].reads == s.reads); }
+        }
+    }
+    lemma_store_fields_same_tx(cfg, ds, ds_, i);
+    assert(g_.lower =~= g.lower);
+    assert(g_.mins =~= g.mins) by {
+        assert forall|q: int| #![auto] g_.mins.dom().contains(q) || (g.mins).dom().contains(q) implies
+            g_.mins.dom().contains(q) == (g.mins).dom().contains(q)
+            && (g_.mins.dom().contains(q) ==> g_.mins[q] == (g.mins)[q]) by {
+            if hosted(cfg, q) && home_of(cfg, q) == i { assert(ds_.stores[i].mins == s_.mins); }
+        }
+    }
+    assert(g_.safe_point == g.safe_point);
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        assert(ds.stores[j].installed.dom().contains(q) && ds.stores[j].installed[q] == ds_.stores[j].installed[q]);
+        let ph = primary_home(cfg, q.0);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits);
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].locks == ds.stores[ph].locks && ds_.stores[ph].commits == ds.stores[ph].commits
+            && ds_.stores[ph].aborted == ds.stores[ph].aborted);
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        let u = ds.stores[j].locks[k2];
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+/// [GC] `GcNeutral` at the key's store: the record is the store's own; it goes, nothing else moves; the guard's
+/// timestamps are the records' (the partition ties a record's commit timestamp to its primary store's `commits`), the
+/// safe point the environment's (the evidence).
+proof fn lemma_compose_gc_neutral(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is GcNeutral,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::GcNeutral { txn: t, key: k } => {
+    assert(i == home_of(cfg, k) && i < cfg.n);
+    assert(hosted(cfg, k));
+    assert(s == ds.stores[i]);
+    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.installed.contains((t, k)));
+    assert(g.commits.dom().contains(t) && g.commits[t] == s.installed[(t, k)]) by {
+        assert(ds.stores[i].installed.dom().contains((t, k)));
+        let ph = primary_home(cfg, t);
+        assert(ds.stores[ph].commits.dom().contains(t) && ds.stores[ph].commits[t] == ds.stores[i].installed[(t, k)]);
+    }
+    assert(enabled(c, g, label.action));
+    assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed.remove((t, k)) && s_.reads == s.reads
+        && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed
+        && s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.rollback == s.rollback && s_.fence == s.fence);
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|q: (int, int)| #[trigger] s_.installed.dom().contains(q) implies hosted(cfg, q.1) && home_of(cfg, q.1) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+            if hosted(cfg, k2) && home_of(cfg, k2) == i { assert(ds_.stores[i].locks == s.locks); }
+        }
+    }
+    assert(g_.installed =~= g.installed.remove((t, k))) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.remove((t, k)).contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i {
+                assert(ds_.stores[i].installed.dom().contains(q) == s.installed.remove((t, k)).dom().contains(q));
+            }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.fence =~= g.fence) by {
+        assert forall|q: (int, int)| #![auto] g_.fence.contains(q) == g.fence.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].fence == s.fence); }
+        }
+    }
+    assert(g_.reads =~= g.reads) by {
+        assert forall|r: Read| #![auto] g_.reads.contains(r) == g.reads.contains(r) by {
+            if hosted(cfg, r.key) && home_of(cfg, r.key) == i { assert(ds_.stores[i].reads == s.reads); }
+        }
+    }
+    lemma_store_fields_same_tx(cfg, ds, ds_, i);
+    assert(g_.lower =~= g.lower);
+    assert(g_.mins =~= g.mins) by {
+        assert forall|q: int| #![auto] g_.mins.dom().contains(q) || (g.mins).dom().contains(q) implies
+            g_.mins.dom().contains(q) == (g.mins).dom().contains(q)
+            && (g_.mins.dom().contains(q) ==> g_.mins[q] == (g.mins)[q]) by {
+            if hosted(cfg, q) && home_of(cfg, q) == i { assert(ds_.stores[i].mins == s_.mins); }
+        }
+    }
+    assert(g_.safe_point == g.safe_point);
+    assert(g_ == apply(c, g, label.action));
+    assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
+        tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n
+            && ds_.stores[primary_home(cfg, q.0)].commits.dom().contains(q.0)
+            && ds_.stores[primary_home(cfg, q.0)].commits[q.0] == ds_.stores[j].installed[q] by {
+        assert(ds.stores[j].installed.dom().contains(q) && ds.stores[j].installed[q] == ds_.stores[j].installed[q]);
+        let ph = primary_home(cfg, q.0);
+        assert(ds_.stores[ph].commits == ds.stores[ph].commits);
+    }
+    assert forall|j: int, u: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].pushed.dom().contains(u) implies
+        ds_.env.initial_floor.dom().contains(u) && tx_known(cfg, u) && 0 <= primary_home(cfg, u) < cfg.n
+        && (ds_.stores[primary_home(cfg, u)].locks.dom().contains(c[u].primary) && ds_.stores[primary_home(cfg, u)].locks[c[u].primary] == u
+            || ds_.stores[primary_home(cfg, u)].commits.dom().contains(u) || ds_.stores[primary_home(cfg, u)].aborted.contains(u)) by {
+        assert(ds_.stores[j].pushed == ds.stores[j].pushed);
+        let ph = primary_home(cfg, u);
+        assert(ds_.stores[ph].locks == ds.stores[ph].locks && ds_.stores[ph].commits == ds.stores[ph].commits
+            && ds_.stores[ph].aborted == ds.stores[ph].aborted);
+    }
+    assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {
+        assert(ds.stores[j].locks.dom().contains(k2) && ds.stores[j].locks[k2] == ds_.stores[j].locks[k2]);
+        assert(lock_min_ok(cfg, ds, j, k2));
+        let u = ds.stores[j].locks[k2];
+        assert(lower_of(cfg, ds_, u) == lower_of(cfg, ds, u));
+        assert(ds_.stores[j].lock_min[k2] == ds.stores[j].lock_min[k2]);
+    }
+    assert(partition_ok(cfg, ds_));
+        }
+        _ => { assert(false); }
+    }
+}
+
+/// [GC] `GcFence` at the key's store: the record is the store's own; it goes, nothing else moves; the guard's
+/// timestamps are the records' (the partition ties a record's commit timestamp to its primary store's `commits`), the
+/// safe point the environment's (the evidence).
+proof fn lemma_compose_gc_fence(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
+    requires
+        tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),
+        0 <= i < cfg.n + 1,
+        local_cert(cfg, i, node_at(ds, i), s_, label),
+        ev_ok(cfg, global(cfg, ds), label),
+        label.action is GcFence,
+    ensures
+        enabled(cfg.c, global(cfg, ds), label.action),
+        global(cfg, update_node(ds, i, s_)) == apply(cfg.c, global(cfg, ds), label.action),
+        partition_ok(cfg, update_node(ds, i, s_)),
+{
+    let c = cfg.c;
+    let g = global(cfg, ds);
+    let ds_ = update_node(ds, i, s_);
+    let g_ = global(cfg, ds_);
+    let s = node_at(ds, i);
+    let ev = label.ev;
+    lemma_global_chars(cfg, ds);
+    match label.action {
+        Action::GcFence { txn: t, key: k } => {
+    assert(i == home_of(cfg, k) && i < cfg.n);
+    assert(hosted(cfg, k));
+    assert(s == ds.stores[i]);
+    assert(g.safe_point == ev.safe_point.unwrap());
+    assert(g.fence.contains((t, k)));
+    assert(enabled(c, g, label.action));
+    assert(s_.locks == s.locks && s_.lock_min == s.lock_min && s_.installed == s.installed && s_.reads == s.reads
+        && s_.commits == s.commits && s_.aborted == s.aborted && s_.pushed == s.pushed
+        && s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.rollback == s.rollback && s_.fence == s.fence.remove((t, k)));
+    assert(store_ok(cfg, s_, i)) by {
+        assert forall|q: (int, int)| #[trigger] s_.fence.contains(q) implies hosted(cfg, q.1) && home_of(cfg, q.1) == i by {}
+    }
+    lemma_update_chars(cfg, ds, i, s_);
+    assert(g_.locks =~= g.locks) by {
+        assert forall|k2: int| #![auto] g_.locks.dom().contains(k2) == g.locks.dom().contains(k2)
+            && (g_.locks.dom().contains(k2) ==> g_.locks[k2] == g.locks[k2]) by {
+            if hosted(cfg, k2) && home_of(cfg, k2) == i { assert(ds_.stores[i].locks == s.locks); }
+        }
+    }
+    assert(g_.installed =~= g.installed) by {
+        assert forall|q: (int, int)| #![auto] g_.installed.contains(q) == g.installed.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].installed == s.installed); }
+        }
+    }
+    assert(g_.rollback =~= g.rollback) by {
+        assert forall|q: (int, int)| #![auto] g_.rollback.contains(q) == g.rollback.contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i { assert(ds_.stores[i].rollback == s.rollback); }
+        }
+    }
+    assert(g_.fence =~= g.fence.remove((t, k))) by {
+        assert forall|q: (int, int)| #![auto] g_.fence.contains(q) == g.fence.remove((t, k)).contains(q) by {
+            if hosted(cfg, q.1) && home_of(cfg, q.1) == i {
+                assert(ds_.stores[i].fence.contains(q) == s.fence.remove((t, k)).contains(q));
+            }
+        }
+    }
+    assert(g_.reads =~= g.reads) by {
+        assert forall|r: Read| #![auto] g_.reads.contains(r) == g.reads.contains(r) by {
+            if hosted(cfg, r.key) && home_of(cfg, r.key) == i { assert(ds_.stores[i].reads == s.reads); }
+        }
+    }
+    lemma_store_fields_same_tx(cfg, ds, ds_, i);
+    assert(g_.lower =~= g.lower);
+    assert(g_.mins =~= g.mins) by {
+        assert forall|q: int| #![auto] g_.mins.dom().contains(q) || (g.mins).dom().contains(q) implies
+            g_.mins.dom().contains(q) == (g.mins).dom().contains(q)
+            && (g_.mins.dom().contains(q) ==> g_.mins[q] == (g.mins)[q]) by {
+            if hosted(cfg, q) && home_of(cfg, q) == i { assert(ds_.stores[i].mins == s_.mins); }
+        }
+    }
+    assert(g_.safe_point == g.safe_point);
     assert(g_ == apply(c, g, label.action));
     assert forall|j: int, q: (int, int)| 0 <= j < cfg.n && #[trigger] ds_.stores[j].installed.dom().contains(q) implies
         tx_known(cfg, q.0) && 0 <= primary_home(cfg, q.0) < cfg.n

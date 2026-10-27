@@ -39,7 +39,7 @@ pub open spec fn cfg0() -> TCfg {
 pub open spec fn begin(t: int) -> TLabel { TLabel { action: Action::Begin { txn: t }, ev: no_ev() } }
 
 pub open spec fn prewrite(t: int, k: int) -> TLabel {
-    TLabel { action: Action::Prewrite { txn: t, key: k }, ev: Ev { begun: true, ..no_ev() } }
+    TLabel { action: Action::Prewrite { txn: t, key: k }, ev: Ev { begun: true, above_sp: true, ..no_ev() } }
 }
 
 /// The environment node's log: `Begin 10`, then `Begin 20`, in the TSO's issue order.
@@ -214,7 +214,7 @@ proof fn lemma_env_cert()
 
 /// The store's projection after its segment.
 pub open spec fn store_after() -> Proj {
-    local_apply(cfg0(), proj_init(), Ev { begun: true, ..no_ev() }, Action::Prewrite { txn: 10, key: key_a() })
+    local_apply(cfg0(), proj_init(), Ev { begun: true, above_sp: true, ..no_ev() }, Action::Prewrite { txn: 10, key: key_a() })
 }
 
 proof fn lemma_store_cert()
@@ -230,7 +230,7 @@ proof fn lemma_store_cert()
     lemma_mark(cfg, 0, m1, TMark::Evidence(Action::Begin { txn: 10 }));
     assert(store_marks() == m1.push(Entry::Mark(TMark::Evidence(Action::Begin { txn: 10 }))));
     assert(replay(store_marks()) == proj_init());
-    assert(local_guard(cfg, 0, proj_init(), Ev { begun: true, ..no_ev() }, Action::Prewrite { txn: 10, key: key_a() }));
+    assert(local_guard(cfg, 0, proj_init(), Ev { begun: true, above_sp: true, ..no_ev() }, Action::Prewrite { txn: 10, key: key_a() }));
     lemma_action_seg(cfg, 0, store_marks(), prewrite(10, key_a()));
 }
 

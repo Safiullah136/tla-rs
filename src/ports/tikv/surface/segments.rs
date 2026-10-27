@@ -1500,6 +1500,8 @@ pub proof fn lemma_prewrite_segments_async(cfg: TCfg, i: int, log: Seq<Entry>, v
 }
 
 /// [T3b-2] The step across the fallback: the log unchanged (its record is at the base), the view crossing.
+#[verifier::spinoff_prover] // [GC-3] a query of its own (the projection grew a field)
+#[verifier::rlimit(60)]
 proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sk: Option<Vec<Vec<u8>>>, fb: int,
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
@@ -1523,6 +1525,31 @@ proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
     let l = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
     lemma_prewrite_segments_async_cross(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sk, fb, states, outs);
     lemma_async_framed_mono(log, l, ms, fb, j);
+    // [GC-3] the fold spelled out (flaky as one query once the projection grew a field)
+    let l2 = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j);
+    let t = start_ts.0 as int;
+    let vjn = async_view(v, ms, fb, states, j);
+    assert(l2 == l);
+    assert(log_inv(cfg, i, l2) && fully_closed(l2));
+    assert(couple(cfg, i, vjn, replay(l2)));
+    assert(view_ok(vjn));
+    assert(store_facts(cfg, i, replay(l2)));
+    assert(forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@));
+    assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
+    assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
+    assert(replay(l2).decided == replay(log).decided);
+    assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+    assert(forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+        && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]));
+    assert(async_framed(log, l2, ms, fb, j));
+    assert(forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] async_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+        replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+        && replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int);
+    assert(forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
+        replay(l2).locks.dom().contains(kid(ms[j2].spec_key().0@)) && replay(l2).locks[kid(ms[j2].spec_key().0@)] == t
+        && !replay(l2).mins.dom().contains(kid(ms[j2].spec_key().0@)));
+    assert(fb < ms.len() ==> fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t));
+    assert(async_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j));
 }
 
 /// [T3b-2] One step of the async chain: an async record written (its certificate at the running view); [T3b-5] the

@@ -260,13 +260,14 @@ pub open spec fn cmd_ticketed(env: Seq<Entry>, cmd: Command) -> bool {
     }
 }
 
-/// A decided-against transaction began: the evidence of a rollback at a key (`abort_evidence_keys`' clause).
+/// A decided-against transaction began (the TSO's `Begin`; [GC] not necessarily above the safe point, which is what
+/// `begun` now also says): the evidence of a rollback at a key (`abort_evidence_keys`' clause).
 proof fn lemma_abort_key_begun(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, k: int, t: int)
     requires
         run_wf(log, env),
         k == cfg.c[t].primary ==> begun(env, t),
         k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t), // [T3b-4 step 2b-3] or fenced
-    ensures begun(env, t),
+    ensures replay(env).initial_floor.dom().contains(t),
 {
     if k != cfg.c[t].primary && fenced_at(log, t) {
         let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2)); // `run_wf`: a fence's transaction began
@@ -341,7 +342,7 @@ pub proof fn lemma_not_excluded_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
 
 /// A begun transaction's timestamp is not a commit timestamp `e` installs.
 pub proof fn lemma_not_excluded_start(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, e: Command, t: int)
-    requires run_wf(log, env), cmd_ready(cfg, log, env, e), cmd_ticketed(env, e), begun(env, t), // [T3b-4 step 2b]
+    requires run_wf(log, env), cmd_ready(cfg, log, env, e), cmd_ticketed(env, e), replay(env).initial_floor.dom().contains(t), // [T3b-4 step 2b] [GC] began
     ensures !eff_ex_start(e, t),
 {
     let ev = replay(env);

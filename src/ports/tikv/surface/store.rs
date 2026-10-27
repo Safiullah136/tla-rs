@@ -238,7 +238,7 @@ pub trait Engine: Sized + Send + 'static {
 
     /// The TSO begins transaction `t` (its start timestamp, above the clock): `Begin{t}` on the environment's log.
     fn begin(&mut self, t: Ghost<int>)
-        requires old(self).cfg().c.dom().contains(t@), t@ > replay(old(self).env()).clock,
+        requires old(self).cfg().c.dom().contains(t@), t@ > replay(old(self).env()).clock, t@ > replay(old(self).env()).safe_point, // [GC]
         ensures
             self.env() == action_seg(old(self).cfg(), old(self).env(), begin_label(t@)), self.sched() == old(self).sched().push(1),
             self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
@@ -246,7 +246,7 @@ pub trait Engine: Sized + Send + 'static {
 
     /// The TSO issues a read timestamp: `Snapshot{ts}` on the environment's log.
     fn snapshot_ts(&mut self, ts: Ghost<int>)
-        requires ts@ > replay(old(self).env()).clock,
+        requires ts@ > replay(old(self).env()).clock, ts@ > replay(old(self).env()).safe_point, // [GC] P-GC2
         ensures
             self.env() == action_seg(old(self).cfg(), old(self).env(), snapshot_label(ts@)), self.sched() == old(self).sched().push(1),
             self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),

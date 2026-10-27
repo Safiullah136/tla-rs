@@ -5046,7 +5046,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     pub(crate) fn env_begin(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
-            old(cell).e.cfg().c.dom().contains(t), t > replay(old(cell).e.env()).clock,
+            old(cell).e.cfg().c.dom().contains(t), t > replay(old(cell).e.env()).clock, t > replay(old(cell).e.env()).safe_point, // [GC]
         ensures
             self.e.pred().inv(*cell),
             cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), begin_label(t)),
@@ -5060,9 +5060,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         cell.e.begin(Ghost(t));
         proof {
             lemma_env_begin(st0.cfg, st0.log, st0.env, st0.sched, t);
-            assert forall|u: int| #[trigger] replay(st0.env).initial_floor.dom().contains(u) implies replay(cell.e.env()).initial_floor.dom().contains(u) by {
-                assert(begun(st0.env, u));
-            }
+            assert(replay(cell.e.env()).initial_floor.dom() == replay(st0.env).initial_floor.dom().insert(t)); // [GC] `begun` says more now
             assert(env_grows(st0.env, cell.e.env()));
             ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
         }
@@ -5070,7 +5068,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 
     /// The TSO issues a read timestamp.
     pub(crate) fn env_snapshot_ts(&self, cell: &mut ECell<E>, Ghost(ts): Ghost<int>)
-        requires self.wf(), self.e.pred().inv(*old(cell)), ts > replay(old(cell).e.env()).clock,
+        requires self.wf(), self.e.pred().inv(*old(cell)), ts > replay(old(cell).e.env()).clock, ts > replay(old(cell).e.env()).safe_point, // [GC] P-GC2
         ensures
             self.e.pred().inv(*cell),
             cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), snapshot_label(ts)),
