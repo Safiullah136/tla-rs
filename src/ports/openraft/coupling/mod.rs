@@ -15,8 +15,6 @@
 //!   snap   the follower's install and S11's stale refusal (O4-5)
 //!   read   the leader's reads: the blank entry and the read request (O4-7)
 //!   stream the replication stream's request builder: the commit it carries (O4-8)
-//!   certs  the persistence certificates at `Ready` marks (O10-9, raft-rs A11)
-//!   marks  the mark operations and the invariant across them (O10-9)
 
 pub mod rank;
 pub mod gstate;
@@ -35,6 +33,4 @@ pub mod snap;
 pub mod read;
 pub mod stream;
 pub mod member;   // [O8-3]
-pub mod certs; // [O10-9] the persistence certificates (raft-rs's A11 pattern)
-pub mod marks; // [O10-9] the mark operations: a `Ready` at a step's end, a `Persisted` at a flush report
 pub mod tickets; // [O10-13] the ticket layer: the history with open tickets, its views and operations

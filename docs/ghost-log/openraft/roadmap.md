@@ -153,14 +153,57 @@ The leader keeps the immediate rule (its streams send before its own flush); a n
 a follower or candidate, and by K11/K28 they are all closed by the time it leads -- the close is driven at the
 next step's entry by those rows (the `Persisted` notification lags the flush), not by the notification.
 
+**As built (2026-10-26, T1–T2).** One rule for every step, not two regimes: a step opens a ticket on the io
+the Engine has accepted by then (`Open.dep`), records its opener and writes now, and records its sends now
+unless the code holds them until that io flushes (`Open.owed`: the follower's append reply, the vote
+reply the host defers, the echo that rides the append reply, the stale-snapshot refusal); the flush report
+(`handle_local_io` → `ghost_settle`) closes, in opening order, every leading ticket whose io is covered
+(`releasable`), recording the owed sends first (the host sends them now) and pulling them into the group
+(`tl_close_first`, the swap). A ticket whose io is already flushed closes at the same step; a leader's
+eager sends are tickets with `owed = false`, closed at its own flush. Representation: `gs.tl: TLog { hist,
+book, opens, open }` (`coupling/tickets.rs`); `glog()` is the *sequential view* `view(tl)` (the certified log,
+then every open group as if closed, owed sends included), which replays to the raw state (`tl_ok`), so every
+Couple clause and every step lemma that computes a log as a value is unchanged; `gcert()` = `cert(tl)` is
+what the refinement, the composition and a restart read; `raw_recorded(tl, m)` is the honest IOMatch
+fact (a `Send` of `m` in the raw history). The builders' values are read back as groups by `tl_extend`
+(one ticket per segment; `layer_ok` now carries `seq_disc ∧ canonical`, writes before sends, which
+`lemma_segment` threads through the ~15 recursive constructions as O10-9's `certs_ok` did). `Ready`/
+`Persisted` marks, `certs.rs`, `marks.rs` and the 36 `mark_ready` sites are gone; the restart
+(`restart_cert`) settles the crashed ghost log up to the io the host finds durable and resumes from its
+certified log, under the explicit row "every message the crashed incarnation sent is in that log"
+(finding (i)); the leader's lossy window is the same row. Residual early record: the snapshot-install reply
+(`Condition::Snapshot`, a cursor the ticket's io does not express) is recorded at the step. The vote reply's
+deferral lives in host code (`port_prelude.rs`), so its `owed` flag states the host's rule.
+
 | Step | Content |
 |---|---|
-| T1 library | `ghost_log_tickets_bridge`: open a group without closing (`ticket_open_group`: opener + sets recorded under a fresh ticket, the label and the owed sends kept by the caller), `ticket_add_sends` (record sends into an open ticket), `ticket_close_group` (close when every earlier ticket is closed: `lemma_path_ok_append`, no re-validation), `ticket_extend_open` (a closed sequential suffix recorded as open tickets, one per segment: what lets the follower builders stay), the raw view `effs_of` and its replay, `ticket_settle_upto` (close the open tickets with dependency ≤ n in order) |
-| T2 port representation | `gs.log: TLog { hist, book }` + `open: Map<Ticket, Open { dep: u64, label, pre: LState, opener, sets, sends }>`; `glog()` = the raw entries (Couple), `gcert()` = `cert_log(hist)` (refinement, composition); `log_ok` = `ticket_ok ∧ open_ok` (every open ticket's group holds from the raw state at its opener, the opens are in dependency order, the certified groups are exactly the tickets whose io flushed) |
-| T3 follower append | `ghost_accept_comps` records k open tickets (opener + sets, dependency = the accepted io); `handle_local_io(io)` records each released reply's `Send`, closes the tickets with dependency ≤ io in order, and binds the queued `Respond` to the recorded `Send` (IOMatch at the send) |
-| T4 other follower steps | heartbeat reply, `LearnCommit`, vote request/reply, snapshot install, the conflict reject: open tickets with dependency = the accepted (or vote) io; closes at the flush report or at the next step's entry by K11/K28 |
-| T5 restart | `restart_ok(k)` with k = the certified state (`certified_from`); marks and certificates removed; finding (i) recorded as a row |
-| T6 | gate, coupling.md §3b/§4 restated, S4 note revised |
+| T1 library (DONE a61c10e0) | `ghost_log_tickets_bridge`: open a group without closing (`ticket_open_group`: opener + sets recorded under a fresh ticket, the label and the owed sends kept by the caller), `ticket_add_sends` (record sends into an open ticket), `ticket_close_group` (close when every earlier ticket is closed: `lemma_path_ok_append`, no re-validation), `ticket_extend_open` (a closed sequential suffix recorded as open tickets, one per segment: what lets the follower builders stay), the raw view `effs_of` and its replay, `ticket_settle_upto` (close the open tickets with dependency ≤ n in order) |
+| T2 port representation (DONE, as built above) | `gs.log: TLog { hist, book }` + `open: Map<Ticket, Open { dep: u64, label, pre: LState, opener, sets, sends }>`; `glog()` = the raw entries (Couple), `gcert()` = `cert_log(hist)` (refinement, composition); `log_ok` = `ticket_ok ∧ open_ok` (every open ticket's group holds from the raw state at its opener, the opens are in dependency order, the certified groups are exactly the tickets whose io flushed) |
+| T3 follower append (IOMatch clauses `reply_bound`/`reply_bound_when`/`released` written; the queue-time owed claim and the flush-time recorded claim are linked only through the host's `IOFlushed` rule, see T4) | `ghost_accept_comps` records k open tickets (opener + sets, dependency = the accepted io); `handle_local_io(io)` records each released reply's `Send`, closes the tickets with dependency ≤ io in order, and binds the queued `Respond` to the recorded `Send` (IOMatch at the send) |
+| T4 other follower steps (every step already goes through the one rule; remaining: the dependency-monotonicity invariant `dep_i ≤ dep_j ≤ accepted` with `io_le` transitivity, which turns "owed on io `x`" + "flushed ≥ `x`" into "raw-recorded"; `wire_ok` restated over the raw history; the vote io id mismatch, finding (ii)) | heartbeat reply, `LearnCommit`, vote request/reply, snapshot install, the conflict reject: open tickets with dependency = the accepted (or vote) io; closes at the flush report or at the next step's entry by K11/K28 |
+| T5 restart (DONE as built: `restart_cert`, the explicit row for finding (i)) | `restart_ok(k)` with k = the certified state (`certified_from`); marks and certificates removed; finding (i) recorded as a row |
+| T6 | gate (pending), coupling.md §3b/§4 restated (done 2026-10-26), S4 note revised (below) |
+
+**S4 note, revised for O10-13 (2026-10-26; the tex is the user's).** What S4 should say, from the four cases and
+the two openraft branches: (1) *The closing point is where the host releases the step's outputs.* A step
+records its opener and writes when it runs and its sends when the host sends them; it opens a ticket on the io
+whose flush releases it and closes at that flush report, the owed sends recorded then and pulled back into the
+group (the swap rule: a `Send` commutes with every effect recorded after the group's writes; proved once, in
+the library, `ticket_close_group` under `swap_ok`). Steps that read the pending writes are later tickets and
+close at the same flush, in opening order, so no ticket is re-validated: insertion is an append. openraft's
+follower append is the instance (one message, k entries, k tickets, k replies owed; one physical reply, the
+last). (2) *The certified log is the durable prefix by construction*, so persistence needs no marks and no
+separate certificate: a restart settles the crashed history up to the io the store holds and resumes from its
+certified log, under one explicit row -- every message the crashed node sent is certified -- whose failures are
+exactly the lossy windows the early-certification reading had to exclude by hand. (3) *Early certification with
+owed effects is the other reading of the same code* (branch `openraft-reflex`, O10-9/O10-10): close at the
+accept, record the reply early, bind it at the flush, and certify every step's end with a `Ready` mark. Both
+readings share the step lemmas (the sequential view `view(tl)` is the early-certified log); the difference is
+where the `Send` sits and what a crash falls back to. The ticket reading is literal S4; the other needs the
+fourth clause (certificates) the paper's three do not state. (4) *What the three clauses leave implicit*: the
+host rows that bind an owed send to its ticket's io (`IOFlushed`, K3/K4/K11, row 41), the residual early
+record of a reply held for a cursor the ticket's io does not express (the snapshot install), and that the
+composition reads the certified logs of the final incarnations.
 
 **Risks (O10-9, resolved).** The `Ready` number is a ghost counter in accept order, not the io id (which is not a number); the restart proof was rewritten around the certificate (the 'prefix of a coupled log is coupled' lemma became a host clause against the certificate's log, the same trust as before, stated in spec terms). **Open after O10-9.** The io numbering reaches a flushed vote io only when the Engine accepted it under the same id (`IOId::Vote`), which `elect` does and a step-down does not; the per-step `Ready` marks make every step end a certificate, which is the paper's closing point (S4), at the price of two marks where a `RaftCore` method wraps an Engine entry point.
 

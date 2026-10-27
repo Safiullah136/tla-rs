@@ -139,7 +139,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label));
+        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(false));
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
@@ -268,8 +268,10 @@ impl RaftState {
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == reject_post(old(self).gc(), replay(old(self).glog()), cut),
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-10] the reply
+            crate::ports::openraft::coupling::tickets::raw_recorded(self.gs.tl@, reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-13] the refusal leaves at the step: in the raw history
+            RaftState::raw_grows(old(self), self),
             *self == (RaftState { gs: GhostState {
-                log: self.gs.log,
+                tl: self.gs.tl,
                 log_g: Ghost(match cut { Some(n) => old(self).gs.log_g@.take(n), None => old(self).gs.log_g@ }),
                 durable_g: Ghost(match cut { Some(n) => durable_after_cut(replay(old(self).glog()), n), None => old(self).gs.durable_g@ }),
                 ..old(self).gs }, ..*old(self) }),
@@ -284,8 +286,8 @@ impl RaftState {
             crate::ports::openraft::coupling::vote::lemma_send_one((src, reject_resp(s, c)));
             assert(segment_ok(s, c, Entry::Recv(src, m), sets, sends, label));
         }
-        self.record_segment_if(Ghost(true), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label));
-        proof { assert(sends[0] == (src, reject_resp(s, c))); }   // [O10-10]
+        self.record_segment_if(Ghost(true), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(false));
+        proof { assert(sends[0] == (src, reject_resp(s, c))); reveal(RaftState::sends_bound); }   // [O10-10, O10-13]
         let ghost g0 = self.gs;
         self.gs.log_g = Ghost(match cut { Some(n) => g0.log_g@.take(n), None => g0.log_g@ });
         self.gs.durable_g = Ghost(match cut { Some(n) => durable_after_cut(s, n), None => g0.durable_g@ });
@@ -308,6 +310,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(pre.alpha(), pre.state.gc())),   // [O10-10] the reply
+            crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(pre.alpha(), pre.state.gc())),   // [O10-13] in the raw history
     {
         let ghost u = pre.state.universe();
         let ghost c = pre.state.gc();
@@ -450,6 +453,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(mid.alpha(), mid.state.gc())),   // [O10-10] the reply
+            crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(mid.alpha(), mid.state.gc())),   // [O10-13] in the raw history
     {
         let ghost u = mid.state.universe();
         let ghost c = mid.state.gc();
@@ -502,7 +506,7 @@ impl Engine {
                 &&& e.state.glog().is_prefix_of(post.state.glog())
                 &&& replay(post.state.glog()) == reject_post(c, s, cut)
                 &&& post == (Engine { state: RaftState { gs: GhostState {
-                        log: post.state.gs.log,
+                        tl: post.state.gs.tl,
                         log_g: Ghost(match cut { Some(n) => e.state.gs.log_g@.take(n), None => e.state.gs.log_g@ }),
                         durable_g: Ghost(match cut { Some(n) => durable_after_cut(s, n), None => e.state.gs.durable_g@ }),
                         ..e.state.gs }, ..e.state }, ..e })
@@ -588,7 +592,7 @@ impl Engine {
                 &&& e.state.glog().is_prefix_of(post.state.glog())
                 &&& replay(post.state.glog()) == reject_post(c, s, cut)
                 &&& post == (Engine { state: RaftState { gs: GhostState {
-                        log: post.state.gs.log,
+                        tl: post.state.gs.tl,
                         log_g: Ghost(match cut { Some(n) => e.state.gs.log_g@.take(n), None => e.state.gs.log_g@ }),
                         durable_g: Ghost(match cut { Some(n) => durable_after_cut(s, n), None => e.state.gs.durable_g@ }),
                         ..e.state.gs }, ..e.state }, ..e })
@@ -859,6 +863,7 @@ pub proof fn lemma_fae_seg(l: Seq<Entry>, c: LConstants, src: int, m: LRaftMessa
         replay(fae_seg(l, c, src, m)) == fae_post(c, replay(l), m),
         l.is_prefix_of(fae_seg(l, c, src, m)),
         crate::ports::openraft::coupling::gstate::recorded(fae_seg(l, c, src, m), fae_resp(c, m)),   // [O10-10] the component's reply
+        crate::ports::openraft::coupling::gstate::recorded_from(fae_seg(l, c, src, m), l.len() as int, fae_resp(c, m)),   // [O10-13] in the new segment
 {
     let s = replay(l);
     let sets = fae_sets(c, s, m);
@@ -885,6 +890,7 @@ pub proof fn lemma_fae_seg(l: Seq<Entry>, c: LConstants, src: int, m: LRaftMessa
         m->AppendEntries_has_entry, m->AppendEntries_leader_commit, send_msgs(sends)));
     assert(segment_ok(s, c, Entry::Recv(src, m), sets, sends, label));
     lemma_segment(l, Entry::Recv(src, m), sets, sends, label, c);
+    assert(fae_seg(l, c, src, m)[l.len() as int + 1 + sets.len() as int] == Entry::Send(src, fae_resp(c, m)));   // [O10-13]
 }
 
 
@@ -1118,6 +1124,7 @@ pub proof fn lemma_comps_step(lp: Seq<Entry>, c: LConstants, src: int, u: Set<u6
         lp.is_prefix_of(fae_seg(lp, c, src, ent_comp(u, v, seg, i))),
         replay(fae_seg(lp, c, src, ent_comp(u, v, seg, i))) == comps_post(c, s0, u, seg.entries@, sc, t0, i + 1),
         crate::ports::openraft::coupling::gstate::recorded(fae_seg(lp, c, src, ent_comp(u, v, seg, i)), fae_resp(c, ent_comp(u, v, seg, i))),   // [O10-10]
+        crate::ports::openraft::coupling::gstate::recorded_from(fae_seg(lp, c, src, ent_comp(u, v, seg, i)), lp.len() as int, fae_resp(c, ent_comp(u, v, seg, i))),   // [O10-13]
 {
     let es = seg.entries@;
     let base = s0.log;
@@ -1243,6 +1250,7 @@ pub proof fn lemma_comps_log(l: Seq<Entry>, c: LConstants, src: int, u: Set<u64>
         l.is_prefix_of(comps_log(l, c, src, u, v, seg, t0, t)),
         replay(comps_log(l, c, src, u, v, seg, t0, t)) == comps_post(c, replay(l), u, seg.entries@, sc, t0, t),
         t > t0 ==> crate::ports::openraft::coupling::gstate::recorded(comps_log(l, c, src, u, v, seg, t0, t), fae_resp(c, ent_comp(u, v, seg, t - 1))),   // [O10-10] the last component's reply
+        t > t0 ==> crate::ports::openraft::coupling::gstate::recorded_from(comps_log(l, c, src, u, v, seg, t0, t), l.len() as int, fae_resp(c, ent_comp(u, v, seg, t - 1))),   // [O10-13] in the new segments
     decreases t - t0,
 {
     if t <= t0 {
@@ -1252,6 +1260,7 @@ pub proof fn lemma_comps_log(l: Seq<Entry>, c: LConstants, src: int, u: Set<u64>
         let lp = comps_log(l, c, src, u, v, seg, t0, t - 1);
         lemma_comps_step(lp, c, src, u, v, seg, sc, t0, replay(l), t - 1);
         lemma_prefix_trans(l, lp, comps_log(l, c, src, u, v, seg, t0, t));
+        assert(lp.len() >= l.len());
     }
 }
 
@@ -1282,15 +1291,17 @@ impl RaftState {
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0),
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply the code sends
+            self.reply_bound(old(self).dep_now(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded, or owed by a ticket on the accepted io
+            RaftState::raw_grows(old(self), self),
             ({
                 let p = acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0);
                 *self == (RaftState { gs: GhostState {
-                    log: self.gs.log, log_g: Ghost(p.log), accepted_g: Ghost(p.accepted), durable_g: Ghost(p.durable_len),
+                    tl: self.gs.tl, log_g: Ghost(p.log), accepted_g: Ghost(p.accepted), durable_g: Ghost(p.durable_len),
                     sent_g: Ghost(0int), reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()),
                     ..old(self).gs }, ..*old(self) })
             }),
     {
-        let ghost l = self.gs.log@;
+        let ghost l = self.glog();
         let ghost c = self.gs.c@;
         let ghost s0 = replay(l);
         let ghost k = seg.entries.len() as int;
@@ -1315,7 +1326,14 @@ impl RaftState {
             }
         }
         let ghost p = acc_post(c, s0, u, v, seg, sc, t0);
-        self.gs.log = Ghost(l2);
+        let ghost reply = ae_reply_view(u, c.my_id, v, Ok(seg.seg_last()));
+        proof { assert(crate::ports::openraft::coupling::gstate::recorded_from(l2, l.len() as int, reply)); }
+        self.ghost_extend(Ghost(l2), Ghost(true));   // [O10-13] the replies wait for the accepted io's flush: owed by the tickets
+        proof {
+            reveal(RaftState::extend_sends_bound);
+            let k = choose|k: int| #![trigger l2[k]] l.len() <= k < l2.len() && l2[k] is Send && l2[k]->Send_1 == reply;
+            assert(self.reply_bound(old(self).dep_now(), reply));
+        }
         self.gs.log_g = Ghost(p.log);
         self.gs.accepted_g = Ghost(p.accepted);
         self.gs.durable_g = Ghost(p.durable_len);
@@ -1656,6 +1674,8 @@ pub(crate) open spec fn acc_state(mid: Engine, v: VoteOf, seg: LogSegment, post:
 
 impl Engine {
     /// [O4-4] After the accept, the shadow log agrees with the log ids, and the gate holds.
+    #[verifier::spinoff_prover]
+    #[verifier::rlimit(60)]
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_acc_agree(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
@@ -2348,6 +2368,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply
+            self.state.reply_bound(old(self).state.dep_now(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded or owed by a ticket on the accepted io, the reply's condition
     {
         let ghost st = mid.state;
         let ghost u = st.universe();

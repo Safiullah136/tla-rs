@@ -278,6 +278,7 @@ impl<'x> ReplicationHandler<'x>
             (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= old(state).gs.durable_g@,   // this node's own: flushed (LFlush)
             node_id != old(config).id ==> old(state).universe().contains(node_id),   // [K row 34]
         ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
+            RaftState::raw_grows(old(state), state), state.io_state.log_progress == old(state).io_state.log_progress,   // [O10-13] the raw history grows; the io cursor is the host's
     {
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}, log_id: {}", func_name!(), node_id, log_id.display());
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
@@ -325,6 +326,7 @@ impl<'x> ReplicationHandler<'x>
     pub(crate) fn try_commit_quorum_accepted(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, granted: Option<LogIdOf>)
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), granted == old(leader).progress.quorum_accepted,   // [O4-3]
         ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
+            RaftState::raw_grows(old(state), state), state.io_state.log_progress == old(state).io_state.log_progress,   // [O10-13] the raw history grows; the io cursor is the host's
             // [O4-8] a new cluster commit (what `ReplicateCommitted` publishes) is a share recorded at the leader's term
             state.io_state.cluster_committed != old(state).io_state.cluster_committed ==> (state.io_state.cluster_committed.value matches Some(cc)
                 && (cc.log_id matches Some(c) ==> crate::ports::openraft::coupling::sends::sent_to(state.glog(), 0, crate::ports::openraft::coupling::sends::ci_msg(crate::protocol::RaftOR::ghost_log::replay(state.glog()), c.index as int)))),
@@ -717,6 +719,7 @@ impl<'x> ReplicationHandler<'x>
     pub(crate) fn update_local_progress(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, upto: Option<LogIdOf>)
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), upto matches Some(m) ==> old(state).lid_in(m),   // [O4-3; K row 35] a flushed io of this leader names a log id of its log
         ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
+            RaftState::raw_grows(old(state), state), state.io_state.log_progress == old(state).io_state.log_progress,   // [O10-13]
     {
         crate::ports::openraft::shims::tracing::debug!("{}: upto: {}", func_name!(), upto.display());
 

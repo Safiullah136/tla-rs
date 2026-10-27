@@ -236,6 +236,8 @@ impl Engine {
     /// [O4-4 (d)] The carrier's commit step (`update_committed` after a request): when the commit index moves,
     /// `LLearnCommit` on the share of the new commit position at the cluster commit's vote (its leader shared every
     /// committed position, `sends_ok`), then a leader's eager sends again.
+    #[verifier::rlimit(60)]
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_learn_commit(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(c): Ghost<Option<LogIdOf>>)
         requires Engine::learn_req(pre, *old(self), v, c),
         ensures
@@ -285,7 +287,7 @@ impl Engine {
                 assert(segment_ok(s, cst, Entry::Recv(rank(u, cv.node_id), m), sets, no_sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(moved), Ghost(Entry::Recv(rank(u, cv.node_id), m)), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.state.record_segment_if(Ghost(moved), Ghost(Entry::Recv(rank(u, cv.node_id), m)), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
         let ghost e2 = *self;
         proof {
             if moved { assert(replay(e2.state.glog()) == (LState { commit_index: n, conf_committed: cc1, ..s })); }
@@ -313,7 +315,7 @@ impl Engine {
     pub(crate) proof fn lemma_learn_post(pre: Engine, e1: Engine, e2: Engine, v: VoteOf, c: Option<LogIdOf>)
         requires
             Engine::learn_req(pre, e1, v, c),
-            e2 == (Engine { state: RaftState { gs: GhostState { log: e2.state.gs.log, ..e1.state.gs }, ..e1.state }, ..e1 }),
+            e2 == (Engine { state: RaftState { gs: GhostState { tl: e2.state.gs.tl, ..e1.state.gs }, ..e1.state }, ..e1 }),
             e2.state.log_ok(),
             fully_closed(e2.state.glog()),
             pre.state.glog().is_prefix_of(e2.state.glog()),

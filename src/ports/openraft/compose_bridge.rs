@@ -26,15 +26,20 @@ use crate::ports::openraft::coupling::read::local_read_seg;
 verus! {
 
 impl Engine {
-    /// [O5] At any handler boundary the Engine's ghost log is a certificate for the composition theorem: the cluster
-    /// size is the universe's, the initial configuration the node's constants' ([O8-4]; `initialize`'s membership,
-    /// K2), and this node's server index its rank.
+    /// [O5, O10-13] At any handler boundary the Engine's *certified* log (the closed tickets, `gcert`) is a
+    /// certificate for the composition theorem: the cluster size is the universe's, the initial configuration the
+    /// node's constants' ([O8-4]; `initialize`'s membership, K2), and this node's server index its rank. The
+    /// sequential view (`glog`) is one too, but the composition reads the certified logs: their sends are exactly
+    /// the messages the node sent.
     pub(crate) proof fn lemma_node_cert(&self)
         requires self.inv(),
         ensures
             self.state.gc() == cluster_c(self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
+            node_cert(self.state.gcert(), self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
             node_cert(self.state.glog(), self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
     {
+        crate::protocol::ghost_log_tickets_bridge::lemma_cert_log_ok::<crate::protocol::RaftOR::ghost_log::RaftOrP>(
+            crate::protocol::RaftOR::ghost_log::init_state(), self.state.gs.tl@.hist, self.state.gs.tl@.book, self.state.gc());
     }
 }
 
@@ -46,9 +51,9 @@ pub(crate) open spec fn cluster_ok(es: Seq<Engine>, u: Set<u64>, cfg0: Set<int>)
             es[i].inv() && es[i].state.universe() == u && rank(u, es[i].config.id) == i && es[i].state.gc().init_config == cfg0
 }
 
-/// [O5] The cluster's ghost logs.
+/// [O5, O10-13] The cluster's certified logs (the closed tickets of every node).
 pub(crate) open spec fn glogs(es: Seq<Engine>) -> Seq<Seq<Entry>> {
-    es.map_values(|e: Engine| e.state.glog())
+    es.map_values(|e: Engine| e.state.gcert())
 }
 
 /// [O5] Cluster safety for the openraft port: the distributed safety invariant holds after every step of every causal

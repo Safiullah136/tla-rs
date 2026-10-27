@@ -141,12 +141,13 @@ impl RaftState {
             cond ==> replay(old(self).glog()).role is Leader && old(self).gc().servers.contains(f) && 0 <= f <= u64::MAX
                 && 0 <= mi <= replay(old(self).glog()).log.len() && mi <= u64::MAX - 1,
         ensures
+            RaftState::raw_grows(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == if cond { ack_post(replay(old(self).glog()), f, mi) } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState {
-                log: self.gs.log,
+                tl: self.gs.tl,
                 match_g: Ghost(if cond { old(self).gs.match_g@.insert(f as u64, mi as u64) } else { old(self).gs.match_g@ }),
                 next_g: Ghost(if cond { old(self).gs.next_g@.insert(f as u64, u64_inc(mi as u64)) } else { old(self).gs.next_g@ }),
                 ..old(self).gs }, ..*old(self) }),
@@ -169,7 +170,7 @@ impl RaftState {
                 assert(segment_ok(s, c, opener, sets, no_sends, label));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.record_segment_if(Ghost(cond), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
         let ghost g0 = self.gs;
         self.gs.match_g = Ghost(if cond { g0.match_g@.insert(f as u64, mi as u64) } else { g0.match_g@ });
         self.gs.next_g = Ghost(if cond { g0.next_g@.insert(f as u64, u64_inc(mi as u64)) } else { g0.next_g@ });
@@ -182,11 +183,12 @@ impl RaftState {
             fully_closed(old(self).glog()),
             cond ==> LAdvanceCommitIndex(replay(old(self).glog()), LState { commit_index: n, conf_committed: cc, ..replay(old(self).glog()) }, old(self).gc(), n, Seq::<LRaftMessage>::empty()),
         ensures
+            RaftState::raw_grows(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == if cond { LState { commit_index: n, conf_committed: cc, ..replay(old(self).glog()) } } else { replay(old(self).glog()) },
-            *self == (RaftState { gs: GhostState { log: self.gs.log, ..old(self).gs }, ..*old(self) }),
+            *self == (RaftState { gs: GhostState { tl: self.gs.tl, ..old(self).gs }, ..*old(self) }),
     {
         let ghost s = replay(self.glog());
         let ghost c = self.gc();
@@ -204,7 +206,7 @@ impl RaftState {
                 assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
     }
 }
 
@@ -390,7 +392,7 @@ impl Engine {
                 && (!e0.state.gs.match_g@.contains_key(rank(e0.state.universe(), node) as u64)
                     || (e0.state.gs.match_g@[rank(e0.state.universe(), node) as u64] as int) < (log_id.unwrap().index as int))),
             e1.state == (RaftState { gs: GhostState {
-                log: e1.state.gs.log,
+                tl: e1.state.gs.tl,
                 match_g: Ghost(if rec { e0.state.gs.match_g@.insert(rank(e0.state.universe(), node) as u64, log_id.unwrap().index) } else { e0.state.gs.match_g@ }),
                 next_g: Ghost(if rec { e0.state.gs.next_g@.insert(rank(e0.state.universe(), node) as u64, u64_inc(log_id.unwrap().index)) } else { e0.state.gs.next_g@ }),
                 ..e0.state.gs }, ..e0.state }),
@@ -466,7 +468,7 @@ impl Engine {
             e1.state.log_ids == e0.state.log_ids, e1.state.vote == e0.state.vote,
             e1.state.snapshot_meta == e0.state.snapshot_meta, e1.state.purge_upto == e0.state.purge_upto,   // [O4-5]
             e1.state.io_state.log_progress == e0.state.io_state.log_progress,   // [O4-4 (d)]
-            e1.state.gs == (GhostState { log: e1.state.gs.log, sent_g: e1.state.gs.sent_g, ..e0.state.gs }),
+            e1.state.gs == (GhostState { tl: e1.state.gs.tl, sent_g: e1.state.gs.sent_g, ..e0.state.gs }),
             e1.state.io_state.apply_progress.accepted == if adv { Some(g) } else { e0.state.io_state.apply_progress.accepted },
             // [O4-4 (d)] the cluster commit: the greater of the old one and the leader's quorum value at its vote
             e1.state.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(e0.state.io_state.cluster_committed.value,
@@ -546,9 +548,11 @@ impl RaftState {
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
             forall|t: int| old(self).glog().len() <= t < self.glog().len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] self.glog()[t]),   // [O10-9]
+            RaftState::raw_grows(old(self), self),   // [O10-13]
+            old(self).gcert().is_prefix_of(self.gcert()),
             replay(self.glog()) == if n > replay(old(self).glog()).durable_len { LState { durable_len: n, ..replay(old(self).glog()) } } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState {
-                log: self.gs.log,
+                tl: self.gs.tl,
                 durable_g: Ghost(if n > replay(old(self).glog()).durable_len { n } else { old(self).gs.durable_g@ }),
                 ..old(self).gs }, ..*old(self) }),
     {
@@ -566,7 +570,7 @@ impl RaftState {
                 assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
             }
         }
-        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
         let ghost g0 = self.gs;
         self.gs.durable_g = Ghost(if cond { n } else { g0.durable_g@ });
     }
@@ -583,7 +587,7 @@ impl Engine {
             e1.leader.unwrap().progress.same_values(e0.leader.unwrap().progress),
             n <= replay(e0.state.glog()).log.len(),
             e1.state == (RaftState { gs: GhostState {
-                log: e1.state.gs.log,
+                tl: e1.state.gs.tl,
                 durable_g: Ghost(if n > replay(e0.state.glog()).durable_len { n } else { e0.state.gs.durable_g@ }),
                 ..e0.state.gs }, ..e0.state }),
             e1.state.log_ok(),

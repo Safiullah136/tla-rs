@@ -73,7 +73,7 @@ impl Engine {
             post.state.log_ok(),
             fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
-                log: post.state.gs.log,
+                tl: post.state.gs.tl,
                 voted_g: Ghost(true), voted_for_g: Ghost(self.state.gc().my_id), votes_g: Ghost(Set::<int>::empty().insert(self.state.gc().my_id)),
                 reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()), sent_g: Ghost(0int), accepted_g: Ghost(0int),
                 durable_g: Ghost(self.state.gs.log_g@.len() as int),
@@ -262,6 +262,8 @@ impl Engine {
     /// is `LGrantVote`, after an `LStepDown` to the request's term when that term is higher (raft-rs's two-step
     /// refinement of a grant at a higher term; the request is received again for the grant).
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(200)]
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_vote_req(&mut self, Ghost(pre): Ghost<Engine>, Ghost(req): Ghost<VoteRequest>, granted: bool)
         requires
             pre.inv(),
@@ -352,13 +354,13 @@ impl Engine {
         }
         let ghost l0 = self.state.glog();
         // the step down, when the request's term is higher
-        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(down_label));
+        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(down_label), Ghost(false));
         let ghost l1 = self.state.glog();
         // the grant
-        self.state.record_segment_if(Ghost(granted), Ghost(opener), Ghost(grant_sets), Ghost(grant_sends), Ghost(grant_label));
+        self.state.record_segment_if(Ghost(granted), Ghost(opener), Ghost(grant_sets), Ghost(grant_sends), Ghost(grant_label), Ghost(true));   // [O10-13] the reply waits for the io: owed by the ticket
         let ghost l2 = self.state.glog();
         // the refusal
-        self.state.record_segment_if(Ghost(!granted), Ghost(opener), Ghost(no_sets), Ghost(reject_sends), Ghost(reject_label));
+        self.state.record_segment_if(Ghost(!granted), Ghost(opener), Ghost(no_sets), Ghost(reject_sends), Ghost(reject_label), Ghost(true));   // [O10-13] the reply waits for the io: owed by the ticket
         // the spec's records
         let ghost g0 = self.state.gs;
         self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
@@ -464,7 +466,7 @@ impl Engine {
             // [O4-4] the new leader leads its own ballot: the candidate's
             assert(pre.state.vote.data.leader_id.node_id == pre.config.id) by { reveal(Engine::wf); reveal(Engine::candidate_wf); }
         }
-        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
         self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.next_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
@@ -545,7 +547,7 @@ impl Engine {
             assert(segment_ok(s, c, opener, sets, no_sends, label));
         }
         let ghost own = target == pre.config.id;
-        self.state.record_segment_if(Ghost(!own), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.state.record_segment_if(Ghost(!own), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(false));
         self.state.gs.votes_g = Ghost(if own { s.votes_granted } else { votes });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
@@ -646,7 +648,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label));
+        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(false));
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
@@ -759,7 +761,7 @@ impl Engine {
             lemma_send_one((0int, m));
             assert(segment_ok(s, c, Entry::Tick, no_sets, sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(no_sets), Ghost(sends), Ghost(label));
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(no_sets), Ghost(sends), Ghost(label), Ghost(false));
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -833,7 +835,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
-        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label));
+        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(false));
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
@@ -982,7 +984,7 @@ impl Engine {
             assert(t > s.current_term);
             assert(segment_ok(s, c, opener, down_sets, no_sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label));
+        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(false));
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(false);
         self.state.gs.voted_for_g = Ghost(0int);

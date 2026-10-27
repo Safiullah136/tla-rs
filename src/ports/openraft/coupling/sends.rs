@@ -191,7 +191,8 @@ pub open spec fn layer_ok(l: Seq<Entry>, c: LConstants) -> bool {
     &&& log_wf(l)
     &&& routed(l)
     &&& fully_closed(l)
-    &&& crate::ports::openraft::coupling::certs::certs_ok_of(c, l)   // [O10-9] every `Ready` mark carries a certificate
+    &&& crate::protocol::ghost_log_tickets_bridge::seq_disc::<crate::protocol::RaftOR::ghost_log::RaftOrP>(l)   // [O10-13] the shape the ticket layer reads segments back by
+    &&& crate::protocol::ghost_log_tickets_bridge::canonical::<crate::protocol::RaftOR::ghost_log::RaftOrP>(l)
 }
 
 pub proof fn lemma_sent_to_prefix(l1: Seq<Entry>, l2: Seq<Entry>, d: int, m: LRaftMessage)
@@ -777,14 +778,15 @@ impl RaftState {
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == (LState { sent_len: self.gs.sent_g@, ..replay(old(self).glog()) }),
             sends_ok(self.glog(), self.gc()),
-            *self == (RaftState { gs: GhostState { log: self.gs.log, sent_g: self.gs.sent_g, ..old(self).gs }, ..*old(self) }),
+            RaftState::raw_grows(old(self), self),   // [O10-13]
+            *self == (RaftState { gs: GhostState { tl: self.gs.tl, sent_g: self.gs.sent_g, ..old(self).gs }, ..*old(self) }),
     {
-        let ghost l = self.gs.log@;
+        let ghost l = self.glog();
         let ghost c = self.gs.c@;
         let ghost nsrv = self.gs.universe@.len() as int;
         proof { lemma_send_all(l, c, nsrv); }
         let ghost l2 = all_log(l, c, nsrv);
-        self.gs.log = Ghost(l2);
+        self.ghost_extend(Ghost(l2), Ghost(false));   // [O10-13] the streams send at the step: the sends are recorded now
         self.gs.sent_g = Ghost(replay(l2).sent_len);
     }
 }

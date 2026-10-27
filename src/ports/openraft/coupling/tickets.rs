@@ -26,9 +26,14 @@ use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel,
 use crate::protocol::ghost_log_core::is_opener;
 use crate::protocol::ghost_log_tickets::{Rec, Book, Ticket, CG, empty_book, pending, cert_groups, certified_from, raw_replay_from, raw_sends, select, range_ids, at, effs,
     lemma_pending_range, lemma_book_empty, lemma_log_refines_empty, lemma_range_ids_members, lemma_effs_push};
-use crate::protocol::ghost_log_tickets_bridge::{ticket_ok, cert_log, lemma_cert_log_ok, ticket_segment, ticket_open_group, ticket_add_sends, ticket_close_group,
+use crate::protocol::ghost_log_tickets_bridge::{ticket_ok, cert_log, lemma_cert_log_ok, lemma_cert_log_no_marks, lemma_cert_log_disc, lemma_append_segment_disc, lemma_canonical_append, ticket_segment, ticket_open_group, ticket_add_sends, ticket_close_group,
     set_entries, send_entries, seg_entries, increasing, lemma_swap_ok_of_order, lemma_range_ids_index, lemma_range_ids_increasing, lemma_select_index,
-    lemma_send_entries_index, lemma_set_entries_len, lemma_send_entries_len, lemma_increasing_concat};
+    lemma_send_entries_index, lemma_set_entries_len, lemma_send_entries_len, lemma_increasing_concat,
+    seq_disc, canonical, no_marks, opened, non_empty_segments, sets_of, send_pairs_of, lemma_first_segment, lemma_canonical_split,
+    lemma_set_entries_props, lemma_send_entries_props, lemma_group_is_concat};
+use crate::protocol::ghost_log_tickets::{group_shape_ok, trigger_of};
+use crate::protocol::ghost_log_core::{is_close, is_mark, log_inv_from};
+use crate::protocol::ghost_log_bind::sends_of;
 use crate::protocol::ghost_log_bind::lemma_sends_of_push;
 use crate::ports::openraft::coupling::segment::{segment, segment_ok, apply_sets, send_msgs, lemma_segment, lemma_prefix_refl, lemma_prefix_trans};
 use crate::ports::openraft::raft_state::IOId;
@@ -145,6 +150,8 @@ pub open spec fn tl_ok(tl: TLog, c: LConstants) -> bool {
     &&& positions_ok(tl)
     &&& below_ok(tl)
     &&& raw_state(tl) == replay(view(tl))
+    // the certified log's segments have the writes before the sends (what the builders' values are read back by)
+    &&& canonical::<RaftOrP>(cert(tl))
 }
 
 // ---------------------------------------------------------------
@@ -236,32 +243,42 @@ pub proof fn lemma_no_opens_pending(tl: TLog, c: LConstants)
 /// The sequential facts of the open prefixes: each open group is a closed segment on a closed,
 /// refining, well-formed, routed log.
 pub proof fn lemma_fold_ok(tl: TLog, c: LConstants, i: int)
-    requires ticket_ok::<RaftOrP>(init_state(), tl.hist, tl.book, c), groups_ok(tl, c), 0 <= i <= tl.opens.len(),
+    requires ticket_ok::<RaftOrP>(init_state(), tl.hist, tl.book, c), groups_ok(tl, c), canonical::<RaftOrP>(cert(tl)), 0 <= i <= tl.opens.len(),
     ensures ({
         let l = view_upto(tl, i);
         &&& log_inv(l, c) && log_wf(l) && routed(l) && fully_closed(l)
+        &&& seq_disc::<RaftOrP>(l) && canonical::<RaftOrP>(l)
         &&& cert(tl).is_prefix_of(l)
     }),
     decreases i,
 {
     lemma_cert_log_ok::<RaftOrP>(init_state(), tl.hist, tl.book, c);
+    lemma_cert_log_disc::<RaftOrP>(init_state(), tl.hist, tl.book, c);
     if i == 0 {
         assert(tl.opens.take(0) =~= Seq::<Ticket>::empty());
+        assert(view_upto(tl, 0) == cert(tl));
         lemma_prefix_refl(cert(tl));
+        assert(seq_disc::<RaftOrP>(cert(tl)));
+        assert(canonical::<RaftOrP>(cert(tl)));
     } else {
         lemma_fold_ok(tl, c, i - 1);
         let lp = view_upto(tl, i - 1);
         let o = open_at(tl, i - 1);
         lemma_fold_opens_take(cert(tl), tl.open, tl.opens, i - 1);
         assert(group_ok_at(tl, c, i - 1));
+        assert(seq_disc::<RaftOrP>(lp) && canonical::<RaftOrP>(lp));
         lemma_segment(lp, o.opener, o.sets, o.sends, o.label, c);
-        lemma_prefix_trans(cert(tl), lp, segment(lp, o.opener, o.sets, o.sends, o.label));
+        let l = segment(lp, o.opener, o.sets, o.sends, o.label);
+        assert(seq_disc::<RaftOrP>(l) && canonical::<RaftOrP>(l));
+        assert(view_upto(tl, i) == l);
+        lemma_prefix_trans(cert(tl), lp, l);
     }
 }
 
 pub proof fn lemma_view_ok(tl: TLog, c: LConstants)
     requires tl_ok(tl, c),
     ensures log_inv(view(tl), c), log_wf(view(tl)), routed(view(tl)), fully_closed(view(tl)), cert(tl).is_prefix_of(view(tl)),
+        seq_disc::<RaftOrP>(view(tl)), canonical::<RaftOrP>(view(tl)),
 {
     lemma_fold_ok(tl, c, tl.opens.len() as int);
     assert(tl.opens.take(tl.opens.len() as int) =~= tl.opens);
@@ -335,6 +352,17 @@ pub proof fn lemma_raw_sends_at(h: Seq<Rec<RaftOrP>>, i: int)
         assert(raw_sends::<RaftOrP>(h) == raw_sends::<RaftOrP>(p).push(m));
         assert(raw_sends::<RaftOrP>(h)[raw_sends::<RaftOrP>(p).len() as int] == m);
     }
+}
+
+/// The certified log stays canonical when a segment is appended to it.
+pub proof fn lemma_cert_canonical_append(tl: TLog, c: LConstants, opener: Entry, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel)
+    requires tl_ok(tl, c), is_opener::<RaftOrP>(opener),
+    ensures canonical::<RaftOrP>(segment(cert(tl), opener, sets, sends, label)),
+{
+    lemma_cert_log_ok::<RaftOrP>(init_state(), tl.hist, tl.book, c);
+    lemma_cert_log_no_marks::<RaftOrP>(init_state(), tl.hist, tl.book, c);
+    lemma_group_is_concat::<RaftOrP>(cert(tl), opener, sets, sends, label);
+    lemma_canonical_append::<RaftOrP>(cert(tl), opener, sets, sends, label);
 }
 
 /// The members of `set_ids(o)` and their count.
@@ -510,6 +538,7 @@ pub proof fn tl_group_now(tl: TLog, c: LConstants, opener: Entry, sets: Seq<(Log
     let r = TLog { hist: h2, book: b2, ..tl };
     assert(view(r) == cert(r));
     lemma_segment(cert(tl), opener, sets, sends, label, c);
+    lemma_cert_canonical_append(tl, c, opener, sets, sends, label);
     // the ledger's open tickets: none
     assert forall|t: Ticket| #[trigger] r.book.open(t) <==> r.opens.contains(t) by {
         if r.book.open(t) { assert(t != tl.book.next); assert(tl.book.open(t)); }
@@ -638,6 +667,7 @@ proof fn lemma_first_selection(tl: TLog, c: LConstants, h2: Seq<Rec<RaftOrP>>, b
             }
         }),
     ensures ({ let o = open_at(tl, 0); let t = tl.opens[0];
+        &&& b2.ids(t).len() == 1 + o.sets.len() + o.sends.len()
         &&& increasing(b2.ids(t))
         &&& select::<RaftOrP>(h2, b2.ids(t)) == seg_entries::<RaftOrP>(o.opener, o.sets, o.sends)
         &&& forall|k: int| 1 + o.sets.len() <= k < b2.ids(t).len() ==> at::<RaftOrP>(h2, #[trigger] b2.ids(t)[k]) is Send
@@ -661,6 +691,7 @@ proof fn lemma_first_selection(tl: TLog, c: LConstants, h2: Seq<Rec<RaftOrP>>, b
     if o.owed {
         let sids = range_ids(tl.hist.len() as int, o.sends.len() as int);
         lemma_range_ids_increasing(tl.hist.len() as int, o.sends.len() as int);
+        lemma_range_ids_members(tl.hist.len() as int, o.sends.len() as int, 0);
         assert forall|i: int, j: int| set_ids(o).contains(i) && sids.contains(j) implies i < j by {
             assert(tl.book.ids(t).contains(i));
             lemma_range_ids_members(tl.hist.len() as int, o.sends.len() as int, j);
@@ -744,6 +775,7 @@ pub proof fn tl_close_first(tl: TLog, c: LConstants) -> (r: TLog)
     let (h3, b3) = ticket_close_group::<RaftOrP>(init_state(), h2, b2, t, o.opener, o.sets, o.sends, o.label, c);
     let r = TLog { hist: h3, book: b3, opens: tl.opens.skip(1), open: tl.open };
     assert(cert(r) == segment(cert(tl), o.opener, o.sets, o.sends, o.label));
+    lemma_cert_canonical_append(tl, c, o.opener, o.sets, o.sends, o.label);
     // the clauses
     assert forall|u: Ticket| u != t implies (#[trigger] r.book.open(u) == tl.book.open(u)) by {}
     lemma_opens_ok_shift(tl, r);
@@ -851,6 +883,170 @@ pub proof fn tl_close_upto(tl: TLog, c: LConstants, n: int) -> (r: TLog)
         assert(cert(r) == view_upto(tl, n));
         assert forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]] 0 <= i < n && 0 <= k < open_at(tl, i).sends.len() implies raw_recorded(r, open_at(tl, i).sends[k].1) by {
             if i == 0 {} else { assert(open_at(r1, i - 1) == open_at(tl, i)); }
+        }
+        assert forall|k: int| 0 <= k < tl.hist.len() implies #[trigger] r.hist[k] == tl.hist[k] by { assert(r.hist[k] == r1.hist[k]); }
+        r
+    }
+}
+
+// ---------------------------------------------------------------
+// A closed sequential suffix, computed as a value, opened as tickets: one per segment
+// ---------------------------------------------------------------
+
+/// What the step lemmas establish of a log they compute: the sequential layer's facts and the
+/// shape the ticket layer reads segments back by.
+pub open spec fn layer_disc(l: Seq<Entry>, c: LConstants) -> bool {
+    &&& log_inv(l, c) && log_wf(l) && routed(l) && fully_closed(l)
+    &&& seq_disc::<RaftOrP>(l) && canonical::<RaftOrP>(l)
+}
+
+/// The first segment of `l2` past the view, read as (opener, writes, sends, label): it is its
+/// label's action from the raw state, and every send of it is among the sends read.
+#[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
+proof fn lemma_next_group(tl: TLog, c: LConstants, l2: Seq<Entry>) -> (r: (Entry, Seq<(LogField, LogValue)>, Seq<(int, LRaftMessage)>, ActionLabel))
+    requires tl_ok(tl, c), view(tl).is_prefix_of(l2), view(tl).len() < l2.len(), layer_disc(l2, c),
+    ensures ({
+        let (opener, sets, sends, label) = r;
+        let n = view(tl).len() as int;
+        let m = 1 + sets.len() as int + sends.len() as int;
+        &&& segment_ok(replay(view(tl)), c, opener, sets, sends, label)
+        &&& segment(view(tl), opener, sets, sends, label) == l2.take(n + m + 1)
+        &&& n + m + 1 <= l2.len()
+        &&& forall|k: int| n <= k < n + m + 1 && (#[trigger] l2[k]) is Send ==> send_msgs(sends).contains(l2[k]->Send_1)
+    }),
+{
+    reveal(seq_disc);
+    let l = view(tl);
+    let n = l.len() as int;
+    lemma_view_ok(tl, c);
+    assert(no_marks::<RaftOrP>(l)) by {
+        assert forall|k: int| 0 <= k < l.len() implies !is_mark::<RaftOrP>(#[trigger] l[k]) by { assert(l[k] == l2.take(n)[k]); assert(l2.take(n)[k] == l2[k]); }
+    }
+    let (es, label) = lemma_first_segment::<RaftOrP>(init_state(), l, l2, c);
+    let m = es.len() as int;
+    // the segment is canonical: no close inside, so no write after a send
+    assert forall|k: int| 1 <= k < es.len() implies (#[trigger] es[k]) is Set || es[k] is Send by {
+        match es[k] { Entry::Recv(..) => {}, Entry::Tick => {}, Entry::Set(..) => {}, Entry::Send(..) => {}, Entry::Close(_) => {}, Entry::Mark(_) => {} }
+    }
+    assert forall|i: int, j: int| 0 <= i < j < es.len() && (#[trigger] es[i]) is Send implies !((#[trigger] es[j]) is Set) by {
+        if es[j] is Set {
+            assert(l2[n + i] == es[i]);
+            assert(l2[n + j] == es[j]);
+            let k = choose|k: int| n + i < k < n + j && is_close::<RaftOrP>(#[trigger] l2[k]);
+            assert(l2[k] == es[k - n]);
+            assert(!is_close::<RaftOrP>(es[k - n]));
+        }
+    }
+    lemma_canonical_split::<RaftOrP>(es);
+    let opener = es[0];
+    let sets = sets_of::<RaftOrP>(es);
+    let sends = send_pairs_of::<RaftOrP>(es);
+    lemma_set_entries_len::<RaftOrP>(sets);
+    lemma_send_entries_len::<RaftOrP>(sends);
+    assert(m == 1 + sets.len() + sends.len());
+    // the action, in the group's terms
+    let s = replay(l);
+    lemma_set_entries_props::<RaftOrP>(s, opener, sets);
+    let l1 = seq![opener] + set_entries::<RaftOrP>(sets);
+    lemma_send_entries_props::<RaftOrP>(s, l1, sends);
+    assert(es =~= l1 + send_entries::<RaftOrP>(sends));
+    assert(crate::protocol::ghost_log_core::replay_from::<RaftOrP>(s, es) == apply_sets(s, sets));
+    assert(sends_of::<RaftOrP>(es) == send_msgs(sends));
+    assert(trigger_of::<RaftOrP>(es) == Option::Some(opener));
+    assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies crate::protocol::ghost_log_local::LocalInv::dst_ok(label, Option::Some(opener), sends[k].0) by {
+        let j = 1 + sets.len() as int + k;
+        lemma_send_entries_index::<RaftOrP>(sends, k);
+        assert(es[j] == Entry::Send(sends[k].0, sends[k].1));
+    }
+    assert(segment_ok(s, c, opener, sets, sends, label));
+    lemma_group_is_concat::<RaftOrP>(l, opener, sets, sends, label);
+    assert(segment(l, opener, sets, sends, label) == l2.take(n + m + 1));
+    // every send of the segment is among the sends read
+    lemma_send_msgs_len(sends);
+    assert forall|k: int| n <= k < n + m + 1 && (#[trigger] l2[k]) is Send implies send_msgs(sends).contains(l2[k]->Send_1) by {
+        assert(k - n < m) by { if k - n == m { assert(l2.take(n + m + 1)[k] == Entry::Close(label)); } }
+        assert(l2[k] == es[k - n]);
+        let j = k - n;
+        assert(j >= 1 + sets.len()) by {
+            if j == 0 { assert(is_opener::<RaftOrP>(es[0])); }
+            else if j < 1 + sets.len() { crate::protocol::ghost_log_tickets_bridge::lemma_set_entries_index::<RaftOrP>(sets, j - 1); assert(es[j] == l1[j]); }
+        }
+        let q = j - 1 - sets.len() as int;
+        lemma_send_entries_index::<RaftOrP>(sends, q);
+        assert(es[j] == Entry::Send(sends[q].0, sends[q].1));
+        lemma_send_msgs_member(sends, q);
+        assert(send_msgs(sends)[q] == l2[k]->Send_1);
+    }
+    (opener, sets, sends, label)
+}
+
+/// Open every segment of `l2` past the view as a ticket, in order, all with the same dependency
+/// and the same owing. The view becomes `l2`; nothing is certified.
+#[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
+pub proof fn tl_extend(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option<IOId>, owed: bool) -> (r: TLog)
+    requires tl_ok(tl, c), view(tl).is_prefix_of(l2), layer_disc(l2, c),
+    ensures
+        tl_ok(r, c), view(r) == l2, cert(r) == cert(tl), r.book.next >= tl.book.next,
+        tl.opens.len() <= r.opens.len(),
+        forall|i: int| 0 <= i < tl.opens.len() ==> #[trigger] r.opens[i] == tl.opens[i] && open_at(r, i) == open_at(tl, i),
+        forall|i: int| tl.opens.len() <= i < r.opens.len() ==> (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).owed == owed,
+        raw_state(r) == replay(l2),
+        forall|m: LRaftMessage| raw_recorded(tl, m) ==> raw_recorded(r, m),
+        forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==>
+            (if owed { exists|i: int| tl.opens.len() <= i < r.opens.len() && send_msgs((#[trigger] open_at(r, i)).sends).contains(l2[k]->Send_1) }
+             else { raw_recorded(r, l2[k]->Send_1) }),
+        forall|k: int| 0 <= k < tl.hist.len() ==> #[trigger] r.hist[k] == tl.hist[k],
+        tl.hist.len() <= r.hist.len(),
+    decreases l2.len() - view(tl).len(),
+{
+    let l = view(tl);
+    let n = l.len() as int;
+    if n == l2.len() {
+        assert(l2 =~= l);
+        tl
+    } else {
+        let (opener, sets, sends, label) = lemma_next_group(tl, c, l2);
+        let m = 1 + sets.len() as int + sends.len() as int;
+        let r1 = tl_group_open(tl, c, dep, owed, opener, sets, sends, label);
+        let t = tl.book.next;
+        let o = Open { dep, pos: tl.hist.len() as int, opener, sets, sends, owed, label };
+        assert(view(r1) == l2.take(n + m + 1));
+        assert(view(r1).is_prefix_of(l2)) by { assert(l2.take(n + m + 1).take(n + m + 1) =~= l2.take(n + m + 1)); }
+        assert(view(r1).len() == n + m + 1);
+        let r = tl_extend(r1, c, l2, dep, owed);
+        let n1 = tl.opens.len() as int;
+        assert forall|i: int| 0 <= i < tl.opens.len() implies #[trigger] r.opens[i] == tl.opens[i] && open_at(r, i) == open_at(tl, i) by {
+            assert(r1.opens[i] == tl.opens[i]);
+            assert(open_at(r1, i) == open_at(tl, i));
+        }
+        assert(open_at(r1, n1) == o);
+        assert(r1.opens[n1] == t);
+        assert forall|i: int| tl.opens.len() <= i < r.opens.len() implies (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).owed == owed by {
+            if i == n1 { assert(open_at(r, i) == open_at(r1, i)); }
+        }
+        assert(replay(view(r1)) == apply_sets(replay(l), sets));
+        assert forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send implies
+            (if owed { exists|i: int| tl.opens.len() <= i < r.opens.len() && send_msgs((#[trigger] open_at(r, i)).sends).contains(l2[k]->Send_1) }
+             else { raw_recorded(r, l2[k]->Send_1) }) by {
+            if k < n + m + 1 {
+                assert(send_msgs(sends).contains(l2[k]->Send_1));
+                let q = choose|q: int| 0 <= q < send_msgs(sends).len() && send_msgs(sends)[q] == l2[k]->Send_1;
+                lemma_send_msgs_len(sends);
+                if owed {
+                    assert(open_at(r, n1) == o);
+                    assert(send_msgs(open_at(r, n1).sends).contains(l2[k]->Send_1));
+                } else {
+                    assert(sends[q].1 == l2[k]->Send_1) by { lemma_send_msgs_member(sends, q); }
+                    assert(raw_recorded(r1, sends[q].1));
+                }
+            } else {
+                if owed {
+                    let i = choose|i: int| r1.opens.len() <= i < r.opens.len() && send_msgs((#[trigger] open_at(r, i)).sends).contains(l2[k]->Send_1);
+                    assert(tl.opens.len() <= i);
+                }
+            }
         }
         assert forall|k: int| 0 <= k < tl.hist.len() implies #[trigger] r.hist[k] == tl.hist[k] by { assert(r.hist[k] == r1.hist[k]); }
         r

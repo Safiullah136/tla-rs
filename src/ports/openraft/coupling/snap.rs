@@ -146,7 +146,7 @@ impl Engine {
             assert(install_stale(s, s, c, enc(u, r.term, r.node_id), seq![snap_stale_resp(s, c)]));
             assert(segment_ok(s, c, opener, sets, sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label));
+        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(true));   // [O10-13] the reply waits for the io: owed by the ticket
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -400,7 +400,7 @@ impl Engine {
                 let held = mid.state.log_ids.at_view(i) == Some(x);
                 &&& replay(post.state.glog()) == snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc)
                 &&& post.state.gs == (GhostState {
-                        log: post.state.gs.log,
+                        tl: post.state.gs.tl,
                         log_g: Ghost(if installed && !held { snap_prefix(sn) } else { mid.state.gs.log_g@ }),
                         durable_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).durable_len),
                         accepted_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).accepted),
@@ -506,7 +506,7 @@ impl Engine {
                 let held = mid.state.log_ids.at_view(i) == Some(x);
                 &&& replay(post.state.glog()) == snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc)
                 &&& post.state.gs == (GhostState {
-                        log: post.state.gs.log,
+                        tl: post.state.gs.tl,
                         log_g: Ghost(if installed && !held { snap_prefix(sn) } else { mid.state.gs.log_g@ }),
                         durable_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).durable_len),
                         accepted_g: Ghost(snap_post(s, mid.state.gc(), installed, held, i, snap_prefix(sn), cc).accepted),
@@ -626,7 +626,7 @@ impl Engine {
             crate::ports::openraft::coupling::vote::lemma_send_one((src, snap_resp(s, c, i)));
             assert(segment_ok(s, c, opener, sets, sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label));
+        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(false));
         let ghost g0 = self.state.gs;
         self.state.gs.log_g = Ghost(if installed && !held { p } else { g0.log_g@ });
         self.state.gs.durable_g = Ghost(snap_post(s, c, installed, held, i, p, cc).durable_len);

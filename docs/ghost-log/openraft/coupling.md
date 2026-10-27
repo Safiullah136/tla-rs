@@ -696,43 +696,59 @@ The 27 boundary rows of O3 (`port-audit.md` §10.2) are discharged here, each fr
 `coupled` and the spec invariants the composition gives, the S rows from the shadow log and the log-id
 agreement; the K rows stay host contracts. A row that cannot be discharged is recorded with its reason.
 
-## 3b. The proof in the paper's terms (O10-11, 2026-10-26)
+## 3b. The proof in the paper's terms (O10-13, 2026-10-26; the O10-11 text is in the branch `openraft-reflex`)
 
 Reflex §4 states a per-step obligation in three clauses. Here is where each lives in this port, step by step
-(a step = one Engine entry point or `RaftCore` method; every one `requires inv` and `ensures inv`, §3):
+(a step = one Engine entry point or `RaftCore` method; every one `requires inv` and `ensures inv`, §3). The
+ghost log is a *ticket history* (`coupling/tickets.rs`, library `protocol/ghost_log_tickets*.rs`): a record of
+every write and send in the order it happened (the raw history), a ledger of open tickets (one per step whose
+outputs the host still holds), and the certified log of the closed tickets. Three readings of it appear below:
+`view(tl)` (the certified log, then every open group as if closed; it replays to the raw state), `cert(tl)`
+(the certified log), `raw_recorded(tl, m)` (a `Send` of `m` in the raw history).
 
 | Clause | What it says | Where it is proved |
 |---|---|---|
-| **Couple** | after the step, `replay(glog) == α(eng)` (`coupled`), with the port's bookkeeping clauses that make α well defined (`log_ids_agree`, `gate_log`, `mem_ok`, ...) | the `ghost_*` operations of `coupling/*.rs` record the step's segments and re-establish `inv_g1` at the step's end; the lemmas `lemma_*_post`/`lemma_inv_*` per path |
-| **IOMatch** | every message the host will physically send was recorded as a `Send` of a closed segment, and every message consumed was recorded as the opener | inbound: the entry point's precondition names the request and the opener is `Recv` of its view (B/K rows 29, 32, 36, 47); outbound: `wire_ok` for `SendVote` (an invariant over the output queue), per-step postconditions for the replies (`handle_vote_req`: `vote_resp_view` recorded; `handle_append_entries`: `ae_reply_view` recorded, O10-10), and the leader's streams recorded eagerly (§2.7, K5) |
-| **LogRefines** | every closed segment is a spec step from the replay of the log before it (`log_inv`), the log is well formed and routed | `log_ok` (gstate.rs), kept by every recording operation through the library (`ghost_log_node`, `ghost_log_group`); the composition theorem (`RaftOR/ghost_log_compose.rs`, `compose_bridge.rs`) turns the nodes' logs into a spec behaviour |
+| **Couple** | after the step, `replay(glog) == α(eng)` (`coupled`) with the port's bookkeeping clauses that make α well defined (`log_ids_agree`, `gate_log`, `mem_ok`, ...); `glog` is the sequential view, which replays to the raw history's state (`tl_ok`), so this is a clause over what happened | the `ghost_*` operations of `coupling/*.rs` open the step's tickets (`record_segment_if`, `ghost_extend`) and re-establish `inv_g1` at the step's end; the lemmas `lemma_*_post`/`lemma_inv_*` per path |
+| **IOMatch** | every message the host physically sends was recorded as a `Send` *by the time it leaves*, and every message consumed was recorded as the opener | inbound: the entry point's precondition names the request and the opener is `Recv` of its view (B/K rows 29, 32, 36, 47); outbound, sent at the step (a refusal, a leader's streams, the vote request): `raw_recorded` at the step (`ghost_reject`, `ghost_send_all`, `ghost_campaign`); outbound, held by the host for an io's flush (the follower's append reply, the vote reply, the echo): `reply_bound(dep, m)` at the step (`append_entries`, `handle_append_entries`: raw-recorded already, or *owed* by the ticket on that io) and `released` at the flush report (`handle_local_io`: the owed sends of every ticket the io covers are raw-recorded now, where the host sends them). `wire_ok` (`SendVote`, over the view) stays as before |
+| **LogRefines** | every certified group is a spec step from the state the groups before it leave (`log_refines_from`), in the order the tickets opened; the view is a well-formed, routed, closed log too | `log_ok` (gstate.rs) = `tl_ok` (the library's `ticket_ok` + the port's ledger clauses) and the view's sequential facts, kept by every operation through `tickets.rs`; the composition theorem (`compose_bridge.rs`) reads the nodes' *certified* logs |
 
-Two things the paper's three clauses do not say, which this port adds. **The closing point is early
-certification with owed effects**: a step closes its segment when the code decides, not when its effects reach
-the world; the owed effects (the follower's reply, its durable prefix) are bound by IOMatch (the reply waits for
-`IOFlushed`) and by the certificates (§4). **Every step's end is a certificate** (`Ready` mark, O10-9): the fourth
-clause, which makes the owed durable writes sound across a crash.
+**The closing point is the flush report.** A step records its opener and writes when it runs; its sends when
+the host sends them (`Open.owed`: at the step, or at the flush report of the io the step depends on, `Open.dep`
+= the io the Engine has accepted by the step). The ticket closes when the host reports that io flushed
+(`ghost_settle`, in opening order, every leading ticket the io covers): the owed sends are recorded and pulled
+back into the group (the swap: a `Send` commutes with everything recorded after the group's writes,
+`ticket_close_group` under `swap_ok`), and the group is certified at the ticket's place. A step that depends on
+pending writes (a heartbeat behind an unflushed append, a commit learned, a vote) is a ticket behind it and
+closes at the same flush. The specification's order is the opening order; no ticket is re-validated. Nothing
+is certified before its io is durable, so the certified log is the durable prefix of the history by
+construction, and a restart resumes from it (§4). This is the paper's S4 rule, literally; O10-9's early
+certification with owed effects (branch `openraft-reflex`) is the other reading of the same code.
 
-## 4. Persistence (S8), as built (O10-9)
+## 4. Persistence (S8), as built (O10-13)
 
-raft-rs A11's certificates carry over through the library (`protocol/ghost_log_certs.rs`, instance
-`coupling/certs.rs`): a certificate is a closed, refining ghost log whose replay is a spec state, with the durable
-summary the host persists by then (the spec's term, grant and commit), the streams' sends and the view's
-configuration being its log's. **Marks.** A `Ready` mark closes every step (`Engine::mark_ready`, `marks.rs`),
-numbered by the io the Engine has accepted by then (a ghost counter in accept order); `handle_local_io` records
-`Persisted(n)` for a numbered io. openraft's io cursor is one monotone sequence over log and vote ios
-(`flushed ≤ submitted ≤ accepted`), so the `Ready` marks a `Persisted` covers are the steps whose claims the disk
-backs, and `durable_cert(glog)` is the honest restart point. **Honest and early.** A follower's step claims
-`durable_len := log.len()` at the accept (the spec's `LFollowerAppendEntries`), before the flush; a leader's
-`durable_len` advances at the flush report (`ghost_flush_to`, `LFlush`). **The restart** (`restart.rs`,
-K row 41 restated in §10): the host names the certificate it resumes from (the last one after which it held every
-recorded message: the step of the last flushed io for a follower or candidate, whose replies and vote requests
-wait for the flush; the crash state for a leader, whose streams send before its own flush) and the stored length;
-`ghost_restart` records `Ready(0)`/`Persisted(0)`, `LFlush` to the stored length, then `LRestart`, and the new
-incarnation's durable certificate is the one it resumed from. The resume-as-leader guard
-(`sent_len <= durable_len`, `new_commit == commit`) stays the finding rows 1 and 2 (F-O2). Two lossy windows stay
-host rows (roadmap §0.2 O10-9): a step whose vote io flushed but whose log io did not, and a conflicting append
-whose truncation flushed but whose entries did not.
+**No marks, no separate certificates.** The certified log *is* the durable point: a ticket closes only when
+the host reports its io flushed, so `cert(tl)` holds exactly the steps whose writes are on disk and whose
+outputs have left (the sends of a certified group are raw-recorded sends). openraft's io cursor is one monotone
+sequence over log and vote ios (`flushed ≤ submitted ≤ accepted`); `releasable(dep, flushed)` compares a
+ticket's io with the reported one. **Honest and early, still.** A follower's step claims
+`durable_len := log.len()` at the accept (the spec's `LFollowerAppendEntries`), before the flush; the claim is
+certified at the flush. A leader's `durable_len` advances at the flush report (`ghost_flush_to`, `LFlush`). The
+leader's streams send before its own flush, so its tickets carry their sends at the open (`owed = false`) and
+close at its flush: the same rule, no second regime.
+
+**The restart** (`restart.rs`, K row 41 restated in §10): the host hands in the crashed incarnation's ghost log
+`k0` and the io `io` its store holds flushed; the certificate is `restart_cert(k0, io)` = the certified log after
+settling `k0` up to `io` (the tickets that io released close; the rest are discarded with their unflushed
+writes). The row that makes this honest is explicit in `restart_ok`: **every message the crashed incarnation
+sent is in the certificate** (`raw_recorded(k0, m) ==> recorded(restart_cert, m)`). It fails, and the restart
+is excluded, exactly in the cases O10-9 kept as lossy windows: a reply that left at once (a conflict reject)
+behind an append whose io never flushed, and a leader's streams' messages sent before a flush that never came
+(the resume guard `sent_len <= durable_len`, finding rows 1 and 2, F-O2, remains). `ghost_restart` rebuilds a
+ticket history from the certificate (`tl_of_log`: `ticket_extend` from the empty history), records `LFlush`
+to the stored length and `LRestart`; nothing is flushed yet in the new incarnation, so those two are open
+tickets until its first flush report, and the certificate is a prefix of its certified log. The vote io id
+mismatch (the Engine accepts a committed vote's io as `Log(v, None)` while the host reports `Vote(v)`, finding
+(ii) of the roadmap) is untouched: a ticket on such an io closes with the next log io's report.
 
 ## 5. Order of the work
 
@@ -1379,7 +1395,7 @@ requires it. O4 ends with none.
 | B row 39 | the request's commit is a well-formed log id of a leader at most the request's vote's, lying in one log with this node's accepted log id; at a leader, so does its cluster commit (a committed id is in every later leader's log). F-O1 breaks it | carrier `handle_append_entries_request`, before `update_committed` |
 | B row 40 | a request at a vote at least this node's cluster commit's: its log ids lie in one log with the cluster commit's (at its index, the same id; below it, a leader at most its; above it, at least its), and where this node holds the request's prev, this log holds the cluster commit at or below it (a committed id is in every later leader's log; log matching below a common id) | with K row 36 (`cc_agree_at`, `cc_prev_at`, opaque) |
 | trusted std spec | `min(a, b)` is `b` when `a > b`, else `a` (std's documented result, as `max`) | `shims/verus_glue.rs`; `do_calculate_local_committed` |
-| K row 41 (restated O10-9, 2026-10-26) | the restart: the host names a certificate `k` of the crashed incarnation (a `Ready` mark's, or its crash state) after which it held every recorded message -- the step of the last flushed io for a follower or candidate (replies wait for `IOFlushed`, vote requests for `SaveVote`), the crash state for a leader -- and the stored log length `n`; the Engine rebuilt from storage holds `k`'s vote (its term and grant), `k`'s log to `n` (`durable_len ≤ n ≤ log.len()`: the port's `log_ids_agree`/`gate_log`/`log_mono`/`commit_in`/`snap_in` against that log), a committed id at most `k`'s commit (K13), the accepted io of the vote with no log id, no cluster commit, no role, nothing queued; the ghost state is read off `k` (`gs_of_cert`). Two lossy windows stay excluded: a step whose vote io flushed but whose log io did not, and a conflicting append whose truncation flushed but whose entries did not (roadmap §0.2 O10-9) | `ghost_restart(k, n)`, called by the host between rebuilding the Engine and `startup`; `restart.rs`, `certs.rs`, `marks.rs` |
+| K row 41 (restated O10-13, 2026-10-26) | the restart: the host hands in the crashed incarnation's ghost log `k0` and the io `io` its store holds flushed (`restart_cert(k0, io)` = the certified log after settling `k0` up to `io`) and the stored log length `n`; every message the crashed incarnation sent is in the certificate (the explicit exclusion of a reply sent at once behind an unflushed append, and of a leader's eager sends before a flush that never came); the certificate's streams' sends and its configuration read as a resume needs; the Engine rebuilt from storage holds the certificate's vote (its term and grant), its log to `n` (`durable_len ≤ n ≤ log.len()`: the port's `log_ids_agree`/`gate_log`/`log_mono`/`commit_in`/`snap_in` against that log), a committed id at most its commit (K13), the accepted io of the vote with no log id, nothing flushed, no cluster commit, no role, nothing queued; the ghost state is read off the certificate's view (`gs_of_view`) | `ghost_restart(k0, io, n)`, called by the host between rebuilding the Engine and `startup`; `restart.rs`, `tickets.rs` |
 | K7 (gate) | `enable_leader_restore` is on (the default) | `ghost_restart` |
 | K row 42 | the restart: the rebuilt membership has this node as a voter (static voters, as boundary row 30); a resumed vote is not `initialize`'s term-0 ballot (§7) | `ghost_restart` |
 | boundary row 30 (second site) | static voters: a new leader's quorum set has a configuration that is the universe (as at `new_candidate`) | `become_leader`, after `new_leader` (startup's restore) |

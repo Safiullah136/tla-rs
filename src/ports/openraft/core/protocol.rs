@@ -243,7 +243,6 @@ impl CoreProtocol
         proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(min_quorum_acked_at)); }   // [O4-7, K row 48] no clock entry is past the key (`now - 0`)
         self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(min_quorum_acked_at));   // [O4-7] LReadRequest
         self.reschedule_pending_read_check();
-        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     pub(super) fn change_membership(
@@ -282,7 +281,6 @@ impl CoreProtocol
             vec![payload],
             vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
         );
-        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Append a caller-built membership as one log entry, with no intermediate joint membership.
@@ -339,7 +337,6 @@ impl CoreProtocol
             vec![payload],
             vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
         );
-        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     /// Ensure the leader has committed a log entry proposed in its own term.
@@ -463,7 +460,6 @@ impl CoreProtocol
                         crate::ports::openraft::shims::verus_glue::respond(tx, Err(err.clone()));
                     }
                 }
-                self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
                 return None;
         }
         let ghost pre = self.engine;   // [O4]
@@ -480,7 +476,6 @@ impl CoreProtocol
             Some(x) => x,
             None => {
                 proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_wire_ok_frame(pre, self.engine); }   // [O4] nothing appended: the view is unchanged
-                self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
                 return None;
             }
         };
@@ -529,7 +524,6 @@ impl CoreProtocol
             }
         }
 
-        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
         Some(log_ids)
     }
 
@@ -548,7 +542,6 @@ impl CoreProtocol
                 emitter,
                 crate::ports::openraft::shims::verus_glue::now().display()
             );
-            self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return false;
         }
         // [O4-7, T3] the transfer check reads the leader before the handler borrow (Verus loses the Engine's fields
@@ -559,7 +552,6 @@ impl CoreProtocol
                 emitter,
                 crate::ports::openraft::shims::verus_glue::now().display()
             );
-            self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return false;
         }
         let mut lh = LeaderHandler {
@@ -571,7 +563,6 @@ impl CoreProtocol
 
         if !LeaderHandler::send_heartbeat(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, false) {
             proof { Engine::lemma_inv_out(pre, self.engine); }   // [O4-7] heartbeats are recorded eagerly (§2.7)
-            self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
             return false;
         }
         proof { Engine::lemma_inv_out(pre, self.engine); }   // [O4-7]
@@ -582,7 +573,6 @@ impl CoreProtocol
         }
 
         crate::ports::openraft::shims::tracing::debug!("{} triggered sending heartbeat", emitter);
-        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
         true
     }
 
@@ -667,7 +657,6 @@ impl CoreProtocol
         self.engine.state.update_committed(committed);
         self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)
         self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)
-        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
     }
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
@@ -800,7 +789,6 @@ impl CoreProtocol
             Notification::StateMachine { command_result } => self.handle_state_machine_result(command_result)?,
             Notification::PendingReadDeadlineReached => self.process_pending_reads(),
         };
-        self.engine.mark_ready();   // [O10-9] the step's end: a `Ready` mark
         Ok(())
     }
 
@@ -808,14 +796,20 @@ impl CoreProtocol
     fn handle_local_io(&mut self, io_id: IOId)
         requires self.engine.inv(), self.engine.state.has_room(),
         ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+            // [O10-13] IOMatch at the flush report: the owed sends of every leading ticket the flushed io covers are in
+            // the raw history now (the host releases the replies waiting on it)
+            forall|i: int, k: int| #![trigger crate::ports::openraft::coupling::tickets::open_at(old(self).engine.state.gs.tl@, i).sends[k]]
+                0 <= i < crate::ports::openraft::coupling::gstate::settle_count(old(self).engine.state.gs.tl@, self.engine.state.flushed_now())
+                && 0 <= k < crate::ports::openraft::coupling::tickets::open_at(old(self).engine.state.gs.tl@, i).sends.len()
+                ==> crate::ports::openraft::coupling::tickets::raw_recorded(self.engine.state.gs.tl@, crate::ports::openraft::coupling::tickets::open_at(old(self).engine.state.gs.tl@, i).sends[k].1),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let ghost pre = self.engine;   // [O4-7]
         self.engine.state.io_state.log_progress.try_flush(io_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
         proof { Engine::lemma_inv_io_flush(pre, self.engine); }   // [O4-7] the flushed io is no part of the invariant
-        let ghost flushed = self.engine;   // [O10-9]
-        self.engine.state.ghost_mark_persisted(Ghost(io_id));   // [O10-9] `Persisted(n)`: the certificates up to io `n` are durable
-        proof { Engine::lemma_inv_mark(flushed, self.engine); }
+        let ghost flushed = self.engine;   // [O10-13]
+        self.engine.state.ghost_settle();   // [O10-13] the flush report closes the tickets io `io_id` releases: their owed replies are recorded (the host sends them now) and their groups certified
+        proof { Engine::lemma_inv_same_view(flushed, self.engine); }
 
         match io_id {
             IOId::Log(log_io_id) => {

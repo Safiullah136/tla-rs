@@ -212,7 +212,8 @@ pub proof fn lemma_batch(l: Seq<Entry>, es: Seq<LLogEntry>, c: LConstants, jm: O
         fully_closed(cr_log(l, es)),
         replay(cr_log(l, es)) == cr_post(replay(l), es),
         l.is_prefix_of(cr_log(l, es)),
-        crate::ports::openraft::coupling::certs::certs_ok_of(c, l) ==> crate::ports::openraft::coupling::certs::certs_ok_of(c, cr_log(l, es)),   // [O10-9]
+        (crate::protocol::ghost_log_tickets_bridge::seq_disc::<crate::protocol::RaftOR::ghost_log::RaftOrP>(l) && crate::protocol::ghost_log_tickets_bridge::canonical::<crate::protocol::RaftOR::ghost_log::RaftOrP>(l)) ==>
+            (crate::protocol::ghost_log_tickets_bridge::seq_disc::<crate::protocol::RaftOR::ghost_log::RaftOrP>(cr_log(l, es)) && crate::protocol::ghost_log_tickets_bridge::canonical::<crate::protocol::RaftOR::ghost_log::RaftOrP>(cr_log(l, es))),   // [O10-13]
     decreases es.len(),
 {
     let s0 = replay(l);
@@ -267,15 +268,16 @@ impl RaftState {
             replay(self.glog()) == cr_post(replay(old(self).glog()), es),
             replay(self.glog()) == cr_closed(replay(old(self).glog()), es, jm),   // [O8-3d] the closed form (the callers read the role and the commit)
             old(self).glog().is_prefix_of(self.glog()),
+            RaftState::raw_grows(old(self), self),   // [O10-13]
             *self == (RaftState { gs: GhostState {
-                log: self.gs.log,
+                tl: self.gs.tl,
                 log_g: Ghost(old(self).gs.log_g@ + es),
                 accepted_g: Ghost(if es.len() == 0 { old(self).gs.accepted_g@ } else { (old(self).gs.log_g@.len() + es.len()) as int }),
                 ..old(self).gs }, ..*old(self) }),
     {
-        let ghost l = self.gs.log@;
+        let ghost l = self.glog();
         proof { lemma_batch(l, es, self.gc(), jm); lemma_cr_closed(replay(l), es, jm); }
-        self.gs.log = Ghost(cr_log(l, es));
+        self.ghost_extend(Ghost(cr_log(l, es)), Ghost(false));   // [O10-13] the batch sends nothing
         self.gs.log_g = Ghost(self.gs.log_g@ + es);
         self.gs.accepted_g = Ghost(if es.len() == 0 { self.gs.accepted_g@ } else { self.gs.log_g@.len() as int });
     }
@@ -378,7 +380,7 @@ impl Engine {
             fully_closed(post.state.glog()),
             replay(post.state.glog()) == (LState { sent_len: post.state.gs.sent_g@, ..cr_post(replay(self.state.glog()), es) }),
             self.state.glog().is_prefix_of(post.state.glog()),
-            post.state.gs == (GhostState { log: post.state.gs.log, log_g: Ghost(self.state.gs.log_g@ + es),
+            post.state.gs == (GhostState { tl: post.state.gs.tl, log_g: Ghost(self.state.gs.log_g@ + es),
                 accepted_g: Ghost(if es.len() == 0 { self.state.gs.accepted_g@ } else { (self.state.gs.log_g@.len() + es.len()) as int }),
                 sent_g: post.state.gs.sent_g, ..self.state.gs }),
             // the eager sends after the batch (§2.7)

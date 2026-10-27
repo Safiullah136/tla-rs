@@ -11,7 +11,7 @@ use crate::protocol::RaftOR::ghost_log::{
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::gstate::{GhostState, recorded, lemma_recorded_prefix, last_term};
 use crate::ports::openraft::engine::EngineOutput;
-use crate::ports::openraft::engine::Command;
+use crate::ports::openraft::engine::{Command, Condition};
 use crate::ports::openraft::raft::message::{VoteRequest, VoteResponse};
 use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf};
 use crate::ports::openraft::raft_state::RaftState;
@@ -1233,6 +1233,35 @@ impl Engine {
 
     /// [O4-7] The io progress beyond the accepted ids (what was submitted and flushed, the snapshot's) is no part of
     /// the invariant.
+    /// [O10-13] IOMatch for a queued reply under its condition: a reply the host sends at once is in the raw
+    /// history; one it holds for an io's flush is in the raw history or owed by a ticket on that io (recorded at
+    /// the flush report, where the host sends it); one held for another cursor (a snapshot) is recorded early.
+    pub(crate) open spec fn reply_bound_when(&self, when: Option<Condition>, m: LRaftMessage) -> bool {
+        match when {
+            None => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, m),
+            Some(Condition::IOFlushed { io_id }) => self.state.reply_bound(Some(io_id), m),
+            Some(_) => recorded(self.state.glog(), m),
+        }
+    }
+
+    /// [O10-13] A ghost-only change that keeps the view (a settle: tickets closed, nothing in the view moved)
+    /// keeps the invariant.
+    pub(crate) proof fn lemma_inv_same_view(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { state: RaftState { gs: GhostState { tl: post.state.gs.tl, ..pre.state.gs }, ..pre.state }, ..pre }),
+            post.state.log_ok(),
+            post.state.glog() == pre.state.glog(),
+        ensures
+            post.inv(),
+    {
+        Engine::lemma_wf_ghost_only(&pre, &post);
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_out_frame_refl(pre.output);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_wire_ok_frame(pre, post);
+    }
+
     pub(crate) proof fn lemma_inv_io_flush(pre: Engine, post: Engine)
         requires
             pre.inv(),
@@ -1424,28 +1453,22 @@ impl Engine {
         let ghost c = LConstants { servers, init_config: cfg0, my_id: rank(u, id), conf_eager: true };   // [S9] use-at-once; [O8-4] the initial configuration is given (K1), not every node
         self.state.gs.universe = Ghost(u);
         self.state.gs.c = Ghost(c);
+        let ghost sets = seq![(LogField::Config, LogValue::VIntSet(c.init_config))];
+        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
         proof {
             lemma_empty_log_refines(c);
             lemma_routed_empty();
-            crate::ports::openraft::coupling::certs::lemma_certs_empty(c);   // [O10-9]
+            crate::ports::openraft::coupling::tickets::lemma_tl_empty(c);   // [O10-13] the empty history
+            crate::ports::openraft::coupling::tickets::lemma_view_ok(self.state.gs.tl@, c);
             assert(replay(Seq::<Entry>::empty()) == init_state());
-            assert(fully_closed(Seq::<Entry>::empty())) by {
-                crate::protocol::RaftOR::ghost_log::lemma_fully_closed_props(Seq::<Entry>::empty());
-            }
+            assert(self.state.log_ok());
+            assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
+            crate::ports::openraft::coupling::segment::lemma_apply_sets_empty(init_state());
+            assert(crate::ports::openraft::coupling::segment::apply_sets(init_state(), sets) == (LState { config: c.init_config, ..init_state() }));
+            assert(LLoadConfig(init_state(), LState { config: c.init_config, ..init_state() }, c, Seq::<LRaftMessage>::empty()));
+            assert(crate::ports::openraft::coupling::segment::segment_ok(init_state(), c, Entry::Tick, sets, no_sends, ActionLabel::LoadConfig));
         }
-        self.state.open_tick();
-        self.state.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(c.init_config)));
-        proof {
-            let l = self.state.glog();
-            assert(seg_state(l) == init_state());
-            assert(replay(l) == (LState { config: c.init_config, ..init_state() }));
-            assert(seg_sends(l) == Seq::<LRaftMessage>::empty());
-            assert(LLoadConfig(init_state(), replay(l), c, seg_sends(l)));
-            assert(seg_dsts_ok(l, ActionLabel::LoadConfig)) by {
-                lemma_no_send_entries(l, last_boundary(l), l.len() as int);
-            }
-        }
-        self.state.close_seg(Ghost(ActionLabel::LoadConfig));
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(ActionLabel::LoadConfig), Ghost(false));
         proof {
             Engine::lemma_wf_ghost_only(old(self), self);
             assert(self.alpha() == replay(self.state.glog()));
