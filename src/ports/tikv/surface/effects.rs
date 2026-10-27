@@ -608,6 +608,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         let log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
                         let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
                                                     lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
+                            crate::ports::tikv::surface::compose_bridge::lemma_chain_premise_of_resolver(cfg, h, env, ks, ts.0 as int); // [C-2]
                             crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h, env, vn, ks, ts.0 as int);
                             lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
                             lemma_rollback_chain_view(vn, ks, ts, sR, oR);

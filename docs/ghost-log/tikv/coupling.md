@@ -1337,4 +1337,7 @@ host's atomic invariant now takes as a premise at the effect (`effect_disjoint`,
 is the proof's finding for this step: a rollback-resolve of transaction `t` at its primary, arrived before `t`'s own
 async prewrite lands, would roll back an async primary lock without a fence, and TiKV's `cleanup` on that path does
 not read `use_async_commit`; the client's order (`CheckTxnStatus` / `CheckSecondaryLocks` before a rollback-resolve,
-both after the prewrite's reply) is what excludes it — contract-level, as P1 and P2.
+both after the prewrite's reply) is what excludes it — contract-level, as P1 and P2. *[C-2, 2026-10-27] Proved on
+the client's side and withdrawn from the host: the resolver's arrival evidence at a primary is the abort authority
+or a fence (`resolver_abort_evidence_keys`), kept by every effect; `abort_action` takes the evidence and is
+`ResolveAbort` at the primary under the authority — client-model.md §6, host-contract.md §3.u.*

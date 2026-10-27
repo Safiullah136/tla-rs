@@ -1576,6 +1576,7 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         let ghost sch1 = rollback_sched(sch0, v0, ks, ts, sR, nk);
         proof {
             crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, sch0);
+            crate::ports::tikv::surface::compose_bridge::lemma_chain_premise_of_resolver(cfg, h0, env0, ks, ts.0 as int); // [C-2]
             crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h0, env0, v0, ks, ts.0 as int);
             lemma_rollback_chain_segments(cfg, 0, h0, v0, ks, ts, sR, oR, nk);
             lemma_rollback_chain_view(v0, ks, ts, sR, oR);

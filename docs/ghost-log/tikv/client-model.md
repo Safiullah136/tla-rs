@@ -12,7 +12,7 @@
 
 | premise | what TiKV assumed | the client code that is supposed to make it true |
 |---|---|---|
-| `effect_disjoint` (6c-2) | a rollback-resolve of `t` at its primary with bare `begun` evidence is not live while `t`'s async prewrite is in flight | `lock_resolver.go`: a resolve is issued only after `CheckTxnStatus` replied (`getTxnStatusFromLock`, rollback written by TiKV when the lock is missing and the TTL expired: `rollbackIfNotExist`) or, for an async primary, after `checkAllSecondaries` (the fence) — so a resolver's rollback always carries a record or a fence, never bare `begun` |
+| `effect_disjoint` (6c-2) — **discharged by C-2, §6** | a rollback-resolve of `t` at its primary with bare `begun` evidence is not live while `t`'s async prewrite is in flight | `lock_resolver.go`: a resolve is issued only after `CheckTxnStatus` replied (`getTxnStatusFromLock`, rollback written by TiKV when the lock is missing and the TTL expired: `rollbackIfNotExist`) or, for an async primary, after `checkAllSecondaries` (the fence) — so a resolver's rollback always carries a record or a fence, never bare `begun` |
 | P-GC1 (no prewrite / abort decision / fence of `t ≤ sp`) | the write path checks nothing | no check at all on writes; the instances' min-start-ts reports (`info.go: ReportMinStartTS`, 30 s, under the etcd session lease, lower limit `tidb_gc_max_wait_time`) clamp the safe point (`gc_worker.go: calcSafePointByMinStartTS`); `MaxTxnTimeUse` = 24 h after prewrite |
 | P-GC2 (no read `≤ sp`) | nothing | `kv.go: CheckVisibility` after every `Get` / `BatchGet` / scan RPC, fail-closed on a stale cache |
 | P-GC3 (no lock `≤ sp` when `sp` reaches TiKV) | nothing | `gc_worker.go: runGCJob`: `resolveLocks(sp)` over the whole keyspace before `uploadSafePointToPD` |
@@ -136,3 +136,65 @@ prewrite the spec cannot admit and the server cannot refuse. The cluster experim
 run 2026-10-27, gc.md §9) shows the consequence — the row is resurrected on v8.5.8 with default settings; the model
 shows the mechanism and that none of the client's own checks stand in the way. What would close it: a server-side safe-point check at prewrite (TiKV sees the safe
 point: `GcManager`'s copy), as #69833 proposes — that is the one guard the spec's `prewrite_ok` names.
+
+## 6. C-2, done 2026-10-27: `src/ports/tikv/client/lock_resolver.rs`, and the port's half
+
+**The claim.** Every rollback-resolve the client issues for a transaction `t` — a `ResolveLock` with
+`commit_version = 0`, at `t`'s primary or elsewhere — is issued with the store's abort authority for `t`
+(`CheckTxnStatus` wrote or found the rollback record) or a fence of `t` (`CheckSecondaryLocks` fenced a
+secondary or found the record) in hand. Never on bare `begun`. Verified: `theorem_resolver_evidence` (the
+`resolve` closure of `resolveLocks`: the cached-status route, the `CheckTxnStatus` route, the
+`checkAllSecondaries` route) and `theorem_batch_resolve_evidence` (the GC worker's `BatchResolveLocks`), with
+`cache_sound` kept by every route; `theorem_evidence_kept` says the evidence, once held, is held at every later
+history (the facts only grow). 8 items, 0 errors.
+
+**The port's half (the same step).** The resolver's arrival evidence at a primary was `begun ∧ (own async lock ⇒
+fenced)`, a clause an effect can falsify: the transaction's own late async prewrite installs the lock after the
+arrival. 6c-2 therefore assumed at every effect that an async prewrite in flight shares no transaction with a live
+command or a pending arrival (`effect_disjoint`). Now `resolver_abort_evidence_keys` and `resolve_evidence_at`
+ask, at the primary, `begun ∧ (abort_auth ∋ t ∨ fenced_at(t))` — what C-2 shows the client has — and the kept
+lemmas (`lemma_stable_kept`, `lemma_ready_kept`'s Lite arm, `lemma_resolve_evidence_frame`) need no clause on the
+locks: the authority is untouched by every effect (`log_frame`), the fences grow. The certificate side admits the
+new case: a rollback at the primary under the authority with the transaction's own async lock standing and no fence
+— `abort_action(cfg, k, t, ev)` is `ResolveAbort{t, primary}` there (the spec's guard: the authority and
+`aborted`, which `store_facts` gives from the authority), `AbortPrimary{t}` as before otherwise; `abort_ev` carries
+the authority as `decided_against` and claims the fence only without it; `lemma_abort_cert` certifies both; the
+chain lemmas take a weaker premise (`abort_chain_premise_keys`: at the primary, own async lock ⇒ fenced ∨
+authorized), which the resolver's evidence implies (`lemma_chain_premise_of_resolver`) and the client's rollback
+evidence implies over classic locks (`lemma_resolver_evidence_of_client`, as before); `run_wf` gains "an
+abort-authorized transaction never commits" (`lemma_no_decided_of_auth`: not decided either). `effect_disjoint` and
+the `assume` in `ghost_ctx_effect` are deleted; the manifest is 303 items. Verified: abort, compose_bridge, ready,
+effects, drivers, sched_store, sched_ghost — 224 items, 0 errors, no trigger notes.
+
+**What is taken from TiKV, listed in the file.** (i) `check_reply_sound`: a `CheckTxnStatus` reply with TTL 0,
+commit 0 and a rollback action means the store's abort authority holds `t`; one with a commit version means the
+commit authority. (ii) `sec_reply_sound`: a `CheckSecondaryLocks` reply with fewer locks than keys and no commit
+means a fence of `t` or the abort authority (TiKV wrote the rollback — `FenceSecondary` — or found a record a
+resolver or the client wrote under the authority or a fence; `t` is async-commit on this route, so never a
+cancelled transaction's). (iii) A reply with TTL 0 and commit 0 carries a rollback action (TiKV's reply shapes:
+`LockNotExistDoNothing` and `MinCommitTsPushed` come with a TTL). The port's `CheckTxnStatus` and
+`CheckSecondaryLocks` certificates are these facts' proofs on the server's side; the bridge from the port's reply
+binding to `Facts` is not written (a C-3-sized step).
+
+**The ledger (departures from the Go).**
+
+| | the Go | the model | why |
+|---|---|---|---|
+| L1 | `lr.mu.resolved` is an LRU of `ResolvedCacheSize` entries | `cache: Map<int, TxnStatus>` with no bound | forgetting an entry only costs a re-query; `cache_sound` is kept by forgetting |
+| L2 | `saveResolved` panics on an undetermined status or a differing existing entry | `save_resolved` keeps the existing entry, ignores an undetermined one | the panics are the Go's own assertions of what the model states |
+| L3 | `getTxnStatusFromLock` loops on `TxnNotFound` with backoff, flipping `rollbackIfNotExist` after the TTL; `primaryMismatch` for pessimistic locks | the loop's exit is one reply (`Some`) or the error path (`None`, nothing issued); the request flags are TiKV's business, the reply carries their effect | only the reply reaches a decision |
+| L4 | `addKeys` processes regions in arrival order; the first missing lock fixes `commitTs`, later ones must agree or error | a fold from the last region; a missing lock's `commit_ts` wins | equal under the agreement the Go enforces; the error path is not modelled |
+| L5 | `resolveAsyncCommitLock` resolves region by region (`resolveRegionLocks`), possibly asynchronously (`asyncResolveAll`) | one `Issue` over the secondaries and the primary | per-region splitting and the goroutine change neither the keys nor the commit timestamp |
+| L6 | `resolveLock` (non-lite) resolves the whole region and records it in `cleanRegions` | `keys` empty = the region's locks of `t`, found by TiKV | the evidence is per transaction |
+| L7 | pessimistic locks go to `resolvePessimisticLock` (`PessimisticRollback`); shared locks are an error | `None` | `PessimisticRollback` is not in the port's command set |
+| L8 | `BatchResolveLocks` collects a `txnInfos` map and sends one `ResolveLock` with it | per lock, one `Issue` with the transaction's status | the batch is the union |
+| L9 | TTL and timestamps are `uint64` | `int`; `ttl != 0` where the Go says `> 0` | no sign in the model |
+
+**What it decides.** `effect_disjoint` was not a bug: the client never resolves a primary by rollback on evidence
+weaker than the record or the fence, so the arrival evidence survives the transaction's own late prewrite, and the
+premise is gone from the host. The one route the plan flagged — a determined status from the resolver's cache
+(`getResolved`) feeding `resolveAsyncCommitLock` — is covered by `cache_sound`: a cached rolled-back status was
+read from a sound reply or verdict. Not covered: the commit side of the cache (a committed entry from
+`checkAllSecondaries` without a missing lock is the client's own `DecideAsync`, the environment's event — C-3's);
+a resolve of a transaction at or below the safe point (its fence collected, `GcFence`): the spec refuses it by
+`begun`'s safe-point clause, and TiKV finds no lock to roll back — out of C-2's claim.

@@ -419,16 +419,13 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
                     assert(fresh_at(s0, kid(c.resolve_keys@[j].0@), cts));
                 }
             } else {
-                // [T3b-4 step 2b-3] the resolver's evidence is kept: a fence stays, an async lock after was one before
+                // [T3b-4 step 2b-3] [C-2] the resolver's evidence is kept: the authority is untouched, a fence stays
                 assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
                     let k = kid((#[trigger] c.resolve_keys@[j]).0@);
-                    &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log1, k, t) ==> fenced_at(log1, t)))
+                    &&& (k == cfg.c[t].primary ==> begun(env, t) && (replay(log1).abort_auth.contains(t) || fenced_at(log1, t)))
                     &&& (k != cfg.c[t].primary ==> replay(log1).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log1, t))
                 }) by {
-                    let k = kid(c.resolve_keys@[j].0@);
                     if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
-                    // [T3b-6c-2] an async lock after was one before, or it is an async prewrite's own — not this transaction's
-                    if async_own_proj(log1, k, t) { assert(cmd_has_txn(x, t)); assert(!cmd_has_txn(e, t)); assert(async_own_proj(log0, k, t)); }
                 }
                 assert(resolver_abort_evidence_keys(cfg, log1, env, c.resolve_keys@, t));
             }

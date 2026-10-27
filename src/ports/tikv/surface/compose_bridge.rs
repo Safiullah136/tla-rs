@@ -92,6 +92,9 @@ pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
     // [T3b-4 step 2b-3] a fenced transaction never commits (`wf`): what keeps the resolver's rollback of an async primary
     // off a decided transaction
     &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==> !s.commits.dom().contains(p.0)
+    // [C-2] the abort authority is of an aborted transaction, which never commits (`authority_sound`, `wf`): what keeps the
+    // resolver's rollback of an async primary on the authority off a decided transaction
+    &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> !s.commits.dom().contains(t)
 }
 
 pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
@@ -109,6 +112,12 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
         assert(g.abort_auth.contains(t));
         assert(g.aborted.contains(t));
         assert(g.lower.dom().contains(t));
+    }
+    // [C-2] an authorized abort never commits
+    assert forall|t: int| #[trigger] replay(log).abort_auth.contains(t) implies !replay(log).commits.dom().contains(t) by {
+        assert(g.abort_auth.contains(t));
+        assert(g.aborted.contains(t));
+        if replay(log).commits.dom().contains(t) { assert(g.commits.dom().contains(t)); assert(!g.aborted.contains(t)); }
     }
     // [T2-4e] the installed values and the rollbacks' transactions
     let ds = run_state(cfg, log, env, sched);
@@ -360,11 +369,13 @@ pub proof fn lemma_ev_abort(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: 
         store_composed(cfg, log, env, sched), tx_known(cfg, t),
         // [T3b-4 step 2b-3] at the primary: begun, and under the fence if the transaction's own async lock stands there;
         // elsewhere the decision against it, or the fence
-        kid(kb) == cfg.c[t].primary ==> begun(env, t) && (crate::ports::tikv::surface::abort::async_own(v, kb, t) ==> fenced_at(log, t)),
+        // [C-2] or the store's abort authority (the resolver's: `CheckTxnStatus` wrote or found the rollback record)
+        kid(kb) == cfg.c[t].primary ==> begun(env, t) && (crate::ports::tikv::surface::abort::async_own(v, kb, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)),
         kid(kb) != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t),
-    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), abort_label(cfg, kid(kb), t, abort_ev(cfg, v, kb, t))),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), abort_label(cfg, kid(kb), t, abort_ev(cfg, log, v, kb, t))),
 {
     lemma_run_state(cfg, log, env, sched);
+    if replay(log).abort_auth.contains(t) { assert(global(cfg, run_state(cfg, log, env, sched)).abort_auth.contains(t)); } // [C-2]
     if fenced_at(log, t) {
         let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2));
         assert(global(cfg, run_state(cfg, log, env, sched)).fence.contains((t, k2)));
@@ -457,7 +468,7 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int)
-            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int)), // [T3b-4 step 2b-3]
+            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int) || replay(log).abort_auth.contains(start_ts.0 as int)), // [T3b-4 step 2b-3] [C-2] or the authority
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
             replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_at(log, start_ts.0 as int),
         0 <= j <= rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new),
@@ -468,11 +479,10 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
     let t = start_ts.0 as int;
     let k = kid(kb);
     lemma_env_cert(cfg, log, env, sched);
-    // [T3b-4 step 2b-3] the transaction's own async lock at its primary: fenced (the evidence), hence not decided
+    // [T3b-4 step 2b-3] the transaction's own async lock at its primary: fenced or authorized (the evidence), hence not decided
     if k == cfg.c[t].primary && crate::ports::tikv::surface::abort::async_own(v, kb, t) {
-        assert(fenced_at(log, t));
         lemma_run_wf(cfg, log, env, sched);
-        lemma_no_decided_of_fence(cfg, log, env, t);
+        if fenced_at(log, t) { lemma_no_decided_of_fence(cfg, log, env, t); } else { lemma_no_decided_of_auth(cfg, log, env, t); } // [C-2]
     }
     let norec = crate::ports::tikv::surface::abort::rb_norec(v, kb, start_ts, collapse_missing); // [T3b-5 step 3c (C)]
     let own = crate::ports::tikv::surface::abort::cu_own(v, kb, start_ts);
@@ -489,7 +499,7 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         // [T3b-5 step 3c (C)] the own lock at a secondary released without a record: the rollback's segment (its evidence),
         // then its entry's collapse (none)
         lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
-        let label1 = abort_label(cfg, k, t, abort_ev(cfg, v, kb, t));
+        let label1 = abort_label(cfg, k, t, abort_ev(cfg, log, v, kb, t));
         let la = action_seg(cfg, log, label1);
         assert(log_inv(cfg, 0, la) && fully_closed(la)); // the chain certified the pair's first segment
         lemma_ev_abort(cfg, log, env, sched, v, kb, t);
@@ -503,7 +513,7 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         assert(cleanup_sched(sched, 2) == sc1.push(0));
     } else if j == 1 {
         lemma_rollback_segments(cfg, 0, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, r, 1);
-        let label = abort_label(cfg, k, t, abort_ev(cfg, v, kb, t));
+        let label = abort_label(cfg, k, t, abort_ev(cfg, log, v, kb, t));
         assert(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1) == action_seg(cfg, log, label));
         lemma_ev_abort(cfg, log, env, sched, v, kb, t);
         lemma_store_segment(cfg, log, env, sched, label);
@@ -535,7 +545,7 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int)
-            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int)), // [T3b-4 step 2b-3]
+            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int) || replay(log).abort_auth.contains(start_ts.0 as int)), // [T3b-4 step 2b-3] [C-2]
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
             replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_at(log, start_ts.0 as int),
         0 <= j <= cu_stages(v, kb, start_ts, protect, old, new),
@@ -564,8 +574,8 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
-        // [T3b-4 step 2b-3] the resolver's evidence (the client's implies it)
-        resolver_abort_evidence_keys(cfg, log, env, keys, start_ts.0 as int),
+        // [T3b-4 step 2b-3] the chain's premise per key (the client's evidence implies it over classic locks, the resolver's always)
+        abort_chain_premise_keys(cfg, log, env, keys, start_ts.0 as int),
         0 <= j <= keys.len(),
     ensures store_composed(cfg, rollback_log(cfg, log, v, keys, start_ts, states, j), env, rollback_sched(sched, v, keys, start_ts, states, j)),
     decreases j,
@@ -604,9 +614,11 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
             assert(async_own_proj(log, k, t));
-            assert(fenced_at(log, t));
-            let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2));
-            assert(replay(l).fence.contains((t, k2)));
+            assert(fenced_at(log, t) || replay(log).abort_auth.contains(t)); // [C-2]
+            if fenced_at(log, t) {
+                let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2));
+                assert(replay(l).fence.contains((t, k2)));
+            }
         }
         if k != cfg.c[t].primary && fenced_at(log, t) {
             let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2));
@@ -632,11 +644,20 @@ pub open spec fn resolve_evidence_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>
         &&& begun(env, t) && commit_evidence_at(log, env, t, cts) // [T3b-4 step 2b]
         &&& (k != cfg.c[t].primary ==> authorized(log, t, cts))
     } else {
-        // [T3b-4 step 2b-3] at the primary: begun, and fenced if the transaction's own async lock stands there (the
-        // resolver's rollback of an async transaction follows its fence); elsewhere the decision against it, or the fence
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t)))
+        // [T3b-4 step 2b-3] [C-2] at the primary: begun, and the store's abort authority or a fence (the resolver's rollback
+        // follows `CheckTxnStatus`, which wrote or found the record, or `CheckSecondaryLocks`, which fenced — never bare
+        // `begun`: evidence that survives the transaction's own late async prewrite); elsewhere the decision against it, or the fence
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (replay(log).abort_auth.contains(t) || fenced_at(log, t)))
         &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
     }
+}
+
+/// [C-2] An abort-authorized transaction is neither committed nor decided (`run_wf`: the authority is of an aborted
+/// transaction, which never commits; a decision is a commit).
+pub proof fn lemma_no_decided_of_auth(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, t: int)
+    requires run_wf(log, env), replay(log).abort_auth.contains(t),
+    ensures !replay(log).commits.dom().contains(t), !replay(log).decided.dom().contains(t),
+{
 }
 
 /// [T3b-4 step 2b-3] A fenced transaction is neither committed nor decided: a fence says it never commits (`run_wf`), and
@@ -654,7 +675,7 @@ pub proof fn lemma_no_decided_of_fence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
 pub proof fn lemma_rollback_keys_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, keys: Seq<Key>, t: int)
     requires
         run_wf(log, env), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)), keys_hosted(cfg, 0, keys, t),
-        resolver_abort_evidence_keys(cfg, log, env, keys, t),
+        abort_chain_premise_keys(cfg, log, env, keys, t),
     ensures forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) == cfg.c[t].primary && crate::ports::tikv::surface::abort::async_own(v, keys[j2].0@, t) ==>
         !replay(log).decided.dom().contains(t),
 {
@@ -670,22 +691,45 @@ pub proof fn lemma_rollback_keys_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<E
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
         assert(async_own_proj(log, k, t));
-        assert(fenced_at(log, t));
-        lemma_no_decided_of_fence(cfg, log, env, t);
+        if fenced_at(log, t) { lemma_no_decided_of_fence(cfg, log, env, t); } else { lemma_no_decided_of_auth(cfg, log, env, t); } // [C-2]
     }
 }
 
-/// [T3b-4 step 2b-3] The client's rollback evidence over classic locks is the resolver's (no async lock of its own).
+/// [C-2] The chain's premise per key of a rollback: at the primary the transaction begun and — if its own async lock
+/// stands there — fenced or abort-authorized; elsewhere the decision against it or the fence. The client's evidence
+/// gives it over classic locks (`lemma_resolver_evidence_of_client`), the resolver's evidence always
+/// (`lemma_chain_premise_of_resolver`).
+pub open spec fn abort_chain_premise_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int) -> bool {
+    forall|j: int| 0 <= j < keys.len() ==> {
+        let k = kid((#[trigger] keys[j]).0@);
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)))
+        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
+    }
+}
+
+/// [C-2] The resolver's evidence implies the chain's premise.
+pub proof fn lemma_chain_premise_of_resolver(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int)
+    requires resolver_abort_evidence_keys(cfg, log, env, keys, t),
+    ensures abort_chain_premise_keys(cfg, log, env, keys, t),
+{
+    assert forall|j: int| 0 <= j < keys.len() implies ({
+        let k = kid((#[trigger] keys[j]).0@);
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)))
+        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
+    }) by {}
+}
+
+/// [T3b-4 step 2b-3] The client's rollback evidence over classic locks gives the chain's premise (no async lock of its own).
 pub proof fn lemma_resolver_evidence_of_client(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, keys: Seq<Key>, t: int)
     requires
         couple(cfg, 0, v, replay(log)), keys_hosted(cfg, 0, keys, t),
         abort_evidence_keys(cfg, log, env, keys, t),
         forall|j2: int| 0 <= j2 < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] keys[j2]).0@),
-    ensures resolver_abort_evidence_keys(cfg, log, env, keys, t),
+    ensures abort_chain_premise_keys(cfg, log, env, keys, t),
 {
     assert forall|j: int| 0 <= j < keys.len() implies ({
         let k = kid((#[trigger] keys[j]).0@);
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t)))
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)))
         &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
     }) by {
         let kb = keys[j].0@;
@@ -723,17 +767,17 @@ pub proof fn lemma_resolve_locks_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<E
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
         assert(async_own_proj(log, k, t));
-        assert(fenced_at(log, t));
-        lemma_no_decided_of_fence(cfg, log, env, t);
+        if fenced_at(log, t) { lemma_no_decided_of_fence(cfg, log, env, t); } else { lemma_no_decided_of_auth(cfg, log, env, t); } // [C-2]
     }
 }
 
 /// [T3b-4 step 2b-3] The resolver's rollback evidence per key (`ResolveLockLite` without a commit timestamp): as the
-/// client's `abort_evidence_keys`, with the fence admitted.
+/// client's `abort_evidence_keys`, with the fence admitted — [C-2] and at the primary the store's abort authority or the
+/// fence, never bare `begun` (the arrival evidence that survives the transaction's own late async prewrite).
 pub open spec fn resolver_abort_evidence_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int) -> bool {
     forall|j: int| 0 <= j < keys.len() ==> {
         let k = kid((#[trigger] keys[j]).0@);
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t)))
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (replay(log).abort_auth.contains(t) || fenced_at(log, t)))
         &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
     }
 }
@@ -744,11 +788,8 @@ pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq
         resolve_evidence(cfg, log0, env, key_locks, statuses, done),
         replay(log1).commit_auth == replay(log0).commit_auth, replay(log1).abort_auth == replay(log0).abort_auth,
         replay(log1).decided == replay(log0).decided, // [T3b-4 step 2b]
-        // [T3b-4 step 2b-3] the fences grow, no async lock of the resolved transactions appears ([T3b-6c-2] an async
-        // prewrite's new locks are its own transaction's: `mins_frame`)
+        // [T3b-4 step 2b-3] the fences grow ([C-2] the primary's evidence is the authority or the fence: no clause on the locks)
         forall|p: (int, int)| #[trigger] replay(log0).fence.contains(p) ==> replay(log1).fence.contains(p),
-        forall|j: int, k2: int| 0 <= j < done && #[trigger] async_own_proj(log1, k2, rl_txn(key_locks, j).0 as int) ==>
-            async_own_proj(log0, k2, rl_txn(key_locks, j).0 as int),
     ensures resolve_evidence(cfg, log1, env, key_locks, statuses, done),
 {
     assert forall|j: int| 0 <= j < done implies #[trigger] resolve_evidence_at(cfg, log1, env, key_locks, statuses, j) by {
@@ -758,9 +799,8 @@ pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq
         let k = kid(rl_key(key_locks, j));
         assert(authorized(log1, t, cts) == authorized(log0, t, cts));
         assert(decided_at(replay(log1), t, cts) == decided_at(replay(log0), t, cts));
-        // [T3b-4 step 2b-3] the fence evidence is kept: a fence stays, an async lock after was one before
+        // [T3b-4 step 2b-3] the fence evidence is kept: a fence stays
         if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
-        if async_own_proj(log1, k, t) { assert(async_own_proj(log1, k, rl_txn(key_locks, j).0 as int)); assert(async_own_proj(log0, k, t)); }
     }
 }
 
@@ -828,9 +868,11 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
                 assert(async_own_proj(log, k, tt));
-                assert(fenced_at(log, tt));
-                let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((tt, k2));
-                assert(replay(l).fence.contains((tt, k2)));
+                assert(fenced_at(log, tt) || replay(log).abort_auth.contains(tt)); // [C-2]
+                if fenced_at(log, tt) {
+                    let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((tt, k2));
+                    assert(replay(l).fence.contains((tt, k2)));
+                }
             }
             if k != cfg.c[tt].primary && fenced_at(log, tt) {
                 let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((tt, k2));

@@ -572,13 +572,15 @@ pub proof fn lemma_lock_marks_marked(v: MvccView, v_: MvccView, kb: Seq<u8>, t: 
     }
 }
 
-/// The action a rollback of `t` on `k` is: `AbortPrimary{t}` on `t`'s primary, `ResolveAbort{t, k}` elsewhere.
-pub open spec fn abort_action(cfg: TCfg, k: int, t: int) -> Action {
-    if k == cfg.c[t].primary { Action::AbortPrimary { txn: t } } else { Action::ResolveAbort { txn: t, key: k } }
+/// The action a rollback of `t` on `k` is: `AbortPrimary{t}` on `t`'s primary, `ResolveAbort{t, k}` elsewhere — [C-2] and
+/// on the primary too when the evidence is the decision against `t` (the store's abort authority: `t` is aborted
+/// already, the record re-written, the lock — async or not — released without a fence).
+pub open spec fn abort_action(cfg: TCfg, k: int, t: int, ev: Ev) -> Action {
+    if k == cfg.c[t].primary && !ev.decided_against { Action::AbortPrimary { txn: t } } else { Action::ResolveAbort { txn: t, key: k } }
 }
 
 pub open spec fn abort_label(cfg: TCfg, k: int, t: int, ev: Ev) -> TLabel {
-    TLabel { action: abort_action(cfg, k, t), ev }
+    TLabel { action: abort_action(cfg, k, t, ev), ev }
 }
 
 /// The view after the collapse of the rollback record at `(kb, c)`.
@@ -617,23 +619,24 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         mark is None && record && !unlock && marks(v, kb, t) && write_of(b).unwrap().write_type == WriteType::Rollback ==> !protected_write(write_of(b).unwrap()),
         // [T3b-4 step 2b-3] the transaction's own async lock at its primary is rolled back under the fence (the resolver) or
         // after the fallback (the client)
-        kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> ev.fenced || ev.not_all_mins,
-        kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> !s.decided.dom().contains(t), // (a fenced transaction is not decided; the chains derive it)
+        kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> ev.fenced || ev.not_all_mins || ev.decided_against, // [C-2] or the authority
+        kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> !s.decided.dom().contains(t), // (a fenced or authorized transaction is not decided; the chains derive it)
+        kid(kb) == cfg.c[t].primary && ev.decided_against ==> s.abort_auth.contains(t), // [C-2] the claim is the store's own field
     ensures
-        local_cert(cfg, i, s, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)), abort_label(cfg, kid(kb), t, ev)),
-        couple(cfg, i, abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t))),
-        store_facts(cfg, i, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t))),
+        local_cert(cfg, i, s, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)), abort_label(cfg, kid(kb), t, ev)),
+        couple(cfg, i, abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev))),
+        store_facts(cfg, i, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev))),
         view_ok(abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val)),
-        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).rollback == s.rollback.insert((t, kid(kb))),
-        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).installed == s.installed,
-        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).commits == s.commits,
-        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).commit_auth == s.commit_auth,
-        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).pushed == s.pushed,
-        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).abort_auth == s.abort_auth,
-        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t)).locks == (if unlock { s.locks.remove(kid(kb)) } else { s.locks }),
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).rollback == s.rollback.insert((t, kid(kb))),
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).installed == s.installed,
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).commits == s.commits,
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).commit_auth == s.commit_auth,
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).pushed == s.pushed,
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).abort_auth == s.abort_auth,
+        local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)).locks == (if unlock { s.locks.remove(kid(kb)) } else { s.locks }),
 {
     let k = kid(kb);
-    let a = abort_action(cfg, k, t);
+    let a = abort_action(cfg, k, t, ev);
     let s_ = local_apply(cfg, s, ev, a);
     let vm = mark_view_opt(v, kb, mark); // [T3b-5 step 3c-ii] the view with the mark, which the Couple does not see
     let v_ = abort_view(vm, kb, t, b, record, unlock, del_val);
@@ -685,15 +688,22 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             assert(false);
         }
         assert(!s.commits.dom().contains(t));
-        // [T3b-4 step 2b-3] an async-locked primary of the transaction: the evidence (fenced, or fallen back) admits its rollback
-        if s.mins.dom().contains(k) && s.locks.dom().contains(k) && s.locks[k] == t {
-            assert(lock_at(v, kb) is Some && lock_at(v, kof(k)).unwrap().use_async_commit);
-            assert(lock_txn(lock_at(v, kb).unwrap()) == t);
-            assert(async_own(v, kb, t));
-            assert(ev.fenced || ev.not_all_mins);
+        if ev.decided_against {
+            // [C-2] the authority: `t` is aborted at its own store (`store_facts`); the rollback is a `ResolveAbort` at the primary
+            assert(s.aborted.contains(t));
+            assert(a == Action::ResolveAbort { txn: t, key: k });
+            assert(local_guard(cfg, i, s, ev, a));
+        } else {
+            // [T3b-4 step 2b-3] an async-locked primary of the transaction: the evidence (fenced, or fallen back) admits its rollback
+            if s.mins.dom().contains(k) && s.locks.dom().contains(k) && s.locks[k] == t {
+                assert(lock_at(v, kb) is Some && lock_at(v, kof(k)).unwrap().use_async_commit);
+                assert(lock_txn(lock_at(v, kb).unwrap()) == t);
+                assert(async_own(v, kb, t));
+                assert(ev.fenced || ev.not_all_mins);
+            }
+            assert(ev.above_sp); // [GC] the evidence at the primary
+            assert(local_guard(cfg, i, s, ev, a));
         }
-        assert(ev.above_sp); // [GC] the evidence at the primary
-        assert(local_guard(cfg, i, s, ev, a));
     } else {
         assert(local_guard(cfg, i, s, ev, a));
     }
@@ -708,6 +718,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         assert(s_.locks == s.locks);
         assert(s_.lock_min == s.lock_min);
     }
+    if prim && ev.decided_against { assert(s_.aborted == s.aborted); assert(s.aborted.insert(t) =~= s.aborted); } // [C-2] already aborted: the same set
     if prim { assert(s_.aborted == s.aborted.insert(t)); } else { assert(s_.aborted == s.aborted); }
     // --- the view after: the lock, the record, the other positions
     assert forall|k2: int| k2 != k implies lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
@@ -1010,7 +1021,7 @@ pub proof fn lemma_abort_norec_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
     let v_ = abort_view(v, kb, t, b, false, true, del_val);
     let p = with_ts(kb, t);
     assert(kof(k) == kb);
-    assert(abort_action(cfg, k, t) == a1);
+    assert(abort_action(cfg, k, t, ev) == a1);
     assert(hosted(cfg, k) && home_of(cfg, k) == i);
     assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
     // --- the facts read, in the projection's terms
@@ -2688,8 +2699,12 @@ pub open spec fn async_own(v: MvccView, kb: Seq<u8>, t: int) -> bool {
 /// The evidence a rollback at `kb` carries: at the primary the transaction begun — and, [T3b-4 step 2b-3] when the
 /// primary's lock is the transaction's own async one, that it is fenced (the resolver's knowledge: a secondary's
 /// fence record); elsewhere the decision against it.
-pub open spec fn abort_ev(cfg: TCfg, v: MvccView, kb: Seq<u8>, t: int) -> Ev {
-    if kid(kb) == cfg.c[t].primary { Ev { begun: true, fenced: async_own(v, kb, t), above_sp: true, ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } } // [GC] at the primary: above the safe point (`begun`)
+/// [C-2] At the primary, the store's abort authority (`decided_against`: `CheckTxnStatus` wrote or found the rollback
+/// record — the resolver's evidence that survives the transaction's own late async prewrite) makes the rollback a
+/// `ResolveAbort`; the fence claim is made only without it.
+pub open spec fn abort_ev(cfg: TCfg, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, t: int) -> Ev {
+    let auth = replay(log).abort_auth.contains(t);
+    if kid(kb) == cfg.c[t].primary { Ev { begun: true, decided_against: auth, fenced: async_own(v, kb, t) && !auth, above_sp: true, ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } } // [GC] at the primary: above the safe point (`begun`)
 }
 
 /// The lock on `kb` is the transaction's own.
@@ -2781,7 +2796,7 @@ pub open spec fn rb_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, st
     let k = kid(kb);
     let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
     let norec = rb_norec(v, kb, start_ts, collapse_missing);
-    let la = action_seg(cfg, log, abort_label(cfg, k, t, abort_ev(cfg, v, kb, t)));
+    let la = action_seg(cfg, log, abort_label(cfg, k, t, abort_ev(cfg, log, v, kb, t)));
     let l1 = if norec && !cu_own(v, kb, start_ts) { action_seg(cfg, log, collapse_label(k, w.1.unwrap())) }
         else if norec { action_seg(cfg, la, collapse_label(k, t)) }
         else { la };
@@ -2924,13 +2939,13 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // first is the rollback's segment followed by its entry's collapse (the own lock) or the earlier rollback's
         // collapse alone (a missing lock)
         j >= 1 && !rb_norec(v, kb, start_ts, collapse_missing) ==> rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
-            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
         j >= 1 && rb_norec(v, kb, start_ts, collapse_missing) && cu_own(v, kb, start_ts) ==>
             rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
-            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
                 collapse_label(kid(kb), start_ts.0 as int))
-            && log_inv(cfg, i, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int))))
-            && fully_closed(action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int)))), // the pair's first segment certified
+            && log_inv(cfg, i, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))))
+            && fully_closed(action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int)))), // the pair's first segment certified
         j >= 1 && rb_norec(v, kb, start_ts, collapse_missing) && !cu_own(v, kb, start_ts) ==>
             rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
             == action_seg(cfg, log, collapse_label(kid(kb), rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new).1.unwrap())),
@@ -2946,7 +2961,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
     let record = !rolls_back(v, kb, t);
     let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
     let b = rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new);
-    let ev = abort_ev(cfg, v, kb, t);
+    let ev = abort_ev(cfg, log, v, kb, t);
     let norec = rb_norec(v, kb, start_ts, collapse_missing); // [T3b-5 step 3c (C)]
     assert(kof(k) == kb);
     lemma_lock_consistent_of(cfg, i, v, s, kb);
@@ -3008,7 +3023,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert forall|k2: int, c2: int| c2 != t && #[trigger] fresh_at(s, k2, c2) implies fresh_at(s2, k2, c2) by {}
     } else if j == 1 {
         assert(!norec);
-        let a = abort_action(cfg, k, t);
+        let a = abort_action(cfg, k, t, ev);
         let label = abort_label(cfg, k, t, ev);
         // the flags, from the outcome
         assert(own == (lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t)) by {
@@ -3188,9 +3203,9 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         // [T3b-5 step 3c (C)] the first stage's segments: the rollback's (with a record), the rollback's and its entry's
         // collapse (the own lock without a record), the earlier rollback's collapse (a missing lock without a record)
         j >= 1 && !rb_norec(v, kb, start_ts, !protect) ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
-            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
         j >= 1 && rb_norec(v, kb, start_ts, !protect) && cu_own(v, kb, start_ts) ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
-            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
                 collapse_label(kid(kb), start_ts.0 as int)),
         j >= 1 && rb_norec(v, kb, start_ts, !protect) && !cu_own(v, kb, start_ts) ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
             == action_seg(cfg, log, collapse_label(kid(kb), cu_witness(v, kb, start_ts, protect, old, new).1.unwrap())),

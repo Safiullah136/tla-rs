@@ -62,7 +62,7 @@ the verified interface each one meets. Everything the verifier takes on faith is
 | [T3b-4 step 2b; T3b-6] the async run's fence: the manager's token (read-paths.md). Every read pushes `max_ts` to its timestamp and checks the memory lock table before its snapshot, and the store keeps the fence token of every read it records; the async prewrite's minimum is above every recorded read at its data keys (`fenced`, off the key guards it hands the write) | `read_snapshot` takes the read's `Fence` (`cm_peek_key`, the lock found let through); the engine's `fenced(g)`: a trusted host contract (the manager's argument, `lemma_fence`, applied to the kept tokens); the premise "no read at a key of `t`" withdrawn; `drive_async_run` still requires a fresh run (no rollback or fence record at those keys) | `store.rs`, `drivers.rs`, `shims/concurrency_manager.rs` |
 | [T3b-6, P1] a stale read (`ctx.stale_read`) does not push `max_ts`; its timestamp is at or below the region's `safe_ts ≤ resolved_ts`, and the resolved-ts advancer pushes `max_ts` to its PD timestamp before advancing (`components/resolved_ts/src/advance.rs:124`, closed on failure) — the fence is the advancer's | outside the port's read gate (`pg_gate`: no stale reads); recorded, not proved (read-paths.md §1) | — |
 | [T3b-6c-1] a read's timestamp is the TSO's (`Snapshot{ts}` on the environment's log, `snapshotted`) and its key is hosted by the store: the environment's premises on the concurrent host's `read_snap`, like a command's arrival premises | `CHost::read_snap` requires `snapshotted(env, ts)` and `mine(cfg, 0, kid(key))` on the locked engine | `scheduler.rs` |
-| [T3b-6c-2] a client resolving an async-commit transaction's primary by rollback does so after the transaction's prewrite replied (`CheckTxnStatus` / `CheckSecondaryLocks` first: the fence): no resolver of `t` is live while `t`'s async prewrite is in flight | `effect_disjoint` assumed at the effect in `ghost_ctx_effect` (§3.u) | `sched_ghost.rs` |
+| [T3b-6c-2] ~~a client resolving an async-commit transaction's primary by rollback does so after the transaction's prewrite replied: no resolver of `t` is live while `t`'s async prewrite is in flight~~ — **withdrawn by C-2 (2026-10-27)**: the resolver's arrival evidence at a primary is the store's abort authority or a fence (client-model.md §6), which no effect takes away | ~~`effect_disjoint` assumed at the effect~~ (none) | — |
 | [T3b-6, P2] after a leader change the new leader serves no async-commit / 1PC prewrite until its `max_ts` is synced from PD (`max_ts_sync_status`, `commands/prewrite.rs:569` at the pin) | one store's manager in the port; a leader change is outside T3 (read-paths.md §1) | — |
 | [T3b-4 step 2b] the sequential host's commands are TSO-ticketed (`Host::arrive`, `theorem_host`): a decided timestamp may coincide with another transaction's commit timestamp, which the sequential host's kept-readiness argument (exclusion by timestamp) does not cover | `cmd_ticketed(env, cmd)` on arrival and in `host_inv`; the concurrent host (`CHost`) carries the stable part alone and takes decided commits (its evidence: `commit_evidence_at` = the ticket, or the decision with the primary's authority) | `ready.rs`, `scheduler.rs` |
 | a resolver carries each transaction's status read at its primary | `ResolveLockLite`'s / `ResolveLock`'s status (G11, G12): a commit timestamp above the start timestamp, or none | G11, G12 |
@@ -134,6 +134,17 @@ atomic invariant takes it as a premise at the effect (`effect_disjoint`: an asyn
 transaction with another live command or pending arrival; `sched_ghost.rs::ghost_ctx_effect`, an `assume`); the
 sequential host has it from `host_inv`'s `txns_disjoint`. Contract-level, as P1 and P2: not a TiKV bug, a
 dependency on the client's order, made explicit by the proof.
+
+**[C-2, 2026-10-27] The premise withdrawn.** The client's order is now a theorem (client-model.md §6,
+`lock_resolver.rs`): a rollback-resolve is issued only with the abort authority or a fence of its transaction. The
+port asks exactly that at the arrival (`resolver_abort_evidence_keys`, `resolve_evidence_at`: at the primary
+`begun ∧ (abort_auth ∋ t ∨ fenced_at(t))`, no clause on the locks), which every effect keeps — the authority is
+untouched by `log_frame`, the fences grow — so `lemma_stable_kept` needs no disjointness and `effect_disjoint` is
+gone, with its `assume`. The certificate admits the case the old clause excluded: a rollback at the primary under
+the authority with the transaction's own async lock standing is `ResolveAbort{t, primary}` (the spec's guard:
+the authority and `aborted`), not `AbortPrimary` (`abort_action` takes the evidence). TiKV's `cleanup` still
+does not read `use_async_commit` on that path; what makes it safe is that an abort-authorized transaction never
+commits (`run_wf`, from `authority_sound` and `wf`), so the async lock it releases is not a decided one.
 
 ### 3.w [T3b-5] The overlapped-rollback premise at the snapshot (until T3b-5 step 3)
 

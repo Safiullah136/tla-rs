@@ -261,7 +261,7 @@ evidence constructors set `above_sp`, and the bridge's `lemma_ev_*` discharge `e
 the environment events `Begin { t }` / `Snapshot { ts }` require `t` / `ts` above the safe point (the TSO's clock
 is: the safe point is behind the clock — the hosts' `env_begin` / `env_snapshot_ts` premises), and an advance past
 `t` takes the evidence from every command of `t` — which is what P-GC3 says never happens to a live one (GC-6: the
-host's premise on the advance, as `effect_disjoint` is on the async prewrite). Verified: the protocol layer and the
+host's premise on the advance, as `effect_disjoint` was on the async prewrite until C-2 discharged it). Verified: the protocol layer and the
 bridge 125/0 (`lemma_compose_*` for the five actions first try), the whole crate below.
 
 ## 9. The cluster experiment (2026-10-27): the lapse witness on a live cluster

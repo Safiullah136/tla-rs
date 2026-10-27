@@ -1417,3 +1417,18 @@ disjointness), `sched_ghost.rs` (the premise assumed at the effect), `scheduler.
 off the engine's `fenced` and call the fallback premise). The two premises and the reason they are premises:
 host-contract.md §3.u. The harness: scenario AG (async prewrites on the worker pool, reads racing them, one
 fallback), as coupling.md §4.34.
+
+### 4.69 [C-2] The resolver's evidence (2026-10-27)
+
+No port code change. Surface: `compose_bridge.rs` (`resolver_abort_evidence_keys` and `resolve_evidence_at` at the
+primary: the abort authority or the fence, no clause on the locks; `abort_chain_premise_keys` with
+`lemma_chain_premise_of_resolver`; `lemma_resolver_evidence_of_client` ensures the chain premise; `run_wf` gains
+the authority-never-commits clause, `lemma_no_decided_of_auth`; `lemma_ev_abort`, `lemma_rollback_log_composed`,
+`lemma_cleanup_log_composed`, `lemma_rollback_chain_composed`, `lemma_rollback_keys_premises`,
+`lemma_resolve_locks_premises`, `lemma_resolve_evidence_frame` and the two per-key chain sites take the weaker
+premise), `abort.rs` (`abort_action(cfg, k, t, ev)`: `ResolveAbort` at the primary under the authority;
+`abort_ev(cfg, log, v, kb, t)` with `decided_against` from the log's `abort_auth`; `lemma_abort_cert` certifies
+both primary cases), `ready.rs` (the Lite arm of `lemma_ready_kept`), `effects.rs` and `drivers.rs` (the resolver
+paths call `lemma_chain_premise_of_resolver`). Hosts, ours: `sched_store.rs` (`effect_disjoint` deleted,
+`lemma_store_ok_effect` and `lemma_stable_kept` without it), `sched_ghost.rs` (the `assume` gone). Manifest 304 → 303.
+The client model: `src/ports/tikv/client/lock_resolver.rs` (client-model.md §6, ledger L1–L9).
