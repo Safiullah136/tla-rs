@@ -180,7 +180,7 @@ fact (a `Send` of `m` in the raw history). The builders' values are read back as
 certified log, under the explicit row "every message the crashed incarnation sent is in that log"
 (finding (i)); the leader's lossy window is the same row. Residual early record: the snapshot-install reply
 (`Condition::Snapshot`, a cursor the ticket's io does not express) is recorded at the step. The vote reply's
-deferral lives in host code (`port_prelude.rs`), so its `owed` flag states the host's rule.
+deferral lives in host code (`port_prelude.rs`), so its `rel` (`IOId::new(vote)`) states the host's rule.
 
 | Step | Content |
 |---|---|
@@ -192,10 +192,11 @@ deferral lives in host code (`port_prelude.rs`), so its `owed` flag states the h
 | T6 | gate (pending), coupling.md §3b/§4 restated (done 2026-10-26), S4 note revised (below) |
 
 **S4 note, revised for O10-13 (2026-10-26; the tex is the user's).** What S4 should say, from the four cases and
-the two openraft branches: (1) *The closing point is where the host releases the step's outputs.* A step
-records its opener and writes when it runs and its sends when the host sends them; it opens a ticket on the io
-whose flush releases it and closes at that flush report, the owed sends recorded then and pulled back into the
-group (the swap rule: a `Send` commutes with every effect recorded after the group's writes; proved once, in
+the two openraft branches: (1) *Two moments, two ios.* A step records its opener and writes when it runs, and its sends when the host
+sends them: a ticket names the io whose flush *releases* its sends (`rel`, the host's reply condition) and the
+io whose flush *certifies* it (`dep`, the accepted io; monotone in opening order). A flush report records the
+sends of every ticket whose `rel` it covers and closes, in opening order, every ticket whose `dep` it covers,
+pulling the recorded sends back into the group (the swap rule: a `Send` commutes with every effect recorded after the group's writes; proved once, in
 the library, `ticket_close_group` under `swap_ok`). Steps that read the pending writes are later tickets and
 close at the same flush, in opening order, so no ticket is re-validated: insertion is an append. openraft's
 follower append is the instance (one message, k entries, k tickets, k replies owed; one physical reply, the

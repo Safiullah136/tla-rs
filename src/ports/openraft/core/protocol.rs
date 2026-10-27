@@ -800,7 +800,7 @@ impl CoreProtocol
             // covers are in the raw history now (the host releases the replies waiting on it), and no closable
             // ticket stays open (a follower's or candidate's; a leader's own flush runs its progress step after)
             RaftState::released(&old(self).engine.state, &self.engine.state),
-            old(self).engine.leader is None ==> self.engine.state.settled(),
+            old(self).engine.leader is None ==> self.engine.state.quiet(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let ghost pre = self.engine;   // [O4-7]

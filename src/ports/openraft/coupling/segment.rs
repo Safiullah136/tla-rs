@@ -178,6 +178,7 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
         forall|m: LRaftMessage| raw_recorded(tl, m) ==> raw_recorded(r, m),
         cert(tl).is_prefix_of(cert(r)),
         forall|i: int| 0 <= i < r.opens.len() ==> !crate::ports::openraft::coupling::tickets::releasable((#[trigger] open_at(r, i)).dep, flushed),
+        crate::ports::openraft::coupling::tickets::settled_now(r, flushed), crate::ports::openraft::coupling::tickets::released_now(r, flushed),
         hold is None ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(r, sends[k].1),
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(r, sends[k].1)
             || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == hold && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(sends[k].1)),

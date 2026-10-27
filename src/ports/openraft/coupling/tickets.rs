@@ -259,6 +259,17 @@ pub open spec fn below_ok(tl: TLog) -> bool {
     forall|k: int, i: int| 0 <= k < cert_groups::<RaftOrP>(tl.hist).len() && 0 <= i < tl.opens.len() ==> (#[trigger] cert_groups::<RaftOrP>(tl.hist)[k]).t < #[trigger] tl.opens[i]
 }
 
+/// Every open ticket whose release io the flushed io covers has its sends recorded: what a settle
+/// leaves, and what turns "owed on `rel`" + "`rel` flushed" into "raw-recorded".
+pub open spec fn released_now(tl: TLog, flushed: Option<IOId>) -> bool {
+    forall|i: int| 0 <= i < tl.opens.len() && releasable((#[trigger] open_at(tl, i)).rel, flushed) ==> open_at(tl, i).sent is Some
+}
+
+/// Nothing closable is open.
+pub open spec fn settled_now(tl: TLog, flushed: Option<IOId>) -> bool {
+    forall|i: int| 0 <= i < tl.opens.len() ==> !releasable((#[trigger] open_at(tl, i)).dep, flushed)
+}
+
 /// The dependencies are monotone in opening order: a flush report that covers a ticket's io covers
 /// every earlier ticket's, so the leading closable prefix is every closable ticket.
 pub open spec fn deps_mono(tl: TLog) -> bool {
