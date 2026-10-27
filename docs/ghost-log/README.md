@@ -1,5 +1,9 @@
 # Ghost-log refinement
 
+**Applying the method to a new Rust system:** start with the
+[step-by-step verification guide](verification-guide.md). It covers the reference examples,
+library reuse, preserving behavior during porting, reporting spec changes, building proofs, and human review.
+
 Ghost-log refinement is a method for proving that an existing implementation of a distributed protocol
 refines a hand-written TLA+-style specification, without rewriting the implementation for verification.
 We develop it in [Verus](https://github.com/verus-lang/verus) and apply it to two Raft implementations: a
@@ -224,11 +228,9 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | `method/` | `method/design.md` | The ghost-log method itself: motivation, the formal correspondence between log and spec, the interface contract, what it buys, what can be claimed, its limits | First |
 | | `method/failure-patterns.md` | Why direct refinement fails: eight classes of pattern, three ingredients (history / prophecy / mover), three machine-verified specimens | For the paper's motivation |
 | | `method/related-work.md` | Map of prior work and the net novelty statement | For the paper |
-| `theory/` | [theory/README.md](theory/README.md) | Existing theoretical contributions, evidence boundaries, and candidate rules for constructing abstract executions while preserving observable behavior (discussion notes, in Chinese) | For theory development |
-| | [theory/rule-based-refactoring.md](theory/rule-based-refactoring.md) | Candidate framework refactoring, evidence across case studies, potential benefits, review obligations, and comparative evaluation (2026-10-09, in Chinese) | For framework design and paper positioning |
+| `theory/` | [theory/README.md](theory/README.md) | Existing theoretical contributions, evidence boundaries, and candidate rules for constructing abstract executions while preserving observable behavior (research notes) | For theory development |
+| | [theory/rule-based-refactoring.md](theory/rule-based-refactoring.md) | Candidate framework refactoring, evidence across case studies, potential benefits, review obligations, and comparative evaluation (2026-10-09) | For framework design and paper positioning |
 | | [theory/log-abstraction.md](theory/log-abstraction.md) | What abstraction the ghost log is (a history variable with open segments and after-the-fact reduction), compared with ghost-state refinement (Bílý et al. 2021, 2025); levels of reuse and the idea of a protocol-generic ghost-log library | For positioning against related work |
-| | [theory/storyline.md](theory/storyline.md) | Working paper storyline (2026-10-13): refinement as an explanation of the implementation's state; why optimizations make the proof keep evidence of execution; the ghost log as that evidence; a running example (regrouping recent effects, compaction, recovery), what carries over, scope and evidence | For the paper's framing |
-| | [theory/storyline-zh.md](theory/storyline-zh.md), [evidence and scope](theory/storyline-zh-notes.md) | Chinese storyline: batching, snapshot and recovery as a common motivation for effect histories and reusable proof interfaces | For the paper's framing |
 | | [theory/library-audit.md](theory/library-audit.md) | The common library (eight modules, what each states once) and the four refactored instances by lines: spec and safety proof, protocol-side instance, implementation proof split into faithful / valid trace / composition, ordinary verification apart (2026-10-16) | For the cost figures |
 | | [theory/contract-framework.md](theory/contract-framework.md) | Target proof framework: coupling, exchange, segment and close contracts; invariant composition; batching, snapshot and recovery examples | For proof refactoring |
 | `spec/` | `spec/raft-spec.md` | The atomic Raft spec: action-by-action table against raft.tla, modeling choices, history of the three hardening rounds, architecture of the safety proof, gaps | Before reading the proof |
@@ -243,7 +245,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | | [raftrs/audit-surface.md](raftrs/audit-surface.md) | Generated (A16): every definition the raft-rs theorem's statement depends on, by category (views, scope, coupling, bindings, trusted contracts, structural, instance, library, spec), one row per item with file, line and doc comment | The reviewer's entry point |
 | | `raftrs/findings.md` | raft-rs defects flagged by the verifier and witnessed upstream (fit to share outside the project) | For outside readers |
 | | [raftrs/historical-bugs.md](raftrs/historical-bugs.md) | Survey of tikv/raft-rs's issue history (2026-10-01): which historical bugs a refinement proof flags (one protocol fix, one sentinel family, one host flag; the rest liveness or host misuse), and the five re-injection experiments E1–E5 | For the bug-hunting evaluation |
-| | [raftrs/audit-2026-09-30.md](raftrs/audit-2026-09-30.md) | Audit of proof contracts, feature coverage, host outputs and crash certificates, with runtime and mutation witnesses (in Chinese) | For the limits of the current proof claims |
+| | [raftrs/audit-2026-09-30.md](raftrs/audit-2026-09-30.md) | Audit of proof contracts, feature coverage, host outputs and crash certificates, with runtime and mutation witnesses | For the limits of the proof claims at the audited revisions |
 | `timely/` | [timely/roadmap.md](timely/roadmap.md) | The Timely line (started 2026-10-01, **closed 2026-10-08**: status and outcome in §0.1): claims, the spec ↔ code correspondence for `timely/src/progress/`, the gate and boundary rows G1–G8, the D0–D8 schedule, phase-1 deliverables and stop condition | Before working on the Timely case study |
 | | [timely/gate.md](timely/gate.md) | Generated (A16) from `src/ports/timely/surface/gate_schema.json`: the timestamp laws (`laws_hold`) clause by clause, with the configuration gate and `view_exact` named | What the theorem assumes of a timestamp type |
 | | [timely/audit-surface.md](timely/audit-surface.md) | Generated (A16): the Timely port's audit surface, same categories | The reviewer's entry point |

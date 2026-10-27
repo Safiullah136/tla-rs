@@ -920,7 +920,7 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
    `log_view` takes the compacted positions from the replay, then:
    - the `Storage` trait's contract has to cover only what the storage holds and its snapshot metadata;
    - `hist` goes;
-   - `../theory/storyline.md` §5.2 can say that raft-rs reads compacted entries from the replay.
+   - the proof can explain compacted entries through the replay.
 
    The change touches the trait that TiKV's host would implement (§4.1), so it is decided on its own, after
    step 2, with a spike.
@@ -966,8 +966,8 @@ and 45 (RSL); openraft's protocol-level contracts are at 19. Where the spec defi
 
    What this buys. The `Storage` trait, which TiKV's host would implement (§4.1), now models only what
    a store holds; a store need not carry (and the host need not prove) the entries it has discarded.
-   `../theory/storyline.md` §5.2 says that raft-rs reads compacted entries from the replay, which is
-   now literally what `log_view_over` does. The gate keeps the dummy position's term known as before.
+   `log_view_over` now reads compacted entries directly from the replay. The gate keeps the dummy
+   position's term known as before.
 
    Cost: the port ledger row H3 in `port-audit.md` §6.21 lists the proofs touched. The gate is green
    (2,668 items against 2,662; the trigger-note table empty); the five port modules (`raft`, `raw_node`,
@@ -1251,8 +1251,8 @@ caller, and the remaining width is what the function does.
 - a representation;
 - the reasoning about its own code, stated function by function.
 
-Its history is the log and nothing else, and everything else is proved once. That is the claim
-`../theory/storyline.md` needs.
+Its history is the log and nothing else; the common machinery is proved once. This is the reuse claim
+that the acceptance criteria above are intended to support.
 
 **The other case studies** (the same census, 2026-10-13). H carries over, and raft-rs goes first:
 - openraft: 11 of its 13 ghost fields are caches of the replay; `next_ctx_g` is a count over the log;
@@ -1381,8 +1381,8 @@ the decision points.
 implements them generically in Verus for a toy append service (76 items, five negative controls). A14's
 `ghost_log_core.rs` implements the same obligations for Raft under other names. A15 makes them one
 library, with Raft and the toy as its two instances, and shows the raft-rs proof is an instance without
-changing it. This is what `../theory/storyline.md` §4 and §6 need: the contracts an implementation proves
-against are the same for the toy and for raft-rs.
+changing it. The goal is to show that the toy and raft-rs can establish refinement through the same
+proof contracts.
 
 **Audit (2026-10-14): the framework against the raft-rs proof.**
 
@@ -1424,8 +1424,8 @@ group-commit experiment take the one without exchange, where each record closes 
    bookkeeping facts the framework states and the core did not: `log_inv` is `LogInv` with one action per
    interval, and `close_seg` discharges `Close`. Record the mapping table above in `coupling.md`.
 4. **Docs.** `contract-framework.md` §8 points at the core instead of the example's own framework; the
-   framework gains the mark record kind and says which conditions live in `I(H)` for Raft;
-   `storyline.md` §4 names the contracts by the framework's names.
+   framework gains the mark record kind and says which conditions live in `I(H)` for Raft.
+   Use the framework's contract names consistently in the method description.
 
 **Progress (2026-10-14).**
 - Step 1: the core has `enabled` (a `LogProtocol` member) and `valid`, `replay_from`/`valid_from` and
@@ -1450,8 +1450,8 @@ group-commit experiment take the one without exchange, where each record closes 
   lemma, since the core's `log_inv` is the framework's `LogInv` in the one-action form by definition.
 - Step 4 (in the main checkout, `docs/ghost-log/theory/`): `contract-framework.md` lists the mark record
   kind among its objects, says its `Tau` segments are marks in the core, and points its §8 asset table at
-  the core, the toy on it and Raft as the other instance; `storyline.md` §4 names the three stages by the
-  framework's contracts and the one library both instances share.
+  the core, the toy on it and Raft as the other instance. The method description uses the framework's
+  contract names and identifies the library shared by both instances.
 
 Steps 1–3 are commit `9d6ebb49` (2026-10-14).
 

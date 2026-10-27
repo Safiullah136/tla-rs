@@ -1,6 +1,6 @@
 # Human Bottlenecks in LLM-Assisted Testing and Vulnerability Discovery
 
-Recorded and checked against the original sources on 2026-10-23. This document collects primary evidence for the paper's motivation and human auditability argument, alongside the [Chinese storyline](storyline-zh.md) and [supporting evidence and scope](storyline-zh-notes.md). All figures refer to the dates and versions stated by their sources, not subsequent developments.
+Recorded and checked against the original sources on 2026-10-23. This document collects primary evidence for the paper's motivation and human auditability argument. The [contract framework](contract-framework.md) defines the proof interfaces, and the [verification guide](../verification-guide.md) explains how to organize the human review. All figures refer to the dates and versions stated by their sources, not subsequent developments.
 
 ## 1. Supported claims
 
@@ -340,7 +340,7 @@ Concise version:
 
 This synthesis draws on [Anthropic's direct account][cvd], [curl's maintenance pressure][curl-pressure], and its [intake restrictions][curl-pause]. [PageBreak][pagebreak] adds an internal company account of substantial report volume after dynamic validation.
 
-For ghost log, the implication is that growing automated output calls for a clear account of what humans must ultimately review and how that work can be kept manageable. Our framework can organize stable review interfaces around the spec, implementation–log coupling, I/O bindings, trusted assumptions, and final guarantees. See the [proof framework](contract-framework.md) and [human audit discussion](storyline-zh-notes.md).
+For ghost log, the implication is that growing automated output calls for a clear account of what humans must ultimately review and how that work can be kept manageable. Our framework can organize stable review interfaces around the spec, implementation–log coupling, I/O bindings, trusted assumptions, and final guarantees. See the [proof framework](contract-framework.md) and the [verification guide's review process](../verification-guide.md#10-give-reviewers-a-single-starting-point).
 
 This is our design motivation drawn from the evidence. The external reports do not compare the human costs of testing and ghost-log verification, nor do they establish that ghost log has eliminated review bottlenecks. Those claims still require evidence from our own audit surface and case studies.
 

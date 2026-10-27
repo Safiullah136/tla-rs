@@ -1,7 +1,7 @@
 # What abstraction the ghost log is, compared with ghost-state refinement
 
 Recorded 2026-10-08, from a discussion with the project lead. It complements [README.md](README.md)
-(2026-09-29, in Chinese), which lists the existing evidence and the open theoretical questions; this note
+(2026-09-29), which lists the existing evidence and the open theoretical questions; this note
 places the log among known refinement techniques, compares it with the closest related work, and records
 an engineering idea (a protocol-generic ghost-log library) that follows from the comparison. Nothing here
 is a new proof. Claims about our artifacts point to the code; claims about the two papers point to their
@@ -839,8 +839,9 @@ Supports that survive, each needing evidence:
   the comparison in §9.4 supports it.
 - Whether the introduction keeps Figure 2 as a warm-up and adds O4′ and O5 (§9.6), or switches to a
   different example.
-- The working storyline that follows from this section is in [storyline.md](storyline.md) (2026-10-12):
-  keeping the evidence of execution in a history interface for flexible implementations.
+- The framing developed from this discussion is to retain execution evidence through a common history
+  interface for flexible implementations. The [contract framework](contract-framework.md) develops the
+  proof interfaces, and the [verification guide](../verification-guide.md) explains how to use them.
 
 ### 9.6 The introduction's group-commit example against direct refinement (2026-10-12)
 
