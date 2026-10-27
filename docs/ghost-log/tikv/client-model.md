@@ -93,3 +93,45 @@ Not planned: the compaction filter (GC-5; a paragraph in gc.md §2.2 says why it
 concurrent host (GC-6), 6c-3 (the verified store with fence tokens). The cluster experiment of gc.md §5 item 1
 (`scripts/exp/gc-lease/`) runs beside C-1 when a machine with TiUP or docker is at hand; its outcome decides
 whether the lapse witness is reported upstream as a new route to #69833.
+
+## 5. C-1, done 2026-10-27: `src/ports/tikv/client/gc_safe_point.rs`
+
+The translation is into spec functions (the decision procedures are read-only computations over state the client
+holds; a spec-level translation keeps the control flow and is what the theorems and the witness compose with).
+The ledger of departures from the Go:
+
+| | departure | why |
+|---|---|---|
+| L1 | physical time and TSO timestamps are one integer line (`now`, `lifeTime`, `GCMaxWaitTime`, the schema lease, `MaxTxnTimeUse` as offsets) | `oracle.GoTimeToTS` / `GetTimeFromTS` are monotone conversions; nothing in these procedures mixes the two lines except through them |
+| L2 | an instance's transactions are one set of start timestamps (the process list's `CurTxnStartTS` with DDL sessions skipped, the cursors', the internal sessions', the recent info schema TS — `ReportMinStartTS` folds all four the same way) | one loop over four sources, the same test on each |
+| L3 | `storeMinStartTS` without a live session does not write (`PutKVToEtcd` with a dead lease fails; the Go logs the error) | the put's lease is the session's |
+| L4 | `calcGlobalMinStartTS` reads every entry as a number (unparsable entries are skipped with a warning in the Go) | no instance writes a non-number |
+| L5 | `Check`'s `isRelatedTablesChanged` is an input (`related_changed`), not translated | it is a DDL question; the witness has no DDL (`false`) |
+| L6 | `runGCJob` is the record's three writes; `resolveLocks`, `deleteRanges` and the cache wait are not modelled | `resolveLocks` is the hosts' side (the spec's `AdvanceSafePoint` guard); the rest is out of scope |
+| L7 | `reconnect` is `loadSchemaInLoop`'s `syncer.Done()` branch as one step: `Stop`, the syncer restart, `mustReload` (`Reset` on a full load, `Update` with the fresh lease grant), `Restart` at the reloaded version | the branch runs to completion before any session's commit is checked again |
+| L8 | `execute` is reduced to the order of its checks for a classic two-phase transaction: prewrite, commit timestamp, `checkSchemaValid`, the 24 h age check, commit; async commit / 1PC / pipelined branches dropped | the question is what stands before and after the prewrite |
+
+**What the verifier established.**
+
+- `theorem_report_protects` (P-GC1, conditional): while an instance's session holds, every transaction it runs
+  that is younger than `tidb_gc_max_wait_time` is above any safe point the worker computes — the entry is at
+  most the transaction's start, the global minimum at most the entry, the safe point at most the minimum less
+  one. The hypothesis is the protocol's: *the session holds*.
+- `theorem_lapse_witness`: with the session lapsed and the instance alive, a legal client execution — A reports
+  `t`, A's lease expires, B's round finds no entry and computes `now - lifeTime >= t`, publishes it (the spec's
+  `AdvanceSafePoint`, enabled: no lock stands), A reconnects (validator stopped, schema reloaded, validator
+  restarted at the unchanged version), A's committer runs `execute` — issues `Prewrite { t, k }` as its first
+  step, which the spec refuses (`prewrite_ok` requires `t > safe_point`); and the checks the committer runs after
+  a prewrite, the schema validator (`Succ`: no DDL, the lease just renewed; `Restart`'s `restartSchemaVer`
+  guard, written to abort stale write transactions, bites only when the schema version moved) and the 24 h age
+  limit, would have let the commit through. The server has no check (gc.md §3.4), and the port's hosts take
+  `begun(env, t)` — now false — as the prewrite's arrival premise: the obligation is unsatisfiable at exactly
+  this arrival.
+
+So, in the verifier's terms: TiKV's safety proof rests on P-GC1; the client's protocol establishes P-GC1 only
+while every instance's etcd session holds (and within the 24 h limit, pingcap/tidb#69833); a lapse during a live
+transaction — an instance partitioned from etcd but not from TiKV, or paused past the session TTL — produces a
+prewrite the spec cannot admit and the server cannot refuse. The cluster experiment (`scripts/exp/gc-lease/`)
+would show the consequence (a resurrected row); the model shows the mechanism and that none of the client's own
+checks stand in the way. What would close it: a server-side safe-point check at prewrite (TiKV sees the safe
+point: `GcManager`'s copy), as #69833 proposes — that is the one guard the spec's `prewrite_ok` names.

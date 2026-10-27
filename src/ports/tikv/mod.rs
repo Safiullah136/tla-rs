@@ -15,3 +15,4 @@ pub mod surface;
 pub mod txn_types;
 pub mod storage;
 pub mod server;   // [T9-subset] one callback type
+pub mod client;   // [C] the client side's model (docs/ghost-log/tikv/client-model.md)

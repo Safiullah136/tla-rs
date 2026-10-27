@@ -158,7 +158,10 @@ Ranked by the author's judgement after this survey; none witnessed.
    one — a lost update over a delete; (b) `t`'s own rollback record at its primary (written by a resolver that
    found it expired, step 1 of some round) is collected; `t`'s late prewrite of the primary then succeeds and `t`
    commits the primary while its secondaries were rolled back — a partial commit. Both need the instance's report to
-   be missing while the instance is alive: the lease, not a check, is the protection.
+   be missing while the instance is alive: the lease, not a check, is the protection. *2026-10-27: the mechanism
+   is now verifier-checked — client-model.md §5, `theorem_lapse_witness`: with the session lapsed, the client's
+   own procedures lead to a `Prewrite` the spec refuses and no check of the client's stops; the row-resurrection
+   consequence awaits the cluster experiment (`scripts/exp/gc-lease/`).*
 2. **The two safe points' order under failure.** Step 2 (etcd) precedes step 5 (PD) within one round, but the
    round can fail between them and be re-run; and TiKV's `GcManager` keeps the last PD value across TiDB GC-leader
    changes. Whether every path keeps "clients' ≥ TiKV's" is a protocol question across three components.
