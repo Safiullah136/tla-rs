@@ -1,0 +1,8 @@
+[2026/10/27 02:26:42.939 +00:00] [INFO] [gc_worker.rs:1258] ["initialize compaction filter to perform GC when necessary"] [thread_id=1]
+[2026/10/27 02:26:43.012 +00:00] [INFO] [gc_worker.rs:1320] ["compaction runner started"] [thread_id=1]
+[2026/10/27 02:39:53.455 +00:00] [INFO] [gc_manager.rs:465] ["gc_worker: auto gc starts"] [safe_point=470042041123078144] [thread_id=608]
+[2026/10/27 02:39:53.470 +00:00] [INFO] [gc_manager.rs:505] ["gc_worker: all regions task are scheduled"] [processed_regions=66] [thread_id=608]
+[2026/10/27 02:39:53.470 +00:00] [INFO] [gc_manager.rs:540] ["gc_worker: auto gc finishes"] [processed_regions=66] [thread_id=608]
+[2026/10/27 02:49:54.071 +00:00] [INFO] [gc_manager.rs:465] ["gc_worker: auto gc starts"] [safe_point=470042198448537600] [thread_id=608]
+[2026/10/27 02:49:54.082 +00:00] [INFO] [gc_manager.rs:505] ["gc_worker: all regions task are scheduled"] [processed_regions=66] [thread_id=608]
+[2026/10/27 02:49:54.082 +00:00] [INFO] [gc_manager.rs:540] ["gc_worker: auto gc finishes"] [processed_regions=66] [thread_id=608]

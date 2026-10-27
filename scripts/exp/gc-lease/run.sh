@@ -6,9 +6,11 @@
 # commits; A is frozen (SIGSTOP) for longer than its etcd session TTL, so its /tidb/server/minstartts entry
 # expires and the GC worker on B computes a safe point above A's start_ts; TiKV's legacy GC (compaction filter
 # disabled) collects the Delete and everything older, leaving k with no version; A is resumed and commits an
-# update of k. Correct behaviour: A's commit fails (a write conflict with B's delete, or a GC-too-early error).
+# insert of k (an optimistic INSERT is checked only at prewrite, so A's start_ts is its only conflict guard).
+# Correct behaviour: A's commit fails with a write conflict (B's delete is newer than A's start).
 # The bug: the commit succeeds and k is resurrected with A's value.
 #
+# Run 2026-10-27 on v8.5.8: the bug (README.md, results/2026-10-27-v8.5.8/).
 # Needs: `tiup` and `mysql` on PATH, ~2 GB free, ~30 minutes (GC's minimum life time and run interval are 10 min).
 # Usage: scripts/exp/gc-lease/run.sh [v8.5.8]
 set -u
@@ -43,9 +45,11 @@ mysql -h127.0.0.1 -P4000 -uroot -e "SET GLOBAL tidb_gc_life_time='10m'; SET GLOB
 sleep 20
 LEADER="$(sqlB "SELECT variable_value FROM mysql.tidb WHERE variable_name='tikv_gc_leader_desc'")"
 say "gc leader: $LEADER"
-case "$LEADER" in *"port:4001"*) PORT_B=4001; PORT_A=4000;; *) PORT_B=4000; PORT_A=4001;; esac
-PID_A="$(ss -lptn "sport = :$PORT_A" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)"
-[ -n "${PID_A:-}" ] || PID_A="$(pgrep -f "tidb-server.*-P $PORT_A" | head -1)"
+# the leader desc carries no port, only "pid:<n>": match it against the pid listening on 4000
+LEADER_PID="$(echo "$LEADER" | grep -o 'pid:[0-9]*' | cut -d: -f2)"
+PID_4000="$(ss -lptn 'sport = :4000' 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)"
+PID_4001="$(ss -lptn 'sport = :4001' 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)"
+if [ "$LEADER_PID" = "$PID_4001" ]; then PORT_B=4001; PORT_A=4000; PID_A="$PID_4000"; else PORT_B=4000; PORT_A=4001; PID_A="$PID_4001"; fi
 say "A = tidb on port $PORT_A (pid $PID_A), B = tidb on port $PORT_B (gc leader)"
 
 sqlB "CREATE DATABASE IF NOT EXISTS gcx; USE gcx; DROP TABLE IF EXISTS t; CREATE TABLE t (k INT PRIMARY KEY, v INT); INSERT INTO t VALUES (1, 100);"
@@ -53,14 +57,17 @@ sqlB "CREATE DATABASE IF NOT EXISTS gcx; USE gcx; DROP TABLE IF EXISTS t; CREATE
 # A's session: a long-lived mysql client fed through a FIFO
 FIFO="$OUT/a.fifo"; rm -f "$FIFO"; mkfifo "$FIFO"
 AOUT="$OUT/a.out"; : > "$AOUT"
-mysql -h127.0.0.1 -P"$PORT_A" -uroot --batch --skip-column-names -vvv gcx < "$FIFO" > "$AOUT" 2>&1 &
+# -n: flush after every query (stdout is a file, otherwise fully buffered until exit)
+mysql -h127.0.0.1 -P"$PORT_A" -uroot --batch --skip-column-names -n -vvv gcx < "$FIFO" > "$AOUT" 2>&1 &
 exec 3> "$FIFO"
 a() { echo "$1" >&3; sleep 2; }
 a "BEGIN OPTIMISTIC;"
-a "SELECT @@tidb_current_ts AS start_ts;"
 a "SELECT v FROM t WHERE k = 1;"
+a "SELECT @@tidb_current_ts AS start_ts;"
 sleep 2
 START_TS="$(grep -A2 'start_ts' "$AOUT" | grep -o '[0-9]\{15,\}' | head -1)"
+# fallback: B's view of A's open transaction (the status port of the playground's TiDB on 4000 is 10080, on 4001 10081)
+[ -n "$START_TS" ] || START_TS="$(sqlB "SELECT TxnStart FROM information_schema.cluster_processlist WHERE DB='gcx' AND INSTANCE LIKE '%:1008$((PORT_A-4000))'" | grep -o '([0-9]*)' | tr -d '()')"
 say "A: BEGIN at start_ts=$START_TS, read k=1 -> $(grep -B1 -A3 'SELECT v FROM t' "$AOUT" | tail -1)"
 
 say "B: DELETE k=1 (autocommit)"
@@ -71,6 +78,8 @@ say "A keeps its transaction open; the safe point must stay below A's start_ts w
 sleep 660
 SP="$(sqlB "SELECT variable_value FROM mysql.tidb WHERE variable_name='tikv_gc_safe_point'")"
 say "safe point after the first round: '$SP' (a time; A's start_ts $START_TS = $(sqlB "SELECT TIDB_PARSE_TSO($START_TS)"))"
+# the safe point is stored as "20060102-15:04:05.000 -0700" in the server's zone, TIDB_PARSE_TSO answers in the session's (the same)
+sp_passed() { sqlB "SELECT STR_TO_DATE(SUBSTRING_INDEX('$1',' ',1),'%Y%m%d-%H:%i:%s.%f') > TIDB_PARSE_TSO($START_TS)"; }
 
 say "freezing A (SIGSTOP $PID_A): its etcd session lapses, its min start ts entry expires"
 kill -STOP "$PID_A"
@@ -79,17 +88,21 @@ START_T="$(sqlB "SELECT TIDB_PARSE_TSO($START_TS)")"
 for i in $(seq 1 40); do
   sleep 30
   SP="$(sqlB "SELECT variable_value FROM mysql.tidb WHERE variable_name='tikv_gc_safe_point'")"
-  if [ "$(sqlB "SELECT '$SP' > '$START_T'")" = "1" ]; then say "safe point '$SP' passed A's start ($START_T)"; break; fi
+  if [ "$(sp_passed "$SP")" = "1" ]; then say "safe point '$SP' passed A's start ($START_T)"; break; fi
   [ "$i" = "40" ] && say "the safe point never passed A's start_ts within 20 min (A still protected?): '$SP'"
 done
-say "waiting 90 s for TiKV's GC manager to collect k's versions (legacy gc, poll 10 s)"
-sleep 90
+# TiDB tells PD the safe point 100 s after its round (gcSafePointCacheInterval), TiKV polls PD every 10 s
+say "waiting 150 s for TiKV's GC manager to collect k's versions (legacy gc)"
+sleep 150
 
 say "resuming A (SIGCONT) and letting it reconnect"
 kill -CONT "$PID_A"
 sleep 45
-a "UPDATE t SET v = 101 WHERE k = 1;"
-a "SELECT ROW_COUNT();"
+# the read path (a snapshot read at start_ts) is expected to be refused by the client's CheckVisibility; it is the
+# control. The write: an optimistic INSERT is not checked in place (tidb_constraint_check_in_place = OFF), so it
+# reaches TiKV only at prewrite, where the only check is for a write newer than start_ts.
+a "SELECT v FROM t WHERE k = 1;"
+a "INSERT INTO t VALUES (1, 101);"
 a "COMMIT;"
 sleep 5
 say "A's commit transcript:"; tail -20 "$AOUT" | tee -a "$LOG"

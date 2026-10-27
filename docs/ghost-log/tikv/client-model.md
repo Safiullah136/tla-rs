@@ -91,8 +91,9 @@ C-1 alone; `MaxTxnTimeUse` only bounds the damage (after prewrite, before commit
 
 Not planned: the compaction filter (GC-5; a paragraph in gc.md §2.2 says why it refines the action), GC in the
 concurrent host (GC-6), 6c-3 (the verified store with fence tokens). The cluster experiment of gc.md §5 item 1
-(`scripts/exp/gc-lease/`) runs beside C-1 when a machine with TiUP or docker is at hand; its outcome decides
-whether the lapse witness is reported upstream as a new route to #69833.
+(`scripts/exp/gc-lease/`) was run on 2026-10-27, after C-1, with TiUP on the proof machine once the user allowed it:
+the row is resurrected (gc.md §9). Whether the lapse route is reported upstream is the user's decision at the
+line's end.
 
 ## 5. C-1, done 2026-10-27: `src/ports/tikv/client/gc_safe_point.rs`
 
@@ -131,7 +132,7 @@ The ledger of departures from the Go:
 So, in the verifier's terms: TiKV's safety proof rests on P-GC1; the client's protocol establishes P-GC1 only
 while every instance's etcd session holds (and within the 24 h limit, pingcap/tidb#69833); a lapse during a live
 transaction — an instance partitioned from etcd but not from TiKV, or paused past the session TTL — produces a
-prewrite the spec cannot admit and the server cannot refuse. The cluster experiment (`scripts/exp/gc-lease/`)
-would show the consequence (a resurrected row); the model shows the mechanism and that none of the client's own
-checks stand in the way. What would close it: a server-side safe-point check at prewrite (TiKV sees the safe
+prewrite the spec cannot admit and the server cannot refuse. The cluster experiment (`scripts/exp/gc-lease/`,
+run 2026-10-27, gc.md §9) shows the consequence — the row is resurrected on v8.5.8 with default settings; the model
+shows the mechanism and that none of the client's own checks stand in the way. What would close it: a server-side safe-point check at prewrite (TiKV sees the safe
 point: `GcManager`'s copy), as #69833 proposes — that is the one guard the spec's `prewrite_ok` names.

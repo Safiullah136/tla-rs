@@ -161,7 +161,7 @@ Ranked by the author's judgement after this survey; none witnessed.
    be missing while the instance is alive: the lease, not a check, is the protection. *2026-10-27: the mechanism
    is now verifier-checked — client-model.md §5, `theorem_lapse_witness`: with the session lapsed, the client's
    own procedures lead to a `Prewrite` the spec refuses and no check of the client's stops; the row-resurrection
-   consequence awaits the cluster experiment (`scripts/exp/gc-lease/`).*
+   consequence was witnessed on a live v8.5.8 cluster the same day, §9: the row is resurrected.*
 2. **The two safe points' order under failure.** Step 2 (etcd) precedes step 5 (PD) within one round, but the
    round can fail between them and be re-run; and TiKV's `GcManager` keeps the last PD value across TiDB GC-leader
    changes. Whether every path keeps "clients' ≥ TiKV's" is a protocol question across three components.
@@ -263,3 +263,45 @@ is: the safe point is behind the clock — the hosts' `env_begin` / `env_snapsho
 `t` takes the evidence from every command of `t` — which is what P-GC3 says never happens to a live one (GC-6: the
 host's premise on the advance, as `effect_disjoint` is on the async prewrite). Verified: the protocol layer and the
 bridge 125/0 (`lemma_compose_*` for the five actions first try), the whole crate below.
+
+## 9. The cluster experiment (2026-10-27): the lapse witness on a live cluster
+
+`scripts/exp/gc-lease/run.sh v8.5.8` on the proof machine (TiUP playground: 1 PD, 1 TiKV with the write-CF
+compaction filter off, 2 TiDB; `tidb_gc_life_time` = `tidb_gc_run_interval` = 10 min, their minimum; everything
+else default). The transcript and the log excerpts are in `scripts/exp/gc-lease/results/2026-10-27-v8.5.8/`.
+
+| time (UTC) | who | what |
+|---|---|---|
+| 02:28:40.7 | A (TiDB on 4001) | `BEGIN OPTIMISTIC`; `SELECT v FROM t WHERE k = 1` → 100; start_ts 470042049432780803 |
+| 02:28:48 | B (TiDB on 4000, the GC leader) | `DELETE FROM t WHERE k = 1`, autocommit: its commit_ts is above A's start |
+| 02:38:09 | B | GC round: safe point 02:28:09 (= now − life time, 31 s below A's start; the min-start-ts clamp was not yet needed) |
+| 02:39:49 | — | `SIGSTOP` A: its etcd session (TTL 90 s) lapses, its `/tidb/server/minstartts/<id>` entry expires |
+| 02:48:09 | B | GC round: safe point **02:38:09**, above A's start, A's transaction open; `resolveLocks` finds nothing (A holds no lock yet) |
+| 02:49:49 | B | the safe point sent to PD (after the 100 s `gcSafePointCacheInterval` sleep) |
+| 02:49:52 | — | `SIGCONT` A. A logs `etcd-cli put kv failed … key=/tidb/server/minstartts/… value=470042049432780803 … requested lease not found` and `reload schema in loop, schema syncer need restart` (the `restartSchemaVer` path of client-model.md §5) |
+| 02:49:54 | TiKV | `gc_worker: auto gc starts [safe_point=470042198448537600]` (= 02:38:09), 66 regions: k's `Delete` and the older `Put` are collected |
+| 02:50:37 | A | `SELECT v FROM t WHERE k = 1` → 100 — answered from client-go's per-snapshot cache, no RPC (not a control; below) |
+| 02:50:39 | A | `INSERT INTO t VALUES (1, 101)` (the constraint check is lazy, so no read); `COMMIT` → OK, 0.03 s |
+| 02:50:48 | B | `SELECT * FROM t` → `(1, 101)` |
+
+**What it establishes.** A transaction that began before B's delete committed an insert of the deleted key after
+it. The correct outcome of A's prewrite was `WriteConflict` (B's `Delete` is newer than A's start); TiKV found no
+conflict because GC had removed the `Delete` — the row is resurrected. This is item 1(a) of §5 on default settings
+(the two 10-minute minimums and the compaction filter only change *when* the versions go, §2.2), and the route is
+the lease, not `tidb_gc_max_wait_time`: A was 21 minutes old, the 24 h limit nowhere near. In the spec's terms,
+`theorem_lapse_witness` (client-model.md §5) is the mechanism — a `Prewrite` of a transaction at or below the safe
+point, which `prewrite_ok` refuses and no client check stops — and this run is its consequence in the
+implementation: the refused action was executed, and `latest` (a reader above B's commit sees no version of k) is
+false for every reader after 02:50:39.
+
+**What it does not establish.** (i) Item 1(b), the partial commit over a collected rollback: not tried (A would
+have to prewrite its secondaries before the freeze, and the 02:48 round's resolver roll back its primary). (ii) The
+read control: the resumed `SELECT` was served from client-go's `KVSnapshot` cache (the key had been read in the same
+transaction), so it says nothing about `CheckVisibility`; a read of a different key would. (iii) `SIGSTOP` stands in
+for a partition from etcd; the mechanism (the lease expires while its holder lives) is the same, the operational
+likelihood is not measured here.
+
+**For a re-run.** TiKV saw the new safe point 105 s after B's round (the 100 s sleep before PD is told, then the
+10 s poll); the script's 90 s wait was short, and the run succeeded because A's resume and reconnection took
+another 45 s — the wait is now 150 s. With the compaction filter on, a compaction must precede A's commit
+(`tikv-ctl compact`); the script does not do that.
