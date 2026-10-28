@@ -798,6 +798,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         // the prewrite
         prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
         p.spec_prewriter(arbitrary()).secondary_keys is None, // [T3b-2] the classic driver: a classic request
+        !p.spec_prewriter(arbitrary()).try_one_pc, // [1PC-2] two-phase (the one-phase request has its own driver)
         forall|k: int| !(#[trigger] replay(old(e).log()).mins.dom().contains(k)), // [T3b-2] no async lock in the classic run
         prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
@@ -845,8 +846,9 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         e.complete(Ghost(h0), Ghost(sch0));
     } else {
         proof {
-            // [T3b-2] the classic request's certificate (the classic disjunct: no secondaries)
+            // [T3b-2] the classic request's certificate (the classic disjunct: no secondaries; [1PC-2] no 1PC either)
             assert(pp.secondary_keys is None);
+            assert(!pp.try_one_pc);
             assert(prewriter_cert(pp, v0, rpg));
             assert(wp.to_be_write.modifies@.len() > 0);
             assert(exists|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|

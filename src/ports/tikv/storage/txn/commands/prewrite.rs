@@ -23,6 +23,12 @@ use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::storage::kv::Modify;
 use crate::ports::tikv::storage::txn::actions::prewrite::{prewrite_step, prewrite_fits, lock_cost, lock_batch, lock_type_of,
     sec_bytes_opt, sec_bytes_arg, secs, lock_batch_async, too_large, prewrite_facts, prewrite_cost}; // [T3b-2]
+use crate::ports::tikv::storage::txn::actions::prewrite::{prewrite_step_1pc, value_batch, pending_1pc, lock_shape_1pc, long_value, value_cost}; // [1PC-2]
+use crate::ports::tikv::surface::codec::{write_of, axiom_write_bytes_len, axiom_lock_bytes_len, lock_bytes_len, short_len, rb_bytes, LOCK_BYTES_OVERHEAD, WRITE_BYTES_OVERHEAD}; // [1PC-2]
+use crate::ports::tikv::surface::couple::{commit_record, write_type_of_lock}; // [1PC-2]
+use crate::ports::tikv::surface::views::{write_matches, rb_marked}; // [1PC-2]
+use crate::ports::tikv::txn_types::Lock; // [1PC-2]
+use crate::ports::tikv::storage::kv::cf_size; // [1PC-2]
 use crate::ports::tikv::surface::codec::{lemma_sec_bytes_nonneg, enc_key, lock_of, sec_bytes}; // [T3b-2]
 use crate::ports::tikv::shims::concurrency_manager::KeyHandleGuard; // [T3b-2]
 use crate::ports::tikv::storage::txn::commands::ContextFacts;
@@ -319,13 +325,39 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for Prewrite {
         let ghost v = snapshot.mvcc_view();
         let ghost p0 = self;
         let pw = self.into_prewriter();
+        let ghost pw0 = pw; // [1PC-2] the prewriter as handed over (read after the move, in the proof)
         proof { assert(prewriter_gate(pw, v, context.facts())); }
         let r = pw.process_write(snapshot, context);
         proof {
             let p1 = p0.spec_prewriter(arbitrary());
             assert(p1.start_ts == pw.start_ts && p1.primary == pw.primary && p1.lock_ttl == pw.lock_ttl && p1.txn_size == pw.txn_size
-                && p1.min_commit_ts == pw.min_commit_ts && p1.ctx == pw.ctx && p1.mutations == pw.mutations && p1.secondary_keys == pw.secondary_keys);
-            if r is Ok && r.unwrap().to_be_write.modifies@.len() > 0 {
+                && p1.min_commit_ts == pw.min_commit_ts && p1.ctx == pw.ctx && p1.mutations == pw.mutations && p1.secondary_keys == pw.secondary_keys
+                && p1.try_one_pc == pw.try_one_pc);
+            if r is Ok && pw0.try_one_pc && r.unwrap().to_be_write.modifies@.len() > 0 {
+                // [1PC-2] the one-phase arm, as the prewriter certified it (with a write, no other arm applies)
+                let wr = r.unwrap();
+                let (ms, states, pends, outs, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_1pc(v, muts::<Optimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size, pw.min_commit_ts, pw.ctx.txn_source, fb, states, pends, outs)
+                    && ms.to_multiset() == pw.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+                    && (fb >= ms.len() ==> records_of_pending(states.last(), wr.to_be_write.modifies@, pends.last(), pw.start_ts, fmax(outs, ms.len() as int))
+                        && fmax(outs, ms.len() as int) > pw.start_ts.0 as int
+                        && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 as int == fmax(outs, ms.len() as int)
+                        && wr.known_txn_status@ == seq![(pw.start_ts, wr.pr->PrewriteResult_result.one_pc_commit_ts)]
+                        && guards_of_1pc(wr.lock_guards@, pends.last(), false))
+                    && (fb < ms.len() ==> wr.to_be_write.modifies@ == states.last()
+                        && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0 && wr.lock_guards@.len() == 0);
+                assert(prewrite_chain_1pc(v, muts::<Optimistic>(ms), p1.start_ts, p1.primary@, p1.lock_ttl, p1.txn_size, p1.min_commit_ts, p1.ctx.txn_source, fb, states, pends, outs)
+                    && ms.to_multiset() == p1.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(p1.mutations@, ms, perm))
+                    && (fb >= ms.len() ==> records_of_pending(states.last(), wr.to_be_write.modifies@, pends.last(), p1.start_ts, fmax(outs, ms.len() as int))
+                        && fmax(outs, ms.len() as int) > p1.start_ts.0 as int
+                        && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 as int == fmax(outs, ms.len() as int)
+                        && wr.known_txn_status@ == seq![(p1.start_ts, wr.pr->PrewriteResult_result.one_pc_commit_ts)]
+                        && guards_of_1pc(wr.lock_guards@, pends.last(), false))
+                    && (fb < ms.len() ==> wr.to_be_write.modifies@ == states.last()
+                        && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0 && wr.lock_guards@.len() == 0));
+            } else if r is Ok && !pw0.try_one_pc && r.unwrap().to_be_write.modifies@.len() > 0 {
                 if pw.secondary_keys is None {
                     let (ms, states, outs) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                         #[trigger] prewrite_chain(v, muts::<Optimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size, pw.min_commit_ts, pw.ctx.txn_source, states, outs)
@@ -665,7 +697,13 @@ pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, c
     &&& p.start_ts.0 > 0 && p.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
     &&& p.lock_ttl < TTL_BOUND // [T1c] the lock's TTL bounded (`gate.md` G7)
     &&& p.kind.optimistic() && !p.kind.skips()
-    &&& !p.try_one_pc && p.assertion_level == AssertionLevel::Off // [T3b-2] secondaries admitted (async commit); no 1PC
+    &&& p.assertion_level == AssertionLevel::Off // [T3b-2] secondaries admitted (async commit); [1PC-2] 1PC admitted
+    // [1PC-2] a one-phase request carries no secondaries (the gate's shape: TiDB sends either) and at least one mutation
+    // (`one_pc_commit`'s `assert_ne!`: the maximum of the minima is a timestamp)
+    &&& p.try_one_pc ==> p.secondary_keys is None && p.mutations@.len() > 0
+    // [1PC-2] the byte counter has room for the commit records too, in whichever order (the forward scan sorts them)
+    &&& p.try_one_pc ==> forall|ms: Seq<K::Mutation>| #[trigger] ms.to_multiset() == p.mutations@.to_multiset() ==>
+        prewrite_keys_cost_1pc(muts::<K>(ms), p.primary@) <= usize::MAX
     &&& ctx.extra_op == ExtraOp::Noop
     &&& !features_enabled()
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
@@ -766,6 +804,197 @@ pub open spec fn prewrite_chain_async(v: MvccView, ms: Seq<Mutation>, start_ts: 
     &&& forall|j: int| 0 <= j < fb ==> !too_large(#[trigger] outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0)
 }
 
+/// [1PC-2] The classic records of the pending locks (`fallback_1pc_locks`: `use_one_pc` off, each put as a lock entry, in
+/// the pending order), appended to `old`.
+pub open spec fn classic_of_pending(old: Seq<Modify>, new: Seq<Modify>, pend: Seq<(Key, Lock, bool)>) -> bool {
+    let n = old.len() as int;
+    &&& new.len() == n + pend.len()
+    &&& forall|i: int| 0 <= i < n ==> new[i] == old[i]
+    &&& forall|i: int| 0 <= i < pend.len() ==> (#[trigger] new[n + i]) is Put && new[n + i]->Put_0@ == CF_LOCK@
+        && new[n + i]->Put_1.0@ == pend[i].0.0@
+        && lock_of(new[n + i]->Put_2@) == Some(Lock { use_one_pc: false, ..pend[i].1 })
+}
+
+/// [1PC-2] The commit records of the pending locks at `c` (`handle_1pc_locks`: each lock's `commit_record` at the
+/// transaction's start, at `(key, c)`, in the pending order), appended to `old`.
+pub open spec fn records_of_pending(old: Seq<Modify>, new: Seq<Modify>, pend: Seq<(Key, Lock, bool)>, start_ts: TimeStamp, c: int) -> bool {
+    let n = old.len() as int;
+    &&& new.len() == n + pend.len()
+    &&& forall|i: int| 0 <= i < n ==> new[i] == old[i]
+    &&& forall|i: int| 0 <= i < pend.len() ==> (#[trigger] new[n + i]) is Put && new[n + i]->Put_0@ == CF_WRITE@
+        && new[n + i]->Put_1.0@ == with_ts(pend[i].0.0@, c)
+        && write_of(new[n + i]->Put_2@) is Some
+        && write_matches(write_of(new[n + i]->Put_2@).unwrap(), commit_record(pend[i].1, start_ts, c))
+}
+
+/// [1PC-2] A pending lock as `write_lock` leaves it: an encoded key, a data or neutral lock of the request's primary with
+/// a short value, no secondaries, no marks, no pessimistic lock to remove (the shape `pending_1pc` gives, kept by the loop).
+pub open spec fn pend_wf(pend: Seq<(Key, Lock, bool)>) -> bool {
+    forall|i: int| 0 <= i < pend.len() ==> {
+        let (k, l, rm) = #[trigger] pend[i];
+        &&& is_encoded(k.0@) && !rm
+        &&& l.lock_type != LockType::Shared && l.lock_type != LockType::Pessimistic
+        &&& l.secondaries@.len() == 0 && l.rollback_ts@.len() == 0 && short_len(l.short_value) <= 255
+    }
+}
+
+/// [1PC-2] The bytes the pending locks may still charge the batch: a lock record each (the fallback's), which also covers a
+/// commit record each (the one-phase commit's: `WRITE_BYTES_OVERHEAD + 255 + 8 + cf_size(CF_WRITE)` is below the lock's
+/// `LOCK_BYTES_OVERHEAD + 255 + cf_size(CF_LOCK)`).
+/// [1PC-2] A commit record's bytes at most (`handle_1pc_locks`: the write CF, the key with its timestamp, a short value).
+pub open spec fn wrec_cost(kb: Seq<u8>) -> int { cf_size(CF_WRITE) + kb.len() + 8 + WRITE_BYTES_OVERHEAD + 255 }
+/// [1PC-2] A pending lock's bytes at most: its lock record (the fallback's) and its commit record (the commit's).
+pub open spec fn pend_cost(e: (Key, Lock, bool)) -> int { cf_size(CF_LOCK) + e.0.0@.len() + LOCK_BYTES_OVERHEAD + e.1.primary@.len() + 255 + wrec_cost(e.0.0@) }
+
+/// [1PC-2] The bytes a one-phase request may charge the batch, mutation by mutation: the prewrite's (a lock record and a long
+/// value) and a commit record (`gate.md`: the counter's room, a resource bound).
+pub open spec fn prewrite_keys_cost_1pc(ms: Seq<Mutation>, primary: Seq<u8>) -> int
+    decreases ms.len(),
+{
+    if ms.len() == 0 { 0 } else {
+        prewrite_keys_cost_1pc(ms.drop_last(), primary) + lock_cost(ms.last().spec_key().0@, primary, ms.last().spec_value(), 0) + wrec_cost(ms.last().spec_key().0@)
+    }
+}
+
+pub proof fn lemma_cost_1pc_step(ms: Seq<Mutation>, primary: Seq<u8>, i: int)
+    requires 0 <= i < ms.len(),
+    ensures prewrite_keys_cost_1pc(ms.take(i + 1), primary) == prewrite_keys_cost_1pc(ms.take(i), primary)
+        + lock_cost(ms[i].spec_key().0@, primary, ms[i].spec_value(), 0) + wrec_cost(ms[i].spec_key().0@),
+{
+    assert(ms.take(i + 1).drop_last() =~= ms.take(i));
+    assert(ms.take(i + 1).last() == ms[i]);
+}
+
+pub proof fn lemma_cost_1pc_prefix(ms: Seq<Mutation>, primary: Seq<u8>, i: int)
+    requires 0 <= i <= ms.len(),
+    ensures prewrite_keys_cost_1pc(ms.take(i), primary) <= prewrite_keys_cost_1pc(ms, primary),
+    decreases ms.len() - i,
+{
+    if i < ms.len() {
+        lemma_cost_1pc_step(ms, primary, i);
+        lemma_cost_1pc_prefix(ms, primary, i + 1);
+    } else { assert(ms.take(i) =~= ms); }
+}
+
+/// [1PC-2] An async-commit lock's minimum is above its start (`view_ok`): a duplicate under one-phase commit reports it.
+pub proof fn lemma_lock_async_min(v: MvccView, kb: Seq<u8>)
+    requires view_ok(v), lock_at(v, kb) is Some, lock_at(v, kb).unwrap().use_async_commit,
+    ensures lock_at(v, kb).unwrap().min_commit_ts.0 > lock_at(v, kb).unwrap().ts.0,
+{
+    assert(v.lock.dom().contains(kb));
+}
+pub open spec fn pending_bytes(pend: Seq<(Key, Lock, bool)>) -> int
+    decreases pend.len(),
+{
+    if pend.len() == 0 { 0 } else { pending_bytes(pend.drop_last()) + pend_cost(pend.last()) }
+}
+
+pub proof fn lemma_pending_bytes_step(pend: Seq<(Key, Lock, bool)>, i: int)
+    requires 0 <= i < pend.len(),
+    ensures pending_bytes(pend.take(i + 1)) == pending_bytes(pend.take(i)) + pend_cost(pend[i]),
+{
+    assert(pend.take(i + 1).drop_last() =~= pend.take(i));
+    assert(pend.take(i + 1).last() == pend[i]);
+}
+
+pub proof fn lemma_pending_bytes_nonneg(pend: Seq<(Key, Lock, bool)>)
+    ensures pending_bytes(pend) >= 0,
+    decreases pend.len(),
+{
+    if pend.len() > 0 { lemma_pending_bytes_nonneg(pend.drop_last()); }
+}
+
+pub proof fn lemma_pending_bytes_push(pend: Seq<(Key, Lock, bool)>, e: (Key, Lock, bool))
+    ensures pending_bytes(pend.push(e)) == pending_bytes(pend) + pend_cost(e),
+{
+    assert(pend.push(e).drop_last() =~= pend);
+    assert(pend.push(e).last() == e);
+}
+
+/// [1PC-2] The key guards a one-phase prewrite hands the write: one per pending lock, with the lock published (what the
+/// effect's fence argument reads); none after a fallback.
+pub open spec fn guards_of_1pc(guards: Seq<KeyHandleGuard>, pend: Seq<(Key, Lock, bool)>, fallen: bool) -> bool {
+    &&& fallen ==> guards.len() == 0
+    &&& !fallen ==> forall|i: int| #![trigger pend[i]] 0 <= i < pend.len() ==>
+        exists|g: int| 0 <= g < guards.len() && (#[trigger] guards[g]).key@ == pend[i].0.0@ && guards[g].published@ == Some(pend[i].1)
+}
+
+/// [1PC-2] The pending locks' keys are keys of the first `n` mutations (what keeps the later keys untouched by the fallback).
+pub open spec fn pend_keys_of(pend: Seq<(Key, Lock, bool)>, ms: Seq<Mutation>, n: int) -> bool {
+    forall|i: int| #![trigger pend[i]] 0 <= i < pend.len() ==> exists|j: int| 0 <= j < n && pend[i].0.0@ == (#[trigger] ms[j]).spec_key().0@
+}
+
+/// [1PC-2] The chain of a one-phase request: the pending step (`prewrite_step_1pc`) for every key before the fallback step
+/// `fb`; at `fb` (if before the end) the step that fell back — `CommitTsTooLarge` (its classic record written), or a
+/// duplicate reporting no minimum (nothing written) — followed by the pending locks' classic records
+/// (`fallback_1pc_locks`), nothing pending after; the classic step for every key after. `states` are the batches between
+/// the steps, `pends` the pending locks between them.
+pub open spec fn prewrite_chain_1pc(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, fb: int, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool
+{
+    prewrite_chain_1pc_to(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, ms.len() as int)
+}
+
+/// [1PC-2] The one-phase chain over the first `n` steps (the loop's invariant; `n = ms.len()` is the chain).
+pub open spec fn prewrite_chain_1pc_to(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, fb: int, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, n: int) -> bool
+{
+    &&& 0 <= n <= ms.len()
+    &&& states.len() == n + 1 && outs.len() == n && pends.len() == n + 1
+    &&& states[0].len() == 0 && pends[0].len() == 0
+    &&& 0 <= fb <= n
+    &&& forall|j: int| 0 <= j < fb ==>
+        prewrite_step_1pc(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
+            states[j], states[j + 1], pends[j], pends[j + 1], #[trigger] outs[j])
+        && !too_large(outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0)
+    &&& fb < n ==> {
+        &&& (too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0))
+        &&& exists|mid: Seq<Modify>| #[trigger] prewrite_step_1pc(v, ms[fb].spec_key().0@, ms[fb], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
+                states[fb], mid, pends[fb], pends[fb], outs[fb]) && classic_of_pending(mid, states[fb + 1], pends[fb])
+        &&& pends[fb + 1].len() == 0
+    }
+    &&& forall|j: int| fb < j < n ==>
+        prewrite_step(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j], states[j + 1], #[trigger] outs[j])
+        && pends[j + 1].len() == 0
+}
+
+/// [1PC-2] Without a fallback every step reported a minimum above the start (a pending step's, or a `CheckNotExists`'s),
+/// so the maximum over a non-empty chain is above the start.
+pub proof fn lemma_fmax_above(outs: Seq<MvccResult<(TimeStamp, OldValue)>>, n: int, s: int)
+    requires 0 < n <= outs.len(), forall|j: int| 0 <= j < n ==> (#[trigger] outs[j]) is Ok && outs[j].unwrap().0.0 as int > s,
+    ensures fmax(outs, n) > s,
+    decreases n,
+{
+    if n > 1 { lemma_fmax_above(outs, n - 1, s); }
+}
+
+/// [1PC-2] A long value's entry concerns its own key alone.
+pub proof fn lemma_value_batch_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, value: Option<Value>, other: Seq<u8>)
+    requires value_batch(old, new, kb, start_ts, value), untouched(old, other), other != kb,
+    ensures untouched(new, other),
+{
+    axiom_with_ts(kb, start_ts.0 as int);
+    if long_value(value) {
+        let n = old.len() as int;
+        assert forall|j: int| 0 <= j < new.len() implies !concerns(#[trigger] new[j], other) by {
+            if j < n { assert(new[j] == old[j]); }
+        }
+    }
+}
+
+/// [1PC-2] The pending locks' classic records concern the pending keys alone.
+pub proof fn lemma_classic_of_pending_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>, pend: Seq<(Key, Lock, bool)>, other: Seq<u8>)
+    requires classic_of_pending(old, new, pend), untouched(old, other), forall|i: int| 0 <= i < pend.len() ==> (#[trigger] pend[i]).0.0@ != other,
+    ensures untouched(new, other),
+{
+    let n = old.len() as int;
+    assert forall|j: int| 0 <= j < new.len() implies !concerns(#[trigger] new[j], other) by {
+        if j < n { assert(new[j] == old[j]); } else { assert(new[j] == new[n + (j - n)]); assert(pend[j - n].0.0@ != other); }
+    }
+}
+
 /// The certificate of a prewrite command: the batch is empty (a key was locked, or the transaction turned out
 /// committed already: the completion without a write, roadmap §3.5), or it is the chain over a permutation of the
 /// request's mutations — [T3b-2] the classic chain for a classic request; for an async one, the async chain with its
@@ -775,11 +1004,26 @@ pub open spec fn prewriter_cert<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, r
         let wr = r.unwrap();
         &&& {
             ||| wr.to_be_write.modifies@.len() == 0
-            ||| (p.secondary_keys is None && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+            ||| (p.secondary_keys is None && !p.try_one_pc && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                 #[trigger] prewrite_chain(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
                 && ms.to_multiset() == p.mutations@.to_multiset()
                 && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
                 && wr.to_be_write.modifies@ == states.last())
+            // [1PC-2] a one-phase request: the 1PC chain with its fallback step; without a fallback the batch is the chain's
+            // last state with the pending locks' commit records at the maximum of the minima (the reply's `one_pc_commit_ts`,
+            // also the status the write makes known), the guards of the pending locks; after a fallback the chain's last
+            // state (the classic records), no commit timestamp, no guard
+            ||| (p.try_one_pc && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                #[trigger] prewrite_chain_1pc(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, fb, states, pends, outs)
+                && ms.to_multiset() == p.mutations@.to_multiset()
+                && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
+                && (fb >= ms.len() ==> records_of_pending(states.last(), wr.to_be_write.modifies@, pends.last(), p.start_ts, fmax(outs, ms.len() as int))
+                    && fmax(outs, ms.len() as int) > p.start_ts.0 as int
+                    && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 as int == fmax(outs, ms.len() as int)
+                    && wr.known_txn_status@ == seq![(p.start_ts, wr.pr->PrewriteResult_result.one_pc_commit_ts)]
+                    && guards_of_1pc(wr.lock_guards@, pends.last(), false))
+                && (fb < ms.len() ==> wr.to_be_write.modifies@ == states.last()
+                    && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0 && wr.lock_guards@.len() == 0))
             ||| (p.secondary_keys is Some && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
                 #[trigger] prewrite_chain_async(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, p.secondary_keys, fb, states, outs)
                 && ms.to_multiset() == p.mutations@.to_multiset()
@@ -992,6 +1236,8 @@ impl<K: PrewriteKind> Prewriter<K> {
             }
             assert(ms.to_multiset() == p0.mutations@.to_multiset());
             assert(prewrite_keys_cost(muts::<K>(ms), p0.primary@, p0.secondary_keys) <= usize::MAX);
+            if p0.try_one_pc { assert(prewrite_keys_cost_1pc(muts::<K>(ms), p0.primary@) <= usize::MAX); } // [1PC-2]
+            assert(ms.len() == p0.mutations@.len()); // [1PC-2] (a permutation)
             assert forall|j: int| 0 <= j < keys_of_m::<K::Mutation>(ms).len() implies is_encoded(#[trigger] keys_of_m::<K::Mutation>(ms)[j]) by {
                 assert(keys_of_m::<K::Mutation>(ms)[j] == ms[j].spec_mutation().spec_key().0@);
             }
@@ -1010,6 +1256,7 @@ impl<K: PrewriteKind> Prewriter<K> {
         let (locks, final_min_commit_ts) = res?;
         let ghost txn1 = txn;
         let ghost locks1 = locks@;
+        let ghost this1 = this; // [1PC-2] the prewriter as handed to `write_result` (read after the move, in the proof)
         let wr = this.write_result(
             locks,
             txn,
@@ -1020,7 +1267,47 @@ impl<K: PrewriteKind> Prewriter<K> {
         proof {
             assert(ms1.to_multiset() == p0.mutations@.to_multiset());
             assert(exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm));
-            if locks1.len() == 0 && txn1.modifies@.len() > 0 {
+            if locks1.len() == 0 && p0.try_one_pc && !(exists|states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_1pc(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs)
+                    && txn1.modifies@ == states.last() && txn1.locks_for_1pc@ == pends.last()
+                    && (this1.try_one_pc <==> fb >= p0.mutations@.len())
+                    && final_min_commit_ts.0 as int == (if fb < p0.mutations@.len() { 0 } else { fmax(outs, p0.mutations@.len() as int) })
+                    && (fb >= p0.mutations@.len() ==> fmax(outs, p0.mutations@.len() as int) > p0.start_ts.0 as int
+                        && pend_wf(pends.last()) && txn1.write_size + pending_bytes(pends.last()) <= usize::MAX
+                        && guards_of_1pc(txn1.guards@, pends.last(), false))
+                    && (fb < p0.mutations@.len() ==> txn1.guards@.len() == 0)) {
+                // [1PC-2] found committed already: nothing written or pending, the batch empty
+                assert(txn1.modifies@.len() == 0 && txn1.locks_for_1pc@.len() == 0);
+                assert(wr.to_be_write.modifies@.len() == 0);
+            } else if locks1.len() == 0 && p0.try_one_pc {
+                // [1PC-2] the one-phase chain's witnesses carried to the certificate: the write's records (no fallback) or the
+                // chain's last state (a fallback)
+                let (states, pends, outs, fb) = choose|states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_1pc(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs)
+                    && txn1.modifies@ == states.last() && txn1.locks_for_1pc@ == pends.last()
+                    && (this1.try_one_pc <==> fb >= p0.mutations@.len())
+                    && final_min_commit_ts.0 as int == (if fb < p0.mutations@.len() { 0 } else { fmax(outs, p0.mutations@.len() as int) })
+                    && (fb >= p0.mutations@.len() ==> fmax(outs, p0.mutations@.len() as int) > p0.start_ts.0 as int
+                        && pend_wf(pends.last()) && txn1.write_size + pending_bytes(pends.last()) <= usize::MAX
+                        && guards_of_1pc(txn1.guards@, pends.last(), false))
+                    && (fb < p0.mutations@.len() ==> txn1.guards@.len() == 0);
+                assert(ms1.len() == p0.mutations@.len());
+                if fb >= ms1.len() {
+                    assert(this1.try_one_pc);
+                    assert(final_min_commit_ts.0 != 0);
+                    assert(records_of_pending(states.last(), wr.to_be_write.modifies@, pends.last(), p0.start_ts, fmax(outs, ms1.len() as int)));
+                    assert(wr.pr->PrewriteResult_result.one_pc_commit_ts.0 as int == fmax(outs, ms1.len() as int));
+                    assert(wr.known_txn_status@ == seq![(p0.start_ts, wr.pr->PrewriteResult_result.one_pc_commit_ts)]);
+                    assert(guards_of_1pc(wr.lock_guards@, pends.last(), false));
+                } else {
+                    assert(!this1.try_one_pc);
+                    assert(wr.to_be_write.modifies@ == states.last());
+                    assert(wr.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0 && wr.lock_guards@.len() == 0);
+                }
+                assert(prewrite_chain_1pc(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs)
+                    && ms1.to_multiset() == p0.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm)));
+            } else if locks1.len() == 0 && txn1.modifies@.len() > 0 {
                 if p0.secondary_keys is None {
                     let (states, outs) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                         #[trigger] prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
@@ -1075,6 +1362,9 @@ impl<K: PrewriteKind> Prewriter<K> {
     /// iterates over the mutations in the prewrite and prewrites each one.
     /// It keeps track of any locks encountered and (if it's an async commit
     /// transaction) the min_commit_ts, these are returned by the method.
+    /// [1PC-2] Two chains in one loop (the classic/async one and the one-phase one): its own prover and a raised limit.
+    #[verifier::spinoff_prover]
+    #[verifier::rlimit(120)]
     fn prewrite(
         &mut self,
         txn: &mut MvccTxn,
@@ -1083,7 +1373,9 @@ impl<K: PrewriteKind> Prewriter<K> {
     ) -> (r: Result<(Vec<std::result::Result<(), StorageError>>, TimeStamp)>)
         requires
             rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()),
-            old(self).kind.optimistic(), !old(self).try_one_pc, old(self).start_ts.0 > 0, old(self).start_ts.0 < u64::MAX, // [T3b-2] secondaries admitted
+            old(self).kind.optimistic(), old(self).start_ts.0 > 0, old(self).start_ts.0 < u64::MAX, // [T3b-2] secondaries admitted; [1PC-2] 1PC admitted
+            old(self).try_one_pc ==> old(self).secondary_keys is None && old(self).mutations@.len() > 0, // [1PC-2] the gate's shape
+            old(self).try_one_pc ==> prewrite_keys_cost_1pc(muts::<K>(old(self).mutations@), old(self).primary@) <= usize::MAX, // [1PC-2]
             old(self).assertion_level == AssertionLevel::Off, extra_op == ExtraOp::Noop, !features_enabled(),
             forall|j: int| 0 <= j < old(self).mutations@.len() ==> is_encoded((#[trigger] old(self).mutations@[j]).spec_mutation().spec_key().0@)
                 && !(old(self).mutations@[j].spec_mutation() is SharedLock),
@@ -1100,17 +1392,34 @@ impl<K: PrewriteKind> Prewriter<K> {
             old(reader).start_ts == old(self).start_ts,
         ensures
             rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
-            txn.start_ts == old(txn).start_ts, txn.locks_for_1pc@.len() == 0,
+            txn.start_ts == old(txn).start_ts, !self.try_one_pc ==> txn.locks_for_1pc@.len() == 0,
             self.start_ts == old(self).start_ts, self.primary == old(self).primary, self.lock_ttl == old(self).lock_ttl,
             self.txn_size == old(self).txn_size, self.min_commit_ts == old(self).min_commit_ts, self.ctx == old(self).ctx,
-            !self.try_one_pc,
+            self.try_one_pc ==> old(self).try_one_pc, // [1PC-2] one-phase until a fallback
             // [T3b-2] the request's secondaries stay unless the loop fell back (then none)
             self.secondary_keys is None || self.secondary_keys == old(self).secondary_keys,
             old(self).secondary_keys is None ==> self.secondary_keys is None,
             r is Ok ==> {
                 ||| r.unwrap().0@.len() > 0
-                ||| txn.modifies@.len() == 0
-                ||| (old(self).secondary_keys is None && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                // [1PC-2] a one-phase request: the 1PC chain, the batch and the pending locks its last states; one-phase still
+                // exactly without a fallback, and then the reported maximum above the start, the pending locks well formed with
+                // room for their records, and their guards; after a fallback no minimum, no guard
+                ||| (old(self).try_one_pc && exists|states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_1pc(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
+                        old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source, fb, states, pends, outs)
+                    && txn.modifies@ == states.last() && txn.locks_for_1pc@ == pends.last()
+                    && (self.try_one_pc <==> fb >= old(self).mutations@.len())
+                    && r.unwrap().1.0 as int == (if fb < old(self).mutations@.len() { 0 } else { fmax(outs, old(self).mutations@.len() as int) })
+                    && (fb >= old(self).mutations@.len() ==> fmax(outs, old(self).mutations@.len() as int) > old(self).start_ts.0 as int
+                        && pend_wf(pends.last()) && txn.write_size + pending_bytes(pends.last()) <= usize::MAX
+                        && guards_of_1pc(txn.guards@, pends.last(), false))
+                    && (fb < old(self).mutations@.len() ==> txn.guards@.len() == 0))
+                ||| (!old(self).try_one_pc && txn.modifies@.len() == 0)
+                // [1PC-2] a one-phase request found committed already (`check_committed_record_on_err`): nothing written or
+                // pending, the commit timestamp positive
+                ||| (old(self).try_one_pc && r.unwrap().0@.len() == 0 && txn.modifies@.len() == 0 && txn.locks_for_1pc@.len() == 0
+                    && r.unwrap().1.0 > 0)
+                ||| (!old(self).try_one_pc && old(self).secondary_keys is None && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
                         old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source, states, outs)
                     && txn.modifies@ == states.last())
@@ -1167,7 +1476,9 @@ impl<K: PrewriteKind> Prewriter<K> {
         let ghost mut fallen: bool = false;
         let ghost mut fb: int = 0;
         let ghost sk0 = p0.secondary_keys;
-        proof { if txn.guards@.len() == 0 {} }
+        let ghost mut pends: Seq<Seq<(Key, Lock, bool)>> = seq![txn.locks_for_1pc@]; // [1PC-2] the pending locks between the steps
+        let ghost onepc = p0.try_one_pc;
+        proof { if txn.guards@.len() == 0 {} lemma_pending_bytes_nonneg(txn.locks_for_1pc@); }
         // [port, T-slice, T3] the loop names its iterator (`it`) for the verifier's invariants; the body is the original
         for m in it: mem::take(&mut self.mutations)
             invariant
@@ -1176,26 +1487,41 @@ impl<K: PrewriteKind> Prewriter<K> {
                 rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
                 reader.start_ts == p0.start_ts,
                 view_ok(v), v == reader.reader.snapshot.mvcc_view(), !features_enabled(),
-                txn.start_ts == p0.start_ts, txn.locks_for_1pc@.len() == 0,
+                txn.start_ts == p0.start_ts, !onepc ==> txn.locks_for_1pc@.len() == 0,
+                // [1PC-2] the pending locks between the steps: the buffer's, well formed, of processed keys, within the counter
+                onepc == p0.try_one_pc, pends.len() == it.index() + 1, pends[0].len() == 0, txn.locks_for_1pc@ == pends.last(),
+                pend_wf(pends.last()), pend_keys_of(pends.last(), all, it.index()),
+                txn.write_size + pending_bytes(pends.last()) <= (if onepc { prewrite_keys_cost_1pc(all.take(it.index()), p0.primary@) }
+                    else { prewrite_keys_cost(all.take(it.index()), p0.primary@, p0.secondary_keys) }),
+                onepc ==> prewrite_keys_cost_1pc(all, p0.primary@) <= usize::MAX,
+                fallen ==> txn.locks_for_1pc@.len() == 0,
+                self.try_one_pc == (onepc && !fallen),
+                onepc ==> sk0 is None,
+                // [1PC-2] while one-phase, every step so far went through (an error returned or locked the key, or set the
+                // assertion failure that returns after the loop)
+                onepc && assertion_failure is None && locks@.len() == 0 ==> forall|j: int| 0 <= j < fb ==> (#[trigger] outs[j]) is Ok,
                 props.start_ts == p0.start_ts, props.kind == TransactionKind::Optimistic(p0.kind.skips()),
-                // [T3b-2] the commit kind follows the secondaries (async until a fallback, two-phase after)
-                props.commit_kind == (if self.secondary_keys is Some { CommitKind::Async(p0.max_commit_ts) } else { CommitKind::TwoPc }),
+                // [T3b-2] the commit kind follows the secondaries (async until a fallback, two-phase after); [1PC-2] one-phase until a fallback
+                props.commit_kind == (if self.secondary_keys is Some { CommitKind::Async(p0.max_commit_ts) } else if self.try_one_pc { CommitKind::OnePc(p0.max_commit_ts) } else { CommitKind::TwoPc }),
                 !props.need_old_value, props.assertion_level == AssertionLevel::Off,
                 props.primary@ == p0.primary@, props.lock_ttl == p0.lock_ttl, props.txn_size == p0.txn_size,
                 props.min_commit_ts == p0.min_commit_ts, props.txn_source == p0.ctx.txn_source,
                 self.start_ts == p0.start_ts, self.primary == p0.primary, self.lock_ttl == p0.lock_ttl, self.txn_size == p0.txn_size,
-                self.min_commit_ts == p0.min_commit_ts, self.ctx == p0.ctx, !self.try_one_pc,
+                self.min_commit_ts == p0.min_commit_ts, self.ctx == p0.ctx,
                 // [T3b-2] the secondaries, the primary key handle and the reported minimum across the fallback
                 sk0 == p0.secondary_keys,
                 self.secondary_keys == (if fallen { None::<Vec<Vec<u8>>> } else { sk0 }),
                 (async_commit_pk is Some <==> (self.secondary_keys is Some && self.secondary_keys.unwrap()@.len() > 0)),
                 async_commit_pk is Some ==> async_commit_pk.unwrap().0@ == enc_key(p0.primary@),
-                final_min_commit_ts.0 as int == (if fallen || sk0 is None { 0 } else { fmax(outs, it.index()) }),
+                final_min_commit_ts.0 as int == (if fallen || (sk0 is None && !onepc) { 0 } else { fmax(outs, it.index()) }),
                 fallen ==> 0 <= fb < it.index() && (too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0)),
                 !fallen ==> fb == it.index(),
-                sk0 is Some ==> forall|j: int| 0 <= j < fb ==> !too_large(#[trigger] outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0),
-                locks@.len() == 0 ==> guards_of(txn.guards@, all.take(it.index()), states, outs, fb),
-                sk0 is None ==> txn.guards@.len() == 0,
+                (sk0 is Some || onepc) ==> forall|j: int| 0 <= j < fb ==> !too_large(#[trigger] outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0),
+                locks@.len() == 0 && !onepc ==> guards_of(txn.guards@, all.take(it.index()), states, outs, fb),
+                locks@.len() == 0 && onepc ==> guards_of_1pc(txn.guards@, pends.last(), fallen), // [1PC-2]
+                // [1PC-2] a one-phase step reports above the start while one-phase (what the maximum rests on)
+                onepc ==> forall|j: int| 0 <= j < fb ==> (#[trigger] outs[j]) is Ok ==> outs[j].unwrap().0.0 as int > p0.start_ts.0 as int,
+                sk0 is None && !onepc ==> txn.guards@.len() == 0,
                 p0.kind.optimistic(), p0.start_ts.0 > 0, p0.start_ts.0 < u64::MAX,
                 forall|j: int| 0 <= j < total.len() ==> is_encoded((#[trigger] total[j]).spec_mutation().spec_key().0@)
                     && !(total[j].spec_mutation() is SharedLock),
@@ -1207,14 +1533,17 @@ impl<K: PrewriteKind> Prewriter<K> {
                 prewrite_keys_cost(all, p0.primary@, p0.secondary_keys) <= usize::MAX, all == muts::<K>(total),
                 p0.kind.skips() ==> no_versions(v, keys_of_m::<K::Mutation>(total)),
                 0 <= it.index() <= total.len(),
-                txn.write_size <= prewrite_keys_cost(all.take(it.index()), p0.primary@, p0.secondary_keys),
                 states.len() == it.index() + 1, outs.len() == it.index(),
                 states[0].len() == 0,
                 locks@.len() == 0 ==> states.last() == txn.modifies@
-                    && (forall|j: int| 0 <= j < it.index() ==>
-                        prewrite_step(v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
-                            sec_at(sk0, p0.primary@, all, (if fallen { fb } else { total.len() as int }), j), states[j], states[j + 1], #[trigger] outs[j]))
                     && (forall|j: int| it.index() <= j < total.len() ==> untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@)),
+                locks@.len() == 0 && !onepc ==>
+                    (forall|j: int| 0 <= j < it.index() ==>
+                        prewrite_step(v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                            sec_at(sk0, p0.primary@, all, (if fallen { fb } else { total.len() as int }), j), states[j], states[j + 1], #[trigger] outs[j])),
+                // [1PC-2] the one-phase chain over the steps so far
+                locks@.len() == 0 && onepc ==>
+                    prewrite_chain_1pc_to(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs, it.index()),
         {
             let ghost idx = it.index();
             let pessimistic_action = m.pessimistic_action();
@@ -1234,6 +1563,7 @@ impl<K: PrewriteKind> Prewriter<K> {
             proof {
                 lemma_prewrite_cost_step(all, p0.primary@, p0.secondary_keys, idx);
                 lemma_prewrite_cost_prefix(all, p0.primary@, p0.secondary_keys, idx + 1);
+                if onepc { lemma_cost_1pc_step(all, p0.primary@, idx); lemma_cost_1pc_prefix(all, p0.primary@, idx + 1); } // [1PC-2]
                 // [T3b-2] the secondaries handed to the action are `secs_for`'s, and cost at most the request's
                 assert(secs(*secondaries) == sec_at(sk0, p0.primary@, all, (if fallen { fb } else { total.len() as int }), idx)) by {
                     if !fallen && sk0 is Some {
@@ -1256,6 +1586,7 @@ impl<K: PrewriteKind> Prewriter<K> {
                         assert(*secondaries == secondaries_none || *secondaries == sk0); // S4
                     }
                 }
+                lemma_pending_bytes_nonneg(pends.last()); // [1PC-2]
                 assert(txn.write_size + lock_cost(key.0@, p0.primary@, m.spec_value(), sec_bytes_opt(sk0)) <= usize::MAX); // S5
                 assert(prewrite_cost(key.0@, props, m, *secondaries) == lock_cost(key.0@, p0.primary@, m.spec_value(), sec_bytes_opt(*secondaries))); // S6
                 assert(prewrite_fits(*txn, key.0@, props, m, *secondaries));
@@ -1278,6 +1609,7 @@ impl<K: PrewriteKind> Prewriter<K> {
             );
             let ghost states0 = states;
             let ghost outs0 = outs;
+            let ghost pends0 = pends;
             proof {
                 states = states.push(txn.modifies@);
                 outs = outs.push(prewrite_result);
@@ -1287,6 +1619,56 @@ impl<K: PrewriteKind> Prewriter<K> {
                 let ghost sec_idx = secs(*secondaries);
                 let ghost fbw = if fallen { fb } else { total.len() as int };
                 assert(sec_at(sk0, p0.primary@, all, fbw, idx) == sec_idx);
+                // [1PC-2] the pending locks after the step: unchanged, or one more (the step's, of the step's key: well formed,
+                // within the counter with the batch's long value)
+                if onepc && !fallen {
+                    assert(props.commit_kind is OnePc);
+                    if prewrite_result is Ok && txn.locks_for_1pc@ != txn_before.locks_for_1pc@ {
+                        assert(pending_1pc(txn_before.locks_for_1pc@, txn.locks_for_1pc@, key.0@, lock_type_of(m).unwrap(), p0.primary@,
+                            p0.start_ts, p0.lock_ttl, m.spec_value(), p0.txn_size, prewrite_result.unwrap().0, p0.ctx.txn_source));
+                        let e = txn.locks_for_1pc@.last();
+                        assert(pend_wf(txn.locks_for_1pc@)) by {
+                            assert forall|i: int| 0 <= i < txn.locks_for_1pc@.len() implies ({
+                                let (k, l, rm) = #[trigger] txn.locks_for_1pc@[i];
+                                &&& is_encoded(k.0@) && !rm
+                                &&& l.lock_type != LockType::Shared && l.lock_type != LockType::Pessimistic
+                                &&& l.secondaries@.len() == 0 && l.rollback_ts@.len() == 0 && short_len(l.short_value) <= 255
+                            }) by {
+                                if i < txn_before.locks_for_1pc@.len() { assert(txn.locks_for_1pc@[i] == txn_before.locks_for_1pc@[i]); }
+                                else { assert(txn.locks_for_1pc@[i] == e); assert(e.1.lock_type == lock_type_of(m).unwrap()); assert(short_len(e.1.short_value) <= 255); }
+                            }
+                        }
+                        assert(pend_keys_of(txn.locks_for_1pc@, all, idx + 1)) by {
+                            assert forall|i: int| #![trigger txn.locks_for_1pc@[i]] 0 <= i < txn.locks_for_1pc@.len() implies exists|j: int| 0 <= j < idx + 1 && txn.locks_for_1pc@[i].0.0@ == (#[trigger] all[j]).spec_key().0@ by {
+                                if i < txn_before.locks_for_1pc@.len() {
+                                    assert(txn.locks_for_1pc@[i] == txn_before.locks_for_1pc@[i]);
+                                    let j = choose|j: int| 0 <= j < idx && txn_before.locks_for_1pc@[i].0.0@ == (#[trigger] all[j]).spec_key().0@;
+                                    assert(0 <= j < idx + 1 && txn.locks_for_1pc@[i].0.0@ == all[j].spec_key().0@);
+                                } else { assert(txn.locks_for_1pc@[i].0.0@ == all[idx].spec_key().0@); }
+                            }
+                        }
+                        lemma_pending_bytes_push(txn_before.locks_for_1pc@, e);
+                        assert(pend_cost(e) + value_cost(key.0@, m.spec_value()) == lock_cost(key.0@, p0.primary@, m.spec_value(), 0) + wrec_cost(key.0@));
+                    } else {
+                        assert(txn.locks_for_1pc@ == txn_before.locks_for_1pc@);
+                        assert(pend_keys_of(txn.locks_for_1pc@, all, idx + 1)) by {
+                            assert forall|i: int| #![trigger txn.locks_for_1pc@[i]] 0 <= i < txn.locks_for_1pc@.len() implies exists|j: int| 0 <= j < idx + 1 && txn.locks_for_1pc@[i].0.0@ == (#[trigger] all[j]).spec_key().0@ by {
+                                let j = choose|j: int| 0 <= j < idx && txn_before.locks_for_1pc@[i].0.0@ == (#[trigger] all[j]).spec_key().0@;
+                                assert(0 <= j < idx + 1 && txn.locks_for_1pc@[i].0.0@ == all[j].spec_key().0@);
+                            }
+                        }
+                    }
+                } else {
+                    assert(txn.locks_for_1pc@ == txn_before.locks_for_1pc@);
+                    if onepc {
+                        assert(pend_keys_of(txn.locks_for_1pc@, all, idx + 1)) by {
+                            assert forall|i: int| #![trigger txn.locks_for_1pc@[i]] 0 <= i < txn.locks_for_1pc@.len() implies exists|j: int| 0 <= j < idx + 1 && txn.locks_for_1pc@[i].0.0@ == (#[trigger] all[j]).spec_key().0@ by {
+                                let j = choose|j: int| 0 <= j < idx && txn_before.locks_for_1pc@[i].0.0@ == (#[trigger] all[j]).spec_key().0@;
+                                assert(0 <= j < idx + 1 && txn.locks_for_1pc@[i].0.0@ == all[j].spec_key().0@);
+                            }
+                        }
+                    }
+                }
                 if locks@.len() == 0 {
                     // [T3b-2] the other keys stay untouched: the record written (classic, async, or the fallback's classic) concerns `key` only
                     let own = lock_at(v, key.0@) is Some && lock_at(v, key.0@).unwrap().ts == props.start_ts;
@@ -1294,7 +1676,10 @@ impl<K: PrewriteKind> Prewriter<K> {
                         let other = total[j].spec_mutation().spec_key().0@;
                         if txn.modifies@ != txn_before.modifies@ {
                             assert(!(own || m is CheckNotExists));
-                            if prewrite_result is Ok && sec_idx is Some {
+                            if props.commit_kind is OnePc && prewrite_result is Ok {
+                                // [1PC-2] the one-phase step's long value
+                                lemma_value_batch_keeps_untouched(txn_before.modifies@, txn.modifies@, key.0@, p0.start_ts, m.spec_value(), other);
+                            } else if prewrite_result is Ok && sec_idx is Some {
                                 lemma_lock_batch_async_keeps_untouched(txn_before.modifies@, txn.modifies@, key.0@, lock_type_of(m).unwrap(), props.primary@,
                                     props.start_ts, props.lock_ttl, m.spec_value(), props.txn_size, prewrite_result.unwrap().0, props.txn_source, sec_idx.unwrap(), other);
                             } else {
@@ -1303,8 +1688,29 @@ impl<K: PrewriteKind> Prewriter<K> {
                             }
                         }
                     }
+                    // [1PC-2] the guards of a one-phase request: one more with the pending lock, or as they were
+                    if onepc && !fallen {
+                        if prewrite_result is Ok && txn.locks_for_1pc@ != txn_before.locks_for_1pc@ {
+                            assert(txn.guards@ == txn_before.guards@.push(txn.guards@.last()));
+                            assert forall|i: int| #![trigger txn.locks_for_1pc@[i]] 0 <= i < txn.locks_for_1pc@.len() implies
+                                exists|g: int| 0 <= g < txn.guards@.len() && (#[trigger] txn.guards@[g]).key@ == txn.locks_for_1pc@[i].0.0@ && txn.guards@[g].published@ == Some(txn.locks_for_1pc@[i].1) by {
+                                if i < txn_before.locks_for_1pc@.len() {
+                                    assert(txn.locks_for_1pc@[i] == txn_before.locks_for_1pc@[i]);
+                                    let g = choose|g: int| 0 <= g < txn_before.guards@.len() && (#[trigger] txn_before.guards@[g]).key@ == txn_before.locks_for_1pc@[i].0.0@ && txn_before.guards@[g].published@ == Some(txn_before.locks_for_1pc@[i].1);
+                                    assert(txn.guards@[g] == txn_before.guards@[g]);
+                                } else {
+                                    let g = txn.guards@.len() - 1;
+                                    assert(txn.guards@[g] == txn.guards@.last());
+                                    assert(txn.locks_for_1pc@[i] == txn.locks_for_1pc@.last());
+                                }
+                            }
+                        } else {
+                            assert(txn.guards == txn_before.guards);
+                        }
+                        assert(guards_of_1pc(txn.guards@, txn.locks_for_1pc@, false));
+                    }
                     // [T3b-2] the guards: a new async record pushed its guard with the record published; otherwise unchanged
-                    if !fallen {
+                    if !onepc && !fallen {
                         assert forall|j: int| 0 <= j < idx + 1 && #[trigger] async_wrote(states, outs, j) implies
                             exists|g: int| 0 <= g < txn.guards@.len() && (#[trigger] txn.guards@[g]).key@ == all[j].spec_key().0@
                                 && txn.guards@[g].published@ == lock_of(states[j + 1].last()->Put_2@) by {
@@ -1334,11 +1740,19 @@ impl<K: PrewriteKind> Prewriter<K> {
                         final_min_commit_ts = ts;
                     }
                     proof {
-                        // [T3b-2] the reported minimum is the steps' maximum so far (a classic step reports 0)
-                        if !fallen && sk0 is Some {
+                        // [T3b-2] the reported minimum is the steps' maximum so far (a classic step reports 0); [1PC-2] a one-phase step's too
+                        if !fallen && (sk0 is Some || onepc) {
                             assert(outs[idx] == prewrite_result && outs[idx].unwrap().0 == ts);
                             assert(fmax(outs, idx + 1) == (if ts.0 as int > fmax(outs, idx) { ts.0 as int } else { fmax(outs, idx) }));
                             assert(final_min_commit_ts.0 as int == fmax(outs, idx + 1));
+                        }
+                        if onepc && !fallen {
+                            // [1PC-2] above the start: a fresh step's or a `CheckNotExists`'s (`prewrite_step_1pc`), a duplicate's async minimum (`view_ok`)
+                            if lock_at(v, key.0@) is Some && lock_at(v, key.0@).unwrap().ts == p0.start_ts {
+                                assert(lock_at(v, key.0@).unwrap().use_async_commit);
+                                lemma_lock_async_min(v, key.0@);
+                            }
+                            assert(ts.0 as int > p0.start_ts.0 as int);
                         }
                     }
                     insert_old_value_if_resolved(
@@ -1358,6 +1772,18 @@ impl<K: PrewriteKind> Prewriter<K> {
                     async_commit_pk = None;
                     self.secondary_keys = None;
                     self.try_one_pc = false;
+                    let ghost mid = txn.modifies@; // [1PC-2] the batch before the pending locks' classic records
+                    let ghost pend_fb = txn.locks_for_1pc@;
+                    let ghost first = !fallen; // [1PC-2] the first fallback of the request (a later one finds nothing pending)
+                    proof {
+                        // [1PC-2] the pending locks are the step's predecessor's (the step wrote none: an error or a duplicate), and
+                        // the counter has room for their records (within the request's one-phase cost)
+                        lemma_pending_bytes_nonneg(pend_fb);
+                        if onepc && first {
+                            if prewrite_result is Ok { assert(prewrite_result.unwrap().0.0 == 0); }
+                            assert(pend_fb == txn_before.locks_for_1pc@);
+                        }
+                    }
                     fallback_1pc_locks(txn);
                     // release memory locks
                     txn.guards = Vec::new();
@@ -1365,6 +1791,33 @@ impl<K: PrewriteKind> Prewriter<K> {
                     proof {
                         if !fallen { fallen = true; fb = idx; } // [T3b-2] the fallback step (a duplicate reporting no minimum)
                         assert(outs[fb] is Ok && outs[fb].unwrap().0.0 == 0 || too_large(outs[fb]));
+                        // [1PC-2] the chain's fallback step: the batch after it is the pending locks' classic records over `mid`
+                        if onepc && first {
+                            assert(fb == idx);
+                            states = states.drop_last().push(txn.modifies@);
+                            assert(states.len() == idx + 2 && states[idx + 1] == txn.modifies@);
+                            assert forall|j: int| 0 <= j <= idx implies states[j] == states0[j] by {}
+                            assert(classic_of_pending(mid, txn.modifies@, pend_fb));
+                            if locks@.len() == 0 {
+                                assert(states0.last() == txn_before.modifies@ && states[idx] == txn_before.modifies@);
+                                assert(pends0[idx] == pend_fb);
+                                assert(prewrite_step_1pc(v, all[idx].spec_key().0@, all[idx], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                                    states[idx], mid, pends0[idx], pends0[idx], outs[idx]));
+                                assert(exists|mid2: Seq<Modify>| #[trigger] prewrite_step_1pc(v, all[idx].spec_key().0@, all[idx], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                                    states[idx], mid2, pends0[idx], pends0[idx], outs[idx]) && classic_of_pending(mid2, states[idx + 1], pends0[idx]));
+                                // the later keys stay untouched: the classic records are of processed keys
+                                assert forall|j: int| idx + 1 <= j < total.len() implies untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@) by {
+                                    let other = total[j].spec_mutation().spec_key().0@;
+                                    assert(untouched(mid, other));
+                                    assert forall|i: int| 0 <= i < pend_fb.len() implies (#[trigger] pend_fb[i]).0.0@ != other by {
+                                        let j2 = choose|j2: int| 0 <= j2 < idx + 1 && pend_fb[i].0.0@ == (#[trigger] all[j2]).spec_key().0@;
+                                        assert(all[j2] == total[j2].spec_mutation());
+                                        assert(j2 < j);
+                                    }
+                                    lemma_classic_of_pending_keeps_untouched(mid, txn.modifies@, pend_fb, other);
+                                }
+                            }
+                        }
                     }
                 }
                 Err(MvccError(box MvccErrorInner::WriteConflict {
@@ -1390,6 +1843,18 @@ impl<K: PrewriteKind> Prewriter<K> {
                     async_commit_pk = None;
                     self.secondary_keys = None;
                     self.try_one_pc = false;
+                    let ghost mid = txn.modifies@; // [1PC-2] the batch before the pending locks' classic records
+                    let ghost pend_fb = txn.locks_for_1pc@;
+                    let ghost first = !fallen; // [1PC-2] the first fallback of the request (a later one finds nothing pending)
+                    proof {
+                        // [1PC-2] the pending locks are the step's predecessor's (the step wrote none: an error or a duplicate), and
+                        // the counter has room for their records (within the request's one-phase cost)
+                        lemma_pending_bytes_nonneg(pend_fb);
+                        if onepc && first {
+                            if prewrite_result is Ok { assert(prewrite_result.unwrap().0.0 == 0); }
+                            assert(pend_fb == txn_before.locks_for_1pc@);
+                        }
+                    }
                     fallback_1pc_locks(txn);
                     // release memory locks
                     txn.guards = Vec::new();
@@ -1398,6 +1863,32 @@ impl<K: PrewriteKind> Prewriter<K> {
                         if !fallen { fallen = true; fb = idx; } // [T3b-2] the fallback step (`CommitTsTooLarge`)
                         assert(too_large(prewrite_result));
                         assert(too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0));
+                        if onepc && first {
+                            assert(fb == idx);
+                            states = states.drop_last().push(txn.modifies@);
+                            assert(states.len() == idx + 2 && states[idx + 1] == txn.modifies@);
+                            assert forall|j: int| 0 <= j <= idx implies states[j] == states0[j] by {}
+                            assert(classic_of_pending(mid, txn.modifies@, pend_fb));
+                            if locks@.len() == 0 {
+                                assert(states0.last() == txn_before.modifies@ && states[idx] == txn_before.modifies@);
+                                assert(pends0[idx] == pend_fb);
+                                assert(prewrite_step_1pc(v, all[idx].spec_key().0@, all[idx], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                                    states[idx], mid, pends0[idx], pends0[idx], outs[idx]));
+                                assert(exists|mid2: Seq<Modify>| #[trigger] prewrite_step_1pc(v, all[idx].spec_key().0@, all[idx], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                                    states[idx], mid2, pends0[idx], pends0[idx], outs[idx]) && classic_of_pending(mid2, states[idx + 1], pends0[idx]));
+                                // the later keys stay untouched: the classic records are of processed keys
+                                assert forall|j: int| idx + 1 <= j < total.len() implies untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@) by {
+                                    let other = total[j].spec_mutation().spec_key().0@;
+                                    assert(untouched(mid, other));
+                                    assert forall|i: int| 0 <= i < pend_fb.len() implies (#[trigger] pend_fb[i]).0.0@ != other by {
+                                        let j2 = choose|j2: int| 0 <= j2 < idx + 1 && pend_fb[i].0.0@ == (#[trigger] all[j2]).spec_key().0@;
+                                        assert(all[j2] == total[j2].spec_mutation());
+                                        assert(j2 < j);
+                                    }
+                                    lemma_classic_of_pending_keeps_untouched(mid, txn.modifies@, pend_fb, other);
+                                }
+                            }
+                        }
                     }
                 }
                 Err(MvccError(box MvccErrorInner::KeyIsLocked { .. })) => {
@@ -1415,7 +1906,37 @@ impl<K: PrewriteKind> Prewriter<K> {
             }
             proof {
                 if !fallen { fb = idx + 1; } // [T3b-2] no fallback yet: the fallback index tracks the position
-                if locks@.len() == 0 {
+                pends = pends.push(txn.locks_for_1pc@); // [1PC-2] the pending locks after the step (none after a fallback)
+                assert(pends.last() == txn.locks_for_1pc@);
+                assert forall|j: int| 0 <= j < idx + 1 implies pends[j] == pends0[j] by {}
+                if onepc {
+                    // [1PC-2] the one-phase chain one step longer: the step was a pending one (no fallback yet), the fallback step
+                    // (this iteration), or a classic one (after an earlier fallback)
+                    if locks@.len() == 0 {
+                        assert(states[idx] == states0[idx] && pends[idx] == pends0[idx] && outs[idx] == prewrite_result);
+                        assert(states[idx + 1] == txn.modifies@ && pends[idx + 1] == txn.locks_for_1pc@);
+                        if !fallen {
+                            assert(fb == idx + 1);
+                            assert(prewrite_step_1pc(v, all[idx].spec_key().0@, all[idx], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                                states[idx], states[idx + 1], pends[idx], pends[idx + 1], outs[idx]));
+                            assert(!too_large(outs[idx]) && (outs[idx] is Ok ==> outs[idx].unwrap().0.0 != 0));
+                        } else if fb == idx {
+                            assert(pends[idx + 1].len() == 0);
+                        } else {
+                            assert(fb < idx);
+                            assert(props.commit_kind is TwoPc);
+                            assert(secs(*secondaries) is None);
+                            assert(prewrite_step(v, all[idx].spec_key().0@, all[idx], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, None,
+                                states[idx], states[idx + 1], outs[idx]));
+                            assert(pends[idx + 1].len() == 0);
+                        }
+                        assert(prewrite_chain_1pc_to(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs, idx + 1));
+                    }
+                    if fallen { assert(txn.locks_for_1pc@.len() == 0); }
+                    assert(pend_keys_of(pends.last(), all, idx + 1));
+                    assert(txn.write_size + pending_bytes(pends.last()) <= prewrite_keys_cost_1pc(all.take(idx + 1), p0.primary@));
+                }
+                if locks@.len() == 0 && !onepc {
                     assert(all.take(idx + 1).len() == idx + 1); // G1
                     assert forall|j: int| 0 <= j < idx + 1 implies all.take(idx + 1)[j] == all[j] by {} // G2
                     if fb < idx + 1 {
@@ -1434,7 +1955,21 @@ impl<K: PrewriteKind> Prewriter<K> {
             return Err(Error::from(e));
         }
         proof {
-            if locks@.len() == 0 {
+            if locks@.len() == 0 && onepc {
+                // [1PC-2] the one-phase chain over every step; without a fallback the maximum above the start
+                assert(prewrite_chain_1pc(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs));
+                assert(self.try_one_pc <==> fb >= all.len());
+                if !fallen {
+                    assert forall|j: int| 0 <= j < all.len() implies (#[trigger] outs[j]) is Ok && outs[j].unwrap().0.0 as int > p0.start_ts.0 as int by {
+                        assert(!too_large(outs[j]));
+                        if outs[j] is Err { assert(false); } // a one-phase step that failed otherwise returned the error or locked the key
+                    }
+                    lemma_fmax_above(outs, all.len() as int, p0.start_ts.0 as int);
+                    assert(all.take(all.len() as int) =~= all);
+                    assert(txn.write_size + pending_bytes(pends.last()) <= usize::MAX);
+                }
+            }
+            if locks@.len() == 0 && !onepc {
                 assert(all.take(total.len() as int) =~= all);
                 let ghost fbf = if fallen { fb } else { total.len() as int };
                 if sk0 is None {
@@ -1461,13 +1996,27 @@ impl<K: PrewriteKind> Prewriter<K> {
         rows: usize,
         async_apply_prewrite: bool,
     ) -> (r: WriteResult)
-        requires !self.try_one_pc, txn.locks_for_1pc@.len() == 0,
+        requires
+            !self.try_one_pc ==> txn.locks_for_1pc@.len() == 0,
+            // [1PC-2] a one-phase commit (no fallback): a timestamp, the pending locks well formed, room for their records
+            self.try_one_pc ==> self.secondary_keys is None,
+            txn.start_ts == self.start_ts, // [1PC-2] the buffer is the request's (the records carry its start)
+            self.try_one_pc && locks@.len() == 0 ==> final_min_commit_ts.0 != 0 && pend_wf(txn.locks_for_1pc@)
+                && txn.write_size + pending_bytes(txn.locks_for_1pc@) <= usize::MAX,
         ensures
-            r.to_be_write.modifies@ == if locks@.len() == 0 { txn.modifies@ } else { Seq::<Modify>::empty() },
+            !self.try_one_pc ==> r.to_be_write.modifies@ == (if locks@.len() == 0 { txn.modifies@ } else { Seq::<Modify>::empty() }),
             r.pr is PrewriteResult, // [T2-4g] the reply is the prewrite's result
             // [T3b-2] the reply's minimum (an async request's aggregate; 0 for a classic one), the guards handed to the write
             r.pr->PrewriteResult_result.min_commit_ts == (if self.secondary_keys is Some { final_min_commit_ts } else { TimeStamp(0) }),
             locks@.len() == 0 ==> r.lock_guards@ == txn.guards@,
+            locks@.len() != 0 ==> r.lock_guards@.len() == 0,
+            // [1PC-2] the one-phase commit: the pending locks' records at the maximum, the reply's commit timestamp, the status
+            // made known; nothing without a write
+            self.try_one_pc && locks@.len() == 0 ==> records_of_pending(txn.modifies@, r.to_be_write.modifies@, txn.locks_for_1pc@, self.start_ts, final_min_commit_ts.0 as int)
+                && r.pr->PrewriteResult_result.one_pc_commit_ts == final_min_commit_ts
+                && r.known_txn_status@ == seq![(self.start_ts, final_min_commit_ts)],
+            !self.try_one_pc ==> r.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0,
+            locks@.len() != 0 ==> r.to_be_write.modifies@.len() == 0 && r.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0,
     {
         let async_commit_ts = if self.secondary_keys.is_some() {
             final_min_commit_ts
@@ -1742,11 +2291,21 @@ pub fn one_pc_commit(
     txn: &mut MvccTxn,
     final_min_commit_ts: TimeStamp,
 ) -> (r: (TimeStamp, ReleasedLocks))
-    requires !try_one_pc, old(txn).locks_for_1pc@.len() == 0, // [T-slice] 1PC is outside the gate
-    ensures r.0.0 == 0 && r.1.0@.len() == 0 && *txn == *old(txn),
+    requires
+        !try_one_pc ==> old(txn).locks_for_1pc@.len() == 0,
+        // [1PC-2] the one-phase commit: a timestamp, well-formed pending locks, room for their records
+        try_one_pc ==> final_min_commit_ts.0 != 0 && pend_wf(old(txn).locks_for_1pc@)
+            && old(txn).write_size + pending_bytes(old(txn).locks_for_1pc@) <= usize::MAX,
+    ensures
+        r.1.0@.len() == 0, txn.locks_for_1pc@.len() == 0, txn.start_ts == old(txn).start_ts, txn.new_locks == old(txn).new_locks,
+        txn.guards == old(txn).guards, txn.concurrency_manager == old(txn).concurrency_manager,
+        !try_one_pc ==> r.0.0 == 0 && *txn == *old(txn),
+        try_one_pc ==> r.0 == final_min_commit_ts
+            && records_of_pending(old(txn).modifies@, txn.modifies@, old(txn).locks_for_1pc@, old(txn).start_ts, final_min_commit_ts.0 as int)
+            && txn.write_size <= old(txn).write_size + pending_bytes(old(txn).locks_for_1pc@),
 {
     if try_one_pc {
-        assert!(final_min_commit_ts != TimeStamp::zero()); // [port, T-slice, T3] `assert_ne!`
+        assert!(final_min_commit_ts.0 != 0); // [port, T-slice, T3] `assert_ne!`; [1PC-2] `.0`: no `PartialEq` for the verifier
         // All keys can be successfully locked and `try_one_pc` is set. Try to directly
         // commit them.
         let released_locks = handle_1pc_locks(txn, final_min_commit_ts);
@@ -1758,11 +2317,45 @@ pub fn one_pc_commit(
 }
 
 /// Commit and delete all 1pc locks in txn.
-#[verifier::external_body] // [port, T-slice] 1PC: outside the gate (signature level)
-fn handle_1pc_locks(txn: &mut MvccTxn, commit_ts: TimeStamp) -> ReleasedLocks {
+/// [1PC-2] Verified: each pending lock's commit record at `commit_ts` (`commit_record`), in the pending order; no
+/// pessimistic lock to delete under the gate (`pend_wf`), so nothing is released. The loop names its iterator (`it`) for
+/// the verifier's invariants; the body is the original.
+fn handle_1pc_locks(txn: &mut MvccTxn, commit_ts: TimeStamp) -> (r: ReleasedLocks)
+    requires pend_wf(old(txn).locks_for_1pc@), old(txn).write_size + pending_bytes(old(txn).locks_for_1pc@) <= usize::MAX,
+    ensures
+        r.0@.len() == 0, txn.locks_for_1pc@.len() == 0, txn.start_ts == old(txn).start_ts, txn.new_locks == old(txn).new_locks,
+        txn.guards == old(txn).guards, txn.concurrency_manager == old(txn).concurrency_manager,
+        records_of_pending(old(txn).modifies@, txn.modifies@, old(txn).locks_for_1pc@, old(txn).start_ts, commit_ts.0 as int),
+        txn.write_size <= old(txn).write_size + pending_bytes(old(txn).locks_for_1pc@),
+{
     let mut released_locks = ReleasedLocks::new();
+    let ghost pend = old(txn).locks_for_1pc@;
+    let ghost mods0 = old(txn).modifies@;
+    let ghost ws0 = old(txn).write_size;
+    proof { lemma_pending_bytes_nonneg(pend); }
 
-    for (key, lock, delete_pessimistic_lock) in std::mem::take(&mut txn.locks_for_1pc) {
+    // [port, 1PC-2, T9-syntax] `for (key, lock, b) in ..` as `for e in ..` with a `let` destructuring: the verifier's loops bind one name
+    let pending = txn.take_locks_for_1pc(); // [port, 1PC-2, T9-call] `std::mem::take(&mut txn.locks_for_1pc)`, as a `let`
+    for e in it: pending
+        invariant
+            it.seq() == pend, 0 <= it.index() <= pend.len(),
+            pend_wf(pend), ws0 + pending_bytes(pend) <= usize::MAX,
+            released_locks.0@.len() == 0, txn.locks_for_1pc@.len() == 0, txn.start_ts == old(txn).start_ts, txn.new_locks == old(txn).new_locks,
+            txn.guards == old(txn).guards, txn.concurrency_manager == old(txn).concurrency_manager,
+            records_of_pending(mods0, txn.modifies@, pend.take(it.index()), old(txn).start_ts, commit_ts.0 as int),
+            txn.write_size <= ws0 + pending_bytes(pend.take(it.index())),
+    {
+        let ghost i = it.index();
+        let ghost eg = pend[i];
+        proof {
+            assert(e == eg);
+            lemma_pending_bytes_step(pend, i);
+            lemma_pending_bytes_nonneg(pend.take(i));
+            assert(pending_bytes(pend.take(i + 1)) <= pending_bytes(pend)) by {
+                lemma_pending_bytes_prefix(pend, i + 1);
+            }
+        }
+        let (key, lock, delete_pessimistic_lock) = e;
         let write = Write::new(
             WriteType::from_lock_type(lock.lock_type).unwrap(),
             txn.start_ts,
@@ -1770,32 +2363,131 @@ fn handle_1pc_locks(txn: &mut MvccTxn, commit_ts: TimeStamp) -> ReleasedLocks {
         )
         .set_last_change(lock.last_change)
         .set_txn_source(lock.txn_source);
+        let ghost w = write;
+        let bytes = write.as_ref().to_bytes();
+        proof {
+            assert(w.short_value == eg.1.short_value && w.last_change == eg.1.last_change && w.txn_source == eg.1.txn_source);
+            axiom_write_bytes_len(write_of(bytes@).unwrap());
+            assert(write_of(bytes@).unwrap().short_value is Some ==> write_of(bytes@).unwrap().short_value.unwrap()@ == eg.1.short_value.unwrap()@);
+            assert(short_len(write_of(bytes@).unwrap().short_value) == short_len(eg.1.short_value));
+            assert(bytes@.len() <= WRITE_BYTES_OVERHEAD + 255);
+            axiom_with_ts(key.0@, commit_ts.0 as int);
+        }
         // Transactions committed with 1PC should be impossible to overwrite rollback
         // records.
-        txn.put_write(key.clone(), commit_ts, write.as_ref().to_bytes());
+        let ghost mods_before = txn.modifies@;
+        let ghost mods_ws = txn.write_size;
+        proof { assert(eg.0.0@ == key.0@); assert(wrec_cost(key.0@) <= pend_cost(eg)); }
+        txn.put_write(key.clone(), commit_ts, bytes);
+        proof {
+            let m = txn.modifies@.last();
+            assert(txn.write_size <= mods_ws + wrec_cost(key.0@)); // the record's bytes: the CF, the key and its timestamp, the record
+            assert(write_matches(write_of(m->Put_2@).unwrap(), commit_record(eg.1, old(txn).start_ts, commit_ts.0 as int))) by {
+                assert(!rb_marked(eg.1.rollback_ts@, commit_ts.0 as int));
+                assert(write_of(m->Put_2@).unwrap().write_type == write_type_of_lock(eg.1.lock_type));
+            }
+            assert(pend.take(i + 1) =~= pend.take(i).push(eg));
+            let n = mods0.len() as int;
+            assert(txn.modifies@.len() == n + i + 1);
+            assert forall|i2: int| 0 <= i2 < n implies #[trigger] txn.modifies@[i2] == mods0[i2] by { assert(txn.modifies@[i2] == mods_before[i2]); }
+            assert forall|i2: int| 0 <= i2 < i + 1 implies (#[trigger] txn.modifies@[n + i2]) is Put && txn.modifies@[n + i2]->Put_0@ == CF_WRITE@
+                && txn.modifies@[n + i2]->Put_1.0@ == with_ts(pend.take(i + 1)[i2].0.0@, commit_ts.0 as int)
+                && write_of(txn.modifies@[n + i2]->Put_2@) is Some
+                && write_matches(write_of(txn.modifies@[n + i2]->Put_2@).unwrap(), commit_record(pend.take(i + 1)[i2].1, old(txn).start_ts, commit_ts.0 as int)) by {
+                if i2 < i { assert(txn.modifies@[n + i2] == mods_before[n + i2]); assert(pend.take(i + 1)[i2] == pend.take(i)[i2]); }
+                else { assert(pend.take(i + 1)[i2] == eg); }
+            }
+            assert(records_of_pending(mods0, txn.modifies@, pend.take(i + 1), old(txn).start_ts, commit_ts.0 as int));
+        }
         if delete_pessimistic_lock {
+            proof { assert(false); } // [1PC-2] no pessimistic lock pending under the gate (`pend_wf`)
             released_locks.push(txn.unlock_key(key, true, commit_ts));
         }
     }
 
+    proof { assert(pend.take(pend.len() as int) =~= pend); } // [1PC-2] the loop ran over every pending lock
     released_locks
 }
 
 /// Change all 1pc locks in txn to 2pc locks.
-/// [port, T-slice] 1PC's fallback to 2PC: the 1PC locks become ordinary lock entries. Outside the gate; trusted at the
-/// signature with what matters to the chain: the start timestamp kept, no 1PC locks left, and nothing written when
-/// there were none.
-#[verifier::external_body]
+/// [port, T-slice] 1PC's fallback to 2PC: the 1PC locks become ordinary lock entries. [1PC-2] Verified: each pending
+/// lock, `use_one_pc` off, put as a lock record in the pending order (`classic_of_pending`); nothing pending after; the
+/// batch's counter within the pending locks' bytes. The loop names its iterator (`it`); the body is the original.
 pub(in crate::ports::tikv::storage::txn) fn fallback_1pc_locks(txn: &mut MvccTxn)
+    requires pend_wf(old(txn).locks_for_1pc@), old(txn).write_size + pending_bytes(old(txn).locks_for_1pc@) <= usize::MAX,
     ensures
         txn.start_ts == old(txn).start_ts, txn.locks_for_1pc@.len() == 0,
+        txn.guards == old(txn).guards, txn.concurrency_manager == old(txn).concurrency_manager,
+        classic_of_pending(old(txn).modifies@, txn.modifies@, old(txn).locks_for_1pc@),
+        txn.write_size <= old(txn).write_size + pending_bytes(old(txn).locks_for_1pc@),
         old(txn).locks_for_1pc@.len() == 0 ==> txn.modifies@ == old(txn).modifies@ && txn.write_size == old(txn).write_size,
 {
-    for (key, mut lock, remove_pessimistic_lock) in std::mem::take(&mut txn.locks_for_1pc) {
+    let ghost pend = old(txn).locks_for_1pc@;
+    let ghost mods0 = old(txn).modifies@;
+    let ghost ws0 = old(txn).write_size;
+    proof { lemma_pending_bytes_nonneg(pend); }
+    // [port, 1PC-2, T9-syntax] `for (key, mut lock, b) in ..` as `for e in ..` with a `let` destructuring
+    let pending = txn.take_locks_for_1pc(); // [port, 1PC-2, T9-call] `std::mem::take(&mut txn.locks_for_1pc)`, as a `let`
+    for e in it: pending
+        invariant
+            it.seq() == pend, 0 <= it.index() <= pend.len(),
+            pend_wf(pend), ws0 + pending_bytes(pend) <= usize::MAX,
+            txn.write_size >= ws0,
+            txn.locks_for_1pc@.len() == 0, txn.start_ts == old(txn).start_ts,
+            txn.guards == old(txn).guards, txn.concurrency_manager == old(txn).concurrency_manager,
+            classic_of_pending(mods0, txn.modifies@, pend.take(it.index())),
+            txn.write_size <= ws0 + pending_bytes(pend.take(it.index())),
+    {
+        let ghost i = it.index();
+        let ghost eg = pend[i];
+        proof {
+            assert(e == eg);
+            lemma_pending_bytes_step(pend, i);
+            lemma_pending_bytes_nonneg(pend.take(i));
+            lemma_pending_bytes_prefix(pend, i + 1);
+        }
+        let (key, mut lock, remove_pessimistic_lock) = e;
         lock.use_one_pc = false;
         let is_new_lock = !remove_pessimistic_lock;
+        proof {
+            assert(lock == (Lock { use_one_pc: false, ..eg.1 }));
+            axiom_lock_bytes_len(lock);
+            assert(sec_bytes(lock.secondaries@) == 0);
+            assert(rb_bytes(lock.rollback_ts@) == 0);
+            assert(lock_bytes_len(lock) <= LOCK_BYTES_OVERHEAD + lock.primary@.len() + 255);
+        }
+        let ghost mods_before = txn.modifies@;
         txn.put_lock(key, &lock, is_new_lock);
+        proof {
+            assert(pend.take(i + 1) =~= pend.take(i).push(eg));
+            let n = mods0.len() as int;
+            assert(txn.modifies@.len() == n + i + 1);
+            assert forall|i2: int| 0 <= i2 < n implies #[trigger] txn.modifies@[i2] == mods0[i2] by { assert(txn.modifies@[i2] == mods_before[i2]); }
+            assert forall|i2: int| 0 <= i2 < i + 1 implies (#[trigger] txn.modifies@[n + i2]) is Put && txn.modifies@[n + i2]->Put_0@ == CF_LOCK@
+                && txn.modifies@[n + i2]->Put_1.0@ == pend.take(i + 1)[i2].0.0@
+                && lock_of(txn.modifies@[n + i2]->Put_2@) == Some(Lock { use_one_pc: false, ..pend.take(i + 1)[i2].1 }) by {
+                if i2 < i { assert(txn.modifies@[n + i2] == mods_before[n + i2]); assert(pend.take(i + 1)[i2] == pend.take(i)[i2]); }
+                else { assert(pend.take(i + 1)[i2] == eg); }
+            }
+            assert(classic_of_pending(mods0, txn.modifies@, pend.take(i + 1)));
+        }
     }
+    proof {
+        assert(pend.take(pend.len() as int) =~= pend);
+        if pend.len() == 0 { assert(txn.modifies@ =~= mods0); }
+    }
+}
+
+pub proof fn lemma_pending_bytes_prefix(pend: Seq<(Key, Lock, bool)>, i: int)
+    requires 0 <= i <= pend.len(),
+    ensures pending_bytes(pend.take(i)) <= pending_bytes(pend),
+    decreases pend.len() - i,
+{
+    if i < pend.len() {
+        lemma_pending_bytes_step(pend, i);
+        lemma_pending_bytes_prefix(pend, i + 1);
+        assert(pend_cost(pend[i]) >= 0);
+    } else { assert(pend.take(i) =~= pend); }
 }
 
 } // verus!

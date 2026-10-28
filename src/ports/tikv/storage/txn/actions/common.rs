@@ -107,6 +107,7 @@ pub fn check_committed_record_on_err(
         txn.start_ts == old(txn).start_ts, txn.locks_for_1pc@.len() == old(txn).locks_for_1pc@.len() || txn.locks_for_1pc@.len() == 0,
         r is Ok ==> txn.modifies@.len() == 0 && txn.locks_for_1pc@.len() == 0 && r.unwrap().0@.len() == 0
             && exists|c: int| #[trigger] installs(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int, c),
+        r is Ok ==> r.unwrap().1.0 > 0, // [1PC-2] the commit timestamp found (a version: positive, `view_ok`)
         r is Err ==> *txn == *old(txn),
 {
     match reader.get_txn_commit_record(key)? {
@@ -117,7 +118,12 @@ pub fn check_committed_record_on_err(
                         "start_ts" => reader.start_ts, "commit_ts" => commit_ts,
                         "key" => ?key, "write_type" => ?write.write_type);
             txn.clear();
-            proof { assert(installs(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int, commit_ts.0 as int)); }
+            proof {
+                assert(installs(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts.0 as int, commit_ts.0 as int));
+                // [1PC-2] a version's timestamp is positive (`view_ok`)
+                crate::ports::tikv::surface::codec::axiom_with_ts(key.0@, commit_ts.0 as int);
+                assert(old(reader).reader.snapshot.mvcc_view().write.dom().contains(crate::ports::tikv::surface::codec::with_ts(key.0@, commit_ts.0 as int)));
+            }
             Ok((vec![], commit_ts))
         }
         _ => Err(prewrite_result.unwrap_err().into()),

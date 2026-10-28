@@ -101,6 +101,11 @@ pub open spec fn lock_type_of(m: Mutation) -> Option<LockType> {
 /// A long value: not inlined in the lock, written to the default CF at `(key, start_ts)`.
 pub open spec fn long_value(value: Option<Value>) -> bool { value is Some && value.unwrap()@.len() > 255 }
 
+/// [1PC-2] The bytes a long value charges the batch (nothing for a short one): what a pending one-phase step costs.
+pub open spec fn value_cost(kb: Seq<u8>, value: Option<Value>) -> int {
+    if long_value(value) { cf_size(CF_DEFAULT) + kb.len() + 8 + value.unwrap()@.len() } else { 0 }
+}
+
 /// The lock record a prewrite writes (`write_lock`): the mutation's kind, the primary, the start timestamp, the
 /// TTL, a short value inline, the size, the minimum and the source; none of the excluded features.
 pub open spec fn lock_shape(l: Lock, lock_type: LockType, primary: Seq<u8>, start_ts: TimeStamp, ttl: u64, value: Option<Value>,
@@ -380,6 +385,7 @@ pub fn prewrite<S: Snapshot>(
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         buffer_frame_g(*old(txn), *txn),
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
+        txn_props.commit_kind is OnePc && r is Ok ==> txn.write_size <= old(txn).write_size + value_cost(mutation.spec_key().0@, mutation.spec_value()), // [1PC-2]
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
         // [T3b-2] the guards: pushed only by an async record that went through, with the record published
         *secondary_keys is None && !(txn_props.commit_kind is OnePc) ==> txn.guards == old(txn).guards,
@@ -433,6 +439,7 @@ pub fn prewrite_with_generation<S: Snapshot>(
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         buffer_frame_g(*old(txn), *txn),
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
+        txn_props.commit_kind is OnePc && r is Ok ==> txn.write_size <= old(txn).write_size + value_cost(mutation.spec_key().0@, mutation.spec_value()), // [1PC-2]
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
         // [T3b-2] the guards: pushed only by an async record that went through, with the record published
         *secondary_keys is None && !(txn_props.commit_kind is OnePc) ==> txn.guards == old(txn).guards,
@@ -1182,6 +1189,7 @@ impl<'a> PrewriteMutation<'a> {
                     self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
                     self.min_commit_ts, self.txn_props.txn_source),
             !(self.txn_props.commit_kind is OnePc) ==> txn.locks_for_1pc == old(txn).locks_for_1pc,
+            self.txn_props.commit_kind is OnePc && r is Ok ==> txn.write_size <= old(txn).write_size + value_cost(self.key.0@, self.value), // [1PC-2]
             // [1PC-1] one-phase commit: the lock pending with the computed minimum, its guard pushed with it published, the
             // batch's long value; or the fallback: the classic record, the error, no guard, nothing pending
             self.txn_props.commit_kind is OnePc ==> {

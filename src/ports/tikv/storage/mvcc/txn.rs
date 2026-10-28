@@ -179,6 +179,17 @@ impl MvccTxn {
         self.modifies
     }
 
+    /// [port, 1PC-2, T9-call] `std::mem::take(&mut self.locks_for_1pc)` (the 1PC helpers' loops): the pending locks leave,
+    /// the rest of the buffer stays (vstd's `mem::take` says nothing of the default left behind).
+    #[verifier::external_body]
+    pub fn take_locks_for_1pc(&mut self) -> (r: Vec<(Key, Lock, bool)>)
+        ensures r == old(self).locks_for_1pc, self.locks_for_1pc@.len() == 0, self.modifies == old(self).modifies, self.start_ts == old(self).start_ts,
+            self.write_size == old(self).write_size, self.guards == old(self).guards, self.new_locks == old(self).new_locks,
+            self.concurrency_manager == old(self).concurrency_manager,
+    {
+        std::mem::take(&mut self.locks_for_1pc)
+    }
+
     #[verifier::external_body] // [port, T-slice] `mem::take`; the guards leave, the rest of the buffer stays
     pub fn take_guards(&mut self) -> (r: Vec<KeyHandleGuard>)
         ensures r == old(self).guards, self.guards@.len() == 0, self.modifies == old(self).modifies, self.start_ts == old(self).start_ts,

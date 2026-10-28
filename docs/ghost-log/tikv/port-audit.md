@@ -1432,3 +1432,20 @@ both primary cases), `ready.rs` (the Lite arm of `lemma_ready_kept`), `effects.r
 paths call `lemma_chain_premise_of_resolver`). Hosts, ours: `sched_store.rs` (`effect_disjoint` deleted,
 `lemma_store_ok_effect` and `lemma_stable_kept` without it), `sched_ghost.rs` (the `assume` gone). Manifest 304 → 303.
 The client model: `src/ports/tikv/client/lock_resolver.rs` (client-model.md §6, ledger L1–L9).
+
+### 4.70 [1PC-1, 1PC-2] One-phase commit in the action and the command (2026-10-28)
+
+Port code changes, all `[port, 1PC-*]`: (i) `mvcc/txn.rs`: `put_locks_for_1pc` verified (its `external_body` removed; the body
+unchanged); `take_locks_for_1pc` added, an `external_body` forward of `std::mem::take(&mut self.locks_for_1pc)` (T9-call: vstd's
+`mem::take` says nothing of the default it leaves), as `take_guards` already is; (ii) `commands/prewrite.rs`: `handle_1pc_locks`
+and `fallback_1pc_locks` verified (their `external_body` removed); in both, `for (key, lock, b) in std::mem::take(&mut
+txn.locks_for_1pc)` became `let pending = txn.take_locks_for_1pc(); for e in it: pending` with `let (key, lock, b) = e;` first in
+the body (T9-syntax: the verifier's `for` binds one name; T9-call: the take); `one_pc_commit`'s `assert_ne!(final_min_commit_ts,
+TimeStamp::zero())` as `assert!(final_min_commit_ts.0 != 0)` (T9-call: no `PartialEq` for the verifier); (iii)
+`Prewriter::prewrite` (the loop) carries `#[verifier::spinoff_prover]` and `#[verifier::rlimit(120)]` (two chains in one loop).
+No other code change. Specifications: `actions/prewrite.rs` gains `prewrite_step_1pc`, `lock_shape_1pc`, `value_batch`,
+`pending_1pc`, `value_cost`, the 1PC arm of `prewrite_outcome` and `write_lock`'s contract, `buffer_frame_g` admitting one pending
+lock; `commands/prewrite.rs` gains `prewrite_chain_1pc(_to)`, `classic_of_pending`, `records_of_pending`, `pend_wf`,
+`pending_bytes`, `guards_of_1pc`, `prewrite_keys_cost_1pc`, the gate's 1PC clauses (G5), the certificate's 1PC arm;
+`actions/common.rs`: `check_committed_record_on_err` ensures the commit timestamp positive. `surface/drivers.rs`: the
+sequential two-phase driver `drive_run` requires `!try_one_pc`. Manifest 303 → 301.
