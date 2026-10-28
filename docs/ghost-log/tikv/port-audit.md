@@ -1464,3 +1464,15 @@ transaction is not a one-phase one — a new client-contract premise of the asyn
 `prewrite_static` and `prewrite_ready`). `compose.rs`'s `lemma_compose_gc_delete` gets `spinoff_prover` (a minima
 equality turned brittle with the wider `TCfg`). Verified: the full crate 5,661/0 but that lemma, which then verifies alone
 (compose 36/0); notes 0; audit index 761.
+
+### 4.72 [1PC-3b] The one-phase write's surface history (2026-10-28)
+
+Port code: `storage/txn/mod.rs` re-exports `prewrite_facts`, `prewrite_step_1pc`, `lock_shape_1pc`, `value_batch`,
+`pending_1pc`, `value_cost` (T9-vis; the `actions` module is private upstream). `surface/codec.rs` gains one trusted
+function and one axiom: `lock_enc(l)`, a lock record's encoding (`Lock::to_bytes`), with `axiom_lock_enc`:
+`lock_of(lock_enc(l)) == Some(l)` (the codec's round trip, as `axiom_enc_dec` for keys); manifest and audit index updated.
+The axiom is used only by `surface/onepc.rs`, where it gives the bytes of a pending lock in async shape (`virt_lock`: the
+code never writes it). `surface/onepc.rs` (new): the store-level history of a one-phase write that does not fall back —
+`PrewriteAsync{t, k, min_k}` per pending key over the virtual view (`lemma_onepc_prewrites`), the store's `DecideAsync`
+(`lemma_onepc_decide`), and `Commit{t, k, c}` per pending key, the virtual locks replaced by the code's write records
+(`lemma_onepc_commits`).

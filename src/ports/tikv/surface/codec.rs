@@ -166,6 +166,13 @@ pub broadcast proof fn axiom_lock_bytes_len(l: Lock)
     ensures #[trigger] lock_bytes_len(l) <= LOCK_BYTES_OVERHEAD + l.primary@.len() + short_len(l.short_value) + sec_bytes(l.secondaries@) + rb_bytes(l.rollback_ts@),
 { admit(); }
 
+/// [1PC-3b] `Lock::to_bytes`'s image: every lock record has an encoding that `lock_of` reads back (the codec's round
+/// trip). Used for the one-phase write's virtual lock, which the code keeps in memory and never encodes.
+pub uninterp spec fn lock_enc(l: Lock) -> Seq<u8>;
+pub broadcast proof fn axiom_lock_enc(l: Lock)
+    ensures #[trigger] lock_of(lock_enc(l)) == Some(l),
+{ admit(); }
+
 pub broadcast proof fn axiom_write_bytes_len(w: Write)
     ensures #[trigger] write_bytes_len(w) <= WRITE_BYTES_OVERHEAD + short_len(w.short_value),
 { admit(); }

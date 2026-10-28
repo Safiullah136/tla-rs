@@ -108,6 +108,8 @@ surface/codec.rs:user_of                                   uninterp       `Key::
 surface/codec.rs:lex_lt                                    uninterp       the engine's byte order on keys
 surface/codec.rs:key_hash                                  uninterp       `Key::gen_hash`: farmhash's fingerprint (the latch slot of T2)
 surface/codec.rs:axiom_enc_dec                             admit          decode inverts encode (codec contract)
+surface/codec.rs:lock_enc                                  uninterp       [1PC-3b] a lock record's encoding (Lock::to_bytes; the subject of the axiom below)
+surface/codec.rs:axiom_lock_enc                            admit          [1PC-3b] every lock record has an encoding lock_of reads back (Lock::to_bytes round trip)
 surface/codec.rs:axiom_with_ts                             admit          a timestamped key decodes to its parts and is eight bytes longer (codec contract)
 surface/codec.rs:axiom_with_ts_order_same                  admit          same user key: versions descend by timestamp in the engine's order (codec contract)
 surface/codec.rs:axiom_with_ts_order_diff                  admit          different user keys: timestamped keys order as the user keys do (prefix-free encoding; codec contract)

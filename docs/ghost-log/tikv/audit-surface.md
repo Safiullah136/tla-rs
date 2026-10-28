@@ -105,19 +105,19 @@ Method declarations whose contracts every implementation the host supplies is as
 
 | Category | Items | Lines | What it is |
 |---|---|---|---|
-| views | 76 | 267 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
+| views | 77 | 268 | how the code's values read as the spec's (the meaning of every comparison the theorem makes) |
 | scope | 40 | 185 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | coupling | 25 | 173 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 46 | 444 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
-| trusted | 191 | 448 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
+| trusted | 192 | 449 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 8 | 70 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | other | 156 | 730 | definitions the name table did not place: read them |
 | instance | 76 | 718 | the protocol-side log instance (labels, `action_holds`, the composition step) |
 | library | 39 | 190 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 32 | 353 | the protocol specification (hand-written) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **2247** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **2249** | |
 
-## views (76 items, 267 lines)
+## views (77 items, 268 lines)
 
 how the code's values read as the spec's (the meaning of every comparison the theorem makes).
 
@@ -185,6 +185,7 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `least_gt` | `src/ports/tikv/surface/views.rs:112` | 1 | The least key of `m` strictly above `target`. |
 | `lex_lt` | `src/ports/tikv/surface/codec.rs:26` | 1 | The engine's byte order on keys (lexicographic, shorter-prefix-first). |
 | `lock_bytes_len` | `src/ports/tikv/surface/codec.rs:84` | 1 | The length of a lock record's encoding (`Lock::to_bytes`), named for the write buffer's byte counter. |
+| `lock_enc` | `src/ports/tikv/surface/codec.rs:171` | 1 | [1PC-3b] `Lock::to_bytes`'s image: every lock record has an encoding that `lock_of` reads back (the codec's round trip). Used for the one-phase write's virtu... |
 | `lock_of` | `src/ports/tikv/surface/codec.rs:82` | 1 | `Lock::parse`: the lock record a byte string encodes (`None`: not a lock record, or a shared-locks record). |
 | `mvcc_view` | `src/ports/tikv/storage/kv/mod.rs:187` | 1 | The state this snapshot reads: the three column families at one effect boundary. |
 | `spec_action` | `src/ports/tikv/storage/txn/commands/prewrite.rs:2214` | 1 |  |
@@ -285,7 +286,7 @@ what the code emits or consumes against what the log records (the framework's ob
 
 | Definition | Where | Lines | Says |
 |---|---|---|---|
-| `arrow_PrewriteResult_result` | `src/ports/tikv/storage/txn/mod.rs:53` | 40 |  |
+| `arrow_PrewriteResult_result` | `src/ports/tikv/storage/txn/mod.rs:54` | 40 |  |
 | `missing_lock_outcome` | `src/ports/tikv/surface/abort.rs:335` | 28 | What `check_txn_status_missing_lock` reports of key `kb` with no lock of `start_ts` on it (`coupling.md` §3): the transaction's status from the key's records... |
 | `rollback_shape_outcome` | `src/ports/tikv/surface/abort.rs:368` | 25 | The shape of a rollback command's outcome on `kb` (`coupling.md` §3): with the transaction's lock on the key, `rollback_lock`'s outcome (the lock is not pess... |
 | `lock_exists_outcome` | `src/ports/tikv/surface/abort.rs:2208` | 24 | What `check_txn_status_lock_exists` reports of the primary `kb`, locked by `start_ts` (`coupling.md` §3): the TTL rollback (`TtlExpire`: `rollback_lock` with... |
@@ -332,7 +333,7 @@ what the code emits or consumes against what the log records (the framework's ob
 | `prewrite_ev` | `src/ports/tikv/surface/couple.rs:869` | 1 | The evidence a prewrite request carries: `Begin{t}` (its start timestamp). |
 | `read_ev` | `src/ports/tikv/surface/couple.rs:1250` | 1 | The evidence a read carries: `Snapshot{ts}` (its read timestamp). |
 
-## trusted (191 items, 448 lines)
+## trusted (192 items, 449 lines)
 
 contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host).
 
@@ -474,11 +475,11 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `enc_key` | `src/ports/tikv/surface/codec.rs:16` | 1 | `Key::from_raw`: the memcomparable encoding of a raw key. |
 | `error_from` | `src/ports/tikv/storage/errors.rs:123` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/storage/mvcc/mod.rs:291` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
-| `error_from` | `src/ports/tikv/storage/txn/mod.rs:216` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
+| `error_from` | `src/ports/tikv/storage/txn/mod.rs:217` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/txn_types/mod.rs:102` | 1 | [port, T-slice] The conversions into `Error` (the specific `From<ErrorInner>` and the blanket `T: Into<ErrorInner> => From<T>`, a specialised pair the verifi... |
 | `execute` | `src/ports/tikv/storage/txn/scheduler.rs:353` | 1 |  |
 | `features_enabled` | `src/ports/tikv/surface/host_types.rs:76` | 1 | Whether the host's cluster features are enabled (the port's single switch; upstream the feature gate). |
-| `from_mvcc` | `src/ports/tikv/storage/txn/mod.rs:157` | 1 |  |
+| `from_mvcc` | `src/ports/tikv/storage/txn/mod.rs:158` | 1 |  |
 | `get` | `src/ports/tikv/storage/mvcc/reader/reader.rs:151` | 1 |  |
 | `get_sched_pool` | `src/ports/tikv/storage/txn/scheduler.rs:1950` | 1 |  |
 | `get_tls_tracker_token` | `src/ports/tikv/shims/tracker.rs:57` | 1 |  |
@@ -496,6 +497,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `load_data` | `src/ports/tikv/storage/mvcc/reader/reader.rs:328` | 1 | load the value associated with `key` and pointed by `write` |
 | `load_data_from_lock` | `src/ports/tikv/storage/mvcc/reader/point_getter.rs:720` | 1 | Load the value from the lock.  The lock belongs to a committed transaction and its commit_ts <= read's start_ts. |
 | `lock_bytes_len` | `src/ports/tikv/surface/codec.rs:84` | 1 | The length of a lock record's encoding (`Lock::to_bytes`), named for the write buffer's byte counter. |
+| `lock_enc` | `src/ports/tikv/surface/codec.rs:171` | 1 | [1PC-3b] `Lock::to_bytes`'s image: every lock record has an encoding that `lock_of` reads back (the codec's round trip). Used for the one-phase write's virtu... |
 | `lock_info` | `src/ports/tikv/storage/txn/actions/prewrite.rs:881` | 1 |  |
 | `lock_of` | `src/ports/tikv/surface/codec.rs:82` | 1 | `Lock::parse`: the lock record a byte string encodes (`None`: not a lock record, or a shared-locks record). |
 | `meter_lock_info` | `src/ports/tikv/storage/txn/commands/check_secondary_locks.rs:211` | 1 | [port, T3b-3, T9-call] `result_size += lock_info.compute_size() as u64` and `record_network_out_bytes(result_size)`: the reply's byte metering (a metric; the... |
@@ -680,7 +682,7 @@ definitions the name table did not place: read them.
 | `env` | `src/ports/tikv/surface/store.rs:123` | 1 | The environment node's log (the TSO's and the clients' actions) and the schedule of the run so far. |
 | `error_from` | `src/ports/tikv/storage/errors.rs:123` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/storage/mvcc/mod.rs:291` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
-| `error_from` | `src/ports/tikv/storage/txn/mod.rs:216` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
+| `error_from` | `src/ports/tikv/storage/txn/mod.rs:217` | 1 | [port, T-slice] The conversions into `Error` (`T: Into<ErrorInner> => From<T>`, below), specified from outside: `error_from` is what a conversion yields; con... |
 | `error_from` | `src/ports/tikv/txn_types/mod.rs:102` | 1 | [port, T-slice] The conversions into `Error` (the specific `From<ErrorInner>` and the blanket `T: Into<ErrorInner> => From<T>`, a specialised pair the verifi... |
 | `fenced_at` | `src/ports/tikv/surface/compose_bridge.rs:209` | 1 | [T3b-4 step 2b-3] The transaction is fenced in the store's history: a fence record at one of its secondaries (`check_secondary_locks` found it unlocked). The... |
 | `id` | `src/ports/tikv/surface/store.rs:117` | 1 |  |
