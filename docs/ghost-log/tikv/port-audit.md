@@ -1476,3 +1476,18 @@ code never writes it). `surface/onepc.rs` (new): the store-level history of a on
 `PrewriteAsync{t, k, min_k}` per pending key over the virtual view (`lemma_onepc_prewrites`), the store's `DecideAsync`
 (`lemma_onepc_decide`), and `Commit{t, k, c}` per pending key, the virtual locks replaced by the code's write records
 (`lemma_onepc_commits`).
+
+Second part. `commands/prewrite.rs`: `prewrite_chain_1pc` gains a clause, *without a fallback no step failed* (every
+`outs[j]` is `Ok`); the loop proved it already (it is what gives the maximum above the start), and the proof now states
+it before the chain. Port code unchanged. `surface/onepc.rs`: the composition (`lemma_onepc_composed`: each
+`PrewriteAsync` with `lemma_ev_prewrite_async`, the decision with `lemma_decide_composed`, each commit with
+`lemma_ev_commit` under the decision's authority; `t` neither committed nor aborted is read off the primary's
+`prewrite_facts`), the chain's facts (`lemma_onepc_chain`: every step pended its key's lock, the maximum one of the
+minima, the records, and the batch's view equal to the virtual history's end on the lock and write families), and the
+whole (`lemma_onepc_write`: the certificate's arm without a fallback is `onepc_log`, composed, with `store_inv` at the
+view the batch leaves). Its premises beyond the async prewrite's: the request carries every key of the transaction
+(`onepc_req_cover`), no `CheckNotExists` or shared lock (`onepc_muts_ok`: a `CheckNotExists` key is the transaction's
+but takes no lock, so `DecideAsync`'s `all_locked` would fail — out of scope), no async record of a one-phase
+transaction in the view (`no_async_1pc`, a host invariant for 1PC-4: a duplicate step meets a classic own lock, which
+reports no minimum and falls back), and the transaction begun and not cancelled (`DecideAsync`'s guard: the server
+decides, so the client may not have given up on the transaction while the request was in flight).

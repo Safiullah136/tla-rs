@@ -933,7 +933,9 @@ pub open spec fn prewrite_chain_1pc(v: MvccView, ms: Seq<Mutation>, start_ts: Ti
     min_commit_ts: TimeStamp, txn_source: u64, fb: int, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>,
     outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool
 {
-    prewrite_chain_1pc_to(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, ms.len() as int)
+    &&& prewrite_chain_1pc_to(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, ms.len() as int)
+    // [1PC-3b] without a fallback no step failed (a failure returns the error or reports the lock, and nothing is written)
+    &&& fb >= ms.len() ==> forall|j: int| 0 <= j < ms.len() ==> (#[trigger] outs[j]) is Ok
 }
 
 /// [1PC-2] The one-phase chain over the first `n` steps (the loop's invariant; `n = ms.len()` is the chain).
@@ -1957,7 +1959,7 @@ impl<K: PrewriteKind> Prewriter<K> {
         proof {
             if locks@.len() == 0 && onepc {
                 // [1PC-2] the one-phase chain over every step; without a fallback the maximum above the start
-                assert(prewrite_chain_1pc(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs));
+                assert(prewrite_chain_1pc_to(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs, all.len() as int));
                 assert(self.try_one_pc <==> fb >= all.len());
                 if !fallen {
                     assert forall|j: int| 0 <= j < all.len() implies (#[trigger] outs[j]) is Ok && outs[j].unwrap().0.0 as int > p0.start_ts.0 as int by {
@@ -1968,6 +1970,7 @@ impl<K: PrewriteKind> Prewriter<K> {
                     assert(all.take(all.len() as int) =~= all);
                     assert(txn.write_size + pending_bytes(pends.last()) <= usize::MAX);
                 }
+                assert(prewrite_chain_1pc(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs));
             }
             if locks@.len() == 0 && !onepc {
                 assert(all.take(total.len() as int) =~= all);
