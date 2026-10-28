@@ -116,7 +116,7 @@ pub(crate) open spec fn stream_sent(e: Engine, v: VoteOf, target: u64, seg: LogS
 
 /// [O10-14] What the snapshot's invariant gives about the leader's eager sends: the menu (`sends_ok`) is over the
 /// view, the view is the state's, the target is another server.
-proof fn lemma_menu(e: Engine, target: u64)
+pub(crate) proof fn lemma_menu(e: Engine, target: u64)
     requires
         e.inv(), e.leader is Some,
         e.state.universe().contains(target), target != e.config.id,
@@ -144,7 +144,7 @@ proof fn lemma_menu(e: Engine, target: u64)
 
 /// [O10-14] One menu message: the component at `prev = p` (with the entry `x`, or none) is the leader's eager send at
 /// that position.
-proof fn lemma_comp_sent(e: Engine, v: VoteOf, target: u64, p: Option<LogIdOf>, x: Option<EntryT>)
+pub(crate) proof fn lemma_comp_sent(e: Engine, v: VoteOf, target: u64, p: Option<LogIdOf>, x: Option<EntryT>)
     requires
         snap_base(e, v.leader_id, target),
         held_prev(e.state, p),

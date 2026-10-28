@@ -172,9 +172,10 @@ Recording a message before the network carries it, or one it never carries, only
 safety. It raises `sent_len` to `|log|`, which is what openraft does anyway (a stream sends submitted, unflushed
 entries; S8). The ghost cost is quadratic and has no executable counterpart.
 
-**K5 (host): what a stream sends.** [O10-14: for a replication stream the entries half is now a theorem (§2.12,
-`lemma_stream_sent` under K rows 53 and 57) and the commit half is O4-8's (K row 52, finding row 3); K5 as written
-below still covers the heartbeat worker, whose request the core builds from a `HeartbeatEvent` in host code.] Every
+**K5 (host): what a stream sends.** [Retired by O10-14 and O10-15: for a replication stream the entries half is a
+theorem (§2.12, `lemma_stream_sent` under K rows 53 and 57) and the commit half is O4-8's (K row 52, finding row 3); for
+a heartbeat worker both halves are a theorem (§2.14, `lemma_hb_sent` under K row 58 and boundary row 59). The text
+below is the original argument.] Every
 AppendEntries a stream or heartbeat worker sends, split into one component
 per entry, was recorded up to its commit: some step boundary of this node's leadership under the request's vote had
 the components' entries and `prev` in the log and a commit index at least `leader_commit`, whose leader is at most
@@ -705,6 +706,29 @@ one membership payload (B row 17 keeps it to one). Whole crate 4296 verified (pi
 - *The unit tests.* openraft's tests of the membership handlers (`append_membership_test`,
   `update_committed_membership_test`) run against the port with the rest: 402 pass, the 7 by-design differences
   unchanged (`scripts/openraft_tests/expected.txt`).
+
+### 2.14 The heartbeat workers (O10-15, 2026-10-28)
+
+**What the code does.** For `Command::BroadcastHeartbeat` the core runs `RaftCore::broadcast_heartbeat`: if the node
+still leads in the command's session (vote and membership), it builds, for every progress entry but its own, a
+`HeartbeatEvent { time, matching, cluster_committed }` (the entry's matching, the cluster commit's log id) and puts it on
+that follower's worker channel. A worker sends `AppendEntries { vote: its leader's vote, prev_log_id: matching,
+entries: [], leader_commit: cluster_committed }` for the last event it read. Workers are rebuilt with every new
+leadership and closed when the leader steps down.
+
+**IOMatch, as the paper's queue case.** `broadcast_heartbeat` is lifted into the carrier (body verbatim but for the
+iterator chain written as a loop, T3) and the events it hands the host are the queue: `HeartbeatWorkersHandle::
+broadcast` requires `hb_events_sent` (`coupling/heartbeat.rs`), i.e. for every event to a node of the universe, the
+entry-less component at the matching is a `Send` to the target in the leader's ghost log, and the share of every
+position up to the commit is a `Send` (`LShareCommit`'s broadcast). Proof (`lemma_hb_sent`): the leader's eager record
+`sends_ok` at the state the events were built from; the matching's term comes from a new clause of the leader's
+invariant (`leader_ok`: a follower's matching is in the shadow log at its term), kept from K row 34 stated in full;
+the commit is within the local commit at the leader's own vote (`lead_cc_e`, `lemma_hb_commit_own`), and otherwise by
+**boundary row 59** (a leader's cluster commit from an earlier vote lies within its local commit: it holds every
+committed entry by Raft's election restriction, a cluster-level fact a single node's invariant cannot see). The host
+part is **K row 58**: a worker sends, for the event it read, the request above under its leader's vote, and reads only
+its own leadership's events. With §2.12 this retires K5: what a stream or a heartbeat worker sends is proved up to
+K rows 53/57/58, boundary row 59 and finding row 3 (F-O1, the stream's commit).
 
 ## 3. The invariant
 
@@ -1440,6 +1464,9 @@ requires it. O4 ends with none.
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
 | K row 52 | the committed channel: a value a stream reads was sent on it by the core, which sends only the commit of a `ReplicateCommitted` the Engine pushed while leading at some vote (`published(v, c)`); nothing ties `v` to the reading stream's vote | `verus_glue::read_committed`; the lifted `next_request` |
 | K row 53 | the log store: `read_log_entries` returns the requested range's entries in order, from right after `prev`, and keeps the range's `prev`; [O10-14] consecutively (`seg_consecutive`: the `t`-th entry's index is `prev + 1 + t`) | the lifted `next_request`'s host helper |
+| K row 34 (restated, O10-15) | a success names a log id this leader sent, so its shadow log holds it at its index, at its term (`ack_ok`: `lid_in(m) && held_prev(m)`; the leader sent it from its log, whose prefix does not change at one vote) | the carrier's `ReplicationProgress` dispatch, `update_progress`, `update_matching` |
+| K row 58 | [O10-15] a heartbeat worker sends, for the last event it read, `AppendEntries { vote: its leader's vote, prev_log_id: matching, entries: [], leader_commit: cluster_committed }`, and reads only events its own leadership broadcast (workers are rebuilt per leadership) | `core/heartbeat/mod.rs` `HeartbeatWorkersHandle::broadcast` |
+| boundary row 59 | [O10-15] a leader's cluster commit lies within its local commit; proved at the leader's own vote (`lemma_hb_commit_own`), trusted when the cluster commit is of an earlier vote (the leader holds every committed entry: Raft's election restriction) | the lifted `broadcast_heartbeat` |
 | K row 57 | [O10-14] a stream's request comes from one state of its leader: once a stream at vote `v` has passed its leader check, some step boundary of this node at `v`, leading, holds the range's `prev` (with its term) and every entry the store returned (its view in the shadow log at its index), and the stream's target is another member (`stream_snapshot`) | `boundary_row(57, ..)` in `next_request`, after the check (stated through the existing row function: a new trusted proof fn in `shims/` shifted the solver on three unrelated modules, `IOId::partial_cmp` and two RaftOR lemmas, which then failed) |
 | finding row 3 | F-O1: the commit a stream reads is one the leader of the stream's vote published (`stream_commit_ok`); not a trusted assumption: it stands for the candidate (`findings.md`) | the lifted `next_request`, at the request's construction |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |

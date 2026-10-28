@@ -1019,3 +1019,14 @@ postcondition and one proof block; no code changed:
 | proof block after the request is built: `boundary_row(57, ..)` (K row 57), then `lemma_stream_sent` | `next_request` | the trusted part is where the values come from; the match with the log is proved |
 | host helper contract: `read_log_entries` ensures the entries are consecutive from right after `prev` (`seg_consecutive`) | `read_log_entries` (external, the host's log reader) | K row 53 stated in full |
 
+## 17. O10-15 (2026-10-28): the heartbeats made specifiable
+
+| Change | Where | Why |
+|---|---|---|
+| new port file: `HeartbeatEvent` verbatim (T1: the `Clone`/`PartialEq`/`Eq` derives and `Display` dropped, only the host and tests use them) | `core/heartbeat/event.rs` | the event the lifted `broadcast_heartbeat` builds |
+| host stub `HeartbeatWorkersHandle` (`new_host`, `broadcast` with `requires hb_events_sent`, both external) | `core/heartbeat/mod.rs` | K row 58; the queue's IOMatch is the caller's obligation |
+| `Config` gains `heartbeat_min_interval: Option<u64>` and its accessor, verbatim (`config/config.rs`), with an `assume_specification` in `core/heartbeat/mod.rs` | `config/mod.rs` | read by `broadcast_heartbeat` |
+| `CoreProtocol` gains `heartbeat_handle` | `core/protocol.rs` (and the stand-in in `scripts/bench/openraft/fork/fork_core.py`, `scripts/bench/openraft/diff/port_prelude.rs`) | the field the lifted method touches |
+| lifted `RaftCore::broadcast_heartbeat`: TO4 (`try_leader_handler` is the check, the leader read through a shared borrow), T3 (`progress.iter().filter().filter().map()` as a loop pushing the events), `pub(crate)` (private upstream), the ghost Engine passed to `broadcast` | `core/protocol.rs` | IOMatch for the heartbeat workers (coupling.md §2.14); not in `LIFTS`, so the fork keeps upstream's |
+| contract: `update_matching` requires the acknowledged id held in the shadow log (K row 34 in full); `ack_ok` states it | `replication_handler/mod.rs`, `coupling/commit.rs` | the leader invariant's new clause |
+

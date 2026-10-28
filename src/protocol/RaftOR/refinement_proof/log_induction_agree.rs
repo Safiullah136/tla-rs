@@ -593,6 +593,14 @@ verus! {
             agrees_or_conflicted(ds_, durable_log(ds_.server_states[st.server_id]), term, mi,
                                  ds_.server_states[st.server_id].current_term, false),
     {
+        // [2026-10-28] passed through, never read here: hidden, so the solver does not unfold them (the function sat at
+        // its rlimit's edge and tipped whenever unrelated items were added to the crate)
+        hide(ServerCommitPrefix);
+        hide(ServerLogsFromLeaders);
+        hide(TermLogsWellFormed);
+        hide(CommitLogOk);
+        hide(LeaderCompletenessGhost);
+        hide(SnapshotPrefixOk);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         assert(ds.server_states[st.server_id] == s);

@@ -27,6 +27,7 @@ pub struct Config {
     pub quorum_loss_probe_interval: Option<u64>,
     pub allow_log_reversion: Option<bool>,
     pub enable_leader_restore: Option<bool>,
+    pub heartbeat_min_interval: Option<u64>,   // [O10-15] read by the lifted `broadcast_heartbeat`
 }
 
 impl Config {
@@ -44,5 +45,12 @@ impl Config {
 
     pub(crate) fn get_enable_pre_vote(&self) -> bool {
         self.enable_pre_vote.unwrap_or(true)
+    }
+
+    /// [O10-15] Get the minimum interval in milliseconds between heartbeats to one target (`config/config.rs`).
+    ///
+    /// Defaults to 0 if not specified, meaning heartbeat suppression is disabled.
+    pub(crate) fn heartbeat_min_interval(&self) -> u64 {
+        self.heartbeat_min_interval.unwrap_or(0)
     }
 }

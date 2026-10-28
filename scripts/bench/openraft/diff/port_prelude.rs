@@ -131,6 +131,7 @@ pub(crate) fn new_core(id: u64, config: Arc<Config>, state: RaftState, election_
         pending_read_deadline_notifier: PendingReadDeadlineNotifier::new(),
         runtime_stats: RuntimeStats::default(),
         metrics_recorder: None,
+        heartbeat_handle: crate::ports::openraft::core::heartbeat::HeartbeatWorkersHandle::new_host(),   // [O10-15]
         config,
     }
 }
@@ -316,6 +317,7 @@ pub(crate) fn make_config(max_entries: u64, pre_vote: bool, keep: u64) -> Arc<Co
         quorum_loss_probe_interval: None,
         allow_log_reversion: None,
         enable_leader_restore: Some(true),
+        heartbeat_min_interval: None,   // [O10-15]
     })
 }
 

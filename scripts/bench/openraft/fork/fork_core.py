@@ -115,6 +115,9 @@ new = (f"""                    core: {CARRIER} {{
                         pending_read_deadline_notifier: PendingReadDeadlineNotifier::spawn(tx_notify.clone()),
                         runtime_stats: Default::default(),
                         metrics_recorder: None,
+                        // [O10-15] the lifted `broadcast_heartbeat`'s handle: a stand-in; the fork keeps RaftCore's own
+                        // `broadcast_heartbeat` and `heartbeat_handle` (the method is not in `LIFTS`)
+                        heartbeat_handle: crate::ports::openraft::core::heartbeat::HeartbeatWorkersHandle::new_host(),
                     }},
 """ + m.group("a") + rest_b)
 s = s[:m.start()] + new + s[m.end():]

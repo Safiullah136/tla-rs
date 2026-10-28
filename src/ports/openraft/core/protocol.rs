@@ -95,6 +95,7 @@ pub struct CoreProtocol
     pub pending_read_deadline_notifier: PendingReadDeadlineNotifier,
     pub runtime_stats: RuntimeStats,
     pub metrics_recorder: Option<HostMetricsRecorder>,
+    pub heartbeat_handle: crate::ports::openraft::core::heartbeat::HeartbeatWorkersHandle,   // [O10-15] the lifted `broadcast_heartbeat`'s
 }
 
 // The free items below and the methods of the `impl` are verbatim from `core/raft_core.rs`.
@@ -533,6 +534,82 @@ impl CoreProtocol
         }
 
         Some(log_ids)
+    }
+
+    /// [O10-15] Lifted from `core/raft_core.rs` (`RaftCore::broadcast_heartbeat`, which the host runs for
+    /// `Command::BroadcastHeartbeat`): the events it hands the host are the heartbeat workers' queue, and every one is
+    /// IOMatch's (coupling.md §2.14). [T] `pub(crate)` (private upstream) so the host can call it.
+    pub(crate) fn broadcast_heartbeat(&mut self, session_id: crate::ports::openraft::replication::replication_session_id::ReplicationSessionId, bypass_min_interval: bool)
+        requires old(self).engine.inv(), old(self).id == old(self).engine.config.id,   // [O10-15] the core's id is its Engine's (the host builds them so)
+        ensures self.engine == old(self).engine,
+    {
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
+        // Lazy get the progress data for heartbeat. If the leader changes or replication
+        // config changes, no need to send heartbeat.
+        let Ok(()) = self.engine.try_leader_handler() else {   // [O10-15, TO4] the check, not the handle
+            // No longer a leader
+            return;
+        };
+        // [O10-15, T3] the leader is only read: a shared borrow, not the handler
+        let leader = match self.engine.leader.as_ref() { Some(x) => &**x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("checked above"); } };
+
+        let committed_vote = leader.committed_vote.clone();
+        let membership_log_id = self.engine.state.membership_state.effective().log_id();
+        let current_session_id = crate::ports::openraft::replication::replication_session_id::ReplicationSessionId::new(committed_vote, membership_log_id.clone());
+
+        if current_session_id != session_id {
+            // Session changed, skip heartbeat
+            return;
+        }
+
+        let cluster_committed = self.engine.state.cluster_committed().cloned();
+        let now = crate::ports::openraft::shims::verus_glue::now();
+        let min_interval = Duration::from_millis(self.config.heartbeat_min_interval());
+        // [O10-15, T3] `leader.progress.iter().filter(..).filter(..).map(..)` written out as a loop collecting the events
+        let ghost e = self.engine;
+        let mut events: Vec<(u64, crate::ports::openraft::core::heartbeat::HeartbeatEvent)> = Vec::new();
+        let n = leader.progress.entries.len();
+        for idx in 0..n
+            invariant
+                self.engine == e, e.inv(), e.leader is Some, *leader == *e.leader.unwrap(),
+                n == leader.progress.entries.len(),
+                self.id == e.config.id,
+                cluster_committed == e.state.cc_lid(),
+                forall|k: int| #![trigger events@[k]] 0 <= k < events@.len() ==> crate::ports::openraft::coupling::heartbeat::hb_event_ok(e, events@[k].0, events@[k].1),
+        {
+            let progress_entry = &leader.progress.entries[idx];
+            if progress_entry.id != self.id {   // [T3] the first filter
+                if bypass_min_interval || leader.need_heartbeat(&progress_entry.id, now, min_interval) {   // [T3] the second
+                    let ev = crate::ports::openraft::core::heartbeat::HeartbeatEvent {
+                        time: now,
+                        matching: progress_entry.matching.clone(),
+                        cluster_committed: cluster_committed.clone(),
+                    };
+                    let ghost k = events@.len() as int;
+                    events.push((progress_entry.id.clone(), ev));
+                    proof {
+                        assert(events@[k].0 == leader.progress.entries@[idx as int].id);
+                        assert(crate::ports::openraft::coupling::heartbeat::hb_event_ok(e, events@[k].0, events@[k].1));
+                    }
+                }
+            }
+        }
+        proof {
+            // the commit: at the leader's own vote, `lead_cc_e`; else [O10-15, boundary row 59] a leader's cluster commit
+            // lies within its local commit (it holds every committed entry, Raft's election restriction, and the carrier
+            // recomputed the local commit after every append it accepted as a follower; a leader commits entries of its
+            // own term only)
+            if crate::ports::openraft::coupling::heartbeat::hb_commit_own(e) {
+                crate::ports::openraft::coupling::heartbeat::lemma_hb_commit_own(e);
+            } else {
+                crate::ports::openraft::shims::verus_glue::boundary_row(59, crate::ports::openraft::coupling::heartbeat::hb_commit_le(e));
+            }
+            assert forall|i: int| #![trigger events@[i]] 0 <= i < events@.len() && e.state.universe().contains(events@[i].0)
+                implies crate::ports::openraft::coupling::heartbeat::hb_sent(e, events@[i].0, events@[i].1) by {
+                crate::ports::openraft::coupling::heartbeat::lemma_hb_sent(e, events@[i].0, events@[i].1);
+            }
+        }
+        self.heartbeat_handle.broadcast(events, Ghost(self.engine));
     }
 
     /// Send a heartbeat message to every follower/learners.

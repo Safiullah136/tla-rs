@@ -788,6 +788,8 @@ verus! {
         lemma_lfl_conf_committed(ds, s.log, s.current_term);
     }
 
+    #[verifier::rlimit(30)]   // [2026-10-28] at the default limit's edge on Verus 0.2026.10.18 (it failed once after unrelated items were added)
+    #[verifier::spinoff_prover]
     pub proof fn lemma_leader_event_facts(ds: RaftDistributedState, i: int)
         requires
             election_inv(ds), conf_eager_of(ds),
