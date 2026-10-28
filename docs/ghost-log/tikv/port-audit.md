@@ -1449,3 +1449,18 @@ lock; `commands/prewrite.rs` gains `prewrite_chain_1pc(_to)`, `classic_of_pendin
 `pending_bytes`, `guards_of_1pc`, `prewrite_keys_cost_1pc`, the gate's 1PC clauses (G5), the certificate's 1PC arm;
 `actions/common.rs`: `check_committed_record_on_err` ensures the commit timestamp positive. `surface/drivers.rs`: the
 sequential two-phase driver `drive_run` requires `!try_one_pc`. Manifest 303 → 301.
+
+### 4.71 [1PC-3a] The Couple's minimum clause widened (2026-10-28)
+
+No port code change. `ghost_log.rs`: `TCfg` gains `one_pc: Set<int>`, the transactions that commit in one phase (a client
+contract, per transaction; `t0_instance.rs`'s `cfg0` has none). `surface/couple.rs`: `raised_classic(cfg, k, l)` — a classic
+record at a secondary of a one-phase transaction whose minimum exceeds the transaction's initial floor — and `has_min = use_async_commit
+∨ raised_classic`; the Couple's minimum clause reads `has_min` (was: `use_async_commit`). What it is for: a one-phase fallback
+writes the pending locks as classic records that keep their computed minima; their spec counterpart is a fallen-back
+transaction's per-key minimum. Fallout: three explicit restatements of the clause (`lemma_prewrite_async_cert`, two in
+`abort.rs`), `lemma_resolver_evidence_of_client` (the async inference now at the primary only, where a minimum is still an
+async record's), and the async chain's duplicate-fallback witness (the own classic lock carries no minimum: the request's
+transaction is not a one-phase one — a new client-contract premise of the async segments and their composition, given by
+`prewrite_static` and `prewrite_ready`). `compose.rs`'s `lemma_compose_gc_delete` gets `spinoff_prover` (a minima
+equality turned brittle with the wider `TCfg`). Verified: the full crate 5,661/0 but that lemma, which then verifies alone
+(compose 36/0); notes 0; audit index 761.

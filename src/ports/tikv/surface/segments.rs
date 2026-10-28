@@ -1474,6 +1474,7 @@ pub proof fn lemma_prewrite_segments_async(cfg: TCfg, i: int, log: Seq<Entry>, v
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -1514,6 +1515,7 @@ proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -1567,6 +1569,7 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -1617,6 +1620,7 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -1781,6 +1785,7 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -1900,6 +1905,7 @@ proof fn lemma_async_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6] the spec's fence is for data keys
@@ -1998,6 +2004,7 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)] the request's primary is the transaction's (the client contract)
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
     ensures ({
         let l2 = prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, 0);
@@ -2099,6 +2106,7 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
             }
             assert(s.locks.dom().contains(k) && s.locks[k] == lock_txn(lk));
             assert(lock_txn(lk) == t);
+            assert(!crate::ports::tikv::surface::couple::raised_classic(cfg, k, lk)); // [1PC-3] not a one-phase transaction's
             assert(!s.mins.dom().contains(k));
             assert(fb_witness(s, k, t));
             let e = fb_entries(ms, fb, states);

@@ -206,6 +206,10 @@ pub struct TCfg {
     pub c: Config,
     pub n: int,
     pub home: Map<int, int>,
+    /// [1PC-3] The transactions that commit in one phase (the client's choice, per transaction: TiDB sends a one-phase
+    /// prewrite with all of a transaction's keys, or prewrites it otherwise). A client contract the hosts read at a
+    /// prewrite's arrival; the port's Couple reads it to tell a one-phase fallback's classic records (`raised_classic`).
+    pub one_pc: Set<int>,
 }
 
 pub open spec fn tcfg_ok(cfg: TCfg) -> bool {

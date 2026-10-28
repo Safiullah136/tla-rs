@@ -33,6 +33,7 @@ pub open spec fn cfg0() -> TCfg {
         c: Map::empty().insert(10int, intent(key_a(), 11)).insert(20int, intent(key_a(), 21)),
         n: 1,
         home: Map::empty().insert(key_a(), 0int),
+        one_pc: Set::empty(), // [1PC-3]
     }
 }
 

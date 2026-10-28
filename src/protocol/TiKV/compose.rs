@@ -2899,6 +2899,7 @@ proof fn lemma_compose_gc_version(cfg: TCfg, ds: DState, i: int, label: TLabel, 
 /// [GC] `GcDelete` at the key's store: the record is the store's own; it goes, nothing else moves; the guard's
 /// timestamps are the records' (the partition ties a record's commit timestamp to its primary store's `commits`), the
 /// safe point the environment's (the evidence).
+#[verifier::spinoff_prover] // [1PC-3] its own prover: the minima's equality became brittle when `TCfg` gained a field
 proof fn lemma_compose_gc_delete(cfg: TCfg, ds: DState, i: int, label: TLabel, s_: Proj)
     requires
         tcfg_ok(cfg), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)),

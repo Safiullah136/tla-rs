@@ -737,8 +737,11 @@ pub proof fn lemma_resolver_evidence_of_client(cfg: TCfg, log: Seq<Entry>, env: 
         crate::ports::tikv::surface::codec::axiom_kid(kb);
         assert(crate::ports::tikv::surface::codec::kof(k) == kb);
         assert(is_encoded(kb) && mine(cfg, 0, k));
-        if async_own_proj(log, k, t) {
+        if k == cfg.c[t].primary && async_own_proj(log, k, t) {
+            // [1PC-3] at the primary a minimum is an async record's (a raised classic record is a secondary's)
             assert(replay(log).mins.dom().contains(k) && replay(log).locks.dom().contains(k));
+            assert(lock_at(v, kof(k)) is Some && crate::ports::tikv::surface::couple::lock_txn(lock_at(v, kof(k)).unwrap()) == t);
+            assert(!crate::ports::tikv::surface::couple::raised_classic(cfg, k, lock_at(v, kof(k)).unwrap()));
             assert(lock_at(v, kof(k)) is Some && lock_at(v, kof(k)).unwrap().use_async_commit);
             assert(false);
         }
@@ -1021,6 +1024,7 @@ pub proof fn lemma_prewrite_log_async_composed(cfg: TCfg, log: Seq<Entry>, env: 
         kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[start_ts.0 as int].primary, // [T3b-5 step 3c (C)]
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
+        !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
         fb < ms.len() && crate::ports::tikv::storage::txn::too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6]

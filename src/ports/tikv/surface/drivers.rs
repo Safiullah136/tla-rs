@@ -104,6 +104,7 @@ pub open spec fn prewrite_ready(cfg: TCfg, i: int, log: Seq<Entry>, p: Prewrite)
     &&& kid(crate::ports::tikv::surface::codec::enc_key(p.spec_prewriter(arbitrary()).primary@)) == cfg.c[p.start_ts.0 as int].primary
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==>
         fresh_start(replay(log), kid((#[trigger] p.mutations@[j]).spec_key().0@), p.start_ts.0 as int)
+    &&& !cfg.one_pc.contains(p.start_ts.0 as int) // [1PC-3] the client contract on the protocol (no one-phase request here)
 }
 
 /// [T1c] The premises of a cleanup the run must establish: the request names a hosted key of a known transaction,

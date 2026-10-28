@@ -45,6 +45,22 @@ pub open spec fn lock_floor(l: Lock) -> int {
     if l.min_commit_ts.0 as int > l.ts.0 as int + 1 { l.min_commit_ts.0 as int } else { l.ts.0 as int + 1 }
 }
 
+/// [1PC-3] A classic lock record at a secondary of its transaction whose minimum exceeds the transaction's initial floor:
+/// what a one-phase prewrite's fallback leaves (`fallback_1pc_locks` writes the pending locks as classic records that
+/// keep their computed minima). Its spec counterpart is a fallen-back transaction's per-key minimum (`PrewriteAsync`
+/// with `fallen_back`): a read fence and a commit floor at the key. (A primary's raised minimum is the transaction's
+/// floor, `PushMin`; no other classic record at a secondary has a minimum above the floor: the client contract.)
+pub open spec fn raised_classic(cfg: TCfg, k: int, l: Lock) -> bool {
+    &&& !l.use_async_commit
+    &&& tx_known(cfg, lock_txn(l))
+    &&& cfg.one_pc.contains(lock_txn(l)) // a one-phase transaction's (the client contract `TCfg::one_pc`)
+    &&& k != cfg.c[lock_txn(l)].primary
+    &&& lock_floor(l) > cfg.c[lock_txn(l)].initial_floor
+}
+
+/// [1PC-3] The record carries a per-key minimum in the projection: an async-commit record, or a raised classic one.
+pub open spec fn has_min(cfg: TCfg, k: int, l: Lock) -> bool { l.use_async_commit || raised_classic(cfg, k, l) }
+
 /// A data lock: the transaction writes the key (`Put` / `Delete`); a `Lock` lock only reads it.
 pub open spec fn is_data_lock(l: Lock) -> bool { l.lock_type == LockType::Put || l.lock_type == LockType::Delete }
 
@@ -68,9 +84,9 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap())
         && s.lock_min.dom().contains(k) && s.lock_min[k] == lock_floor(lock_at(v, kof(k)).unwrap())
     // [T3b] the async minimum on a hosted key: present iff the lock record is an async-commit one (`use_async_commit`),
-    // and then the record's minimum
+    // [1PC-3] or a raised classic one (a one-phase fallback's), and then the record's minimum
     &&& forall|k: int| mine(cfg, i, k) ==> (#[trigger] s.mins.dom().contains(k) <==>
-        (lock_at(v, kof(k)) is Some && lock_at(v, kof(k)).unwrap().use_async_commit))
+        (lock_at(v, kof(k)) is Some && has_min(cfg, k, lock_at(v, kof(k)).unwrap())))
     &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.mins.dom().contains(k) ==> s.mins[k] == lock_floor(lock_at(v, kof(k)).unwrap())
     // the installed records of a hosted key, with their commit timestamps
     &&& forall|t: int, k: int| mine(cfg, i, k) ==>
@@ -1140,7 +1156,7 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
         s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
         && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.mins.dom().contains(k2) <==>
-        (lock_at(v_, kof(k2)) is Some && lock_at(v_, kof(k2)).unwrap().use_async_commit)) by {}
+        (lock_at(v_, kof(k2)) is Some && has_min(cfg, k2, lock_at(v_, kof(k2)).unwrap()))) by {} // [1PC-3] the async record has its minimum
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.mins.dom().contains(k2) implies s_.mins[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
         (#[trigger] s_.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {

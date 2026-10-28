@@ -1066,7 +1066,7 @@ pub proof fn lemma_abort_norec_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
         assert(k2 != k && s.locks.dom().contains(k2));
     }
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s2.mins.dom().contains(k2) <==>
-        (lock_at(v_, kof(k2)) is Some && lock_at(v_, kof(k2)).unwrap().use_async_commit)) by {
+        (lock_at(v_, kof(k2)) is Some && crate::ports::tikv::surface::couple::has_min(cfg, k2, lock_at(v_, kof(k2)).unwrap()))) by { // [1PC-3]
         if k2 == k { assert(!s2.mins.dom().contains(k)); }
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s2.mins.dom().contains(k2) implies s2.mins[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {
@@ -1371,7 +1371,7 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
         && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.mins.dom().contains(k2) <==>
-        (lock_at(v_, kof(k2)) is Some && lock_at(v_, kof(k2)).unwrap().use_async_commit)) by {}
+        (lock_at(v_, kof(k2)) is Some && crate::ports::tikv::surface::couple::has_min(cfg, k2, lock_at(v_, kof(k2)).unwrap()))) by {} // [1PC-3]
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.mins.dom().contains(k2) implies s_.mins[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
         (#[trigger] s_.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {

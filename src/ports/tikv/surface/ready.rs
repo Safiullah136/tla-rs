@@ -605,6 +605,8 @@ pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
     &&& c.start_ts.0 > 0 && c.start_ts.0 < u64::MAX && c.lock_ttl < TTL_BOUND
     &&& p.kind.optimistic() && !p.kind.skips()
     &&& !p.try_one_pc && p.assertion_level == AssertionLevel::Off // [T3b-6c-2] secondaries admitted (an async-commit request)
+    // [1PC-3] the client contract on the protocol: a one-phase transaction's requests are one-phase ones
+    &&& !cfg.one_pc.contains(c.start_ts.0 as int)
     &&& !features_enabled()
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
         && !(p.mutations@[j].spec_mutation() is SharedLock)
