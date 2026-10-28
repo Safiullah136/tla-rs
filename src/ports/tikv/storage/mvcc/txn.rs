@@ -233,8 +233,13 @@ impl MvccTxn {
         proof { assert(appended(*old(self), *self, w)); }
     }
 
-    #[verifier::external_body] // [port, T-slice] 1PC: outside the gate (signature level)
-    pub(crate) fn put_locks_for_1pc(&mut self, key: Key, lock: Lock, remove_pessimstic_lock: bool) {
+    /// [1PC-1] Verified: the lock joins the pending ones (nothing else of the buffer moves).
+    pub(crate) fn put_locks_for_1pc(&mut self, key: Key, lock: Lock, remove_pessimstic_lock: bool)
+        ensures
+            self.locks_for_1pc@ == old(self).locks_for_1pc@.push((key, lock, remove_pessimstic_lock)),
+            self.start_ts == old(self).start_ts, self.write_size == old(self).write_size, self.modifies == old(self).modifies,
+            self.new_locks == old(self).new_locks, self.concurrency_manager == old(self).concurrency_manager, self.guards == old(self).guards,
+    {
         self.locks_for_1pc.push((key, lock, remove_pessimstic_lock));
     }
 

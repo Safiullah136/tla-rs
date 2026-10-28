@@ -57,8 +57,10 @@ pub open spec fn prewrite_gate(props: TransactionProperties<'_>, m: Mutation, se
 {
     &&& props.kind is Optimistic && !props.need_old_value
     &&& props.assertion_level == AssertionLevel::Off
-    // [T3b-2] classic (no secondaries, two-phase) or async commit (secondaries, `CommitKind::Async`); no 1PC
-    &&& ((secondary_keys is None && props.commit_kind is TwoPc) || (secondary_keys is Some && props.commit_kind is Async))
+    // [T3b-2] classic (no secondaries, two-phase) or async commit (secondaries, `CommitKind::Async`); [1PC-1] or one-phase
+    // commit (no secondaries, `CommitKind::OnePc`)
+    &&& ((secondary_keys is None && props.commit_kind is TwoPc) || (secondary_keys is Some && props.commit_kind is Async)
+        || (secondary_keys is None && props.commit_kind is OnePc))
     &&& action == PrewriteRequestPessimisticAction::SkipPessimisticCheck
     &&& expected_for_update_ts is None && generation == 0
     &&& !(m is SharedLock)
@@ -143,6 +145,68 @@ pub open spec fn lock_shape_async(l: Lock, lock_type: LockType, primary: Seq<u8>
     &&& l.last_change == LastChange::Unknown && l.txn_source == txn_source && l.generation == 0
 }
 
+/// [1PC-1] A one-phase-commit lock as `write_lock` keeps it pending (`txn.locks_for_1pc`, never in the batch): `lock_shape`
+/// with `use_one_pc` and the computed minimum.
+pub open spec fn lock_shape_1pc(l: Lock, lock_type: LockType, primary: Seq<u8>, start_ts: TimeStamp, ttl: u64, value: Option<Value>,
+    txn_size: u64, min: TimeStamp, txn_source: u64) -> bool
+{
+    &&& l.lock_type == lock_type && l.primary@ == primary && l.ts == start_ts && l.ttl == ttl
+    &&& (l.short_value is Some <==> (value is Some && !long_value(value)))
+    &&& (l.short_value is Some ==> l.short_value.unwrap()@ == value.unwrap()@)
+    &&& l.for_update_ts.0 == 0 && l.txn_size == txn_size && l.min_commit_ts == min
+    &&& !l.use_async_commit && l.use_one_pc && l.secondaries@.len() == 0 && l.rollback_ts@.len() == 0
+    &&& l.last_change == LastChange::Unknown && l.txn_source == txn_source && l.generation == 0
+}
+
+/// [1PC-1] The batch gained a 1PC prewrite's entries for `kb`: the long value alone (the lock stays pending).
+pub open spec fn value_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, value: Option<Value>) -> bool {
+    let n = old.len() as int;
+    if long_value(value) {
+        &&& new.len() == n + 1 && new == old.push(new[n])
+        &&& new[n] is Put && new[n]->Put_0@ == CF_DEFAULT@ && new[n]->Put_1.0@ == with_ts(kb, start_ts.0 as int)
+        &&& new[n]->Put_2@ == value.unwrap()@
+    } else {
+        new == old
+    }
+}
+
+/// [1PC-1] The pending locks gained one: `kb`'s, of the 1PC shape with the minimum `min`, no pessimistic lock to remove.
+pub open spec fn pending_1pc(old: Seq<(Key, Lock, bool)>, new: Seq<(Key, Lock, bool)>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min: TimeStamp, txn_source: u64) -> bool
+{
+    &&& new.len() == old.len() + 1 && new == old.push(new.last())
+    &&& new.last().0.0@ == kb && !new.last().2
+    &&& lock_shape_1pc(new.last().1, lock_type, primary, start_ts, ttl, value, txn_size, min, txn_source)
+}
+
+/// [1PC-1] What `prewrite` reports of key `kb` under one-phase commit (`CommitKind::OnePc`): as `prewrite_step` with the
+/// request's minimum computed as for async commit, but the lock is kept pending (`pending_1pc`) and the batch gains the long
+/// value alone; the fallback (`CommitTsTooLarge`) writes the classic record, as the async one does, and keeps nothing
+/// pending. A duplicate (the key locked by the transaction already: a retry after a fallback) reports its record's
+/// minimum (0 for a classic one), which the command reads as a fallback; a `CheckNotExists` reports a minimum above the
+/// start and writes nothing.
+pub open spec fn prewrite_step_1pc(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, old: Seq<Modify>, new: Seq<Modify>,
+    oldp: Seq<(Key, Lock, bool)>, newp: Seq<(Key, Lock, bool)>, r: Result<(TimeStamp, OldValue)>) -> bool
+{
+    let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+    &&& (r is Ok ==> {
+        if own || m is CheckNotExists {
+            &&& new == old && newp == oldp
+            &&& (own ==> r.unwrap().0 == (if lock_at(v, kb).unwrap().use_async_commit { lock_at(v, kb).unwrap().min_commit_ts } else { TimeStamp(0) }))
+            &&& (!own ==> r.unwrap().0.0 > start_ts.0)
+        } else {
+            &&& prewrite_facts(v, kb, start_ts)
+            &&& r.unwrap().0.0 > start_ts.0 && r.unwrap().0.0 >= min_commit_ts.0
+            &&& value_batch(old, new, kb, start_ts, m.spec_value())
+            &&& pending_1pc(oldp, newp, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source)
+        }
+    })
+    &&& (r is Err ==> newp == oldp && (new == old
+        || ((*r->Err_0.0) is CommitTsTooLarge && !own && !(m is CheckNotExists) && prewrite_facts(v, kb, start_ts)
+            && lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source))))
+}
+
 /// [T3b-2] `lock_batch` for an async-commit record.
 pub open spec fn lock_batch_async(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
     start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min: TimeStamp, txn_source: u64, secondaries: Seq<Seq<u8>>) -> bool
@@ -213,14 +277,20 @@ pub open spec fn prewrite_step(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: 
 pub open spec fn prewrite_outcome(v: MvccView, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation, sk: Option<Vec<Vec<u8>>>,
     old: MvccTxn, new: MvccTxn, r: Result<(TimeStamp, OldValue)>) -> bool
 {
-    prewrite_step(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source, secs(sk),
-        old.modifies@, new.modifies@, r)
+    if props.commit_kind is OnePc {
+        // [1PC-1] the one-phase step: the lock pending, the batch's long value
+        prewrite_step_1pc(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source,
+            old.modifies@, new.modifies@, old.locks_for_1pc@, new.locks_for_1pc@, r)
+    } else {
+        prewrite_step(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source, secs(sk),
+            old.modifies@, new.modifies@, r)
+    }
 }
 
 /// [T3b-2] The write buffer's frame across a prewrite: as `buffer_frame`, but an async prewrite pushes its key guard.
 pub open spec fn buffer_frame_g(old: MvccTxn, new: MvccTxn) -> bool {
     &&& new.start_ts == old.start_ts
-    &&& new.locks_for_1pc == old.locks_for_1pc
+    &&& (new.locks_for_1pc == old.locks_for_1pc || new.locks_for_1pc@ == old.locks_for_1pc@.push(new.locks_for_1pc@.last())) // [1PC-1] a pending lock
     &&& new.concurrency_manager == old.concurrency_manager
     &&& (new.guards == old.guards || new.guards@ == old.guards@.push(new.guards@.last()))
 }
@@ -312,13 +382,21 @@ pub fn prewrite<S: Snapshot>(
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
         // [T3b-2] the guards: pushed only by an async record that went through, with the record published
-        *secondary_keys is None ==> txn.guards == old(txn).guards,
+        *secondary_keys is None && !(txn_props.commit_kind is OnePc) ==> txn.guards == old(txn).guards,
         r is Err ==> txn.guards == old(txn).guards,
-        txn.modifies@ == old(txn).modifies@ ==> txn.guards == old(txn).guards,
+        !(txn_props.commit_kind is OnePc) && txn.modifies@ == old(txn).modifies@ ==> txn.guards == old(txn).guards,
         *secondary_keys is Some && r is Ok && txn.modifies@ != old(txn).modifies@ ==>
             txn.guards@ == old(txn).guards@.push(txn.guards@.last())
             && txn.guards@.last().key@ == mutation.spec_key().0@
             && txn.guards@.last().published@ == lock_of(txn.modifies@.last()->Put_2@),
+        // [1PC-1] the pending locks: untouched but by a one-phase step that went through, whose guard is pushed with the
+        // pending lock published
+        !(txn_props.commit_kind is OnePc) ==> txn.locks_for_1pc == old(txn).locks_for_1pc,
+        txn.locks_for_1pc == old(txn).locks_for_1pc ==> txn.guards == old(txn).guards || (*secondary_keys is Some && r is Ok),
+        txn_props.commit_kind is OnePc && r is Ok && txn.locks_for_1pc@ != old(txn).locks_for_1pc@ ==>
+            txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+            && txn.guards@.last().key@ == mutation.spec_key().0@
+            && txn.guards@.last().published@ == Some(txn.locks_for_1pc@.last().1),
 {
     prewrite_with_generation(
         txn,
@@ -357,13 +435,21 @@ pub fn prewrite_with_generation<S: Snapshot>(
         txn.write_size <= old(txn).write_size + prewrite_cost(mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
         prewrite_outcome(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys, *old(txn), *txn, r),
         // [T3b-2] the guards: pushed only by an async record that went through, with the record published
-        *secondary_keys is None ==> txn.guards == old(txn).guards,
+        *secondary_keys is None && !(txn_props.commit_kind is OnePc) ==> txn.guards == old(txn).guards,
         r is Err ==> txn.guards == old(txn).guards,
-        txn.modifies@ == old(txn).modifies@ ==> txn.guards == old(txn).guards,
+        !(txn_props.commit_kind is OnePc) && txn.modifies@ == old(txn).modifies@ ==> txn.guards == old(txn).guards,
         *secondary_keys is Some && r is Ok && txn.modifies@ != old(txn).modifies@ ==>
             txn.guards@ == old(txn).guards@.push(txn.guards@.last())
             && txn.guards@.last().key@ == mutation.spec_key().0@
             && txn.guards@.last().published@ == lock_of(txn.modifies@.last()->Put_2@),
+        // [1PC-1] the pending locks: untouched but by a one-phase step that went through, whose guard is pushed with the
+        // pending lock published
+        !(txn_props.commit_kind is OnePc) ==> txn.locks_for_1pc == old(txn).locks_for_1pc,
+        txn.locks_for_1pc == old(txn).locks_for_1pc ==> txn.guards == old(txn).guards || (*secondary_keys is Some && r is Ok),
+        txn_props.commit_kind is OnePc && r is Ok && txn.locks_for_1pc@ != old(txn).locks_for_1pc@ ==>
+            txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+            && txn.guards@.last().key@ == mutation.spec_key().0@
+            && txn.guards@.last().published@ == Some(txn.locks_for_1pc@.last().1),
 {
     let ghost v = reader.reader.snapshot.mvcc_view();
     let ghost m0 = mutation;
@@ -534,8 +620,10 @@ pub fn prewrite_with_generation<S: Snapshot>(
             TimeStamp::zero()
         };
         proof {
-            // [T3b-2 C2] under async commit (the secondaries given: `prewrite_gate`) the minimum reported is above the start
+            // [T3b-2 C2] under async commit (the secondaries given: `prewrite_gate`) the minimum reported is above the start;
+            // [1PC-1] under one-phase commit too
             if *secondary_keys is Some { assert(txn_props.commit_kind is Async); assert(min_commit_ts.0 > txn_props.start_ts.0); }
+            if txn_props.commit_kind is OnePc { assert(min_commit_ts.0 > txn_props.start_ts.0); }
         }
         return Ok((min_commit_ts, OldValue::Unspecified));
     }
@@ -588,7 +676,17 @@ pub fn prewrite_with_generation<S: Snapshot>(
         mutation.write_lock(lock_status, txn, is_new_lock, generation, shared_locks);
     proof {
         assert(mutation.secondary_keys == secondary_keys);
-        if secondary_keys.is_none() {
+        if txn_props.commit_kind is OnePc {
+            // [1PC-1] the one-phase step: pending with its guard, or the fallback's classic record with the error
+            if final_min_commit_ts is Ok {
+                assert(value_batch(old(txn).modifies@, txn.modifies@, kb, txn_props.start_ts, m0.spec_value()));
+                assert(pending_1pc(old(txn).locks_for_1pc@, txn.locks_for_1pc@, kb, lock_type_of(m0).unwrap(), txn_props.primary@,
+                    txn_props.start_ts, txn_props.lock_ttl, m0.spec_value(), txn_props.txn_size, final_min_commit_ts.unwrap(), txn_props.txn_source));
+            } else {
+                assert(too_large(final_min_commit_ts));
+                assert(prewrite_batch(old(txn).modifies@, txn.modifies@, kb, *txn_props, m0));
+            }
+        } else if secondary_keys.is_none() {
             assert(prewrite_batch(old(txn).modifies@, txn.modifies@, kb, *txn_props, m0));
         } else if final_min_commit_ts is Ok {
             // [T3b-2] the async record with the computed minimum, its guard pushed
@@ -1067,9 +1165,10 @@ impl<'a> PrewriteMutation<'a> {
         requires
             self.lock_type is Some, self.lock_type.unwrap() != LockType::Shared,
             self.txn_props.kind is Optimistic,
-            // [T3b-2] classic or async commit (the gate)
+            // [T3b-2] classic or async commit (the gate); [1PC-1] or one-phase commit
             (*self.secondary_keys is None && self.txn_props.commit_kind is TwoPc)
-                || (*self.secondary_keys is Some && self.txn_props.commit_kind is Async),
+                || (*self.secondary_keys is Some && self.txn_props.commit_kind is Async)
+                || (*self.secondary_keys is None && self.txn_props.commit_kind is OnePc),
             self.txn_props.start_ts.0 < u64::MAX, self.min_commit_ts.0 <= u64::MAX,
             shared_locks is None, generation == 0, is_new_lock, lock_status is None,
             !features_enabled(), is_encoded(self.key.0@),
@@ -1078,10 +1177,27 @@ impl<'a> PrewriteMutation<'a> {
             buffer_frame_g(*old(txn), *txn),
             txn.write_size <= old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value, sec_bytes_opt(*self.secondary_keys)),
             // the classic record: `Ok(0)`, the request's minimum, no guard (every error path a dead arm)
-            *self.secondary_keys is None ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
+            *self.secondary_keys is None && self.txn_props.commit_kind is TwoPc ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
                 && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
                     self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
                     self.min_commit_ts, self.txn_props.txn_source),
+            !(self.txn_props.commit_kind is OnePc) ==> txn.locks_for_1pc == old(txn).locks_for_1pc,
+            // [1PC-1] one-phase commit: the lock pending with the computed minimum, its guard pushed with it published, the
+            // batch's long value; or the fallback: the classic record, the error, no guard, nothing pending
+            self.txn_props.commit_kind is OnePc ==> {
+                ||| (r is Ok && r.unwrap().0 > self.txn_props.start_ts.0 && r.unwrap().0 >= self.min_commit_ts.0
+                    && value_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.txn_props.start_ts, self.value)
+                    && pending_1pc(old(txn).locks_for_1pc@, txn.locks_for_1pc@, self.key.0@, self.lock_type.unwrap(),
+                        self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
+                        r.unwrap(), self.txn_props.txn_source)
+                    && txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+                    && txn.guards@.last().key@ == self.key.0@
+                    && txn.guards@.last().published@ == Some(txn.locks_for_1pc@.last().1))
+                ||| (too_large(r) && txn.guards == old(txn).guards && txn.locks_for_1pc == old(txn).locks_for_1pc
+                    && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+                        self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
+                        self.min_commit_ts, self.txn_props.txn_source))
+            },
             // [T3b-2] the async record with the computed minimum, its guard pushed with the record published; or the
             // fallback: the classic record, the error, no guard
             *self.secondary_keys is Some ==> {
@@ -1210,7 +1326,20 @@ impl<'a> PrewriteMutation<'a> {
             }
             txn.put_shared_locks(self.key, &shared, false);
         } else if try_one_pc {
+            proof {
+                // [1PC-1] the minimum computed: the lock is the one built above with it (`async_commit_timestamps`), of the
+                // one-phase shape; its guard pushed with it published
+                assert(final_min_commit_ts is Ok);
+                assert(lock == (Lock { min_commit_ts: final_min_commit_ts.unwrap(), ..lock_before }));
+                assert(lock.use_one_pc && !lock.use_async_commit && lock.secondaries@.len() == 0);
+                assert(txn.guards@.last().published@ == Some(lock));
+            }
             txn.put_locks_for_1pc(self.key, lock, lock_status.has_pessimistic_lock());
+            proof {
+                assert(txn.locks_for_1pc@.last().0.0@ == kb);
+                assert(lock_shape_1pc(txn.locks_for_1pc@.last().1, self.lock_type.unwrap(), self.txn_props.primary@, self.txn_props.start_ts,
+                    self.lock_ttl, value0, self.txn_props.txn_size, final_min_commit_ts.unwrap(), self.txn_props.txn_source));
+            }
         } else {
             proof {
                 // the lock record's size (`codec.rs`): the overhead, the primary, a short value, [T3b-2] the secondaries
