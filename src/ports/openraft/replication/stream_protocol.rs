@@ -49,7 +49,8 @@ impl StreamProtocol {
         ensures self.replication_context == old(self).replication_context,
             match r {
             Ok((es, rng)) => rng.prev == log_id_range.prev
-                && (es.len() > 0 ==> <EntryOf as RaftEntry>::log_id_spec(&es@[0]).index == <Option<LogIdOf> as LogIdOptionExt>::next_index_spec(&log_id_range.prev)),
+                && (es.len() > 0 ==> <EntryOf as RaftEntry>::log_id_spec(&es@[0]).index == <Option<LogIdOf> as LogIdOptionExt>::next_index_spec(&log_id_range.prev))
+                && crate::ports::openraft::coupling::stream::seg_consecutive(log_id_range.prev, es@),   // [O10-14] consecutively
             Err(_) => true,
         },
     {
@@ -75,6 +76,11 @@ impl StreamProtocol {
     pub(crate) fn next_request(&mut self) -> (r: Result<Option<AppendEntriesRequest>, ReplicationClosed>)
         // [O4-8] the request's commit is one the leader of the stream's vote published (coupling.md §2.12)
         ensures r matches Ok(Some(req)) ==> crate::ports::openraft::coupling::stream::stream_commit_ok(old(self).replication_context.leader_vote.leader_id, req.leader_commit),
+            // [O10-14] IOMatch at the stream, the entries half: every component the follower may read the request as is a
+            // send the leader recorded, at a state of the stream's vote (K row 57 for where the values come from)
+            r matches Ok(Some(req)) ==> exists|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, old(self).replication_context.leader_vote.leader_id, old(self).replication_context.target, req.prev_log_id, req.entries@)
+                && crate::ports::openraft::coupling::stream::stream_sent(e, req.vote, old(self).replication_context.target,
+                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),
     {
         // An empty range still sends one RPC and is then cleared by `update_sent()`.
         let Some(log_id_range) = self.get_log_id_range() else {
@@ -115,6 +121,17 @@ impl StreamProtocol {
         // channel gives only that some vote's leader published it, and the leader check above read another channel
         // earlier. F-O1 (findings.md) is a run where it fails: the node led again at a later vote and published there.
         proof { crate::ports::openraft::shims::verus_glue::finding_row(3, crate::ports::openraft::coupling::stream::stream_commit_ok(self.replication_context.leader_vote.leader_id, payload.leader_commit)); }
+        // [O10-14, K row 57] the entries half: the values came from one state of the stream's leader; that the request's
+        // components are sends it recorded is proved
+        proof {
+            let v = self.replication_context.leader_vote.leader_id;
+            let target = self.replication_context.target;
+            crate::ports::openraft::shims::verus_glue::host_stream_snapshot(v, target, payload.prev_log_id, payload.entries@);
+            let e = choose|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, v, target, payload.prev_log_id, payload.entries@);
+            let seg = crate::ports::openraft::raft::message::LogSegment { prev_log_id: payload.prev_log_id, entries: payload.entries };
+            assert(payload.vote.leader_id == v);
+            crate::ports::openraft::coupling::stream::lemma_stream_sent(e, payload.vote, target, seg);
+        }
         if let Some(first) = payload.entries.first() {
             crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
                 payload.prev_log_id.next_index(),

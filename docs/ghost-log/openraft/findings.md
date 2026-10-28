@@ -15,7 +15,9 @@ identified and the failing case is described, no witness yet), **witnessed** (a 
 leader's sends (O4-3, `coupling.md` §2.7), by reading the host; since O4-8 the stream's request builder is in the
 verified region and its postcondition (the request's commit is one the leader of the stream's vote published) fails
 at the commit read, which only gives that some vote's leader published it. The builder verifies under finding row 3,
-which states the missing fact; F-O1 is a run that violates it. No witness (the attempt to write one was stopped by a
+which states the missing fact; F-O1 is a run that violates it. [O10-14, 2026-10-28] The entries the same request
+carries are now proved recorded (IOMatch at the stream, `coupling.md` §2.12), so the stream's only remaining gap is
+this one, the commit. No witness (the attempt to write one was stopped by a
 safety classifier; not retried). Severity if confirmed: a follower commits an entry the cluster overwrote (a safety violation), through
 a race whose window is a few instructions wide.
 

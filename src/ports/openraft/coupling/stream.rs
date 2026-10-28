@@ -2,10 +2,18 @@
 //! committed channel gives.
 
 use vstd::prelude::*;
-use crate::ports::openraft::type_config::alias::{LogIdOf, LeaderIdOf};
+use crate::ports::openraft::type_config::alias::{LogIdOf, LeaderIdOf, VoteOf};
 use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::quorum::p_gt;
+use crate::ports::openraft::engine::Engine;
+use crate::ports::openraft::raft::message::LogSegment;
+use crate::ports::openraft::coupling::follow::{EntryT, ent_view, comp_msg, comp_prev, ent_comp, first_comp, empty_comp};
+use crate::ports::openraft::coupling::sends::{sent_to, sends_ok, ae_msg, probe_ctx, cnt};
+use crate::ports::openraft::coupling::view::{log_id_index, log_id_term};
+use crate::protocol::RaftOR::types::*;
+use crate::protocol::RaftOR::ghost_log::{Entry, replay};
+use crate::ports::openraft::LogIdOptionExt;
 
 verus! {
 
@@ -44,6 +52,166 @@ pub proof fn lemma_own_commit_index(st: RaftState, c: LogIdOf)
         }
     } else {
         assert(p_gt(Some(c), st.io_state.apply_progress.accepted));
+    }
+}
+
+// ---------------------------------------------------------------
+// [O10-14] The entries half of a stream's request: IOMatch at the stream
+// ---------------------------------------------------------------
+
+/// [O10-14] The index right after `prev`, in integers (none: 0).
+pub open spec fn next_ix(prev: Option<LogIdOf>) -> int {
+    match prev { None => 0, Some(x) => x.index as int + 1 }
+}
+
+/// [O10-14] Entries numbered consecutively from right after `prev` (what K row 53 says the store returns).
+pub open spec fn seg_consecutive(prev: Option<LogIdOf>, es: Seq<EntryT>) -> bool {
+    forall|t: int| #![trigger es[t]] 0 <= t < es.len() ==> es[t].log_id.index as int == next_ix(prev) + t
+}
+
+/// [O10-14] A log id the state's shadow log holds with its term (index 0, the initialization entry, is outside the
+/// view and carries term 0 on the wire).
+pub open spec fn held_prev(st: RaftState, p: Option<LogIdOf>) -> bool {
+    match p {
+        None => true,
+        Some(x) => x.index == 0 || ((x.index as int) <= st.gs.log_g@.len()
+            && st.gs.log_g@[x.index - 1].term == enc(st.universe(), x.leader_id.term, x.leader_id.node_id)),
+    }
+}
+
+/// [O10-14] An entry the state's shadow log holds: at its index, its view.
+pub open spec fn held_entry(st: RaftState, e: EntryT) -> bool {
+    e.log_id.index >= 1 ==> ((e.log_id.index as int) <= st.gs.log_g@.len() && st.gs.log_g@[e.log_id.index - 1] == ent_view(st.universe(), e))
+}
+
+/// [O10-14] The state a stream's request came from (K row 57): a step boundary of this node (the invariant holds) at
+/// the stream's vote `v`, leading, whose log holds the request's `prev` and every entry it carries (the entries the
+/// store returned are the shadow log's at their indices), and whose universe holds the stream's target, another node.
+pub(crate) open spec fn stream_snapshot(e: Engine, v: LeaderIdOf, target: u64, prev: Option<LogIdOf>, es: Seq<EntryT>) -> bool {
+    &&& snap_base(e, v, target)
+    &&& held_prev(e.state, prev)
+    &&& forall|t: int| #![trigger es[t]] 0 <= t < es.len() ==> held_entry(e.state, es[t])
+}
+
+/// [O10-14] The snapshot's state part (opaque: the invariant stays one atom where the entries are reasoned about).
+#[verifier::opaque]
+pub(crate) open spec fn snap_base(e: Engine, v: LeaderIdOf, target: u64) -> bool {
+    &&& e.inv()
+    &&& e.leader is Some
+    &&& e.state.vote.data.leader_id == v
+    &&& e.state.universe().contains(target) && target != e.config.id
+}
+
+/// [O10-14] IOMatch for a stream's request: every spec message the follower may read it as -- one component per entry
+/// in the view (`batch_map`), the first component (a refusal's), the entry-less component -- is a `Send` to the target
+/// in the leader's ghost log at that state. A log only grows within an incarnation, so the fact stays true.
+pub(crate) open spec fn stream_sent(e: Engine, v: VoteOf, target: u64, seg: LogSegment) -> bool {
+    let u = e.state.universe();
+    let f = rank(u, target);
+    let l = e.state.glog();
+    &&& forall|t: int| #![trigger seg.entries@[t]] 0 <= t < seg.entries.len() && seg.entries@[t].log_id.index >= 1 ==> sent_to(l, f, ent_comp(u, v, seg, t))
+    &&& sent_to(l, f, first_comp(u, v, seg))
+    &&& sent_to(l, f, empty_comp(u, v, seg))
+}
+
+/// [O10-14] What the snapshot's invariant gives about the leader's eager sends: the menu (`sends_ok`) is over the
+/// view, the view is the state's, the target is another server.
+proof fn lemma_menu(e: Engine, target: u64)
+    requires
+        e.inv(), e.leader is Some,
+        e.state.universe().contains(target), target != e.config.id,
+    ensures ({
+        let st = e.state;
+        let u = st.universe();
+        let c = st.gc();
+        let s = replay(st.glog());
+        &&& s.role is Leader
+        &&& s.log == st.gs.log_g@
+        &&& s.current_term == enc(u, st.vote.data.leader_id.term, st.vote.data.leader_id.node_id)
+        &&& c.my_id == rank(u, st.vote.data.leader_id.node_id)
+        &&& c.servers.contains(rank(u, target)) && rank(u, target) != c.my_id
+        &&& sends_ok(st.glog(), c)
+    }),
+{
+    let st = e.state;
+    let u = st.universe();
+    assert(e.coupled());
+    assert(e.roles_ok());
+    assert(e.universe_ok());
+    lemma_rank_bounds(u, target);
+    if target < e.config.id { lemma_rank_lt(u, target, e.config.id); } else { lemma_rank_lt(u, e.config.id, target); }
+}
+
+/// [O10-14] One menu message: the component at `prev = p` (with the entry `x`, or none) is the leader's eager send at
+/// that position.
+proof fn lemma_comp_sent(e: Engine, v: VoteOf, target: u64, p: Option<LogIdOf>, x: Option<EntryT>)
+    requires
+        snap_base(e, v.leader_id, target),
+        held_prev(e.state, p),
+        match x {
+            None => log_id_index(p) <= e.state.gs.log_g@.len(),
+            Some(et) => et.log_id.index >= 1 && et.log_id.index as int == log_id_index(p) + 1 && held_entry(e.state, et),
+        },
+    ensures sent_to(e.state.glog(), rank(e.state.universe(), target), comp_msg(e.state.universe(), v, p, x)),
+{
+    reveal(snap_base);
+    let st = e.state;
+    let u = st.universe();
+    let c = st.gc();
+    let l = st.glog();
+    let s = replay(l);
+    lemma_menu(e, target);
+    let f = rank(u, target);
+    let i = log_id_index(p);
+    let h = x is Some;
+    assert(probe_ctx(s, 0));
+    assert(0 <= i && i + cnt(h) <= s.log.len());
+    assert(sent_to(l, f, ae_msg(s, c, i, h, 0, 0)));
+    // the prev's term: held, or index 0 on both sides
+    assert(log_id_term(u, p) == (if i > 0 { s.log[i - 1].term } else { 0 }));
+    assert(comp_msg(u, v, p, x) == ae_msg(s, c, i, h, 0, 0));
+}
+
+/// [O10-14] The entries half of IOMatch at the stream: from the snapshot, every component of the request is a recorded
+/// send (`sends_ok`, the leader's eager record, coupling.md §2.7).
+pub(crate) proof fn lemma_stream_sent(e: Engine, v: VoteOf, target: u64, seg: LogSegment)
+    requires
+        stream_snapshot(e, v.leader_id, target, seg.prev_log_id, seg.entries@),
+        seg_consecutive(seg.prev_log_id, seg.entries@),
+    ensures stream_sent(e, v, target, seg),
+{
+    let st = e.state;
+    let es = seg.entries@;
+    let k = es.len();
+    // the prev of component `t` is held
+    assert forall|t: int| 0 <= t < k && #[trigger] es[t].log_id.index >= 1 implies held_prev(st, comp_prev(seg, t))
+        && es[t].log_id.index as int == log_id_index(comp_prev(seg, t)) + 1 by {
+        if t > 0 {
+            assert(held_entry(st, es[t - 1]));
+            assert(es[t - 1].log_id.index as int == es[t].log_id.index as int - 1);
+        } else {
+            assert(es[0].log_id.index as int == next_ix(seg.prev_log_id));
+        }
+    }
+    assert forall|t: int| #![trigger seg.entries@[t]] 0 <= t < k && seg.entries@[t].log_id.index >= 1 implies
+        sent_to(st.glog(), rank(st.universe(), target), ent_comp(st.universe(), v, seg, t)) by {
+        assert(held_entry(st, es[t]));
+        lemma_comp_sent(e, v, target, comp_prev(seg, t), Some(es[t]));
+    }
+    // the first component: the entry at `prev + 1`, or none at `prev`
+    if k > 0 && es[0].log_id.index > 0 {
+        assert(es[0].log_id.index >= 1);
+        lemma_comp_sent(e, v, target, comp_prev(seg, 0), Some(es[0]));
+    } else {
+        if k > 0 { assert(seg.prev_log_id is None); }
+        lemma_comp_sent(e, v, target, seg.prev_log_id, None);
+    }
+    // the entry-less component: at the first entry, or at `prev`
+    if k > 0 {
+        assert(held_entry(st, es[0]));
+        lemma_comp_sent(e, v, target, Some(es[0].log_id), None);
+    } else {
+        lemma_comp_sent(e, v, target, seg.prev_log_id, None);
     }
 }
 

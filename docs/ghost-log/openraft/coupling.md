@@ -172,7 +172,10 @@ Recording a message before the network carries it, or one it never carries, only
 safety. It raises `sent_len` to `|log|`, which is what openraft does anyway (a stream sends submitted, unflushed
 entries; S8). The ghost cost is quadratic and has no executable counterpart.
 
-**K5 (host): what a stream sends.** Every AppendEntries a stream or heartbeat worker sends, split into one component
+**K5 (host): what a stream sends.** [O10-14: for a replication stream the entries half is now a theorem (§2.12,
+`lemma_stream_sent` under K rows 53 and 57) and the commit half is O4-8's (K row 52, finding row 3); K5 as written
+below still covers the heartbeat worker, whose request the core builds from a `HeartbeatEvent` in host code.] Every
+AppendEntries a stream or heartbeat worker sends, split into one component
 per entry, was recorded up to its commit: some step boundary of this node's leadership under the request's vote had
 the components' entries and `prev` in the log and a commit index at least `leader_commit`, whose leader is at most
 the request's (a commit is a log id of the sender's log). The argument from the code: the core
@@ -465,9 +468,22 @@ sends a pushed `ReplicateCommitted` on the channel, and a receiver reads only va
 So a read gives `published(v', c)` for some `v'`, nothing about which.
 
 **The obligation.** `next_request` ensures that a request it returns carries a commit the leader of its own vote
-published (`c` is `None` or `published(leader_vote, c)`). The entries half of K5 stays a host row (entries read
-while the node led at the stream's vote are that leader's log: the accepted io names the stream's leader at the
-check, and votes only grow).
+published (`c` is `None` or `published(leader_vote, c)`).
+
+**[O10-14, 2026-10-28] The entries half, proved: IOMatch at the stream.** `next_request` also ensures that every
+spec message the follower may read the request as -- the component of each entry in the view (`ent_comp`, the
+follower's `batch_map`), the first component (a refusal's, `first_comp`), the entry-less one (`empty_comp`) -- is a
+`Send` to the target in the leader's ghost log at some state of the stream's vote (`coupling/stream.rs`:
+`stream_snapshot`, `stream_sent`, `lemma_stream_sent`). The proof is the leader's eager record read backwards:
+`sends_ok` holds at every step boundary while leading, so at a state whose shadow log holds the request's `prev` and
+entries, the component at each position is on the menu, field by field (the term and the leader from the vote, the
+prev's term from `id_here`, the entry's view from the shadow log; `lemma_comp_sent`). What stays trusted is where the
+values come from, not that they were recorded: **K row 57** (when the stream has passed its leader check, some step
+boundary of this node at the stream's vote, leading, holds the range's `prev` and the entries the store returned, and
+the target is another member: the reads happened while the vote stayed `v`, a leader's log only grows at one vote,
+and the store returns what the core appended) and K row 53, now stated in full (the store returns the range's
+entries consecutively from right after `prev`). A log only grows within an incarnation, so "recorded at some state"
+is "recorded" from then on. The commit half is as before (K row 52, finding row 3 = F-O1).
 
 **Where the proof stops.** From the read, the stream knows `published(v', c)` for some `v'`; the leader check was on
 another channel, read earlier. Nothing ties `v'` to the stream's vote: the obligation fails at the commit read. That
@@ -1423,7 +1439,8 @@ requires it. O4 ends with none.
 | K row 45 | `refresh_server_state`: this node is a member of its membership (static voters), and its vote is not `initialize`'s term-0 committed vote (§7) | `refresh_server_state` |
 | S row 43 | with K8 (no log reversion), the conflict updater (a `&mut` handle Verus cannot follow) keeps the entry's id and matching; only the search bounds and inflight data move | `update_conflicting` |
 | K row 52 | the committed channel: a value a stream reads was sent on it by the core, which sends only the commit of a `ReplicateCommitted` the Engine pushed while leading at some vote (`published(v, c)`); nothing ties `v` to the reading stream's vote | `verus_glue::read_committed`; the lifted `next_request` |
-| K row 53 | the log store: `read_log_entries` returns the requested range's entries in order, from right after `prev`, and keeps the range's `prev` | the lifted `next_request`'s host helper |
+| K row 53 | the log store: `read_log_entries` returns the requested range's entries in order, from right after `prev`, and keeps the range's `prev`; [O10-14] consecutively (`seg_consecutive`: the `t`-th entry's index is `prev + 1 + t`) | the lifted `next_request`'s host helper |
+| K row 57 | [O10-14] a stream's request comes from one state of its leader: once a stream at vote `v` has passed its leader check, some step boundary of this node at `v`, leading, holds the range's `prev` (with its term) and every entry the store returned (its view in the shadow log at its index), and the stream's target is another member (`stream_snapshot`) | `verus_glue::host_stream_snapshot`, called in `next_request` after the check |
 | finding row 3 | F-O1: the commit a stream reads is one the leader of the stream's vote published (`stream_commit_ok`); not a trusted assumption: it stands for the candidate (`findings.md`) | the lifted `next_request`, at the request's construction |
 | finding rows 1, 2 | F-O2: a restoring leader's sent entries and committed entries are durable (`findings.md`); not trusted assumptions: each stands for the candidate until a witness decides it | `ghost_restart`, a resume |
 | K row 36 (O4-7 extension) | the request's ghost read context (the carrier's argument `x`) is 0, or the context of a read pending at the sender, at the request's vote, when it sent the request (so the sender's eager sends recorded the request's heartbeat component with it) | carrier `handle_append_entries_request` |

@@ -1007,3 +1007,16 @@ specification. Logic unchanged throughout:
 | contract only: `ensures` on `PendingRespond::new/wait_for/into_respond`, on `EngineOutput::postpone_command` (a reply on `IOFlushed{io}` joins `on_log_io` with that io; other commands go back to the front) | respond_command.rs, engine_output.rs | the lemmas `lemma_resp_ok_postpone/pop` read them |
 | `mod respond_command` -> `pub(crate) mod respond_command` | engine/mod.rs | the pending-reply type is named by `resp_ok` |
 | contract only: `out_frame` now also says no new `Respond` and the pending queue is unchanged; `handle_append_entries`/`handle_install_full_snapshot` ensure `out_frame_but_last` | view.rs, engine_impl.rs | the three functions that queue a reply are the only ones that may |
+
+## 16. O10-14 (2026-10-28): IOMatch at the replication stream
+
+The lifted `StreamProtocol::next_request` (`replication/stream_protocol.rs`, body verbatim since O4-8) gained a second
+postcondition and one proof block; no code changed:
+
+| Change | Where | Why |
+|---|---|---|
+| contract only: `ensures` the request's components are sends recorded at a state of the stream's vote (`stream_snapshot`, `stream_sent`) | `next_request` | IOMatch at the stream, the entries half (coupling.md §2.12) |
+| proof block after the request is built: `host_stream_snapshot` (K row 57), then `lemma_stream_sent` | `next_request` | the trusted part is where the values come from; the match with the log is proved |
+| host helper contract: `read_log_entries` ensures the entries are consecutive from right after `prev` (`seg_consecutive`) | `read_log_entries` (external, the host's log reader) | K row 53 stated in full |
+| new trusted proof fn `host_stream_snapshot` | `shims/verus_glue.rs` | K row 57 |
+
