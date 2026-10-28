@@ -1,219 +1,127 @@
-# tla-rs: IronFleet and AutoMan in Verus
+# Ghost-log refinement
 
-`tla-rs` lets you write TLA-style distributed-system specifications in
-Rust/[Verus](https://github.com/verus-lang/verus), then automatically derive executable Rust
-implementations and the proof obligations connecting them to their specifications. It is
-primarily a reimplementation of the systems and methodology described in two papers:
+A framework for proving that Rust systems implement abstract protocol specifications, using Verus.
+The project studies how to verify existing implementations whose functions, state representations,
+and I/O schedules differ from the spec's atomic actions.
 
-- [**IronFleet: Proving Practical Distributed Systems Correct**](https://doi.org/10.1145/2815400.2815428)
-  ([code](https://github.com/microsoft/Ironclad/tree/main/ironfleet)) — the verified
-  distributed-systems framework, refinement methodology, and Multi-Paxos replicated state
-  machine on which this project is based.
-- [**AutoMan: Facilitating Verified Distributed Systems Development Through Automatic Code
-  Generation and Manual Optimizations**](https://doi.org/10.1145/3731569.3764822)
-  ([code](https://github.com/stonysystems/automan)) — the workflow for generating executable
-  implementations and their verification obligations from protocol specifications.
+A ghost log records the implementation's effects. Proofs connect those records to concrete state and
+actual I/O, then establish that they form legal spec actions. Shared rules support batching, compaction,
+persistence, and distributed composition. The resulting proof has explicit contracts that developers
+can inspect while Verus checks the derivations.
 
-Both original systems use Dafny. This project re-expresses their core ideas in verified Rust:
-IronFleet's specifications, proofs, and runtime structure are ported to Verus, while AutoMan's
-specification-to-implementation workflow is reimplemented as a Rust/Verus transpiler.
+**[Project overview](docs/ghost-log/README.md)** ·
+**[Verification guide](docs/ghost-log/verification-guide.md)** ·
+**[Proof framework](docs/ghost-log/theory/contract-framework.md)**
 
-The repository also extends that foundation with additional distributed protocols, bidirectional
-TLA+/Verus translation, source-first model checking, mutation-oriented code generation, and
-deployable C# networking/runtime integration.
+## Why a ghost log?
 
-## Quick Start: From a Spec to a Program
+An atomic spec action may span several functions. A batch may combine multiple actions, and one action's
+outputs may be delayed while another action runs. A snapshot may discard entries that the spec still
+retains, and recovery must explain where the restored state came from.
 
-Here is a complete counter transition written as a TLA-style relation in Verus
-([`examples/quickstart/counter_spec.rs`](examples/quickstart/counter_spec.rs)):
+The log preserves the execution evidence needed to explain these implementation choices. The proof
+has two main obligations:
 
-```rust
-verus! {
-    // @automan predicate(value: out)
-    pub open spec fn LInit(value: int) -> bool {
-        value == 0
-    }
+- **Faithfulness:** the records account for the implementation's state and observable effects.
+- **Action validity:** certified segments satisfy complete spec actions, with any regrouping or
+  reordering justified by proof.
 
-    // @automan predicate(value: in, value_: out)
-    pub open spec fn LIncrement(value: int, value_: int) -> bool {
-        value_ == value + 1
-    }
-}
-```
+Protocol-specific certificates and composition theorems connect the local results to distributed
+safety properties. The shared library provides reusable rules; each implementation supplies its
+coupling, I/O bindings, and code-path proofs. See the [method overview](docs/ghost-log/README.md#1-the-idea)
+for examples and the division of work.
 
-The functions are relations: their signatures do not say which parameters are
-known before execution. The `// @automan` directive above each function
-declares that dataflow — `in` parameters are supplied to the generated
-function, `out` parameters are what it must compute. Thus `LInit` generates a
-zero-argument `CInit` returning the initial value, and `LIncrement` generates
-`CIncrement(value)` returning the new value represented by `value_`. Bindings
-are matched by parameter name, so renaming or reordering a parameter without
-updating the directive is an error rather than a silent meaning change.
+## Get started
 
-From the repository root, generate the executable functions, verify them, compile them, and
-run the result:
+Start with the [toy append service](src/examples/ghost_log_toy/mod.rs). It uses the shared library and
+covers batching, compaction, durable images, and recovery. Read its [model](src/examples/ghost_log_toy/model.rs),
+[representation](src/examples/ghost_log_toy/image.rs), and [implementation proof](src/examples/ghost_log_toy/server.rs).
+
+With an installed Verus binary and its matching Rust toolchain, run this from the repository root:
 
 ```bash
-cargo run --manifest-path transpiler/Cargo.toml -- \
-  -i examples/quickstart/counter_spec.rs \
-  -c examples/quickstart/counter_transpile.toml \
-  -o examples/quickstart/counter_gen.rs
-
-"$VERUS_PATH" --compile examples/quickstart/main.rs -o /tmp/tla-rs-counter
-/tmp/tla-rs-counter
+VERUS_BIN=/absolute/path/to/verus
+"$VERUS_BIN" --crate-type=lib --num-threads 4 src/lib.rs \
+  --verify-only-module examples::ghost_log_toy::model \
+  --verify-only-module examples::ghost_log_toy::image \
+  --verify-only-module examples::ghost_log_toy::server \
+  --verify-only-module examples::ghost_log_toy::path
 ```
 
-Inline directives are the default. As an alternative, the same modes can live
-in a separate `.automan` sidecar file passed with `-a`, using positional
-`+`/`-` markers — `LInit(-); LIncrement(+, -);` inside a `module counter_spec
-{ ... }` block. The sidecar form predates the inline form and remains fully
-supported; `migrate-inline` converts a sidecar into inline directives, and a
-function annotated in both places must agree.
+This checks four example modules against their dependencies' contracts. The
+[guide](docs/ghost-log/verification-guide.md#2-run-a-small-example-then-follow-a-full-case-study)
+records a tested toolchain and result at a specific revision, then walks through a complete case study.
+Toolchain requirements and verification commands vary across cases; a targeted example run does not
+check the entire library or repository.
 
-The generated `CInit` and `CIncrement` functions have `ensures` clauses tying their concrete
-`i64` results back to `LInit` and `LIncrement`. The final output is:
+To apply the method to your own system, follow the [step-by-step guide](docs/ghost-log/verification-guide.md).
+It covers choosing a spec, preserving behavior during porting, reusing the library, proving the
+contracts, and assembling the material for human review.
 
-```text
-verification results:: 2 verified, 0 errors
-Counter: 0 -> 1
-```
+## Case studies
 
-All source (with its inline annotations), configuration, generated code, and runner files are in
-[`examples/quickstart/`](examples/quickstart/). CI regenerates the code, rejects proof shortcuts,
-and verifies, compiles, and runs this example.
+These artifacts are present on `main`. Each proof applies to its documented component, configuration,
+and environment contracts. The case records distinguish established results from ongoing extensions.
 
-## What is included
+| System | Component and proof focus | Documentation |
+|---|---|---|
+| raft-rs | Raft core, membership, snapshots, recovery, and safety/read-output composition | [Overview and status](docs/ghost-log/raftrs/roadmap.md), [scope](docs/ghost-log/raftrs/gate.md) |
+| Mako | Rust Raft core in a separate crate, with node certificates and safety composition | [Overview and status](docs/ghost-log/mako/roadmap.md), [host contract](docs/ghost-log/mako/host-contract.md) |
+| libp2p-kad | Routing, lookups, records, providers, and maintenance; the current port includes documented fixes | [Overview and status](docs/ghost-log/libp2p/roadmap.md), [fixes](docs/ghost-log/libp2p/fixes.md) |
+| Timely | Progress tracking and composed frontier safety | [Overview and status](docs/ghost-log/timely/roadmap.md), [scope](docs/ghost-log/timely/gate.md) |
+| OpenRaft | Engine/carrier refinement; ticket-based follower AppendEntries work remains in progress | [Overview and status](docs/ghost-log/openraft/roadmap.md), [coupling](docs/ghost-log/openraft/coupling.md) |
 
-- Ten distributed protocols: RSL (Multi-Paxos), Single-Decree Paxos, Raft, EPaxos,
-  PBFT, Chain Replication, Primary-Backup, Vertical Paxos, Two-Phase Commit, and
-  Bully leader election.
-- A spec-to-executable transpiler that generates Rust implementations and Verus
-  refinement contracts.
-- TLA+/Verus translation, bounded model checking, and a deployable C#/.NET networking runtime.
+For detailed scope, source locations, porting evidence, and findings, see the
+[case-study index](docs/ghost-log/README.md#4-case-studies).
 
-## Requirements
+## Proofs people can review
 
-Ubuntu 24.04 or newer — the Verus release binaries link against glibc 2.39. On an older
-distribution, build Verus from source instead.
+A successful verification run establishes the stated theorem under its assumptions. Reviewers still
+need to check that the spec expresses the intended behavior, that views and bindings describe the
+implementation, and that the scope and trusted contracts are appropriate.
 
-```bash
-# rustup — must be rustup, not just a matching rustc: the verus launcher shells out to it
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-rustup toolchain install 1.97.1
+The case studies collect these definitions in `surface/` directories and publish audit indexes.
+Start with [raft-rs's audit surface](docs/ghost-log/raftrs/audit-surface.md) and the
+[review procedure](docs/ghost-log/verification-guide.md#10-give-reviewers-a-single-starting-point).
+This gives reviewers a consistent entry point without requiring them to reconstruct every
+machine-checked derivation.
 
-# Verus 0.2026.08.02.b677dd5 — the zip drops the executable bit, hence chmod
-V=0.2026.08.02.b677dd5
-wget https://github.com/verus-lang/verus/releases/download/release/$V/verus-$V-x86-linux.zip
-unzip -q verus-$V-x86-linux.zip -d ~/ && mv ~/verus-x86-linux ~/verus
-chmod +x ~/verus/verus && export VERUS_PATH=~/verus/verus
+## Repository map
 
-sudo apt install scons          # `pip install scons` is blocked by PEP 668 on 24.04
-```
-
-.NET 6.0 SDK is needed only to build and run the services, not to verify.
-See [*The tla-rs Book*](docs/tla-rs-book.md), Chapters 2 and 16, for complete
-installation and development-environment guidance.
-
-## Verify and build
-
-```bash
-# Verify the Rust/Verus crate
-scons --verus-path="$VERUS_PATH" --skip-dotnet
-
-# Verify Rust and build the C# services
-scons --verus-path="$VERUS_PATH"
-
-# Build C# only, reusing an existing native library
-scons --skip-verus
-```
-
-The Verus invocation covers all ten protocol modules in the crate. The current full-crate
-gate reports `1256 verified, 0 errors`, with no warnings or automatically chosen trigger
-notes, and runs on every push. Verification remains relative to the declared trusted and
-externally implemented boundaries; Appendix F of the book records those boundaries and
-the remaining proof escapes.
-
-## Running a service
-
-After building, generate a three-node RSL configuration:
-
-```bash
-dotnet bin/CreateIronServiceCerts.dll \
-  outputdir=certs name=MyCounter type=IronRSL \
-  addr1=127.0.0.1 port1=4001 \
-  addr2=127.0.0.1 port2=4002 \
-  addr3=127.0.0.1 port3=4003
-```
-
-Set `LD_LIBRARY_PATH="$PWD"`, then start one UDP server per node using the generated
-service file and corresponding private-key file:
-
-```bash
-dotnet bin/IronRSLServerUDP.dll \
-  certs/MyCounter.IronRSL.service.txt \
-  certs/MyCounter.IronRSL.server1.private.txt
-```
-
-Run a client from another terminal:
-
-```bash
-dotnet bin/IronRSLClientUDP.dll \
-  ip1=127.0.0.1 port1=4001 \
-  ip2=127.0.0.1 port2=4002 \
-  ip3=127.0.0.1 port3=4003 \
-  nthreads=4 duration=10
-```
-
-The other protocols use the shared `IronProtocolServer.dll`; Raft, Primary-Backup,
-PBFT, and EPaxos also have workload support through `scripts/bench_generic.sh`.
-Chapter 10 of the book contains the complete service recipes.
-
-## Performance
-
-Generated transitions support functional state updates with selective `Arc` sharing
-and opt-in mutable-receiver lowering for eligible hot paths. RSL uses mutable lowering
-for selected actions, avoiding unnecessary whole-state reconstruction while preserving
-the same Verus postconditions.
-
-This repository does not currently publish an RSL-versus-IronFleet or
-generated-versus-hand-tuned speedup: the available historical measurements are not a
-controlled, reproducible comparison. The benchmark requirements and runtime profiling
-workflow are documented in [Chapter 25 of the book](docs/tla-rs-book.md) and the
-[generated-code performance record](transpiler/docs/EFFICIENT_EMIT.md).
-
-## Documentation
-
-[*The tla-rs Book*](docs/tla-rs-book.md) is the primary documentation:
-
-- Part I is the user guide: specifications, generation, verification, model checking,
-  TLA+ interchange, and running services.
-- Part II is the developer guide: architecture, trust boundaries, transpiler internals,
-  generated-code maintenance, testing, and releases.
-- The appendices contain the CLI, annotation, configuration, support, evidence, and
-  proof-pattern references.
-
-Capability claims tied directly to tests remain in
-[`docs/model_checker_status.md`](docs/model_checker_status.md), while
-[`docs/clean_tla_subset.md`](docs/clean_tla_subset.md) defines the normative clean-TLA
-projection contract. RSL's trusted, proved hand-written, and unsupported generated paths
-are classified in [`docs/rsl-skip-functions.md`](docs/rsl-skip-functions.md).
+| Location | Contents |
+|---|---|
+| [docs/ghost-log/](docs/ghost-log/README.md) | Method, verification guide, case-study evidence, and research notes |
+| [src/protocol/](src/protocol/) | Shared `ghost_log_*.rs` library, protocol instances, specifications, and safety proofs |
+| [src/ports/](src/ports/) | Implementation ports, coupling proofs, I/O bindings, and review definitions |
+| [src/examples/ghost_log_toy/](src/examples/ghost_log_toy/mod.rs) | Small example using the shared library |
+| [Contract experiments](experiments/ghost-log/contract-example/README.md) and [ticket experiments](experiments/ghost-log/single-action-close/README.md) | Focused framework experiments with source and reproduction commands |
+| [transpiler/](transpiler/) | The inherited tla-rs code generator, TLA+/Verus translation, and model-checking tools |
+| [csharp/](csharp/) | Networking and service runtime from the tla-rs foundation |
 
 ## Contributing
 
-Do not hand-edit transpiler-emitted code: change the protocol source, its
-`// @automan` annotations, the configuration, or the transpiler, and
-regenerate. Files under `src/generated/` can also carry hand-written bodies
-that regeneration deliberately preserves (RSL's `skip_functions`, classified
-in [`docs/rsl-skip-functions.md`](docs/rsl-skip-functions.md)) — those are
-edited in place. When unsure which kind a function is, diff against fresh
-transpiler output rather than guessing. See
-[`AGENTS.md`](AGENTS.md) for project rules, the book's developer guide for the normal
-workflow, and [`TODO.md`](TODO.md) for current work and known gaps.
+Follow [AGENTS.md](AGENTS.md) and the [verification guide](docs/ghost-log/verification-guide.md).
 
-## Attribution and license
+- Reuse existing library interfaces and lemmas before adding another proof mechanism.
+- Preserve executable behavior when porting; record compatibility adaptations and intentional fixes separately.
+- Report proposed spec changes with their rationale and effect on the claimed properties.
+- Keep the review definitions, supported scope, and trusted assumptions explicit.
+- Do not hand-edit files under `src/generated/`. Change the source or generator and regenerate.
+- Report verification commands, toolchain versions, revisions, and coverage with each result.
 
-Parts of the native I/O, Verus utilities, marshalling, FFI, and C# runtime were adapted
-from [IronKV](https://github.com/verus-lang/verified-ironkv). The transpiler reimplements
-the [AutoMan](https://github.com/stonysystems/automan) workflow for Rust and Verus.
+## Origins and related tooling
 
-Licensed under the [MIT License](LICENSE).
+This repository grew out of tla-rs, a Rust/Verus implementation of ideas from
+[IronFleet](https://github.com/microsoft/Ironclad/tree/main/ironfleet) and
+[AutoMan](https://github.com/stonysystems/automan). It retains the spec-to-code transpiler,
+protocol examples, model-checking tools, and C# runtime developed along that path.
+
+The original workflow is documented in the [tla-rs overview](docs/tla-rs-overview.md) and
+[The tla-rs Book](docs/tla-rs-book.md), including code generation, installation, and running services.
+
+Parts of the native I/O, Verus utilities, marshalling, FFI, and C# runtime were adapted from
+[IronKV](https://github.com/verus-lang/verified-ironkv).
+
+## License
+
+[MIT](LICENSE). See the notices retained in imported source files for their attribution and licenses.
