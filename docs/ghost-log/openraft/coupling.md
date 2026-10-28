@@ -224,6 +224,13 @@ an entry present at the same term kept, a conflicting suffix cut: H1/H2), or one
 refusal (S3: with the cut at `P`, and an `LStepDown` before it when `V`'s term is higher). The commit is one more
 step at the carrier, `LFollowerHeartbeat` on the message `(0, no entry, c)`: the commit moves within
 `[commit, min(c, accepted)]` (S6). The follower's replies are the spec's `AppendResponse`s these steps send.
+[O10-13 T7b, 2026-10-28] The split is a stated proposition, not a reading of the proof: `batch_map(u, V, seg, t0)`
+(follow.rs) is the sequence of the request's spec components, and `append_entries` ensures that the log's receives
+(`recvs_of`, the library's projection of the `Recv` records in order) grew by exactly `ae_recvs(.., r)`: the first
+component alone for a refused vote; the step-down's receive (when the term rose) then the first component for a
+conflict; the step-down's receive then `batch_map` for an accept (`lemma_batch_map`: `ghost_accept_comps` records
+one segment per component, each opened by `Recv` of that component). `handle_append_entries` states the same
+against the queued reply's outcome.
 
 **What the components carry, and the sends they need (revises §2.7).** A component's commit cannot be the
 request's `c` in general: the leader's eager record would have to hold `(P + i - 1, e_i, c)` for the lagging `c`

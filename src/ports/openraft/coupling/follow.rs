@@ -4,7 +4,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
-use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay, apply_set, fully_closed};
+use crate::protocol::RaftOR::ghost_log::{RaftOrP, Entry, LogField, LogValue, ActionLabel, replay, apply_set, fully_closed};
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::view::*;
 use crate::ports::openraft::coupling::segment::*;
@@ -47,6 +47,100 @@ pub open spec fn comp_msg(u: Set<u64>, v: VoteOf, p: Option<LogIdOf>, e: Option<
 /// The request's first component (the one a refusal answers).
 pub open spec fn first_comp(u: Set<u64>, v: VoteOf, seg: LogSegment) -> LRaftMessage {
     comp_msg(u, v, seg.prev_log_id, if seg.entries.len() > 0 && seg.entries@[0].log_id.index > 0 { Some(seg.entries@[0]) } else { None })
+}
+
+/// [O10-13, T7b] The receives a log records, in order (the library's projection), as a port name.
+pub open spec fn recvs_of(l: Seq<Entry>) -> Seq<LRaftMessage> { crate::protocol::ghost_log_bind::recvs_of::<RaftOrP>(l) }
+
+/// [O10-13, T7b] The batch message map: the spec components of an accepted request, in order -- the entries'
+/// components past the first `t0` (the initialization entry, index 0, lies outside the view), or the one empty
+/// component. One physical message, k spec receives: `ghost_accept_comps` records exactly these as its openers
+/// (`lemma_batch_map`), and `append_entries` states the whole step's receives by outcome (`ae_recvs`).
+pub open spec fn batch_map(u: Set<u64>, v: VoteOf, seg: LogSegment, t0: int) -> Seq<LRaftMessage> {
+    let k = seg.entries.len() as int;
+    if t0 < k { Seq::new((k - t0) as nat, |i: int| ent_comp(u, v, seg, t0 + i)) } else { seq![empty_comp(u, v, seg)] }
+}
+
+/// The step-down a request's vote opens when its term is above the state's: one receive of the message.
+pub open spec fn step_down_recv(u: Set<u64>, v: VoteOf, m: LRaftMessage, s0: LState) -> Seq<LRaftMessage> {
+    if enc(u, v.leader_id.term, v.leader_id.node_id) > s0.current_term { seq![m] } else { Seq::<LRaftMessage>::empty() }
+}
+
+/// What a handled AppendEntries request adds to the log's receives, by its outcome (the stream result the host
+/// sees): a lower vote is refused on the first component alone; a conflict is the step-down (when the term rose)
+/// then the refusal on the first component; an accept is the step-down then the batch map.
+pub open spec fn ae_recvs(u: Set<u64>, v: VoteOf, seg: LogSegment, s0: LState, r: crate::ports::openraft::raft::stream_append::StreamAppendResult) -> Seq<LRaftMessage> {
+    match r {
+        Err(crate::ports::openraft::raft::StreamAppendError::HigherVote(_)) => seq![first_comp(u, v, seg)],
+        Err(crate::ports::openraft::raft::StreamAppendError::Conflict(_)) => step_down_recv(u, v, first_comp(u, v, seg), s0) + seq![first_comp(u, v, seg)],
+        Ok(_) => step_down_recv(u, v, first_comp(u, v, seg), s0) + batch_map(u, v, seg, acc_t0(seg)),
+    }
+}
+
+/// A record sequence without a `Recv` records no receive.
+pub proof fn lemma_recvs_of_set_entries(sets: Seq<(LogField, LogValue)>)
+    ensures recvs_of(crate::protocol::ghost_log_tickets_bridge::set_entries::<RaftOrP>(sets)) == Seq::<LRaftMessage>::empty(),
+    decreases sets.len(),
+{
+    if sets.len() > 0 {
+        lemma_recvs_of_set_entries(sets.drop_last());
+        crate::protocol::ghost_log_bind::lemma_recvs_of_push::<RaftOrP>(crate::protocol::ghost_log_tickets_bridge::set_entries::<RaftOrP>(sets.drop_last()), Entry::Set(sets.last().0, sets.last().1));
+    }
+}
+
+pub proof fn lemma_recvs_of_send_entries(sends: Seq<(int, LRaftMessage)>)
+    ensures recvs_of(crate::protocol::ghost_log_tickets_bridge::send_entries::<RaftOrP>(sends)) == Seq::<LRaftMessage>::empty(),
+    decreases sends.len(),
+{
+    if sends.len() > 0 {
+        lemma_recvs_of_send_entries(sends.drop_last());
+        crate::protocol::ghost_log_bind::lemma_recvs_of_push::<RaftOrP>(crate::protocol::ghost_log_tickets_bridge::send_entries::<RaftOrP>(sends.drop_last()), Entry::Send(sends.last().0, sends.last().1));
+    }
+}
+
+/// [O10-13, T7b] A segment adds its opener's receive and nothing else.
+pub proof fn lemma_recvs_of_segment(l: Seq<Entry>, opener: Entry, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel)
+    ensures recvs_of(crate::ports::openraft::coupling::segment::segment(l, opener, sets, sends, label)) == (match opener { Entry::Recv(_, m) => recvs_of(l).push(m), _ => recvs_of(l) }),
+{
+    use crate::protocol::ghost_log_bind::{lemma_recvs_of_push, lemma_recvs_of_concat};
+    let se = crate::protocol::ghost_log_tickets_bridge::set_entries::<RaftOrP>(sets);
+    let sn = crate::protocol::ghost_log_tickets_bridge::send_entries::<RaftOrP>(sends);
+    let op = seq![opener];
+    let cl = seq![Entry::Close(label)];
+    crate::protocol::ghost_log_tickets_bridge::lemma_group_is_concat::<RaftOrP>(l, opener, sets, sends, label);
+    assert(crate::ports::openraft::coupling::segment::segment(l, opener, sets, sends, label) =~= l + op + se + sn + cl);
+    lemma_recvs_of_set_entries(sets);
+    lemma_recvs_of_send_entries(sends);
+    assert(op =~= Seq::<Entry>::empty().push(opener));
+    lemma_recvs_of_push::<RaftOrP>(Seq::<Entry>::empty(), opener);
+    assert(cl =~= Seq::<Entry>::empty().push(Entry::Close(label)));
+    lemma_recvs_of_push::<RaftOrP>(Seq::<Entry>::empty(), Entry::Close(label));
+    lemma_recvs_of_concat::<RaftOrP>(l, op);
+    lemma_recvs_of_concat::<RaftOrP>(l + op, se);
+    lemma_recvs_of_concat::<RaftOrP>(l + op + se, sn);
+    lemma_recvs_of_concat::<RaftOrP>(l + op + se + sn, cl);
+    match opener {
+        Entry::Recv(_, m) => { assert(recvs_of(l + op + se + sn + cl) =~= recvs_of(l).push(m)); }
+        _ => { assert(recvs_of(l + op + se + sn + cl) =~= recvs_of(l)); }
+    }
+}
+
+/// [O10-13, T7b] The components recorded are the batch map's: one receive per component, in order.
+pub proof fn lemma_batch_map(l: Seq<Entry>, c: LConstants, src: int, u: Set<u64>, v: VoteOf, seg: LogSegment, t0: int, t: int)
+    requires 0 <= t0 <= t <= seg.entries.len(),
+    ensures recvs_of(comps_log(l, c, src, u, v, seg, t0, t)) == recvs_of(l) + Seq::new((t - t0) as nat, |i: int| ent_comp(u, v, seg, t0 + i)),
+    decreases t - t0,
+{
+    if t <= t0 {
+        assert(recvs_of(l) + Seq::new((t - t0) as nat, |i: int| ent_comp(u, v, seg, t0 + i)) =~= recvs_of(l));
+    } else {
+        lemma_batch_map(l, c, src, u, v, seg, t0, t - 1);
+        let lp = comps_log(l, c, src, u, v, seg, t0, t - 1);
+        let m = ent_comp(u, v, seg, t - 1);
+        lemma_recvs_of_segment(lp, Entry::Recv(src, m), fae_sets(c, replay(lp), m), seq![(src, fae_resp(c, m))], fae_label(m));
+        assert(recvs_of(l) + Seq::new((t - t0) as nat, |i: int| ent_comp(u, v, seg, t0 + i))
+            =~= (recvs_of(l) + Seq::new((t - 1 - t0) as nat, |i: int| ent_comp(u, v, seg, t0 + i))).push(m));
+    }
 }
 
 impl Engine {
@@ -100,6 +194,7 @@ impl Engine {
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             pre.state.glog().is_prefix_of(self.state.glog()),
+            recvs_of(self.state.glog()) == recvs_of(pre.state.glog()) + step_down_recv(pre.state.universe(), v, m, replay(pre.state.glog())),   // [O10-13, T7b] the step-down's receive, when the term rose
             replay(self.state.glog()).current_term == enc(pre.state.universe(), v.leader_id.term, v.leader_id.node_id),
             replay(self.state.glog()).role is Follower,
             self.state.gs.universe == pre.state.gs.universe,
@@ -140,6 +235,10 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof {   // [O10-13, T7b] the receives: the step-down's, when it was recorded
+            if down { lemma_recvs_of_segment(pre.state.glog(), opener, down_sets, no_sends, label); assert(recvs_of(pre.state.glog()).push(m) =~= recvs_of(pre.state.glog()) + seq![m]); }
+            else { assert(recvs_of(pre.state.glog()) + Seq::<LRaftMessage>::empty() =~= recvs_of(pre.state.glog())); }
+        }
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
@@ -271,6 +370,7 @@ impl RaftState {
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == reject_post(old(self).gc(), replay(old(self).glog()), cut),
+            recvs_of(self.glog()) == recvs_of(old(self).glog()).push(m),   // [O10-13, T7b] the one receive
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-10] the reply
             crate::ports::openraft::coupling::tickets::raw_recorded(self.gs.tl@, reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-13] the refusal leaves at the step: in the raw history
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
@@ -290,8 +390,10 @@ impl RaftState {
             crate::ports::openraft::coupling::vote::lemma_send_one((src, reject_resp(s, c)));
             assert(segment_ok(s, c, Entry::Recv(src, m), sets, sends, label));
         }
+        let ghost l0 = old(self).glog();   // [O10-13, T7b]
         self.record_segment_if(Ghost(true), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
         proof { assert(sends[0] == (src, reject_resp(s, c))); reveal(RaftState::sends_bound); reveal(RaftState::tick_post); }   // [O10-10, O10-13]
+        proof { lemma_recvs_of_segment(l0, Entry::Recv(src, m), sets, sends, label); }   // [O10-13, T7b]
         let ghost g0 = self.gs;
         self.gs.log_g = Ghost(match cut { Some(n) => g0.log_g@.take(n), None => g0.log_g@ });
         self.gs.durable_g = Ghost(match cut { Some(n) => durable_after_cut(s, n), None => g0.durable_g@ });
@@ -314,6 +416,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(pre.alpha(), pre.state.gc())),   // [O10-10] the reply
+            recvs_of(self.state.glog()) == recvs_of(pre.state.glog()).push(first_comp(pre.state.universe(), v, seg)),   // [O10-13, T7b] the one receive
             crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(pre.alpha(), pre.state.gc())),   // [O10-13] in the raw history
     {
         let ghost u = pre.state.universe();
@@ -459,6 +562,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(mid.alpha(), mid.state.gc())),   // [O10-10] the reply
+            recvs_of(self.state.glog()) == recvs_of(mid.state.glog()).push(first_comp(mid.state.universe(), v, seg)),   // [O10-13, T7b] the one receive
             crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(mid.alpha(), mid.state.gc())),   // [O10-13] in the raw history
     {
         let ghost u = mid.state.universe();
@@ -1299,6 +1403,7 @@ impl RaftState {
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0),
+            recvs_of(self.glog()) == recvs_of(old(self).glog()) + batch_map(u, v, seg, t0),   // [O10-13, T7b] one receive per component, in order
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply the code sends
             self.reply_bound(old(self).dep_now(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded, or owed by a ticket on the accepted io
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
@@ -1319,10 +1424,14 @@ impl RaftState {
         proof {
             if t0 < k {
                 lemma_comps_log(l, c, src, u, v, seg, sc, t0, k);
+                lemma_batch_map(l, c, src, u, v, seg, t0, k);   // [O10-13, T7b]
+                assert(recvs_of(l) + Seq::new((k - t0) as nat, |i: int| ent_comp(u, v, seg, t0 + i)) =~= recvs_of(l) + batch_map(u, v, seg, t0));
             } else {
                 assert(fae_ok(s0, m));
                 lemma_fae_seg(l, c, src, m);
                 assert(fae_post(c, s0, m).log == s0.log);
+                lemma_recvs_of_segment(l, Entry::Recv(src, m), fae_sets(c, s0, m), seq![(src, fae_resp(c, m))], fae_label(m));   // [O10-13, T7b]
+                assert(recvs_of(l).push(m) =~= recvs_of(l) + batch_map(u, v, seg, t0));
             }
             // [O10-10] the last component's recorded reply is the view of the code's reply `Ok(seg.last())`
             let es = seg.entries@;
@@ -2376,6 +2485,7 @@ impl Engine {
             self.inv_owed(v),
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            recvs_of(self.state.glog()) == recvs_of(mid.state.glog()) + batch_map(mid.state.universe(), v, seg, acc_t0(seg)),   // [O10-13, T7b] the batch map: one receive per component
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply
             self.state.reply_bound(old(self).state.dep_now(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded or owed by a ticket on the accepted io, the reply's condition
     {

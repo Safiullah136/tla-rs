@@ -155,6 +155,55 @@ pub broadcast proof fn lemma_sends_of_push<P: LogProtocol>(log: Seq<Entry<P>>, e
     }
 }
 
+// -------------------------------------------------------------------------------------------
+// The receives projection
+// -------------------------------------------------------------------------------------------
+
+/// The messages of the log's `Recv` records, in order: what the log says it consumed. One physical message
+/// that a port splits into k spec messages (openraft's AppendEntries, raft-rs's) shows as k consecutive
+/// receives here, so the split is a stated proposition, not a reading of the proof.
+pub open spec fn recvs_of<P: LogProtocol>(log: Seq<Entry<P>>) -> Seq<P::Msg>
+    decreases log.len(),
+{
+    if log.len() == 0 { Seq::<P::Msg>::empty() } else {
+        match log.last() {
+            Entry::<P>::Recv(_, m) => recvs_of::<P>(log.drop_last()).push(m),
+            _ => recvs_of::<P>(log.drop_last()),
+        }
+    }
+}
+
+/// One record appended: a `Recv` adds its message, anything else adds nothing.
+pub proof fn lemma_recvs_of_push<P: LogProtocol>(log: Seq<Entry<P>>, e: Entry<P>)
+    ensures recvs_of::<P>(log.push(e)) == match e {
+        Entry::<P>::Recv(_, m) => recvs_of::<P>(log).push(m),
+        _ => recvs_of::<P>(log),
+    },
+{
+    assert(log.push(e).drop_last() =~= log);
+}
+
+/// The receives of a concatenation.
+pub proof fn lemma_recvs_of_concat<P: LogProtocol>(xs: Seq<Entry<P>>, ys: Seq<Entry<P>>)
+    ensures recvs_of::<P>(xs + ys) == recvs_of::<P>(xs) + recvs_of::<P>(ys),
+    decreases ys.len(),
+{
+    if ys.len() == 0 {
+        assert(xs + ys =~= xs);
+        assert(recvs_of::<P>(xs) + recvs_of::<P>(ys) =~= recvs_of::<P>(xs));
+    } else {
+        let d = ys.drop_last();
+        lemma_recvs_of_concat::<P>(xs, d);
+        assert(xs + ys =~= (xs + d).push(ys.last()));
+        assert(ys =~= d.push(ys.last()));
+        lemma_recvs_of_push::<P>(xs + d, ys.last());
+        lemma_recvs_of_push::<P>(d, ys.last());
+        if ys.last() is Recv {
+            assert(recvs_of::<P>(xs) + recvs_of::<P>(ys) =~= (recvs_of::<P>(xs) + recvs_of::<P>(d)).push(ys.last()->Recv_1));
+        }
+    }
+}
+
 /// Marks appended add nothing.
 pub proof fn lemma_sends_of_marks<P: LogProtocol>(l0: Seq<Entry<P>>, l1: Seq<Entry<P>>)
     requires extends(l0, l1), forall|k: int| l0.len() <= k < l1.len() ==> is_mark(#[trigger] l1[k]),
