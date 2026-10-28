@@ -126,7 +126,13 @@ impl StreamProtocol {
         proof {
             let v = self.replication_context.leader_vote.leader_id;
             let target = self.replication_context.target;
-            crate::ports::openraft::shims::verus_glue::host_stream_snapshot(v, target, payload.prev_log_id, payload.entries@);
+            // [K row 57] a stream's request comes from one state of its leader: once the stream at vote `v` has passed its
+            // leader check, some step boundary of this node at `v`, leading, holds the range's `prev` and the entries the
+            // store returned, and the target is another member. Why: the reads happened while the vote stayed `v` (it was
+            // `v` when the core spawned the stream, it is `v` at the check, votes only grow); at one vote a leader's log
+            // only grows (no other leader can cut it); the store returns what the core appended. The row says where the
+            // values come from; that they are recorded sends is `lemma_stream_sent`'s (coupling.md §2.12, §10).
+            crate::ports::openraft::shims::verus_glue::boundary_row(57, exists|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, v, target, payload.prev_log_id, payload.entries@));
             let e = choose|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, v, target, payload.prev_log_id, payload.entries@);
             let seg = crate::ports::openraft::raft::message::LogSegment { prev_log_id: payload.prev_log_id, entries: payload.entries };
             assert(payload.vote.leader_id == v);

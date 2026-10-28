@@ -280,20 +280,6 @@ pub fn read_committed(rx: &mut crate::ports::openraft::type_config::alias::Watch
     rx.borrow_and_update().clone()
 }
 
-/// [K row 57, O10-14] A stream's request comes from one state of its leader. Called where a stream at vote `v` has
-/// passed its leader check (the accepted io it read names `v`'s leader): there is a step boundary of this node at `v`,
-/// leading, whose log holds the range's `prev` and the entries the store returned, and whose universe holds the
-/// stream's target, another node. Why: the stream's reads happened while the vote stayed `v` (it was `v` when the core
-/// spawned the stream, it is `v` at the check, votes only grow); at one vote a leader's log only grows, since no other
-/// leader can cut it; the store returns what the core appended; so the step boundary at which the core last published
-/// the submitted id the range was cut against, or the leadership's first one, holds them. The row speaks of where the
-/// values come from only; that they are sends the leader recorded is proved (`coupling::stream::lemma_stream_sent`).
-#[verifier::external_body]
-pub(crate) proof fn host_stream_snapshot(v: crate::ports::openraft::type_config::alias::LeaderIdOf, target: u64, prev: Option<LogIdOf>, es: Seq<crate::ports::openraft::coupling::follow::EntryT>)
-    ensures exists|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, v, target, prev, es),
-{
-}
-
 /// [O4-8, TO5] Host: `ReplicationContext::notify_storage_error`, called (the lifted builder is synchronous).
 #[verifier::external_body]
 pub fn notify_storage_error(rc: &crate::ports::openraft::replication::replication_context::ReplicationContext, error: crate::ports::openraft::StorageError) {

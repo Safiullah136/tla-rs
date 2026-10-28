@@ -1016,7 +1016,6 @@ postcondition and one proof block; no code changed:
 | Change | Where | Why |
 |---|---|---|
 | contract only: `ensures` the request's components are sends recorded at a state of the stream's vote (`stream_snapshot`, `stream_sent`) | `next_request` | IOMatch at the stream, the entries half (coupling.md §2.12) |
-| proof block after the request is built: `host_stream_snapshot` (K row 57), then `lemma_stream_sent` | `next_request` | the trusted part is where the values come from; the match with the log is proved |
+| proof block after the request is built: `boundary_row(57, ..)` (K row 57), then `lemma_stream_sent` | `next_request` | the trusted part is where the values come from; the match with the log is proved |
 | host helper contract: `read_log_entries` ensures the entries are consecutive from right after `prev` (`seg_consecutive`) | `read_log_entries` (external, the host's log reader) | K row 53 stated in full |
-| new trusted proof fn `host_stream_snapshot` | `shims/verus_glue.rs` | K row 57 |
 
