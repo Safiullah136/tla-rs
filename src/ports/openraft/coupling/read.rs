@@ -465,7 +465,7 @@ impl Engine {
 
     /// [O4-7] A linearizable read at the leader (`handle_get_linearizer`): `LReadRequest` with the counter as its
     /// fresh context, the read index `ri`, local (no origin), and the leader's own acknowledgement.
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(120)]   // [O10-15] the leader invariant grew a clause
     #[verifier::spinoff_prover]
     pub(crate) fn ghost_read_request(&mut self, Ghost(ri): Ghost<int>, Ghost(key): Ghost<InstantOf>)
         requires

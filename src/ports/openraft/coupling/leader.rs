@@ -444,6 +444,7 @@ impl Engine {
                 &&& post.state.lid_in(m)
                 &&& e.id == self.config.id ==> m.index as int <= post.state.gs.durable_g@
                 &&& (e.id != self.config.id && u.contains(e.id)) ==> post.state.gs.match_g@.contains_key(rank(u, e.id) as u64) && m.index <= post.state.gs.match_g@[rank(u, e.id) as u64]
+                &&& e.id != self.config.id ==> crate::ports::openraft::coupling::stream::held_prev(post.state, Some(m))   // [O10-15] the shadow log only grew
             }) by {
             let e = l2.progress.entries@[t];
             let m = e.matching.unwrap();
@@ -456,6 +457,10 @@ impl Engine {
             }
             assert(0 <= i < l1.progress.entries@.len() && l1.progress.entries@[i].matching == Some(m) && l1.progress.entries@[i].id == e.id);
             crate::ports::openraft::coupling::commit::lemma_lid_in_grow(self.state, post.state, m);
+            if e.id != self.config.id && m.index >= 1 {   // [O10-15] the held position lies in the old shadow log
+                assert(crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m)));
+                assert(post.state.gs.log_g@[m.index - 1] == self.state.gs.log_g@[m.index - 1]);
+            }
         }
         if l2.progress.quorum_accepted is Some {
             let qa = l2.progress.quorum_accepted.unwrap();

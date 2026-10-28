@@ -1429,6 +1429,7 @@ impl Engine {
                     &&& e.id == me ==> m.index as int <= self.state.gs.durable_g@
                     &&& (e.id != me && u.contains(e.id)) ==> self.state.gs.match_g@.contains_key(rank(u, e.id) as u64)
                             && m.index <= self.state.gs.match_g@[rank(u, e.id) as u64]
+                    &&& e.id != me ==> crate::ports::openraft::coupling::stream::held_prev(self.state, Some(m))   // [O10-15] a follower's matching is in the shadow log, at its term (K row 34)
                 }
             &&& vp.quorum_accepted is Some ==> self.state.lid_in(vp.quorum_accepted.unwrap())
         }
