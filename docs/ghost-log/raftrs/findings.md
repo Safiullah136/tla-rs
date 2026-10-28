@@ -562,7 +562,7 @@ whether etcd/raft's tracker has the same mechanism. No new finding; one correcti
 
 | Row | Contract | If violated | TiKV | etcd/raft tracker | Verdict |
 |---|---|---|---|---|---|
-| B23 | A candidate's log is persisted when the winning vote arrives (`become_leader` asserts `last_index == persisted`) | abort (raft-rs #489's report) | Satisfied: vote responses are `persisted_messages`, attached to the write task and sent after it completes (`peer.rs`, `handle_raft_ready_append`) | nothing | stays (abort class) |
+| B23 | A candidate's log is persisted when the winning vote arrives (`become_leader` asserts `last_index == persisted`) | abort (raft-rs #489's report) | Satisfied: vote responses are `persisted_messages`, attached to the write task and sent after it completes (`peer.rs`, `handle_raft_ready_append`) | nothing | stays (abort class); 2026-10-28: in TiKV's asynchronous-write mode it holds by timing only, see "Candidates not yet flagged by the verifier" |
 | B34 | Configuration changes name nodes of the static universe | nothing in the code; a modelling assumption of the composition's rank space | TiKV creates fresh peer ids constantly; satisfied by reading the universe as the finite set of all ids a run ever uses | — | stays; reword as a modelling assumption, not a caller duty |
 | B37 | `auto_leave` at a leader needs index headroom (`last + 2` fits in `u64`) | abort by wraparound | trivially true | — | stays |
 | B41 | The storage's snapshot carries the configuration at its position | **spec safety** (the receiver's membership is wrong) | Satisfied by construction: the apply worker builds the snapshot at the applied index with the region's peer list at that index (`peer_storage.rs` `snapshot`, `validate_snap`); the risk is only in `MemStorage`, which snapshots at the persisted commit with the stored `ConfState` and assumes the host applied up to it | #370 (bootstrap snapshot with only a `ConfState`): not a bug | stays host contract; satisfied by the main user |
@@ -777,6 +777,32 @@ that they are examined when the corresponding feature enters the verified gate.
 - **Non-voter receiving `MsgHup` -- now Finding 7.** `hup()` does not check `promotable` (the
   port's `requires promotable` is port-added). The end-to-end path is a follower that applied its
   own removal and is asked to campaign.
+- **B23 under TiKV's asynchronous writes: the persistence notice can trail the winning vote
+  (2026-10-28, unconfirmed: inferred from code order, not reproduced).** `become_leader` asserts
+  `last_index == raft_log.persisted`. The core learns that a Ready is durable only when the host calls
+  `advance` / `advance_append` / `on_persist_ready`; B23's boundary check therefore asks that the
+  *core* has been told before a winning `MsgRequestVoteResponse` is stepped. Single-threaded hosts
+  satisfy this by construction: raft-rs's examples and TiKV's synchronous mode (`store-io-pool-size
+  = 0`; `fsm/store.rs` `end()`: `write_to_db(false)` persists and sends, then
+  `post_raft_ready_append` calls `advance_append` in the same poll round) notify the core before the
+  next message is stepped. TiKV's asynchronous mode does not: the write worker persists, sends the
+  Ready's `persisted_messages` (the candidate's `MsgRequestVote`; a non-leader's messages are all
+  persisted messages, `raw_node.rs` `is_persisted_msg`), and only then puts `PeerMsg::Persisted`
+  into the peer's mailbox (`async_io/write.rs` `write_to_db`, the send loop then
+  `notifier.notify`); the peer calls `raft_group.on_persist_ready` when it processes that message.
+  The vote responses arrive in the same FIFO mailbox. raftstore-v2 has the same order
+  (`operation/ready/mod.rs` `on_persisted`). So the assertion holds in async mode by timing only.
+  To trip it: (1) a follower still holds unpersisted entries when it times out and campaigns, so
+  the campaign's Ready persists entries the core does not yet count; (2) the write worker is
+  descheduled between its send loop and `notifier.notify` for longer than one round trip plus the
+  voters' own persistence of their votes; (3) a quorum of grants reaches the mailbox before
+  `PeerMsg::Persisted`. Consequence: the node panics (availability), no unsafe state. Not in TiKV's
+  or raft-rs's issue trackers (searched 2026-10-28); #489's thread (below, `historical-bugs.md`)
+  did not consider asynchronous persistence. **To confirm:** a TiKV witness in the style of Finding
+  9 -- a pause failpoint between the write worker's send loop and `notifier.notify` (none exists
+  there today; `raft_before_follower_send` is before the sends), a slowed raft-db write so the
+  follower campaigns with unpersisted entries, and a three-node cluster with an election forced on
+  that follower. Sources checked: TiKV `c61d92c` (`~/tikv-witness/tikv`), raft-rs `ad13f3d9`.
 
 ## Reporting notes
 
