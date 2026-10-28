@@ -1799,6 +1799,14 @@ impl Engine {
         requires acc_state(mid, v, seg, post),
         ensures post.log_ids_agree(), post.gate_log(),
     {
+        // [O10-15] parts of the invariant a follower's accept does not read: hidden, so the solver does not unfold them
+        // (the function sat at its rlimit's edge and tipped when the leader invariant grew a clause)
+        hide(Engine::leader_ok);
+        hide(Engine::tally_ok);
+        hide(Engine::qs_inv);
+        hide(Engine::wire_ok);
+        hide(crate::ports::openraft::coupling::sends::sends_ok);
+        hide(crate::ports::openraft::raft_state::RaftState::log_ok);
         reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
         Engine::lemma_accept_comps(mid, v, seg);
         Engine::lemma_acc_log(mid, v, seg, post.log_ids);
