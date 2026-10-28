@@ -299,6 +299,7 @@ verus! {
     /// The leader's log holds the first committed configuration entry `j` past its parent: `j`
     /// is its entry, which lies below the blocker's; the next committed entry past it is
     /// certified at a term above the leader's, against the acknowledgers, or is in its log.
+    #[verifier::rlimit(30)]   // [2026-10-28] at the default limit's edge on Verus 0.2026.10.18 (the pinned 10.12 passed)
     proof fn lemma_read_x_on_chain(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>, j: int)
         requires
             read_pre_e(ds, i, snap, b, acks),

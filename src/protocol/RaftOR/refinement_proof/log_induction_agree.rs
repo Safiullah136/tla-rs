@@ -572,6 +572,7 @@ verus! {
     }
 
     /// [S8-2] An installed snapshot: the new log is durable whole.
+    #[verifier::rlimit(30)]   // [2026-10-28] at the default limit's edge on Verus 0.2026.10.18 (the pinned 10.12 passed)
     #[verifier::spinoff_prover]   // [S9] isolated: the install's configuration update grew the step context
     proof fn lemma_responses_agree_old_self_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, term: int, mi: int)
         requires
