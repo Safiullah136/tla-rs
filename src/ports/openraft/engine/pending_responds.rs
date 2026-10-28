@@ -59,14 +59,23 @@ impl PendingResponds
 }
 
 /// Pop the first respond from the queue if the actual value satisfies the pending condition.
-pub(crate) fn pop_if_satisfied<V>(queue: &mut VecDeque<PendingRespond<V>>, actual: &V) -> Option<Respond>
+pub(crate) fn pop_if_satisfied<V>(queue: &mut VecDeque<PendingRespond<V>>, actual: &V) -> (r: Option<Respond>)
 where
     V: PartialOrd,
+    requires <V as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+    // [O10-13] what the release theorem needs of the host's pop: the front reply leaves only once its io is at or
+    // below the actual cursor, and the queue loses exactly it
+    ensures match r {
+        Some(resp) => old(queue)@.len() > 0 && resp == old(queue)@[0].respond
+            && (<V as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(actual, &old(queue)@[0].wait_for) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal))
+            && queue@ == old(queue)@.skip(1),
+        None => queue@ == old(queue)@,
+    },
 {
     let front_item = queue.front()?;
 
     if actual >= front_item.wait_for() {
-        return queue.pop_front().map(|p| p.into_respond());
+        return queue.pop_front().map(|p: PendingRespond<V>| -> (r: Respond) ensures r == p.respond { p.into_respond() });   // [O10-13, T3] the closure's contract (its body is unchanged)
     }
     None
 }

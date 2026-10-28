@@ -23,15 +23,21 @@ pub struct PendingRespond<V>
 
 impl<V> PendingRespond<V>
 {
-    pub(crate) fn new(wait_for: V, respond: Respond) -> Self {
+    pub(crate) fn new(wait_for: V, respond: Respond) -> (r: Self)
+        ensures r == (PendingRespond { wait_for, respond }),   // [O10-13]
+    {
         Self { wait_for, respond }
     }
 
-    pub(crate) fn wait_for(&self) -> &V {
+    pub(crate) fn wait_for(&self) -> (r: &V)
+        ensures *r == self.wait_for,   // [O10-13]
+    {
         &self.wait_for
     }
 
-    pub(crate) fn into_respond(self) -> Respond {
+    pub(crate) fn into_respond(self) -> (r: Respond)
+        ensures r == self.respond,   // [O10-13]
+    {
         self.respond
     }
 }

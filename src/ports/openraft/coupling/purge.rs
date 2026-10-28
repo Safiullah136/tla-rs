@@ -217,6 +217,7 @@ impl Engine {
         }
         assert(post.alpha() == pre.alpha());
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog()); Engine::lemma_same_tl_grows(pre, post); Engine::lemma_resp_ok_kept(pre, post);   // [O10-13]
     }
 
     /// [O4-5] A new snapshot, a new purge target or the io's snapshot flags keep the invariant when the clause on
@@ -237,6 +238,7 @@ impl Engine {
         reveal(RaftState::wf);
         assert(post.alpha() == pre.alpha());
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog()); Engine::lemma_same_tl_grows(pre, post); Engine::lemma_resp_ok_kept(pre, post);   // [O10-13]
     }
 }
 

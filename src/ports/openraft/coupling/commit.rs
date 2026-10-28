@@ -141,7 +141,7 @@ impl RaftState {
             cond ==> replay(old(self).glog()).role is Leader && old(self).gc().servers.contains(f) && 0 <= f <= u64::MAX
                 && 0 <= mi <= replay(old(self).glog()).log.len() && mi <= u64::MAX - 1,
         ensures
-            RaftState::raw_grows(old(self), self),   // [O10-13]
+            RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
@@ -184,7 +184,7 @@ impl RaftState {
             fully_closed(old(self).glog()),
             cond ==> LAdvanceCommitIndex(replay(old(self).glog()), LState { commit_index: n, conf_committed: cc, ..replay(old(self).glog()) }, old(self).gc(), n, Seq::<LRaftMessage>::empty()),
         ensures
-            RaftState::raw_grows(old(self), self),   // [O10-13]
+            RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
@@ -393,6 +393,7 @@ impl Engine {
             rec == (mid.progress.entries@[index].matching != e0.leader.unwrap().progress.entries@[index].matching && node != e0.config.id
                 && (!e0.state.gs.match_g@.contains_key(rank(e0.state.universe(), node) as u64)
                     || (e0.state.gs.match_g@[rank(e0.state.universe(), node) as u64] as int) < (log_id.unwrap().index as int))),
+            RaftState::raw_grows(&e0.state, &e1.state), RaftState::bounds_kept(&e0.state, &e1.state),   // [O10-13] the reply binding's transport
             e1.state == (RaftState { gs: GhostState {
                 tl: e1.state.gs.tl,
                 match_g: Ghost(if rec { e0.state.gs.match_g@.insert(rank(e0.state.universe(), node) as u64, log_id.unwrap().index) } else { e0.state.gs.match_g@ }),
@@ -452,6 +453,7 @@ impl Engine {
             assert(p1.entries@[t].matching == p1.quorum_accepted);
         }
         assert(e1.leader_ok());
+        Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
         assert(e1.inv_g0());
     }
 }
@@ -466,6 +468,7 @@ impl Engine {
             e0.leader is Some, e0.candidate is None,
             e1.leader == e0.leader, e1.candidate is None, e1.pre_candidate == e0.pre_candidate, e1.config == e0.config,
             out_frame(e0.output, e1.output),
+            RaftState::raw_grows(&e0.state, &e1.state), RaftState::bounds_kept(&e0.state, &e1.state),   // [O10-13] the reply binding's transport
             e1.state.wf(),
             e1.state.log_ids == e0.state.log_ids, e1.state.vote == e0.state.vote,
             e1.state.snapshot_meta == e0.state.snapshot_meta, e1.state.purge_upto == e0.state.purge_upto,   // [O4-5]
@@ -533,6 +536,7 @@ impl Engine {
         assert(e1.state.gate_log());
         assert(e1.state.commit_in());
         lemma_snap_keep(e0.state, e1.state);   // [O4-5]
+        Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
         assert(e1.inv_g0());
     }
 }
@@ -550,7 +554,7 @@ impl RaftState {
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
             forall|t: int| old(self).glog().len() <= t < self.glog().len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] self.glog()[t]),   // [O10-9]
-            RaftState::raw_grows(old(self), self),   // [O10-13]
+            RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             old(self).gcert().is_prefix_of(self.gcert()),
             replay(self.glog()) == if n > replay(old(self).glog()).durable_len { LState { durable_len: n, ..replay(old(self).glog()) } } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState {
@@ -589,6 +593,7 @@ impl Engine {
             *e1.leader.unwrap() == (Leader { progress: e1.leader.unwrap().progress, ..*e0.leader.unwrap() }),
             e1.leader.unwrap().progress.same_values(e0.leader.unwrap().progress),
             n <= replay(e0.state.glog()).log.len(),
+            RaftState::raw_grows(&e0.state, &e1.state), RaftState::bounds_kept(&e0.state, &e1.state),   // [O10-13] the reply binding's transport
             e1.state == (RaftState { gs: GhostState {
                 tl: e1.state.gs.tl,
                 durable_g: Ghost(if n > replay(e0.state.glog()).durable_len { n } else { e0.state.gs.durable_g@ }),
@@ -622,6 +627,7 @@ impl Engine {
             assert(p1.entries@[j].progress_spec() == p0.entries@[j].progress_spec());
         }
         assert(e1.leader_ok());
+        Engine::lemma_resp_ok_kept(e0, e1);   // [O10-13]
         assert(e1.inv_g0());
     }
 }

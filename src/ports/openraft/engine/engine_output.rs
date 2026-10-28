@@ -76,6 +76,14 @@ impl EngineOutput
     /// commands in the main queue can still be processed.
     pub(crate) fn postpone_command(&mut self, cmd: Command) -> Result<(), &'static str>
         requires match cmd { Command::Respond { when, .. } => when is Some, _ => true },   // [B row] a Respond command is postponed only with a condition
+        // [O10-13] the move the reply binding follows: a reply on a log io joins `on_log_io` with that io, the queue
+        // is untouched; any other command goes back to the front
+        ensures match cmd {
+            Command::Respond { when: Some(Condition::IOFlushed { io_id }), resp } =>
+                self.pending_responds.on_log_io@ == old(self).pending_responds.on_log_io@.push(PendingRespond { wait_for: io_id, respond: resp }) && self.commands@ == old(self).commands@,
+            Command::Respond { .. } => self.pending_responds.on_log_io@ == old(self).pending_responds.on_log_io@ && self.commands@ == old(self).commands@,
+            _ => self.pending_responds == old(self).pending_responds && self.commands@ == seq![cmd] + old(self).commands@,
+        },
     {
         crate::ports::openraft::shims::tracing::debug!("postpone command: {:?}", cmd);
 

@@ -51,6 +51,8 @@ impl Engine {
     }
 
     /// After the campaign's code and its recording, the node is coupled again.
+    #[verifier::rlimit(200)]
+    #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_campaign_coupled(&self, post: Engine, t_new: u64, out_mid: EngineOutput, req: VoteRequest)
         requires
             self.inv(),
@@ -85,6 +87,8 @@ impl Engine {
             // E1: the vote request pushed is the one recorded
             out_frame(self.output, out_mid),
             post.output.commands@ == out_mid.commands@.push(Command::SendVote { vote_req: req }),
+            post.output.pending_responds == out_mid.pending_responds,   // [O10-13]
+            RaftState::raw_grows(&self.state, &post.state), RaftState::bounds_kept(&self.state, &post.state),   // [O10-13] the reply binding's transport
             req.vote.leader_id == post.state.vote.data.leader_id,
             req.last_log_id == self.state.log_ids.last_spec(),
             self.state.glog().is_prefix_of(post.state.glog()),
@@ -118,6 +122,12 @@ impl Engine {
             assert(self.state.gs.log_g@[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
         }
         assert(vote_req_view(u, req) == request_vote_of(s1, c, enc(u, t_new, self.config.id)));
+        // [O10-13] the replies queued before stay bound
+        assert forall|i: int| #![trigger post.output.commands@[i]] 0 <= i < post.output.commands@.len() - 1 && post.output.commands@[i] is Respond implies
+            exists|j: int| #![trigger self.output.commands@[j]] 0 <= j < self.output.commands@.len() && self.output.commands@[j] == post.output.commands@[i] by {
+            assert(post.output.commands@[i] == out_mid.commands@[i]);
+        }
+        Engine::lemma_resp_ok_kept_but_last_cmd(*self, post);
         assert forall|i: int| 0 <= i < post.output.commands@.len() implies
             cmd_ok(u, post.state.glog(), #[trigger] post.output.commands@[i]) by {
             let cm = post.output.commands@[i];
@@ -392,6 +402,9 @@ impl Engine {
             RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
+            RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, st_a); RaftState::lemma_tick_grows(st_a, st_b); RaftState::lemma_tick_grows(st_b, st_c); RaftState::lemma_moved_same(st_c, self.state);   // [O10-13] the reply binding's transport
+            RaftState::lemma_moved_trans(pre.state, old_self.state, st_a); RaftState::lemma_moved_trans(pre.state, st_a, st_b); RaftState::lemma_moved_trans(pre.state, st_b, st_c); RaftState::lemma_moved_trans(pre.state, st_c, self.state);
+            Engine::lemma_resp_ok_kept(pre, *self);
             if !granted { crate::ports::openraft::coupling::sends::lemma_sends_frame(l0, self.state.glog(), c); }   // [O4-3]
             if granted {
                 lemma_recorded_prefix(l2, self.state.glog(), grant_resp);
@@ -442,7 +455,7 @@ pub proof fn lemma_sets_become_leader(s: LState, n: int)
 impl Engine {
     /// [O4-2] The election is won: `LBecomeLeader`. Called by `establish_leader` once the candidate has become the
     /// leader (its vote not committed yet: the invariant's ghost part holds, `wf` returns with the committed vote).
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(150)]
     #[verifier::spinoff_prover]
     pub(crate) fn ghost_become_leader(&mut self, Ghost(pre): Ghost<Engine>)
         requires
@@ -484,6 +497,7 @@ impl Engine {
             assert(pre.state.vote.data.leader_id.node_id == pre.config.id) by { reveal(Engine::wf); reveal(Engine::candidate_wf); }
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.next_g = Ghost(Map::<u64, u64>::empty());
         self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
@@ -516,6 +530,8 @@ impl Engine {
             lemma_prefix_trans(pre.state.glog(), mid.state.glog(), self.state.glog());
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            RaftState::lemma_tick_grows(pre.state, s1); RaftState::lemma_moved_same(s1, mid.state); RaftState::lemma_moved_trans(pre.state, s1, mid.state); RaftState::lemma_moved_trans(pre.state, mid.state, self.state);   // [O10-13] the reply binding's transport
+            Engine::lemma_resp_ok_kept(pre, *self);
         }
     }
 }
@@ -525,6 +541,8 @@ impl Engine {
     /// [O4-2] A granted vote for the current candidacy: `LReceiveVoteGranted` (the tally is `grant_by`'s). The
     /// candidate's own vote (a reply from itself, sent by the host once its vote is saved) is a stutter: the spec counted
     /// it at the campaign (`LTimeout` sets `votes_granted` to `{my_id}`).
+    #[verifier::rlimit(100)]
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_vote_granted(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>)
         requires
             pre.inv(),
@@ -565,9 +583,11 @@ impl Engine {
         }
         let ghost own = target == pre.config.id;
         self.state.record_segment_if(Ghost(!own), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         self.state.gs.votes_g = Ghost(if own { s.votes_granted } else { votes });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13] the reply binding's transport
             assert forall|n: u64| #[trigger] self.candidate.unwrap().progress.at_least(true).contains(n)
                 implies self.state.universe().contains(n) && self.state.gs.votes_g@.contains(rank(self.state.universe(), n)) by {
                 if n != target { assert(pre.candidate.unwrap().progress.at_least(true).contains(n)); }
@@ -596,6 +616,7 @@ impl Engine {
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            Engine::lemma_resp_ok_kept(pre, *self);   // [O10-13]
         }
     }
 
@@ -666,6 +687,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
@@ -676,6 +698,9 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
+            RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
+            Engine::lemma_resp_ok_kept(pre, *self);
             RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
@@ -757,6 +782,8 @@ impl Engine {
 impl Engine {
     /// [O4-2] A Pre-Vote reply: the spec's commit share at 0/0 (`LShareCommit`), so that a requester adopting the
     /// responder's term receives a message that was sent. Nothing else changes.
+    #[verifier::rlimit(150)]
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_share(&mut self, Ghost(pre): Ghost<Engine>)
         requires
             pre.inv(),
@@ -785,6 +812,8 @@ impl Engine {
             assert(s.current_term == pre.state.term_view());
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, self.state);   // [O10-13] the reply binding's transport
+            Engine::lemma_resp_ok_kept(pre, *self);
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);   // [O4-3]
         }
     }
@@ -792,6 +821,8 @@ impl Engine {
     /// [O4-2] Adopting a reply's vote (uncommitted), in any role: a greater ballot is `LStepDown` to its term; the same
     /// ballot (or the same spec term: the term-0 ballots) changes nothing in the view. The message received is
     /// `m`, whose term is the reply's.
+    #[verifier::rlimit(100)]
+    #[verifier::spinoff_prover]
     pub(crate) fn ghost_adopt_vote(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>, Ghost(m): Ghost<LRaftMessage>)
         requires
             pre.inv(),
@@ -853,6 +884,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
@@ -863,6 +895,8 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13] the reply binding's transport
+            Engine::lemma_resp_ok_kept(pre, *self);
             RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
@@ -1002,6 +1036,7 @@ impl Engine {
             assert(segment_ok(s, c, opener, down_sets, no_sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(false);
         self.state.gs.voted_for_g = Ghost(0int);
@@ -1012,6 +1047,9 @@ impl Engine {
         self.state.gs.sent_g = Ghost(0int);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
+            RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
+            Engine::lemma_resp_ok_kept(pre, *self);
             RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());

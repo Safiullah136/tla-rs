@@ -11,7 +11,7 @@ use crate::protocol::RaftOR::ghost_log::{
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::gstate::{GhostState, recorded, lemma_recorded_prefix, last_term};
 use crate::ports::openraft::engine::EngineOutput;
-use crate::ports::openraft::engine::{Command, Condition};
+use crate::ports::openraft::engine::{Command, Condition, Respond};
 use crate::ports::openraft::raft::message::{VoteRequest, VoteResponse};
 use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf};
 use crate::ports::openraft::raft_state::RaftState;
@@ -704,10 +704,21 @@ pub open spec fn cmd_ok(u: Set<u64>, log: Seq<Entry>, c: Command) -> bool {
     }
 }
 
-/// A function that outputs no message: every message command in the queue was there before.
+/// A function that outputs no message and no reply: every message command and every `Respond` in the queue was
+/// there before, and the pending replies are as they were ([O10-13]: the replies' bindings are an invariant, so a
+/// step may add a reply only through `out_frame_but_last`).
 pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
-    forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() && is_msg_cmd(post.commands@[i]) ==>
+    &&& forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() && (is_msg_cmd(post.commands@[i]) || post.commands@[i] is Respond) ==>
         exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
+    &&& post.pending_responds == pre.pending_responds
+}
+
+/// [O10-13] A step that queued one reply, last: everything else as `out_frame`.
+pub open spec fn out_frame_but_last(pre: EngineOutput, post: EngineOutput) -> bool {
+    &&& post.commands@.len() > 0 && post.commands@.last() is Respond
+    &&& forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() - 1 && (is_msg_cmd(post.commands@[i]) || post.commands@[i] is Respond) ==>
+        exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
+    &&& post.pending_responds == pre.pending_responds
 }
 
 // ---------------------------------------------------------------
@@ -979,6 +990,303 @@ impl Engine {
             cmd_ok(self.state.universe(), self.state.glog(), self.output.commands@[i])
     }
 
+    /// [O10-13] A queued reply's binding under its condition: an append reply is a recorded or owed `AppendResponse`
+    /// of its value at some vote (the term the reply carries is the request's, which the queue does not keep); a
+    /// vote reply is the recorded or owed `VoteResponse` of its value. Snapshot and initialize replies are outside
+    /// the binding (their messages have no recorded clause yet).
+    pub(crate) open spec fn resp_bound(&self, when: Option<Condition>, resp: Respond) -> bool {
+        Engine::resp_bound_at(self.state.gs.tl@, self.state.universe(), self.state.gc(), when, resp)
+    }
+
+    /// [O10-13] The binding over its arguments (the ticket history, the universe, the constants): a step that keeps
+    /// them keeps the binding by equality of arguments, whatever else it changed.
+    pub(crate) open spec fn reply_bound_when_at(tl: crate::ports::openraft::coupling::tickets::TLog, when: Option<Condition>, m: LRaftMessage) -> bool {
+        match when {
+            None => crate::ports::openraft::coupling::tickets::raw_recorded(tl, m),
+            Some(Condition::IOFlushed { io_id }) => crate::ports::openraft::coupling::tickets::raw_recorded(tl, m) || crate::ports::openraft::coupling::gstate::tl_owed_by(tl, Some(io_id), m),
+            Some(_) => recorded(crate::ports::openraft::coupling::tickets::view(tl), m),
+        }
+    }
+
+    pub(crate) open spec fn resp_bound_at(tl: crate::ports::openraft::coupling::tickets::TLog, u: Set<u64>, c: LConstants, when: Option<Condition>, resp: Respond) -> bool {
+        match resp {
+            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] Engine::reply_bound_when_at(tl, when, ae_reply_view(u, c.my_id, v, vs.value)),
+            Respond::Vote(vs) => Engine::reply_bound_when_at(tl, when, vote_resp_view(u, vs.value, c.my_id)),
+            _ => true,
+        }
+    }
+
+    /// [O10-13] Every reply in the command queue, and every reply waiting on a log io, is bound. Opaque: one atom in
+    /// every step's context; the lemmas below reveal it.
+    #[verifier::opaque]
+    pub(crate) open spec fn resp_ok_at(tl: crate::ports::openraft::coupling::tickets::TLog, u: Set<u64>, c: LConstants, cmds: Seq<Command>, pend: Seq<crate::ports::openraft::engine::respond_command::PendingRespond<crate::ports::openraft::raft_state::IOId>>) -> bool {
+        &&& forall|i: int| 0 <= i < cmds.len() ==> (match #[trigger] cmds[i] { Command::Respond { when, resp } => Engine::resp_bound_at(tl, u, c, when, resp), _ => true })
+        &&& forall|j: int| 0 <= j < pend.len() ==> Engine::resp_bound_at(tl, u, c, Some(Condition::IOFlushed { io_id: (#[trigger] pend[j]).wait_for }), pend[j].respond)
+    }
+
+    pub(crate) open spec fn resp_ok(&self) -> bool {
+        Engine::resp_ok_at(self.state.gs.tl@, self.state.universe(), self.state.gc(), self.output.commands@, self.output.pending_responds.on_log_io@)
+    }
+
+    /// [O10-13] The last queued command is a reply, bound at this state.
+    pub(crate) open spec fn last_resp_bound(&self) -> bool {
+        self.output.commands@.len() > 0 && (self.output.commands@.last() matches Command::Respond { when, resp } && self.resp_bound(when, resp))
+    }
+
+    /// [O10-13] The output frame of a step that may queue one reply, last: nothing else is new, and the reply is
+    /// bound at `e` (the engine right after the push).
+    pub(crate) open spec fn out_frame_resp(pre: Engine, e: Engine) -> bool {
+        ||| out_frame(pre.output, e.output)
+        ||| out_frame_but_last(pre.output, e.output) && e.last_resp_bound()
+    }
+
+    /// [O10-13] A reply's binding reads the ticket history, the universe and the constants only.
+    pub(crate) proof fn lemma_resp_bound_same_tl(a: Engine, b: Engine, when: Option<Condition>, resp: Respond)
+        requires a.resp_bound(when, resp), b.state.gs.tl == a.state.gs.tl, b.state.universe() == a.state.universe(), b.state.gc() == a.state.gc(),
+        ensures b.resp_bound(when, resp),
+    {
+        let u = a.state.universe();
+        let me = a.state.gc().my_id;
+        assert(b.state.glog() == a.state.glog());
+        match resp {
+            Respond::AppendEntries(vs) => {
+                let v = choose|v: VoteOf| #![auto] a.reply_bound_when(when, ae_reply_view(u, me, v, vs.value));
+                assert(b.reply_bound_when(when, ae_reply_view(u, me, v, vs.value)));
+            }
+            Respond::Vote(vs) => { assert(b.reply_bound_when(when, vote_resp_view(u, vs.value, me))); }
+            _ => {}
+        }
+    }
+
+    /// [O10-13] `resp_ok` across a step: the output moved by `out_frame_resp` at `e` (the ticket history still the
+    /// step's start), the ticket history then moved by ticket operations to `post`.
+    pub(crate) proof fn lemma_resp_ok_step(pre: Engine, e: Engine, post: Engine)
+        requires
+            pre.resp_ok(),
+            Engine::out_frame_resp(pre, e),
+            e.state.gs.tl == pre.state.gs.tl, e.state.universe() == pre.state.universe(), e.state.gc() == pre.state.gc(),
+            post.output == e.output,
+            post.state.universe() == pre.state.universe(), post.state.gc() == pre.state.gc(),
+            RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+        ensures post.resp_ok(),
+    {
+        if out_frame(pre.output, e.output) {
+            Engine::lemma_resp_ok_kept(pre, post);
+        } else {
+            match e.output.commands@.last() {
+                Command::Respond { when, resp } => {
+                    Engine::lemma_resp_bound_same_tl(e, pre, when, resp);
+                    Engine::lemma_resp_bound_kept(pre, post, when, resp);
+                }
+                _ => {}
+            }
+            Engine::lemma_resp_ok_push(pre, post);
+        }
+    }
+
+    /// [O10-13] One reply pushed last is `out_frame_but_last`.
+    pub(crate) proof fn lemma_out_frame_push_last(a: EngineOutput, b: EngineOutput)
+        requires b.commands@.len() == a.commands@.len() + 1, b.commands@.last() is Respond,
+            forall|i: int| 0 <= i < a.commands@.len() ==> b.commands@[i] == #[trigger] a.commands@[i],
+            b.pending_responds == a.pending_responds,
+        ensures out_frame_but_last(a, b),
+    {
+        assert forall|i: int| #![trigger b.commands@[i]] 0 <= i < b.commands@.len() - 1 && (is_msg_cmd(b.commands@[i]) || b.commands@[i] is Respond) implies
+            exists|j: int| #![trigger a.commands@[j]] 0 <= j < a.commands@.len() && a.commands@[j] == b.commands@[i] by {
+            assert(a.commands@[i] == b.commands@[i]);
+        }
+    }
+
+    /// [O10-13] The host's move of a queued reply into the pending queue (`pop_command` then `postpone_command`)
+    /// keeps the binding: the reply waits on the io its condition named.
+    pub(crate) proof fn lemma_resp_ok_postpone(pre: Engine, post: Engine)
+        requires
+            pre.resp_ok(),
+            pre.output.commands@.len() > 0,
+            pre.output.commands@[0] matches Command::Respond { when: Some(Condition::IOFlushed { .. }), .. },
+            post.state == pre.state,
+            post.output.commands@ == pre.output.commands@.skip(1),
+            ({ let c = pre.output.commands@[0]; c matches Command::Respond { when: Some(Condition::IOFlushed { io_id }), resp }
+                && post.output.pending_responds.on_log_io@ == pre.output.pending_responds.on_log_io@.push(crate::ports::openraft::engine::respond_command::PendingRespond { wait_for: io_id, respond: resp }) }),
+        ensures post.resp_ok(),
+    {
+        reveal(Engine::resp_ok_at);
+        assert forall|i: int| 0 <= i < post.output.commands@.len() implies (match #[trigger] post.output.commands@[i] { Command::Respond { when, resp } => post.resp_bound(when, resp), _ => true }) by {
+            assert(post.output.commands@[i] == pre.output.commands@[i + 1]);
+        }
+        let pend = post.output.pending_responds.on_log_io@;
+        let pend0 = pre.output.pending_responds.on_log_io@;
+        assert forall|j: int| 0 <= j < pend.len() implies post.resp_bound(Some(Condition::IOFlushed { io_id: (#[trigger] pend[j]).wait_for }), pend[j].respond) by {
+            if j < pend0.len() { assert(pend[j] == pend0[j]); }
+            else { assert(pend[j] == pend.last()); }
+        }
+    }
+
+    /// [O10-13] The host's pop of a command that is no reply keeps the binding.
+    pub(crate) proof fn lemma_resp_ok_pop(pre: Engine, post: Engine)
+        requires
+            pre.resp_ok(),
+            pre.output.commands@.len() > 0,
+            post.state == pre.state,
+            post.output.commands@ == pre.output.commands@.skip(1),
+            post.output.pending_responds == pre.output.pending_responds,
+        ensures post.resp_ok(),
+    {
+        reveal(Engine::resp_ok_at);
+        assert forall|i: int| 0 <= i < post.output.commands@.len() implies (match #[trigger] post.output.commands@[i] { Command::Respond { when, resp } => post.resp_bound(when, resp), _ => true }) by {
+            assert(post.output.commands@[i] == pre.output.commands@[i + 1]);
+        }
+    }
+
+    /// [O10-13] A reply bound before a step is bound after it: the ghost log is unchanged or moved by ticket
+    /// operations (`tick_post`), and the view only grew.
+    pub(crate) proof fn lemma_resp_bound_kept(pre: Engine, post: Engine, when: Option<Condition>, resp: Respond)
+        requires
+            pre.resp_bound(when, resp),
+            post.state.universe() == pre.state.universe(), post.state.gc() == pre.state.gc(),
+            RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+        ensures post.resp_bound(when, resp),
+    {
+        let u = pre.state.universe();
+        let me = pre.state.gc().my_id;
+        match resp {
+            Respond::AppendEntries(vs) => {
+                let v = choose|v: VoteOf| #![auto] pre.reply_bound_when(when, ae_reply_view(u, me, v, vs.value));
+                Engine::lemma_reply_bound_when_kept(pre, post, when, ae_reply_view(u, me, v, vs.value));
+            }
+            Respond::Vote(vs) => { Engine::lemma_reply_bound_when_kept(pre, post, when, vote_resp_view(u, vs.value, me)); }
+            _ => {}
+        }
+    }
+
+    pub(crate) proof fn lemma_reply_bound_when_kept(pre: Engine, post: Engine, when: Option<Condition>, m: LRaftMessage)
+        requires
+            pre.reply_bound_when(when, m),
+            RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+        ensures post.reply_bound_when(when, m),
+    {
+        match when {
+            None => {}
+            Some(Condition::IOFlushed { io_id }) => {}
+            Some(_) => { lemma_recorded_prefix(pre.state.glog(), post.state.glog(), m); }
+        }
+    }
+
+    /// [O10-13] A step that leaves the ghost log alone keeps every bound trivially.
+    pub(crate) proof fn lemma_same_tl_grows(pre: Engine, post: Engine)
+        requires post.state.gs.tl == pre.state.gs.tl,
+        ensures RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
+    {
+    }
+
+    /// [O10-13] `resp_ok` across a step that queued no reply (`out_frame`).
+    pub(crate) proof fn lemma_resp_ok_kept(pre: Engine, post: Engine)
+        requires
+            pre.resp_ok(),
+            post.state.universe() == pre.state.universe(), post.state.gc() == pre.state.gc(),
+            RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+            out_frame(pre.output, post.output),
+        ensures post.resp_ok(),
+    {
+        reveal(Engine::resp_ok_at);
+        assert forall|i: int| 0 <= i < post.output.commands@.len() implies (match #[trigger] post.output.commands@[i] { Command::Respond { when, resp } => post.resp_bound(when, resp), _ => true }) by {
+            if post.output.commands@[i] is Respond {
+                let j = choose|j: int| #![trigger pre.output.commands@[j]] 0 <= j < pre.output.commands@.len() && pre.output.commands@[j] == post.output.commands@[i];
+                match post.output.commands@[i] { Command::Respond { when, resp } => { Engine::lemma_resp_bound_kept(pre, post, when, resp); }, _ => {} }
+            }
+        }
+        let pend = post.output.pending_responds.on_log_io@;
+        assert forall|j: int| 0 <= j < pend.len() implies post.resp_bound(Some(Condition::IOFlushed { io_id: (#[trigger] pend[j]).wait_for }), pend[j].respond) by {
+            Engine::lemma_resp_bound_kept(pre, post, Some(Condition::IOFlushed { io_id: pend[j].wait_for }), pend[j].respond);
+        }
+    }
+
+    /// [O10-13] `resp_ok` across a step that queued one reply, last, and bound it.
+    pub(crate) proof fn lemma_resp_ok_push(pre: Engine, post: Engine)
+        requires
+            pre.resp_ok(),
+            post.state.universe() == pre.state.universe(), post.state.gc() == pre.state.gc(),
+            RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+            out_frame_but_last(pre.output, post.output),
+            ({ let c = post.output.commands@.last(); c matches Command::Respond { when, resp } && post.resp_bound(when, resp) }),
+        ensures post.resp_ok(),
+    {
+        reveal(Engine::resp_ok_at);
+        let n = post.output.commands@.len() - 1;
+        assert forall|i: int| 0 <= i < post.output.commands@.len() implies (match #[trigger] post.output.commands@[i] { Command::Respond { when, resp } => post.resp_bound(when, resp), _ => true }) by {
+            if i < n && post.output.commands@[i] is Respond {
+                let j = choose|j: int| #![trigger pre.output.commands@[j]] 0 <= j < pre.output.commands@.len() && pre.output.commands@[j] == post.output.commands@[i];
+                match post.output.commands@[i] { Command::Respond { when, resp } => { Engine::lemma_resp_bound_kept(pre, post, when, resp); }, _ => {} }
+            }
+        }
+        let pend = post.output.pending_responds.on_log_io@;
+        assert forall|j: int| 0 <= j < pend.len() implies post.resp_bound(Some(Condition::IOFlushed { io_id: (#[trigger] pend[j]).wait_for }), pend[j].respond) by {
+            Engine::lemma_resp_bound_kept(pre, post, Some(Condition::IOFlushed { io_id: pend[j].wait_for }), pend[j].respond);
+        }
+    }
+
+    /// [O10-13] `resp_ok` across a step whose one new command, last, is no reply (a message command the step sends):
+    /// every earlier reply was queued before.
+    pub(crate) proof fn lemma_resp_ok_kept_but_last_cmd(pre: Engine, post: Engine)
+        requires
+            pre.resp_ok(),
+            post.state.universe() == pre.state.universe(), post.state.gc() == pre.state.gc(),
+            RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+            post.output.pending_responds == pre.output.pending_responds,
+            post.output.commands@.len() > 0, !(post.output.commands@.last() is Respond),
+            forall|i: int| #![trigger post.output.commands@[i]] 0 <= i < post.output.commands@.len() - 1 && post.output.commands@[i] is Respond ==>
+                exists|j: int| #![trigger pre.output.commands@[j]] 0 <= j < pre.output.commands@.len() && pre.output.commands@[j] == post.output.commands@[i],
+        ensures post.resp_ok(),
+    {
+        reveal(Engine::resp_ok_at);
+        let n = post.output.commands@.len() - 1;
+        assert forall|i: int| 0 <= i < post.output.commands@.len() implies (match #[trigger] post.output.commands@[i] { Command::Respond { when, resp } => post.resp_bound(when, resp), _ => true }) by {
+            if i < n && post.output.commands@[i] is Respond {
+                let j = choose|j: int| #![trigger pre.output.commands@[j]] 0 <= j < pre.output.commands@.len() && pre.output.commands@[j] == post.output.commands@[i];
+                match post.output.commands@[i] { Command::Respond { when, resp } => { Engine::lemma_resp_bound_kept(pre, post, when, resp); }, _ => {} }
+            }
+        }
+        let pend = post.output.pending_responds.on_log_io@;
+        assert forall|j: int| 0 <= j < pend.len() implies post.resp_bound(Some(Condition::IOFlushed { io_id: (#[trigger] pend[j]).wait_for }), pend[j].respond) by {
+            Engine::lemma_resp_bound_kept(pre, post, Some(Condition::IOFlushed { io_id: pend[j].wait_for }), pend[j].respond);
+        }
+    }
+
+    /// [O10-13] The theorem at the host's release: a reply waiting on a log io the host has flushed is a message in
+    /// the raw history (what `send_satisfied_responds` relies on: the host sends a pending reply only once its io
+    /// is at or below the flushed cursor, `pop_if_satisfied`).
+    pub(crate) proof fn theorem_respond_release(&self, p: crate::ports::openraft::engine::respond_command::PendingRespond<crate::ports::openraft::raft_state::IOId>)
+        requires
+            self.inv(), self.state.quiet(),
+            self.output.pending_responds.on_log_io@.contains(p),
+            crate::ports::openraft::coupling::tickets::releasable(Some(p.wait_for), self.state.flushed_now()),
+        ensures match p.respond {
+            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value)),
+            Respond::Vote(vs) => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, vote_resp_view(self.state.universe(), vs.value, self.state.gc().my_id)),
+            _ => true,
+        },
+    {
+        reveal(Engine::resp_ok_at);
+        let pend = self.output.pending_responds.on_log_io@;
+        let j = choose|j: int| 0 <= j < pend.len() && pend[j] == p;
+        let when = Some(Condition::IOFlushed { io_id: p.wait_for });
+        assert(self.resp_bound(when, p.respond));
+        match p.respond {
+            Respond::AppendEntries(vs) => {
+                let v = choose|v: VoteOf| #![auto] self.reply_bound_when(when, ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value));
+                RaftState::lemma_bound_released(self.state, Some(p.wait_for), ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value));
+            }
+            Respond::Vote(vs) => { RaftState::lemma_bound_released(self.state, Some(p.wait_for), vote_resp_view(self.state.universe(), vs.value, self.state.gc().my_id)); }
+            _ => {}
+        }
+    }
+
     /// Every entry point requires and ensures it (§3; conjuncts are added step by step: O4-2 ..).
     pub(crate) open spec fn inv(&self) -> bool {
         &&& self.wf()
@@ -1068,6 +1376,7 @@ impl Engine {
         &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
         &&& self.cc_e()   // [O4-4 (d)] the cluster commit lies in one log with the accepted id
         &&& self.lead_cc_e()   // [O4-4 (d)] a leader's own cluster commit is within its commit
+        &&& self.resp_ok()   // [O10-13] every queued reply is bound
     }
 
     /// [O4-4 (d)] A leader's cluster commit of its own vote is at most its local commit (both move together,
@@ -1183,12 +1492,26 @@ impl Engine {
         requires out_frame(a, b), out_frame(b, c),
         ensures out_frame(a, c),
     {
-        assert forall|i: int| #![trigger c.commands@[i]] 0 <= i < c.commands@.len() && is_msg_cmd(c.commands@[i]) implies
+        assert forall|i: int| #![trigger c.commands@[i]] 0 <= i < c.commands@.len() && (is_msg_cmd(c.commands@[i]) || c.commands@[i] is Respond) implies
             exists|j: int| #![trigger a.commands@[j]] 0 <= j < a.commands@.len() && a.commands@[j] == c.commands@[i] by {
             let jb = choose|j: int| #![trigger b.commands@[j]] 0 <= j < b.commands@.len() && b.commands@[j] == c.commands@[i];
-            assert(is_msg_cmd(b.commands@[jb]));
+            assert(is_msg_cmd(b.commands@[jb]) || b.commands@[jb] is Respond);
         }
     }
+
+    /// [O10-13] `out_frame` then one queued reply.
+    pub(crate) proof fn lemma_out_frame_but_last_trans(a: EngineOutput, b: EngineOutput, c: EngineOutput)
+        requires out_frame(a, b), out_frame_but_last(b, c),
+        ensures out_frame_but_last(a, c),
+    {
+        assert forall|i: int| #![trigger c.commands@[i]] 0 <= i < c.commands@.len() - 1 && (is_msg_cmd(c.commands@[i]) || c.commands@[i] is Respond) implies
+            exists|j: int| #![trigger a.commands@[j]] 0 <= j < a.commands@.len() && a.commands@[j] == c.commands@[i] by {
+            let jb = choose|j: int| #![trigger b.commands@[j]] 0 <= j < b.commands@.len() && b.commands@[j] == c.commands@[i];
+            assert(is_msg_cmd(b.commands@[jb]) || b.commands@[jb] is Respond);
+        }
+    }
+
+
 
     pub(crate) proof fn lemma_out_frame_refl(a: EngineOutput)
         ensures out_frame(a, a),
@@ -1200,6 +1523,19 @@ impl Engine {
         requires
             pre.wire_ok(),
             out_frame(pre.output, post.output),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+            post.state.universe() == pre.state.universe(),
+        ensures
+            post.wire_ok(),
+    {
+        Engine::lemma_wire_ok_out(pre, post);
+    }
+
+    /// [O10-13] The same when the step queued one reply last (a reply is no message command).
+    pub(crate) proof fn lemma_wire_ok_out(pre: Engine, post: Engine)
+        requires
+            pre.wire_ok(),
+            out_frame(pre.output, post.output) || out_frame_but_last(pre.output, post.output),
             pre.state.glog().is_prefix_of(post.state.glog()),
             post.state.universe() == pre.state.universe(),
         ensures
@@ -1229,6 +1565,9 @@ impl Engine {
     {
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
     }
 
     /// [O4-7] The io progress beyond the accepted ids (what was submitted and flushed, the snapshot's) is no part of
@@ -1237,11 +1576,7 @@ impl Engine {
     /// history; one it holds for an io's flush is in the raw history or owed by a ticket on that io (recorded at
     /// the flush report, where the host sends it); one held for another cursor (a snapshot) is recorded early.
     pub(crate) open spec fn reply_bound_when(&self, when: Option<Condition>, m: LRaftMessage) -> bool {
-        match when {
-            None => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, m),
-            Some(Condition::IOFlushed { io_id }) => self.state.reply_bound(Some(io_id), m),
-            Some(_) => recorded(self.state.glog(), m),
-        }
+        Engine::reply_bound_when_at(self.state.gs.tl@, when, m)
     }
 
     /// [O10-13] A ghost-only change that keeps the view (a settle: tickets closed, nothing in the view moved)
@@ -1252,6 +1587,7 @@ impl Engine {
             post == (Engine { state: RaftState { gs: GhostState { tl: post.state.gs.tl, ..pre.state.gs }, ..pre.state }, ..pre }),
             post.state.log_ok(),
             post.state.glog() == pre.state.glog(),
+            RaftState::raw_grows(&pre.state, &post.state), RaftState::bounds_kept(&pre.state, &post.state),   // [O10-13] the replies' bindings
         ensures
             post.inv(),
     {
@@ -1260,6 +1596,7 @@ impl Engine {
         Engine::lemma_out_frame_refl(pre.output);
         crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
         Engine::lemma_wire_ok_frame(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
     }
 
     pub(crate) proof fn lemma_inv_io_flush(pre: Engine, post: Engine)
@@ -1277,6 +1614,9 @@ impl Engine {
         assert(post.alpha() == pre.alpha());
         Engine::lemma_out_frame_refl(pre.output);
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
     }
 
     /// [O4-7] A leader whose replication progress keeps its values, and whose vote and last log id stay, keeps the
@@ -1308,6 +1648,9 @@ impl Engine {
         }
         Engine::lemma_out_frame_refl(pre.output);
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
     }
 
     /// [O4-7] What the invariant does not read: the vote's lease, the server state, a pre-candidate, the leader's
@@ -1351,6 +1694,9 @@ impl Engine {
             }
         }
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
     }
 
     /// [O4-7] `initialize` is a stutter of the view (§1): the vote moves from a term-0 ballot to the committed term-0
@@ -1389,6 +1735,9 @@ impl Engine {
         assert(post.state.term_view() == 0 && pre.state.term_view() == 0);
         assert(post.alpha() == pre.alpha());
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
         crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), post.state.glog(), pre.state.gc());
     }
 
@@ -1405,6 +1754,9 @@ impl Engine {
         assert(post.alpha() == pre.alpha());
         Engine::lemma_out_frame_refl(pre.output);
         Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
     }
 
     pub(crate) proof fn lemma_wf_ghost_only(pre: &Engine, post: &Engine)
@@ -1444,6 +1796,7 @@ impl Engine {
             crate::ports::openraft::coupling::member::mem_empty((*old(self).state.membership_state.effective).membership),   // [O8-3c] the default membership
             crate::ports::openraft::coupling::member::mem_empty((*old(self).state.membership_state.committed).membership),
             old(self).output.commands@ == Seq::<Command>::empty(),
+            old(self).output.pending_responds.on_log_io@ == Seq::<crate::ports::openraft::engine::respond_command::PendingRespond<crate::ports::openraft::raft_state::IOId>>::empty(),   // [O10-13] no reply waits
         ensures
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -1472,6 +1825,7 @@ impl Engine {
         proof {
             Engine::lemma_wf_ghost_only(old(self), self);
             assert(self.alpha() == replay(self.state.glog()));
+            reveal(Engine::resp_ok_at);   // [O10-13] no reply queued or waiting
         }
     }
 }

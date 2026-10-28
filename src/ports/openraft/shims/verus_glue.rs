@@ -370,7 +370,10 @@ pub assume_specification<T, A: core::alloc::Allocator>[ VecDeque::<T, A>::front 
 
 pub assume_specification<T: ?Sized, A: core::alloc::Allocator>[ <Arc<T, A> as AsRef<T>>::as_ref ](a: &Arc<T, A>) -> &T;
 /// [O4-3] `Arc::clone` is a new handle to the same value (Verus views an `Arc<T>` as its `T`).
-pub assume_specification<T: ?Sized, A: core::alloc::Allocator + Clone>[ <Arc<T, A> as Clone>::clone ](a: &Arc<T, A>) -> (r: Arc<T, A>)
+// [2026-10-28] `A: AllocatorClone`: what rustc 1.99 (Verus 0.2026.10.18+) requires of `Arc<T, A>: Clone`; the trait
+// is under `allocator_api` (rustc 1.97, the pinned release, does not have it, but that release no longer compiles the
+// crate for other reasons)
+pub assume_specification<T: ?Sized, A: core::alloc::AllocatorClone>[ <Arc<T, A> as Clone>::clone ](a: &Arc<T, A>) -> (r: Arc<T, A>)
     ensures r == *a;
 
 // [O3] `bool`'s order (`false < true`; vstd has no specification for it): `RefVote::partial_cmp` orders two

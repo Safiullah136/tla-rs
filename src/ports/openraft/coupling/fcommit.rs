@@ -236,7 +236,7 @@ impl Engine {
     /// [O4-4 (d)] The carrier's commit step (`update_committed` after a request): when the commit index moves,
     /// `LLearnCommit` on the share of the new commit position at the cluster commit's vote (its leader shared every
     /// committed position, `sends_ok`), then a leader's eager sends again.
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(120)]
     #[verifier::spinoff_prover]
     pub(crate) fn ghost_learn_commit(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(c): Ghost<Option<LogIdOf>>)
         requires Engine::learn_req(pre, *old(self), v, c),
@@ -291,6 +291,7 @@ impl Engine {
         let ghost e2 = *self;
         proof {
             if moved { assert(replay(e2.state.glog()) == (LState { commit_index: n, conf_committed: cc1, ..s })); }
+            RaftState::lemma_tick_grows(e1.state, e2.state);   // [O10-13]
             Engine::lemma_learn_post(pre, e1, e2, v, c);
         }
         if self.leader.is_some() {
@@ -303,6 +304,8 @@ impl Engine {
         proof {
             Engine::lemma_wf_ghost_only(&e2, self);
             Engine::lemma_wire_ok_frame(e2, *self);
+            if self.leader is None { RaftState::lemma_moved_same(e2.state, self.state); }   // [O10-13] else `ghost_send_all` moved the history
+            Engine::lemma_resp_ok_kept(e2, *self);
         }
     }
 }
@@ -316,6 +319,7 @@ impl Engine {
         requires
             Engine::learn_req(pre, e1, v, c),
             e2 == (Engine { state: RaftState { gs: GhostState { tl: e2.state.gs.tl, ..e1.state.gs }, ..e1.state }, ..e1 }),
+            RaftState::raw_grows(&e1.state, &e2.state), RaftState::bounds_kept(&e1.state, &e2.state),   // [O10-13] the reply binding's transport
             e2.state.log_ok(),
             fully_closed(e2.state.glog()),
             pre.state.glog().is_prefix_of(e2.state.glog()),
@@ -398,6 +402,8 @@ impl Engine {
             assert(e2.lead_cc_e());
         }
         crate::ports::openraft::coupling::view::lemma_snap_keep(pre.state, st2);   // [O4-5]
+        RaftState::lemma_moved_same(pre.state, e1.state); RaftState::lemma_moved_trans(pre.state, e1.state, e2.state);   // [O10-13]
+        Engine::lemma_resp_ok_kept(pre, e2);
         assert(e2.inv_g0());
         // the state's invariant: only the cluster commit and the commit moved
         assert(st2.wf());

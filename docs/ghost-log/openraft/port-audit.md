@@ -992,3 +992,18 @@ specification the port had deferred (O2: `obeys_from_spec` false). They are writ
 Two contract clauses were added to seeded functions (no code change): `VoteHandler::update_vote` ensures a refusal
 names this node's vote (`e.higher == old(state).vote.data`), `FollowingHandler::ensure_log_consecutive` ensures a
 refusal is a `ConflictingLogId`.
+
+## 15. O10-13 T7 (2026-10-27/28): the reply queue made specifiable
+
+The reply binding became an invariant (`Engine::resp_ok`, coupling.md §3b) that follows a queued reply into
+`pending_responds` and to the host's pop. The host's queue code needed contracts, and one generic constructor a
+specification. Logic unchanged throughout:
+
+| Change | Where | Why |
+|---|---|---|
+| T3: `.map(\|p\| p.into_respond())` -> `.map(\|p: PendingRespond<V>\| -> (r: Respond) ensures r == p.respond { p.into_respond() })` | `pending_responds::pop_if_satisfied` | an exec closure exposes nothing without its own `ensures`; `pop_if_satisfied` now ensures the front reply left only once the actual cursor is at or above its io |
+| contract only: `ensures r == T::respond_of(ValueSender { value: res, tx })`, `#[verifier::external_body]`, bound `T: RespondOf` | `Respond::new` | the trait method `From::from` has no specification a generic caller can read; `RespondOf` (command.rs) names the variant per value type, and the four one-line `From` impls are the trusted fact |
+| contract only: bound `T: RespondOf`; ensures split into `r is Some ==> out_frame` and `r is None ==> out_frame_but_last` with the queued refusal named | `VoteHandler::accept_vote` | the refusal it queues must be bound by its caller |
+| contract only: `ensures` on `PendingRespond::new/wait_for/into_respond`, on `EngineOutput::postpone_command` (a reply on `IOFlushed{io}` joins `on_log_io` with that io; other commands go back to the front) | respond_command.rs, engine_output.rs | the lemmas `lemma_resp_ok_postpone/pop` read them |
+| `mod respond_command` -> `pub(crate) mod respond_command` | engine/mod.rs | the pending-reply type is named by `resp_ok` |
+| contract only: `out_frame` now also says no new `Respond` and the pending queue is unchanged; `handle_append_entries`/`handle_install_full_snapshot` ensure `out_frame_but_last` | view.rs, engine_impl.rs | the three functions that queue a reply are the only ones that may |

@@ -212,6 +212,7 @@ impl Engine {
         &&& v.durable_len <= n <= v.log.len()
         &&& self.leader is None && self.candidate is None && self.pre_candidate is None
         &&& self.output.commands@ == Seq::<Command>::empty()
+        &&& self.output.pending_responds.on_log_io@ == Seq::<crate::ports::openraft::engine::respond_command::PendingRespond<IOId>>::empty()   // [O10-13] no reply waits
         &&& st.gs == Self::gs_of_view(st.gs, v)
         &&& st.wf() && st.has_room()
         &&& st.term_view() == v.current_term
@@ -419,6 +420,7 @@ impl Engine {
     }
 
     /// [O4-6, O10-9] A restart as leader: the invariant at the spec's role, before `startup` makes the leader.
+    #[verifier::rlimit(60)]
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_restart_leader(k0: TLog, io: Option<IOId>, n: int, st: RaftState, post: Engine)
         requires
@@ -442,6 +444,7 @@ impl Engine {
         ensures
             post.inv_resume(),
     {
+        reveal(Engine::resp_ok_at);   // [O10-13] no reply queued or waiting at a restart
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         let q = post.state;
@@ -496,6 +499,7 @@ impl Engine {
         &&& self.state.vote.data.leader_id.term > 0
         &&& self.state.log_ids.last_spec() is Some
         &&& crate::ports::openraft::coupling::sends::sends_ok(self.state.glog(), self.state.gc())
+        &&& self.resp_ok()   // [O10-13]
     }
 
     /// [O4-6] An Engine with a new leader on a resumed state: the invariant's ghost part (the leader's clauses from
@@ -525,6 +529,7 @@ impl Engine {
             pre.state.glog().is_prefix_of(e.state.glog()),
             crate::ports::openraft::coupling::sends::sends_ok(e.state.glog(), e.state.gc()),
             out_frame(pre.output, e.output),
+            RaftState::raw_grows(&pre.state, &e.state), RaftState::bounds_kept(&pre.state, &e.state),   // [O10-13] the reply binding's transport
             e.state.membership_state == pre.state.membership_state,   // [O8-3]
         ensures
             e.inv_g(),
@@ -534,6 +539,7 @@ impl Engine {
         e.state.lemma_qs_conf(e.leader.unwrap().progress.quorum_set);   // [O8-3c]
         assert(e.alpha() == replay(e.state.glog()));
         Engine::lemma_wire_ok_frame(pre, e);
+        Engine::lemma_resp_ok_kept(pre, e);   // [O10-13]
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
         crate::ports::openraft::coupling::read::lemma_noop_new(pre.state, e.leader.unwrap().noop_log_id);   // [O4-7] the blank entry
     }
@@ -614,13 +620,16 @@ impl Engine {
         proof {
             reveal(Engine::wf); reveal(Engine::leader_wf);
             Engine::lemma_out_frame_refl(pre.output);
+            RaftState::lemma_moved_same(pre.state, mid.state);   // [O10-13]
             Engine::lemma_resume_inv(pre, mid);
             assert(replay(self.state.glog()).role is Leader);
         }
         self.state.record_batch(Ghost(es), Ghost(None));
+        let ghost st_b = self.state;   // [O10-13]
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.state.universe(), self.config.id); }
         self.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
         proof {
+            RaftState::lemma_moved_same(pre.state, e0.state); RaftState::lemma_moved_trans(pre.state, e0.state, st_b); RaftState::lemma_moved_trans(pre.state, st_b, self.state);   // [O10-13] the reply binding's transport
             Engine::lemma_wf_ghost_only(&e0, self);
             if blank {
                 reveal(crate::ports::openraft::raft_state::RaftState::wf);
@@ -635,6 +644,7 @@ impl Engine {
 
     /// [O4-6, O10-9] A restart as a follower keeps the invariant: the rebuilt state couples to the certificate's
     /// durable log.
+    #[verifier::rlimit(60)]
     #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_restart_follower(k0: TLog, io: Option<IOId>, n: int, st: RaftState, post: Engine)
         requires
@@ -656,6 +666,7 @@ impl Engine {
         ensures
             post.inv(),
     {
+        reveal(Engine::resp_ok_at);   // [O10-13] no reply queued or waiting at a restart
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         let q = post.state;

@@ -309,6 +309,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(echo), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(self.state.dep_now()));   // [O10-13] the echo rides the append reply: held until the accepted io flushes
+        let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.sent_g = Ghost(if echo { 0int } else { g0.sent_g@ });
         self.state.gs.reads_g = Ghost(if echo { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
@@ -318,6 +319,8 @@ impl Engine {
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            RaftState::lemma_tick_grows(pre.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, s1, self.state);   // [O10-13]
+            Engine::lemma_resp_ok_kept(pre, *self);
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
         }
     }
@@ -502,6 +505,7 @@ impl Engine {
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         self.state.gs.reads_g = Ghost(reads);
         self.state.gs.next_ctx_g = Ghost(ctx + 1);
         self.state.gs.rkeys_g = Ghost(pre.state.gs.rkeys_g@.insert(ctx, key));
@@ -522,6 +526,8 @@ impl Engine {
             lemma_prefix_trans(pre.state.glog(), mid.state.glog(), self.state.glog());
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            RaftState::lemma_tick_grows(pre.state, s1); RaftState::lemma_moved_same(s1, mid.state); RaftState::lemma_moved_trans(pre.state, s1, mid.state); RaftState::lemma_moved_trans(pre.state, mid.state, self.state);   // [O10-13]
+            Engine::lemma_resp_ok_kept(pre, *self);
             let ks = self.state.gs.rkeys_g@;
             assert forall|j: int| #![trigger reads[j]] 0 <= j < reads.len() implies 1 <= reads[j].ctx < ctx + 1
                 && reads[j].acks.contains(c.my_id) && ks.contains_key(reads[j].ctx) by {
@@ -671,6 +677,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(rec), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         self.state.gs.reads_g = Ghost(if rec { reads2 } else { rs });
         proof {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
@@ -678,6 +685,9 @@ impl Engine {
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            RaftState::lemma_moved_same(pre.state, e1.state); RaftState::lemma_tick_grows(e1.state, s1); RaftState::lemma_moved_same(s1, self.state);   // [O10-13]
+            RaftState::lemma_moved_trans(pre.state, e1.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
+            Engine::lemma_resp_ok_kept(pre, *self);
             let rs2 = self.state.gs.reads_g@;
             assert(rs2.len() == rs.len());
             assert forall|p: int| #![trigger rs2[p]] 0 <= p < rs2.len() implies rs2[p].ctx == rs[p].ctx
@@ -848,18 +858,22 @@ impl Engine {
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         } }
         self.state.record_segment_if(Ghost(ans), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.reads_g = Ghost(if ans { rs.skip(k + 1) } else { g0.reads_g@ });
         self.state.gs.served_g = Ghost(if ans { g0.served_g@.union(read_ctxs(rs.take(k + 1))) } else { g0.served_g@ });
+        proof { RaftState::lemma_tick_grows(pre.state, s1); RaftState::lemma_moved_same(s1, self.state); RaftState::lemma_moved_trans(pre.state, s1, self.state); }   // [O10-13]
         proof { if !ans {
             Engine::lemma_wf_ghost_only(&pre, self);
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            Engine::lemma_resp_ok_kept(pre, *self);
         } else {
             Engine::lemma_wf_ghost_only(&pre, self);
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_out_frame_refl(pre.output);
             Engine::lemma_wire_ok_frame(pre, *self);
+            Engine::lemma_resp_ok_kept(pre, *self);
             lemma_read_ctxs_skip(rs, k + 1);
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
             let rs2 = rs.skip(k + 1);

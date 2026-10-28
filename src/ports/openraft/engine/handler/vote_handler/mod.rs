@@ -84,11 +84,17 @@ impl VoteHandler<'_>
         f: F,
     ) -> (r: Option<OneshotSenderOf<T>>)   // [O3] the result named for the contract
     where
-        T: Debug + Eq + OptionalSend,
+        T: Debug + Eq + OptionalSend + crate::ports::openraft::engine::command::RespondOf,   // [O10-13] the reply's variant, for its binding
         Respond: From<ValueSender<T>>,
         F: Fn(&RaftState, RejectVote) -> T,
         requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),   // [O3 contract]
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *config == *old(config), r is Some ==> (state.vote.data == *vote && state.wf()), (r is Some && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id) ==> ((*leader) is None && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.snapshot == old(state).io_state.snapshot),   // [O3 contract]
+        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, *config == *old(config),
+            // [O10-13] the output: unchanged but for the refusal, queued last on the vote's io
+            r is Some ==> crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+            r is None ==> crate::ports::openraft::coupling::view::out_frame_but_last(*old(output), *output)
+                && (output.commands@.last() matches Command::Respond { when, resp }
+                    && when == Some(Condition::IOFlushed { io_id: crate::ports::openraft::raft_state::IOId::of_vote_spec(state.vote.data) })
+                    && exists|vs: ValueSender<T>| resp == T::respond_of(vs)), r is Some ==> (state.vote.data == *vote && state.wf()), (r is Some && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id) ==> ((*leader) is None && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.snapshot == old(state).io_state.snapshot),   // [O3 contract]
             (r is Some) == crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed)),   // [O4-5] `update_vote`'s outcome
             r is None ==> (*state == *old(state) && *leader == *old(leader) && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)),
             (r is Some && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id) ==> ((*candidate) is None && (*pre_candidate) is None
@@ -104,10 +110,13 @@ impl VoteHandler<'_>
                 io_id: IOId::new(state.vote_ref()),
             });
 
+            let ghost out0 = *output;   // [O10-13]
+            let resp = Respond::new(res, tx);
             output.push_command(Command::Respond {
                 when: condition,
-                resp: Respond::new(res, tx),
+                resp,
             });
+            proof { crate::ports::openraft::engine::Engine::lemma_out_frame_push_last(out0, *output); }   // [O10-13]
 
             return None;
         }

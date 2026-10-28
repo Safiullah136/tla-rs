@@ -115,7 +115,7 @@ impl Engine {
             pre.inv(),
             pre.snap_req_ok(v, sn),
             *old(self) == (Engine { output: old(self).output, ..pre }),
-            out_frame(pre.output, old(self).output),
+            Engine::out_frame_resp(pre, *old(self)),   // [O10-13] the refusal queued by `accept_vote`
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
         ensures
             self.inv(),
@@ -150,8 +150,10 @@ impl Engine {
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
-            Engine::lemma_wire_ok_frame(pre, *self);
+            Engine::lemma_wire_ok_out(pre, *self);
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
+            RaftState::lemma_tick_grows(old_self.state, self.state);   // [O10-13]
+            Engine::lemma_resp_ok_step(pre, old_self, *self);
         }
     }
 }
@@ -383,7 +385,7 @@ impl Engine {
             mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
             e0.wf(),
             e0.config == mid.config, e0.leader == mid.leader, e0.candidate == mid.candidate,
-            out_frame(mid.output, e0.output),
+            Engine::out_frame_resp(mid, e0),   // [O10-13]
             e0.state.gs == mid.state.gs,
             !installed ==> e0.state == mid.state
                 && (!p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted) || !p_gt(sn.meta.last_log_id, mid.state.snapshot_meta.last_log_id)),
@@ -489,7 +491,7 @@ impl Engine {
             mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
             e0.wf(),
             e0.config == mid.config, e0.leader == mid.leader, e0.candidate == mid.candidate,
-            out_frame(mid.output, e0.output),
+            Engine::out_frame_resp(mid, e0),   // [O10-13]
             e0.state.gs == mid.state.gs,
             !installed ==> e0.state == mid.state
                 && (!p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted) || !p_gt(sn.meta.last_log_id, mid.state.snapshot_meta.last_log_id)),
@@ -499,6 +501,7 @@ impl Engine {
             post == (Engine { state: RaftState { gs: post.state.gs, ..e0.state }, ..e0 }),
             post.state.log_ok(), fully_closed(post.state.glog()),
             mid.state.glog().is_prefix_of(post.state.glog()),
+            RaftState::raw_grows(&mid.state, &post.state), RaftState::bounds_kept(&mid.state, &post.state),   // [O10-13] the reply binding's transport
             ({
                 let s = replay(mid.state.glog());
                 let x = snap_last(sn);
@@ -535,7 +538,9 @@ impl Engine {
         if !installed {
             RaftState::lemma_mem_keep(st, q);   // [O8-3]
             assert(post.alpha() == replay(q.glog()));
-            Engine::lemma_wire_ok_frame(mid, post);
+            Engine::lemma_wire_ok_out(mid, post);
+        Engine::lemma_resp_ok_step(mid, e0, post);   // [O10-13]
+            Engine::lemma_resp_ok_step(mid, e0, post);   // [O10-13]
             assert(q.gate_log());
             assert(post.inv_g0());
             return;
@@ -544,7 +549,8 @@ impl Engine {
         Engine::lemma_snap_mem(mid, e0, q, v, sn);   // [O8-3d]
         if !held { q.lemma_conf_of_log(); }
         assert(post.alpha() == replay(q.glog()));
-        Engine::lemma_wire_ok_frame(mid, post);
+        Engine::lemma_wire_ok_out(mid, post);
+        Engine::lemma_resp_ok_step(mid, e0, post);   // [O10-13]
         assert(q.acc_ok());
         // the cluster commit lies in one log with the accepted id: the snapshot's (B row 47), or the old one, kept
         assert(q.cc_ok()) by {
@@ -592,7 +598,7 @@ impl Engine {
             mid.state.vote.data == v, mid.leader is None, mid.candidate is None,
             old(self).wf(),
             old(self).config == mid.config, old(self).leader == mid.leader, old(self).candidate == mid.candidate,
-            out_frame(mid.output, old(self).output),
+            Engine::out_frame_resp(mid, *old(self)),   // [O10-13] the reply queued after the install
             old(self).state.gs == mid.state.gs,
             !installed ==> old(self).state == mid.state
                 && (!p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted) || !p_gt(sn.meta.last_log_id, mid.state.snapshot_meta.last_log_id)),
@@ -627,12 +633,17 @@ impl Engine {
             assert(segment_ok(s, c, opener, sets, sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));   // [O10-13] residual early record: the reply waits for `Condition::Snapshot`, a cursor the ticket's io does not express
+        let ghost s1 = self.state;   // [O10-13]
+        proof { RaftState::lemma_tick_grows(old_self.state, s1); }
         let ghost g0 = self.state.gs;
         self.state.gs.log_g = Ghost(if installed && !held { p } else { g0.log_g@ });
         self.state.gs.durable_g = Ghost(snap_post(s, c, installed, held, i, p, cc).durable_len);
         self.state.gs.accepted_g = Ghost(snap_post(s, c, installed, held, i, p, cc).accepted);
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            assert(self.state.gs.tl == s1.gs.tl);
+            assert(RaftState::raw_grows(&mid.state, &self.state));   // [O10-13] the ghost fields after the record keep the ticket history
+            assert(RaftState::bounds_kept(&mid.state, &self.state));
             Engine::lemma_snap_post(mid, old_self, *self, v, sn, installed, cc);
         }
     }

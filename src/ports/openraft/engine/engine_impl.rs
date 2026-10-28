@@ -315,6 +315,7 @@ impl Engine
         self.do_elect(true);
     }
 
+    #[verifier::rlimit(60)]
     #[verifier::spinoff_prover]
     fn do_elect(&mut self, leadership_transfer: bool)
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
@@ -368,7 +369,9 @@ impl Engine
         proof { pre.lemma_campaign_guards(new_term); }
         let ghost mid = *self;
         self.state.ghost_flush_all();
+        let ghost st_f = self.state;   // [O10-13]
         self.state.ghost_campaign(Ghost(crate::ports::openraft::coupling::rank::enc(self.state.universe(), new_term, self.config.id)));
+        proof { RaftState::lemma_moved_same(pre.state, mid.state); RaftState::lemma_moved_trans(pre.state, mid.state, st_f); RaftState::lemma_moved_trans(pre.state, st_f, self.state); }   // [O10-13] the reply binding's transport
         proof { Engine::lemma_wf_ghost_only(&mid, self); pre.lemma_campaign_coupled(*self, new_term, out_mid, req_g); }
     }
 
@@ -426,9 +429,11 @@ impl Engine
 
         // Unlike `elect`, this neither updates `vote` (no term bump, no SaveVote) nor changes the
         // server state: the node stays a Follower until a quorum would grant the vote.
+        let ghost e_pre = *self;   // [O10-13]
         self.output.push_command(Command::SendPreVote {
             vote_req: VoteRequest::new(pre_vote, last_log_id),
         });
+        proof { crate::ports::openraft::coupling::segment::lemma_prefix_refl(e_pre.state.glog()); Engine::lemma_same_tl_grows(e_pre, *self); Engine::lemma_resp_ok_kept_but_last_cmd(e_pre, *self); }   // [O10-13] the replies queued before stay bound
     }
 
     pub(crate) fn leader_ref(&self) -> (r: Option<&Leader<LeaderQuorumSet>>)
@@ -750,7 +755,7 @@ impl Engine
     pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf, segment: LogSegment, tx: AppendEntriesTx)
         requires self.inv(), self.state.has_room(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.ae_req_ok(*vote, segment),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
-        ensures self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4] the commit step owed (coupling.md §2.9)
+        ensures self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O4-4] the commit step owed (coupling.md §2.9); [O10-13] the reply is the one new command
             // [O10-10] IOMatch: the reply queued (sent by the host once the io flushed) is the recorded `AppendResponse`
             exists|i: int| #![trigger self.output.commands@[i]] 0 <= i < self.output.commands@.len()
                 && (self.output.commands@[i] matches Command::Respond { resp: Respond::AppendEntries(vs), when }
@@ -793,7 +798,12 @@ impl Engine
             when: condition,
             resp: Respond::AppendEntries(vs),
         });
-        proof { Engine::lemma_out_frame_trans(pre.output, e1.output, self.output); Engine::lemma_wire_ok_frame(e1, *self); }   // [O4-4] the reply is no message command
+        proof {
+            Engine::lemma_out_frame_push_last(e1.output, self.output);   // [O10-13]
+            Engine::lemma_out_frame_but_last_trans(pre.output, e1.output, self.output);
+            crate::ports::openraft::coupling::segment::lemma_prefix_refl(e1.state.glog());
+            Engine::lemma_wire_ok_out(e1, *self);   // [O4-4] the reply is no message command
+        }
         let ghost n = self.output.commands@.len() - 1;   // [O10-10] the reply's position
         let ghost me = self.state.gc().my_id;
         let ghost u = self.state.universe();
@@ -804,6 +814,11 @@ impl Engine
             assert(self.output.commands@[n] matches Command::Respond { resp: Respond::AppendEntries(vs2), when }
                 && crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs2.value))
                 && self.reply_bound_when(when, crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs2.value)));
+            // [O10-13] the reply's binding joins the invariant
+            assert(self.resp_bound(condition, Respond::AppendEntries(vs)));
+            assert(self.last_resp_bound());
+            Engine::lemma_same_tl_grows(e1, *self);
+            Engine::lemma_resp_ok_push(e1, *self);
         }
     }
 
@@ -873,7 +888,7 @@ impl Engine
     )
         requires self.inv(), self.state.has_room(), Self::snapshot_request_ok(self.state, vote, snapshot), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] not this node's own vote
             self.snap_req_ok(vote, snapshot),   // [O4-5, K row 47] a well-formed request; its content is the sender's log prefix
-        ensures self.inv(), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        ensures self.inv(), crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: vote: {}, snapshot: {}", func_name!(), vote, snapshot);
@@ -886,6 +901,7 @@ impl Engine
         });
 
         let Some(tx) = vote_res else {
+            proof { assert(self.last_resp_bound()); }   // [O10-13] a snapshot reply is outside the binding
             self.ghost_snap_stale(Ghost(pre), Ghost(vote), Ghost(sn));   // [O4-5, S11] the stale refusal
             return;
         };
@@ -906,11 +922,18 @@ impl Engine
 
         let ghost installed = cond is Some;   // [O4-5]
         let ghost e1 = *self;   // [O4-5]
+        let resp = Respond::new(res, tx);
         self.output.push_command(Command::Respond {
             when: cond,
-            resp: Respond::new(res, tx),
+            resp,
         });
-        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_out_frame_trans(mid.output, e1.output, self.output); }
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+            Engine::lemma_out_frame_push_last(e1.output, self.output);   // [O10-13]
+            Engine::lemma_out_frame_but_last_trans(mid.output, e1.output, self.output);
+            Engine::lemma_out_frame_but_last_trans(pre.output, mid.output, self.output);
+            assert(self.last_resp_bound());   // a snapshot reply is outside the binding
+        }
         self.ghost_snap_install(Ghost(mid), Ghost(vote), Ghost(sn), Ghost(installed));   // [O4-5] LInstallSnapshot
     }
 
@@ -1262,8 +1285,10 @@ impl Engine
         let ghost es = seq![crate::protocol::RaftOR::types::LLogEntry { term: crate::protocol::RaftOR::ghost_log::replay(self.state.glog()).current_term, value: crate::ports::openraft::coupling::leader::payload_value(<crate::ports::openraft::type_config::alias::PayloadOf as crate::ports::openraft::entry::RaftPayload>::blank_spec()), change: crate::protocol::RaftOR::types::LConfChange::NoChange }];
         let ghost pre_rec = *self;
         self.state.record_batch(Ghost(es), Ghost(None));
+        let ghost st_b = self.state;   // [O10-13]
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.state.universe(), self.config.id); }
         self.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
+        proof { RaftState::lemma_moved_same(mid.state, pre_rec.state); RaftState::lemma_moved_trans(mid.state, pre_rec.state, st_b); RaftState::lemma_moved_trans(mid.state, st_b, self.state); }   // [O10-13] the reply binding's transport
         proof { Engine::lemma_wf_ghost_only(&pre_rec, self); Engine::lemma_out_frame_trans(mid.output, o1, o2); Engine::lemma_out_frame_trans(mid.output, o2, self.output); crate::ports::openraft::coupling::leader::lemma_leader_io_append(st_a, self.state, st_a.vote.data.leader_id); mid.lemma_append_coupled(*self, es, None); }   // [O4-4 (d)] the leader's io after the append
     }
 

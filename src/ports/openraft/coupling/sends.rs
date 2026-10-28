@@ -780,7 +780,7 @@ impl RaftState {
             old(self).glog().is_prefix_of(self.glog()),
             replay(self.glog()) == (LState { sent_len: self.gs.sent_g@, ..replay(old(self).glog()) }),
             sends_ok(self.glog(), self.gc()),
-            RaftState::raw_grows(old(self), self),   // [O10-13]
+            RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             *self == (RaftState { gs: GhostState { tl: self.gs.tl, sent_g: self.gs.sent_g, ..old(self).gs }, ..*old(self) }),
     {
         let ghost l = self.glog();

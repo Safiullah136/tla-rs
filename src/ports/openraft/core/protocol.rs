@@ -175,6 +175,7 @@ impl CoreProtocol
         requires self.engine.inv(), self.engine.state.has_room(),
         ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
+        let ghost e_in = self.engine;   // [O10-13]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // Setup sentinel values to track when we've received majority confirmation of leadership.
 
@@ -198,6 +199,8 @@ impl CoreProtocol
 
         let read_log_id = LeaderHandler::get_read_log_id(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output);
         let ghost rl = read_log_id.log_id;   // [O4-7]
+        let ghost o_b = *lh.output;   // [O10-13]
+        proof { let e1 = Engine { output: o_b, ..e_in }; crate::ports::openraft::coupling::segment::lemma_prefix_refl(e_in.state.glog()); Engine::lemma_same_tl_grows(e_in, e1); Engine::lemma_resp_ok_kept(e_in, e1); }   // [O10-13] the replies queued before stay bound
 
         let linearizer = Linearizer::new(id, read_log_id, applied);
 
@@ -235,6 +238,7 @@ impl CoreProtocol
 
         if linearizer_option.heartbeat_if_quorum_ack_stale {
             LeaderHandler::send_heartbeat(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, true);
+            proof { let e2 = Engine { output: *lh.output, ..e_in }; Engine::lemma_out_frame_trans(e_in.output, o_b, *lh.output); Engine::lemma_same_tl_grows(e_in, e2); Engine::lemma_resp_ok_kept(e_in, e2); }   // [O10-13]
         }
 
         let deadline = crate::ports::openraft::shims::verus_glue::instant_add(now, wait_timeout);
@@ -434,6 +438,8 @@ impl CoreProtocol
     /// application-defined entries like user data, the latter is for membership configuration
     /// changes.
     #[verifier::loop_isolation(false)]
+    #[verifier::rlimit(60)]
+    #[verifier::spinoff_prover]
     pub(crate) fn write_entries(   // [T13] `pub` on a `pub(crate)` type is `pub(crate)`; Verus rejects a `pub` fn whose contract names a `pub(crate)` spec
         &mut self,
         payloads: BatchOf<PayloadOf>,
@@ -475,7 +481,7 @@ impl CoreProtocol
         let log_ids = match LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads) {   // [O4, T3] `?` written out: the early return carries a proof
             Some(x) => x,
             None => {
-                proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_wire_ok_frame(pre, self.engine); }   // [O4] nothing appended: the view is unchanged
+                proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); Engine::lemma_wire_ok_frame(pre, self.engine); crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog()); Engine::lemma_same_tl_grows(pre, self.engine); Engine::lemma_resp_ok_kept(pre, self.engine); }   // [O4] nothing appended: the view is unchanged
                 return None;
             }
         };
@@ -491,8 +497,10 @@ impl CoreProtocol
         }
         let ghost mid = self.engine;
         self.engine.state.record_batch(Ghost(es), Ghost(jm));
+        let ghost st_b = self.engine.state;   // [O10-13]
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.engine.state.universe(), self.engine.config.id); }
         self.engine.state.ghost_send_all();   // [O4-3] the eager sends (coupling.md §2.7)
+        proof { RaftState::lemma_moved_same(pre.state, mid.state); RaftState::lemma_moved_trans(pre.state, mid.state, st_b); RaftState::lemma_moved_trans(pre.state, st_b, self.engine.state); }   // [O10-13] the reply binding's transport
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); crate::ports::openraft::coupling::leader::lemma_leader_io_append(pre.state, self.engine.state, pre.state.vote.data.leader_id); }   // [O4-4 (d)] the leader's io after the append
         proof {
             Engine::lemma_wf_ghost_only(&mid, &self.engine);

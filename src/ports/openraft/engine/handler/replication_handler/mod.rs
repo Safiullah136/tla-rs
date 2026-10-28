@@ -292,7 +292,7 @@ impl<'x> ReplicationHandler<'x>
             Some(index) => index,
             None => {
                 // the node does not exist anymore
-                proof { crate::ports::openraft::coupling::segment::lemma_prefix_refl(state.glog()); crate::ports::openraft::engine::Engine::lemma_after_flush(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), 0); }   // [O4-3] only the statistics moved
+                proof { crate::ports::openraft::coupling::segment::lemma_prefix_refl(state.glog()); RaftState::lemma_moved_same(*old(state), *state); crate::ports::openraft::engine::Engine::lemma_after_flush(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), 0); }   // [O4-3] only the statistics moved
                 return;
             }
         };
@@ -323,6 +323,8 @@ impl<'x> ReplicationHandler<'x>
     /// Commit the log id that is granted(accepted) by a quorum of voters.
     ///
     /// In raft a log that is granted and in the leader term is committed.
+    #[verifier::rlimit(60)]
+    #[verifier::spinoff_prover]
     pub(crate) fn try_commit_quorum_accepted(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, granted: Option<LogIdOf>)
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), granted == old(leader).progress.quorum_accepted,   // [O4-3]
         ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
@@ -373,7 +375,9 @@ impl<'x> ReplicationHandler<'x>
         }
         let ghost st_mid = *state;
         state.ghost_advance_commit(Ghost(adv), Ghost(if adv { granted.unwrap().index as int } else { 0 }), Ghost(state.com_index()));
+        let ghost st_a = *state;   // [O10-13]
         state.ghost_send_all();
+        proof { RaftState::lemma_moved_same(*old(state), st_mid); RaftState::lemma_moved_trans(*old(state), st_mid, st_a); RaftState::lemma_moved_trans(*old(state), st_a, *state); }   // [O10-13] the reply binding's transport
         let ghost o1 = *output;
 
         // Notify replication only when the cluster-committed log id advanced. The vote component of

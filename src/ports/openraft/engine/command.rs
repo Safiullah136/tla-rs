@@ -508,12 +508,38 @@ impl fmt::Display for Respond
     }
 }
 
+/// [O10-13] The reply variant a value's `From` conversion produces, as a specification: `Respond::new` is generic
+/// in the value, and a queued reply's binding (`Engine::resp_bound`) reads the variant.
+pub trait RespondOf: Sized + Debug + PartialEq + Eq + OptionalSend {
+    spec fn respond_of(v: ValueSender<Self>) -> Respond;
+}
+
+impl RespondOf for VoteResponse {
+    open spec fn respond_of(v: ValueSender<Self>) -> Respond { Respond::Vote(v) }
+}
+
+impl RespondOf for StreamAppendResult {
+    open spec fn respond_of(v: ValueSender<Self>) -> Respond { Respond::AppendEntries(v) }
+}
+
+impl RespondOf for SnapshotResponse {
+    open spec fn respond_of(v: ValueSender<Self>) -> Respond { Respond::InstallFullSnapshot(v) }
+}
+
+impl RespondOf for Result<(), InitializeError> {
+    open spec fn respond_of(v: ValueSender<Self>) -> Respond { Respond::Initialize(v) }
+}
+
 impl Respond
 {
-    pub(crate) fn new<T>(res: T, tx: OneshotSenderOf<T>) -> Self
+    // [O10-13] trusted: the `From` dispatch is the variant `RespondOf` names (the four `from`s below are the
+    // constructors; the trait method itself has no specification a generic caller could read)
+    #[verifier::external_body]
+    pub(crate) fn new<T>(res: T, tx: OneshotSenderOf<T>) -> (r: Self)
     where
-        T: Debug + PartialEq + Eq + OptionalSend,
+        T: Debug + PartialEq + Eq + OptionalSend + RespondOf,
         Self: From<ValueSender<T>>,
+        ensures r == T::respond_of(ValueSender { value: res, tx }),
     {
         Respond::from(ValueSender::new(res, tx))
     }

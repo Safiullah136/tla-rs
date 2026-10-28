@@ -140,6 +140,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
         self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
@@ -150,6 +151,9 @@ impl Engine {
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
+            RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
+            Engine::lemma_resp_ok_kept(pre, *self);
             RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
             let a = self.alpha();
             let rp = replay(self.state.glog());
@@ -269,7 +273,7 @@ impl RaftState {
             replay(self.glog()) == reject_post(old(self).gc(), replay(old(self).glog()), cut),
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-10] the reply
             crate::ports::openraft::coupling::tickets::raw_recorded(self.gs.tl@, reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-13] the refusal leaves at the step: in the raw history
-            RaftState::raw_grows(old(self), self),
+            RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
                 log_g: Ghost(match cut { Some(n) => old(self).gs.log_g@.take(n), None => old(self).gs.log_g@ }),
@@ -335,6 +339,8 @@ impl Engine {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
+            RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_trans(pre.state, old_self.state, self.state);   // [O10-13]
+            Engine::lemma_resp_ok_kept(pre, *self);
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
         }
     }
@@ -597,6 +603,7 @@ impl Engine {
                         durable_g: Ghost(match cut { Some(n) => durable_after_cut(s, n), None => e.state.gs.durable_g@ }),
                         ..e.state.gs }, ..e.state }, ..e })
             }),
+            RaftState::raw_grows(&e.state, &post.state), RaftState::bounds_kept(&e.state, &post.state),   // [O10-13] the reply binding's transport
         ensures post.inv(), post.state.gs.universe == e.state.gs.universe,
     {
         let u = mid.state.universe();
@@ -606,6 +613,8 @@ impl Engine {
         let pi = p.index as int;
         let pre_ids = mid.state.log_ids;
         let cut: Option<int> = if pre_ids.at_view(pi) is Some { Some(pi - 1) } else { None };
+        RaftState::lemma_moved_same(mid.state, e.state); RaftState::lemma_moved_trans(mid.state, e.state, post.state);   // [O10-13]
+        Engine::lemma_resp_ok_kept(mid, post);
         {
             reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
             reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
@@ -1292,7 +1301,7 @@ impl RaftState {
             replay(self.glog()) == acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0),
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply the code sends
             self.reply_bound(old(self).dep_now(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded, or owed by a ticket on the accepted io
-            RaftState::raw_grows(old(self), self),
+            RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
             ({
                 let p = acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0);
                 *self == (RaftState { gs: GhostState {
@@ -2381,6 +2390,7 @@ impl Engine {
                 if st.gc().init_config == Set::<int>::empty() { assert(st.gc().init_config.len() == 0); }
             }
         }
+        let ghost old_self = *self;   // [O10-13]
         self.state.ghost_accept_comps(Ghost(rank(u, v.leader_id.node_id)), Ghost(u), Ghost(v), Ghost(seg), Ghost(acc_sc(st, seg)), Ghost(acc_t0(seg)));
         proof {
             let post = self.state;
@@ -2398,6 +2408,8 @@ impl Engine {
             Engine::lemma_acc_conf_committed(mid, v, seg, post);   // [S9 §4f]
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(mid, *self);
+            RaftState::lemma_moved_same(mid.state, old_self.state); RaftState::lemma_moved_trans(mid.state, old_self.state, self.state);   // [O10-13]
+            Engine::lemma_resp_ok_kept(mid, *self);
         }
     }
 

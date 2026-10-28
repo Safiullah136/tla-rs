@@ -246,6 +246,32 @@ impl RaftState {
         reveal(RaftState::tick_post);
     }
 
+    /// [O10-13] A ticket operation's raw growth and kept bounds, opened from the bundle (what the reply binding's
+    /// transport needs; a caller keeps `tick_post` as one atom).
+    pub proof fn lemma_tick_grows(pre: RaftState, post: RaftState)
+        requires Self::tick_post(pre, post),
+        ensures Self::raw_grows(&pre, &post), Self::bounds_kept(&pre, &post), pre.gcert().is_prefix_of(post.gcert()),
+    {
+        reveal(RaftState::tick_post);
+    }
+
+    /// [O10-13] A step that leaves the ticket history alone grows it trivially and keeps every bound.
+    pub proof fn lemma_moved_same(pre: RaftState, post: RaftState)
+        requires post.gs.tl == pre.gs.tl,
+        ensures Self::raw_grows(&pre, &post), Self::bounds_kept(&pre, &post),
+    {
+    }
+
+    /// [O10-13] Raw growth and kept bounds compose.
+    pub proof fn lemma_moved_trans(a: RaftState, b: RaftState, c: RaftState)
+        requires Self::raw_grows(&a, &b), Self::bounds_kept(&a, &b), Self::raw_grows(&b, &c), Self::bounds_kept(&b, &c),
+        ensures Self::raw_grows(&a, &c), Self::bounds_kept(&a, &c),
+    {
+        assert forall|rel: Option<IOId>, m: LRaftMessage| #[trigger] tl_owed_by(a.gs.tl@, rel, m) implies raw_recorded(c.gs.tl@, m) || tl_owed_by(c.gs.tl@, rel, m) by {
+            assert(raw_recorded(b.gs.tl@, m) || tl_owed_by(b.gs.tl@, rel, m));
+        }
+    }
+
     /// [O10-13] The same for a suffix recorded as a value: every send of the new segments.
     #[verifier::opaque]
     pub open spec fn extend_sends_bound(pre: RaftState, post: RaftState, l2: Seq<Entry>, hold: Option<IOId>) -> bool {
@@ -260,7 +286,7 @@ impl RaftState {
             self.log_ok(),
             self.glog() == old(self).glog(),
             old(self).gcert().is_prefix_of(self.gcert()),
-            Self::raw_grows(old(self), self),
+            Self::raw_grows(old(self), self), Self::bounds_kept(old(self), self),
             Self::bounds_kept(old(self), self),
             Self::released(old(self), self),
             self.quiet(),
@@ -321,6 +347,7 @@ impl RaftState {
             fully_closed(old(self).glog()),
             replay(old(self).glog()).durable_len <= replay(old(self).glog()).log.len(),
         ensures
+            Self::raw_grows(old(self), self), Self::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
             replay(self.glog()) == (LState { durable_len: replay(old(self).glog()).log.len() as int, ..replay(old(self).glog()) }),
@@ -345,6 +372,7 @@ impl RaftState {
             }
         }
         self.record_segment_if(Ghost(cond), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { reveal(RaftState::tick_post); }   // [O10-13]
         self.gs.durable_g = Ghost(n);
     }
 
@@ -370,7 +398,7 @@ impl RaftState {
             old(self).glog().is_prefix_of(self.glog()),
             recorded(self.glog(), request_vote_of(replay(old(self).glog()), old(self).gc(), t)),
             raw_recorded(self.gs.tl@, request_vote_of(replay(old(self).glog()), old(self).gc(), t)),   // [O10-13] the request leaves at the step: recorded in the raw history
-            Self::raw_grows(old(self), self),
+            Self::raw_grows(old(self), self), Self::bounds_kept(old(self), self),
     {
         let ghost s = replay(self.glog());
         let ghost c = self.gc();

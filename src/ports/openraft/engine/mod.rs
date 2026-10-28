@@ -39,7 +39,7 @@ mod command_scheduler;
 mod engine_config;
 mod engine_impl;
 mod engine_output;
-mod respond_command;
+pub(crate) mod respond_command;   // [O10-13] the pending reply type is named by the binding
 
 pub(crate) mod command;
 pub(crate) mod handler;

@@ -268,7 +268,7 @@ impl RaftState {
             replay(self.glog()) == cr_post(replay(old(self).glog()), es),
             replay(self.glog()) == cr_closed(replay(old(self).glog()), es, jm),   // [O8-3d] the closed form (the callers read the role and the commit)
             old(self).glog().is_prefix_of(self.glog()),
-            RaftState::raw_grows(old(self), self),   // [O10-13]
+            RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
                 log_g: Ghost(old(self).gs.log_g@ + es),
@@ -387,6 +387,7 @@ impl Engine {
             // the eager sends after the batch (§2.7)
             crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
             out_frame(self.output, post.output),
+            RaftState::raw_grows(&self.state, &post.state), RaftState::bounds_kept(&self.state, &post.state),   // [O10-13] the reply binding's transport
             post.leader.unwrap().noop_log_id == self.leader.unwrap().noop_log_id,   // [O4-7]
             // [O8-3d] no configuration entry: the membership, the progress (its values) and the clock are kept; one: it
             // was appended (`append_membership`) and the progress rebuilt on it (a kept entry keeps its matching, a
@@ -525,6 +526,7 @@ impl Engine {
         assert(post.alpha().conf_index == replay(post.state.glog()).conf_index && post.alpha().conf_committed == replay(post.state.glog()).conf_committed);
         assert(post.alpha() == replay(post.state.glog()));
         Engine::lemma_wire_ok_frame(*self, post);
+        Engine::lemma_resp_ok_kept(*self, post);   // [O10-13]
         // [O4-5] the held ids stay: the snapshot and the purge target too
         assert forall|j: int| #![trigger post.state.log_ids.at_view(j)] j <= self.state.commit_view()
             implies post.state.log_ids.at_view(j) == self.state.log_ids.at_view(j) by {
