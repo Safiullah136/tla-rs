@@ -1569,3 +1569,12 @@ the iterator options, so its `MemIter` crossed user keys: the test double, unver
 contract it is declared to. Fixed: `MemIter` honours `prefix_same_as_start` with `SeekMode::Prefix` (a seek or a step
 off the target's user key is a miss). No earlier scenario's trace changed (528 lines identical); the reproduction reads
 correctly and AI agreed in 48 of 48 stressed runs. Port code and proofs unchanged.
+
+### 4.77 [T4a] The spec's pessimistic extension, seen from the ports (2026-10-29)
+
+Port code unchanged. The spec gained pessimistic locks and conflict points (pessimistic.md §3.1); the ports carry no
+pessimistic action yet. `client/gc_safe_point.rs`: the two intents of its spec-level instance name their lockable keys
+(`Intent.lockable`, the transaction's keys). `surface/compose_bridge.rs`: `single(cfg)` adds `cfg.pessimistic` empty
+(host-contract §4); `lemma_run_wf` reads the lock order at a lock's start from it (no conflict point), and
+`lemma_ev_prewrite_async` reads that a fallback's witness lock is not a pessimistic one (the composed invariant through
+`lemma_final_inv`). No host, command or action changed.

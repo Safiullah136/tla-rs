@@ -27,6 +27,33 @@ pub proof fn lemma_owner_above(c: Config, s: State, t: int, k: int)
 {
 }
 
+/// [T4] A ticketed, unaborted transaction (a committed one among them) holds no pessimistic lock on its keys.
+pub proof fn lemma_no_pess(c: Config, s: State, t: int, k: int)
+    requires config_ok(c), inv(c, s), s.tickets.dom().contains(t), !s.aborted.contains(t), c[t].keys.contains(k),
+    ensures !(owns(s, t, k) && s.pess.dom().contains(k)),
+{
+    assert(pess_wf(c, s));
+}
+
+/// [T4] A conflict point is at or above the start.
+pub proof fn lemma_cpt_above(c: Config, s: State, t: int, k: int)
+    requires inv(c, s),
+    ensures cpt(s, t, k) >= t,
+{
+    assert(pess_wf(c, s));
+    if s.cp.dom().contains((t, k)) { assert(s.cp[(t, k)] >= t); }
+}
+
+/// [T4] A ticket of an unaborted transaction (a commit among them) is above its conflict points on its keys.
+pub proof fn lemma_ticket_above_cpt(c: Config, s: State, t: int, k: int)
+    requires config_ok(c), inv(c, s), s.tickets.dom().contains(t), !s.aborted.contains(t), c[t].keys.contains(k),
+    ensures s.tickets[t] > cpt(s, t, k),
+{
+    assert(pess_wf(c, s));
+    assert(wf(c, s));
+    if s.cp.dom().contains((t, k)) { assert(s.tickets[t] > s.cp[(t, k)]); } else { assert(t < s.tickets[t]); }
+}
+
 /// All logical versions eligible for a successful read are physically installed, or collected below the read
 /// ([GC]: shadowed by an installed version or a collected `Delete`, `gc_sound`).
 pub proof fn read_correspondence(c: Config, s: State, r: Read)
@@ -42,6 +69,7 @@ pub proof fn read_correspondence(c: Config, s: State, r: Read)
             if owns(s, t, r.key) {
                 assert(s.lower[t] <= s.commits[t]);
                 assert(t < s.commits[t]);
+                lemma_no_pess(c, s, t, r.key); // [T4] a committed transaction's lock is not a pessimistic one
                 // [T3a] the lock's own minimum is below the commit, so it does not let the read through
                 if s.mins.dom().contains(r.key) {
                     assert(s.locks[r.key] == t);
@@ -125,7 +153,9 @@ pub proof fn read_through_correspondence(c: Config, s: State, r: Read)
             assert(c[t].keys.contains(r.key));
             assert(!owns(s, t, r.key));
             if s.installed.contains((t, r.key)) {
-                assert(s.commits[t] <= r.writer);
+                // [T4] at or below the owner's conflict point, which its commit is above
+                assert(s.commits[t] <= cpt(s, r.writer, r.key));
+                lemma_ticket_above_cpt(c, s, r.writer, r.key);
             } else {
                 // [GC] collected: at or below the safe point, below the owner's start
                 assert(s.commits[t] <= s.safe_point);
@@ -135,19 +165,22 @@ pub proof fn read_through_correspondence(c: Config, s: State, r: Read)
     }
 }
 
-/// [T3a] `<=`, and from `all_locked` alone (the classic commit and the async decision share it).
+/// [T3a] `<=`, and from `all_locked` alone (the classic commit and the async decision share it). [T4] At or below
+/// the conflict point.
 pub proof fn commit_predecessor(c: Config, s: State, t: int, u: int, k: int)
     requires config_ok(c), inv(c, s), all_locked(c, s, t),
         s.commits.dom().contains(u), t != u, c[t].keys.contains(k), c[u].keys.contains(k),
-    ensures s.commits[u] <= t,
+    ensures s.commits[u] <= cpt(s, t, k),
 {
     assert(owns(s, t, k));
     assert(!owns(s, u, k));
     if s.installed.contains((u, k)) {
+        assert(s.commits[u] <= cpt(s, s.locks[k], k));
     } else {
         // [GC] collected: at or below the safe point, below the owner's start
         assert(s.commits[u] <= s.safe_point);
         assert(t > s.safe_point);
+        lemma_cpt_above(c, s, t, k);
     }
 }
 
@@ -178,6 +211,18 @@ pub proof fn lemma_wf_async_decided(c: Config, s: State, a: Action)
                     },
                     Action::Prewrite { txn, key } if txn == t => {
                         lemma_committed_key(c, s, t, key);
+                        assert(false);
+                    },
+                    // [T4] nor locks one of its keys pessimistically, and holds no pessimistic lock on one
+                    Action::AcquirePessimistic { txn, key, fut } if txn == t => {
+                        if c[t].keys.contains(key) {
+                            lemma_committed_key(c, s, t, key);
+                            lemma_no_pess(c, s, t, key);
+                            assert(false);
+                        }
+                    },
+                    Action::PrewritePessimisticAsync { txn, key, min } if txn == t => {
+                        lemma_no_pess(c, s, t, key);
                         assert(false);
                     },
                     _ => {},
@@ -256,6 +301,17 @@ pub proof fn lemma_wf_decided_min(c: Config, s: State, a: Action)
                         assert(owns(s, t, p) && s.mins.dom().contains(p));
                     }
                 },
+                // [T4] a committed transaction's primary is not locked pessimistically
+                Action::AcquirePessimistic { txn, key, fut } => {
+                    if txn == t && key == p { lemma_committed_key(c, s, t, p); lemma_no_pess(c, s, t, p); assert(false); }
+                    lemma_locks_kept(c, s, a, t);
+                    assert(owns(s, t, p) && s.mins.dom().contains(p));
+                },
+                Action::PrewritePessimisticAsync { txn, key, min } => {
+                    if txn == t && key == p { lemma_no_pess(c, s, t, p); assert(false); }
+                    lemma_locks_kept(c, s, a, t);
+                    assert(owns(s, t, p) && s.mins.dom().contains(p));
+                },
                 _ => {
                     lemma_locks_kept(c, s, a, t);
                     assert(owns(s, t, p) && s.mins.dom().contains(p));
@@ -331,6 +387,10 @@ pub proof fn lemma_wf_fell_back(c: Config, s: State, a: Action)
                                 lemma_committed_key(c, s, t, k);
                                 assert(!s.installed.contains((t, key)) && !s.locks.dom().contains(key));
                             }
+                        },
+                        // [T4] a ticketed unaborted transaction holds no pessimistic lock on its keys
+                        Action::PrewritePessimisticAsync { txn, key, min } if txn == t && key == k => {
+                            lemma_no_pess(c, s, t, k);
                         },
                         _ => { assert(owns(s, t, k) && s.mins.dom().contains(k)); },
                     }
@@ -423,6 +483,11 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
                     lemma_committed_key(c, s, t, key);
                     assert(false);
                 },
+                // [T4] nor a pessimistic lock of it prewritten async
+                Action::PrewritePessimisticAsync { txn, key, min } if txn == t => {
+                    lemma_no_pess(c, s, t, key);
+                    assert(false);
+                },
                 _ => {},
             }
         } else {
@@ -435,6 +500,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         match a {
             Action::Prewrite { txn, key } if key == k => {},
             Action::PrewriteAsync { txn, key, min } if key == k => {},
+            Action::AcquirePessimistic { txn, key, fut } if key == k => {}, // [T4]
             Action::AdvanceSafePoint { sp } => { assert(s.locks.dom().contains(k)); },
             _ => { assert(s.locks.dom().contains(k) && n.locks[k] == s.locks[k]); },
         }
@@ -447,6 +513,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
     assert forall|k: int| #[trigger] n.mins.dom().contains(k) implies n.locks.dom().contains(k) && n.mins[k] > n.locks[k] by {
         match a {
             Action::PrewriteAsync { txn, key, min } if key == k => {},
+            Action::PrewritePessimisticAsync { txn, key, min } if key == k => { assert(s.locks.dom().contains(k)); }, // [T4]
             _ => {
                 assert(s.mins.dom().contains(k));
                 assert(s.locks.dom().contains(k) && s.mins[k] > s.locks[k]);
@@ -454,13 +521,22 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         }
     }
     assert forall|k: int| #![auto] n.locks.dom().contains(k) implies
-        n.lower.dom().contains(n.locks[k]) && c[n.locks[k]].keys.contains(k)
+        n.lower.dom().contains(n.locks[k])
+            && (n.pess.dom().contains(k) || c[n.locks[k]].keys.contains(k)) && c[n.locks[k]].lockable.contains(k)
             && !n.installed.contains((n.locks[k], k))
             && (!n.rollback.contains((n.locks[k], k))
                 || ((n.aborted.contains(n.locks[k]) || n.cancelled.contains(n.locks[k]))
                     && k != c[n.locks[k]].primary)) by {
-        if s.locks.dom().contains(k) && n.locks[k] == s.locks[k] {
-            assert(s.lower.dom().contains(s.locks[k]) && c[s.locks[k]].keys.contains(k));
+        match a {
+            Action::Prewrite { txn, key } if key == k => { assert(c[txn].lockable.contains(k)); },
+            Action::PrewriteAsync { txn, key, min } if key == k => { assert(c[txn].lockable.contains(k)); },
+            Action::AcquirePessimistic { txn, key, fut } if key == k => {},
+            _ => {
+                if s.locks.dom().contains(k) && n.locks[k] == s.locks[k] {
+                    assert(s.lower.dom().contains(s.locks[k]) && (s.pess.dom().contains(k) || c[s.locks[k]].keys.contains(k))
+                        && c[s.locks[k]].lockable.contains(k));
+                }
+            },
         }
     }
     assert forall|p: (int, int)| #![auto] n.installed.contains(p) implies
@@ -503,6 +579,7 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
                 Action::FenceSecondary { txn, key } => {
                     if s.commits.dom().contains(txn) {
                         lemma_committed_key(c, s, txn, key);
+                        lemma_no_pess(c, s, txn, key); // [T4]
                     }
                 },
                 _ => { assert(false); },
@@ -621,6 +698,11 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
         Action::GcDelete { txn, key } => {},
         Action::GcNeutral { txn, key } => {},
         Action::GcFence { txn, key } => {},
+        // [T4a]
+        Action::AcquirePessimistic { txn, key, fut } => {},
+        Action::PrewritePessimistic { txn, key } => {},
+        Action::PrewritePessimisticAsync { txn, key, min } => {},
+        Action::PessimisticRollback { txn, key } => {},
         Action::Stutter => {},
     }
 }
@@ -649,6 +731,7 @@ pub proof fn step_ready(c: Config, s: State, a: Action)
                 assert(all_locked(c, s, t));
                 assert forall|k: int| #![auto] c[t].keys.contains(k) implies owns(n, t, k) by {
                     assert(owns(s, t, k));
+                    lemma_no_pess(c, s, t, k); // [T4] no pessimistic lock of `t`'s goes
                 }
             },
         }
@@ -666,6 +749,7 @@ pub proof fn step_ready(c: Config, s: State, a: Action)
             _ => {
                 assert(s.commits.dom().contains(t));
                 assert(s.installed.contains((t, k)) || owns(s, t, k) || s.commits[t] <= s.safe_point);
+                if owns(s, t, k) { lemma_no_pess(c, s, t, k); } // [T4]
                 // [GC] a collection says the commit is at or below the safe point
                 match a {
                     Action::GcVersion { txn, key } if txn == t && key == k => {},
@@ -677,13 +761,15 @@ pub proof fn step_ready(c: Config, s: State, a: Action)
         }
     }
     assert forall|k: int, u: int| n.locks.dom().contains(k) && n.installed.contains((u, k))
-        implies n.commits[u] <= n.locks[k] by {
+        implies n.commits[u] <= cpt(n, n.locks[k], k) by {
         match a {
             Action::Prewrite { txn, key } if key == k => {},
             Action::PrewriteAsync { txn, key, min } if key == k => {},
+            Action::AcquirePessimistic { txn, key, fut } if key == k => {}, // [T4]
             _ => {
                 assert(s.locks.dom().contains(k));
                 assert(s.installed.contains((u, k)));
+                assert(cpt(n, n.locks[k], k) == cpt(s, s.locks[k], k));
             },
         }
     }
@@ -694,9 +780,22 @@ pub proof fn step_conflicts(c: Config, s: State, a: Action)
     ensures write_conflict_free(c, apply(c, s, a)),
 {
     let n = apply(c, s, a);
+    // [T4] a committed transaction's conflict points on its keys stay: it locks and prewrites none of them again
+    assert forall|t: int, k: int| #![trigger cpt(n, t, k)] s.commits.dom().contains(t) && c[t].keys.contains(k)
+        implies cpt(n, t, k) == cpt(s, t, k) by {
+        match a {
+            Action::Prewrite { txn, key } if txn == t && key == k => { lemma_committed_key(c, s, t, k); },
+            Action::PrewriteAsync { txn, key, min } if txn == t && key == k => { lemma_committed_key(c, s, t, k); },
+            Action::AcquirePessimistic { txn, key, fut } if txn == t && key == k => {
+                lemma_committed_key(c, s, t, k);
+                lemma_no_pess(c, s, t, k);
+            },
+            _ => {},
+        }
+    }
     assert forall|t: int, u: int, k: int| #![auto] n.commits.dom().contains(t) && n.commits.dom().contains(u)
         && t != u && c[t].keys.contains(k) && c[u].keys.contains(k)
-        implies n.commits[t] <= u || n.commits[u] <= t by {
+        implies n.commits[t] <= cpt(n, u, k) || n.commits[u] <= cpt(n, t, k) by {
         match a {
             Action::CommitPrimary { txn } if txn == t => {
                 assert(all_locked(c, s, t));
@@ -793,7 +892,8 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
                                 assert(owns(s, t, k));
                             }
                             if fallen_back(c, s, t) {
-                                let k = choose|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains(k);
+                                let k = choose|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains(k)
+                                    && !s.pess.dom().contains(k);
                                 assert(s.mins.dom().contains(k));
                             }
                             assert(s.lower[t] > r.ts);
@@ -821,6 +921,7 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
                 assert(c[t].keys.contains(r.key));
                 assert(all_locked(c, s, t));
                 assert(owns(s, t, r.key));
+                lemma_no_pess(c, s, t, r.key); // [T4] its lock is not a pessimistic one
                 assert(t < s.tickets[t]);
                 // [T3a] the lock's minimum is at most the ticket: it did not let the read through either
                 if s.mins.dom().contains(r.key) {
@@ -924,20 +1025,34 @@ pub proof fn lemma_locks_kept(c: Config, s: State, a: Action, t: int)
         (owns(s, t, k)
             && (apply(c, s, a).mins.dom().contains(k) == s.mins.dom().contains(k))
             && (s.mins.dom().contains(k) ==> apply(c, s, a).mins[k] == s.mins[k]))
-        || (a == Action::Prewrite { txn: t, key: k } && !apply(c, s, a).mins.dom().contains(k)),
+        || (a == Action::Prewrite { txn: t, key: k } && !apply(c, s, a).mins.dom().contains(k))
+        // [T4] a new pessimistic lock (no minimum), or the transaction's pessimistic lock prewritten async
+        || (a is AcquirePessimistic && a->AcquirePessimistic_txn == t && a->AcquirePessimistic_key == k
+            && !apply(c, s, a).mins.dom().contains(k))
+        || (a is PrewritePessimisticAsync && a->PrewritePessimisticAsync_txn == t && a->PrewritePessimisticAsync_key == k
+            && owns(s, t, k) && s.pess.dom().contains(k)),
 {
     let n = apply(c, s, a);
+    assert(pess_wf(c, s));
     assert forall|k: int| #[trigger] owns(n, t, k) implies
         (owns(s, t, k)
             && (n.mins.dom().contains(k) == s.mins.dom().contains(k))
             && (s.mins.dom().contains(k) ==> n.mins[k] == s.mins[k]))
-        || (a == Action::Prewrite { txn: t, key: k } && !n.mins.dom().contains(k)) by {
+        || (a == Action::Prewrite { txn: t, key: k } && !n.mins.dom().contains(k))
+        || (a is AcquirePessimistic && a->AcquirePessimistic_txn == t && a->AcquirePessimistic_key == k
+            && !n.mins.dom().contains(k))
+        || (a is PrewritePessimisticAsync && a->PrewritePessimisticAsync_txn == t && a->PrewritePessimisticAsync_key == k
+            && owns(s, t, k) && s.pess.dom().contains(k)) by {
         match a {
             Action::Prewrite { txn, key } => {
                 if key == k { assert(txn == t); assert(!s.mins.dom().contains(k)); assert(!n.mins.dom().contains(k)); }
             },
             Action::PrewriteAsync { txn, key, min } => {
                 if key == k { assert(txn == t); assert(false); }
+            },
+            Action::AcquirePessimistic { txn, key, fut } => {
+                // an unlocked key, or the transaction's pessimistic lock: no minimum either way
+                if key == k { assert(txn == t); assert(!s.mins.dom().contains(k)); }
             },
             _ => {},
         }
@@ -968,30 +1083,48 @@ pub proof fn step_async(c: Config, s: State, a: Action)
     // a fallen-back transaction stays fallen back while pending, uncancelled and unfenced: its classic lock stays
     assert forall|t: int| #![trigger fallen_back(c, s, t)] fallen_back(c, s, t) && pending(n, t) && !n.cancelled.contains(t) && !fenced(c, n, t)
         implies fallen_back(c, n, t) by {
-        let k = choose|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains(k);
+        let k = choose|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains(k)
+            && !s.pess.dom().contains(k);
         if fenced(c, s, t) { assert(t <= s.safe_point); assert(s.locks[k] > s.safe_point); assert(false); }
         match a {
             Action::PrewriteAsync { txn, key, min } => {
                 assert(key != k);
-                assert(owns(n, t, k) && !n.mins.dom().contains(k));
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
             },
             Action::ResolveAbort { txn, key } => {
                 if txn == t && key == k {
                     assert(!s.abort_auth.contains(t));
                     assert(false);
                 }
-                assert(owns(n, t, k) && !n.mins.dom().contains(k));
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
             },
             Action::ResolveCommit { txn, key } => {
                 if key == k { assert(txn == t); assert(false); }
-                assert(owns(n, t, k) && !n.mins.dom().contains(k));
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
             },
             Action::CommitPrimary { txn } => {
                 if c[txn].primary == k { assert(txn == t); assert(false); }
-                assert(owns(n, t, k) && !n.mins.dom().contains(k));
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
+            },
+            // [T4] the key's lock is not a pessimistic one: none of these touches it
+            Action::AcquirePessimistic { txn, key, fut } => {
+                assert(key != k);
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
+            },
+            Action::PrewritePessimisticAsync { txn, key, min } => {
+                assert(key != k);
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
+            },
+            Action::PessimisticRollback { txn, key } => {
+                assert(key != k);
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
+            },
+            Action::FenceSecondary { txn, key } => {
+                if key == k && txn == t { assert(false); }
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
             },
             _ => {
-                assert(owns(n, t, k) && !n.mins.dom().contains(k));
+                assert(owns(n, t, k) && !n.mins.dom().contains(k) && !n.pess.dom().contains(k));
             },
         }
     }
@@ -1041,9 +1174,19 @@ pub proof fn step_async(c: Config, s: State, a: Action)
                 if !(min > r.ts) { assert(fallen_back(c, s, t)); }
                 assert(false);
             },
+            // [T4] the same for a pessimistic lock prewritten async
+            Action::PrewritePessimisticAsync { txn, key, min } if txn == t && key == r.key => {
+                assert(s.reads.contains(r));
+                if !(min > r.ts) { assert(fallen_back(c, s, t)); }
+                assert(false);
+            },
             _ => {
                 match a {
                     Action::PrewriteAsync { txn, key, min } if txn == t => {
+                        assert(key != r.key);
+                        assert(owns(s, t, r.key) && s.mins.dom().contains(r.key) && s.mins[r.key] == n.mins[r.key]);
+                    },
+                    Action::PrewritePessimisticAsync { txn, key, min } if txn == t => {
                         assert(key != r.key);
                         assert(owns(s, t, r.key) && s.mins.dom().contains(r.key) && s.mins[r.key] == n.mins[r.key]);
                     },
@@ -1081,9 +1224,18 @@ pub proof fn step_async(c: Config, s: State, a: Action)
                 }
                 assert(false);
             },
+            // [T4] ticketed and unaborted: no pessimistic lock on its keys
+            Action::PrewritePessimisticAsync { txn, key, min } if txn == t && key == k => {
+                lemma_no_pess(c, s, t, k);
+                assert(false);
+            },
             _ => {
                 match a {
                     Action::PrewriteAsync { txn, key, min } if txn == t => {
+                        assert(key != k);
+                        assert(owns(s, t, k) && s.mins.dom().contains(k) && s.mins[k] == n.mins[k]);
+                    },
+                    Action::PrewritePessimisticAsync { txn, key, min } if txn == t => {
                         assert(key != k);
                         assert(owns(s, t, k) && s.mins.dom().contains(k) && s.mins[k] == n.mins[k]);
                     },
@@ -1158,6 +1310,9 @@ pub proof fn step_gc(c: Config, s: State, a: Action)
                         Action::AbortPrimary { txn } => { assert(txn == t); },
                         Action::ResolveAbort { txn, key } => { assert(txn == t); assert(s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t));
                             if fenced(c, s, t) { let k2 = choose|k2: int| #[trigger] s.fence.contains((t, k2)); } },
+                        // [T4] a committed transaction's lock is not a pessimistic one
+                        Action::PessimisticRollback { txn, key } => { lemma_no_pess(c, s, t, k); },
+                        Action::FenceSecondary { txn, key } => { lemma_no_pess(c, s, t, k); },
                         _ => {},
                     }
                     assert(false);
@@ -1224,11 +1379,103 @@ pub proof fn step_gc(c: Config, s: State, a: Action)
     }
 }
 
+/// [T4] `pess_wf` is kept: a pessimistic lock is set with its conflict point and goes with its lock or by its
+/// prewrite; a conflict point is set by an acquire (at or above the start) and cleared by an optimistic prewrite; a
+/// ticket is above the conflict points (`IssueCommit`'s guard; an async decision by its minima, which are above them);
+/// no ticketed unaborted transaction locks one of its keys pessimistically (each is prewritten, or installed).
+#[verifier::rlimit(40)]
+pub proof fn step_pess(c: Config, s: State, a: Action)
+    requires config_ok(c), inv(c, s), enabled(c, s, a),
+    ensures pess_wf(c, apply(c, s, a)),
+{
+    let n = apply(c, s, a);
+    assert(wf(c, s));
+    assert(pess_wf(c, s));
+    assert(commit_ready(c, s));
+    assert forall|k: int| #[trigger] n.pess.dom().contains(k) implies n.locks.dom().contains(k) && !n.mins.dom().contains(k)
+        && n.cp.dom().contains((n.locks[k], k)) && n.cp[(n.locks[k], k)] == n.pess[k] && n.pess[k] >= n.locks[k]
+        && (n.tickets.dom().contains(n.locks[k]) && !n.aborted.contains(n.locks[k]) ==> !c[n.locks[k]].keys.contains(k)) by {
+        match a {
+            Action::AcquirePessimistic { txn, key, fut } if key == k => {
+                // a fresh lock, or the transaction's pessimistic lock: no minimum either way
+                if s.locks.dom().contains(k) { assert(s.pess.dom().contains(k)); }
+                if s.tickets.dom().contains(txn) && !s.aborted.contains(txn) && c[txn].keys.contains(k) {
+                    // pending (every key prewritten) or committed (installed or prewritten): never pessimistically locked
+                    if pending(s, txn) { assert(all_locked(c, s, txn)); assert(owns(s, txn, k)); }
+                    else { lemma_committed_key(c, s, txn, k); }
+                    lemma_no_pess(c, s, txn, k);
+                    assert(false);
+                }
+            },
+            _ => {
+                assert(s.pess.dom().contains(k));
+                assert(s.locks.dom().contains(k) && n.locks[k] == s.locks[k]);
+                let t = s.locks[k];
+                assert(n.cp.dom().contains((t, k)) && n.cp[(t, k)] == s.cp[(t, k)]);
+                match a {
+                    Action::IssueCommit { txn, ts } if txn == t => {
+                        if c[t].keys.contains(k) { assert(!s.pess.dom().contains(k)); }
+                    },
+                    Action::DecideAsync { txn, ts } if txn == t => {
+                        if c[t].keys.contains(k) { assert(s.mins.dom().contains(k)); }
+                    },
+                    _ => {},
+                }
+            },
+        }
+    }
+    assert forall|p: (int, int)| #[trigger] n.cp.dom().contains(p) implies n.lower.dom().contains(p.0) && n.cp[p] >= p.0
+        && c[p.0].lockable.contains(p.1) by {
+        if s.cp.dom().contains(p) && n.cp[p] == s.cp[p] { step_lower_bound(c, s, a, p.0); }
+    }
+    assert forall|k: int| #[trigger] n.mins.dom().contains(k) && n.cp.dom().contains((n.locks[k], k))
+        implies n.mins[k] > n.cp[(n.locks[k], k)] by {
+        match a {
+            Action::PrewritePessimisticAsync { txn, key, min } if key == k => {},
+            Action::AcquirePessimistic { txn, key, fut } if key == k => {
+                if s.locks.dom().contains(k) { assert(s.pess.dom().contains(k)); }
+                assert(!s.mins.dom().contains(k));
+            },
+            _ => {
+                assert(s.mins.dom().contains(k));
+                assert(s.locks.dom().contains(k) && n.locks[k] == s.locks[k]);
+                assert(n.cp.dom().contains((s.locks[k], k)) && n.cp[(s.locks[k], k)] == s.cp[(s.locks[k], k)]);
+            },
+        }
+    }
+    assert forall|t: int, k: int| #![trigger n.cp.dom().contains((t, k)), n.tickets.dom().contains(t)]
+        n.tickets.dom().contains(t) && !n.aborted.contains(t) && c[t].keys.contains(k) && n.cp.dom().contains((t, k))
+            implies n.tickets[t] > n.cp[(t, k)] by {
+        match a {
+            Action::IssueCommit { txn, ts } if txn == t => {
+                assert(c[t].keys.contains(k));
+                assert(ts > cpt(s, t, k));
+            },
+            Action::DecideAsync { txn, ts } if txn == t => {
+                assert(c[t].keys.contains(k));
+                assert(owns(s, t, k) && s.mins.dom().contains(k));
+                assert(s.mins[k] <= ts);
+                assert(s.mins[k] > s.cp[(s.locks[k], k)]);
+            },
+            Action::AcquirePessimistic { txn, key, fut } if txn == t && key == k => {
+                if pending(s, t) { assert(all_locked(c, s, t)); assert(owns(s, t, k)); }
+                else { lemma_committed_key(c, s, t, k); }
+                lemma_no_pess(c, s, t, k);
+            },
+            _ => {
+                assert(s.tickets.dom().contains(t) && !s.aborted.contains(t));
+                assert(s.cp.dom().contains((t, k)) && n.cp[(t, k)] == s.cp[(t, k)]);
+            },
+        }
+    }
+}
+
 pub proof fn step_safe(c: Config, s: State, a: Action)
     requires config_ok(c), inv(c, s), enabled(c, s, a),
     ensures inv(c, apply(c, s, a)),
 {
     step_wf(c, s, a);
+    step_pess(c, s, a); // [T4]
     step_ready(c, s, a);
     step_conflicts(c, s, a);
     step_reads(c, s, a);
@@ -1323,37 +1570,76 @@ pub proof fn lemma_same_commit(c: Config, s: State, k: int, t: int, u: int)
     ensures t == u,
 {
     if t != u {
-        // [T3a] `<=`: a commit is still strictly above its own start
-        assert(s.commits[t] <= u || s.commits[u] <= t);
-        assert(s.commits[t] > t && s.commits[u] > u);
+        // [T3a] `<=`: a commit is still strictly above its own start; [T4] above its conflict point
+        assert(s.commits[t] <= cpt(s, u, k) || s.commits[u] <= cpt(s, t, k));
+        lemma_ticket_above_cpt(c, s, t, k);
+        lemma_ticket_above_cpt(c, s, u, k);
     }
 }
 
+/// [T4] The old statements, for writers without a conflict point on the key (optimistic writes): snapshot
+/// isolation's first-committer-wins, and a lock at or above every installed version at its start.
+pub proof fn corollary_optimistic(c: Config, s: State, t: int, u: int, k: int)
+    requires config_ok(c), inv(c, s),
+    ensures
+        s.commits.dom().contains(t) && s.commits.dom().contains(u) && t != u && c[t].keys.contains(k) && c[u].keys.contains(k)
+            && !s.cp.dom().contains((t, k)) && !s.cp.dom().contains((u, k)) ==> s.commits[t] <= u || s.commits[u] <= t,
+        s.locks.dom().contains(k) && s.installed.contains((u, k)) && !s.cp.dom().contains((s.locks[k], k))
+            ==> s.commits[u] <= s.locks[k],
+{
+    assert(write_conflict_free(c, s) && lock_order(s));
+    if s.commits.dom().contains(t) && s.commits.dom().contains(u) && t != u && c[t].keys.contains(k) && c[u].keys.contains(k) {
+        assert(s.commits[t] <= cpt(s, u, k) || s.commits[u] <= cpt(s, t, k));
+    }
+}
+
+/// [T4] Two visible writers of one key at one snapshot with one commit timestamp are one transaction
+/// (`lemma_same_commit`, quantified over the visible writers).
+pub proof fn lemma_visible_unique(c: Config, s: State, ts: int, k: int)
+    requires config_ok(c), inv(c, s),
+    ensures forall|t: int, u: int| #[trigger] visible(c, s, ts, k, t) && #[trigger] visible(c, s, ts, k, u)
+        && s.commits[t] == s.commits[u] ==> t == u,
+{
+    assert forall|t: int, u: int| #[trigger] visible(c, s, ts, k, t) && #[trigger] visible(c, s, ts, k, u)
+        && s.commits[t] == s.commits[u] implies t == u by {
+        lemma_same_commit(c, s, k, t, u);
+    }
+}
+
+/// [T4] `repeatable_snapshot` from the two answers and the uniqueness of a commit timestamp among the visible
+/// writers (split off for the resource limit: no invariant in context).
 #[verifier::rlimit(120)]
 #[verifier::spinoff_prover]
+pub proof fn lemma_repeatable_core(c: Config, s: State, a: Read, b: Read)
+    requires latest(c, s, a), latest(c, s, b), a.ts == b.ts, a.key == b.key,
+        forall|t: int, u: int| #[trigger] visible(c, s, a.ts, a.key, t) && #[trigger] visible(c, s, a.ts, a.key, u)
+            && s.commits[t] == s.commits[u] ==> t == u,
+    ensures same_value(c, a, b),
+{
+    if a.writer != 0 && b.writer != 0 {
+        assert(visible(c, s, b.ts, b.key, a.writer));
+        assert(visible(c, s, a.ts, a.key, b.writer));
+        assert(s.commits[a.writer] <= s.commits[b.writer] && s.commits[b.writer] <= s.commits[a.writer]);
+    } else if a.writer == 0 && b.writer != 0 {
+        // `b`'s writer is visible, so `a` sees a `Delete` at or above it, which `b` sees at or below its writer
+        assert(visible(c, s, a.ts, a.key, b.writer));
+        let d = choose|d: int| #[trigger] visible(c, s, a.ts, a.key, d) && c[d].deletes.contains(a.key) && s.commits[b.writer] <= s.commits[d];
+        assert(s.commits[d] <= s.commits[b.writer]);
+    } else if b.writer == 0 && a.writer != 0 {
+        assert(visible(c, s, b.ts, b.key, a.writer));
+        let d = choose|d: int| #[trigger] visible(c, s, b.ts, b.key, d) && c[d].deletes.contains(b.key) && s.commits[a.writer] <= s.commits[d];
+        assert(s.commits[d] <= s.commits[a.writer]);
+    }
+}
+
 pub proof fn repeatable_snapshot(c: Config, s: State, a: Read, b: Read)
     requires config_ok(c), inv(c, s), s.reads.contains(a), s.reads.contains(b),
         a.ts == b.ts, a.key == b.key,
     ensures same_value(c, a, b),
 {
     assert(latest(c, s, a) && latest(c, s, b));
-    if a.writer != 0 && b.writer != 0 {
-        assert(visible(c, s, b.ts, b.key, a.writer));
-        assert(visible(c, s, a.ts, a.key, b.writer));
-        assert(s.commits[a.writer] <= s.commits[b.writer] && s.commits[b.writer] <= s.commits[a.writer]);
-        lemma_same_commit(c, s, a.key, a.writer, b.writer);
-    } else if a.writer == 0 && b.writer != 0 {
-        // `b`'s writer is visible, so `a` sees a `Delete` at or above it, which `b` sees at or below its writer
-        assert(visible(c, s, a.ts, a.key, b.writer));
-        let d = choose|d: int| #[trigger] visible(c, s, a.ts, a.key, d) && c[d].deletes.contains(a.key) && s.commits[b.writer] <= s.commits[d];
-        assert(s.commits[d] <= s.commits[b.writer]);
-        lemma_same_commit(c, s, a.key, d, b.writer);
-    } else if b.writer == 0 && a.writer != 0 {
-        assert(visible(c, s, b.ts, b.key, a.writer));
-        let d = choose|d: int| #[trigger] visible(c, s, b.ts, b.key, d) && c[d].deletes.contains(b.key) && s.commits[a.writer] <= s.commits[d];
-        assert(s.commits[d] <= s.commits[a.writer]);
-        lemma_same_commit(c, s, b.key, d, a.writer);
-    }
+    lemma_visible_unique(c, s, a.ts, a.key);
+    lemma_repeatable_core(c, s, a, b);
 }
 
 } // verus!

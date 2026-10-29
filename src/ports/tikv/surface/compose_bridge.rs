@@ -45,7 +45,8 @@ verus! {
 // ---------------------------------------------------------------------------------------------------
 
 /// The slice's configuration: one store (index 0) and the environment node (index 1).
-pub open spec fn single(cfg: TCfg) -> bool { tcfg_ok(cfg) && cfg.n == 1 }
+/// [T4a] and optimistic transactions only: the ports carry no pessimistic action yet (T4b, T4c lift the clause).
+pub open spec fn single(cfg: TCfg) -> bool { tcfg_ok(cfg) && cfg.n == 1 && cfg.pessimistic == Set::<int>::empty() }
 
 pub open spec fn run_logs(log: Seq<Entry>, env: Seq<Entry>) -> Seq<Seq<Entry>> { seq![log, env] }
 
@@ -177,6 +178,10 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
         assert(g.installed.contains((u, k)));
         assert(g.locks.dom().contains(k) && g.locks[k] == s.locks[k]);
         assert(g.commits[u] == s.commits[u]);
+        // [T4a] no conflict point: no pessimistic transaction (`single`)
+        assert(!g.cp.dom().contains((g.locks[k], k))) by {
+            if g.cp.dom().contains((g.locks[k], k)) { assert(cfg.pessimistic.contains(g.locks[k])); }
+        }
         assert(g.commits[u] <= g.locks[k]);
     }
     assert forall|t: int| #[trigger] e.tickets.dom().contains(t) implies t < e.tickets[t] by {
@@ -992,6 +997,13 @@ pub proof fn lemma_ev_prewrite_async(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>
     let g = global(cfg, run_state(cfg, log, env, sched));
     if fb {
         assert(owns(g, t, kw) && !g.mins.dom().contains(kw));
+        // [T4a] and not a pessimistic lock: no pessimistic transaction (`single`)
+        reveal(store_composed);
+        crate::protocol::TiKV::compose_ext::lemma_final_inv(cfg, run_logs(log, env), sched);
+        crate::protocol::TiKV::compose::lemma_global_chars(cfg, run_state(cfg, log, env, sched));
+        assert(!g.pess.dom().contains(kw)) by {
+            if g.pess.dom().contains(kw) { assert(cfg.pessimistic.contains(g.locks[kw])); }
+        }
         assert(fallen_back(cfg.c, g, t));
     }
 }

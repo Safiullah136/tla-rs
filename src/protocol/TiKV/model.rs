@@ -2,6 +2,9 @@
 //! Protocol source and abstraction boundaries: docs/ghost-log/tikv-2pc/model-plan.md.
 //! Timestamps identify transactions; values are represented by their writer.
 //! Primary decisions are logical commits; physical secondary installation is lazy.
+//! [T4] Pessimistic transactions: a key is locked during execution at a `for_update_ts` and its write conflicts are
+//! checked there (the conflict point `cp`), not at the start; a pessimistic lock does not block reads and is converted
+//! by the prewrite.
 //! [T3a] Async commit: a participant records a minimum above every read it served
 //! (`PrewriteAsync`); the commit is decided from the minima alone (`DecideAsync`),
 //! and the primary installs lazily like a secondary. Commit timestamps decided this
@@ -20,6 +23,9 @@ pub struct Intent {
     /// [GC] The data keys the transaction deletes (a `Delete` mutation): a version that reads as no value, and
     /// the one version GC removes together with everything older (gc.md §2.1).
     pub deletes: Set<int>,
+    /// [T4] The keys the transaction may lock pessimistically: its keys, and keys a statement locked that the
+    /// transaction did not write (a stale pessimistic lock, released after the commit).
+    pub lockable: Set<int>,
 }
 
 pub type Config = Map<int, Intent>;
@@ -28,6 +34,7 @@ pub open spec fn config_ok(c: Config) -> bool {
     forall|t: int| #![auto] c.dom().contains(t) ==> t > 0 && c[t].keys.contains(c[t].primary)
         && c[t].data_keys.subset_of(c[t].keys) && c[t].initial_floor > t
         && c[t].deletes.subset_of(c[t].data_keys)
+        && c[t].keys.subset_of(c[t].lockable) // [T4]
 }
 
 pub struct Read {
@@ -71,6 +78,13 @@ pub struct State {
     /// or below it writes a record or decides an abort, no read at or below it is served (P-GC1, P-GC2: the
     /// clients' promises, the guards below).
     pub safe_point: int,
+    /// [T4] key -> the `for_update_ts` of the pessimistic lock standing there (present exactly for the keys whose lock
+    /// is a pessimistic one, not yet prewritten; the owner is `locks[k]`).
+    pub pess: Map<int, int>,
+    /// [T4] (transaction, key) -> the conflict point of the transaction's lock on the key: the `for_update_ts` it
+    /// locked the key at, raised to a newer commit under fair locking; absent: the start (an optimistic write). Kept
+    /// after the commit (a history field, as `installed`).
+    pub cp: Map<(int, int), int>,
 }
 
 pub enum Action {
@@ -113,6 +127,16 @@ pub enum Action {
     /// [GC] A collected fence (a protected rollback record at or below the safe point). A plain rollback record's
     /// collection is `Collapse`.
     GcFence { txn: int, key: int },
+    /// [T4] A pessimistic lock on `key` at `fut` (the request's `for_update_ts`, raised to the newest commit under
+    /// fair locking; a re-lock keeps the larger): every installed version at or below it.
+    AcquirePessimistic { txn: int, key: int, fut: int },
+    /// [T4] The transaction's pessimistic lock on one of its keys becomes a prewrite lock.
+    PrewritePessimistic { txn: int, key: int },
+    /// [T4] The same, async: the minimum above the conflict point and every read served at the key.
+    PrewritePessimisticAsync { txn: int, key: int, min: int },
+    /// [T4] The transaction's pessimistic lock released, no record (the client's pessimistic rollback; a commit or a
+    /// resolve meeting a stale pessimistic lock).
+    PessimisticRollback { txn: int, key: int },
     /// Retries with no new effect, loss, and errors without durable effects.
     Stutter,
 }
@@ -125,7 +149,13 @@ pub open spec fn initial() -> State {
         commit_auth: Map::empty(), abort_auth: Set::empty(), bypass: Set::empty(),
         mins: Map::empty(), async_decided: Set::empty(), fence: Set::empty(),
         safe_point: 0,
+        pess: Map::empty(), cp: Map::empty(),
     }
+}
+
+/// [T4] The conflict point of `t`'s lock on `k`: recorded for a pessimistic lock, the start otherwise.
+pub open spec fn cpt(s: State, t: int, k: int) -> int {
+    if s.cp.dom().contains((t, k)) { s.cp[(t, k)] } else { t }
 }
 
 pub open spec fn owns(s: State, t: int, k: int) -> bool {
@@ -149,6 +179,7 @@ pub open spec fn fenced(c: Config, s: State, t: int) -> bool {
 /// transaction is decided, so this is stable while `t` is pending), and no async decision can be made for it.
 pub open spec fn fallen_back(c: Config, s: State, t: int) -> bool {
     exists|k: int| c[t].keys.contains(k) && #[trigger] owns(s, t, k) && !s.mins.dom().contains(k)
+        && !s.pess.dom().contains(k) // [T4] a pessimistic lock is not a fallback: it may still become async
 }
 
 /// [T3a] Every key of `t` is locked by `t` with an async minimum.
@@ -174,6 +205,26 @@ pub open spec fn prewrite_ok(c: Config, s: State, t: int, k: int) -> bool {
     // [T3a] a fence is never written over; a commit at the start timestamp is not a conflict
     &&& !s.fence.contains((t, k))
     &&& forall|u: int| #![auto] s.installed.contains((u, k)) ==> s.commits[u] <= t
+}
+
+/// [T4] The guard of `AcquirePessimistic`: `prewrite_ok`'s with the key lockable, unlocked or the transaction's own
+/// pessimistic lock, and the conflict check at the effective `for_update_ts`.
+pub open spec fn acquire_ok(c: Config, s: State, t: int, k: int, f: int) -> bool {
+    &&& s.lower.dom().contains(t)
+    &&& t > s.safe_point // [GC] P-GC1
+    &&& c[t].lockable.contains(k)
+    &&& (!s.locks.dom().contains(k) || (owns(s, t, k) && s.pess.dom().contains(k)))
+    &&& !s.installed.contains((t, k))
+    &&& (!s.rollback.contains((t, k))
+        || ((s.aborted.contains(t) || s.cancelled.contains(t)) && k != c[t].primary))
+    &&& !s.fence.contains((t, k))
+    &&& f >= t
+    &&& forall|u: int| #![auto] s.installed.contains((u, k)) ==> s.commits[u] <= acquired_fut(s, t, k, f)
+}
+
+/// [T4] The `for_update_ts` an acquire leaves on the lock: a re-lock keeps the larger.
+pub open spec fn acquired_fut(s: State, t: int, k: int, f: int) -> int {
+    if owns(s, t, k) && s.pess.dom().contains(k) { raise(s.pess[k], f) } else { f }
 }
 
 /// A logical version exists as soon as its primary commits.
@@ -219,6 +270,8 @@ pub open spec fn readable(c: Config, s: State, r: Read) -> bool {
         || s.abort_auth.contains(s.locks[r.key]) || s.bypass.contains((s.locks[r.key], r.ts))
         // [T3a] the lock's own minimum fences the commit
         || (s.mins.dom().contains(r.key) && s.mins[r.key] > r.ts)
+        // [T4] a pessimistic lock does not block a read (`check_ts_conflict`)
+        || s.pess.dom().contains(r.key)
 }
 
 pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
@@ -239,10 +292,13 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             // fallback (an all-async transaction is decided from the minima by anyone who sees them)
             &&& forall|k: int| #![trigger s.mins.dom().contains(k)] owns(s, t, k) && s.mins.dom().contains(k) ==> ts >= s.mins[k]
             &&& !all_mins(c, s, t)
+            // [T4] every key prewritten, the ticket above every conflict point
+            &&& forall|k: int| #![trigger c[t].keys.contains(k)] c[t].keys.contains(k) ==> !s.pess.dom().contains(k) && ts > cpt(s, t, k)
         },
         Action::CommitPrimary { txn: t } => pending(s, t)
             && owns(s, t, c[t].primary) && s.tickets.dom().contains(t)
-            && s.tickets[t] >= s.lower[t],
+            && s.tickets[t] >= s.lower[t]
+            && !s.pess.dom().contains(c[t].primary), // [T4] a pessimistic lock is never committed
         // [T3a] an async-locked primary is rolled back only after a fence or the client's fallback
         // (`check_txn_status` never rolls back an async lock; `force_sync_commit` follows a fallback)
         Action::AbortPrimary { txn: t } => s.lower.dom().contains(t)
@@ -254,7 +310,8 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         Action::Cancel { txn: t } => pending(s, t) && !s.tickets.dom().contains(t)
             && (forall|k: int| !(owns(s, t, k) && #[trigger] s.mins.dom().contains(k))),
         Action::ResolveCommit { txn: t, key: k } => s.commit_auth.dom().contains(t)
-            && c[t].keys.contains(k) && owns(s, t, k),
+            && c[t].keys.contains(k) && owns(s, t, k)
+            && !s.pess.dom().contains(k), // [T4]
         Action::ResolveAbort { txn: t, key: k } =>
             (s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t))
                 && c[t].keys.contains(k) && (k != c[t].primary || s.aborted.contains(t)),
@@ -286,7 +343,8 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         Action::FenceSecondary { txn: t, key: k } => s.lower.dom().contains(t)
             && t > s.safe_point // [GC] P-GC1
             && c[t].keys.contains(k) && k != c[t].primary
-            && !owns(s, t, k) && !s.installed.contains((t, k)),
+            && (!owns(s, t, k) || s.pess.dom().contains(k)) // [T4] or over the transaction's pessimistic lock, which goes
+            && !s.installed.contains((t, k)),
         // [GC] the safe point advances past no standing lock (P-GC3)
         Action::AdvanceSafePoint { sp } => sp >= s.safe_point
             && (forall|k: int| #[trigger] s.locks.dom().contains(k) ==> s.locks[k] > sp),
@@ -302,6 +360,14 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         Action::GcNeutral { txn: t, key: k } => s.installed.contains((t, k)) && !c[t].data_keys.contains(k)
             && s.commits[t] <= s.safe_point,
         Action::GcFence { txn: t, key: k } => s.fence.contains((t, k)) && t <= s.safe_point,
+        Action::AcquirePessimistic { txn: t, key: k, fut: f } => acquire_ok(c, s, t, k, f),
+        Action::PrewritePessimistic { txn: t, key: k } => owns(s, t, k) && s.pess.dom().contains(k) && c[t].keys.contains(k),
+        // the async minimum above the conflict point (`max(max_ts, start, for_update_ts) + 1`) and the reads served
+        Action::PrewritePessimisticAsync { txn: t, key: k, min } => owns(s, t, k) && s.pess.dom().contains(k)
+            && c[t].keys.contains(k) && min > s.pess[k] && min > t
+            && (c[t].data_keys.contains(k) ==>
+                (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts) || fallen_back(c, s, t)),
+        Action::PessimisticRollback { txn: t, key: k } => owns(s, t, k) && s.pess.dom().contains(k),
         Action::Stutter => true,
     }
 }
@@ -318,12 +384,18 @@ pub open spec fn unmin(s: State, t: int, k: int) -> Map<int, int> {
     if owns(s, t, k) { s.mins.remove(k) } else { s.mins }
 }
 
+/// [T4] A pessimistic lock goes with the lock.
+pub open spec fn unpess(s: State, t: int, k: int) -> Map<int, int> {
+    if owns(s, t, k) { s.pess.remove(k) } else { s.pess }
+}
+
 pub open spec fn apply(c: Config, s: State, a: Action) -> State {
     match a {
         Action::Begin { txn: t } => State { clock: t,
             lower: s.lower.insert(t, c[t].initial_floor), snapshots: s.snapshots.insert(t), ..s },
         Action::Snapshot { ts } => State { clock: ts, snapshots: s.snapshots.insert(ts), ..s },
-        Action::Prewrite { txn: t, key: k } => State { locks: s.locks.insert(k, t), ..s },
+        // [T4] an optimistic write's conflict point is the start
+        Action::Prewrite { txn: t, key: k } => State { locks: s.locks.insert(k, t), cp: s.cp.remove((t, k)), ..s },
         Action::IssueCommit { txn: t, ts } => State { clock: ts, tickets: s.tickets.insert(t, ts), ..s },
         Action::CommitPrimary { txn: t } => State {
             commits: s.commits.insert(t, s.tickets[t]),
@@ -331,12 +403,13 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
             installed: s.installed.insert((t, c[t].primary)), ..s },
         Action::AbortPrimary { txn: t } => State {
             aborted: s.aborted.insert(t), locks: unlock(s, t, c[t].primary), mins: unmin(s, t, c[t].primary),
+            pess: unpess(s, t, c[t].primary), // [T4]
             rollback: s.rollback.insert((t, c[t].primary)), ..s },
         Action::Cancel { txn: t } => State { cancelled: s.cancelled.insert(t), ..s },
         Action::ResolveCommit { txn: t, key: k } => State {
             locks: s.locks.remove(k), mins: s.mins.remove(k), installed: s.installed.insert((t, k)), ..s },
         Action::ResolveAbort { txn: t, key: k } => State {
-            locks: unlock(s, t, k), mins: unmin(s, t, k), rollback: s.rollback.insert((t, k)), ..s },
+            locks: unlock(s, t, k), mins: unmin(s, t, k), pess: unpess(s, t, k), rollback: s.rollback.insert((t, k)), ..s },
         Action::PushMin { txn: t, lower } => State { lower: s.lower.insert(t, lower), ..s },
         Action::ObserveStatus { txn: t } => {
             if s.commits.dom().contains(t) {
@@ -351,7 +424,7 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
         Action::ReadThrough { read } => State { reads: s.reads.insert(read), ..s },
         Action::Collapse { txn: t, key: k } => State { rollback: s.rollback.remove((t, k)), ..s },
         Action::PrewriteAsync { txn: t, key: k, min } => State {
-            locks: s.locks.insert(k, t), mins: s.mins.insert(k, min),
+            locks: s.locks.insert(k, t), mins: s.mins.insert(k, min), cp: s.cp.remove((t, k)), // [T4]
             lower: if k == c[t].primary { s.lower.insert(t, raise(s.lower[t], min)) } else { s.lower }, ..s },
         Action::DecideAsync { txn: t, ts } => State {
             commits: s.commits.insert(t, ts), tickets: s.tickets.insert(t, ts),
@@ -359,13 +432,22 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
             // maximum) commits every key, the primary's included, under it (`ResolveCommit`)
             commit_auth: s.commit_auth.insert(t, ts),
             async_decided: s.async_decided.insert(t), ..s },
-        Action::FenceSecondary { txn: t, key: k } => State { fence: s.fence.insert((t, k)), ..s },
+        Action::FenceSecondary { txn: t, key: k } => State { fence: s.fence.insert((t, k)),
+            locks: unlock(s, t, k), pess: unpess(s, t, k), ..s }, // [T4] over a pessimistic lock, which goes
         // [GC]
         Action::AdvanceSafePoint { sp } => State { safe_point: sp, ..s },
         Action::GcVersion { txn: t, key: k } => State { installed: s.installed.remove((t, k)), ..s },
         Action::GcDelete { txn: t, key: k } => State { installed: s.installed.remove((t, k)), ..s },
         Action::GcNeutral { txn: t, key: k } => State { installed: s.installed.remove((t, k)), ..s },
         Action::GcFence { txn: t, key: k } => State { fence: s.fence.remove((t, k)), ..s },
+        Action::AcquirePessimistic { txn: t, key: k, fut: f } => State {
+            locks: s.locks.insert(k, t), pess: s.pess.insert(k, acquired_fut(s, t, k, f)),
+            cp: s.cp.insert((t, k), acquired_fut(s, t, k, f)), ..s },
+        Action::PrewritePessimistic { txn: t, key: k } => State { pess: s.pess.remove(k), ..s },
+        Action::PrewritePessimisticAsync { txn: t, key: k, min } => State {
+            pess: s.pess.remove(k), mins: s.mins.insert(k, min),
+            lower: if k == c[t].primary { s.lower.insert(t, raise(s.lower[t], min)) } else { s.lower }, ..s },
+        Action::PessimisticRollback { txn: t, key: k } => State { locks: s.locks.remove(k), pess: s.pess.remove(k), ..s },
         Action::Stutter => s,
     }
 }
@@ -430,11 +512,31 @@ pub open spec fn wf(c: Config, s: State) -> bool {
             && (p.1 == c[p.0].primary ==> s.aborted.contains(p.0))
             && s.lower.dom().contains(p.0) // [GC] a rollback's transaction began (stated: its fence may be collected)
     &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==>
-        s.lower.dom().contains(s.locks[k]) && c[s.locks[k]].keys.contains(k)
+        s.lower.dom().contains(s.locks[k])
+            // [T4] a prewrite lock is on one of the transaction's keys, a pessimistic lock on a lockable key
+            && (s.pess.dom().contains(k) || c[s.locks[k]].keys.contains(k)) && c[s.locks[k]].lockable.contains(k)
             && !s.installed.contains((s.locks[k], k))
             && (!s.rollback.contains((s.locks[k], k))
                 || ((s.aborted.contains(s.locks[k]) || s.cancelled.contains(s.locks[k]))
                     && k != c[s.locks[k]].primary))
+}
+
+/// [T4] The pessimistic locks and the conflict points: a pessimistic lock is a lock without a minimum, its
+/// `for_update_ts` its owner's conflict point on the key, at or above the start, and not on a key of a ticketed
+/// unaborted transaction (every key of one is prewritten); a conflict point is a begun transaction's on a lockable key;
+/// an async minimum, and an unaborted transaction's ticket (a commit's, `wf`), are above the conflict points on its
+/// keys.
+pub open spec fn pess_wf(c: Config, s: State) -> bool {
+    &&& forall|k: int| #[trigger] s.pess.dom().contains(k) ==> s.locks.dom().contains(k) && !s.mins.dom().contains(k)
+        && s.cp.dom().contains((s.locks[k], k)) && s.cp[(s.locks[k], k)] == s.pess[k] && s.pess[k] >= s.locks[k]
+        && (s.tickets.dom().contains(s.locks[k]) && !s.aborted.contains(s.locks[k]) ==> !c[s.locks[k]].keys.contains(k))
+    &&& forall|p: (int, int)| #[trigger] s.cp.dom().contains(p) ==> s.lower.dom().contains(p.0) && s.cp[p] >= p.0
+        && c[p.0].lockable.contains(p.1)
+    &&& forall|k: int| #[trigger] s.mins.dom().contains(k) && s.cp.dom().contains((s.locks[k], k))
+        ==> s.mins[k] > s.cp[(s.locks[k], k)]
+    &&& forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), s.tickets.dom().contains(t)]
+        s.tickets.dom().contains(t) && !s.aborted.contains(t) && c[t].keys.contains(k) && s.cp.dom().contains((t, k))
+            ==> s.tickets[t] > s.cp[(t, k)]
 }
 
 /// These are invariants to prove, never action guards.
@@ -459,16 +561,19 @@ pub open spec fn gc_sound(c: Config, s: State) -> bool {
                 && (forall|u: int| #[trigger] s.installed.contains((u, k)) && c[u].data_keys.contains(k) ==> s.commits[u] > s.commits[d])))
 }
 
-/// [T3a] `<=`: a commit decided from minima may sit at the next writer's start timestamp.
+/// [T3a] `<=`: a commit decided from minima may sit at the next writer's start timestamp. [T4] At or below the
+/// locker's conflict point (its start for an optimistic lock).
 pub open spec fn lock_order(s: State) -> bool {
     forall|k: int, u: int| s.locks.dom().contains(k) && s.installed.contains((u, k)) ==>
-        s.commits[u] <= s.locks[k]
+        s.commits[u] <= cpt(s, s.locks[k], k)
 }
 
+/// [T4] Two committed writers of a key: one commits at or below the other's conflict point on it (its start for an
+/// optimistic write: snapshot isolation's rule).
 pub open spec fn write_conflict_free(c: Config, s: State) -> bool {
     forall|t: int, u: int, k: int| #![auto] s.commits.dom().contains(t) && s.commits.dom().contains(u)
         && t != u && c[t].keys.contains(k) && c[u].keys.contains(k) ==>
-        s.commits[t] <= u || s.commits[u] <= t
+        s.commits[t] <= cpt(s, u, k) || s.commits[u] <= cpt(s, t, k)
 }
 
 pub open spec fn snapshot_safe(c: Config, s: State) -> bool {
@@ -508,7 +613,7 @@ pub open spec fn min_sound(s: State) -> bool {
 }
 
 pub open spec fn inv(c: Config, s: State) -> bool {
-    wf(c, s) && commit_ready(c, s) && lock_order(s)
+    wf(c, s) && pess_wf(c, s) && commit_ready(c, s) && lock_order(s)
         && write_conflict_free(c, s) && snapshot_safe(c, s) && read_fences(c, s)
         && authority_sound(s)
         && async_fences(c, s) && min_sound(s)

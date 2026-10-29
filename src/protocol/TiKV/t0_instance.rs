@@ -24,7 +24,7 @@ verus! {
 pub open spec fn key_a() -> int { 1 }
 
 pub open spec fn intent(primary: int, floor: int) -> Intent {
-    Intent { primary, keys: Set::empty().insert(primary), data_keys: Set::empty().insert(primary), initial_floor: floor, deletes: Set::empty() }
+    Intent { primary, keys: Set::empty().insert(primary), data_keys: Set::empty().insert(primary), initial_floor: floor, deletes: Set::empty(), lockable: Set::empty().insert(primary) }
 }
 
 /// Two transactions, 10 and 20, both on key `a`; one store (index 0) hosts `a`; node 1 is the environment.
@@ -34,6 +34,7 @@ pub open spec fn cfg0() -> TCfg {
         n: 1,
         home: Map::empty().insert(key_a(), 0int),
         one_pc: Set::empty(), // [1PC-3]
+        pessimistic: Set::empty(), // [T4a]
     }
 }
 
@@ -73,6 +74,10 @@ pub proof fn lemma_cfg0_ok()
         assert(t == 10 || t == 20);
     }
     assert forall|t: int, k: int| cfg.c.dom().contains(t) && #[trigger] cfg.c[t].keys.contains(k) implies
+        cfg.home.dom().contains(k) && 0 <= cfg.home[k] < cfg.n by {
+        assert(k == key_a());
+    }
+    assert forall|t: int, k: int| cfg.c.dom().contains(t) && #[trigger] cfg.c[t].lockable.contains(k) implies
         cfg.home.dom().contains(k) && 0 <= cfg.home[k] < cfg.n by {
         assert(k == key_a());
     }
@@ -348,6 +353,7 @@ proof fn lemma_causal0()
 // The theorem: the instance is a behaviour of the spec, safe at every state, and ends with 10's lock
 // ---------------------------------------------------------------------------------------------------
 
+#[verifier::rlimit(30)] // [T4a] `global_chars` gained the pessimistic fields
 pub proof fn theorem_t0()
     ensures
         behavior(cfg0().c, spec_states(cfg0(), logs0(), sched0()), spec_actions(cfg0(), logs0(), sched0())),

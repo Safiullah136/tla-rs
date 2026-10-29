@@ -28,6 +28,11 @@
 //! store reads its own lock records' `min_commit_ts`: a commit checks `commit_ts >= lock.min_commit_ts`
 //! and a read lets a lock with `min_commit_ts > read_ts` through. The composition ties the two
 //! (`compose.rs`, `partition_ok`): a primary's `lock_min` *is* `lower[t]`, a secondary's is at most it.
+//!
+//! [T4a] Pessimistic locks (`pessimistic.md`): a store's lock record may be a pessimistic one (`pess`), and a lock
+//! record of a pessimistic transaction carries its conflict point (`cp`, its `for_update_ts`). A prewrite lock record
+//! of an optimistic write carries none (a `Lock` set resets it); a pessimistic lock goes with the lock or by the
+//! prewrite that converts it. Which transactions are pessimistic is the client's choice (`TCfg::pessimistic`).
 use vstd::prelude::*;
 use super::model::*;
 use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed,
@@ -63,6 +68,14 @@ pub struct Proj {
     /// [T3b-3] `(txn, key)`: the fences on hosted keys (the spec's `fence` restricted to this store): a protected
     /// rollback record `check_secondary_locks` wrote at a secondary.
     pub fence: Set<(int, int)>,
+    /// [T4a] `key -> for_update_ts`: the pessimistic lock on a hosted key (the spec's `pess` restricted to this store):
+    /// present exactly for the keys whose lock record is a pessimistic one; gone with the lock (`Field::Lock(k)`
+    /// removed) or by the prewrite that converts it.
+    pub pess: Map<int, int>,
+    /// [T4a] `(txn, key) -> for_update_ts`: the conflict point a lock record of `txn` on a hosted key carried (the
+    /// spec's `cp` restricted to this store): reset by a lock record written by a prewrite (`Field::Lock(k)` set: an
+    /// optimistic lock carries none), set with a pessimistic lock, kept after the lock goes.
+    pub cp: Map<(int, int), int>,
     // ---- primary-store projection: the transactions whose primary this store hosts ----
     pub commits: Map<int, int>,
     /// [T3b-4] `txn -> ts`: the async decisions recorded at the primary (the spec's `tickets` of `async_decided`
@@ -88,7 +101,7 @@ pub struct Proj {
 pub open spec fn proj_init() -> Proj {
     Proj {
         locks: Map::empty(), installed: Map::empty(), rollback: Set::empty(), reads: Set::empty(),
-        lock_min: Map::empty(), mins: Map::empty(), fence: Set::empty(),
+        lock_min: Map::empty(), mins: Map::empty(), fence: Set::empty(), pess: Map::empty(), cp: Map::empty(),
         commits: Map::empty(), decided: Map::empty(), aborted: Set::empty(), pushed: Map::empty(),
         commit_auth: Map::empty(), abort_auth: Set::empty(),
         clock: 0, snapshots: Set::empty(), tickets: Map::empty(), cancelled: Set::empty(),
@@ -107,6 +120,10 @@ pub enum Field {
     Rollback(int, int),
     /// [T3b-3] `(txn, key)`: a fence
     Fence(int, int),
+    /// [T4a] `key`: the pessimistic lock's `for_update_ts`
+    Pess(int),
+    /// [T4a] `(txn, key)`: the conflict point
+    Cp(int, int),
     Read(Read),
     Commit(int),
     /// [T3b-4] `txn`: an async decision (its commit timestamp)
@@ -131,9 +148,10 @@ pub type Value = Option<int>;
 pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
     match f {
         Field::Lock(k) => match v {
-            Some(t) => Proj { locks: s.locks.insert(k, t), ..s },
-            // [T3b] the minimum goes with the lock
-            None => Proj { locks: s.locks.remove(k), mins: s.mins.remove(k), ..s },
+            // [T4a] a lock record written by a prewrite carries no conflict point (an optimistic write's)
+            Some(t) => Proj { locks: s.locks.insert(k, t), cp: s.cp.remove((t, k)), ..s },
+            // [T3b] the minimum goes with the lock; [T4a] the pessimistic mark too
+            None => Proj { locks: s.locks.remove(k), mins: s.mins.remove(k), pess: s.pess.remove(k), ..s },
         },
         Field::LockMin(k) => match v {
             Some(m) => Proj { lock_min: s.lock_min.insert(k, m), ..s },
@@ -154,6 +172,14 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
         Field::Fence(t, k) => match v {
             Some(_) => Proj { fence: s.fence.insert((t, k)), ..s },
             None => Proj { fence: s.fence.remove((t, k)), ..s },
+        },
+        Field::Pess(k) => match v {
+            Some(f) => Proj { pess: s.pess.insert(k, f), ..s },
+            None => Proj { pess: s.pess.remove(k), ..s },
+        },
+        Field::Cp(t, k) => match v {
+            Some(f) => Proj { cp: s.cp.insert((t, k), f), ..s },
+            None => Proj { cp: s.cp.remove((t, k)), ..s },
         },
         Field::Read(r) => Proj { reads: s.reads.insert(r), ..s },
         Field::Commit(t) => match v {
@@ -210,12 +236,19 @@ pub struct TCfg {
     /// prewrite with all of a transaction's keys, or prewrites it otherwise). A client contract the hosts read at a
     /// prewrite's arrival; the port's Couple reads it to tell a one-phase fallback's classic records (`raised_classic`).
     pub one_pc: Set<int>,
+    /// [T4a] The pessimistic transactions (the client's choice, per transaction: a request of one carries a non-zero
+    /// `for_update_ts`). Only they lock pessimistically; an optimistic transaction's commit timestamp needs no claim
+    /// about conflict points.
+    pub pessimistic: Set<int>,
 }
 
 pub open spec fn tcfg_ok(cfg: TCfg) -> bool {
     &&& config_ok(cfg.c)
     &&& cfg.n >= 1
     &&& forall|t: int, k: int| cfg.c.dom().contains(t) && #[trigger] cfg.c[t].keys.contains(k) ==>
+        cfg.home.dom().contains(k) && 0 <= cfg.home[k] < cfg.n
+    // [T4a] a lockable key is hosted too
+    &&& forall|t: int, k: int| cfg.c.dom().contains(t) && #[trigger] cfg.c[t].lockable.contains(k) ==>
         cfg.home.dom().contains(k) && 0 <= cfg.home[k] < cfg.n
 }
 
@@ -280,12 +313,17 @@ pub struct Ev {
     /// [GC] the action's transaction (a read's timestamp) is above the environment's safe point: P-GC1 / P-GC2, the
     /// clients' promise, carried as evidence by every prewrite, abort decision, fence and read
     pub above_sp: bool,
+    /// [T4a] `IssueCommit`'s claim for a pessimistic transaction: every key of `t` prewritten (no pessimistic lock of
+    /// it stands) and the commit timestamp above `t`'s conflict points (the prewrite replies, and the TSO's order
+    /// over the `for_update_ts` the client locked at)
+    pub cp_ok: bool,
 }
 
 pub open spec fn no_ev() -> Ev {
     Ev { begun: false, decided_against: false, ticket: None, commit: None, snapshot: false,
          pending: false, all_locked: false, lower_ok: false, ticket_ok: false, fallen_back: false,
-         mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false, fenced: false, locks_above: false, safe_point: None, above_sp: false }
+         mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false, fenced: false, locks_above: false, safe_point: None, above_sp: false,
+         cp_ok: false }
 }
 
 /// The label of a closed segment: the spec action and the evidence.
@@ -334,6 +372,11 @@ pub open spec fn supported(a: Action) -> bool {
         Action::GcDelete { .. } => true,
         Action::GcNeutral { .. } => true,
         Action::GcFence { .. } => true,
+        // [T4a] the pessimistic actions
+        Action::AcquirePessimistic { .. } => true,
+        Action::PrewritePessimistic { .. } => true,
+        Action::PrewritePessimisticAsync { .. } => true,
+        Action::PessimisticRollback { .. } => true,
         _ => false,
     }
 }
@@ -354,7 +397,9 @@ pub open spec fn action_home(cfg: TCfg, a: Action) -> int {
     match a {
         Action::Prewrite { key, .. } | Action::ResolveCommit { key, .. } | Action::ResolveAbort { key, .. }
         | Action::Collapse { key, .. } | Action::PrewriteAsync { key, .. } | Action::FenceSecondary { key, .. }
-        | Action::GcVersion { key, .. } | Action::GcDelete { key, .. } | Action::GcNeutral { key, .. } | Action::GcFence { key, .. } => home_of(cfg, key), // [GC]
+        | Action::GcVersion { key, .. } | Action::GcDelete { key, .. } | Action::GcNeutral { key, .. } | Action::GcFence { key, .. } // [GC]
+        | Action::AcquirePessimistic { key, .. } | Action::PrewritePessimistic { key, .. } // [T4a]
+        | Action::PrewritePessimisticAsync { key, .. } | Action::PessimisticRollback { key, .. } => home_of(cfg, key),
         Action::ReadKey { read } | Action::ReadThrough { read } => home_of(cfg, read.key),
         Action::CommitPrimary { txn } | Action::AbortPrimary { txn } | Action::PushMin { txn, .. } | Action::DecideAsync { txn, .. }
         | Action::ObserveStatus { txn } => primary_home(cfg, txn),
@@ -416,6 +461,8 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& ts > s.clock && ev.lower_ok
             // [T3b] the client's aggregate covers the minima, and it fell back (some key has none)
             &&& ev.mins_ok && ev.not_all_mins
+            // [T4a] a pessimistic transaction's prewrites converted its locks, below the commit timestamp
+            &&& (cfg.pessimistic.contains(t) ==> ev.cp_ok)
         },
         Action::CommitPrimary { txn: t } => {
             // the primary's store: the lock, the status and the lock's minimum are its own; the ticket is
@@ -538,8 +585,52 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& ev.pending && !s.tickets.dom().contains(t)
             &&& ev.no_mins // [T3b] no minimum recorded for `t` (the stores' fields: evidence)
         },
+        // [T4a] a pessimistic lock (`acquire_pessimistic_lock`): a pessimistic transaction's request on a lockable key
+        // of its home; the key unlocked, or locked pessimistically by `t` (a re-lock); `Prewrite`'s record checks;
+        // every installed version at or below the lock's `for_update_ts` (local, from the records' commit timestamps)
+        Action::AcquirePessimistic { txn: t, key: k, fut: f } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].lockable.contains(k) && home_of(cfg, k) == i
+            &&& cfg.pessimistic.contains(t)
+            &&& ev.above_sp // [GC] P-GC1
+            &&& ev.begun
+            &&& (!s.locks.dom().contains(k) || (s.locks[k] == t && s.pess.dom().contains(k)))
+            &&& !s.installed.dom().contains((t, k))
+            &&& (!s.rollback.contains((t, k)) || (ev.decided_against && k != c[t].primary))
+            &&& !s.fence.contains((t, k))
+            // on the primary, `t` neither aborted nor committed (its own fields)
+            &&& (k == c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
+            &&& f >= t
+            &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] <= acquired_fut_local(s, t, k, f)
+        },
+        // [T4a] the prewrite of a key `t` locked pessimistically (local)
+        Action::PrewritePessimistic { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& s.locks.dom().contains(k) && s.locks[k] == t && s.pess.dom().contains(k)
+        },
+        // [T4a] the same, async: `PrewriteAsync`'s minimum, above the conflict point too, and at least the lock's own
+        // minimum, which the prewrite inherits (`prewrite.rs:528, :945`: the primary's is `lower[t]`)
+        Action::PrewritePessimisticAsync { txn: t, key: k, min } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].keys.contains(k) && home_of(cfg, k) == i
+            &&& s.locks.dom().contains(k) && s.locks[k] == t && s.pess.dom().contains(k)
+            &&& min > s.pess[k] && min > t
+            &&& s.lock_min.dom().contains(k) && min >= s.lock_min[k]
+            &&& (c[t].data_keys.contains(k) ==>
+                (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == k ==> min > r.ts) || ev.fallen_back)
+        },
+        // [T4a] the client's pessimistic rollback of `t`'s pessimistic lock (local); not of a pushed primary, whose push
+        // the lock carries (a later lock would not: left to T4b)
+        Action::PessimisticRollback { txn: t, key: k } => {
+            &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
+            &&& s.locks.dom().contains(k) && s.locks[k] == t && s.pess.dom().contains(k)
+            &&& (k == c[t].primary ==> !s.pushed.dom().contains(t))
+        },
         _ => false,
     }
+}
+
+/// [T4a] The `for_update_ts` an acquire leaves on the lock (the spec's `acquired_fut`, as the store sees it).
+pub open spec fn acquired_fut_local(s: Proj, t: int, k: int, f: int) -> int {
+    if s.locks.dom().contains(k) && s.locks[k] == t && s.pess.dom().contains(k) { raise(s.pess[k], f) } else { f }
 }
 
 /// The spec's `readable`, as a store sees it: no lock, a lock of a later transaction, a lock carrying no
@@ -552,6 +643,7 @@ pub open spec fn readable_local(cfg: TCfg, s: Proj, r: Read) -> bool {
     ||| s.locks[r.key] > r.ts
     ||| !c[s.locks[r.key]].data_keys.contains(r.key)
     ||| (s.lock_min.dom().contains(r.key) && s.lock_min[r.key] > r.ts)
+    ||| s.pess.dom().contains(r.key) // [T4a] a pessimistic lock does not block a read
 }
 
 /// The spec's `local_latest`, as a store sees it: the installed records of the key carry their commit
@@ -581,22 +673,23 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         },
         Action::Snapshot { ts } => Proj { clock: ts, snapshots: s.snapshots.insert(ts), ..s },
         Action::Prewrite { txn: t, key: k } => Proj {
-            locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, c[t].initial_floor), ..s
+            locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, c[t].initial_floor), cp: s.cp.remove((t, k)), ..s
         },
         // [T3b] the lock, its minimum, the recorded minimum; on the primary the floor is raised to the minimum
         // (`pushed`: the spec's `lower[t] := raise(lower[t], min)`, with `lower = max(initial_floor, pushed)`)
         Action::PrewriteAsync { txn: t, key: k, min } => Proj {
-            locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, min), mins: s.mins.insert(k, min),
+            locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, min), mins: s.mins.insert(k, min), cp: s.cp.remove((t, k)),
             pushed: if k == c[t].primary { s.pushed.insert(t, pushed_raise(s, t, min)) } else { s.pushed }, ..s
         },
         Action::IssueCommit { txn: t, ts } => Proj { clock: ts, tickets: s.tickets.insert(t, ts), ..s },
         Action::CommitPrimary { txn: t } => Proj {
             locks: s.locks.remove(c[t].primary), lock_min: s.lock_min.remove(c[t].primary), mins: s.mins.remove(c[t].primary),
+            pess: s.pess.remove(c[t].primary),
             installed: s.installed.insert((t, c[t].primary), ev.ticket.unwrap()),
             commits: s.commits.insert(t, ev.ticket.unwrap()), ..s
         },
         Action::ResolveCommit { txn: t, key: k } => Proj {
-            locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k),
+            locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k), pess: s.pess.remove(k),
             installed: s.installed.insert((t, k), ev.commit.unwrap()), ..s
         },
         Action::ObserveStatus { txn: t } => {
@@ -610,14 +703,14 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         Action::AbortPrimary { txn: t } => {
             let p = c[t].primary;
             if s.locks.dom().contains(p) && s.locks[p] == t {
-                Proj { locks: s.locks.remove(p), lock_min: s.lock_min.remove(p), mins: s.mins.remove(p), aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
+                Proj { locks: s.locks.remove(p), lock_min: s.lock_min.remove(p), mins: s.mins.remove(p), pess: s.pess.remove(p), aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
             } else {
                 Proj { aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
             }
         },
         Action::ResolveAbort { txn: t, key: k } => {
             if s.locks.dom().contains(k) && s.locks[k] == t {
-                Proj { locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k), rollback: s.rollback.insert((t, k)), ..s }
+                Proj { locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k), pess: s.pess.remove(k), rollback: s.rollback.insert((t, k)), ..s }
             } else {
                 Proj { rollback: s.rollback.insert((t, k)), ..s }
             }
@@ -635,6 +728,23 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         Action::FenceSecondary { txn: t, key: k } => Proj { fence: s.fence.insert((t, k)), ..s }, // [T3b-3]
         Action::DecideAsync { txn: t, ts } => Proj { commits: s.commits.insert(t, ts), decided: s.decided.insert(t, ts), commit_auth: s.commit_auth.insert(t, ts), ..s }, // [T3b-4] [step 2b] the decision is its own authority
         Action::Cancel { txn: t } => Proj { cancelled: s.cancelled.insert(t), ..s },
+        // [T4a] a fresh pessimistic lock carries the start's floor as its minimum; a re-lock keeps the lock's
+        Action::AcquirePessimistic { txn: t, key: k, fut: f } => {
+            if s.locks.dom().contains(k) {
+                Proj { pess: s.pess.insert(k, acquired_fut_local(s, t, k, f)), cp: s.cp.insert((t, k), acquired_fut_local(s, t, k, f)), ..s }
+            } else {
+                Proj { locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, c[t].initial_floor),
+                    pess: s.pess.insert(k, f), cp: s.cp.insert((t, k), f), ..s }
+            }
+        },
+        Action::PrewritePessimistic { txn: t, key: k } => Proj { pess: s.pess.remove(k), ..s },
+        Action::PrewritePessimisticAsync { txn: t, key: k, min } => Proj {
+            pess: s.pess.remove(k), lock_min: s.lock_min.insert(k, min), mins: s.mins.insert(k, min),
+            pushed: if k == c[t].primary { s.pushed.insert(t, pushed_raise(s, t, min)) } else { s.pushed }, ..s
+        },
+        Action::PessimisticRollback { txn: t, key: k } => Proj {
+            locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k), pess: s.pess.remove(k), ..s
+        },
         _ => s,
     }
 }
@@ -706,6 +816,22 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
         Action::FenceSecondary { txn: t, key: k } => seq![(Field::Fence(t, k), Some(0int))], // [T3b-3]
         Action::DecideAsync { txn: t, ts } => seq![(Field::Commit(t), Some(ts)), (Field::Decided(t), Some(ts)), (Field::CommitAuth(t), Some(ts))], // [T3b-4] [step 2b]
         Action::Cancel { txn: t } => seq![(Field::Cancelled(t), Some(0int))],
+        // [T4a]
+        Action::AcquirePessimistic { txn: t, key: k, fut: f } => {
+            if s.locks.dom().contains(k) {
+                seq![(Field::Pess(k), Some(acquired_fut_local(s, t, k, f))), (Field::Cp(t, k), Some(acquired_fut_local(s, t, k, f)))]
+            } else {
+                seq![(Field::Lock(k), Some(t)), (Field::LockMin(k), Some(c[t].initial_floor)), (Field::Pess(k), Some(f)), (Field::Cp(t, k), Some(f))]
+            }
+        },
+        Action::PrewritePessimistic { txn: t, key: k } => seq![(Field::Pess(k), None)],
+        Action::PrewritePessimisticAsync { txn: t, key: k, min } => seq![
+            (Field::Pess(k), None),
+            (Field::LockMin(k), Some(min)),
+            (Field::Min(k), Some(min)),
+            (Field::Pushed(t), if k == c[t].primary { Some(pushed_raise(s, t, min)) } else { None }),
+        ],
+        Action::PessimisticRollback { txn: t, key: k } => seq![(Field::Lock(k), None), (Field::LockMin(k), None)],
         _ => Seq::empty(),
     }
 }
@@ -993,6 +1119,31 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
         Action::DecideAsync { txn: t, ts } => {
             lemma_apply_sets_3(s, fs);
         },
+        // [T4a]
+        Action::AcquirePessimistic { txn: t, key: k, fut: f } => {
+            if s.locks.dom().contains(k) {
+                lemma_apply_sets_2(s, fs);
+            } else {
+                lemma_apply_sets_4(s, fs);
+                let s1 = apply_set(s, Field::Lock(k), Some(t));
+                let s2 = apply_set(s1, Field::LockMin(k), Some(cfg.c[t].initial_floor));
+                let s3 = apply_set(s2, Field::Pess(k), Some(f));
+                let s4 = apply_set(s3, Field::Cp(t, k), Some(f));
+                assert(s4.cp =~= s.cp.insert((t, k), f));
+                assert(s4 == local_apply(cfg, s, ev, a));
+            }
+        },
+        Action::PrewritePessimistic { txn: t, key: k } => { lemma_apply_sets_1(s, fs); },
+        Action::PrewritePessimisticAsync { txn: t, key: k, min } => {
+            lemma_apply_sets_4(s, fs);
+            let s1 = apply_set(s, Field::Pess(k), None);
+            let s2 = apply_set(s1, Field::LockMin(k), Some(min));
+            let s3 = apply_set(s2, Field::Min(k), Some(min));
+            let s4 = apply_set(s3, Field::Pushed(t), if k == cfg.c[t].primary { Some(pushed_raise(s, t, min)) } else { None });
+            assert(apply_sets(s, fs) == s4);
+            assert(s4 == local_apply(cfg, s, ev, a));
+        },
+        Action::PessimisticRollback { txn: t, key: k } => { lemma_apply_sets_2(s, fs); },
         _ => {},
     }
 }

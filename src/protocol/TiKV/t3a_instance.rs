@@ -13,7 +13,7 @@ verus! {
 
 pub open spec fn intent2(primary: int, other: int, floor: int) -> Intent {
     Intent { primary, keys: Set::empty().insert(primary).insert(other),
-        data_keys: Set::empty().insert(primary).insert(other), initial_floor: floor, deletes: Set::empty() }
+        data_keys: Set::empty().insert(primary).insert(other), initial_floor: floor, deletes: Set::empty(), lockable: Set::empty().insert(primary).insert(other) }
 }
 
 pub open spec fn c3() -> Config {

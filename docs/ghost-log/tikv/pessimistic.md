@@ -1,6 +1,6 @@
 # Pessimistic transactions (T4): survey, spec design, plan
 
-Status: T4a design, 2026-10-29. The pessimistic protocol is TiDB's default transaction mode (`tidb_txn_mode`
+Status: T4a done (spec, safety, ghost-log layer, composition), 2026-10-29; T4b next. The pessimistic protocol is TiDB's default transaction mode (`tidb_txn_mode`
 default `pessimistic`, TiDB v8.5.8 `pkg/sessionctx/vardef/tidb_vars.go`). New clusters also turn on fair locking
 (`tidb_pessimistic_txn_fair_locking`: the global default is `OFF`, but new installs set `ON`,
 `pkg/sessionctx/variable/sysvar.go`), under which TiKV acquires a pessimistic lock over a newer commit instead of
@@ -82,14 +82,69 @@ Changed actions:
   transaction obtains its commit timestamp after its prewrite, hence after the read (classic), or computes a
   minimum above every read served at the key (async, one-phase).
 
-Invariants: `write_conflict_free` and `lock_order` read the conflict point instead of the start; new well-formedness
-of `pess` and `cp` (a pessimistic lock's `for_update_ts` is its conflict point, at or above the start; a committed
-transaction's commit above each of its conflict points).
+Invariants: `write_conflict_free` and `lock_order` read the conflict point instead of the start (`cpt(s, t, k)`: the
+recorded one, or the start); `wf`'s lock clause admits a pessimistic lock on a lockable key that is not one of the
+transaction's keys. New well-formedness `pess_wf`:
+- a pessimistic lock is a lock with no minimum, its `for_update_ts` its owner's conflict point on the key, at or
+  above the start; and it is never on a key of a ticketed, unaborted transaction (every such key is prewritten:
+  `IssueCommit`'s guard, and nothing locks a prewritten key pessimistically);
+- a conflict point is a begun transaction's, at or above its start, on a lockable key;
+- an async minimum is above the conflict point of its lock (`PrewritePessimisticAsync`'s guard; an optimistic
+  async prewrite clears the point);
+- an unaborted transaction's ticket is above its conflict points on its keys (a commit's among them, `wf`).
+
+### 3.1 As verified (T4a)
+
+`model.rs`, `safety.rs`: `theorem_safety` over the extended spec; `step_pess` keeps `pess_wf`; the other step
+lemmas take the new actions (the pessimistic-lock facts they need: `lemma_no_pess` — a ticketed unaborted
+transaction holds no pessimistic lock on its keys; `lemma_ticket_above_cpt`; `lemma_cpt_above`).
+`corollary_optimistic` recovers the old statements for writers without a conflict point on the key: snapshot
+isolation's first-committer-wins, and a lock at or above every installed version at its start.
+`repeatable_snapshot` was split (`lemma_repeatable_core`, no invariant in context) for the resource limit.
+
+The ghost-log layer (`ghost_log.rs`) and the composition (`compose.rs`):
+- A store's projection gains `pess` (key -> `for_update_ts`) and `cp` ((txn, key) -> conflict point). A `Lock(k)`
+  set writes a lock record of a prewrite, which carries no conflict point (`cp[(t, k)]` cleared); a `Lock(k)`
+  removal takes the pessimistic mark with it, as it takes the minimum. Two new fields, `Pess(k)` and `Cp(t, k)`.
+- `TCfg.pessimistic`: the pessimistic transactions, a client's choice per transaction as `one_pc` (a request of
+  one carries a non-zero `for_update_ts`). Only they acquire; `store_ok` ties every pessimistic lock and conflict
+  point to one.
+- `IssueCommit`: a pessimistic transaction's commit request carries the claim `cp_ok` (every key prewritten, the
+  commit timestamp above the conflict points: the prewrite replies and the TSO's order over the `for_update_ts`
+  the client locked at), checked on the composed state. An optimistic transaction needs none: it holds no
+  pessimistic lock and has no conflict point (`store_ok`), and its ticket is above the clock, hence its start.
+- `CommitPrimary`, `ResolveCommit` keep their local guards: the spec's new "not a pessimistic lock" follows from
+  `pess_wf` on the composed state (a ticketed, or committed, transaction holds none on its keys).
+- Local guards of the new actions: `AcquirePessimistic` — `Prewrite`'s record checks on a lockable key of a
+  pessimistic transaction, the key free or the transaction's own pessimistic lock, every installed version at or
+  below the lock's `for_update_ts` (from the commit timestamps the records carry); on the primary, the transaction
+  neither aborted nor committed (so a fresh lock's minimum, the start's floor, is `lower[t]`).
+  `PrewritePessimisticAsync` — `PrewriteAsync`'s minimum clauses, above the lock's `for_update_ts`, and at least the
+  lock's own minimum: TiKV's prewrite inherits a pushed `min_commit_ts` (`prewrite.rs:526-528`) and the async
+  minimum is at least it (`:945`), so on the primary the push and the floor stay one.
+  `PessimisticRollback` — the transaction's own pessimistic lock, and not a pushed primary (below).
+- `FenceSecondary`'s local guard stays "not locked by the transaction": the fence over a pessimistic lock is the
+  spec's, certified when T4b ports `check_secondary_locks`'s pessimistic branch.
+- The ports: `single(cfg)` (the ports' configuration) now also says no transaction is pessimistic; the bridge reads
+  the absence of pessimistic locks and conflict points from it (`lock_order` at a lock is at its start;
+  `fallen_back`'s witness is not a pessimistic lock). T4b/T4c lift the clause.
+
+**Open for T4b: a pushed pessimistic primary, rolled back.** `check_txn_status` pushes a pessimistic primary
+lock's `min_commit_ts` (`check_txn_status.rs:189-205`, after `check_txn_status_from_pessimistic_primary_lock`
+returns nothing), and `pessimistic_rollback` deletes the lock with its push. A later lock of the same transaction on
+the primary carries the request's minimum, below the spec's `lower[t]`; the composition's "the primary's lock
+minimum is `lower[t]`" then fails. The spec itself is safe (a pessimistic lock blocks no read, and the transaction's
+commit timestamp is drawn after the push, hence above the pushing reader's timestamp), so this is bookkeeping: the
+ghost layer certifies `PessimisticRollback` of an unpushed primary only for now. TiDB does roll back a pushed
+pessimistic primary: the cleanup after a failed commit (the transaction is dead afterwards). T4b decides between
+relaxing `lock_min_ok` on the primary (the ticket's `lower_ok` at issue covers pushes made before it) and a host
+premise.
 
 ## 4. Plan
 
-- **T4a** the spec and its safety (`model.rs`, `safety.rs`), the old statements recovered as corollaries for
-  transactions without conflict points; then the ghost-log layer and the composition (`ghost_log.rs`, `compose.rs`).
+- **T4a** (done, §3.1) the spec and its safety (`model.rs`, `safety.rs`), the old statements recovered as
+  corollaries for transactions without conflict points; then the ghost-log layer and the composition
+  (`ghost_log.rs`, `compose.rs`).
 - **T4b** the code: port `acquire_pessimistic_lock` (action and command), `pessimistic_rollback`, the pessimistic
   branches of `prewrite` and of the abort-side commands; their certificates.
 - **T4c** the surface (the Couple with pessimistic lock records) and the hosts, harness scenarios.

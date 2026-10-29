@@ -15,9 +15,9 @@ verus! {
 
 pub open spec fn c4() -> Config {
     Map::empty()
-        .insert(1int, Intent { primary: 10, keys: Set::empty().insert(10).insert(12), data_keys: Set::empty().insert(10), initial_floor: 2, deletes: Set::empty() })
-        .insert(4int, Intent { primary: 10, keys: Set::empty().insert(10), data_keys: Set::empty().insert(10), initial_floor: 5, deletes: Set::empty().insert(10) })
-        .insert(8int, Intent { primary: 11, keys: Set::empty().insert(11).insert(10), data_keys: Set::empty().insert(11).insert(10), initial_floor: 9, deletes: Set::empty() })
+        .insert(1int, Intent { primary: 10, keys: Set::empty().insert(10).insert(12), data_keys: Set::empty().insert(10), initial_floor: 2, deletes: Set::empty(), lockable: Set::empty().insert(10).insert(12) })
+        .insert(4int, Intent { primary: 10, keys: Set::empty().insert(10), data_keys: Set::empty().insert(10), initial_floor: 5, deletes: Set::empty().insert(10), lockable: Set::empty().insert(10) })
+        .insert(8int, Intent { primary: 11, keys: Set::empty().insert(11).insert(10), data_keys: Set::empty().insert(11).insert(10), initial_floor: 9, deletes: Set::empty(), lockable: Set::empty().insert(11).insert(10) })
 }
 
 pub proof fn lemma_c4_ok()

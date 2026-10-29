@@ -213,7 +213,7 @@ pub proof fn theorem_report_protects(inst: Instance, i: int, now_r: int, cfg: Cl
 pub proof fn theorem_lapse_witness()
     ensures ({
         let cfg = ClientCfg { life_time: 600_000, max_wait_time: 86_400_000, schema_lease: 45_000 };
-        let c: Config = Map::empty().insert(1000int, Intent { primary: 1, keys: Set::empty().insert(1), data_keys: Set::empty().insert(1), initial_floor: 1001, deletes: Set::empty() });
+        let c: Config = Map::empty().insert(1000int, Intent { primary: 1, keys: Set::empty().insert(1), data_keys: Set::empty().insert(1), initial_floor: 1001, deletes: Set::empty(), lockable: Set::empty().insert(1) });
         let a0 = Instance { txns: Set::empty().insert(1000), session_held: true, schema_ver: 7,
             validator: Validator { started: true, restart_ver: 0, latest_ver: 7, latest_expire: 1_045_000 } };
         // A reports at 1_000_500 while its session holds: the entry is `t`
@@ -242,7 +242,7 @@ pub proof fn theorem_lapse_witness()
     }),
 {
     let cfg = ClientCfg { life_time: 600_000, max_wait_time: 86_400_000, schema_lease: 45_000 };
-    let c: Config = Map::empty().insert(1000int, Intent { primary: 1, keys: Set::empty().insert(1), data_keys: Set::empty().insert(1), initial_floor: 1001, deletes: Set::empty() });
+    let c: Config = Map::empty().insert(1000int, Intent { primary: 1, keys: Set::empty().insert(1), data_keys: Set::empty().insert(1), initial_floor: 1001, deletes: Set::empty(), lockable: Set::empty().insert(1) });
     let a0 = Instance { txns: Set::empty().insert(1000), session_held: true, schema_ver: 7,
         validator: Validator { started: true, restart_ver: 0, latest_ver: 7, latest_expire: 1_045_000 } };
     assert(reports(a0, 1_000_500, cfg, 1000)) by {
