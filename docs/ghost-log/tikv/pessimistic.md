@@ -1,0 +1,170 @@
+# Pessimistic transactions (T4): survey, spec design, plan
+
+Status: T4a design, 2026-10-29. The pessimistic protocol is TiDB's default transaction mode (`tidb_txn_mode`
+default `pessimistic`, TiDB v8.5.8 `pkg/sessionctx/vardef/tidb_vars.go`). New clusters also turn on fair locking
+(`tidb_pessimistic_txn_fair_locking`: the global default is `OFF`, but new installs set `ON`,
+`pkg/sessionctx/variable/sysvar.go`), under which TiKV acquires a pessimistic lock over a newer commit instead of
+failing (`allow_lock_with_conflict`). Everything verified so far (classic 2PC, async commit, one-phase commit, GC) is
+the optimistic protocol.
+
+## 1. What changes
+
+The optimistic protocol is snapshot isolation by validation at commit: a prewrite fails on a commit above the
+transaction's start (`WriteConflict`), so two committed transactions writing a key never overlap
+(`write_conflict_free`: one commits at or below the other's start). The pessimistic protocol locks keys during
+execution, at a fresh timestamp `for_update_ts`, and checks write conflicts against it, not against the start: a
+transaction may write a key that another transaction committed after its start, provided it locked the key after
+that commit. Its DML reads the key at `for_update_ts` under the lock (a current read); plain reads stay snapshot
+reads at the start. This is InnoDB's repeatable read, not multi-version two-phase locking: reads take no locks, and
+the protocol is not serializable.
+
+## 2. The safety property
+
+Every committed write of transaction `t` at key `k` has a *conflict point* `cp(t, k)`: the `for_update_ts` at which
+`t` held `k` locked from then until its commit (raised to the conflicting commit under fair locking), or `t`'s start
+for an optimistic write. The write-conflict rule becomes
+
+    committed t != u, both writing k  ==>  commit(t) <= cp(u, k)  or  commit(u) <= cp(t, k)
+
+which is `write_conflict_free` when every conflict point is the start. With the current read at `cp(t, k)`, it is
+the absence of lost updates: the value `t` overwrites is the one it read. Snapshot reads keep their property
+(`snapshot_safe`) unchanged.
+
+## 3. Spec design (a conservative extension of `src/protocol/TiKV/model.rs`)
+
+One spec for both protocols (the user's decision, 2026-10-29): the store holds both kinds of locks and the
+resolvers, GC and reads see both, so the interactions are where the bugs would be. The extension is conservative:
+the new state is empty initially, the old actions keep their guards and effects but where a pessimistic lock is
+concerned, and for transactions that never lock pessimistically the old statements hold as before.
+
+State:
+- `pess: Map<int, int>` — key -> the `for_update_ts` of the pessimistic lock standing there (present iff the lock
+  at the key is a pessimistic one; the lock's owner is `locks[k]` as for any lock).
+- `cp: Map<(int, int), int>` — (transaction, key) -> the conflict point of the transaction's lock on the key, kept
+  after the commit (a history field, as `installed`); absent means the start.
+
+Config: `Intent.lockable` — the keys a transaction may lock pessimistically, a superset of `keys`: a statement may
+lock a key and the transaction then not write it (a stale pessimistic lock, removed by the client's pessimistic
+rollback or by a resolver after the commit, §5.4).
+
+New actions:
+- `AcquirePessimistic { txn, key, fut }` — the guard `prewrite_ok`'s with the conflict check at `fut` (every
+  installed version at or below `fut`), `fut >= txn`, and the key unlocked or the transaction's own pessimistic lock
+  (a re-lock, `fut` raised). Effect: the lock, `pess[key]`, `cp[(txn, key)]`.
+- `PrewritePessimistic { txn, key }` — the transaction's own pessimistic lock becomes a prewrite lock.
+- `PrewritePessimisticAsync { txn, key, min }` — the same with a minimum above the conflict point and every read
+  served at the key (the async fence).
+- `PessimisticRollback { txn, key }` — the transaction's own pessimistic lock removed, no record: the client's
+  `PessimisticRollback`, and `Commit` / `ResolveLock` (committed) / `CheckTxnStatus` with `resolving_pessimistic_lock`
+  meeting a pessimistic lock (each deletes it with no record, §5.4).
+
+A prewrite whose pessimistic lock is missing and is amended (`DoPessimisticCheck`, §5.2: no record at or above the
+start) is certified as `AcquirePessimistic` at the start followed by `PrewritePessimistic`: the two guards are the
+checks TiKV makes on that path, so the spec needs no conflict-point prewrite of its own. `DoConstraintCheck` is the
+optimistic prewrite (a record above the start is a conflict). `SkipPessimisticCheck` (TiDB's non-unique index keys)
+makes no conflict check at all outside a retry (§5.2): its key's conflicts are the row key's, which the transaction
+locked — a covering relation of TiDB's, not of the store. First cut: out of the gate; then `Intent.covered` (an
+unchecked key and the checked key covering it) as a client contract, and a prewrite without a conflict check.
+
+Changed actions:
+- `IssueCommit` — every lock of the transaction on its keys prewritten (no `pess`), the ticket above every conflict
+  point.
+- `CommitPrimary`, `ResolveCommit` — the lock prewritten (a pessimistic lock is never committed: §5.4).
+- `AbortPrimary`, `ResolveAbort` — the pessimistic lock goes with the lock; the rollback record as for a prewrite
+  lock (protected at the primary, §5.4).
+- `FenceSecondary` — also over the transaction's own pessimistic lock, which goes (`check_secondary_locks` writes a
+  protected rollback over it, §5.4).
+- Async and one-phase prewrites of a pessimistic key: the minimum above the conflict point. TiKV computes it from the
+  request's `for_update_ts` (§5.2), so the request's must be at least every conflict point of the transaction — a
+  client contract TiDB keeps by retrying a statement that locked a key with conflict (`txn_driver.go:407-424` turns a
+  lock-with-conflict into `WriteConflict`; the retry re-locks at a fresh TSO timestamp).
+- `readable` — a pessimistic lock does not block a read (`check_ts_conflict`): sound because the lock's
+  transaction obtains its commit timestamp after its prewrite, hence after the read (classic), or computes a
+  minimum above every read served at the key (async, one-phase).
+
+Invariants: `write_conflict_free` and `lock_order` read the conflict point instead of the start; new well-formedness
+of `pess` and `cp` (a pessimistic lock's `for_update_ts` is its conflict point, at or above the start; a committed
+transaction's commit above each of its conflict points).
+
+## 4. Plan
+
+- **T4a** the spec and its safety (`model.rs`, `safety.rs`), the old statements recovered as corollaries for
+  transactions without conflict points; then the ghost-log layer and the composition (`ghost_log.rs`, `compose.rs`).
+- **T4b** the code: port `acquire_pessimistic_lock` (action and command), `pessimistic_rollback`, the pessimistic
+  branches of `prewrite` and of the abort-side commands; their certificates.
+- **T4c** the surface (the Couple with pessimistic lock records) and the hosts, harness scenarios.
+- **T4d** pessimistic one-phase commit.
+- Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
+  acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
+  first cut takes `pessimistic-txn.pipelined = false` (every pessimistic lock in CF_LOCK, through Raft) and models the
+  table afterwards. Shared locks are out (they are a separate type, excluded by the gate).
+
+## 5. Survey of TiKV's behaviour (`third_party/tikv`, v8.5.8 `a1fdd6a`, non-test code)
+
+### 5.1 Acquire (`src/storage/txn/actions/acquire_pessimistic_lock.rs`)
+
+- Another transaction's lock: `KeyIsLocked` (`:373-375`); the transaction's own prewrite lock: `LockTypeNotMatch`
+  (`:376-383`); its own pessimistic lock: no conflict check, rewritten only if the request's `for_update_ts` is larger
+  (`:388-453`).
+- No lock: the newest record of any type is compared with the request's `for_update_ts` (`:171-194`): above it,
+  `WriteConflict{PessimisticRetry}`, or under `allow_lock_with_conflict` the lock with `for_update_ts := that
+  commit_ts` (`is_locked_with_conflict`, result `LockedWithConflict`). Then the transaction's own rollback at its
+  start: `PessimisticLockRolledBack` (`:199-226`); `should_not_exist`: `AlreadyExist` (`:229-244`).
+- `need_value` / `should_not_exist` / `need_check_existence` push `max_ts` to the request's `for_update_ts`
+  (`:78-82`). The command clears the batch on `KeyIsLocked` and waits (`commands/acquire_pessimistic_lock.rs`); a
+  legacy waiter gets `WriteConflict` on wake-up, a force-lock waiter is re-run (`AcquirePessimisticLockResumed`).
+
+### 5.2 Prewrite of a pessimistic transaction (`src/storage/txn/actions/prewrite.rs`)
+
+The request is pessimistic iff its `for_update_ts != 0`.
+- `DoPessimisticCheck`: another transaction's lock, `PessimisticLockNotFound{LockTsMismatch}` (`:445-455`); a missing
+  lock is amended (`amend_pessimistic_lock`, `:985-1036`) — it fails on any record at or above the *start*, and does
+  not re-check `should_not_exist`.
+- `SkipPessimisticCheck`: no newer-version check unless `is_retry_request` (then a non-rollback record above
+  `for_update_ts` is `PessimisticLockNotFound{NonLockKeyConflict}`, `:594-631`).
+- `DoConstraintCheck`: a record above the start is `WriteConflict{LazyUniquenessCheck}`.
+- `for_update_ts_constraints`: the lock's `for_update_ts` must equal the expected one (`:477`; the request's doc says
+  "not greater than").
+- Conversion: the pessimistic lock overwritten by the prewrite lock, `for_update_ts := max(request, lock)`
+  (`:650-770`). One-phase: the pending tuple's third field marks a converted pessimistic lock, which
+  `handle_1pc_locks` deletes. Async: `min_commit_ts = max(max_ts, start, request for_update_ts) + 1` (`:662-667`).
+
+### 5.3 `PessimisticRollback` (`commands/pessimistic_rollback.rs`)
+
+Deletes the transaction's own pessimistic lock iff `lock.for_update_ts <= request for_update_ts`; no record.
+
+### 5.4 The other commands on a pessimistic lock
+
+- `Commit`, one-phase commit, `ResolveLock` (committed): delete it, no write record (`actions/commit.rs:95-129`; the
+  `min_commit_ts` check runs first, so removing a leftover lock can fail with `CommitTsExpired`).
+- `Cleanup`, `Rollback`, `ResolveLock` (rolled back): `rollback_lock` writes a Rollback, protected iff the key is the
+  primary (`actions/check_txn_status.rs:299-357`).
+- `CheckSecondaryLocks`: a protected Rollback over it (`commands/check_secondary_locks.rs`).
+- `CheckTxnStatus` on an expired pessimistic primary: with `resolving_pessimistic_lock` only the unlock
+  (`TxnStatus::PessimisticRollBack`), otherwise a protected Rollback (`TtlExpire`); a stale lock-with-conflict primary
+  of a decided transaction is just unlocked.
+
+### 5.5 Reads
+
+A pessimistic lock never blocks a read (`Lock::check_ts_conflict`, `components/txn_types/src/lock.rs`); the point
+getter reads CF_LOCK; the concurrency manager's memory lock table never holds a pessimistic lock.
+
+### 5.6 In-memory and pipelined locks
+
+`pessimistic-txn.pipelined = true` and `in-memory = true` by default (`src/server/lock_manager/config.rs:22-74`):
+the lock is a `Modify::PessimisticLock` kept in the region leader's `PeerPessimisticLocks` table with no Raft write,
+read live by `load_lock` before CF_LOCK; cleared on step-down and flashback, proposed best-effort before a leader
+transfer and before a merge, moved on split. Without in-memory mode it is a CF_LOCK put through Raft (pipelined:
+replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks` prefers the stored copy.
+
+### 5.7 Candidates for later (reachability not established)
+
+- **P-1** `rollback_lock` panics when the transaction's own commit record exists (`check_txn_status.rs:311-322`). Under
+  `allow_lock_with_conflict`, an acquire that arrives after the transaction committed the key is granted (the commit is
+  above the request's `for_update_ts`; no check that the newest record is the transaction's own), leaving a stale
+  pessimistic lock over the transaction's own commit. `CheckTxnStatus` and `CheckSecondaryLocks` special-case such a
+  lock; `cleanup` does not, so a `Cleanup` / `Rollback` / `ResolveLock` (rolled back) of the committed transaction on
+  that key panics. A resolver does not roll back a committed transaction; a client that misjudges its commit (T-2)
+  does. The spec's `AcquirePessimistic` excludes a key the transaction installed, so the acquire's certificate will
+  fail exactly here.
+- **P-2** `zip(pessimistic_actions)` drops mutations when the action list is shorter (`commands/mod.rs:188-194`).
