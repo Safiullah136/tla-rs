@@ -431,4 +431,59 @@ pub proof fn lemma_grows_concat(l0: Seq<Entry>, l1: Seq<Entry>, l2: Seq<Entry>, 
     }
 }
 
+/// [N10-3] An application call's I/O on the network: its records consume no segment and send none.
+#[verifier::opaque]
+pub open spec fn app_recs(l0: Seq<Entry>, l1: Seq<Entry>) -> bool {
+    exists|rs: Seq<Rec>| #[trigger] grows_by(l0, l1, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty()
+}
+
+/// A run that neither receives nor sends sends nothing.
+proof fn lemma_rec_sends_none(rs: Seq<Rec>)
+    requires forall|i: int| 0 <= i < rs.len() ==> (#[trigger] rs[i]).sent is None,
+    ensures rec_sends(rs) == Seq::<Segment>::empty(),
+    decreases rs.len(),
+{
+    if rs.len() > 0 {
+        assert forall|i: int| 0 <= i < rs.drop_first().len() implies (#[trigger] rs.drop_first()[i]).sent is None by {
+            assert(rs.drop_first()[i] == rs[i + 1]);
+        }
+        lemma_rec_sends_none(rs.drop_first());
+        assert(rs[0].sent is None);
+        assert(rec_sends(rs) =~= Seq::<Segment>::empty());
+    }
+}
+
+/// A call that records nothing has no network I/O.
+pub proof fn lemma_app_none(l0: Seq<Entry>)
+    ensures app_recs(l0, l0),
+{
+    reveal(app_recs);
+    lemma_grows_nil(l0);
+}
+
+/// A call that records a run with no receptions and no sends has no network I/O.
+pub proof fn lemma_app_recs(l0: Seq<Entry>, rs: Seq<Rec>)
+    requires forall|i: int| 0 <= i < rs.len() ==> (#[trigger] rs[i]).recv is None && rs[i].sent is None,
+    ensures app_recs(l0, l0 + entries_of(rs)), grows_by(l0, l0 + entries_of(rs), rs),
+{
+    reveal(app_recs);
+    lemma_rec_sends_none(rs);
+    assert(no_recv(rs));
+    assert(grows_by(l0, l0 + entries_of(rs), rs));
+}
+
+/// A call that records one such segment.
+pub proof fn lemma_app_one(l0: Seq<Entry>, x: Rec)
+    requires x.recv is None, x.sent is None,
+    ensures app_recs(l0, l0 + rec_entries(x)), grows_by(l0, l0 + rec_entries(x), seq![x]),
+{
+    let one = seq![x];
+    assert(one.drop_first() =~= Seq::<Rec>::empty());
+    assert(one[0] == x);
+    assert(entries_of(one.drop_first()) == Seq::<Entry>::empty());
+    assert(rec_entries(x) + Seq::<Entry>::empty() =~= rec_entries(x));
+    assert(entries_of(one) =~= rec_entries(x));
+    lemma_app_recs(l0, one);
+}
+
 } // verus!

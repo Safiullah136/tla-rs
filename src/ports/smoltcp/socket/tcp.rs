@@ -36,7 +36,7 @@ use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_o
 use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat, Entry, replay, log_inv, last_now, lemma_push,
     lemma_push_chain, lemma_replay_concat, lemma_empty_log, rec_entries, entries_of}; // [N10-2] the log on the shared core
 use crate::protocol::Tcp::ghost_log::{grows_by, rec_sends, sent_seq, no_recv, consumes_seg, lemma_grows_nil, lemma_grows_push,
-    lemma_grows_concat, lemma_replay_rec, lemma_rec_sends_concat}; // [N10-3] what a call's records say about its I/O
+    lemma_grows_concat, lemma_replay_rec, lemma_rec_sends_concat, app_recs, lemma_app_none, lemma_app_recs, lemma_app_one}; // [N10-3] what a call's records say about its I/O
 use crate::ports::smoltcp::socket::{WireSeg, wire_of}; // [N10-3]
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
@@ -1191,6 +1191,13 @@ impl<'a> Socket<'a> {
     }
 
     /// [N3] The run `open_recs` is a chain from the current endpoint, when the socket is not open.
+    /// [N10-3] Opening records nothing that receives or sends.
+    proof fn lemma_open_recs_quiet(&self, step: Step, open: Open)
+        ensures forall|i: int| 0 <= i < self.open_recs(step, open).len() ==>
+            (#[trigger] self.open_recs(step, open)[i]).recv is None && self.open_recs(step, open)[i].sent is None,
+    {
+    }
+
     proof fn lemma_open_recs(&self, step: Step, open: Open)
         requires self.coupled(), self.state == State::Closed || self.state == State::TimeWait,
             step == Step::Listen || step == Step::Connect, step == Step::Listen <==> open == Open::Listen,
@@ -3100,6 +3107,7 @@ impl<'a> Socket<'a> {
     pub fn set_tsval_generator(&mut self, generator: Option<TcpTimestampGenerator>)
         requires old(self).wf(), // [N2]
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         self.tsval_generator = generator;
@@ -3133,6 +3141,7 @@ impl<'a> Socket<'a> {
     pub fn set_congestion_control(&mut self, congestion_control: CongestionControl)
         requires old(self).wf(), // [N2]
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         use congestion::*;
@@ -3243,6 +3252,7 @@ impl<'a> Socket<'a> {
     pub fn pause_synack(&mut self, pause: bool)
         requires old(self).wf(), // [N2]
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         self.synack_paused = pause;
@@ -3309,6 +3319,7 @@ impl<'a> Socket<'a> {
     pub fn set_timeout(&mut self, duration: Option<Duration>)
         requires old(self).wf(), opt_duration_ok(duration), // [N2, NG-config] failure-log.md #2
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         self.timeout = duration
@@ -3320,6 +3331,7 @@ impl<'a> Socket<'a> {
     pub fn set_ack_delay(&mut self, duration: Option<Duration>)
         requires old(self).wf(), opt_duration_ok(duration), // [N2, NG-config] failure-log.md #2
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         self.ack_delay = duration
@@ -3344,6 +3356,7 @@ impl<'a> Socket<'a> {
     pub fn set_min_rto(&mut self, duration: Duration)
         requires old(self).wf(), // [N2]
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         self.rtte.min_rto = rto_millis(duration);
@@ -3362,6 +3375,7 @@ impl<'a> Socket<'a> {
     pub fn set_initial_rto(&mut self, duration: Duration)
         requires old(self).wf(), // [N2]
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         let initial_rto = rto_millis(duration);
@@ -3386,6 +3400,7 @@ impl<'a> Socket<'a> {
     pub fn set_nagle_enabled(&mut self, enabled: bool)
         requires old(self).wf(), // [N2]
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         self.nagle = enabled
@@ -3413,6 +3428,7 @@ impl<'a> Socket<'a> {
     pub fn set_keep_alive(&mut self, interval: Option<Duration>)
         requires old(self).wf(), opt_duration_ok(interval), // [N2, NG-config] failure-log.md #2
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         self.keep_alive = interval;
@@ -3444,6 +3460,7 @@ impl<'a> Socket<'a> {
     pub fn set_hop_limit(&mut self, hop_limit: Option<u8>)
         requires old(self).wf(), hop_limit != Some(0u8), // [N2] the original panics on a hop limit of 0
         ensures old(self).coupled() ==> self.coupled(), // [N3] (no field the coupling reads)
+            self.ghost_log() == old(self).ghost_log(), // [N10-3] no records
             self.wf(),
     {
         // A host MUST NOT send a datagram with a hop limit value of 0
@@ -3529,7 +3546,10 @@ impl<'a> Socket<'a> {
         T: Into<IpListenEndpoint>,
         requires old(self).wf(), call_requires(T::into, (local_endpoint,)), old(self).coupled(), // [N2], [N3]
         ensures self.wf(), self.coupled(),
+            app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        proof { lemma_app_none(l0); }
         let local_endpoint = local_endpoint.into();
         if local_endpoint.port == 0 {
             return Err(ListenError::Unaddressable);
@@ -3557,6 +3577,7 @@ impl<'a> Socket<'a> {
         self.set_state(State::Listen);
         proof { old(self).lemma_open_recs(Step::Listen, Open::Listen); }
         self.log_steps(Ghost(old(self).open_recs(Step::Listen, Open::Listen))); // [N3] ⇒ (Abort,) Listen
+        proof { old(self).lemma_open_recs_quiet(Step::Listen, Open::Listen); lemma_app_recs(l0, old(self).open_recs(Step::Listen, Open::Listen)); } // [N10-3]
         Ok(())
     }
 
@@ -3611,7 +3632,11 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), ctx_ok(old(cx)), old(self).coupled(), // [N2], [N3]
             call_requires(T::into, (remote_endpoint,)), call_requires(U::into, (local_endpoint,)),
         ensures self.wf(), ctx_ok(cx), self.coupled(),
+            app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            cx.wire@ == old(cx).wire@, // [N10-3] nothing on the wire (the SYN leaves in `dispatch`)
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        proof { lemma_app_none(l0); }
         let remote_endpoint: IpEndpoint = remote_endpoint.into();
         let local_endpoint: IpListenEndpoint = local_endpoint.into();
 
@@ -3658,6 +3683,7 @@ impl<'a> Socket<'a> {
         self.gh.iss = Ghost(seq.0 as int); // [N3] the ISS is the spec's offset 0
         proof { old(self).lemma_open_recs(Step::Connect, Open::Active); crate::protocol::Tcp::view::lemma_wrapm_id(seq.0 as int); }
         self.log_steps(Ghost(old(self).open_recs(Step::Connect, Open::Active))); // [N3] ⇒ (Abort,) Connect
+        proof { old(self).lemma_open_recs_quiet(Step::Connect, Open::Active); lemma_app_recs(l0, old(self).open_recs(Step::Connect, Open::Active)); } // [N10-3]
         Ok(())
     }
 
@@ -3670,7 +3696,7 @@ impl<'a> Socket<'a> {
     #[cfg(not(test))]
     fn random_seq_no(cx: &mut Context) -> TcpSeqNumber
         requires ctx_ok(old(cx)), // [N2]
-        ensures ctx_ok(cx),
+        ensures ctx_ok(cx), cx.wire@ == old(cx).wire@, // [N10-3]
     {
         TcpSeqNumber(cx.rand().rand_u32() as i32)
     }
@@ -3683,17 +3709,20 @@ impl<'a> Socket<'a> {
     pub fn close(&mut self)
         requires old(self).wf(), old(self).coupled(), // [N2], [N3]
         ensures self.wf(), self.coupled(),
+            app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        proof { lemma_app_none(l0); }
         match self.state {
             // In the LISTEN state there is no established connection.
-            State::Listen => { self.set_state(State::Closed); self.log_step(Ghost(old(self).abort_rec())); } // [N3] ⇒ Abort
+            State::Listen => { self.set_state(State::Closed); self.log_step(Ghost(old(self).abort_rec())); proof { lemma_app_one(l0, old(self).abort_rec()); } } // [N3] ⇒ Abort
             // In the SYN-SENT state the remote endpoint is not yet synchronized and, upon
             // receiving an RST, will abort the connection.
-            State::SynSent => { self.set_state(State::Closed); self.log_step(Ghost(old(self).abort_rec())); } // [N3] ⇒ Abort
+            State::SynSent => { self.set_state(State::Closed); self.log_step(Ghost(old(self).abort_rec())); proof { lemma_app_one(l0, old(self).abort_rec()); } } // [N3] ⇒ Abort
             // In the SYN-RECEIVED, ESTABLISHED and CLOSE-WAIT states the transmit half
             // of the connection is open, and needs to be explicitly closed with a FIN.
-            State::SynReceived | State::Established => { self.set_state(State::FinWait1); self.log_step(Ghost(old(self).close_rec())); } // [N3] ⇒ Close
-            State::CloseWait => { self.set_state(State::LastAck); self.log_step(Ghost(old(self).close_rec())); } // [N3] ⇒ Close
+            State::SynReceived | State::Established => { self.set_state(State::FinWait1); self.log_step(Ghost(old(self).close_rec())); proof { lemma_app_one(l0, old(self).close_rec()); } } // [N3] ⇒ Close
+            State::CloseWait => { self.set_state(State::LastAck); self.log_step(Ghost(old(self).close_rec())); proof { lemma_app_one(l0, old(self).close_rec()); } } // [N3] ⇒ Close
             // In the FIN-WAIT-1, FIN-WAIT-2, CLOSING, LAST-ACK, TIME-WAIT and CLOSED states,
             // the transmit half of the connection is already closed, and no further
             // action is needed.
@@ -3716,9 +3745,13 @@ impl<'a> Socket<'a> {
     pub fn abort(&mut self)
         requires old(self).wf(), old(self).coupled(), // [N2], [N3]
         ensures self.wf(), self.coupled(),
+            app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        proof { lemma_app_none(l0); }
         self.set_state(State::Closed);
         self.log_step(Ghost(old(self).abort_rec())); // [N3] ⇒ Abort
+        proof { lemma_app_one(l0, old(self).abort_rec()); } // [N10-3]
     }
 
     /// Return whether the socket is passively listening for incoming connections.
@@ -3923,10 +3956,16 @@ impl<'a> Socket<'a> {
     /// by the amount of free space in the transmit buffer; down to zero.
     ///
     /// See also [send](#method.send).
-    pub fn send_slice(&mut self, data: &[u8]) -> Result<usize, SendError>
+    pub fn send_slice(&mut self, data: &[u8]) -> (r: Result<usize, SendError>) // [N10-3] the result named, for the contract
         requires old(self).wf(), old(self).coupled(), // [N2], [N3]
         ensures self.wf(), self.coupled(),
+            app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            // [N10-3] the application's input: the record is the `Write` of the bytes taken
+            r matches Ok(n) ==> exists|w: Rec| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), seq![w])
+                && w.step == (Step::Write { bytes: data@.subrange(0, n as int) }),
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        proof { lemma_app_none(l0); }
         // [port, T3] The original passes `send_impl` the closure
         // `|tx_buffer| { let size = tx_buffer.enqueue_slice(data); (size, size) }`. `send_impl` lends
         // the transmit buffer to its closure for the socket's whole borrow, after which the proof
@@ -3961,6 +4000,10 @@ impl<'a> Socket<'a> {
             crate::protocol::Tcp::view::lemma_unacked_write(old(self).ep(), data@.subrange(0, size as int));
         }
         self.log_step(Ghost(old(self).write_rec(data@.subrange(0, size as int)))); // [N3] ⇒ Write
+        proof { // [N10-3]
+            lemma_app_one(l0, old(self).write_rec(data@.subrange(0, size as int)));
+            assert(grows_by(old(self).ghost_log(), self.ghost_log(), seq![old(self).write_rec(data@.subrange(0, size as int))]));
+        }
         Ok(size)
     }
 
@@ -4046,7 +4089,13 @@ impl<'a> Socket<'a> {
         requires old(self).wf(), old(self).coupled(), // [N2], [N3]
         ensures self.wf(), self.coupled(),
             r matches Ok(n) ==> data@.subrange(0, n as int) == range(old(self).ep().rcvd, old(self).ep().consumed, n as nat), // [N3]
+            app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
+            // [N10-3] the application's output: the record is the `Read` of the bytes handed out
+            r matches Ok(n) ==> exists|w: Rec| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), seq![w])
+                && w.step == (Step::Read { n: n as nat, bytes: data@.subrange(0, n as int) }),
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        proof { lemma_app_none(l0); }
         // [port, T3] The original passes `recv_impl` a closure that dequeues into the captured
         // `&mut data`, which a Verus closure may not capture mutably; `recv_impl`'s body with that
         // closure inlined (its `cfg(verbose)` trace omitted, as it is compiled out).
@@ -4067,6 +4116,12 @@ impl<'a> Socket<'a> {
             }
         }
         self.log_step(Ghost(old(self).read_rec(size as nat))); // [N3] ⇒ Read
+        proof { // [N10-3]
+            lemma_app_one(l0, old(self).read_rec(size as nat));
+            assert(grows_by(old(self).ghost_log(), self.ghost_log(), seq![old(self).read_rec(size as nat)]));
+            assert(data@.subrange(0, size as int) =~= range(old(self).ep().rcvd, old(self).ep().consumed, size as nat));
+            assert(old(self).read_rec(size as nat).step == (Step::Read { n: size as nat, bytes: data@.subrange(0, size as int) }));
+        }
         Ok(size)
     }
 
