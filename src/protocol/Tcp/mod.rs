@@ -7,5 +7,6 @@ pub mod robust;
 pub mod dist;
 pub mod stream;
 pub mod ghost_log;
+pub mod glog; // [N10-1] the endpoint log on the shared core
 pub mod view;
 pub mod compose;
