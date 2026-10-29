@@ -171,7 +171,24 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
     re-lock (which writes the request's minimum) or pessimistic rollback loses the push. Tying the record's minimum to
     `lower[t]` would have needed `PushMin` to only raise, a per-transaction lag clause in `lock_min_ok`, and new
     port facts about `pushed`; the decision above needs none.
-- **T4c** the surface (the Couple with pessimistic lock records) and the hosts, harness scenarios.
+- **T4b-1** (done) the action and the three commands seeded and wired. **T4b-2** (done) the action in `verus!`,
+  verified against `acquire_step` (port-audit §4.79).
+- **T4b-3** the surface for pessimistic records, then the certificates:
+  1. the engine's `Modify::PessimisticLock(k, pl)`: a CF_LOCK put of `pl.into_lock()`'s bytes (`apply_modify`,
+     `concerns`; the harness's engine the same; pipelined locks are not taken);
+  2. `view_ok` admits pessimistic records (`for_update_ts` at or above the start, not async, no secondaries) and a
+     prewrite record's `for_update_ts` (a converted lock keeps the larger of the request's and the lock's);
+  3. the Couple: `pess[k]` present iff the record is pessimistic, with its `for_update_ts`, which is `cp[(t, k)]`;
+     a pessimistic record's `lock_min` is the start's floor (its own minimum unconstrained, §4 decision); the
+     client contract on a lock's kind (data or not) for prewrite records only;
+  4. `store_facts`: every installed version at a pessimistically locked key is at or below the lock's
+     `for_update_ts` (`lock_order` at the conflict point), which the re-lock's certificate reads;
+  5. the acquire's certificate (`acquire_step` to `AcquirePessimistic`) and the pessimistic rollback's.
+- **T4c** every existing command under the widened `view_ok` (the paths of §5.4 become live: the point getter lets a
+  pessimistic lock through; the prewrite's pessimistic branches, `PrewritePessimistic(Async)` and the amend; commit and
+  resolve deleting a stale pessimistic lock, `PessimisticRollback`; cleanup / rollback / check over a pessimistic lock,
+  `AbortPrimary` / `ResolveAbort`, the check's push a stutter; `check_secondary_locks`' fence over one, which widens
+  `FenceSecondary`'s local guard), then the hosts and harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
