@@ -289,6 +289,17 @@ impl vstd::std_specs::cmp::OrdSpecImpl for Duration {
     }
 }
 
+// [T7] The derived `PartialOrd`, the same order as `Ord` above (trusted, as `Instant`'s). Since Verus
+// 0.2026.10.18, vstd's `Ord::min` / `Ord::max` specify the result only when both specs are given and agree.
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Duration {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Duration) -> Option<core::cmp::Ordering> {
+        if self.micros < other.micros { Some(core::cmp::Ordering::Less) }
+        else if self.micros == other.micros { Some(core::cmp::Ordering::Equal) }
+        else { Some(core::cmp::Ordering::Greater) }
+    }
+}
+
 impl Duration {
     pub exec const ZERO: Duration ensures Self::ZERO.micros == 0 { Duration::from_micros(0) } // [port, T3]
     /// The longest possible duration we can encode.

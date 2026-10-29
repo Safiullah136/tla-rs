@@ -169,7 +169,9 @@ socket's caller (`process`, through `write_unallocated`) has to establish from i
   (`requires`/`ensures`, added lines).
 - **T7.** `i32::unsigned_abs`, `u32::div_ceil`. `Duration`'s derived `Ord` gets an `OrdSpecImpl`
   ordering by `micros`. Verus does not check a spec impl against a derived impl, so this one is
-  trusted. It is the obvious one for a one-field struct.
+  trusted. It is the obvious one for a one-field struct. [2026-10-29] Verus 0.2026.10.18's `Ord::min` /
+  `Ord::max` specify the result only when the `PartialOrd` spec is given too and agrees, so `Duration`
+  also gets a `PartialOrdSpecImpl`, the same order.
 
 ### 5.6 Ledger, part 5 (2026-10-08): the socket's invariant, constructor, setters, accessors
 
@@ -467,7 +469,8 @@ No assembler obligation failed on the code: nothing is added to the failure log.
 - **T3, `add_then_remove_front`**: `Ok(self.remove_front())` names the call (`let r = ..; Ok(r)`), so
   that the proof can relate the two states.
 - **T7**:
-  - `Option<&T>::copied`, used by `add`'s shift.
+  - `Option<&T>::copied`, used by `add`'s shift (vstd's own since Verus 0.2026.10.18; the port's copy
+    was removed at the merge of `main`, 2026-10-29).
   - `[T]::fill`, used by `clear`. Its elements are `cloned` from the value, which for the `Copy`
     `Contig` is the value.
 

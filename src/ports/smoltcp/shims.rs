@@ -425,15 +425,10 @@ pub mod std_specs {
         ensures x == (match r { Ok(v) => v, Err(_) => d }),
     ;
 
-    /// `cmp::min`: the first argument unless the second is smaller.
-    pub assume_specification<T: core::cmp::Ord>[ core::cmp::min::<T> ](v1: T, v2: T) -> (r: T)
-        ensures T::obeys_cmp_spec() ==> r == (if v2.cmp_spec(&v1) == core::cmp::Ordering::Less { v2 } else { v1 }),
-    ;
+    // `cmp::min` and `cmp::max`: one crate-wide specification, in `ports/openraft/shims/verus_glue.rs` (the same
+    // result for a total order, plus `r == a || r == b`); an `assume_specification` cannot be stated twice.
 
-    /// `Option<&T>::copied` (assembler `add`).
-    pub assume_specification<'a, T: Copy>[ Option::<&'a T>::copied ](opt: Option<&'a T>) -> (r: Option<T>)
-        ensures r == (match opt { Some(x) => Some(*x), None => None }),
-    ;
+    // `Option<&T>::copied` (assembler `add`): vstd states it since 0.2026.10.18, with the same `ensures`.
 
     /// `[T]::fill` (assembler `clear`): every element a clone of `value`, the length kept.
     pub assume_specification<T: Clone>[ <[T]>::fill ](s: &mut [T], value: T)
@@ -441,10 +436,6 @@ pub mod std_specs {
             forall|i: int| 0 <= i < old(s)@.len() ==> cloned(value, #[trigger] s@[i]),
     ;
 
-    /// `cmp::max`: the second argument unless the first is larger.
-    pub assume_specification<T: core::cmp::Ord>[ core::cmp::max::<T> ](v1: T, v2: T) -> (r: T)
-        ensures T::obeys_cmp_spec() ==> r == (if v2.cmp_spec(&v1) == core::cmp::Ordering::Less { v1 } else { v2 }),
-    ;
 
     } // verus!
 }

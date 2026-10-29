@@ -483,8 +483,12 @@ outside the gate (§7.1).
 | Outside the gate | `send(f)`, `recv(f)` (closure APIs, §7.1); the wakers (`async` off) |
 
 **The trusted base** of the port, apart from the boundary rows of `roadmap.md` §5:
-- `shims.rs`: T7 specifications of standard functions (`min`, `max`, `unwrap_or`, `copied`,
-  `fill`, `unsigned_abs`, `leading_zeros`, `div_ceil`) and `abort`;
+- `shims.rs`: T7 specifications of standard functions (`unwrap_or`, `fill`, `unsigned_abs`,
+  `leading_zeros`, `div_ceil`) and `abort`. Since the merge of `main` on Verus 0.2026.10.18 (2026-10-29),
+  `copied` is vstd's, and `cmp::min` / `cmp::max` are the crate-wide specifications in
+  `ports/openraft/shims/verus_glue.rs` (an `assume_specification` can be stated once per crate);
+- `time.rs`: `Duration`'s `OrdSpecImpl` and `PartialOrdSpecImpl`, and `Instant`'s `PartialOrdSpecImpl`
+  (T7: what the derives do);
 - `Context::has_ip_addr` and `get_source_address` (NG-host);
 - Cubic (NG-cubic);
 - the timestamp generator, a function pointer (NT1);
