@@ -2107,6 +2107,7 @@ impl<'a> Socket<'a> {
     }
 
     /// [N3] The data phase in a synchronized state.
+    #[verifier::spinoff_prover] // [N10-3] its own solver: the shared context grew with the wire record
     proof fn lemma_data_sync(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
         ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)

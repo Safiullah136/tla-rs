@@ -7,6 +7,8 @@
 use crate::ports::smoltcp::rand::Rand;
 use crate::ports::smoltcp::time::Instant;
 use crate::ports::smoltcp::wire::IpAddress;
+use crate::ports::smoltcp::wire::{IpRepr, TcpControl, TcpRepr, TcpSeqNumber}; // [N10-3] the wire record
+use crate::ports::smoltcp::wire::tcp::TcpTimestampRepr;
 
 pub mod tcp;
 
@@ -28,22 +30,61 @@ pub(crate) enum PollAt {
     Ingress,
 }
 
+/// [N10-3] A TCP segment as the interface puts it on the wire: the IP header, the TCP header's fields
+/// and the payload's bytes. A spec value: the record `Context::wire` keeps of what the socket emitted.
+pub struct WireSeg {
+    pub ip: IpRepr,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub control: TcpControl,
+    pub seq_number: TcpSeqNumber,
+    pub ack_number: Option<TcpSeqNumber>,
+    pub window_len: u16,
+    pub window_scale: Option<u8>,
+    pub max_seg_size: Option<u16>,
+    pub sack_permitted: bool,
+    pub sack_ranges: [Option<(u32, u32)>; 3],
+    pub timestamp: Option<TcpTimestampRepr>,
+    pub payload: Seq<u8>,
+}
+
+/// [N10-3] The wire record of a packet `emit` is handed.
+pub open spec fn wire_of(ip: IpRepr, r: TcpRepr) -> WireSeg {
+    WireSeg {
+        ip,
+        src_port: r.src_port,
+        dst_port: r.dst_port,
+        control: r.control,
+        seq_number: r.seq_number,
+        ack_number: r.ack_number,
+        window_len: r.window_len,
+        window_scale: r.window_scale,
+        max_seg_size: r.max_seg_size,
+        sack_permitted: r.sack_permitted,
+        sack_ranges: r.sack_ranges,
+        timestamp: r.timestamp,
+        payload: r.payload@,
+    }
+}
+
 /// The interface as the TCP socket sees it (the methods are those of `InterfaceInner` the socket
-/// calls, iface/interface/mod.rs:831-875, with the same signatures).
-#[derive(Debug)]
+/// calls, iface/interface/mod.rs:831-875, with the same signatures). [N10-3] `wire` is ghost: the
+/// packets the interface's `emit` has put on the wire for the socket, in order (the interface contract
+/// of `dispatch`, NG-host); it compiles to nothing. (`Debug` is written out below, without it.)
 pub struct Context {
     pub now: Instant,
     pub ip_mtu: usize,
     pub max_transmission_unit: usize,
     pub rand: Rand,
     pub ip_addrs: Vec<IpAddress>,
+    pub wire: Ghost<Seq<WireSeg>>,
 }
 
 impl Context {
     pub fn new(now: Instant, ip_mtu: usize, seed: u64, ip_addrs: Vec<IpAddress>) -> (r: Context)
-        ensures r.now == now, r.ip_mtu == ip_mtu, r.max_transmission_unit == ip_mtu,
+        ensures r.now == now, r.ip_mtu == ip_mtu, r.max_transmission_unit == ip_mtu, r.wire@ == Seq::<WireSeg>::empty(), // [N10-3]
     {
-        Context { now, ip_mtu, max_transmission_unit: ip_mtu, rand: Rand::new(seed), ip_addrs }
+        Context { now, ip_mtu, max_transmission_unit: ip_mtu, rand: Rand::new(seed), ip_addrs, wire: Ghost(Seq::empty()) }
     }
 
     pub(crate) fn now(&self) -> (r: Instant)
@@ -68,6 +109,7 @@ impl Context {
     pub(crate) fn rand(&mut self) -> (r: &mut Rand)
         ensures final(self).now == old(self).now, final(self).ip_mtu == old(self).ip_mtu, // [N2]
             final(self).max_transmission_unit == old(self).max_transmission_unit,
+            final(self).wire == old(self).wire, // [N10-3]
     {
         &mut self.rand
     }
@@ -89,3 +131,16 @@ impl Context {
 }
 
 } // verus!
+
+// [N10-3] What `#[derive(Debug)]` gave, without the ghost `wire` (`Ghost` has no `Debug`).
+impl core::fmt::Debug for Context {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Context")
+            .field("now", &self.now)
+            .field("ip_mtu", &self.ip_mtu)
+            .field("max_transmission_unit", &self.max_transmission_unit)
+            .field("rand", &self.rand)
+            .field("ip_addrs", &self.ip_addrs)
+            .finish()
+    }
+}

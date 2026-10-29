@@ -12,7 +12,8 @@ use vstd::prelude::*;
 use super::types::*;
 use super::endpoint::*;
 use crate::protocol::ghost_log_core::{LogProtocol, Entry as CEntry, replay_from, fully_closed as cfully_closed,
-    lemma_empty_log_refines_from, lemma_replay_from_push_set, lemma_replay_from_push_passive};
+    lemma_empty_log_refines_from, lemma_replay_from_push_set, lemma_replay_from_push_passive, sends_between,
+    lemma_sends_between_push_send, lemma_sends_between_push_non_send};
 use crate::protocol::ghost_log_local::{LocalInv, wf, group_ok_from, seg_state_from, seg_sends, seg_dsts_ok,
     lemma_group_open_from, lemma_group_set_from, lemma_group_send_from, lemma_group_close_from, lemma_routed_empty};
 
@@ -281,6 +282,152 @@ pub proof fn lemma_push_chain(c: Config, log: Seq<Entry>, rs: Seq<Rec>)
         assert(log + entries_of(rs) =~= l1 + entries_of(rs.drop_first()));
         lemma_replay_concat(log, rs);
         lemma_last_now_concat(log, rs);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [N10-3] What an entry point's records say about its I/O
+// ---------------------------------------------------------------------------------------------------
+
+/// The log `l1` is `l0` extended by the records of the run `rs`.
+pub open spec fn grows_by(l0: Seq<Entry>, l1: Seq<Entry>, rs: Seq<Rec>) -> bool {
+    l1 == l0 + entries_of(rs)
+}
+
+/// The segment a record sends, as a sequence of at most one.
+pub open spec fn sent_seq(r: Rec) -> Seq<Segment> {
+    match r.sent { Some(seg) => seq![seg], None => Seq::<Segment>::empty() }
+}
+
+/// The segments a run sends, in order.
+pub open spec fn rec_sends(rs: Seq<Rec>) -> Seq<Segment>
+    decreases rs.len(),
+{
+    if rs.len() == 0 { Seq::<Segment>::empty() } else { sent_seq(rs[0]) + rec_sends(rs.drop_first()) }
+}
+
+/// No record of the run consumes a segment.
+pub open spec fn no_recv(rs: Seq<Rec>) -> bool {
+    forall|i: int| 0 <= i < rs.len() ==> (#[trigger] rs[i]).recv is None
+}
+
+/// The records of the run that consume a segment consume `seg`, and at least one does.
+pub open spec fn consumes_seg(rs: Seq<Rec>, seg: Segment) -> bool {
+    &&& forall|i: int| 0 <= i < rs.len() ==> ((#[trigger] rs[i]).recv is Some ==> rs[i].recv == Some(seg))
+    &&& exists|i: int| 0 <= i < rs.len() && (#[trigger] rs[i]).recv == Some(seg)
+}
+
+/// The sends of a run of runs are the runs' sends.
+pub proof fn lemma_rec_sends_concat(a: Seq<Rec>, b: Seq<Rec>)
+    ensures rec_sends(a + b) == rec_sends(a) + rec_sends(b),
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        assert(a + b =~= b);
+        assert(rec_sends(a) + rec_sends(b) =~= rec_sends(b));
+    } else {
+        assert((a + b).drop_first() =~= a.drop_first() + b);
+        assert((a + b)[0] == a[0]);
+        lemma_rec_sends_concat(a.drop_first(), b);
+        assert(rec_sends(a + b) =~= rec_sends(a) + rec_sends(b));
+    }
+}
+
+/// One closed segment's records add its send to the sends recorded from `lo` on.
+proof fn lemma_sends_rec(log: Seq<Entry>, r: Rec, lo: int)
+    requires 0 <= lo <= log.len(),
+    ensures sends_between::<TcpP>(log + rec_entries(r), lo, (log + rec_entries(r)).len() as int)
+        == sends_between::<TcpP>(log, lo, log.len() as int) + sent_seq(r),
+{
+    let l1 = log.push(Entry::Tick);
+    let l2 = l1.push(Entry::Set(Field::Ep(r.post), ()));
+    lemma_sends_between_push_non_send::<TcpP>(log, Entry::Tick, lo);
+    lemma_sends_between_push_non_send::<TcpP>(l1, Entry::Set(Field::Ep(r.post), ()), lo);
+    let l3 = match r.sent { Some(seg) => l2.push(Entry::Send(peer_dst(), seg)), None => l2 };
+    if let Some(seg) = r.sent {
+        lemma_sends_between_push_send::<TcpP>(l2, peer_dst(), seg, lo);
+    }
+    lemma_sends_between_push_non_send::<TcpP>(l3, Entry::Close(label_of(r)), lo);
+    assert(l3.push(Entry::Close(label_of(r))) =~= log + rec_entries(r));
+    assert(sends_between::<TcpP>(log, lo, log.len() as int) + sent_seq(r) =~= sends_between::<TcpP>(l3, lo, l3.len() as int));
+}
+
+/// The `Send` records a run adds to a log, from `lo` on, are the run's sends.
+pub proof fn lemma_sends_entries(log: Seq<Entry>, rs: Seq<Rec>, lo: int)
+    requires 0 <= lo <= log.len(),
+    ensures sends_between::<TcpP>(log + entries_of(rs), lo, (log + entries_of(rs)).len() as int)
+        == sends_between::<TcpP>(log, lo, log.len() as int) + rec_sends(rs),
+    decreases rs.len(),
+{
+    if rs.len() == 0 {
+        assert(log + entries_of(rs) =~= log);
+        assert(sends_between::<TcpP>(log, lo, log.len() as int) + rec_sends(rs) =~= sends_between::<TcpP>(log, lo, log.len() as int));
+    } else {
+        let l1 = log + rec_entries(rs[0]);
+        lemma_sends_rec(log, rs[0], lo);
+        lemma_sends_entries(l1, rs.drop_first(), lo);
+        assert(log + entries_of(rs) =~= l1 + entries_of(rs.drop_first()));
+        assert(sends_between::<TcpP>(log, lo, log.len() as int) + rec_sends(rs)
+            =~= (sends_between::<TcpP>(log, lo, log.len() as int) + sent_seq(rs[0])) + rec_sends(rs.drop_first()));
+    }
+}
+
+/// IOMatch's reading of a call's records: the `Send` records a run adds to the log are its sends.
+pub proof fn lemma_new_sends(log: Seq<Entry>, rs: Seq<Rec>)
+    ensures sends_between::<TcpP>(log + entries_of(rs), log.len() as int, (log + entries_of(rs)).len() as int) == rec_sends(rs),
+{
+    lemma_sends_entries(log, rs, log.len() as int);
+    assert(sends_between::<TcpP>(log, log.len() as int, log.len() as int) =~= Seq::<Segment>::empty());
+    assert(Seq::<Segment>::empty() + rec_sends(rs) =~= rec_sends(rs));
+}
+
+/// A call that records nothing.
+pub proof fn lemma_grows_nil(l0: Seq<Entry>)
+    ensures grows_by(l0, l0, Seq::<Rec>::empty()), no_recv(Seq::<Rec>::empty()), rec_sends(Seq::<Rec>::empty()) == Seq::<Segment>::empty(),
+{
+    assert(l0 + entries_of(Seq::<Rec>::empty()) =~= l0);
+}
+
+/// A call's records, one more closed segment.
+pub proof fn lemma_grows_push(l0: Seq<Entry>, l: Seq<Entry>, rs: Seq<Rec>, r: Rec)
+    requires grows_by(l0, l, rs),
+    ensures grows_by(l0, l + rec_entries(r), rs.push(r)),
+        rec_sends(rs.push(r)) == rec_sends(rs) + sent_seq(r),
+        no_recv(rs) && r.recv is None ==> no_recv(rs.push(r)),
+{
+    let one = seq![r];
+    assert(rs.push(r) =~= rs + one);
+    lemma_entries_of_concat(rs, one);
+    assert(one.drop_first() =~= Seq::<Rec>::empty());
+    assert(one[0] == r);
+    assert(entries_of(one.drop_first()) == Seq::<Entry>::empty());
+    assert(rec_entries(r) + Seq::<Entry>::empty() =~= rec_entries(r));
+    assert(entries_of(one) =~= rec_entries(r));
+    assert(l0 + entries_of(rs.push(r)) =~= l + rec_entries(r));
+    lemma_rec_sends_concat(rs, one);
+    assert(rec_sends(one.drop_first()) == Seq::<Segment>::empty());
+    assert(sent_seq(r) + Seq::<Segment>::empty() =~= sent_seq(r));
+    assert(rec_sends(one) =~= sent_seq(r));
+    if no_recv(rs) && r.recv is None {
+        assert forall|i: int| 0 <= i < rs.push(r).len() implies (#[trigger] rs.push(r)[i]).recv is None by {
+            if i < rs.len() { assert(rs.push(r)[i] == rs[i]); }
+        }
+    }
+}
+
+/// Two calls' records, one after the other.
+pub proof fn lemma_grows_concat(l0: Seq<Entry>, l1: Seq<Entry>, l2: Seq<Entry>, a: Seq<Rec>, b: Seq<Rec>)
+    requires grows_by(l0, l1, a), grows_by(l1, l2, b),
+    ensures grows_by(l0, l2, a + b), rec_sends(a + b) == rec_sends(a) + rec_sends(b),
+        no_recv(a) && no_recv(b) ==> no_recv(a + b),
+{
+    lemma_entries_of_concat(a, b);
+    assert(l0 + entries_of(a + b) =~= (l0 + entries_of(a)) + entries_of(b));
+    lemma_rec_sends_concat(a, b);
+    if no_recv(a) && no_recv(b) {
+        assert forall|i: int| 0 <= i < (a + b).len() implies (#[trigger] (a + b)[i]).recv is None by {
+            if i < a.len() { assert((a + b)[i] == a[i]); } else { assert((a + b)[i] == b[i - a.len()]); }
+        }
     }
 }
 
