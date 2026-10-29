@@ -33,14 +33,12 @@ use vstd::prelude::*;
 use crate::ports::smoltcp::wire::tcp::wrap32; // [N2]
 use crate::protocol::Tcp::types::{range, Segment, seg_len, seg_end, data_start, data_end}; // [N3] the endpoint spec and its ghost log (coupling.md)
 use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_ok, window_ok, text_end, mark_done, store};
-use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat};
-use crate::protocol::Tcp::glog::{Entry, replay, log_inv, last_now, lemma_push, lemma_push_chain, lemma_replay_concat, lemma_empty_log,
-    rec_entries, entries_of}; // [N10-2] the log on the shared core
+use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat, Entry, replay, log_inv, last_now, lemma_push,
+    lemma_push_chain, lemma_replay_concat, lemma_empty_log, rec_entries, entries_of}; // [N10-2] the log on the shared core
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
-use crate::protocol::Tcp::compose::streams_ok;
-use crate::protocol::Tcp::glog_compose::{count, nsegs, sched_ok, causal, certs_ok, ds_at, lemma_ds_props, lemma_seg_pre_end,
-    theorem_compose_streams}; // [N10-4]
+use crate::protocol::Tcp::compose::{streams_ok, count, nsegs, sched_ok, causal, certs_ok, ds_at, lemma_ds_props, lemma_seg_pre_end,
+    theorem_compose_streams}; // [N10-4] the composition on the shared library
 use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port, T3] the SACK loops
 
 // [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).

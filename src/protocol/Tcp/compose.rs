@@ -1,209 +1,415 @@
-//! [N4] Composition (docs/ghost-log/smoltcp/roadmap.md §7 N4): two endpoints' ghost logs, merged into
-//! one schedule of events, are a behavior of the two-endpoint model (`dist.rs`), so S1–S3
-//! (`stream.rs`) hold for what the logs replay to at every point of the schedule.
+//! [N4, N10-4] Composition, on the shared library (docs/ghost-log/smoltcp/roadmap.md N10): two certified endpoint
+//! logs, interleaved by a schedule under which the clock never goes back, every segment consumed is in the
+//! network from the other endpoint, and each endpoint opens once, form a behavior of the two-endpoint model
+//! (`dist.rs`); S1–S3 (`stream.rs`) then hold for what the logs replay to at every point of the schedule.
 //!
-//! The schedule's premises are the network contract (NG-net, NG-host). Each event is a record of one
-//! endpoint's log, in that log's order. Time does not go back. A segment an event receives was
-//! emitted, with the same view, by an earlier event of the other endpoint. Each endpoint opens once:
-//! one connection. Several incarnations are S4's, N0c.
+//! The segments, the schedule, the fold of segments into model states and its invariant are the library's
+//! (`protocol::ghost_log_compose`), over the endpoint logs of `ghost_log.rs`; this module is TCP's instance
+//! (`impl ComposeProtocol for TcpP`): the model's state, one segment as a clock step followed by an endpoint
+//! step, the environment premise, and the lemma that a certified segment is such a pair of steps. The
+//! fine-grained behavior `stream.rs` consumes (two model steps per schedule entry) is built on the library's
+//! fold and segment facts, as for kad (`Kademlia/compose.rs`).
 use vstd::prelude::*;
 use super::types::*;
 use super::endpoint::*;
 use super::dist::*;
 use super::ghost_log::*;
+use crate::protocol::ghost_log_compose as gc;
+use crate::protocol::ghost_log_compose::ComposeProtocol;
+use crate::protocol::ghost_log_core::{is_mark, boundaries, lemma_boundaries_basic, lemma_replay_from_push_passive};
+pub use crate::protocol::ghost_log_compose::count;
 
 verus! {
 
-/// The records of endpoint `p`, in schedule order.
-pub open spec fn proj(evs: Seq<(nat, Rec)>, p: nat) -> Seq<Rec>
-    decreases evs.len(),
+// ---------------------------------------------------------------------------------------------------
+// Segments: the library's views
+// ---------------------------------------------------------------------------------------------------
+
+pub open spec fn nsegs(log: Seq<Entry>) -> int { gc::nsegs::<TcpP>(log) }
+
+pub open spec fn seg_label(log: Seq<Entry>, k: int) -> TcpLabel { gc::seg_label::<TcpP>(log, k) }
+
+pub open spec fn seg_now(log: Seq<Entry>, k: int) -> nat { seg_label(log, k).now }
+
+/// The segment segment `k` consumed, if any.
+pub open spec fn seg_recv(log: Seq<Entry>, k: int) -> Option<Segment> { seg_label(log, k).recv }
+
+pub open spec fn seg_step(log: Seq<Entry>, k: int) -> Step { seg_label(log, k).step }
+
+/// The segment segment `k` sent, if any.
+pub open spec fn seg_sent(log: Seq<Entry>, k: int) -> Option<Segment> { opt_sent(gc::seg_sent::<TcpP>(log, k)) }
+
+pub open spec fn seg_pre(log: Seq<Entry>, k: int) -> Endpoint { gc::seg_pre_from::<TcpP>(init_endpoint(), log, k) }
+
+pub open spec fn seg_post(log: Seq<Entry>, k: int) -> Endpoint { gc::seg_post_from::<TcpP>(init_endpoint(), log, k) }
+
+/// A log that satisfies `log_inv` is a certified node log.
+pub proof fn lemma_node_cert(c: Config, log: Seq<Entry>)
+    requires log_inv(c, log),
+    ensures gc::node_cert_from::<TcpP>(init_endpoint(), log, c),
 {
-    if evs.len() == 0 { Seq::empty() } else {
-        let prev = proj(evs.drop_last(), p);
-        if evs.last().0 == p { prev.push(evs.last().1) } else { prev }
+}
+
+/// Segment `k` of a certified log is the spec step its label names.
+pub proof fn lemma_seg(c: Config, log: Seq<Entry>, k: int)
+    requires log_inv(c, log), 0 <= k < nsegs(log),
+    ensures
+        endpoint_step(c, seg_now(log, k), seg_pre(log, k), seg_post(log, k), seg_recv(log, k), seg_sent(log, k),
+            seg_step(log, k)),
+        gc::seg_sent::<TcpP>(log, k).len() <= 1,
+{
+    gc::lemma_seg_facts::<TcpP>(init_endpoint(), log, c, k);
+}
+
+/// Marks do not move the replay.
+proof fn lemma_replay_marks(log: Seq<Entry>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= log.len(), forall|k: int| lo <= k < hi ==> is_mark::<TcpP>(#[trigger] log[k]),
+    ensures replay(log.take(hi)) == replay(log.take(lo)),
+    decreases hi - lo,
+{
+    if hi > lo {
+        lemma_replay_marks(log, lo, hi - 1);
+        assert(log.take(hi) =~= log.take(hi - 1).push(log[hi - 1]));
+        lemma_replay_from_push_passive::<TcpP>(init_endpoint(), log.take(hi - 1), log[hi - 1]);
     }
 }
 
-/// Event `k` receives a segment the other endpoint emitted earlier.
-pub open spec fn causal(evs: Seq<(nat, Rec)>, k: int) -> bool {
-    evs[k].1.recv matches Some(seg) ==> exists|j: int| 0 <= j < k && evs[j].0 == other(evs[k].0)
-        && #[trigger] evs[j].1.sent == Some(seg)
+/// After its last segment, a certified log is where it replays to.
+pub proof fn lemma_seg_pre_end(c: Config, log: Seq<Entry>)
+    requires log_inv(c, log),
+    ensures seg_pre(log, nsegs(log)) == replay(log),
+{
+    lemma_boundaries_basic::<TcpP>(log);
+    let b = boundaries::<TcpP>(log);
+    assert(b[b.len() - 1] == b.last());
+    lemma_replay_marks(log, b.last(), log.len() as int);
+    assert(log.take(log.len() as int) =~= log);
 }
 
-/// Event `k` opens the connection only from an endpoint that never opened.
-pub open spec fn one_open(evs: Seq<(nat, Rec)>, k: int) -> bool {
-    opens(evs[k].1.step) ==> replay(proj(evs.take(k), evs[k].0)).incarnation == 0
+// ---------------------------------------------------------------------------------------------------
+// TCP as an instance of the library's composition
+// ---------------------------------------------------------------------------------------------------
+
+pub open spec fn ds_init() -> DState {
+    DState { now: 0, eps: seq![init_endpoint(), init_endpoint()], net: Set::empty() }
 }
 
-pub open spec fn schedule_ok(c: Config, evs: Seq<(nat, Rec)>) -> bool {
-    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] evs[k].0 < 2
-    &&& log_inv(c, proj(evs, 0)) && log_inv(c, proj(evs, 1))
-    &&& forall|j: int, k: int| 0 <= j < k < evs.len() ==> #[trigger] evs[j].1.now <= #[trigger] evs[k].1.now
-    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] causal(evs, k)
-    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] one_open(evs, k)
+/// A packet of endpoint `i`'s network carrying `seg`.
+pub open spec fn in_net(ds: DState, i: int, seg: Segment) -> bool {
+    exists|pk: Packet| #[trigger] ds.net.contains(pk) && pk.src == other(i as nat) && pk.seg == seg
 }
 
-/// The model's state before event `k`.
-pub open spec fn st_pre(evs: Seq<(nat, Rec)>, k: int) -> DState {
-    DState {
-        now: if k == 0 { 0 } else { evs[k - 1].1.now },
-        eps: seq![replay(proj(evs.take(k), 0)), replay(proj(evs.take(k), 1))],
-        net: net_at(evs, k),
+/// One packet `in_net` names.
+pub open spec fn net_pk(ds: DState, i: int, seg: Segment) -> Packet {
+    choose|pk: Packet| #[trigger] ds.net.contains(pk) && pk.src == other(i as nat) && pk.seg == seg
+}
+
+impl ComposeProtocol for TcpP {
+    type Cfg = Config;
+    type DState = DState;
+
+    open spec fn n(c: Config) -> int { 2 }
+    open spec fn cfg_ok(c: Config) -> bool { true }
+    open spec fn consts(c: Config, i: int) -> Config { c }
+    open spec fn init_of(c: Config, i: int) -> Endpoint { init_endpoint() }
+    open spec fn node_of(ds: DState, i: int) -> Endpoint { ds.eps[i] }
+    open spec fn dinit(c: Config) -> DState { ds_init() }
+    /// Endpoint `i` runs segment `k`: the clock moves to the segment's reading, the endpoint to its state
+    /// after the segment, the network gains the segment it sent.
+    open spec fn dstep(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) -> DState {
+        let label = gc::seg_label::<TcpP>(log, k);
+        DState {
+            now: label.now,
+            eps: ds.eps.update(i, gc::seg_post_from::<TcpP>(init_endpoint(), log, k)),
+            net: match opt_sent(gc::seg_sent::<TcpP>(log, k)) {
+                Some(seg) => ds.net.insert(Packet { src: i as nat, seg, sent_at: label.now }),
+                None => ds.net,
+            },
+        }
+    }
+    /// Two steps of the model: a clock tick, then one endpoint's step.
+    open spec fn dnext(c: Config, ds: DState, ds_: DState) -> bool {
+        exists|t: nat, p: nat, step: Step, recv: Option<Packet>, sent: Option<Packet>|
+            next(c, ds, DState { now: t, ..ds }, DStep::Tick { t })
+            && #[trigger] next(c, DState { now: t, ..ds }, ds_, DStep::Ep { p, step, recv, sent })
+    }
+    open spec fn dinv(c: Config, ds: DState) -> bool { ds.eps.len() == 2 }
+    /// What the environment guarantees before the segment runs: the clock has not passed its reading, the
+    /// segment it consumes is in the network from the other endpoint, and an endpoint opens once.
+    open spec fn admits(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) -> bool {
+        let label = gc::seg_label::<TcpP>(log, k);
+        &&& ds.now <= label.now
+        &&& label.recv matches Some(seg) ==> in_net(ds, i, seg)
+        &&& opens(label.step) ==> ds.eps[i].incarnation == 0
+    }
+
+    proof fn lemma_init(c: Config) {
+    }
+
+    proof fn lemma_step(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) {
+        gc::lemma_seg_facts::<TcpP>(init_endpoint(), log, c, k);
+        let label = gc::seg_label::<TcpP>(log, k);
+        let pre = gc::seg_pre_from::<TcpP>(init_endpoint(), log, k);
+        let post = gc::seg_post_from::<TcpP>(init_endpoint(), log, k);
+        let sent = opt_sent(gc::seg_sent::<TcpP>(log, k));
+        let mid = DState { now: label.now, ..ds };
+        let ds_ = Self::dstep(c, ds, i, log, k);
+        let recv = match label.recv { Some(seg) => Some(net_pk(ds, i, seg)), None => None };
+        let sentp = match sent { Some(seg) => Some(Packet { src: i as nat, seg, sent_at: label.now }), None => None };
+        if let Some(seg) = label.recv {
+            assert(in_net(ds, i, seg));
+        }
+        assert(seg_of(recv) == label.recv);
+        assert(seg_of(sentp) == sent);
+        assert(endpoint_step(c, label.now, pre, post, label.recv, sent, label.step));
+        assert(ds_.eps =~= mid.eps.update(i, ds_.eps[i]));
+        assert(next(c, ds, mid, DStep::Tick { t: label.now }));
+        assert(next(c, mid, ds_, DStep::Ep { p: i as nat, step: label.step, recv, sent: sentp }));
+        assert forall|j: int| 0 <= j < 2 && j != i implies #[trigger] ds_.eps[j] == ds.eps[j] by {}
     }
 }
 
-/// What the events before `k` emitted.
-pub open spec fn net_at(evs: Seq<(nat, Rec)>, k: int) -> Set<Packet>
+// ---------------------------------------------------------------------------------------------------
+// The schedule and the fold: the port's names
+// ---------------------------------------------------------------------------------------------------
+
+/// Two certified endpoint logs.
+pub open spec fn certs_ok(c: Config, logs: Seq<Seq<Entry>>) -> bool {
+    &&& logs.len() == 2
+    &&& forall|i: int| 0 <= i < 2 ==> log_inv(c, #[trigger] logs[i])
+}
+
+/// The clock reading of the `k`-th scheduled segment.
+pub open spec fn now_at(logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> nat {
+    seg_now(logs[sched[k]], count(sched, sched[k], k))
+}
+
+/// Every entry names an endpoint with a segment left to run, and the clock readings never go back.
+pub open spec fn sched_ok(logs: Seq<Seq<Entry>>, sched: Seq<int>) -> bool {
+    &&& forall|k: int| 0 <= k < sched.len() ==> 0 <= #[trigger] sched[k] < 2
+            && count(sched, sched[k], k) < nsegs(logs[sched[k]])
+    &&& forall|k: int| 0 < k < sched.len() ==> now_at(logs, sched, k - 1) <= #[trigger] now_at(logs, sched, k)
+}
+
+/// The model's state after the first `k` schedule entries (the library's fold).
+pub open spec fn ds_at(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> DState {
+    gc::ds_at::<TcpP>(c, logs, sched, k)
+}
+
+/// The environment (the network contract, NG-net and NG-host): a segment that consumes a segment runs after
+/// the other endpoint sent it, and an endpoint opens once (one connection; several incarnations are S4's).
+pub open spec fn causal(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>) -> bool {
+    forall|k: int| 0 <= k < sched.len() ==> {
+        let i = sched[k];
+        let j = count(sched, i, k);
+        &&& (#[trigger] seg_recv(logs[sched[k]], count(sched, sched[k], k))) matches Some(seg) ==> in_net(ds_at(c, logs, sched, k), i, seg)
+        &&& opens(seg_step(logs[i], j)) ==> ds_at(c, logs, sched, k).eps[i].incarnation == 0
+    }
+}
+
+/// The packet schedule entry `k` consumes, if any.
+pub open spec fn recv_pk(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> Option<Packet> {
+    let i = sched[k];
+    match seg_recv(logs[i], count(sched, i, k)) {
+        Some(seg) => Some(net_pk(ds_at(c, logs, sched, k), i, seg)),
+        None => None,
+    }
+}
+
+/// The packet schedule entry `k` sends, if any.
+pub open spec fn sent_pk(logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> Option<Packet> {
+    let i = sched[k];
+    match seg_sent(logs[i], count(sched, i, k)) {
+        Some(seg) => Some(Packet { src: i as nat, seg, sent_at: now_at(logs, sched, k) }),
+        None => None,
+    }
+}
+
+/// Each schedule entry is two steps of the model: the clock moves to the segment's reading, then the
+/// endpoint runs it.
+pub open spec fn behavior_of(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>) -> Seq<DState> {
+    Seq::new((2 * sched.len() + 1) as nat, |m: int|
+        if m % 2 == 0 { ds_at(c, logs, sched, m / 2) }
+        else { DState { now: now_at(logs, sched, m / 2), ..ds_at(c, logs, sched, m / 2) } })
+}
+
+pub open spec fn steps_of(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>) -> Seq<DStep> {
+    Seq::new((2 * sched.len()) as nat, |m: int|
+        if m % 2 == 0 { DStep::Tick { t: now_at(logs, sched, m / 2) } }
+        else {
+            let k = m / 2;
+            let i = sched[k];
+            DStep::Ep { p: i as nat, step: seg_step(logs[i], count(sched, i, k)), recv: recv_pk(c, logs, sched, k),
+                sent: sent_pk(logs, sched, k) }
+        })
+}
+
+pub proof fn lemma_count_bounds(sched: Seq<int>, i: int, k: int)
+    requires 0 <= k <= sched.len(),
+    ensures 0 <= count(sched, i, k) <= k,
     decreases k,
 {
-    if k <= 0 { Set::empty() } else {
-        let n = net_at(evs, k - 1);
-        match evs[k - 1].1.sent {
-            Some(seg) => n.insert(Packet { src: evs[k - 1].0, seg, sent_at: evs[k - 1].1.now }),
-            None => n,
+    if k > 0 { lemma_count_bounds(sched, i, k - 1); }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The bridges to the library's premises
+// ---------------------------------------------------------------------------------------------------
+
+pub proof fn lemma_certs_ok(c: Config, logs: Seq<Seq<Entry>>)
+    requires certs_ok(c, logs),
+    ensures gc::certs_ok::<TcpP>(c, logs),
+{
+    assert forall|i: int| 0 <= i < 2 implies gc::node_cert_from::<TcpP>(init_endpoint(), #[trigger] logs[i], c) by {
+        assert(log_inv(c, logs[i]));
+    }
+}
+
+pub proof fn lemma_sched_ok(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
+    requires logs.len() == 2, sched_ok(logs, sched),
+    ensures gc::sched_ok::<TcpP>(c, logs, sched),
+{
+    assert forall|k: int| 0 <= k < sched.len() implies
+        0 <= #[trigger] sched[k] < 2 && count(sched, sched[k], k) < gc::nsegs::<TcpP>(logs[sched[k]]) by {
+        assert(0 <= sched[k] < 2 && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
+    }
+}
+
+/// What the fold keeps of the clock: after `k` entries it reads the `k - 1`-th segment's reading (0 at the start).
+pub proof fn lemma_now_at(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
+    requires logs.len() == 2, sched_ok(logs, sched), 0 <= k <= sched.len(),
+    ensures
+        k > 0 ==> ds_at(c, logs, sched, k).now == now_at(logs, sched, k - 1),
+        k == 0 ==> ds_at(c, logs, sched, k).now == 0,
+{
+    if k > 0 {
+        assert(0 <= sched[k - 1] < 2 && count(sched, sched[k - 1], k - 1) < nsegs(logs[sched[k - 1]]));
+    }
+}
+
+/// The schedule and the network contract are the library's `causal`.
+pub proof fn lemma_causal(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
+    requires logs.len() == 2, sched_ok(logs, sched), causal(c, logs, sched),
+    ensures gc::causal::<TcpP>(c, logs, sched),
+{
+    assert forall|k: int| 0 <= k < sched.len() implies
+        TcpP::admits(c, gc::ds_at::<TcpP>(c, logs, sched, k), #[trigger] sched[k], logs[sched[k]], count(sched, sched[k], k)) by {
+        let i = sched[k];
+        let j = count(sched, i, k);
+        assert(0 <= sched[k] < 2 && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
+        let ds = ds_at(c, logs, sched, k);
+        lemma_now_at(c, logs, sched, k);
+        if k > 0 { assert(now_at(logs, sched, k - 1) <= now_at(logs, sched, k)); }
+        assert(ds.now <= seg_now(logs[i], j));
+        if let Some(seg) = seg_recv(logs[i], j) {
+            assert(in_net(ds, i, seg));
         }
     }
 }
 
-/// An emission before `k` is in flight at `k`.
-pub proof fn lemma_net_at(evs: Seq<(nat, Rec)>, j: int, k: int, seg: Segment)
-    requires 0 <= j < k, evs[j].1.sent == Some(seg),
-    ensures net_at(evs, k).contains(Packet { src: evs[j].0, seg, sent_at: evs[j].1.now }),
-    decreases k,
+/// What the fold keeps: every endpoint is its log replayed to the start of the segment it runs next.
+pub open spec fn ds_props(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> bool {
+    let d = ds_at(c, logs, sched, k);
+    &&& d.eps.len() == 2
+    &&& forall|i: int| 0 <= i < 2 ==> #[trigger] d.eps[i] == seg_pre(logs[i], count(sched, i, k))
+    &&& forall|i: int| 0 <= i < 2 ==> #[trigger] count(sched, i, k) <= nsegs(logs[i])
+    &&& k > 0 ==> d.now == now_at(logs, sched, k - 1)
+    &&& k == 0 ==> d.now == 0
+}
+
+pub proof fn lemma_ds_props(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
+    requires certs_ok(c, logs), sched_ok(logs, sched), causal(c, logs, sched), 0 <= k <= sched.len(),
+    ensures ds_props(c, logs, sched, k),
 {
-    if j < k - 1 { lemma_net_at(evs, j, k - 1, seg); }
-}
-
-/// The model's state after the clock moves to event `k`'s time.
-pub open spec fn st_mid(evs: Seq<(nat, Rec)>, k: int) -> DState {
-    DState { now: evs[k].1.now, ..st_pre(evs, k) }
-}
-
-/// The emission event `k`'s received segment comes from.
-pub open spec fn src_of(evs: Seq<(nat, Rec)>, k: int) -> int {
-    choose|j: int| 0 <= j < k && evs[j].0 == other(evs[k].0) && #[trigger] evs[j].1.sent == evs[k].1.recv
-}
-
-pub open spec fn ep_step(evs: Seq<(nat, Rec)>, k: int) -> DStep {
-    let p = evs[k].0;
-    let r = evs[k].1;
-    DStep::Ep {
-        p,
-        step: r.step,
-        recv: match r.recv { Some(seg) => Some(Packet { src: other(p), seg, sent_at: evs[src_of(evs, k)].1.now }), None => None },
-        sent: match r.sent { Some(seg) => Some(Packet { src: p, seg, sent_at: r.now }), None => None },
+    lemma_certs_ok(c, logs);
+    lemma_sched_ok(c, logs, sched);
+    lemma_causal(c, logs, sched);
+    gc::lemma_ds_at_props::<TcpP>(c, logs, sched, k);
+    lemma_now_at(c, logs, sched, k);
+    let d = ds_at(c, logs, sched, k);
+    assert forall|i: int| 0 <= i < 2 implies #[trigger] d.eps[i] == seg_pre(logs[i], count(sched, i, k)) by {
+        assert(TcpP::node_of(d, i) == d.eps[i]);
     }
 }
 
-pub open spec fn beh(evs: Seq<(nat, Rec)>) -> Seq<DState> {
-    Seq::new((2 * evs.len() + 1) as nat, |i: int| if i % 2 == 0 { st_pre(evs, i / 2) } else { st_mid(evs, i / 2) })
-}
+// ---------------------------------------------------------------------------------------------------
+// The fine-grained behavior: two model steps per schedule entry
+// ---------------------------------------------------------------------------------------------------
 
-pub open spec fn beh_steps(evs: Seq<(nat, Rec)>) -> Seq<DStep> {
-    Seq::new((2 * evs.len()) as nat, |i: int| if i % 2 == 0 { DStep::Tick { t: evs[i / 2].1.now } } else { ep_step(evs, i / 2) })
-}
-
-/// A prefix of a log keeps `log_inv`.
-pub proof fn lemma_log_inv_prefix(c: Config, l: Seq<Rec>, n: int)
-    requires log_inv(c, l), 0 <= n <= l.len(),
-    ensures log_inv(c, l.take(n)),
+/// The clock step of schedule entry `k`.
+#[verifier::spinoff_prover]
+proof fn lemma_tick_next(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
+    requires certs_ok(c, logs), sched_ok(logs, sched), causal(c, logs, sched), 0 <= k < sched.len(),
+    ensures next(c, behavior_of(c, logs, sched)[2 * k], behavior_of(c, logs, sched)[2 * k + 1], steps_of(c, logs, sched)[2 * k]),
 {
-    let a = l.take(n);
-    assert forall|i: int| 0 <= i < a.len() implies #[trigger] endpoint_step(c, a[i].now, replay(a.take(i)),
-        a[i].post, a[i].recv, a[i].sent, a[i].step) by {
-        assert(a.take(i) =~= l.take(i));
-        assert(endpoint_step(c, l[i].now, replay(l.take(i)), l[i].post, l[i].recv, l[i].sent, l[i].step));
+    let b = behavior_of(c, logs, sched);
+    let st = steps_of(c, logs, sched);
+    lemma_ds_props(c, logs, sched, k);
+    let d = ds_at(c, logs, sched, k);
+    assert((2 * k) / 2 == k && (2 * k) % 2 == 0);
+    assert((2 * k + 1) / 2 == k && (2 * k + 1) % 2 == 1);
+    assert(b[2 * k] == d);
+    assert(b[2 * k + 1] == (DState { now: now_at(logs, sched, k), ..d }));
+    assert(st[2 * k] == (DStep::Tick { t: now_at(logs, sched, k) }));
+    if k > 0 { assert(now_at(logs, sched, k - 1) <= now_at(logs, sched, k)); }
+}
+
+/// The endpoint step of schedule entry `k`.
+#[verifier::spinoff_prover]
+proof fn lemma_node_next(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
+    requires certs_ok(c, logs), sched_ok(logs, sched), causal(c, logs, sched), 0 <= k < sched.len(),
+    ensures next(c, behavior_of(c, logs, sched)[2 * k + 1], behavior_of(c, logs, sched)[2 * k + 2], steps_of(c, logs, sched)[2 * k + 1]),
+{
+    let b = behavior_of(c, logs, sched);
+    let st = steps_of(c, logs, sched);
+    lemma_ds_props(c, logs, sched, k);
+    let d = ds_at(c, logs, sched, k);
+    let i = sched[k];
+    let j = count(sched, i, k);
+    lemma_count_bounds(sched, i, k);
+    assert((2 * k + 1) / 2 == k && (2 * k + 1) % 2 == 1);
+    assert((2 * k + 2) / 2 == k + 1 && (2 * k + 2) % 2 == 0);
+    let mid = DState { now: now_at(logs, sched, k), ..d };
+    assert(b[2 * k + 1] == mid);
+    assert(b[2 * k + 2] == ds_at(c, logs, sched, k + 1));
+    assert(st[2 * k + 1] == (DStep::Ep { p: i as nat, step: seg_step(logs[i], j), recv: recv_pk(c, logs, sched, k),
+        sent: sent_pk(logs, sched, k) }));
+    assert(0 <= sched[k] < 2 && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
+    assert(log_inv(c, logs[i]));
+    lemma_seg(c, logs[i], j);
+    assert(d.eps[i] == seg_pre(logs[i], j));
+    let d2 = ds_at(c, logs, sched, k + 1);
+    assert(d2 == TcpP::dstep(c, d, i, logs[i], j));
+    if let Some(seg) = seg_recv(logs[i], j) {
+        assert(in_net(d, i, seg));
     }
-    assert forall|i: int, j: int| 0 <= i < j < a.len() implies #[trigger] a[i].now <= #[trigger] a[j].now by {
-        assert(l[i].now <= l[j].now);
-    }
+    assert(seg_of(recv_pk(c, logs, sched, k)) == seg_recv(logs[i], j));
+    assert(seg_of(sent_pk(logs, sched, k)) == seg_sent(logs[i], j));
+    assert(d2.eps =~= mid.eps.update(i, d2.eps[i]));
 }
 
-/// The schedule up to `k` projects to a prefix of the whole projection.
-pub proof fn lemma_proj_prefix(evs: Seq<(nat, Rec)>, p: nat, k: int)
-    requires 0 <= k <= evs.len(),
-    ensures proj(evs.take(k), p).len() <= proj(evs, p).len(),
-        proj(evs, p).take(proj(evs.take(k), p).len() as int) =~= proj(evs.take(k), p),
-    decreases evs.len() - k,
+/// THE COMPOSITION THEOREM: two certified endpoint logs, interleaved by a schedule whose clock never goes
+/// back and under which every consumed segment had been sent by the other endpoint and each endpoint opens
+/// once, form a behavior of the two-endpoint model.
+#[verifier::spinoff_prover]
+pub proof fn theorem_compose(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
+    requires certs_ok(c, logs), sched_ok(logs, sched), causal(c, logs, sched),
+    ensures is_behavior(c, behavior_of(c, logs, sched), steps_of(c, logs, sched)),
 {
-    if k == evs.len() {
-        assert(evs.take(k) =~= evs);
-    } else {
-        lemma_proj_prefix(evs, p, k + 1);
-        assert(evs.take(k + 1).drop_last() =~= evs.take(k));
-        assert(evs.take(k + 1).last() == evs[k]);
-    }
-}
-
-/// One more event extends its endpoint's projection by its record.
-pub proof fn lemma_proj_step(evs: Seq<(nat, Rec)>, p: nat, k: int)
-    requires 0 <= k < evs.len(),
-    ensures proj(evs.take(k + 1), p) == (if evs[k].0 == p { proj(evs.take(k), p).push(evs[k].1) } else { proj(evs.take(k), p) }),
-{
-    assert(evs.take(k + 1).drop_last() =~= evs.take(k));
-    assert(evs.take(k + 1).last() == evs[k]);
-}
-
-/// The model takes event `k`.
-pub proof fn lemma_event(c: Config, evs: Seq<(nat, Rec)>, k: int)
-    requires schedule_ok(c, evs), 0 <= k < evs.len(),
-    ensures next(c, st_pre(evs, k), st_mid(evs, k), DStep::Tick { t: evs[k].1.now }),
-        next(c, st_mid(evs, k), st_pre(evs, k + 1), ep_step(evs, k)),
-{
-    let p = evs[k].0;
-    let q = other(p);
-    let r = evs[k].1;
-    if k > 0 { assert(evs[k - 1].1.now <= evs[k].1.now); }
-    lemma_proj_step(evs, p, k);
-    lemma_proj_step(evs, q, k);
-    // the step is the projection's next record
-    let lp = proj(evs.take(k + 1), p);
-    lemma_proj_prefix(evs, p, k + 1);
-    lemma_log_inv_prefix(c, proj(evs, p), lp.len() as int);
-    assert(p == 0 || p == 1);
-    assert(log_inv(c, lp));
-    let i = lp.len() - 1;
-    assert(lp.take(i) =~= proj(evs.take(k), p));
-    assert(lp[i] == r);
-    assert(endpoint_step(c, r.now, replay(proj(evs.take(k), p)), r.post, r.recv, r.sent, r.step));
-    assert(replay(lp) == r.post);
-    let s = st_mid(evs, k);
-    let s2 = st_pre(evs, k + 1);
-    assert(s2.eps =~= s.eps.update(p as int, s2.eps[p as int]));
-    // the received segment is in flight
-    if let Some(seg) = r.recv {
-        assert(causal(evs, k));
-        let j = src_of(evs, k);
-        let pk = Packet { src: q, seg, sent_at: evs[j].1.now };
-        lemma_net_at(evs, j, k, seg);
-        assert(s.net.contains(pk));
-    }
-    assert(one_open(evs, k));
-}
-
-/// The merged logs are a behavior of the two-endpoint model.
-pub proof fn theorem_compose(c: Config, evs: Seq<(nat, Rec)>)
-    requires schedule_ok(c, evs),
-    ensures is_behavior(c, beh(evs), beh_steps(evs)),
-        forall|k: int| 0 <= k <= evs.len() ==> #[trigger] beh(evs)[2 * k] == st_pre(evs, k),
-{
-    let b = beh(evs);
-    let st = beh_steps(evs);
-    assert(evs.take(0) =~= Seq::<(nat, Rec)>::empty());
-    assert(b[0] == st_pre(evs, 0));
-    assert(st_pre(evs, 0).eps[0] == init_endpoint() && st_pre(evs, 0).eps[1] == init_endpoint());
-    assert forall|i: int| 0 <= i < st.len() implies #[trigger] next(c, b[i], b[i + 1], st[i]) by {
-        let k = i / 2;
-        lemma_event(c, evs, k);
-        if i % 2 == 0 {
-            assert(b[i] == st_pre(evs, k) && b[i + 1] == st_mid(evs, k));
+    let b = behavior_of(c, logs, sched);
+    let st = steps_of(c, logs, sched);
+    lemma_ds_props(c, logs, sched, 0);
+    assert(b[0] == ds_at(c, logs, sched, 0));
+    assert(init(b[0]));
+    assert forall|m: int| 0 <= m < st.len() implies #[trigger] next(c, b[m], b[m + 1], st[m]) by {
+        let k = m / 2;
+        assert(m == 2 * k || m == 2 * k + 1) by (nonlinear_arith) requires k == m / 2, 0 <= m;
+        assert(0 <= k < sched.len()) by (nonlinear_arith) requires k == m / 2, 0 <= m < 2 * sched.len();
+        if m == 2 * k {
+            lemma_tick_next(c, logs, sched, k);
         } else {
-            assert((i + 1) / 2 == k + 1);
-            assert(b[i] == st_mid(evs, k) && b[i + 1] == st_pre(evs, k + 1));
+            lemma_node_next(c, logs, sched, k);
         }
-    }
-    assert forall|k: int| 0 <= k <= evs.len() implies #[trigger] b[2 * k] == st_pre(evs, k) by {
-        assert((2 * k) % 2 == 0 && (2 * k) / 2 == k);
     }
 }
 
@@ -217,18 +423,19 @@ pub open spec fn streams_ok(y: Endpoint, x: Endpoint) -> bool {
     &&& y.peer_fin matches Some(f) ==> x.fin_queued && f == x.out.len() && range(y.rcvd, 0, f) == x.out
 }
 
-/// S1–S3 at any point `k` of the schedule, for what the two logs replay to there.
-pub proof fn theorem_compose_streams(c: Config, evs: Seq<(nat, Rec)>, k: int, p: nat)
-    requires schedule_ok(c, evs), 0 <= k <= evs.len(), p < 2,
-    ensures streams_ok(replay(proj(evs.take(k), p)), replay(proj(evs.take(k), other(p)))),
+/// S1–S3 at any point `k` of the schedule, between endpoint `p` and the other, for what their logs replay
+/// to there.
+#[verifier::spinoff_prover]
+pub proof fn theorem_compose_streams(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int, p: nat)
+    requires certs_ok(c, logs), sched_ok(logs, sched), causal(c, logs, sched), 0 <= k <= sched.len(), p < 2,
+    ensures streams_ok(ds_at(c, logs, sched, k).eps[p as int], ds_at(c, logs, sched, k).eps[other(p) as int]),
 {
-    theorem_compose(c, evs);
-    let b = beh(evs);
-    let st = beh_steps(evs);
+    theorem_compose(c, logs, sched);
+    let b = behavior_of(c, logs, sched);
+    let st = steps_of(c, logs, sched);
     let i = 2 * k;
-    assert(b[i] == st_pre(evs, k));
-    assert(b[i].eps[p as int] == replay(proj(evs.take(k), p)));
-    assert(b[i].eps[other(p) as int] == replay(proj(evs.take(k), other(p))));
+    assert(i / 2 == k && i % 2 == 0);
+    assert(b[i] == ds_at(c, logs, sched, k));
     crate::protocol::Tcp::stream::theorem_s1_prefix(c, b, st, i, p);
     assert forall|j: nat| j + 1 < b[i].eps[other(p) as int].una && j < b[i].eps[other(p) as int].out.len()
         implies #[trigger] b[i].eps[p as int].rcvd.contains_key(j) && b[i].eps[p as int].rcvd[j] == b[i].eps[other(p) as int].out[j as int] by {
@@ -238,12 +445,6 @@ pub proof fn theorem_compose_streams(c: Config, evs: Seq<(nat, Rec)>, k: int, p:
     if let Some(f) = b[i].eps[p as int].peer_fin {
         crate::protocol::Tcp::stream::theorem_s3_clean_close(c, b, st, i, p, f);
     }
-    let y = replay(proj(evs.take(k), p));
-    let x = replay(proj(evs.take(k), other(p)));
-    assert(y.consumed <= x.out.len() && y.app_in == x.out.subrange(0, y.consumed as int));
-    assert(forall|j: nat| j + 1 < x.una && j < x.out.len() ==> #[trigger] y.rcvd.contains_key(j) && y.rcvd[j] == x.out[j as int]);
-    assert(y.peer_fin matches Some(f) ==> x.fin_queued && f == x.out.len() && range(y.rcvd, 0, f) == x.out);
-    assert(streams_ok(y, x));
 }
 
 } // verus!
