@@ -121,6 +121,10 @@ refer to (`fb_witness`). Stated once, `premise_fallback_wrote` (`surface/effects
 called by both hosts' effects; witnessed at runtime by harness scenario AG (a request whose `max_commit_ts` is below
 its minimum falls back, and its lock lands classic). The discharge: `r is Err ==> !too_large(r)` on those paths
 (axioms on the foreign error conversions, `ensures` on the reader's functions), then the clause on `prewrite`.
+[1PC-4b] The one-phase request needs the same of its chain (`premise_1pc_fallback_wrote`, `onepc_fb_wrote`): the
+fallback step that reports `CommitTsTooLarge` wrote its classic record (the witness of the raised secondaries'
+`fallen_back` is the primary, whose record is then classic), and no step after it reports that error — after the
+fallback the request is two-phase and `write_lock` computes no minimum. The discharge is the async one's.
 
 **No live command of an async prewrite's transaction.** The resolvers' evidence for a rollback at a transaction's
 primary (`resolver_abort_evidence_keys`, `resolve_evidence_at`: `begun`, and a fence if the transaction's own async

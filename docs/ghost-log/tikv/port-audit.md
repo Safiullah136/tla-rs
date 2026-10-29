@@ -1522,3 +1522,19 @@ a later resolve. `chain_pend` now relates each pending lock to some step (no lon
 `lemma_onepc_chain_max` split out of `lemma_onepc_chain` (an rlimit). `surface/onepc_fb.rs`: the fallback's cover reads
 the transaction's own lock of either kind (`own_lock`), and the primary's own lock is classic by `prim_not_async`.
 Verified: `surface::onepc` 21/0, `surface::onepc_fb` 15/0; notes 0; manifest 303; audit 763.
+
+### 4.75 [1PC-4b] One-phase commit in the sequential host (2026-10-29)
+
+Port code unchanged. `surface/drivers.rs`: `prewrite_ready_1pc` (the request's mutations hosted, its primary and floor
+the transaction's, the transaction a one-phase one, the request all of it, no `CheckNotExists`) and
+`drive_prewrite_1pc`: the command runs at the snapshot; an empty batch completes; otherwise the certificate's one-phase
+arm — without a fallback `lemma_onepc_write` (its fence from the pending locks' key guards, `Engine::fenced`), after one
+`lemma_onepc_fb_write` — gives the history the write appends. The driver's premises beyond the readiness: the
+transaction begun and not cancelled, and `prim_not_async` at the store's view. `surface/effects.rs`: the trusted
+`premise_1pc_fallback_wrote` (`prewrite_1pc_fallback_wrote`: `onepc_fb_wrote` of every one-phase chain the certificate
+exhibits; host-contract §3.u), manifest 304. `surface/onepc.rs`: `lemma_onepc_write`'s fence premise is stated per
+pending lock (what the key guards give); `lemma_onepc_perm` (the one-phase facts through the processing permutation),
+`lemma_onepc_log_extends`; `surface/onepc_fb.rs`: `lemma_onepc_fb_log_extends`. Harness scenario AH (one-phase success,
+the fallback on `max_commit_ts`, a read before a one-phase write whose commit lands above it): PASS 527. Audit index
+regenerated: 771 items (entries +1 `drive_prewrite_1pc`, trusted +1 `premise_1pc_fallback_wrote`, scope +1, other +5).
+Verified: `surface::drivers` 30/0, `surface::effects` 6/0, `surface::onepc` + `onepc_fb` 42/0; notes 0.

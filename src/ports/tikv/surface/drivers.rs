@@ -76,6 +76,11 @@ use crate::ports::tikv::storage::lock_manager::LockManager;
 use crate::ports::tikv::txn_types::{Key, Lock, Mutation, OldValue, TimeStamp, Value};
 use crate::ports::tikv::storage::txn::{Latches, Lock as LatchLock, Toks, hash_set, lock_for_keys, lemma_first_none, lemma_tokens_disjoint};
 use crate::ports::tikv::shims::engine_traits::CF_LOCK;
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_1pc, records_of_pending, guards_of_1pc}; // [1PC-4b]
+use crate::ports::tikv::surface::onepc::{onepc_muts_ok, onepc_req_cover, prim_not_async, onepc_log, onepc_sched, onepc_chain_pre,
+    pend_entry_ok, lemma_onepc_chain_to, lemma_onepc_write, lemma_onepc_log_extends, lemma_onepc_perm}; // [1PC-4b]
+use crate::ports::tikv::surface::onepc_fb::{onepc_fb_log, onepc_fb_sched, lemma_onepc_fb_write, lemma_onepc_fb_log_extends}; // [1PC-4b]
+use crate::ports::tikv::surface::effects::{prewrite_1pc_fallback_wrote, premise_1pc_fallback_wrote}; // [1PC-4b]
 
 verus! {
 
@@ -105,6 +110,17 @@ pub open spec fn prewrite_ready(cfg: TCfg, i: int, log: Seq<Entry>, p: Prewrite)
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==>
         fresh_start(replay(log), kid((#[trigger] p.mutations@[j]).spec_key().0@), p.start_ts.0 as int)
     &&& !cfg.one_pc.contains(p.start_ts.0 as int) // [1PC-3] the client contract on the protocol (no one-phase request here)
+}
+
+/// [1PC-4b] A one-phase prewrite request the store can run: its mutations hosted here with the client contract
+/// (`muts_hosted`), the request's primary and floor the transaction's, and the one-phase client contracts — the
+/// transaction a one-phase one, the request all of it (`onepc_req_cover`), no `CheckNotExists` (`onepc_muts_ok`).
+pub open spec fn prewrite_ready_1pc(cfg: TCfg, i: int, p: Prewrite) -> bool {
+    let t = p.start_ts.0 as int;
+    &&& muts_hosted(cfg, i, p.mutations@, t) && tx_known(cfg, t)
+    &&& floor_of(p.start_ts, p.min_commit_ts) == cfg.c[t].initial_floor
+    &&& kid(crate::ports::tikv::surface::codec::enc_key(p.spec_prewriter(arbitrary()).primary@)) == cfg.c[t].primary
+    &&& cfg.one_pc.contains(t) && onepc_req_cover(cfg, p.mutations@, t) && onepc_muts_ok(p.mutations@)
 }
 
 /// [T1c] The premises of a cleanup the run must establish: the request names a hosted key of a known transaction,
@@ -1885,6 +1901,101 @@ pub fn drive_prewrite_async<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, c
     let WriteResult { to_be_write: batch_p, .. } = wp;
     let _receipt_p = e.write(batch_p, Ghost(log1), Ghost(sch1));
     proof { assert(run_ok(e)); assert(extends(h0, e.log())); }
+    Ok(())
+}
+
+/// [1PC-4b] A one-phase prewrite alone on the store: `p` prewrites its mutations in one phase and takes effect, composed
+/// — committed by the store at the maximum of the minima (`PrewriteAsync` per pending key over the virtual view, the
+/// store's `DecideAsync`, `ResolveCommit` per pending key), or fallen back (the classic records, the raised secondaries
+/// `PrewriteAsync` with `fallen_back`). The premises: the client began the transaction and has not given up on it (the
+/// decision is the server's), and no async record of the transaction stands at its primary (`prim_not_async`).
+pub fn drive_prewrite_1pc<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
+        p.spec_prewriter(arbitrary()).try_one_pc,
+        prewrite_ready_1pc(old(e).cfg(), 0, p),
+        begun(old(e).env(), p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
+        prim_not_async(old(e).cfg(), old(e).view(), p.start_ts.0 as int),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost pp = p.spec_prewriter(arbitrary());
+    let ghost t = p.start_ts;
+    let ghost tt = t.0 as int;
+    proof { lemma_extends_refl(h0); }
+    let snap_p = e.snapshot();
+    let rp = <Prewrite as WriteCommand<E::Snap, L>>::process_write(p, snap_p, cp_);
+    let ghost rpg = rp;
+    let wp = match rp { Ok(w) => w, Err(err) => { return Err(err); } };
+    if wp.to_be_write.modifies.len() == 0 {
+        e.complete(Ghost(h0), Ghost(sch0));
+        return Ok(());
+    }
+    proof {
+        assert(prewriter_cert(pp, v0, rpg));
+        assert(pp.try_one_pc && pp.secondary_keys is None);
+    }
+    let ghost (ms, sP, pP, oP, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_1pc(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, states, pends, outs)
+        && ms.to_multiset() == pp.mutations@.to_multiset()
+        && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+        && (fb >= ms.len() ==> records_of_pending(states.last(), wp.to_be_write.modifies@, pends.last(), pp.start_ts, fmax(outs, ms.len() as int))
+            && fmax(outs, ms.len() as int) > pp.start_ts.0 as int
+            && wp.pr->PrewriteResult_result.one_pc_commit_ts.0 as int == fmax(outs, ms.len() as int)
+            && wp.known_txn_status@ == seq![(pp.start_ts, wp.pr->PrewriteResult_result.one_pc_commit_ts)]
+            && guards_of_1pc(wp.lock_guards@, pends.last(), false))
+        && (fb < ms.len() ==> wp.to_be_write.modifies@ == states.last()
+            && wp.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0 && wp.lock_guards@.len() == 0);
+    let ghost perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
+    let ghost np = ms.len() as int;
+    let ghost batch = wp.to_be_write.modifies@;
+    let ghost pend = pP.last();
+    let ghost c = fmax(oP, np);
+    let ghost log1 = if fb >= np { onepc_log(cfg, h0, pend, tt, c) } else { onepc_fb_log(cfg, h0, batch, tt) };
+    let ghost sch1 = if fb >= np { onepc_sched(onepc_sched(sch0, pend.len() as int).push(0), pend.len() as int) }
+        else { onepc_fb_sched(cfg, sch0, batch, tt) };
+    proof {
+        lemma_muts_optimistic(ms);
+        lemma_muts_hosted_perm(cfg, 0, pp.mutations@, ms, perm, tt);
+        lemma_onepc_perm(cfg, pp.mutations@, ms, perm, tt);
+        assert(ms.len() == pp.mutations@.len());
+        assert(onepc_chain_pre(cfg, 0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP));
+        if fb >= np {
+            // the fence: each pending lock's key guard publishes it, and the store's recorded reads at a data key are below
+            // its minimum (`fenced`)
+            assert(pP.len() == np + 1 && pend == pP[np]);
+            lemma_onepc_chain_to(cfg, 0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP, np);
+            assert forall|q: int, r: Read| 0 <= q < pend.len() && cfg.c[tt].data_keys.contains(kid(pend[q].0.0@))
+                && #[trigger] replay(h0).reads.contains(r) && r.key == kid((#[trigger] pend[q]).0.0@) implies lock_floor(pend[q].1) > r.ts by {
+                assert(pend_entry_ok(cfg, 0, v0, pend[q], t, pp.primary@));
+                let g = choose|g: int| 0 <= g < wp.lock_guards@.len() && (#[trigger] wp.lock_guards@[g]).key@ == pend[q].0.0@
+                    && wp.lock_guards@[g].published@ == Some(pend[q].1);
+                assert(is_data_lock(pend[q].1));
+                let ghost gg = wp.lock_guards@[g];
+                e.fenced(&gg);
+                assert(lock_min(pend[q].1) == lock_floor(pend[q].1));
+            }
+            lemma_onepc_write(cfg, h0, env0, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
+                fb, sP, pP, oP, batch);
+            lemma_onepc_log_extends(cfg, h0, pend, tt, c);
+        } else {
+            premise_1pc_fallback_wrote(pp, v0, wp);
+            assert(prewrite_1pc_fallback_wrote(pp, v0, wp));
+            lemma_onepc_fb_write(cfg, h0, env0, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
+                fb, sP, pP, oP);
+            assert(sP.last() == batch);
+            lemma_onepc_fb_log_extends(cfg, h0, batch, tt);
+        }
+    }
+    let WriteResult { to_be_write: batch_p, .. } = wp;
+    let _receipt_p = e.write(batch_p, Ghost(log1), Ghost(sch1));
+    proof { assert(run_ok(e)); }
     Ok(())
 }
 

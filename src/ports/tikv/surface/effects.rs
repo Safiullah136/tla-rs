@@ -44,6 +44,9 @@ use crate::ports::tikv::storage::txn::commands::check_txn_status::{check_gate, c
 use crate::ports::tikv::storage::txn::commands::resolve_lock_lite::{lite_gate, lite_known};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_async, guards_of, fmax, sec_at, Prewriter}; // [T3b-6c-2]
+use crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_1pc; // [1PC-4b]
+use crate::ports::tikv::surface::onepc_fb::onepc_fb_wrote; // [1PC-4b]
+use crate::ports::tikv::txn_types::{Key, Lock};
 use crate::ports::tikv::surface::segments::{prewrite_log_async, lemma_prewrite_segments_async, lemma_prewrite_log_async_extends, async_chain_inv,
     lemma_prewrite_chain_async_stable_same, lemma_prewrite_chain_async_held, lemma_prewrite_chain_async_untouched, async_writes, classic_writes,
     fb_witness, async_framed, locks_agree_at, lemma_async_framed_at, lemma_async_written_lock, prewrite_writes, is_data_mutation, async_view}; // [T3b-6c-2]
@@ -116,6 +119,23 @@ pub open spec fn prewrite_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, 
 #[verifier::external_body]
 pub proof fn premise_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult)
     ensures prewrite_fallback_wrote(p, v, wr),
+{
+}
+
+/// [1PC-4b] The fallback step of a one-phase chain wrote its classic record, and no later step reports
+/// `CommitTsTooLarge` (`onepc_fb_wrote`), stated of every chain the certificate exhibits for the batch.
+pub open spec fn prewrite_1pc_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult) -> bool {
+    forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_1pc(v, ms, p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, fb, states, pends, outs)
+        && wr.to_be_write.modifies@ == states.last() && fb < ms.len() ==> onepc_fb_wrote(ms, fb, states, pends, outs)
+}
+
+/// [T9-premise, 1PC-4b] As `premise_fallback_wrote`, for a one-phase request (host-contract.md §3.u): `write_lock` puts
+/// the classic record before returning `CommitTsTooLarge`, and after the fallback (two-phase commit) it computes no
+/// minimum, so no later step reports that error; the action's contract leaves both open (its early error paths' kinds).
+#[verifier::external_body]
+pub proof fn premise_1pc_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult)
+    ensures prewrite_1pc_fallback_wrote(p, v, wr),
 {
 }
 

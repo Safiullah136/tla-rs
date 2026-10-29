@@ -24,7 +24,8 @@ use crate::ports::tikv::surface::onepc::{pinv_frame, pinv_pushed, onepc_req_cove
 use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, lemma_ev_prewrite, lemma_ev_prewrite_async, lemma_ev_push,
     lemma_store_segment};
 use crate::ports::tikv::surface::store::store_inv;
-use crate::ports::tikv::surface::segments::{lemma_couple_lock_write, lemma_view_ok_lock_write};
+use crate::ports::tikv::surface::segments::{lemma_couple_lock_write, lemma_view_ok_lock_write, extends, lemma_extends_refl, lemma_extends_trans,
+    lemma_action_seg_extends};
 use crate::ports::tikv::txn_types::{LockType, LastChange};
 use crate::ports::tikv::surface::segments::{muts_hosted, floor_of, is_data_mutation, lemma_lock_shape_ok, lemma_kid_distinct};
 use crate::ports::tikv::surface::onepc::{onepc_chain_pre, lemma_onepc_chain_to, chain_pend, defaults_only, pend_entry_ok, virt_lock,
@@ -1010,6 +1011,40 @@ pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     let l2 = onepc_fb_log(cfg, log, b, t);
     lemma_couple_lock_write(cfg, 0, w, vf, replay(l2));
     lemma_view_ok_lock_write(w, vf);
+}
+
+/// The history of a one-phase write that fell back extends the store's.
+pub proof fn lemma_onepc_fb_log_extends(cfg: TCfg, log: Seq<Entry>, b: Seq<Modify>, t: int)
+    ensures extends(log, onepc_fb_log(cfg, log, b, t)),
+{
+    let p = cfg.c[t].primary;
+    if has_prim(cfg, b, t) {
+        let l1 = action_seg(cfg, log, prewrite_label(p, t));
+        lemma_action_seg_extends(cfg, log, prewrite_label(p, t));
+        let l = put_lock(b[prim_x(cfg, b, t)]);
+        if lock_floor(l) > cfg.c[t].initial_floor {
+            lemma_action_seg_extends(cfg, l1, push_label(t, lock_floor(l)));
+            lemma_extends_trans(log, l1, prim_log(cfg, log, b, t));
+        }
+    } else {
+        lemma_extends_refl(log);
+    }
+    lemma_fb_log_extends(cfg, prim_log(cfg, log, b, t), b, t, b.len() as int);
+    lemma_extends_trans(log, prim_log(cfg, log, b, t), onepc_fb_log(cfg, log, b, t));
+}
+
+pub proof fn lemma_fb_log_extends(cfg: TCfg, l0: Seq<Entry>, b: Seq<Modify>, t: int, n: int)
+    ensures extends(l0, fb_log(cfg, l0, b, t, n)),
+    decreases n,
+{
+    if n <= 0 { lemma_extends_refl(l0); } else {
+        lemma_fb_log_extends(cfg, l0, b, t, n - 1);
+        let l = fb_log(cfg, l0, b, t, n - 1);
+        if fb_seg(cfg, t, b[n - 1]) {
+            lemma_action_seg_extends(cfg, l, fb_label(cfg, t, b[n - 1]));
+            lemma_extends_trans(l0, l, fb_log(cfg, l0, b, t, n));
+        }
+    }
 }
 
 } // verus!

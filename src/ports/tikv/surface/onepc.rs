@@ -25,7 +25,8 @@ use crate::ports::tikv::surface::couple::{view_after, apply_modify, has_min};
 use crate::ports::tikv::surface::segments::{muts_hosted, floor_of, is_data_mutation, lemma_couple_lock_write, lemma_view_ok_lock_write};
 use crate::ports::tikv::surface::abort::lemma_view_after_append;
 use crate::ports::tikv::storage::txn::{prewrite_step_1pc, lock_shape_1pc, value_batch, pending_1pc, lock_type_of, long_value, too_large};
-use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_1pc, records_of_pending, fmax};
+use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_1pc, records_of_pending, fmax, permuted};
+use crate::ports::tikv::surface::segments::{extends, lemma_extends_refl, lemma_extends_trans, lemma_action_seg_extends};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::storage::kv::Modify;
 use crate::ports::tikv::txn_types::{Mutation, OldValue};
@@ -1226,8 +1227,9 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sche
         records_of_pending(states.last(), batch, pends.last(), start_ts, fmax(outs, ms.len() as int)),
         ms.len() > 0, onepc_req_cover(cfg, ms, start_ts.0 as int),
         kid(enc_key(primary)) == cfg.c[start_ts.0 as int].primary,
-        forall|j: int, r: Read| 0 <= j < ms.len() && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j].spec_key().0@))
-            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] ms[j]).spec_key().0@) ==> outs[j].unwrap().0.0 as int > r.ts,
+        // the fence, at each pending lock (the key guard the command hands the write publishes it)
+        forall|q: int, r: Read| 0 <= q < pends.last().len() && cfg.c[start_ts.0 as int].data_keys.contains(kid(pends.last()[q].0.0@))
+            && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] pends.last()[q]).0.0@) ==> lock_floor(pends.last()[q].1) > r.ts,
         begun(env, start_ts.0 as int), !replay(env).cancelled.contains(start_ts.0 as int),
     ensures ({
         let t = start_ts.0 as int;
@@ -1245,13 +1247,6 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sche
     let recs = Seq::new(pend.len(), |j: int| batch[states.last().len() + j]->Put_2@);
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)) by { reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c)); }
     lemma_onepc_chain(cfg, 0, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, batch);
-    // the fence, per pending lock
-    assert forall|q: int, r: Read| 0 <= q < pend.len() && cfg.c[t].data_keys.contains(kid(pend[q].0.0@))
-        && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] pend[q]).0.0@) implies lock_floor(pend[q].1) > r.ts by {
-        let j = choose|j: int| #![trigger ms[j]] 0 <= j < ms.len() && pend[q].0.0@ == ms[j].spec_key().0@ && outs[j] is Ok
-            && lock_floor(pend[q].1) == outs[j].unwrap().0.0 as int;
-        assert(outs[j].unwrap().0.0 as int > r.ts);
-    }
     assert(onepc_pre(cfg, 0, log, v, pend, start_ts, primary));
     lemma_onepc_composed(cfg, log, env, sched, v, pend, recs, start_ts, primary, c);
     let x = virt_view(v, pend, len);
@@ -1263,6 +1258,72 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sche
     assert(vf.lock == xn.lock && vf.write == xn.write);
     lemma_couple_lock_write(cfg, 0, xn, vf, replay(l2));
     lemma_view_ok_lock_write(xn, vf);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// for the hosts
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The one-phase request's facts hold of its mutations in the order processed (a permutation of the request's).
+pub proof fn lemma_onepc_perm(cfg: TCfg, ns: Seq<Mutation>, ms: Seq<Mutation>, perm: Seq<int>, t: int)
+    requires permuted(ns, ms, perm), ns.to_multiset() == ms.to_multiset(),
+    ensures
+        onepc_muts_ok(ns) ==> onepc_muts_ok(ms),
+        onepc_req_cover(cfg, ns, t) ==> onepc_req_cover(cfg, ms, t),
+{
+    if onepc_muts_ok(ns) {
+        assert forall|j: int| 0 <= j < ms.len() implies !((#[trigger] ms[j]) is CheckNotExists) && !(ms[j] is SharedLock) by {
+            assert(ms[j] == ns[perm[j]]);
+        }
+    }
+    if onepc_req_cover(cfg, ns, t) {
+        ns.to_multiset_ensures();
+        ms.to_multiset_ensures();
+        assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) implies exists|j: int| 0 <= j < ms.len() && kid((#[trigger] ms[j]).spec_key().0@) == k by {
+            let j = choose|j: int| 0 <= j < ns.len() && kid((#[trigger] ns[j]).spec_key().0@) == k;
+            assert(ns.contains(ns[j]));
+            assert(ms.to_multiset().count(ns[j]) > 0);
+            assert(ms.contains(ns[j]));
+            let j2 = choose|j2: int| 0 <= j2 < ms.len() && ms[j2] == ns[j];
+            assert(kid(ms[j2].spec_key().0@) == k);
+        }
+    }
+}
+
+/// The history of a one-phase write extends the store's.
+pub proof fn lemma_onepc_log_extends(cfg: TCfg, log: Seq<Entry>, pend: Seq<(Key, Lock, bool)>, t: int, c: int)
+    ensures extends(log, onepc_log(cfg, log, pend, t, c)),
+{
+    lemma_onepc_plog_extends(cfg, log, pend, t, pend.len() as int);
+    let lp = onepc_plog(cfg, log, pend, t, pend.len() as int);
+    lemma_action_seg_extends(cfg, lp, decide_label(t, c));
+    lemma_extends_trans(log, lp, onepc_dlog(cfg, log, pend, t, c));
+    lemma_onepc_clog_extends(cfg, onepc_dlog(cfg, log, pend, t, c), pend, t, c, pend.len() as int);
+    lemma_extends_trans(log, onepc_dlog(cfg, log, pend, t, c), onepc_log(cfg, log, pend, t, c));
+}
+
+pub proof fn lemma_onepc_plog_extends(cfg: TCfg, log: Seq<Entry>, pend: Seq<(Key, Lock, bool)>, t: int, n: int)
+    ensures extends(log, onepc_plog(cfg, log, pend, t, n)),
+    decreases n,
+{
+    if n <= 0 { lemma_extends_refl(log); } else {
+        lemma_onepc_plog_extends(cfg, log, pend, t, n - 1);
+        let l = onepc_plog(cfg, log, pend, t, n - 1);
+        lemma_action_seg_extends(cfg, l, virt_label(pend[n - 1], t));
+        lemma_extends_trans(log, l, onepc_plog(cfg, log, pend, t, n));
+    }
+}
+
+pub proof fn lemma_onepc_clog_extends(cfg: TCfg, log: Seq<Entry>, pend: Seq<(Key, Lock, bool)>, t: int, c: int, n: int)
+    ensures extends(log, onepc_clog(cfg, log, pend, t, c, n)),
+    decreases n,
+{
+    if n <= 0 { lemma_extends_refl(log); } else {
+        lemma_onepc_clog_extends(cfg, log, pend, t, c, n - 1);
+        let l = onepc_clog(cfg, log, pend, t, c, n - 1);
+        lemma_action_seg_extends(cfg, l, commit_label(cfg, replay(l), kid(pend[n - 1].0.0@), t, c));
+        lemma_extends_trans(log, l, onepc_clog(cfg, log, pend, t, c, n));
+    }
 }
 
 } // verus!

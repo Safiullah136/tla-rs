@@ -264,7 +264,8 @@ mod scenarios {
     use crate::ports::tikv::shims::kvproto::kvrpcpb::{AssertionLevel, ExtraOp};
     use crate::ports::tikv::shims::tikv_util::deadline::Deadline;
     use crate::ports::tikv::surface::drivers::{drive_run, drive_async_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
-        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read};
+        drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read,
+        drive_prewrite_1pc};
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -380,6 +381,27 @@ mod scenarios {
     }
 
     /// [T3b-6] The minimum of the lock at `k`, read back off the engine (the fence shows in the trace).
+    // [1PC-4b] the commit timestamps of `k`'s write records (the store's order: newest first)
+    fn commit_ts_note(e: &MemEngine, k: &str) -> String {
+        let kb = key(k).0;
+        let mut ts: Vec<u64> = Vec::new();
+        for (p, _) in e.write.iter() {
+            if p.len() == kb.len() + 8 && p[..kb.len()] == kb[..] {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&p[kb.len()..]);
+                ts.push(!u64::from_be_bytes(b));
+            }
+        }
+        format!("{:?}", ts)
+    }
+
+    // [1PC-4b] a one-phase prewrite: no secondaries, `try_one_pc`
+    fn prewrite_1pc_cmd(keys: &[&str], start_ts: u64) -> Prewrite {
+        let mut p = prewrite_cmd(keys, start_ts);
+        p.try_one_pc = true;
+        p
+    }
+
     fn lock_min_note(e: &MemEngine, k: &str) -> String {
         match e.lock.get(&key(k).0) {
             Some(b) => match Lock::parse(b) { Ok(l) => format!("{}", l.min_commit_ts.0), Err(_) => "unparsable".to_string() },
@@ -916,6 +938,39 @@ mod scenarios {
             h.release_write(cell);
             e.note(format!("AG async prewrites through the concurrent host: {} of {} async primaries landed; the fence held for every read that went through -> {}; the fallback request's lock classic -> {}",
                 landed, n_txn, fence_held == through, fb_classic));
+        }
+        // AH. [1PC-4b] one-phase commit (`drive_prewrite_1pc`). t=9600 writes zh1 (primary) and zh2 in one phase: no lock
+        //     reaches the store, the commit records land at the maximum of the minima; a read of zh2 above it sees the
+        //     value. t=9700 writes zi1, zi2 with `max_commit_ts` below its minimum: `CommitTsTooLarge` at the first key, the
+        //     fallback — classic locks, nothing committed. A read of zj1 at 9900 goes through the manager, then t=9800
+        //     writes zj1 in one phase: its commit timestamp is above the read (the fence, as the async prewrite's).
+        {
+            fresh_cm_epoch();
+            let mut s1 = Statistics::default();
+            let r = drive_prewrite_1pc(&mut e, prewrite_1pc_cmd(&["zh1", "zh2"], 9600), ctx(&lm, &mut s1, &cache));
+            report("AH drive_prewrite_1pc zh1,zh2@9600", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let c1 = commit_ts_note(&e, "zh1"); let c2 = commit_ts_note(&e, "zh2"); let l1 = lock_min_note(&e, "zh1");
+            e.note(format!("AH zh1 commits {} zh2 commits {} zh1 lock: {}", c1, c2, l1));
+            let cm = shared_cm();
+            let r = drive_read(&mut e, &cm, key("zh2"), TimeStamp::new(9650));
+            report("AH drive_read zh2@9650", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            fresh_cm_epoch();
+            let mut s2 = Statistics::default();
+            let mut pf = prewrite_1pc_cmd(&["zi1", "zi2"], 9700);
+            pf.max_commit_ts = TimeStamp::new(9700); // below the request's own minimum (9701): the fallback
+            let r = drive_prewrite_1pc(&mut e, pf, ctx(&lm, &mut s2, &cache));
+            report("AH drive_prewrite_1pc zi1,zi2@9700 (max_commit_ts below the minimum: the fallback)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let m1 = lock_min_note(&e, "zi1"); let m2 = lock_min_note(&e, "zi2"); let c3 = commit_ts_note(&e, "zi1");
+            e.note(format!("AH zi1 lock min {} zi2 lock min {} zi1 commits {}", m1, m2, c3));
+            fresh_cm_epoch();
+            let cm = shared_cm();
+            let r = drive_read(&mut e, &cm, key("zj1"), TimeStamp::new(9900));
+            report("AH drive_read zj1@9900", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s3 = Statistics::default();
+            let r = drive_prewrite_1pc(&mut e, prewrite_1pc_cmd(&["zj1"], 9800), ctx(&lm, &mut s3, &cache));
+            report("AH drive_prewrite_1pc zj1@9800 after the read", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let c4 = commit_ts_note(&e, "zj1");
+            e.note(format!("AH zj1 commits {} (above the read at 9900)", c4));
         }
 
         e.trace

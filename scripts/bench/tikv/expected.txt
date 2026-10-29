@@ -512,3 +512,16 @@ AE drive_prewrite_async ze1@9410 after the read -> ok
 AE ze1 lock min_commit_ts 9501 (above the read at 9500)
 AF reads through the concurrent host: 7 read snapshots fenced (6 during the commits, 1 after); q0@5000 after the commits -> Some("vq0@4000")
 AG async prewrites through the concurrent host: 6 of 6 async primaries landed; the fence held for every read that went through -> true; the fallback request's lock classic -> true
+write [put write 7a68310000000000faffffffffffffda7e => 50804b7609767a68314039363030; put write 7a68320000000000faffffffffffffda7e => 50804b7609767a68324039363030]
+AH drive_prewrite_1pc zh1,zh2@9600 -> ok
+AH zh1 commits [9601] zh2 commits [9601] zh1 lock: no lock
+read_snapshot key=7a68320000000000fa ts=9650 (fenced)
+AH drive_read zh2@9650 -> read Some("vzh2@9600")
+write [put lock 7a69310000000000fa => 50067a6931e44bb8177609767a693140393730307400000000000000026300000000000025e5; put lock 7a69320000000000fa => 50067a6931e44bb8177609767a693240393730307400000000000000026300000000000025e5]
+AH drive_prewrite_1pc zi1,zi2@9700 (max_commit_ts below the minimum: the fallback) -> ok
+AH zi1 lock min 9701 zi2 lock min 9701 zi1 commits []
+read_snapshot key=7a6a310000000000fa ts=9900 (fenced)
+AH drive_read zj1@9900 -> read None
+write [put write 7a6a310000000000faffffffffffffd952 => 50c84c7609767a6a314039383030]
+AH drive_prewrite_1pc zj1@9800 after the read -> ok
+AH zj1 commits [9901] (above the read at 9900)
