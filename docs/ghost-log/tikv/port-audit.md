@@ -1638,3 +1638,24 @@ entry on its key. `surface/codec.rs`: `pess_record` (the fields `PessimisticLock
 `plain`, `entry_cf`, `entry_key` take the pessimistic entry as the CF_LOCK put it is (the commutation lemmas cover it).
 The harness's engine double applies it the same way. Every ports::tikv module verified (1,392/0 before the `plain`
 fix, `segments` and `couple` 85/0 after).
+
+### 4.81 [T4b-3b] The Couple with pessimistic records (2026-10-29)
+
+Port code unchanged. `surface/couple.rs`: the Couple pairs the projection's pessimistic mark with the record — `pess[k]`
+present iff the lock record at `k` is a pessimistic one (`is_pess_lock`), with the record's `for_update_ts`, which is
+`cp[(locks[k], k)]`; a pessimistic lock's `lock_min` is its transaction's initial floor (the record's own minimum is not
+coupled, the T4b decision of pessimistic.md §4); a prewrite record's minimum as before; the client contract on a lock's
+kind for prewrite records only; `raised_classic` excludes pessimistic records. `lemma_couple_same_proj` asks the two
+projections' `pess` and `cp` equal. The certificates' restatements of the clauses follow (`couple.rs`, `abort.rs`);
+the push certificate (`lemma_push_cert`, `lemma_push_segment`, `ck_pushes`) and the commit guard and certificate take
+a non-pessimistic lock (a pessimistic lock's push is physical only; its commit is T4c's); the read certificate lets a
+pessimistic lock through by the projection's mark.
+
+`view_ok` stays strict (no pessimistic record): the hosts' invariant is unchanged until T4c, when every command meets
+pessimistic records (pessimistic.md §4). A widened view was tried first and set aside for the staging — under it the
+commit, cleanup, check-status, prewrite and check-secondary actions reach their pessimistic paths (19 functions).
+
+`surface/onepc.rs`: three proofs re-stated their invariant's body with `#[trigger]` inside a boolean equality, and with
+the Couple's new quantifiers in context the solver stopped matching them to the definitions (`pinv_others`,
+`cinv_others`, `recs_view_ok`'s frame): `pinv_others` is proved in place, `cinv_others` by `lemma_cinv_others_step`
+(quantifier-level triggers), and `lemma_records_view` names the previous step's frame at the position.

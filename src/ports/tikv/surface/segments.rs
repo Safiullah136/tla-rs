@@ -81,6 +81,7 @@ pub proof fn lemma_couple_same_proj(cfg: TCfg, i: int, v: MvccView, s1: Proj, s2
         s1.locks == s2.locks, s1.lock_min == s2.lock_min, s1.mins == s2.mins, s1.installed == s2.installed, s1.rollback == s2.rollback,
         s1.fence == s2.fence, // [T3b-3]
         s1.commits == s2.commits, s1.aborted == s2.aborted, s1.decided == s2.decided, // [T3b-4 step 2]
+        s1.pess == s2.pess, s1.cp == s2.cp, // [T4b]
         // [T3b-4 step 2b] the authority may differ (the status observed): its facts are asked of `s2` directly
         forall|t: int| #[trigger] s2.commit_auth.dom().contains(t) ==> s2.commits.dom().contains(t) && s2.commit_auth[t] == s2.commits[t],
         forall|t: int| #[trigger] s2.decided.dom().contains(t) ==> s2.commit_auth.dom().contains(t) && s2.commit_auth[t] == s2.decided[t],

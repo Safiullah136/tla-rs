@@ -28,6 +28,7 @@ use crate::ports::tikv::storage::TxnStatus;
 use crate::ports::tikv::storage::txn::MissingLockAction;
 
 use crate::ports::tikv::surface::couple::{batch_held, held, lemma_marked_of_fresh}; // [T2-3d]
+use crate::ports::tikv::surface::couple::is_pess_lock; // [T4b]
 use crate::ports::tikv::surface::couple::{decided_commit, commit_ev, commit_action}; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::couple::mins_shrink; // [T3b-4 step 2b-3]
 use crate::ports::tikv::surface::codec::key_hash; // [T2-3d]
@@ -760,7 +761,8 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
         s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
-        && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {
+        && s_.lock_min.dom().contains(k2)
+        && (!is_pess_lock(lock_at(v_, kof(k2)).unwrap()) ==> s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap())) by { // [T4b]
         assert(s.locks.dom().contains(k2));
         if k2 == k { assert(!unlock); assert(lock_at(v_, kb) == lock_at(vm, kb)); }
     }
@@ -848,7 +850,8 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         assert(s.locks.dom().contains(cfg.c[t2].primary) && s.locks[cfg.c[t2].primary] == t2);
         if t2 == t && prim { assert(unlock); assert(!s_.locks.dom().contains(k)); }
     }
-    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2])
+        && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {
         assert(s.locks.dom().contains(k2));
         if k2 == k { assert(!unlock); }
@@ -1062,7 +1065,8 @@ pub proof fn lemma_abort_norec_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s2.locks.dom().contains(k2) implies
         s2.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
-        && s2.lock_min.dom().contains(k2) && s2.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {
+        && s2.lock_min.dom().contains(k2)
+        && (!is_pess_lock(lock_at(v_, kof(k2)).unwrap()) ==> s2.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap())) by { // [T4b]
         assert(k2 != k && s.locks.dom().contains(k2));
     }
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s2.mins.dom().contains(k2) <==>
@@ -1120,7 +1124,8 @@ pub proof fn lemma_abort_norec_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
         && s2.locks[cfg.c[t2].primary] == t2 implies !s2.aborted.contains(t2) by {
         assert(s.locks.dom().contains(cfg.c[t2].primary) && s.locks[cfg.c[t2].primary] == t2);
     }
-    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s2.locks.dom().contains(k2) && tx_known(cfg, s2.locks[k2]) implies
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s2.locks.dom().contains(k2) && tx_known(cfg, s2.locks[k2])
+        && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s2.locks[k2]].data_keys.contains(k2)) by {
         assert(k2 != k && s.locks.dom().contains(k2) && s2.locks[k2] == s.locks[k2]);
     }
@@ -1369,7 +1374,8 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {}
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
         s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
-        && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
+        && s_.lock_min.dom().contains(k2)
+        && (!is_pess_lock(lock_at(v_, kof(k2)).unwrap()) ==> s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap())) by {} // [T4b]
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.mins.dom().contains(k2) <==>
         (lock_at(v_, kof(k2)) is Some && crate::ports::tikv::surface::couple::has_min(cfg, k2, lock_at(v_, kof(k2)).unwrap()))) by {} // [1PC-3]
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.mins.dom().contains(k2) implies s_.mins[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
@@ -1444,7 +1450,8 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
         && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {}
-    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2])
+        && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {}
     assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
         (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
@@ -2018,7 +2025,8 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {}
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
         s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
-        && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
+        && s_.lock_min.dom().contains(k2)
+        && (!is_pess_lock(lock_at(v_, kof(k2)).unwrap()) ==> s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap())) by {} // [T4b]
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
         (#[trigger] s_.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {
         if s.installed.dom().contains((t2, k2)) {
@@ -2101,7 +2109,8 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
         && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {}
-    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2])
+        && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {}
     assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
         (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
@@ -2261,6 +2270,7 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
         view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, lock.ts.0 as int), kid(kb) == cfg.c[lock.ts.0 as int].primary,
         lock_at(v, kb) == Some(lock), !lock.use_async_commit, // [T3b-2] a classic lock is pushed (its minimum is not a spec `mins` entry)
+        !is_pess_lock(lock), // [T4b] a pessimistic lock's push is physical only (pessimistic.md §4)
         l2 == (Lock { min_commit_ts: l2.min_commit_ts, ..lock }), lock_floor(l2) >= lock_floor(lock),
         lock_of(b) == Some(l2),
     ensures ({
@@ -2313,7 +2323,8 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {}
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) implies
         s_.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
-        && s_.lock_min.dom().contains(k2) && s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {
+        && s_.lock_min.dom().contains(k2)
+        && (!is_pess_lock(lock_at(v_, kof(k2)).unwrap()) ==> s_.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap())) by { // [T4b]
         if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); }
     }
     assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
@@ -2349,7 +2360,8 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
         && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {}
-    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) implies
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2])
+        && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {
         if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); assert(lock_at(v, kof(k2)) == Some(lock)); }
     }
@@ -3245,6 +3257,7 @@ pub proof fn lemma_push_segment(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, lock.ts.0 as int), kid(kb) == cfg.c[lock.ts.0 as int].primary,
         lock_at(v, kb) == Some(lock), !lock.use_async_commit, // [T3b-2]
+        !is_pess_lock(lock), // [T4b]
         l2 == (Lock { min_commit_ts: l2.min_commit_ts, ..lock }), lock_floor(l2) >= lock_floor(lock),
         lock_of(b) == Some(l2),
     ensures ({
@@ -3273,6 +3286,7 @@ pub open spec fn ck_rollback(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, r: (T
 }
 pub open spec fn ck_pushes(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, caller_start_ts: TimeStamp, r: (TxnStatus, Option<ReleasedLock>)) -> bool {
     cu_own(v, kb, lock_ts) && r.0 is Uncommitted && !lock_at(v, kb).unwrap().use_async_commit && pushes(lock_at(v, kb).unwrap(), caller_start_ts) // [T3b-4 step 2b-3] a classic lock's
+        && !is_pess_lock(lock_at(v, kb).unwrap()) // [T4b] a pessimistic lock's push is a stutter
 }
 
 /// How many segments the check is.

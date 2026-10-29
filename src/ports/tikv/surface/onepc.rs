@@ -252,14 +252,16 @@ pub proof fn lemma_onepc_pstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
             lemma_kid_distinct(pend[j].0.0@, kb);
         }
     }
-    assert forall|k2: int| !kid_among(pend, n + 1, k2) implies (#[trigger] s_.locks.dom().contains(k2) == s0.locks.dom().contains(k2))
-        && (s0.locks.dom().contains(k2) ==> s_.locks[k2] == s0.locks[k2])
-        && (s_.mins.dom().contains(k2) == s0.mins.dom().contains(k2)) && (s0.mins.dom().contains(k2) ==> s_.mins[k2] == s0.mins[k2]) by {
-        assert(k2 != k) by { if k2 == k { assert(kid_among(pend, n + 1, k2)); } }
-        assert(!kid_among(pend, n, k2)) by {
-            if kid_among(pend, n, k2) { let j = choose|j: int| 0 <= j < n && kid((#[trigger] pend[j]).0.0@) == k2; assert(kid_among(pend, n + 1, k2)); }
+    assert(pinv_others(s0, s_, pend, n + 1)) by { // [T4b] proved in place (the Couple's clauses in context hid the forall)
+        assert forall|k2: int| !kid_among(pend, n + 1, k2) implies (#[trigger] s_.locks.dom().contains(k2) == s0.locks.dom().contains(k2))
+            && (s0.locks.dom().contains(k2) ==> s_.locks[k2] == s0.locks[k2])
+            && (s_.mins.dom().contains(k2) == s0.mins.dom().contains(k2)) && (s0.mins.dom().contains(k2) ==> s_.mins[k2] == s0.mins[k2]) by {
+            assert(k2 != k) by { if k2 == k { assert(kid_among(pend, n + 1, k2)); } }
+            assert(!kid_among(pend, n, k2)) by {
+                if kid_among(pend, n, k2) { let j = choose|j: int| 0 <= j < n && kid((#[trigger] pend[j]).0.0@) == k2; assert(kid_among(pend, n + 1, k2)); }
+            }
+            assert(s.locks.dom().contains(k2) == s0.locks.dom().contains(k2));
         }
-        assert(s.locks.dom().contains(k2) == s0.locks.dom().contains(k2));
     }
     assert forall|t2: int| t2 != t implies (#[trigger] s_.pushed.dom().contains(t2) == s0.pushed.dom().contains(t2))
         && (s0.pushed.dom().contains(t2) ==> s_.pushed[t2] == s0.pushed[t2]) by {
@@ -405,6 +407,25 @@ pub open spec fn cinv_others(sd: Proj, s: Proj, pend: Seq<(Key, Lock, bool)>, n:
     forall|k: int| !kid_among(pend, n, k) ==> (#[trigger] s.locks.dom().contains(k) == sd.locks.dom().contains(k))
         && (sd.locks.dom().contains(k) ==> s.locks[k] == sd.locks[k])
         && (s.mins.dom().contains(k) == sd.mins.dom().contains(k)) && (sd.mins.dom().contains(k) ==> s.mins[k] == sd.mins[k])
+}
+
+/// [T4b] `cinv_others` across one pending key's commit (its lock and minimum gone), in a small context: the commit step's
+/// context grew with the Couple's pessimistic clauses, and the solver stopped carrying the frame there.
+proof fn lemma_cinv_others_step(sd: Proj, s: Proj, s2: Proj, pend: Seq<(Key, Lock, bool)>, n: int, k: int)
+    requires cinv_others(sd, s, pend, n), 0 <= n < pend.len(), k == kid(pend[n].0.0@),
+        s2.locks == s.locks.remove(k), s2.mins == s.mins.remove(k),
+    ensures cinv_others(sd, s2, pend, n + 1),
+{
+    assert forall|k2: int| #![trigger s2.locks.dom().contains(k2)] #![trigger s2.mins.dom().contains(k2)]
+        !kid_among(pend, n + 1, k2) implies (s2.locks.dom().contains(k2) == sd.locks.dom().contains(k2))
+        && (sd.locks.dom().contains(k2) ==> s2.locks[k2] == sd.locks[k2])
+        && (s2.mins.dom().contains(k2) == sd.mins.dom().contains(k2)) && (sd.mins.dom().contains(k2) ==> s2.mins[k2] == sd.mins[k2]) by {
+        assert(k2 != k) by { if k2 == k { assert(kid_among(pend, n + 1, k2)); } }
+        assert(!kid_among(pend, n, k2)) by {
+            if kid_among(pend, n, k2) { let j = choose|j: int| 0 <= j < n && kid((#[trigger] pend[j]).0.0@) == k2; assert(kid_among(pend, n + 1, k2)); }
+        }
+        assert(s.locks.dom().contains(k2) == sd.locks.dom().contains(k2));
+    }
 }
 
 /// The decision stands; the abort side and the evidence fields as they were.
@@ -556,16 +577,8 @@ pub proof fn lemma_onepc_cstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
     }
     assert(cinv_write_view(x, x2, pend, recs, c, n + 1));
     assert(cinv_others(replay(log), s, pend, n));
-    assert forall|k2: int| !kid_among(pend, n + 1, k2) implies (#[trigger] s2.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
-        && (replay(log).locks.dom().contains(k2) ==> s2.locks[k2] == replay(log).locks[k2])
-        && (s2.mins.dom().contains(k2) == replay(log).mins.dom().contains(k2)) && (replay(log).mins.dom().contains(k2) ==> s2.mins[k2] == replay(log).mins[k2]) by {
-        assert(k2 != k) by { if k2 == k { assert(kid_among(pend, n + 1, k2)); } }
-        assert(!kid_among(pend, n, k2)) by {
-            if kid_among(pend, n, k2) { let j = choose|j: int| 0 <= j < n && kid((#[trigger] pend[j]).0.0@) == k2; assert(kid_among(pend, n + 1, k2)); }
-        }
-        assert(s.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2));
-    }
-    assert(cinv_others(replay(log), s2, pend, n + 1));
+    assert(s2.locks == s.locks.remove(k) && s2.mins == s.mins.remove(k));
+    lemma_cinv_others_step(replay(log), s, s2, pend, n, k); // [T4b] in a small context (the Couple's clauses hid the frame)
     assert(onepc_cinv(cfg, i, log, x, pend, recs, t, c, n + 1));
 }
 
@@ -1097,6 +1110,9 @@ pub proof fn lemma_records_view(v: MvccView, old: Seq<Modify>, new: Seq<Modify>,
             assert(!rec_among(pend, m - 1, c, p)) by {
                 if rec_among(pend, m - 1, c, p) { let j = choose|j: int| 0 <= j < m - 1 && with_ts((#[trigger] pend[j]).0.0@, c) == p; assert(rec_among(pend, m, c, p)); }
             }
+            // [T4b] the previous step's frame, at `p` (its trigger is the earlier view's entry)
+            assert(wp.write.dom().contains(p) == w0.write.dom().contains(p));
+            assert(w0.write.dom().contains(p) ==> wp.write[p] == w0.write[p]);
         }
         assert forall|j: int| 0 <= j < m implies w.write.dom().contains(with_ts((#[trigger] pend[j]).0.0@, c)) && w.write[with_ts(pend[j].0.0@, c)] == new[n0 + j]->Put_2@ by {
             if j < m - 1 {
