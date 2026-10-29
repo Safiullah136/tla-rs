@@ -33,4 +33,5 @@ pub exec static MVCC_PREWRITE_REQUEST_AFTER_COMMIT_COUNTER_VEC: PrewriteRequestA
 } // verus!
 pub static CONCURRENCY_MANAGER_LOCK_DURATION_HISTOGRAM: Histogram = Histogram;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScanLockReadTimeSource { ResolveLock, ScanLock, PessimisticRollback, Other }
+#[allow(non_camel_case_types)] // [T4b] `label_enum!`'s variants are the labels (`pessimistic_rollback`)
+pub enum ScanLockReadTimeSource { ResolveLock, ScanLock, PessimisticRollback, Other, pessimistic_rollback }

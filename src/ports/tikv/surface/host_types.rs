@@ -151,6 +151,11 @@ pub struct ExIterOptions(crate::ports::tikv::shims::engine_traits::IterOptions);
 #[verifier::external_body]
 pub struct ExReadOptions(crate::ports::tikv::shims::engine_traits::ReadOptions);
 
+// [T4b] the lock-wait timeout an `AcquirePessimisticLock` carries (lock waiting is the gate's shim)
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWaitTimeout(crate::ports::tikv::storage::lock_manager::WaitTimeout);
+
 } // verus!
 
 verus! {

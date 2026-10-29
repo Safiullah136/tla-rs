@@ -129,16 +129,9 @@ The ghost-log layer (`ghost_log.rs`) and the composition (`compose.rs`):
   the absence of pessimistic locks and conflict points from it (`lock_order` at a lock is at its start;
   `fallen_back`'s witness is not a pessimistic lock). T4b/T4c lift the clause.
 
-**Open for T4b: a pushed pessimistic primary, rolled back.** `check_txn_status` pushes a pessimistic primary
-lock's `min_commit_ts` (`check_txn_status.rs:189-205`, after `check_txn_status_from_pessimistic_primary_lock`
-returns nothing), and `pessimistic_rollback` deletes the lock with its push. A later lock of the same transaction on
-the primary carries the request's minimum, below the spec's `lower[t]`; the composition's "the primary's lock
-minimum is `lower[t]`" then fails. The spec itself is safe (a pessimistic lock blocks no read, and the transaction's
-commit timestamp is drawn after the push, hence above the pushing reader's timestamp), so this is bookkeeping: the
-ghost layer certifies `PessimisticRollback` of an unpushed primary only for now. TiDB does roll back a pushed
-pessimistic primary: the cleanup after a failed commit (the transaction is dead afterwards). T4b decides between
-relaxing `lock_min_ok` on the primary (the ticket's `lower_ok` at issue covers pushes made before it) and a host
-premise.
+**A pushed pessimistic primary, rolled back** (raised in T4a, settled at the start of T4b, below): the ghost layer
+certifies `PessimisticRollback` of an unpushed primary only; with pushes on pessimistic locks kept out of the ghost
+state, a pessimistic primary is never pushed there, so the restriction never bites.
 
 ## 4. Plan
 
@@ -160,16 +153,24 @@ premise.
     `lock_only_if_exists` without a value, another transaction's lock (`KeyIsLocked`), its own prewrite lock
     (`LockTypeNotMatch`): errors, stutters.
   - Shared locks (`is_shared_lock_req`, `SharedLocks` in CF_LOCK) are out of the gate.
-  - The pessimistic lock record carries the request's `min_commit_ts`, and client-go sets it to `for_update_ts + 1`
-    (`txnkv/transaction/pessimistic.go`, `actionPessimisticLock.handleSingleBatch`, at TiDB v8.5.8's pin
-    `c3b50791`): never zero, so `check_txn_status` does push a pessimistic primary lock, and the push-loss case of
-    §3.1 is live. The composition's `lock_min` of a fresh pessimistic lock is the start's floor; the record's is
-    above it. **First design decision of T4b:** `lock_min_ok` for pessimistic transactions — the record's minimum is
-    `for_update_ts + 1`, above `lower[t]`, and the prewrite that converts the lock inherits the larger of it and the
-    request's (`prewrite.rs:528`), so a converted lock's minimum can be above `lower[t]` too. What the spec needs of
-    such a minimum is only that a read it lets through is below the commit, which the TSO's order gives (the commit
-    timestamp is drawn after the prewrites, hence above every `for_update_ts` the client locked at, `IssueCommit`'s
-    `ts > cpt`); the composition's clause must say that instead of `lock_min <= lower[t]`.
+  - **Decision (2026-10-29): a push on a pessimistic lock is physical only.** A transaction whose primary is still a
+    pessimistic lock has no commit timestamp (`pess_wf`), and the one it will draw from the TSO is above the
+    pushing reader's timestamp; so the push needs no trace in the spec's `lower[t]`. The Couple leaves a pessimistic
+    record's `min_commit_ts` unconstrained (a fresh lock's `lock_min` is the start's floor; a push on the record is a
+    stutter). At the conversion the record's minimum becomes the prewrite lock's (`max(request's, lock's)`,
+    `prewrite.rs:528`): when it is above the floor, the conversion of the primary is certified as `PushMin` to it,
+    then `PrewritePessimistic`, both existing ghost actions (the floor unpushed until then, so `PushMin`'s guard
+    holds); a secondary's record is not pushed (`check_txn_status` pushes the lock that names itself primary — a
+    client contract for the conversion of a secondary). A pessimistic transaction's floor (`initial_floor`) is its
+    prewrite requests' `min_commit_ts`, `for_update_ts + 1` of the committer (client-go `buildPrewriteRequest`: the
+    same for every batch of a non-async commit), the existing request-shape premise. No spec or composition change;
+    the push-loss case never reaches the ghost state.
+  - The fact behind the decision: the pessimistic lock record carries the request's `min_commit_ts`, and client-go
+    sets it to `for_update_ts + 1` (`txnkv/transaction/pessimistic.go`, `actionPessimisticLock.handleSingleBatch`, at
+    TiDB v8.5.8's pin `c3b50791`): never zero, so `check_txn_status` does push a pessimistic primary, and a later
+    re-lock (which writes the request's minimum) or pessimistic rollback loses the push. Tying the record's minimum to
+    `lower[t]` would have needed `PushMin` to only raise, a per-transaction lag clause in `lock_min_ok`, and new
+    port facts about `pushed`; the decision above needs none.
 - **T4c** the surface (the Couple with pessimistic lock records) and the hosts, harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the

@@ -1578,3 +1578,23 @@ pessimistic action yet. `client/gc_safe_point.rs`: the two intents of its spec-l
 (host-contract §4); `lemma_run_wf` reads the lock order at a lock's start from it (no conflict point), and
 `lemma_ev_prewrite_async` reads that a fallback's witness lock is not a pessimistic one (the composed invariant through
 `lemma_final_inv`). No host, command or action changed.
+
+### 4.78 [T4b-1] The pessimistic commands and action seeded (2026-10-29)
+
+Seeded by `scripts/port_seed_tikv.py` (the files mapped; `acquire_pessimistic_lock`, `pessimistic_rollback` and
+`pessimistic_rollback_read_phase` out of the exclusion lists): `storage/txn/actions/acquire_pessimistic_lock.rs` (2,984
+lines, 22 mechanical rewrites: 6 crate-root re-anchors, 6 `txn_types`, 4 `kvproto`, one each of `concurrency_manager`,
+`engine_traits`, `log_wrappers`, `pd_client`, `tikv_util`, the tests module cfg-gated),
+`storage/txn/commands/acquire_pessimistic_lock.rs` (541, 9), `storage/txn/commands/pessimistic_rollback.rs` (301, 12),
+`storage/txn/commands/pessimistic_rollback_read_phase.rs` (165, 6: `pessimistic_rollback`'s follow-up command when the
+request names a scan key rather than keys). Plain Rust for now (compiled, not verified), but for the command structs
+the `command!` macro defines inside `verus!`.
+
+Wiring: `storage/txn/actions/mod.rs` declares the action (re-seedable); `storage/txn/commands/mod.rs` (frozen,
+hand-wired as T1b and T3b-3, each line tagged [T4b]): three module declarations, three re-exports, three `Command`
+variants, their arms in `command_ext`, `command_ext_mut`, `process_write` / `process_read` and
+`approximate_heap_size`; `storage/txn/mod.rs` (frozen): the action's re-export. Shims: `storage/mvcc/metrics.rs`
+gains `ScanLockReadTimeSource::pessimistic_rollback` (the variant TiKV's `label_enum!` generates);
+`surface/host_types.rs` gains `ExWaitTimeout`, the external type of the acquire's lock-wait timeout (manifest 305).
+`surface/effects.rs`: `run_effect_exec` takes the three new kinds as unreachable, as the other kinds the host does not
+admit (`cmd_gate` is false of them until T4c).

@@ -12,7 +12,7 @@
 //! [`crate::ports::tikv::storage::mvcc::MvccTxn::put_write`], which are methods on
 //! [`crate::ports::tikv::storage::mvcc::MvccTxn`], for archiving a certain target.
 
-// [port, T9-mod] pub mod acquire_pessimistic_lock;  (not ported; its items come from the shims)
+pub mod acquire_pessimistic_lock; // [T4b]
 pub mod check_data_constraint;
 pub mod check_txn_status; // [T1b]
 pub mod cleanup; // [T1b]

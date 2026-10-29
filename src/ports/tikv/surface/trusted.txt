@@ -150,6 +150,7 @@ surface/host_types.rs:ExRawSlotGuard                      external_type  [T3b-1]
 surface/host_types.rs:ExPessimisticLock                    external_type  a pessimistic lock record (outside the gate)
 surface/host_types.rs:ExIterOptions                        external_type  engine iterator options (host)
 surface/host_types.rs:ExReadOptions                        external_type  engine read options (host)
+surface/host_types.rs:ExWaitTimeout                        external_type  [T4b] an acquire's lock-wait timeout (lock waiting: the gate's shim)
 
 # -- surface/views.rs --
 surface/views.rs:least_ge                                  uninterp       the least key of a map at or above a target in the engine's order (the cursor's seek)

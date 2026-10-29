@@ -55,6 +55,10 @@ FILES = [
     ("src/storage/txn/commands/resolve_lock.rs", "storage/txn/commands/resolve_lock.rs", "tikv"),
     ("src/storage/txn/commands/resolve_lock_lite.rs", "storage/txn/commands/resolve_lock_lite.rs", "tikv"),
     ("src/storage/txn/commands/resolve_lock_readphase.rs", "storage/txn/commands/resolve_lock_readphase.rs", "tikv"),
+    ("src/storage/txn/commands/acquire_pessimistic_lock.rs", "storage/txn/commands/acquire_pessimistic_lock.rs", "tikv"),  # [T4b]
+    ("src/storage/txn/commands/pessimistic_rollback.rs", "storage/txn/commands/pessimistic_rollback.rs", "tikv"),  # [T4b]
+    ("src/storage/txn/commands/pessimistic_rollback_read_phase.rs", "storage/txn/commands/pessimistic_rollback_read_phase.rs", "tikv"),  # [T4b]
+    ("src/storage/txn/actions/acquire_pessimistic_lock.rs", "storage/txn/actions/acquire_pessimistic_lock.rs", "tikv"),  # [T4b]
     ("src/storage/txn/actions/cleanup.rs", "storage/txn/actions/cleanup.rs", "tikv"),
     ("src/storage/txn/actions/check_txn_status.rs", "storage/txn/actions/check_txn_status.rs", "tikv"),
     ("src/storage/txn/actions/mod.rs", "storage/txn/actions/mod.rs", "tikv"),
@@ -145,19 +149,18 @@ DROP_ATTR = re.compile(r"^\s*#\[(error)\(.*\)\]\s*$")
 # re-export, its `Command` variant, its request conversion and its dispatch arms are dropped, each counted.
 # T1b widens the slice by shortening this list and re-seeding; nothing else changes.
 EXCLUDED_COMMANDS = {
-    "acquire_pessimistic_lock": ["AcquirePessimisticLock"], "acquire_pessimistic_lock_resumed": ["AcquirePessimisticLockResumed"],
+    "acquire_pessimistic_lock_resumed": ["AcquirePessimisticLockResumed"],  # [T4b] acquire_pessimistic_lock is ported
     "atomic_store": ["RawAtomicStore"],  # [T3b-3] check_secondary_locks is ported
     "compare_and_swap": ["RawCompareAndSwap"], "flashback_to_version": ["FlashbackToVersion"],
     "flashback_to_version_read_phase": ["FlashbackToVersionReadPhase"], "flush": ["Flush"], "mvcc_by_key": ["MvccByKey"],
-    "mvcc_by_start_ts": ["MvccByStartTs"], "pause": ["Pause"], "pessimistic_rollback": ["PessimisticRollback"],
-    "pessimistic_rollback_read_phase": ["PessimisticRollbackReadPhase"],
+    "mvcc_by_start_ts": ["MvccByStartTs"], "pause": ["Pause"],  # [T4b] pessimistic_rollback(_read_phase) are ported
     "txn_heart_beat": ["TxnHeartBeat"],
 }  # [T1b] rollback, cleanup, check_txn_status, resolve_lock, resolve_lock_lite, resolve_lock_readphase are ported; [T3b-3] check_secondary_locks
 EXCLUDED_REQUESTS = ["PessimisticLockRequest", "CleanupRequest", "BatchRollbackRequest", "PessimisticRollbackRequest",
                      "TxnHeartBeatRequest", "CheckTxnStatusRequest", "CheckSecondaryLocksRequest", "ResolveLockRequest",
                      "MvccGetByKeyRequest", "MvccGetByStartTsRequest", "PrepareFlashbackToVersionRequest",
                      "FlashbackToVersionRequest", "FlushRequest"]
-EXCLUDED_ACTIONS = ["acquire_pessimistic_lock", "flashback_to_version", "gc"]  # [T1b] check_txn_status and cleanup are ported
+EXCLUDED_ACTIONS = ["flashback_to_version", "gc"]  # [T4b] acquire_pessimistic_lock is ported  # [T1b] check_txn_status and cleanup are ported
 EXCLUDED_VARIANTS = [v for vs in EXCLUDED_COMMANDS.values() for v in vs]
 UNPORTED = ["consistency_check", "mvcc_read_tracker", "scanner", "stream_event", "byte",
             "store"] + list(EXCLUDED_COMMANDS) + EXCLUDED_ACTIONS

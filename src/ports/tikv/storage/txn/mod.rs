@@ -37,6 +37,7 @@ use crate::ports::tikv::txn_types::{Key, TimeStamp, Value};
 
 pub use self::{
     actions::{
+        acquire_pessimistic_lock::acquire_pessimistic_lock, // [T4b]
         cleanup::cleanup, // [T1b]
         commit::commit,
         prewrite::{CommitKind, TransactionKind, TransactionProperties, prewrite},

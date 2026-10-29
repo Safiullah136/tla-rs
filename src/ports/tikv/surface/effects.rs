@@ -435,6 +435,10 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
         // the kinds the host does not admit (`cmd_gate` is false of them): unreachable
         Command::PrewritePessimistic(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::ResolveLockReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        // [T4b] the pessimistic commands: ported, not yet admitted by the host (T4c)
+        Command::AcquirePessimisticLock(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::PessimisticRollback(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::PessimisticRollbackReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::CheckSecondaryLocks(c) => { // [T3b-3]
             let rc = <CheckSecondaryLocks as WriteCommand<S, L>>::process_write(c, snap, ctx);
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
