@@ -11,7 +11,7 @@
 
 ## 0.1 Status: the line is closed (2026-10-09)
 
-The user closed the line on 2026-10-09 after O6, and reopened it the same day for O8 (membership changes, §4 O8). The branch `openraft` is not merged into `main`.
+The user closed the line on 2026-10-09 after O6, and reopened it the same day for O8 (membership changes, §4 O8). The branch `openraft` was merged into `main` on 2026-10-29 (a fast-forward, with O10 through O10-15 and the F-O1 witness).
 
 **Done.**
 
@@ -63,10 +63,28 @@ The findings are reported upstream only when the line is done (user's rule); the
   - whether and how to report F-O2 (first check the released 0.9.x), F-O1 and F-O3;
   - when `main` takes the `membership_induction` rolling fix (34745c6b; `main`'s Raft spec has the same
     regression);
-  - whether to merge `openraft`.
 - **Toolchain.** Verus 0.2026.10.08 rejects the port's front end; the line uses verus-1004.
 
 ## 0.2 O10: the proof on the shared framework (started 2026-10-26, branch `openraft-reflex`)
+
+**Status (2026-10-29).** Done through O10-15 and merged into `main`; the step branches (`openraft-reflex`,
+`openraft-tickets`, `openraft-t2`, `openraft-k5`) are folded into `openraft` and deleted. Every step proves the
+three clauses of Reflex §4 (§3b of `coupling.md`): Couple at every Engine entry point and `RaftCore` method;
+IOMatch for the inbound requests, the leader's streams (entries, O10-14), the heartbeats (O10-15) and the replies
+(T7, T7b); LogRefines for every certified group, with the composition theorem over the certified logs. What the
+proof still rests on:
+- the K rows (host contracts), by design;
+- B rows 37, 38, 40 and 47 (cross-node facts the cluster invariants carry, not plumbed), and B row 51 and the
+  snapshot-cursor row (local, not done);
+- finding rows 1 and 2 (F-O2), 3 (F-O1, the stream's commit: the one IOMatch gap) and 4 (F-O4). F-O1 and F-O2 are
+  witnessed defects, so the code as it stands does not refine the spec at those points.
+
+Optional, none needed for the claims: the port-side fixes of F-O1 (read the commit before the leader check; the
+order of the two watch channels would become a host fact) and F-O2, each removing its finding rows; B row 51 and
+the snapshot-cursor row. F-O3 and F-O4 stay candidates: attempts to witness them (2026-10-29) did not get to a
+run. F-O3's mis-crediting in `drain_acked` is confirmed in the code (pipelined `stream_append` only); the stale
+read it could cause is not shown. F-O4's run as written does not reach its step 4 under the default
+configuration (the cut-off leader stays leader, and a restart restores it as leader).
 
 The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
 code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be
