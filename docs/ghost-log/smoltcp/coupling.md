@@ -483,6 +483,8 @@ outside the gate (§7.1).
 | Outside the gate | `send(f)`, `recv(f)` (closure APIs, §7.1); the wakers (`async` off) |
 
 **The trusted base** of the port, apart from the boundary rows of `roadmap.md` §5:
+- `emit`'s contract (NG-host, N10): the interface records on `Context::wire` the packet it sends, and
+  only it (§9);
 - `shims.rs`: T7 specifications of standard functions (`unwrap_or`, `fill`, `unsigned_abs`,
   `leading_zeros`, `div_ceil`) and `abort`. Since the merge of `main` on Verus 0.2026.10.18 (2026-10-29),
   `copied` is vstd's, and `cmp::min` / `cmp::max` are the crate-wide specifications in
@@ -537,6 +539,9 @@ There is no `assume` in the TCP socket, the storage modules or the TCP spec.
 
 ## 8. N4: composition (2026-10-09)
 
+> [N10, 2026-10-29] The fold below (events `(endpoint, Rec)`, `schedule_ok`) is retired; the composition
+> now runs on the shared library (§9). The premises and limits stated here carry over.
+
 **The spec side** (`src/protocol/Tcp/compose.rs`).
 - A schedule is a sequence of events. Each event is one endpoint's record (`(p, Rec)`).
 - `proj(evs, p)` is endpoint `p`'s log, in schedule order.
@@ -589,3 +594,54 @@ never have matched. This changed only the view: `emit_ok` does not read the wind
   lemma's.
 
 The result: 481 items verified (port and TCP spec, including `compose`), 0 errors, no trigger notes.
+
+## 9. N10: the shared library, and IOMatch in the contracts (2026-10-29)
+
+The audit of 2026-10-29 (roadmap N10) found Couple (`rel`) and LogRefines (`log_inv`) kept at every
+entry point, but the I/O not stated: the entry points ensured `coupled()` only, so nothing said that the
+log grew by the records of *this* call's input and output, and the composition took the wire-to-log
+correspondence as part of `net_contract`. N10 moves the line onto the shared library and states that
+binding in every contract.
+
+**The log** (`src/protocol/Tcp/ghost_log.rs`). The records are the core's `Entry<TcpP>`
+(`protocol::ghost_log_core`). `TcpP` implements `LogProtocol` (`action_holds` is `endpoint_step`) and
+`LocalInv`. A closed segment is `Tick`, one `Set` of the whole endpoint, at most one `Send` to the peer,
+and `Close(TcpLabel { step, now, recv })`: the segment consumed lives in the label, as in kad's
+`KadLabel`. A `Rec` stays as the description of one closed segment that the port's proofs build;
+`rec_entries` / `entries_of` lay it out as records. `log_inv` is the library's `group_ok_from` on a fully
+closed log. `lemma_push` and `lemma_push_chain` run on the library's group operations
+(`ghost_log_local`). The socket's ghost log is `Seq<Entry<TcpP>>`; `log_step`, `log_steps` and `log_push`
+append `rec_entries` / `entries_of`.
+
+**The composition** (`src/protocol/Tcp/compose.rs`). `TcpP` implements the library's `ComposeProtocol`:
+two endpoints, the network of `dist.rs`; one `dnext` is a clock tick to the segment's reading followed by
+the endpoint's step; `admits` is the clock not going back, the consumed segment in the network from the
+other endpoint, and one open per endpoint. The fine-grained behavior `stream.rs` consumes is built on the
+library's fold, as kad's is. The line's own fold over `(endpoint, Rec)` events is retired.
+`theorem_port_compose` takes the two sockets' logs and a schedule of their segments
+(`net_contract`: the library's `sched_ok`, `causal`, every segment run) and gives S1–S3 both ways.
+
+**IOMatch, per entry point** (`socket/tcp.rs`). Every clause is a postcondition; `grows_by(l0, l1, rs)` is
+`l1 == l0 + entries_of(rs)`, and `lemma_new_sends` reads a run's sends as the `Send` records it adds.
+
+| Entry point | What its records are, as I/O |
+|---|---|
+| `process(repr) -> r` | the log grows by a run whose records that consume a segment consume `in_seg(repr)`, and one does (the main path's segment is a SYN or carries an ACK: `us_post`, `ap_pre`); its sends are exactly the reply `r`, as the socket reads it (`reply_sends`) |
+| `dispatch(cx, emit)` | the log grows by a run that consumes nothing; what `emit` put on the context's wire during the call, read as this socket's segments (`out_seg_w`), is exactly that run's sends (`wire_ok`: nothing, or one packet and its `Send`) |
+| `listen`, `connect`, `close`, `abort` | the log grows by records that neither receive nor send (`app_recs`); `connect` leaves the wire as it was |
+| `send_slice(data) -> Ok(n)` | the record is the `Write` of `data[..n]` |
+| `recv_slice(data) -> Ok(n)` | the record is the `Read` of `n` bytes, which are `data[..n]` |
+| the setters, `peek`, `peek_slice` | no records |
+
+The interface's side is a contract on `emit` (NG-host, formal since N10): on `Ok` the packet's wire
+record (`wire_of`) is appended to `Context::wire`, on `Err` the wire is unchanged. A reply `process`
+returns is sent by the interface (NG-host, as before). The record of a sent segment is written after
+`emit` returns `Ok`, and `lemma_wire_view` shows the socket still reads the packet as that segment
+afterwards (`Emit` moves neither SND.UNA nor RCV.NXT).
+
+**What the network contract still assumes.** With the binding above, `net_contract`'s `causal` says only
+that the network delivered to a socket's `process` a packet the other socket's interface put on the wire
+(its `Send` record), read alike at both ends (`lemma_view_agree`'s premises: ISNs, 2^31, the window
+scale). Gate unchanged: the closure APIs `send(f)` / `recv(f)` stay outside.
+
+The result: 515 items verified (port and TCP spec), 0 errors, no `assume`.

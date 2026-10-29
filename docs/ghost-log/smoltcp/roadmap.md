@@ -74,7 +74,7 @@ feature.
 | N7 | Widening the gate | not started |
 | N8 | Evaluation: the fork against real peers and a real user | not started |
 | N9 | `main` merged in; the rolling Verus | **done** (2026-10-29). The branch, until then local only, pushed to `origin/smoltcp`; `main` (917590c1: the shared ghost-log library, openraft, kad and the later lines) merged in, three conflicts in module lists and `.gitignore`. Verus 0.2026.10.18 (the release `main` gates on): `Option::copied` is vstd's now, `cmp::min` / `cmp::max` are the crate-wide specifications of `ports/openraft/shims/verus_glue.rs`, `Duration` gains a `PartialOrdSpecImpl` (vstd's `Ord::min` needs both order specifications); port and spec 481 items, 0 errors, as on verus-1004. The TiKV 2PC files this branch carried from `work/tikv-2pc` removed (user's decision; three of their proofs exceed the default rlimit on 1018; the line lives on its own branch). Whole-crate gate at 69e4f2b8: format, lint, test, rolling (7,120 verified, 0 errors, 0 trigger notes) and drift pass. This closes N2's open item on the rolling Verus |
-| N10 | The shared library, and IOMatch in the contracts | planned (2026-10-29), below |
+| N10 | The shared library, and IOMatch in the contracts | **done** (2026-10-29, `coupling.md` §9). The endpoint log is the shared core's (`TcpP: LogProtocol + LocalInv`, a segment = `Tick` / whole-endpoint `Set` / `Send`? / `Close`); the composition is the library's (`TcpP: ComposeProtocol`, `theorem_compose` over its fold; the line's own fold retired). Every entry point in the gate states its records as I/O: `process` consumes `in_seg(repr)` (one record does) and sends exactly its reply; `dispatch` puts on the wire exactly its `Send` (through `emit`'s contract on `Context::wire`, NG-host made formal); the application calls receive and send nothing, `send_slice` / `recv_slice` record the application's bytes; the setters record nothing. 515 items, 0 errors, no `assume` |
 
 ## 2. What the first cut established, and what is kept
 
@@ -303,7 +303,7 @@ violation names its failure-log row. Each was confirmed by an obligation that fa
 | NG-tw | `dispatch` (`ng_tw`) | TIME-WAIT's end is 2·MSL after both FINs and the last emission (P4) | #9 | code or configuration, N5 decides |
 | NG-send | `dispatch` (`ng_send`) | no FIN on the ISN (TCP-10); no fast retransmission past the window (TCP-11); no keep-alive with text in flight (TCP-12) | #10 to #12 | code |
 | NG-peer | `process` (`ng_fw1_syn`, `ng_ack`, `ng_after_fin`, `ng_fin_text`) | not FIN-WAIT-1 with the SYN unacknowledged (TCP-10); no ACK of unsent data (TCP-13); no text after the FIN (TCP-14); an in-order FIN with all its text (TCP-09) | #10, #13 to #15 | code (the peer's behaviour triggers it, except TCP-09 and TCP-10) |
-| NG-host | `dispatch`'s `emit`; `Context::has_ip_addr`, `get_source_address` | the interface emits what it is given and keeps its context in range; the address queries are trusted | — | trusted boundary |
+| NG-host | `dispatch`'s `emit`; `Context::has_ip_addr`, `get_source_address` | the interface emits what it is given and keeps its context in range; since N10 `emit` also records the packet it sends on `Context::wire`, and only it (the IOMatch contract at the interface); the address queries are trusted | — | trusted boundary |
 | NG-cubic | `congestion/cubic.rs` | Cubic is `external_body`; it decides only how much to send, which `Emit` allows | — | trusted |
 
 ## 6. The evidence protocol for detection and for bug confirmation

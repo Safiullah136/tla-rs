@@ -555,6 +555,32 @@ ghost-only helpers `log_early` and `log_main` compile to nothing.
 
 **rlimit.** `process` carries `rlimit(60)` and passes at 30. No helper's limit changed.
 
+## 5.19 Ledger, N10 (2026-10-29): the shared library, IOMatch in the contracts
+
+**Glue changes** (none in a smoltcp statement):
+- `dispatch` (NT7 glue): `self.dispatch_send(cx, emit, tuple)` becomes `let r = self.dispatch_send(..); .. r`,
+  and the `Err(r) => return r` arm becomes a block with a ghost proof before the same `return r`. The
+  result is named so that the proof can follow the call (T3, as `add_then_remove_front` in §5.14).
+- `Context` (the port's stand-in for the interface, `socket/mod.rs`): a ghost field `wire: Ghost<Seq<WireSeg>>`
+  (compiles to nothing; `Context::new` sets it empty). `Ghost` has no `Debug`, so the `#[derive(Debug)]`
+  is written out by hand outside `verus!`, printing the same fields as before. The fork maps `Context` to
+  smoltcp's own `iface::Context`; the field is never named in exec code.
+
+**Named results** (Verus syntax, no code change): `process` and `send_slice` name their return values for
+their contracts.
+
+**Contracts only.** `process`, `dispatch` (and `dispatch_decide`, `dispatch_send`), `listen`, `connect`,
+`close`, `abort`, `send_slice`, `recv_slice` and the ten setters state the records they add (`coupling.md`
+§9). `dispatch`'s `emit` gains a precondition: the interface records the packet it sends on the context's
+wire, and only it (NG-host). `Context::rand` and `random_seq_no` keep the wire.
+
+**Shims (Verus 0.2026.10.18, N9).** `Option::copied` is vstd's; `cmp::min` / `cmp::max` are the
+crate-wide specifications of `ports/openraft/shims/verus_glue.rs`; `Duration` gains a `PartialOrdSpecImpl`
+(§5.4's T7 note).
+
+**Solver.** `lemma_data_sync` carries `#[verifier::spinoff_prover]`: the shared context grew with the wire
+record and the function tipped over the default rlimit; no rlimit changed.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
