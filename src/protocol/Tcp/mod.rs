@@ -8,5 +8,6 @@ pub mod dist;
 pub mod stream;
 pub mod ghost_log;
 pub mod glog; // [N10-1] the endpoint log on the shared core
+pub mod glog_compose; // [N10-4] the composition on the shared library
 pub mod view;
 pub mod compose;
