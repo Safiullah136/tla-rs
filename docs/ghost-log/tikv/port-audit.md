@@ -1558,3 +1558,14 @@ framed and the primary held without a minimum. `surface/onepc_host.rs` (new): `l
 `lemma_prewrite_chain_1pc_held`, `lemma_records_held`. Harness scenario AI (one-phase prewrites through the concurrent
 host with racing reads; a fallback request): PASS 528. Verified: the full crate 5,713/0, notes 0; manifest 304; audit
 771 unchanged.
+
+**The harness's test double broke the cursor contract (found by scenario AI, fixed).** gate-ts78 at `623a4375` failed on
+the harness alone (verification 5,713/0): in one run of AI a read that went through disagreed with the commit that
+landed. Reproduced (8 of 48 runs under load), then deterministically: a read of a key with no version returned the next
+key's value (`o10@7055` read `"vo2@7010"`). The point getter relies on prefix seek ("no need to compare user key because
+it uses prefix seek"), as TiKV's does (`CursorBuilder::prefix_seek`, CF_WRITE's prefix extractor), and the trusted cursor
+contract states it (`cur_prefix`: a seek that lands on another user key is a miss). The harness's `MemSnap::iter` ignored
+the iterator options, so its `MemIter` crossed user keys: the test double, unverified by design, did not meet the
+contract it is declared to. Fixed: `MemIter` honours `prefix_same_as_start` with `SeekMode::Prefix` (a seek or a step
+off the target's user key is a miss). No earlier scenario's trace changed (528 lines identical); the reproduction reads
+correctly and AI agreed in 48 of 48 stressed runs. Port code and proofs unchanged.

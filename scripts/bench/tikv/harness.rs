@@ -59,10 +59,26 @@ mod mem_engine {
         pub default: Cf,
     }
 
-    /// A materialised column family walked by position (`pos == entries.len()` is invalid).
+    /// A materialised column family walked by position (`pos == entries.len()` is invalid). [1PC-4c] With `prefix`
+    /// (RocksDB prefix seek, `prefix_same_as_start`: what `CursorBuilder::prefix_seek` asks and the cursor's contract
+    /// `cur_prefix` describes), a seek or a step that lands on another user key than the target's is a miss; the user
+    /// key is the entry key without its 8-byte timestamp (CF_WRITE / CF_DEFAULT's prefix extractor).
     pub struct MemIter {
         pub entries: Vec<(Vec<u8>, Vec<u8>)>,
         pub pos: usize,
+        pub prefix: bool,
+    }
+
+    fn user_part(k: &[u8]) -> &[u8] { if k.len() >= 8 { &k[..k.len() - 8] } else { k } }
+
+    impl MemIter {
+        // a prefix-seek iterator off the target's user key is invalid
+        fn clamp(&mut self, target: &[u8]) -> bool {
+            if self.pos < self.entries.len() && self.prefix && user_part(&self.entries[self.pos].0) != user_part(target) {
+                self.pos = self.entries.len();
+            }
+            self.pos < self.entries.len()
+        }
     }
 
     impl MetricsExt for MemIter {
@@ -73,18 +89,30 @@ mod mem_engine {
 
     impl KvIterator for MemIter {
         #[verifier::external_body]
-        fn next(&mut self) -> KvResult<bool> { if self.pos < self.entries.len() { self.pos += 1; } Ok(self.pos < self.entries.len()) }
+        fn next(&mut self) -> KvResult<bool> {
+            if self.pos < self.entries.len() {
+                let from = self.entries[self.pos].0.clone();
+                self.pos += 1;
+                return Ok(self.clamp(&from));
+            }
+            Ok(false)
+        }
         #[verifier::external_body]
-        fn prev(&mut self) -> KvResult<bool> { if self.pos == 0 { self.pos = self.entries.len(); Ok(false) } else { self.pos -= 1; Ok(true) } }
+        fn prev(&mut self) -> KvResult<bool> {
+            if self.pos == 0 || self.pos > self.entries.len() { self.pos = self.entries.len(); return Ok(false); }
+            let from = if self.pos < self.entries.len() { Some(self.entries[self.pos].0.clone()) } else { None };
+            self.pos -= 1;
+            match from { Some(f) => Ok(self.clamp(&f)), None => Ok(true) }
+        }
         #[verifier::external_body]
         fn seek(&mut self, key: &Key) -> KvResult<bool> {
             self.pos = self.entries.partition_point(|(k, _)| k.as_slice() < key.0.as_slice());
-            Ok(self.pos < self.entries.len())
+            Ok(self.clamp(&key.0))
         }
         #[verifier::external_body]
         fn seek_for_prev(&mut self, key: &Key) -> KvResult<bool> {
             let p = self.entries.partition_point(|(k, _)| k.as_slice() <= key.0.as_slice());
-            if p == 0 { self.pos = self.entries.len(); Ok(false) } else { self.pos = p - 1; Ok(true) }
+            if p == 0 { self.pos = self.entries.len(); Ok(false) } else { self.pos = p - 1; Ok(self.clamp(&key.0)) }
         }
         #[verifier::external_body]
         fn seek_to_first(&mut self) -> KvResult<bool> { self.pos = 0; Ok(self.pos < self.entries.len()) }
@@ -123,7 +151,8 @@ mod mem_engine {
         fn iter(&self, cf: CfName, iter_opt: IterOptions) -> KvResult<MemIter> {
             let entries: Vec<(Vec<u8>, Vec<u8>)> = self.cf(cf).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             let pos = entries.len();
-            Ok(MemIter { entries, pos })
+            let prefix = iter_opt.prefix_same_as_start && iter_opt.seek_mode == crate::ports::tikv::shims::engine_traits::SeekMode::Prefix;
+            Ok(MemIter { entries, pos, prefix })
         }
         #[verifier::external_body]
         fn ext(&self) -> DummySnapshotExt { DummySnapshotExt }
