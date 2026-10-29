@@ -1,0 +1,83 @@
+diff --git a/openraft/src/f_o1_hook.rs b/openraft/src/f_o1_hook.rs
+new file mode 100644
+index 00000000..242fdf14
+--- /dev/null
++++ b/openraft/src/f_o1_hook.rs
+@@ -0,0 +1,52 @@
++//! [F-O1 witness] A test-controlled pause in `StreamState::next_request`, between the leader check and the
++//! commit read. The pause blocks the worker thread inside one poll, as the OS descheduling the thread would;
++//! nothing else changes.
++
++use std::sync::Condvar;
++use std::sync::Mutex;
++use std::time::Duration;
++
++struct State {
++    armed: Option<String>,
++    paused: bool,
++    released: bool,
++}
++
++static STATE: Mutex<State> = Mutex::new(State {
++    armed: None,
++    paused: false,
++    released: false,
++});
++static CV: Condvar = Condvar::new();
++
++/// The next request to `target` that carries entries pauses in the window until [`release`].
++pub fn arm(target: impl ToString) {
++    let mut s = STATE.lock().unwrap();
++    *s = State {
++        armed: Some(target.to_string()),
++        paused: false,
++        released: false,
++    };
++}
++
++pub fn is_paused() -> bool {
++    STATE.lock().unwrap().paused
++}
++
++pub fn release() {
++    let mut s = STATE.lock().unwrap();
++    s.released = true;
++    CV.notify_all();
++}
++
++pub(crate) fn window(target: &impl ToString, n_entries: usize) {
++    let mut s = STATE.lock().unwrap();
++    if n_entries == 0 || s.armed.is_none() || s.armed.as_deref() != Some(target.to_string().as_str()) {
++        return;
++    }
++    s.armed = None;
++    s.paused = true;
++    // bounded, so a failed run does not hang the test binary
++    let (mut s, _) = CV.wait_timeout_while(s, Duration::from_secs(60), |s| !s.released).unwrap();
++    s.paused = false;
++}
+diff --git a/openraft/src/lib.rs b/openraft/src/lib.rs
+index aa81387e..fbec2c6c 100644
+--- a/openraft/src/lib.rs
++++ b/openraft/src/lib.rs
+@@ -60,6 +60,7 @@ pub mod compat;
+ pub mod docs;
+ pub mod entry;
+ pub mod errors;
++pub mod f_o1_hook;
+ pub mod impls;
+ pub mod log_id;
+ pub mod membership;
+diff --git a/openraft/src/replication/stream_state.rs b/openraft/src/replication/stream_state.rs
+index 07e4b02f..c24326dc 100644
+--- a/openraft/src/replication/stream_state.rs
++++ b/openraft/src/replication/stream_state.rs
+@@ -87,6 +87,8 @@ where
+             return Ok(None);
+         }
+ 
++        crate::f_o1_hook::window(&self.replication_context.target, entries.len());
++
+         self.update_sent(&sending_range);
+ 
+         let payload: AppendEntriesRequest<C> = AppendEntriesRequest {

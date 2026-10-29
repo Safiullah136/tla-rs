@@ -1,0 +1,21 @@
+--- a/openraft/src/replication/stream_state.rs
++++ b/openraft/src/replication/stream_state.rs
+@@ -82,6 +82,9 @@
+             }
+         };
+ 
++        // [F-O1 fix] Read the commit before the leader check: the core publishes a new leader's accepted io
++        // before that leader's commit, so a commit read here that a later leader published fails the check.
++        let leader_commit = self.event_watcher.committed_rx.borrow_and_update().clone();
+         let accepted_io: IOId<C> = self.event_watcher.io_accepted_rx.borrow_watched().clone();
+         if self.replication_context.leader_changed(&accepted_io) {
+             return Ok(None);
+@@ -97,7 +100,7 @@
+             // Marking the commit as seen keeps the pending `committed_rx.changed()` from forcing a
+             // second, entry-less request that carries this same commit. A commit that advances
+             // after this read stays unseen and gets a request of its own.
+-            leader_commit: self.event_watcher.committed_rx.borrow_and_update().clone(),
++            leader_commit,
+             entries,
+         };
+ 

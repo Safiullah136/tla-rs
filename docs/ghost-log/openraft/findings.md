@@ -9,17 +9,19 @@ Nothing here has been reported upstream. Each entry says how far it has got: **c
 identified and the failing case is described, no witness yet), **witnessed** (a test on upstream reaches it),
 **not a defect** (the obligation failed because the spec or a contract was too strict).
 
-## F-O1 (candidate): a replication stream can pair an old term's entries with a newer term's commit
+## F-O1 (witnessed): a replication stream can pair an old term's entries with a newer term's commit
 
-**Status:** flagged by the verifier (O4-8, 2026-10-08), not witnessed. First found while writing the coupling of the
+**Status:** witnessed on the pinned upstream (20/20 runs, 2026-10-29) with one pause in the window as the only
+scaffolding; flagged first by the verifier (O4-8, 2026-10-08). First found while writing the coupling of the
 leader's sends (O4-3, `coupling.md` §2.7), by reading the host; since O4-8 the stream's request builder is in the
 verified region and its postcondition (the request's commit is one the leader of the stream's vote published) fails
 at the commit read, which only gives that some vote's leader published it. The builder verifies under finding row 3,
-which states the missing fact; F-O1 is a run that violates it. [O10-14, 2026-10-28] The entries the same request
-carries are now proved recorded (IOMatch at the stream, `coupling.md` §2.12), so the stream's only remaining gap is
-this one, the commit. No witness (the attempt to write one was stopped by a
-safety classifier; not retried). Severity if confirmed: a follower commits an entry the cluster overwrote (a safety violation), through
-a race whose window is a few instructions wide.
+which states the missing fact; the witness below is a run that violates it. [O10-14, 2026-10-28] The entries the
+same request carries are proved recorded (IOMatch at the stream, `coupling.md` §2.12), so the stream's only
+remaining gap is this one, the commit. Severity: a follower commits and applies an entry the cluster overwrote
+(State Machine Safety). The window is two adjacent reads with no `.await` between them, so it opens only when the
+stream's worker thread is descheduled there (a multi-threaded runtime) for as long as two elections take; the
+witness forces that, and says nothing about how often it happens in production.
 
 **Site.** `replication/stream_state.rs` `StreamState::next_request` (lines 85–98): the stream reads the accepted io
 and checks that its leader is still current (`leader_changed`, line 86), then reads the commit it sends from the
@@ -45,16 +47,16 @@ accepted term-`t` entry, which the cluster overwrote, and may apply it.
 **How the proof meets it.** The spec's send carries the leader's own commit, and the follower may commit at most
 `min(leader_commit, accepted prefix)` of the message it received. The port records the leader's sends eagerly at
 each step of its leadership (`coupling.md` §2.7), so no recorded term-`t` message carries a term-`t + 2` commit; the
-follower's step (O4-4) will need the request it received to be one of them. That is K5, the host contract on what a
-stream sends, and K5 does not hold for this window. It is not stated for it: the window is recorded here instead of
-being assumed away.
+follower's step (O4-4) will need the request it received to be one of them. Since O10-14 the stream's request
+builder proves this for the entries (IOMatch at the stream); for the commit it relies on finding row 3, which does
+not hold in this window. The row is recorded as a finding instead of being assumed away.
 
-**A leader makes it worse.** The same request can reach a node that leads at a term between `t + 1` and `t + 2`
-without having heard of `t + 2`. Its vote check refuses the request, but the carrier still raises its cluster commit
-to `(t, c)` (`update_committed` runs after every request), and the leader's local commit becomes
-`min(last, c)` in log-id order: `c`'s leader is newer than every entry the leader holds, so the minimum is its own
-last log id, and the leader commits its whole log, entries no quorum holds included. This needs no follower state
-at all, only the race at the sender.
+**A leader makes it worse** (from reading the code, not witnessed). The same request can reach a node that leads
+at a term between `t + 1` and `t + 2` without having heard of `t + 2`. Its vote check refuses the request, but the
+carrier still raises its cluster commit to `(t, c)` (`update_committed` runs after every request), and the
+leader's local commit becomes `min(last, c)` in log-id order: `c`'s leader is newer than every entry the leader
+holds, so the minimum is its own last log id, and the leader commits its whole log, entries no quorum holds
+included. This needs no follower state at all, only the race at the sender.
 
 **Where the proof stops on it (O4-4 (d)).** The carrier's commit step needs the request's commit to lie in one log
 with the node's accepted log id (B row 39) and to be a commit the request's vote's leader shared (K5's second half).
@@ -64,9 +66,40 @@ F-O1's request breaks both.
 session check, and the old workers' event channels close on step-down, so an old worker never sees a later term's
 commit.
 
-**Next.** A witness on upstream: pause the stream between lines 86 and 98 (an injected delay, the only change), drive
-the election sequence above with the test router, and observe F's committed and applied ids. A fix, if confirmed,
-is small: read the commit before the leader check, or drop a commit whose leader is newer than the stream's vote.
+**The witness** (`scripts/bench/openraft/witness/t90_f_o1_stream_commit_from_later_term.rs`, run by
+`run_f_o1.sh`). The only change to upstream is `f_o1_stream_pause.patch`: in `next_request`, right after the leader
+check, a call that blocks the worker thread while a test has the pause armed (`openraft::f_o1_hook`). It blocks
+rather than awaits on purpose: a descheduled thread is in the middle of one poll, so no cancellation can drop the
+future there, and an `.await` would add a cancellation point the real code does not have. Five voters, node 0 (A)
+the leader at term 1, entries up to 8 applied everywhere; node 4 (F) from then on receives only AppendEntries
+carrying vote `(1, 0)` (an RPC pre-hook refuses everything else to F). B, C and D are cut off; A writes X, which
+takes log id `T1-N0.9`; A's stream to F reads X, passes its leader check, and pauses. A is cut off; B wins term 2
+with C and D and writes, so index 9 becomes `T2-N1.9` on a quorum. A rejoins, steps down, takes B's log, wins term
+3 with B, C and D, and commits up to `T3-N0.13`. F has seen neither term and still holds vote `(1, 0)`, applied up
+to 8. The stream resumes. F's trace:
+
+```
+input: AppendEntries: vote=<T1-N0:Q>, prev_log_id=T1-N0.8, leader_commit=T3-N0.13, entries=[T1-N0.9:normal:ClientRequest{client:x, serial:1, status:request-1}]
+update_committed: leader_committed: by:<T1-N0:Q>, T3-N0.13, my_accepted: (by:<T1-N0:Q>, T1-N0.9), my_committed: T1-N0.8
+calculate_local_committed, cluster_committed: by:<T1-N0:Q>, T3-N0.13, accepted: (by:<T1-N0:Q>, T1-N0.9), local_committed: T1-N0.9
+```
+
+F applies `T1-N0.9` (client `x`). A, the term-3 leader, holds `T2-N1.9` at index 9 and has applied through 13
+without `x`. Two different entries are applied at index 9.
+
+**Controls.** Without the pause (`f_o1_control_no_pause`) the stream sends X at term 1 with the term-1 commit: F
+holds X and applies only up to 8. With the fix below applied on top of the pause (`F_O1_FIXED=1`), the paused
+request carries the commit read before the check, `T1-N0.8`, and F again applies only up to 8.
+
+**Reproduce.** `scripts/bench/openraft/witness/run_f_o1.sh [WORK_DIR] [N]` (copies `third_party/openraft`, applies
+the pause, runs the witness N times (default 20), the control once, and the witness once more on the fixed stream).
+
+**Fix** (`f_o1_fix.patch`, checked by the run above). Read the commit before the leader check. The core publishes a
+new leader's accepted io (`io_broadcast.accepted`, on the vote and append commands) before any commit of that
+leader (`ReplicateCommitted`), so a commit read before the check that a later leader published makes the check
+fail, and the request is dropped. The other direction, dropping a commit whose leader is newer than the stream's
+vote, also works but needs a comparison the stream does not make today. In the port, the fix should let finding row
+3 go once the order of the two channels is stated as a host fact; not done.
 
 ## F-O2 (witnessed): a restored leader reuses the log id of an entry it lost in the crash; state machines diverge
 

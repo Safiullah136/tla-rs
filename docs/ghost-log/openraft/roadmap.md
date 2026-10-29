@@ -37,7 +37,7 @@ The last whole-crate rolling run has 4,040 items verified.
 | Finding | Status |
 |---|---|
 | F-O2 | Witnessed on the pinned upstream (20/20), flagged first by the verifier. A restored leader reuses a lost entry's log id, and the state machines diverge |
-| F-O1 | Flagged by the verifier (finding row 3), not witnessed. A replication stream can pair an old term's entries with a newer term's commit |
+| F-O1 | Witnessed on the pinned upstream (20/20, one pause in the window), flagged first by the verifier (finding row 3). A replication stream can pair an old term's entries with a newer term's commit; a follower applies an overwritten entry. Fix checked (commit read before the leader check) |
 | F-O3 | A candidate from reading the host, not witnessed: an acknowledgement credited with a later request's sending time |
 
 The findings are reported upstream only when the line is done (user's rule); the decisions below are open.
