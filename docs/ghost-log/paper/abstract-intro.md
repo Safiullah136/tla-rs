@@ -1,13 +1,15 @@
 # REFLEX: abstract and introduction
 
 <!--
-版本对照说明：旧版是重构前的 Fourth cut，新版是随后按新 flow 重写的 Idea draft。
-按主题交叉放置：中文修改说明 + 注释中的旧版原文 + 可见的新版正文。
-旧版全部正文均保留；Question、Insight、Idea 合并对应新版 insight 段。
-预览只显示新版。旧图中的 ASCII 箭头末尾 > 写作 &gt;，避免提前关闭 HTML 注释；
-提取旧版时将 --&gt; 还原为两个连字符加大于号即可。
+Version notes: the earlier text is the Fourth cut, before restructuring; the current text is the
+Idea draft, written around the revised flow. Editorial notes and the earlier wording are grouped by
+topic in comments below the current draft. The earlier text is preserved in full; its Question,
+Insight, and Idea passages correspond to the current insight paragraph.
+Only the current draft appears in the preview. In commented-out diagrams, the final > in ASCII arrows
+is written as &gt; to avoid closing the HTML comment. When extracting the earlier text, restore
+--&gt; to two hyphens followed by a greater-than sign.
 
-旧版版本说明：
+Earlier version note:
 Fourth cut, 2026-10-02. Follows the flow of `story.md`: background → motivation → question → insight
 → idea → method → impact. Written to be read by other researchers for feedback; not yet a submission.
 -->
@@ -89,15 +91,16 @@ In both cases the result is a proof that settles correctness once and for all. A
 ## Earlier versions of the introduction (kept in comments, for reference)
 
 <!--
-对照：Introduction / 需求与背景
+Comparison: Introduction / Requirements and background
 
-中文修改说明：
-新增系统需求作为第一段，再解释 refinement workflow，避免先讲一段工具背景。
-保留用户强调的 abstraction 层，并将 one node 明确为 single logical state machine：
-它是对用户提供的逻辑服务，不是集群中的某个副本。
-行为对应取代“所有可达状态合法”的定义；liveness 的简短范围说明移到方法段。
+Editorial notes:
+Open with the system requirements, then explain the refinement workflow, rather than leading with
+tool background. Retain the abstraction layer emphasized in the discussion. Replace "one node" with
+"a single logical state machine": the service presented to users, not one replica in a cluster.
+Define refinement through corresponding behaviors rather than through the legality of reachable
+states alone. Move the brief qualification about liveness to the method paragraph.
 
-旧版原文：
+Earlier text:
 **Background.** Refinement is a powerful tool for proving distributed systems correct. The developer
 writes a spec in the style of TLA+: an abstract state machine with a few atomic actions, each
 a guard and a state update. Because the spec is simple and abstract, it is friendly to
@@ -116,16 +119,18 @@ with a proof at each arrow.
 spec and its correctness argument can be reused as the impl evolves. -->
 
 <!--
-对照：Introduction / 问题、insight 与 ghost log
+Comparison: Introduction / The question, insight, and ghost log
 
-中文修改说明：
-将 Question、Insight、Idea 三段收束为一个核心观点：执行与正确性见证可以结构不同。
-旧版强调“真实记录可以任意切分”；新版强调“构造中间状态并证明整体效果一致”。
-这就是此前第三点的区别：一次具体 batch 写入并没有三个实际写入时刻，
-所以不能仅靠切分忠实的操作记录得到三步；证明需要构造三步抽象见证。
-开放片段用 helper 到 caller 的例子说明；swap 不再承担主线，留给后续技术章节。
+Editorial notes:
+Bring Question, Insight, and Idea together around one point: an execution and its correctness witness
+can have different structures. The earlier text stresses that a faithful record can be split at any
+point; the revision emphasizes constructing intermediate states and proving that the overall effects
+agree. This is the distinction raised in the earlier discussion: one concrete batch write has no three
+separate write instants. Splitting its record alone does not produce three steps; the proof must
+construct a three-step abstract witness. Explain open segments through a helper and its caller.
+Leave the details of swapping to the technical sections.
 
-旧版原文：
+Earlier text:
 **Question.** Can we extend the refinement chain with a layer in between: concrete enough to reflect
 faithfully what the impl does, yet free of the impl details that are irrelevant
 to the protocol, so that it can be proved to refine the spec?
@@ -153,16 +158,18 @@ produce refines the spec, and every reachable state is legal.
 -->
 
 <!--
-对照：Introduction / 证明义务与 refinement chain
+Comparison: Introduction / Proof obligations and the refinement chain
 
-中文修改说明：
-把方法组织为忠实性、动作合法性、因果组合，并保留通向单一逻辑状态机的完整链。
-将“实现结构不进入任何证明”改为“实现相关推理集中在 coupling 和 witness construction”，
-自然说明分工，不额外展开防御。ghost erasure 对应无额外运行时工作。
-关于 liveness：若完整行为 refinement 也保证公平性和进展要求，liveness 可以传递；
-当前逐片段合法性本身不排除无限停顿，因此正文只用一句话说明进展另需论证。
+Editorial notes:
+Organize the method around faithfulness, action validity, and causal composition, retaining the full
+chain to a single logical state machine. Replace the claim that implementation structure enters none
+of the proofs with a precise division of work: implementation-specific reasoning belongs in coupling
+and witness construction. Explain this directly. Ghost erasure accounts for the absence of additional
+runtime work. Liveness can carry through a behavioral refinement that also meets the required fairness
+and progress conditions. Segment validity alone does not exclude infinite stuttering, so a brief
+sentence should state that progress requires a separate argument.
 
-旧版原文：
+Earlier text:
 **Method.** The refinement chain becomes
 
 ```
@@ -182,14 +189,16 @@ and the same spec serves every impl of the protocol.
 -->
 
 <!--
-对照：Introduction / 两种用途与案例
+Comparison: Introduction / Applications and case study
 
-中文修改说明：
-两种用途现在由同一个机制串起来：保持抽象协议作为共同参照，改变实现并证明其见证。
-保留 generated baseline 到优化实现的开发路径，去掉对 AutoMan 能力的绝对判断。
-删除“证明失败就定位到缺陷”的承诺；结尾回到实现自由与代码级验证这一中心价值。
+Editorial notes:
+Connect both applications through the same mechanism: keep the abstract protocol as the reference,
+change the implementation, and prove its witness. Retain the development path from a generated
+baseline to an optimized implementation, without making categorical claims about AutoMan's limits.
+Remove the promise that a failed proof necessarily pinpoints a defect. End with the central benefit:
+implementation freedom combined with verification of the code.
 
-旧版原文：
+Earlier text:
 **Impact.** Two kinds of work benefit. Existing industrial impls can be verified: one writes
 an abstract spec for the code, proves it refines a higher-level abstraction or model-checks it,
 and proves through the log that the code refines the spec, without rewriting the code; where

@@ -1,0 +1,35 @@
+# Fix KAD-01 (KG28), branch libp2p-kad-fixes, 2026-10-09 (on top of the earlier fixes, KAD-02 included)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list) and the spec modules: transport::axiom_response_gate deleted
+verification results:: 760 verified, 0 errors (partial verification with `--verify-*`)
+automatically chosen triggers: none
+spec proof (not the spec model): node_inv::step_ok gains "a request of its query's current step has the step's kind"
+(step_kind), proved for every node step (lemma_node_steps, lemma_step_frame)
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test behaviour::test::reply_that_does_not_answer_its_request_fails_it ... ok
+test result: ok. 89 passed; 0 failed (lib: upstream's 73 + 16 regression tests)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, token = the query identifier)
+test behaviour::test::reply_that_does_not_answer_its_request_fails_it ... FAILED
+assertion `left == right` failed: a reply of another kind fails the request  left: (1, 0)  right: (0, 1)
+## the first cut's witnesses (rpc.rs, default run), upstream vs the fork of the fixed port
+< GET_VALUE matching_key=false: FoundRecord=true; corrected=false
+> GET_VALUE matching_key=false: FoundRecord=false; corrected=false
+< PUT_VALUE matching_key=false matching_value=true: quorum_one_success=true; corrected=false
+> PUT_VALUE matching_key=false matching_value=true: quorum_one_success=false; corrected=false
+< PUT_VALUE matching_key=true matching_value=false: quorum_one_success=true; corrected=false
+> PUT_VALUE matching_key=true matching_value=false: quorum_one_success=false; corrected=false
+< PUT_VALUE matching_key=false matching_value=false: quorum_one_success=true; corrected=false
+> PUT_VALUE matching_key=false matching_value=false: quorum_one_success=false; corrected=false
+< GET_VALUE wrong_response_kind success=1 failure=0
+> GET_VALUE wrong_response_kind success=0 failure=1
+(the matching controls are unchanged. With KAD-01, every first-cut witness line of a fixed finding prints the first
+ cut's corrected outcome; the lines still equal to upstream's are KAD-04 case C, KAD-09 and the provider half of
+ KAD-04 case A, all out of scope)
+## lifecycle differential (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-02)

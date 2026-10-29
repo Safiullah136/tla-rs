@@ -1,0 +1,70 @@
+# K2 step 10: Verus on Behaviour::with_config with only 'ensures r.wf()' and no precondition
+# pinned Verus 0.2026.08.02, 2026-10-05; command: verus --crate-type=dylib src/lib.rs --verify-module ports::kad::behaviour --verify-module ports::kad::bootstrap --verify-module ports::kad::kbucket
+error: postcondition not satisfied
+   --> src/ports/kad/behaviour.rs:502:17
+    |
+502 |           ensures r.wf(), // [port, K2] contract
+    |                   ^^^^^^ failed this postcondition
+503 | /     {
+504 | |         let local_key = kbucket::Key::from(id);
+...   |
+551 | |     }
+    | |_____- at the end of the function body
+
+error: precondition not satisfied
+   --> src/ports/kad/behaviour.rs:510:36
+    |
+510 |               Some(interval) => Some(PutRecordJob::new(
+    |  ____________________________________^
+511 | |                     id,
+512 | |                     interval,
+513 | |                     config.record_publication_interval,
+514 | |                     config.record_ttl,
+515 | |                 )),
+    | |_________________^
+    |
+   ::: src/ports/kad/jobs.rs:193:13
+    |
+193 |               crate::ports::kad::shims::web_time::bounded_dur(replicate_interval),
+--
+error: precondition not satisfied
+   --> src/ports/kad/behaviour.rs:521:36
+    |
+521 |             Some(interval) => Some(AddProviderJob::new(interval)),
+    |                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+   ::: src/ports/kad/jobs.rs:335:13
+    |
+335 |             crate::ports::kad::shims::web_time::bounded_dur(interval), dur_ticks(interval) > 0,
+    |             --------------------------------------------------------- failed precondition
+
+error: precondition not satisfied
+   --> src/ports/kad/behaviour.rs:528:23
+    |
+528 |             kbuckets: KBucketsTable::new(local_key, config.kbucket_config),
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+   ::: src/ports/kad/kbucket.rs:220:18
+    |
+220 |         requires config.wf(), // [port, K2] contract: every bucket is built from it
+    |                  ----------- failed precondition
+
+error: precondition not satisfied
+   --> src/ports/kad/behaviour.rs:546:31
+    |
+546 |               bootstrap_status: bootstrap::Status::new(
+    |  _______________________________^
+547 | |                 config.periodic_bootstrap_interval,
+548 | |                 config.automatic_bootstrap_throttle,
+549 | |             ),
+    | |_____________^
+    |
+   ::: src/ports/kad/bootstrap.rs:46:18
+    |
+ 46 |           requires crate::ports::kad::jobs::bounded_opt(periodic_interval), // [port, K2] contract
+    |                    ------------------------------------------------------- failed precondition
+
+--
+error: aborting due to 5 previous errors; 113 warnings emitted
+
+verification results:: 74 verified, 1 errors (partial verification with `--verify-*`)

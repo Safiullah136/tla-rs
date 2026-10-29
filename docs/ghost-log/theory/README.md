@@ -1,252 +1,304 @@
-# Ghost-log refinement：已有理论贡献与探索空间
+# Ghost-log refinement: established results and research directions
 
-记录日期：2026-09-29。本文整理关于方法定位与理论贡献的讨论，作为后续研究的起点。
-它不是新增的 soundness 证明，也不宣称已有结论具有文献上的首创性。
-“已有”指仓库中有相应定义、证明或实例；本次记录没有重新运行 Verus。
-“候选”指尚待精确定义和证明的研究方向，不能直接写成已经实现的保证。
+Recorded on 2026-09-29. This note captures a discussion of the method's positioning and theoretical
+contributions as a starting point for further work. It adds no soundness proof and makes no claim of
+priority over the literature. “Established” means that the repository contains a relevant definition,
+proof, or instance; Verus was not rerun for this note. “Candidate” denotes a direction that still needs
+precise definitions and proofs, not a guarantee already delivered by the implementation.
 
-## 1. 核心定位：让实际实现能够对应独立的抽象规范
+The later note on [rule-based refactoring and potential benefits](rule-based-refactoring.md)
+(2026-10-09) examines templates across the case studies, developer and review interfaces, and controlled
+experiments for evaluating the value of the log approach.
 
-方法的目标不是消除协议 refinement 本身的语义难点，也不只是减少证明代码。
-目标是容纳实际代码中与规范不同的函数结构、执行粒度和优化方式，同时尽量保持：
+The [proof framework design](contract-framework.md) (2026-10-13) starts from faithful coupling to the
+whole log and a valid spec execution for its closed prefix. It defines coupling, exchange, action/stutter
+segment, and closure contracts, illustrates their composition with batching, snapshots, and recovery,
+and treats completion of open prefixes as an optional extension. It is a target design for proof
+refactoring. For a practical route through the current code and interfaces, see the
+[verification guide](../verification-guide.md).
 
-- 实现原有的调用结构与优化策略；
-- 规范在协议层的抽象性，不为了模拟某一种实现而加入对应的执行细节；
-- 实现的状态与可观察效果到规范的可检查联系。
+[Human review bottlenecks in LLM-driven testing and bug discovery](llm-testing-human-review-evidence.md)
+(2026-10-23) collects primary evidence from companies, vulnerability platforms, and open-source
+maintainers. Each item identifies the original wording, source, date, and scope, providing evidence for
+the motivation behind human auditability.
 
-这里的“保持实现”受移植边界约束：raft-rs 仍需要进入 Verus 可处理的子集，
-具体变换与保真证据见 [port-audit](../raftrs/port-audit.md)。
+## 1. Positioning: connecting real implementations to independent abstract specs
 
-典型例子是 batching。规范一次处理一个操作：
+The method aims to accommodate differences in function structure, execution granularity, and optimization
+strategy between code and spec. It does not remove the semantic difficulty of protocol refinement, and
+its purpose extends beyond reducing proof code. The intent is to preserve:
 
-```text
-规范：s0 --op1--> s1 --op2--> s2
-实现：c0 --------batch--------> c2
-```
+- The implementation's existing call structure and optimizations.
+- An abstract protocol spec that does not acquire details solely to simulate one implementation.
+- A checkable connection from implementation state and observable effects to that spec.
 
-若强制一次实现调用对应一个规范动作，这个 batch 可能无从匹配。
-可以给规范增加 batch 动作，但这会把实现策略带进规范。
-另一条路是在证明层构造 s1，把一次具体更新解释成多个抽象动作；实现无需真的逐步经过 s1。
+Preserving the implementation is subject to the porting boundary. raft-rs still has to fit the subset
+that Verus can handle; the transformations and fidelity evidence are documented in the
+[port audit](../raftrs/port-audit.md).
 
-Ghost log 因而不只是实际事件的记录，也可以承载一个**抽象执行见证**。
-它让“实现如何执行”与“如何证明该执行符合规范”拥有不同的结构。
-
-措辞边界：不能一调用对一步，不等于一般意义上不存在 refinement。
-允许有限多步匹配、辅助状态或其他证明逻辑，也可能建立精化关系。
-本项目应说明自己如何系统地构造、维护和组合这些见证，而不笼统声称其他 refinement 做不到。
-
-## 2. 已有贡献及证据
-
-### 2.1 开放片段：函数边界与动作边界分离
-
-日志中的 `Recv / Tick / Set / Send / Close` 提供动作分段。
-`replay` 恢复抽象状态，`coupled` 将其与实现的状态视图相连。
-`inv_mid` 允许片段未关闭，handler 边界上的 `inv` 额外要求 `fully_closed`。
-辅助函数可以只完成一个动作的一部分，调用者随后完成并关闭它。
-
-`close_seg` 的前提包括 `action_holds`、标签与触发消息相容、发送目的地正确。
-因此 Close 是要履行证明义务的位置，不是仅凭标签宣布行为正确。
-
-证据：[Raft 日志层](../../../src/protocol/Raft/ghost_log.rs)、
-[raft-rs coupling](../../../src/ports/raftrs/coupling.rs)、
-[简单 Raft 实现](../../../src/implementation/Raft/ghost_log_exp.rs)、
-[deposit 示例](../../../src/examples/deposit/)。
-
-贡献：把跨函数的未完成动作变成可以局部维护的证明状态。
-边界：raft-rs 的 `inv_mid` 主要支持内部调用链；不能据此宣称任意 host 调用之间的
-开放动作、任意环境交错都已经由同一规则处理。
-
-### 2.2 批量分解：构造实际代码未逐步经过的抽象执行
-
-raft-rs 的 `ghost_accept_append` 将一次批量 append 对应的接收组展开成多个
-`FollowerAppendEntries` 片段。中间状态来自 `append_state`，最终结果与实际 log/commit 耦合。
-`lemma_append_decomposition` 与 `lemma_append_groups` 承担分解正确性和逐段合法性。
-
-消息也需要对应：一条物理 `MsgAppend` 可以映射为多个抽象消息；中间抽象响应可以没有
-实际发送副本，最终物理响应对应相应的抽象 Send。这依赖当前网络模型允许的行为，
-不是任意规范都允许省略中间输出。
-
-证据：[coupling 的 BR1/BR2 说明](../raftrs/coupling.md)、
-[coupling 实现](../../../src/ports/raftrs/coupling.rs)。
-
-贡献：batching 不必一律成为规范的新动作，运行时大小的 batch 可以由有限抽象执行解释。
-边界：已证明的是这类 append 分解；不能直接推广到改变事务可见性、错误语义或崩溃语义的 batch。
-此路径也不需要 mover 重排，应与交错执行的序列化区分。
-
-### 2.3 分组与序列化：从交错记录恢复抽象动作
-
-- [deposit_batch](../../../src/examples/deposit_batch/log.rs)：借助可交换结构与
-  `lemma_replay_factors`，证明分组后的序列化结果。
-- [deposit_settle](../../../src/examples/deposit_settle/log.rs)：`Add` 与 `Settle` 不交换；
-  显式 mover 交换及 `lemma_serialize_suffix` 保留非 mover 的数据顺序，构造序列化执行。
-
-贡献：方法不局限于“连续片段直接对应动作”，仓库已有处理不同分组结构的实例。
-边界：mover 的合法性相对于示例的状态、消息表示和观察语义成立；
-不能据此推断任意线上消息顺序都能调换。这些示例与 Raft 日志层尚不是一个统一的通用框架。
-
-### 2.4 消息因果组合与持久化证书
-
-`theorem_compose` 从节点证书、合法调度及 `causal` 构造分布式规范行为；
-`theorem_compose_safety` 再连接规范安全不变量。
-实现侧的 E1 / `wire_ok` 约束建模范围内的物理消息与抽象 Send 对应。
-
-A11 的 `durable / pending` 证书链记录 Ready 的持久化边界。
-restart 从持久化证书继续，接一个对应 `LStepAside` 的片段；发送顺序由 host contract 约束。
-这使“日志记录过”与“崩溃后仍可依赖”得到区分。
-
-证据：[组合定理](../../../src/protocol/Raft/ghost_log_compose.rs)、
-[节点证书桥接](../../../src/ports/raftrs/compose_bridge.rs)、
-[持久化证书](../../../src/ports/raftrs/certs.rs)、
-[composition 文档](../raftrs/composition.md)。
-
-贡献：见证能连接到分布式安全，并在明确的持久化与 host 假设下跨越 restart。
-边界：不是通用 crash-consistency 理论；leader early send 等仍在 gate 外，Storage 与 host
-契约仍是结论的条件。详见 [使用边界](../raftrs/coupling.md)。
-
-### 2.5 受限直接映射的不可能性实例
-
-[no_direct.rs](../../../src/examples/deposit/no_direct.rs) 证明：在其原子规范中，
-不存在保持精确发送历史的可达抽象状态，能够对应一个只发送了 Intent、尚未发送 Receipt
-的具体中间状态。[direct_deferred.rs](../../../src/examples/deposit/direct_deferred.rs)
-则展示只涉及私有状态时可以使用不同的抽象方式。
-
-贡献：用形式化实例指出一种明确的逐返回点状态映射纪律的限制。
-边界：这不是对所有 refinement 定义的不可能性证明；开放日志仍能保持自身不变量，
-也不自动意味着那个中间时刻已经满足同一个精确观察语义下的原子规范。
-这个差别正是下文应进一步澄清的问题。
-
-## 3. 当前理论定位中的几个重要区分
-
-### 3.1 日志合法与日志忠实，是两个证明问题
-
-`log_inv` 定义为已关闭前缀的各片段满足 refinement。
-`theorem_log_refines` 将这些局部事实组合为合法规范行为。
-这不是循环论证：实现必须归纳地维护它的前提。
-但定理本身并没有证明“任何实际执行都能被合法地记录成这样的日志”。
-
-已有实现通过 coupling、动作关闭义务、消息规则和其他不变量提供后一部分证据。
-潜在理论贡献是将这些证据提炼成可复用的见证构造规则，而不只是重新包装日志上的归纳。
-
-### 3.2 对实现通用，与对协议通用，不是一回事
-
-Raft 方法层独立于具体 raft-rs 实现，但 `LogField`、`ActionLabel` 和 `action_holds`
-仍依赖 Raft。跨 Raft 实现复用已有证据；协议无关的规则系统仍是探索方向。
-
-### 3.3 延迟决定标签，不自动等于 prophecy
-
-在 Close 时提供已经知道的动作见证，与必须依赖未来信息才能选择抽象历史，是不同问题。
-要声称覆盖 prophecy，需要给出精确语义和确实需要该能力的实例。
-当前 snapshot 的 prefix 由消息 ghost payload 与因果组合连接，
-不应再描述为已实现 prophecy variable。
-
-## 4. 核心探索：允许怎样构造抽象执行，而不改写可观察事实？
-
-### 4.1 为什么仅有起点和终点一致不够
-
-考虑声称“已经持久化”之后才写入的具体代码：
+Batching is a typical example. The spec processes one operation at a time:
 
 ```text
-具体：回复成功 → 写入 a、b
-规范：写入 a → 写入 b → 回复成功
+Spec:           s0 --op1--> s1 --op2--> s2
+Implementation: c0 --------batch--------> c2
 ```
 
-两者在正常结束时可以有相同数据，但回复后、写入前崩溃会区分它们。
-不能在 ghost 层把回复挪到最后，就认为建立了要求持久性的 refinement。
+A discipline that requires one implementation call to match one spec action may have no match for this
+batch. Adding a batch action to the spec is one option, but brings the implementation strategy into the
+spec. Another is to construct `s1` in the proof and explain one concrete update through several abstract
+actions. The implementation need never pass through `s1` itself.
 
-需要明确的原则是：内部执行可以分解、合并或重排，但见证必须保留所选规范关注的
-可观察事实和约束顺序。“可观察”不是天然给定的，必须显式定义。
+A ghost log can therefore carry an **abstract execution witness**, in addition to recording actual
+events. The execution and its proof need not have the same structure.
 
-### 4.2 先定义观察语义
+Failure of a one-call/one-step mapping does not imply that refinement is impossible in general.
+Finite multistep matching, auxiliary state, or other proof logics may establish the relation. The project
+should explain how it systematically constructs, maintains, and composes these witnesses, rather than
+claiming that other refinement methods cannot do so.
 
-候选观察对象包括：客户端调用和返回、消息及其因果关系、持久化效果、崩溃恢复状态。
-不同接口可能使用不同关系：精确有序轨迹、允许丢失或重复的网络轨迹、消息 bundle 的分解等。
-不能用一个过弱的观察投影证明一个比读者预期弱得多的结论。
+## 2. Established contributions and evidence
 
-特别要回答：
+### 2.1 Open segments separate function boundaries from action boundaries
 
-1. 哪些内部字段或事件可以隐藏？隐藏它们为何仍保留目标安全性质？
-2. 一条具体消息映射为零条、多条抽象消息的条件是什么？
-3. 哪些顺序必须保留：调用实时顺序、消息因果顺序、写入与确认顺序？
-4. 多节点、Storage 和 host 各自提供什么契约？
+The log's `Recv / Tick / Set / Send / Close` records delimit actions. `replay` reconstructs abstract
+state, and `coupled` relates it to the implementation's state view. `inv_mid` permits an open segment;
+the handler-boundary `inv` additionally requires `fully_closed`. A helper may perform part of an action
+and leave its caller to finish and close it.
 
-### 4.3 开放片段与任意执行前缀
+The preconditions of `close_seg` include `action_holds`, compatibility between the label and trigger
+message, and correct send destinations. Close is a point at which proof obligations must be discharged;
+a label alone does not certify the behavior.
 
-“关闭后是合法动作”不保证关闭前的每个可见前缀都能对应原子规范。
-deposit 的 lone Intent 就是现有的明确实例。
+Evidence: the [Raft log layer](../../../src/protocol/Raft/ghost_log.rs),
+[raft-rs coupling](../../../src/ports/raftrs/coupling.rs),
+[simple Raft implementation](../../../src/implementation/Raft/ghost_log_exp.rs), and
+[deposit example](../../../src/examples/deposit/).
 
-需要选择并说明目标语义，例如：
+The contribution is a locally maintainable proof state for unfinished actions spanning functions.
+In raft-rs, however, `inv_mid` primarily supports internal call chains. It does not establish that the
+same rule already handles arbitrary open actions across host calls or arbitrary environmental
+interleavings.
 
-- 仅在规定边界比较状态，并限制环境在边界之间的观察；
-- 将抽象动作的输出序列作为可观察轨迹，其前缀也有明确含义；
-- 使用包含 pending operations 的历史语义，并规定允许怎样完成未决操作。
+### 2.2 Batch decomposition constructs abstract states the code never visits
 
-这些选项不等价，也不能只为绕过反例而临时更换观察定义。
-若要求每个具体前缀都有抽象解释，还要处理不同前缀的见证是否相容；
-不能每次都改写之前已经确定的可观察历史。
-兼容性可以由扩展关系、合法重排关系或其他方式给出，具体形式尚待设计。
+raft-rs's `ghost_accept_append` expands the receive group for one batched append into several
+`FollowerAppendEntries` segments. `append_state` supplies intermediate states, and the final result is
+coupled to the actual log and commit index. `lemma_append_decomposition` and `lemma_append_groups`
+establish the decomposition and the validity of each segment.
 
-### 4.4 候选见证构造规则
+Messages also need a correspondence. One physical `MsgAppend` can represent several abstract messages;
+intermediate abstract responses need not have physically transmitted copies, while the final physical
+response corresponds to its abstract Send. This relies on behavior allowed by the current network
+model. An arbitrary spec need not permit omitted intermediate outputs.
 
-| 规则 | 必须证明的局部义务 | 当前证据与待补部分 |
+Evidence: the [BR1/BR2 account](../raftrs/coupling.md) and
+[coupling implementation](../../../src/ports/raftrs/coupling.rs).
+
+This shows that batching need not always become a new spec action: a batch of runtime-determined size
+can have a finite abstract execution as its explanation. The established result covers this append
+decomposition, not batches that change transaction visibility, error behavior, or crash semantics.
+This path also needs no mover reordering and should be distinguished from serialization of interleaved
+execution.
+
+### 2.3 Grouping and serialization recover abstract actions from interleaved records
+
+- [deposit_batch](../../../src/examples/deposit_batch/log.rs) uses commutative structure and
+  `lemma_replay_factors` to establish a serialization of the grouped records.
+- [deposit_settle](../../../src/examples/deposit_settle/log.rs) has noncommuting `Add` and `Settle`
+  operations. Explicit mover swaps and `lemma_serialize_suffix` preserve the data order of nonmovers
+  while constructing a serial execution.
+
+These examples show that the method can go beyond mapping contiguous segments directly to actions.
+Their mover arguments depend on their state, message representation, and observation semantics; they
+do not justify arbitrary reordering of messages on a real network. At the time of this note, these
+examples and the Raft log layer did not form one generic framework.
+
+### 2.4 Causal message composition and persistence certificates
+
+`theorem_compose` constructs a distributed spec behavior from node certificates, a valid schedule, and
+`causal`. `theorem_compose_safety` connects that behavior to the spec's safety invariant. On the
+implementation side, E1 / `wire_ok` relates modeled physical messages to abstract Sends.
+
+A11's `durable / pending` certificate chain records Ready persistence boundaries. Restart continues
+from the durable certificate with a segment corresponding to `LStepAside`; the host contract constrains
+send order. This distinguishes an effect recorded in the log from one that remains available as evidence
+after a crash.
+
+Evidence: the [composition theorem](../../../src/protocol/Raft/ghost_log_compose.rs),
+[node-certificate bridge](../../../src/ports/raftrs/compose_bridge.rs),
+[persistence certificates](../../../src/ports/raftrs/certs.rs), and
+[composition documentation](../raftrs/composition.md).
+
+The witness can thus support distributed safety and span restart under explicit persistence and host
+assumptions. This is not a generic crash-consistency theory. Leader early sends, for example, remained
+outside the gate in this account, and Storage and host contracts remained premises of the result. See
+the [usage boundaries](../raftrs/coupling.md).
+
+### 2.5 An impossibility example for a restricted direct mapping
+
+[no_direct.rs](../../../src/examples/deposit/no_direct.rs) proves that, under its atomic spec, no
+reachable abstract state preserving the exact send history can represent the concrete intermediate
+state that has sent Intent but not yet Receipt.
+[direct_deferred.rs](../../../src/examples/deposit/direct_deferred.rs) shows that a different abstraction
+is available when only private state is involved.
+
+This formally identifies a limit of a particular discipline for mapping states at function returns.
+It is not an impossibility result for all definitions of refinement. Nor does preservation of an open
+log's invariant establish that the intermediate point satisfies the atomic spec under the same exact
+observation semantics. Clarifying that distinction is part of the work below.
+
+## 3. Distinctions that matter to the theoretical claim
+
+### 3.1 Log validity and faithful recording are separate obligations
+
+`log_inv` requires the segments of the closed prefix to refine their actions. `theorem_log_refines`
+composes these local facts into a valid spec behavior. This is not circular: the implementation must
+establish and inductively preserve the theorem's premises. But the theorem does not itself show that
+every actual execution can be faithfully recorded in such a log.
+
+The implementations supply that evidence through coupling, closure obligations, message rules, and
+other invariants. A potential theoretical contribution is to extract reusable witness-construction
+rules from these proofs, rather than merely restating induction over a log.
+
+### 3.2 Independence from an implementation differs from independence from a protocol
+
+The Raft method layer is independent of the particular raft-rs implementation, but `LogField`,
+`ActionLabel`, and `action_holds` still depend on Raft. There is evidence of reuse across Raft
+implementations. In this research snapshot, a protocol-independent rule system remained a direction
+to explore.
+
+### 3.3 Choosing a label late is not necessarily prophecy
+
+Providing an action witness at Close, once the relevant facts are known, differs from choosing an
+abstract history using information that can only come from the future. A claim to support prophecy
+needs precise semantics and an example that actually requires it. The snapshot prefix is currently
+connected through ghost message payloads and causal composition; it should not be described as an
+implemented prophecy variable.
+
+## 4. Central question: how may a witness be constructed without rewriting observations?
+
+### 4.1 Matching endpoints is not enough
+
+Consider code that reports durability before performing the writes:
+
+```text
+Concrete: reply success → write a, b
+Abstract: write a → write b → reply success
+```
+
+The two executions can end with the same data, but a crash after the reply and before the writes
+distinguishes them. Moving the reply to the end in ghost code does not establish a refinement claim
+that promises durability.
+
+The principle to make precise is that internal execution may be decomposed, grouped, or reordered,
+while the witness preserves the observable facts and ordering constraints required by the chosen spec.
+What counts as observable must be explicitly defined.
+
+### 4.2 Define observation semantics first
+
+Possible observations include client calls and returns, messages and their causal relations, durable
+effects, and recovery state. Different interfaces may use different correspondence relations: exact
+ordered traces, network traces admitting loss or duplication, or decompositions of message bundles.
+A weak observation projection must not silently yield a much weaker guarantee than the reader expects.
+
+In particular, answer these questions:
+
+1. Which internal fields or events may be hidden, and why does hiding them preserve the target safety property?
+2. When may one concrete message represent zero or several abstract messages?
+3. Which orders must be preserved: real-time call order, message causality, or writes before acknowledgments?
+4. What contracts do the nodes, Storage, and host provide?
+
+### 4.3 Open segments and arbitrary execution prefixes
+
+A segment becoming a valid action when closed does not imply that every visible prefix before closure
+has an atomic-spec explanation. The lone Intent in deposit is an existing concrete example.
+
+The target semantics must be chosen and stated. Options include:
+
+- Comparing states only at designated boundaries, while restricting environmental observations between them.
+- Treating an abstract action's output sequence as an observable trace with explicitly defined prefixes.
+- Using a history semantics with pending operations and rules for completing them.
+
+These choices are not equivalent. The observation definition cannot be changed opportunistically to
+avoid a counterexample. If every concrete prefix must have an abstract explanation, the witnesses for
+different prefixes also need a compatibility condition: previously fixed observable history cannot be
+rewritten each time. Extension, legal reordering, or another relation might provide that compatibility;
+the precise form remained to be designed.
+
+### 4.4 Candidate rules for constructing witnesses
+
+| Rule | Local obligations | Existing evidence and remaining work |
 |---|---|---|
-| 开放 / 延伸 / 关闭片段 | 耦合、已关闭部分合法；关闭时动作成立；开放期间观察可解释 | Raft 和 deposit 有实例；需统一观察边界 |
-| batch 分解 | 存在合法中间状态；最终状态耦合；输出与错误行为对应 | raft-rs append 已有；抽取协议无关条件 |
-| mover 重排 | 相关状态与观察等价；交换后 guard 仍成立；必要因果顺序保留 | deposit_settle 有实例；依赖状态的 mover 待研究 |
-| 消息聚合 / 复制 / 隐藏 | 明确的消息抽象关系，且与接收端和网络模型相容 | E1、BR1/BR2 已有；统一接口待研究 |
-| crash 截断 / restart 拼接 | 已产生且必须保留的效果有持久化依据；恢复状态对应证书 | A11 有实例；尚非通用规则 |
+| Open / extend / close a segment | Maintain coupling and validity of closed segments; establish the action at Close; explain observations while open | Raft and deposit instances exist; observation boundaries need a common treatment |
+| Decompose a batch | Construct valid intermediate states, couple the final state, and relate outputs and errors | raft-rs append provides an instance; extract protocol-independent conditions |
+| Reorder movers | Preserve relevant state and observations, guards, and required causal order | deposit_settle provides an instance; state-dependent movers need further study |
+| Aggregate / duplicate / hide messages | Define a message abstraction compatible with receivers and the network model | E1 and BR1/BR2 provide evidence; a common interface remains to be developed |
+| Truncate at crash / splice at restart | Give durable evidence for effects that must survive, and relate recovery state to the certificate | A11 provides an instance, not yet a generic rule |
 
-这些是候选规则，不是说现有代码已经满足同一套抽象接口。
-“交换保留最终 replay”尤其不充分：还必须检查 guard、中间观察与环境可执行的动作。
+These are candidate rules, not a claim that the existing code already implements one common interface.
+Preserving the final replay under exchange is particularly insufficient: guards, intermediate
+observations, and actions available to the environment also matter.
 
-### 4.5 候选统一定理的形状（尚未证明）
+### 4.5 Shape of a candidate unifying theorem, not yet proved
 
-设 C 是具体转换系统，A 是独立的抽象规范，G 是 ghost 见证状态。
-需要定义状态耦合、观察对应、允许的见证变换，以及边界/未决动作条件。
-希望证明的结果大致为：
+Let C be a concrete transition system, A an independent abstract spec, and G the ghost witness state.
+Define state coupling, observation correspondence, permitted witness transformations, and conditions
+on boundaries and pending actions. The intended result would have roughly this form:
 
-> 从合法初态出发，若具体步骤与环境步骤都遵守契约，各见证变换保持相应局部义务，
-> 则在约定的边界上可以构造合法抽象执行，其状态和观察与具体执行对应。
-> 对边界之间的执行前缀，另有明确的未决动作解释；崩溃点按 crash 规则处理。
+> Starting from a valid initial state, suppose concrete and environment steps satisfy their contracts,
+> and witness transformations preserve their local obligations. Then a valid abstract execution can be
+> constructed at the agreed boundaries, with states and observations corresponding to the concrete
+> execution. Prefixes between boundaries have an explicit pending-operation interpretation, and crash
+> points follow the crash rules.
 
-这是研究目标的轮廓，不能把前提直接定义成“存在匹配的抽象执行”，否则没有提供构造方法。
-理论工作的关键是给出可局部检查的条件，并证明这些条件确实足以推出全局结论。
+This outlines a research goal. Defining its premise simply as the existence of a matching abstract
+execution would not provide a construction method. The theoretical work lies in identifying locally
+checkable conditions and proving that they suffice for the global result.
 
-若进一步声称对每个有限前缀或无限执行成立，需要补足前缀兼容性或相应的存在性论证。
-不能从“每次最终 Close 都正确”推导“动作一定会 Close”；那涉及进展假设，
-也不能据此宣称 liveness。
+A further claim about every finite prefix or an infinite execution needs prefix compatibility or a
+suitable existence argument. Correctness of every eventual Close does not imply that an action will
+close; that requires progress assumptions and does not establish liveness on its own.
 
-## 5. 建议的探索顺序与验收标准
+## 5. Suggested research sequence and acceptance criteria
 
-以下是候选研究安排，不代表已经决定实施全部方向。
+These are candidate research steps, not a commitment to implement every direction.
 
-1. **观察语义优先。** 用 batch append 与 lone Intent 两个现有例子，分别说明状态边界、
-   事件前缀、未决动作和崩溃观察；避免一开始就试图统一所有机制。
-2. **抽取最小规则。** 先形式化开放片段与有限 batch 分解，并证明一个协议无关的组合结果；
-   规则应能实例化到既有代码，而不是另写一个绕开真实困难的实现。
-3. **增加失败实例。** 如确认先于持久化、交换破坏 guard、开放期间的 read 暴露不一致。
-   明确是哪条前提排除它们，检验规则是否过弱。
-4. **加入 mover 与 crash。** 研究它们能否共享观察接口；若需要不同定理族，应明确分层，
-   不强求一个过于笼统的总定理。
-5. **验证跨协议复用。** 新协议实例用于检验规则是否独立于 Raft；维护成本用于补充工程价值。
-6. **核对理论来源。** 逐项对照已有 refinement、history/prophecy、reduction 和 trace 方法。
-   [related-work](../method/related-work.md) 自述部分来自记忆，不能作为“无人做过”的依据。
+1. **Start with observations.** Use batch append and lone Intent to distinguish state boundaries, event
+   prefixes, pending actions, and crash observations. Do not try to unify every mechanism immediately.
+2. **Extract a minimal rule set.** Formalize open segments and finite batch decomposition first, then prove
+   a protocol-independent composition result. The rules should instantiate to existing code rather than
+   require a replacement implementation that avoids its difficulties.
+3. **Add negative examples.** Include acknowledgment before persistence, exchange that breaks a guard,
+   and a read that exposes an inconsistent open state. Identify which premise rejects each case and
+   check that the rules are not too weak.
+4. **Add movers and crashes.** Investigate whether they can share an observation interface. If different
+   theorem families are needed, separate them explicitly instead of forcing an overly broad theorem.
+5. **Test reuse across protocols.** Use a new protocol to check independence from Raft, and assess
+   maintenance costs as additional engineering evidence.
+6. **Check the theoretical sources.** Compare each element with existing refinement, history/prophecy,
+   reduction, and trace methods. [related-work](../method/related-work.md) explicitly notes that parts
+   were written from memory; it cannot support a claim that no one has done the work before.
 
-好的结果应同时回答：哪些实现变形可以保持抽象规范不变？需要哪些证明义务？
-哪些变形确实改变了外部语义，因而必须修改规范或实现？
-明确的边界与正面的构造定理同样重要。
+A useful result should identify which implementation changes preserve an abstract spec, which proof
+obligations they require, and which changes alter external semantics enough to require modifying the
+spec or the implementation. Clear limits matter as much as constructive theorems.
 
-## 6. 可用的贡献表述
+## 6. Contribution statements supported by the evidence
 
-**当前有证据支持的定位：**
+**A positioning supported by the artifacts described here:**
 
-> Ghost-log refinement 用开放片段、抽象动作分解及实例化的序列化证明，连接实际实现与
-> 独立的原子规范。实现侧维护状态和消息对应，日志侧组合合法动作；在 Raft 案例中，
-> 节点证书进一步连接分布式安全与受契约约束的 crash/restart。
+> Ghost-log refinement connects real implementations to independent atomic specs through open
+> segments, abstract action decomposition, and instantiated serialization proofs. The implementation
+> maintains state and message correspondence, and the log proof composes valid actions. In the Raft
+> case, node certificates connect this reasoning to distributed safety and crash/restart under explicit
+> contracts.
 
-**值得探索、尚不能作为已完成结论的定位：**
+**A direction worth pursuing, but not an established result of this note:**
 
-> 一套保留可观察行为的抽象执行见证构造规则：允许既有实现与规范具有不同的函数边界、
-> 执行粒度和顺序，并通过局部证明义务保证这些差异可以被合法地组合和消解。
+> A set of rules for constructing abstract execution witnesses while preserving observable behavior.
+> The rules accommodate differences in function boundaries, execution granularity, and order, with
+> local obligations ensuring that those differences can be soundly composed and explained.
 
-理论深度主要取决于这些规则的精确性、组合性及其 soundness，而不取决于日志定理的长度。
-这也不要求证明其他方法绝对做不到：系统地给出适用条件、见证构造与保证，本身就有价值。
+The theoretical contribution depends on the precision, compositionality, and soundness of these rules,
+not on the length of a log theorem. It need not establish that other methods are incapable of the task:
+systematic applicability conditions, witness constructions, and guarantees are valuable in their own right.

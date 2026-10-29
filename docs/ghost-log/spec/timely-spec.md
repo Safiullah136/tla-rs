@@ -338,3 +338,33 @@ the same sorts as `PerformOp`'s; the premises are state predicates over `records
 over behaviors. `Deliver`'s premise is a universal over the workers, as `InvRecordCount` already is.
 The flat model is the instance with both classes empty, so §6's instance is unchanged.
 
+
+## 10. The parent with a non-local child (D7 step 3a, 2026-10-07)
+
+`exchange_nl.rs` and `combined_nl.rs` extend the Combined model for a scope whose child is itself a
+scope (a *non-local operator*, roadmap §3.3.4). The state gains a **second channel** `d` (per-worker
+buffers and queues, an `EConfig` of which `temp` and `msg` are used), and one class `o` of pointstamps
+is a per-worker view (the non-local operator's outputs). Four actions are added; the first channel's
+actions keep their guards and the class's:
+
+| Action | Guard / premise | Update |
+|---|---|---|
+| `NLStep(p, neg, mint_msg)` | `neg` held, nothing at `o`; what `p` still holds keeps `p`'s first-channel statements justified (`justified` / `justified_with` against `caps[p] − neg`: a local operator's statement rests on a local operator's capability) | `caps[p] −= neg`, the pool gains `mint_msg`, `d.temp[p] += timestamps(mint_msg) − neg` |
+| `NLSend(p, tt)` | the first channel's `SendUpd` guard, on `d` | `d`'s queues from `p` gain the buffer's part |
+| `NLRecv(p, q)` | a statement queued on `d` | `glob[q]` and `prop[q]` take it (`cm_all`) |
+| `NLInternals(q, dd)` | `dd` at `o` only, the view non-negative there and only advancing | `glob[q] += dd`; `prop[q] := cm_all(prop[q], dd)` |
+
+**The premise** `prem_h`, a state predicate assumed at every state of the behavior: every positive
+entry of what is still coming to `q` on the second channel, and of each head statement, lies at or
+above a positive entry of `glob[q]`. It replaces the justification the non-local operator cannot
+give (it holds no capability at its outputs); step 3b discharges it from the child's side.
+
+Invariants: `InvRecordCount` with two channels off `o` (`records = glob[q] + gii(q) + gii_d(q)`);
+nothing but the views at `o`; the views non-negative there; the first channel's justification
+invariants unchanged. The vacancy chain gains one case per lemma (a positive second-channel count
+below `t`), closed by the premise. Theorem: `theorem_combined_safe_nl`, the flat `safe_combined` for
+every record, under the premise at every state. The flat model is the instance with an empty second
+channel and an empty class (`lemma_flat_is_nl`; the premise holds there trivially).
+
+Model-checkability: unchanged in kind. The new actions are guarded updates of the same sorts; the
+premise is a state predicate over finite sums and bounded existentials, like `Deliver`'s.

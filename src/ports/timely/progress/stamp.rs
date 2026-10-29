@@ -31,6 +31,7 @@ use crate::ports::timely::shims::smallvec::SmallVec;
 
 use crate::ports::timely::order::{PartialOrder, TotalOrder};
 use vstd::prelude::*;
+use vstd::std_specs::iter::IteratorSpec;
 
 // [port, D2] Inside `verus!` (ledger: docs/ghost-log/timely/port-audit.md §4.3).
 verus! {
@@ -93,7 +94,10 @@ impl<T> Stamp<T> {
     /// An iterator over the elements of the stamp.
     // [port, D2, T3] `'_` in a return type is not accepted by Verus: the lifetime is named.
     #[inline]
-    pub fn iter<'a>(&'a self) -> std::slice::Iter<'a, T> {
+    // [D6] The iterator starts at the stamp's first element (what a `for` loop over it needs).
+    pub fn iter<'a>(&'a self) -> (r: std::slice::Iter<'a, T>)
+        ensures r.remaining() == self@.as_ref(), r.decrease() is Some,
+    {
         self.elements.iter()
     }
 
@@ -171,14 +175,32 @@ impl<T: PartialOrder + Ord> Stamp<T> {
     /// Inserts `element` unless it is redundant, removing elements it dominates.
     ///
     /// Returns true iff the element was inserted.
-    pub fn insert(&mut self, element: T) -> bool {
+    // [D6] What the capability layer needs: the stamp afterwards holds `element` (if inserted)
+    // and elements it held before, nothing else (a `CapabilitySet`'s stamp is its capabilities'
+    // times).
+    pub fn insert(&mut self, element: T) -> (r: bool)
+        ensures
+            forall|i: int| 0 <= i < self@.len() ==> #[trigger] self@[i] == element || old(self)@.contains(self@[i]),
+            r ==> self@.contains(element),
+            !r ==> self@ == old(self)@,
+    {
         if self.elements.iter().any(|x| x.less_equal(&element)) {
             false
         } else {
             self.elements.retain(|x| !element.less_equal(x));
             // [D2] `partition_point` is the shim's method (an index within bounds), the call verbatim.
             let position = self.elements.partition_point(|x| x < &element);
+            let ghost kept = self.elements@;
+            let ghost e = element;
             self.elements.insert(position, element);
+            proof {
+                assert(self.elements@ == kept.insert(position as int, e));
+                assert forall|i: int| 0 <= i < self@.len() implies #[trigger] self@[i] == e || old(self)@.contains(self@[i]) by {
+                    if i < position { assert(self@[i] == kept[i]); }
+                    else if i > position { assert(self@[i] == kept[i - 1]); }
+                }
+                assert(self@[position as int] == e);
+            }
             true
         }
     }
@@ -199,15 +221,40 @@ impl<T: PartialOrder + Ord> Stamp<T> {
     /// of pointstamps a message is accounted at.
     // [port, D2, T3] argument-position `impl FnMut` → a type parameter; the closure's precondition
     // is required of every element (and restated as the loop invariant: Verus drops it in the loop).
-    pub fn map_into<T2: PartialOrder + Ord, F: FnMut(&T) -> Option<T2>>(&self, mut logic: F) -> Stamp<T2>
+    // [D6] Every element of the result is the image of some element (feedback's new stamp is
+    // made of times its input stamp's elements advance to).
+    // [port, D6, T33] `impl FnMut` → `F: Fn`: every caller passes a pure closure, and only `Fn`'s
+    // `ensures` is stable across calls (a contract about the images needs it).
+    pub fn map_into<T2: PartialOrder + Ord, F: Fn(&T) -> Option<T2>>(&self, logic: F) -> (r: Stamp<T2>)
         requires forall|x: &T| #[trigger] logic.requires((x,)),
+        ensures forall|j: int| 0 <= j < r@.len() ==> mapped_from(logic, self@, #[trigger] r@[j]),
     {
         let mut result = Stamp::new();
-        for element in self.elements.iter()
-            invariant forall|x: &T| #[trigger] logic.requires((x,)),
+        let ghost s0 = self.elements@;
+        // [port, D6, T3] the loop's iterator named (its position is what the contract is proved from)
+        for element in it: self.elements.iter()
+            invariant
+                forall|x: &T| #[trigger] logic.requires((x,)),
+                it.seq() == s0.as_ref(), s0 == self@,
+                forall|j: int| 0 <= j < result@.len() ==> mapped_from(logic, s0, #[trigger] result@[j]),
         {
-            if let Some(mapped) = logic(element) {
+            let ghost k = it.index();
+            let ghost before = result@;
+            let out = logic(element);
+            proof { assert(*element == s0[k]); }
+            if let Some(mapped) = out {
+                let ghost m = mapped;
                 result.insert(mapped);
+                proof {
+                    assert forall|j: int| 0 <= j < result@.len() implies mapped_from(logic, s0, #[trigger] result@[j]) by {
+                        if result@[j] == m {
+                            assert(logic.ensures((&s0[k],), Some(result@[j])));
+                        } else {
+                            let jj = choose|jj: int| 0 <= jj < before.len() && before[jj] == result@[j];
+                            assert(mapped_from(logic, s0, before[jj]));
+                        }
+                    }
+                }
             }
         }
         result
@@ -226,18 +273,42 @@ impl<T: PartialOrder + Ord> Stamp<T> {
     /// message contents are greater or equal to *some* element.
     // [port, D2, T3] argument-position `impl FnMut` → a type parameter; `.iter().map(logic).collect()`
     // → a loop of pushes (the same elements in the same order, then sorted as before).
-    pub fn map_pointwise<T2: Ord, F: FnMut(&T) -> T2>(&self, mut logic: F) -> Stamp<T2>
+    // [D6] The result is, as a multiset, the elements' images one by one (the scope boundaries'
+    // accounting needs the multiplicities: #813's obligation for `map_pointwise`).
+    // [port, D6, T33] `impl FnMut` → `F: Fn`, as `map_into`.
+    pub fn map_pointwise<T2: Ord, F: Fn(&T) -> T2>(&self, logic: F) -> (r: Stamp<T2>)
         requires forall|x: &T| #[trigger] logic.requires((x,)),
+        ensures exists|ys: Seq<T2>| {
+            &&& ys.len() == self@.len()
+            &&& forall|i: int| 0 <= i < ys.len() ==> #[trigger] logic.ensures((&self@[i],), ys[i])
+            &&& r@.to_multiset() == ys.to_multiset()
+        },
     {
         let mut elements: SmallVec<[T2; 1]> = SmallVec::new();
-        for element in self.elements.iter()
-            invariant forall|x: &T| #[trigger] logic.requires((x,)),
+        let ghost s0 = self.elements@;
+        // [port, D6, T3] the loop's iterator named; the pushed value named
+        for element in it: self.elements.iter()
+            invariant
+                forall|x: &T| #[trigger] logic.requires((x,)),
+                it.seq() == s0.as_ref(), s0 == self@,
+                elements@.len() == it.index(),
+                forall|i: int| 0 <= i < elements@.len() ==> #[trigger] logic.ensures((&s0[i],), elements@[i]),
         {
-            elements.push(logic(element));
+            let ghost k = it.index();
+            proof { assert(*element == s0[k]); }
+            let y = logic(element);
+            elements.push(y);
         }
+        let ghost ys = elements@;
         elements.sort();
+        proof { assert(ys.len() == self@.len()); }
         Stamp { elements }
     }
+}
+
+/// [D6] `y` is the image of some element of `s` under `f` (`map_into`'s contract).
+pub open spec fn mapped_from<T, T2, F: Fn(&T) -> Option<T2>>(f: F, s: Seq<T>, y: T2) -> bool {
+    exists|i: int| 0 <= i < s.len() && #[trigger] f.ensures((&s[i],), Some(y))
 }
 
 impl<T> Default for Stamp<T> {

@@ -1,5 +1,9 @@
 # Ghost Log experiments: checking that the approach is feasible on tikv/raft-rs
 
+For the executable Verus experiment following the contract framework, see
+[contract-example](contract-example/README.md): batching, snapshot and recovery
+share typed rules, one coupling invariant and one closing theorem.
+
 Companion design document: [`docs/ghost-log/method/design.md`](../../docs/ghost-log/method/design.md)
 
 The numbers in §6 of that document (the early probe) come from this directory. The target is `github.com/tikv/raft-rs` @ `ad13f3d`,

@@ -1,0 +1,176 @@
+//! [A16] The bindings of the raft-rs port: what the code emits or consumes, against what
+//! the log records (the framework's obligations 2 and 3). Every message queued for the
+//! wire copies a `Send` of the log (`wire_ok`, emission rule E1, component by component:
+//! `comps_recorded_in`); every `ReadState` handed to the host is a read the spec
+//! completed, witnessed in the log (`read_outs_ok`, through the library's witnessed
+//! outputs); the pending reads are the spec's (`reads_ok`). Spec functions only; the
+//! proofs live in `coupling.rs` and `outputs.rs`. Port-owned. The index:
+//! `docs/ghost-log/raftrs/audit-surface.md`.
+
+use vstd::prelude::*;
+use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::membership::*;
+use crate::protocol::Raft::read_index::*;
+use crate::protocol::Raft::ghost_log::{Entry as GEntry, RaftP, replay, log_inv, fully_closed, wf as log_wf, routed, seg_state, seg_trigger, group_trigger, log_grows, dangling_opener, is_opener, last_boundary};
+use crate::protocol::ghost_log_outputs as core;
+use crate::protocol::ghost_log_outputs::Witness;
+use crate::ports::raftrs::eraftpb::{Message, MessageType, ConfState, Snapshot, Entry, EntryType, ConfChange, ConfChangeV2, ConfChangeSingle, ConfChangeType, ConfChangeTransition};
+use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID};
+use crate::ports::raftrs::storage::Storage;
+use crate::ports::raftrs::read_only::ReadState;
+use crate::ports::raftrs::ProgressState;
+use super::views::*;
+use super::scope::*;
+use super::couple::*;
+
+verus! {
+
+/// [A7-5 BR1] Component i of `m` has a `Send` in `l` (E1 per component); a
+/// broadcast's recorded destination is free, anything else goes to `m.to`.
+/// (Stated in Raft's terms, so the port's proofs show it from a witness as they
+/// always have; `lemma_comp_recorded_iff` is its reading as the core's.)
+pub open spec fn comp_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message, i: int) -> bool {
+    exists|k: int, d: int| 0 <= k < l.len()
+        && l[k] == GEntry::Send(d, msg_view_at(voters, m, i))
+        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to))
+}
+
+/// [A7-5 BR1] Components `0..n` of `m` are all recorded in `l` (recursive on
+/// purpose: no quantifier, so it transfers between equal logs by congruence).
+pub open spec fn comps_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int) -> bool
+    decreases n,
+{
+    n <= 0 || (comp_recorded_in(l, voters, m, n - 1) && comps_recorded_in(l, voters, m, n - 1))
+}
+
+/// [A8] A read context (its bytes) as the spec's context: an injective
+/// encoding (base 256 with every byte shifted by one, so that no two byte
+/// strings, whatever their lengths, share a code).
+pub open spec fn ctx_view(b: Seq<u8>) -> int
+    decreases b.len(),
+{
+    if b.len() == 0 { 0int } else { ctx_view(b.drop_last()) * 256 + b.last() as int + 1 }
+}
+
+/// `m` is a read answer `(ctx, index)`.
+pub open spec fn read_answer_msg(m: LRaftMessage, ctx: int, index: int) -> bool {
+    match m {
+        LRaftMessage::ReadIndexResp { ctx: c2, index: i2, .. } => c2 == ctx && i2 == index,
+        _ => false,
+    }
+}
+
+/// [A14 T1] The witness of the read output `(ctx, index)`: the segment's states say a
+/// leader answered it locally, or its trigger is the answer's receipt.
+pub open spec fn read_witness(ctx: int, index: int) -> Witness<RaftP> {
+    Witness {
+        states: |pre: LState, post: LState| {
+            &&& pre.role is Leader
+            &&& exists|j: int| 0 <= j < pre.pending_reads.len() && (#[trigger] pre.pending_reads[j]).ctx == ctx
+                    && pre.pending_reads[j].read_index == index && !pre.pending_reads[j].has_origin
+            &&& post.served_ctxs.contains(ctx)
+        },
+        trigger: |e: GEntry| match e {
+            GEntry::Recv(_, m) => read_answer_msg(m, ctx, index),
+            _ => false,
+        },
+    }
+}
+
+/// The witness of a `ReadState`.
+pub open spec fn rs_witness(rs: ReadState) -> Witness<RaftP> {
+    read_witness(ctx_view(rs.request_ctx@), rs.index as int)
+}
+
+pub open spec fn rs_witness_fn() -> spec_fn(ReadState) -> Witness<RaftP> {
+    |r: ReadState| rs_witness(r)
+}
+
+/// [A13] Segment `k0` of `l` (closed) answered the local read `(ctx, index)`.
+pub open spec fn local_read_seg(l: Seq<GEntry>, k0: int, ctx: int, index: int) -> bool {
+    core::seg_states_at::<RaftP>(l, k0, read_witness(ctx, index))
+}
+
+/// The position a segment's trigger is looked up from.
+pub open spec fn seg_upto(l: Seq<GEntry>, k0: int) -> int { core::seg_upto::<RaftP>(l, k0) }
+
+/// [A13] Segment `k0` of `l` received the read answer `(ctx, index)`.
+pub open spec fn taken_read_seg(l: Seq<GEntry>, k0: int, ctx: int, index: int) -> bool {
+    core::seg_trigger_at::<RaftP>(l, k0, read_witness(ctx, index))
+}
+
+/// Segment `q` of `l` witnesses the read output `(ctx, index)`.
+pub open spec fn read_out_at(l: Seq<GEntry>, q: int, ctx: int, index: int) -> bool {
+    core::out_at::<RaftP>(l, q, read_witness(ctx, index))
+}
+
+pub open spec fn read_out_ok(l: Seq<GEntry>, rs: ReadState) -> bool {
+    core::out_ok::<RaftP>(l, rs_witness(rs))
+}
+
+/// Every read output is witnessed in the log (opaque in the core).
+pub open spec fn read_outs_ok_of(rs: Seq<ReadState>, l: Seq<GEntry>) -> bool {
+    core::outs_ok::<RaftP, ReadState>(rs, l, rs_witness_fn())
+}
+
+/// Openers only at boundaries (W1 of the ghost log's `wf`).
+pub open spec fn openers_at_boundaries(l: Seq<GEntry>) -> bool { core::openers_at_boundaries::<RaftP>(l) }
+
+/// The receipt of a read answer (any).
+pub open spec fn is_read_answer(e: GEntry) -> bool {
+    e is Recv && e->Recv_1 is ReadIndexResp
+}
+
+impl<T: Storage> Raft<T> {
+    /// [A8] The read bookkeeping's ties to the configuration: a queued
+    /// request was forwarded by a voter (or is local), its acknowledgers are
+    /// voters, and reads are answered by quorum (`ReadOnlyOption::Safe`, the
+    /// configuration gate).
+    pub open spec fn reads_ok(&self) -> bool {
+        &&& self.r.read_only.option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
+        &&& forall|i: int| 0 <= i < self.r.read_only.len() ==> {
+            let st = #[trigger] self.r.read_only.status_at(i);
+            // [A9] nodes of the universe: a forwarder or acknowledger may have left
+            // the configuration since (the quorum counts voters only)
+            &&& (st.req.from == INVALID_ID || self.universe().contains(st.req.from))
+            &&& st.acks@.subset_of(self.universe())
+            // the leader's own acknowledgement is counted at the request (raft-rs
+            // `add_request`): what the re-check's self-acknowledgement relies on
+            &&& st.acks@.contains(self.r.id)
+            // B32: a queued context is non-empty (its heartbeats carry it)
+            &&& self.r.read_only.ctx_at(i).len() > 0
+        }
+    }
+
+    /// [A13 F2] Every read output waiting for the next `Ready` is a completed read,
+    /// witnessed in the ghost log (`outputs.rs`).
+    pub open spec fn read_outs_ok(&self) -> bool {
+        crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@)
+    }
+
+    /// Emission rule E1: every message of a modeled type queued for the wire
+    /// is this node's and a copy of a `Send` recorded in the ghost log.
+    /// [A7-1] A message of an unmodeled type (pre-vote, forwarded proposal,
+    /// transfer, timeout-now) carries no obligation: it is a wire message
+    /// with zero semantic sends (BR1 with k = 0), outside the certificate;
+    /// the receiving node never opens a `Recv` group for it either.
+    pub open spec fn wire_ok(&self) -> bool {
+        forall|i: int| 0 <= i < self.msgs@.len() ==> self.wire_msg_ok(#[trigger] self.msgs@[i])
+    }
+
+    /// What E1 asks of one queued message.
+    pub open spec fn wire_msg_ok(&self, m: Message) -> bool {
+        modeled_msg_type(m.msg_type) ==> (m.from == self.r.id && self.wire_recorded(m))
+    }
+
+    /// The `Send` a queued wire message copies: same view, and the same
+    /// destination unless it is a broadcast (RequestVote copies go to every
+    /// server from one semantic send).
+    // [A7-5 BR1] every component (an append's entries) has its own Send
+    pub open spec fn wire_recorded(&self, m: Message) -> bool {
+        comps_recorded_in(self.log@, self.universe(), m, msg_view_count(m))
+    }
+}
+
+} // verus!

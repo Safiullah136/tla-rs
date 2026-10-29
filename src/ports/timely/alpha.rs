@@ -18,6 +18,10 @@
 //! node 1, ...), and the tracker's nested lists are the spec's `summary`.
 
 use vstd::prelude::*;
+// [A16] the law bundles live in the audit surface (`surface/scope.rs`, `laws_hold` generated in `surface/scope_gen.rs`); the names stay reachable here
+pub use crate::ports::timely::surface::scope::{key_laws, order_laws, ord_compat, antichain_laws};
+pub use crate::ports::timely::surface::scope_gen::laws_hold;
+pub use crate::protocol::Timely::worker::init_pconfig; // [R7 2026-10-16] protocol-side
 use crate::ports::timely::order::{PartialOrder, Product};
 use crate::ports::timely::progress::timestamp::{Root, Timestamp, PathSummary};
 use crate::ports::timely::progress::{ChangeBatch, Location, Port, Target, Source};
@@ -58,47 +62,6 @@ pub open spec fn sm_of<T: Timestamp>() -> Summaries<T::Summary> {
 /// The spec's `results_in`: the summary's action, total.
 pub open spec fn results_in_of<T: Timestamp>() -> spec_fn(T, T::Summary) -> T {
     |t: T, s: T::Summary| s.spec_results_in(t)
-}
-
-/// The laws the dataflow needs of a timestamp type, stated on the spec functions of its traits.
-/// Opaque: fifteen quantified clauses, revealed where a proof needs them.
-#[verifier::opaque]
-pub open spec fn laws_hold<T: Timestamp>() -> bool {
-    &&& <T as PartialOrder>::obeys_order_spec()
-    &&& <T::Summary as PartialOrder>::obeys_order_spec()
-    &&& T::Summary::obeys_summary_spec()
-    // equality is specified (what `less_than`'s `!=` needs; vstd for the integers, G9 for the rest)
-    &&& <T as PartialEqSpec>::obeys_eq_spec()
-    &&& <T::Summary as PartialEqSpec>::obeys_eq_spec()
-    // the timestamps are lawful keys (`==` / `cmp` are their specs, `cmp` a total order consistent
-    // with `==`), `Ord` extends the partial order (G4), `less_than` is the strict order
-    &&& key_laws::<T>()
-    &&& ord_compat::<T>()
-    &&& forall|a: T, b: T| #[trigger] a.spec_less_than(&b) <==> a.spec_less_equal(&b) && a != b
-    // the timestamp order is a partial order
-    &&& forall|a: T| #[trigger] a.spec_less_equal(&a)
-    &&& forall|a: T, b: T| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&a) ==> a == b
-    &&& forall|a: T, b: T, c: T| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&c) ==> a.spec_less_equal(&c)
-    // the summary order is a partial order
-    &&& forall|a: T::Summary| #[trigger] a.spec_less_equal(&a)
-    &&& forall|a: T::Summary, b: T::Summary| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&a) ==> a == b
-    &&& forall|a: T::Summary, b: T::Summary, c: T::Summary| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&c) ==> a.spec_less_equal(&c)
-    // zero is least; composition is monotone, associative, with zero neutral
-    &&& forall|s: T::Summary| #[trigger] T::Summary::spec_zero().spec_less_equal(&s)
-    // (triggered on the composed terms: a trigger on `spec_less_equal` matches the conclusion
-    // and the solver loops)
-    &&& forall|s1: T::Summary, s2: T::Summary, s3: T::Summary, s4: T::Summary|
-        #![trigger s1.spec_followed_by(&s3), s2.spec_followed_by(&s4)]
-        s1.spec_less_equal(&s2) && s3.spec_less_equal(&s4) ==> s1.spec_followed_by(&s3).spec_less_equal(&s2.spec_followed_by(&s4))
-    &&& forall|s: T::Summary| #[trigger] s.spec_followed_by(&T::Summary::spec_zero()) == s
-    &&& forall|s: T::Summary| #[trigger] T::Summary::spec_zero().spec_followed_by(&s) == s
-    &&& forall|a: T::Summary, b: T::Summary, c: T::Summary| #[trigger] a.spec_followed_by(&b).spec_followed_by(&c) == a.spec_followed_by(&b.spec_followed_by(&c))
-    // the action: zero acts as the identity, is monotone in both arguments, and composes
-    &&& forall|t: T| #[trigger] T::Summary::spec_zero().spec_results_in(t) == t
-    &&& forall|t1: T, t2: T, s1: T::Summary, s2: T::Summary|
-        #![trigger s1.spec_results_in(t1), s2.spec_results_in(t2)]
-        t1.spec_less_equal(&t2) && s1.spec_less_equal(&s2) ==> s1.spec_results_in(t1).spec_less_equal(&s2.spec_results_in(t2))
-    &&& forall|t: T, s1: T::Summary, s2: T::Summary| #[trigger] s2.spec_results_in(s1.spec_results_in(t)) == s1.spec_followed_by(&s2).spec_results_in(t)
 }
 
 /// The laws give what `MutableAntichain`'s contract and the heap's minimality need.
@@ -743,18 +706,6 @@ pub proof fn lemma_key_sum_bound<K>(s: Seq<(K, i64)>, t: K)
 // Keys: the laws of `Eq`/`Ord` the batch's compaction relies on
 // -------------------------------------------------------------------------------------------
 
-/// The laws a key type's `==` and `cmp` must satisfy for compaction to be the multiset: the
-/// executable comparisons are their specs, equality is `==`, and `cmp` is a total order
-/// consistent with it. The integers have them by vstd; `Product` by [`order::Product`]'s
-/// (trusted, lexicographic) spec impls.
-pub open spec fn key_laws<K: Ord>() -> bool {
-    &&& K::obeys_eq_spec()
-    &&& K::obeys_cmp_spec()
-    &&& forall|a: K, b: K| #[trigger] a.eq_spec(&b) <==> a == b
-    &&& forall|a: K, b: K| (#[trigger] a.cmp_spec(&b)) == Ordering::Equal <==> a == b
-    &&& forall|a: K, b: K| (#[trigger] a.cmp_spec(&b)) == Ordering::Less <==> b.cmp_spec(&a) == Ordering::Greater
-}
-
 pub proof fn lemma_key_laws_u64() ensures key_laws::<u64>() {}
 pub proof fn lemma_key_laws_u32() ensures key_laws::<u32>() {}
 pub proof fn lemma_key_laws_usize() ensures key_laws::<usize>() {}
@@ -1114,16 +1065,6 @@ pub open spec fn work_at<T: Timestamp>(tr: Tracker<T>, l: Location) -> ZMset<T> 
     worklist_at(tr.spec_worklist(), l)
 }
 
-/// The propagation configuration with nothing tracked (a fresh tracker's: G11).
-pub open spec fn init_pconfig<T, S>(g: Dataflow<T, S>) -> PConfig<T> {
-    PConfig {
-        nl: g.nl,
-        pts: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
-        imp: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
-        work: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
-    }
-}
-
 /// A tracker, as the spec's propagation configuration.
 pub open spec fn pconfig_of<T: Timestamp>(tr: Tracker<T>) -> PConfig<T> {
     let shape = tr.shape();
@@ -1407,25 +1348,6 @@ pub proof fn lemma_builder_dataflow<T: Timestamp>(tr: Tracker<T>, b: Builder<T>)
 // -------------------------------------------------------------------------------------------
 // Antichains: the laws `MutableAntichain` relies on, and the frontier of a multiset
 // -------------------------------------------------------------------------------------------
-
-/// The order laws of a `PartialOrder` type: `less_equal` / `less_than` are their specs, and the
-/// spec is a partial order.
-pub open spec fn order_laws<T: PartialOrder>() -> bool {
-    &&& <T as PartialOrder>::obeys_order_spec()
-    &&& po_of::<T>().wf()
-    &&& forall|a: T, b: T| #[trigger] a.spec_less_than(&b) <==> a.spec_less_equal(&b) && a != b
-}
-
-/// `Ord` is a linear extension of the partial order (roadmap G4: what makes the sorted
-/// compacted updates rebuild the frontier without displacing an element).
-pub open spec fn ord_compat<T: PartialOrder + Ord>() -> bool {
-    forall|a: T, b: T| #[trigger] a.spec_less_equal(&b) ==> a.cmp_spec(&b) != Ordering::Greater
-}
-
-/// Everything `MutableAntichain`'s functional contract assumes of its element type.
-pub open spec fn antichain_laws<T: PartialOrder + Ord>() -> bool {
-    key_laws::<T>() && order_laws::<T>() && ord_compat::<T>()
-}
 
 pub proof fn lemma_antichain_laws_u64() ensures antichain_laws::<u64>() {
     assert(po_of::<u64>().wf()) by {

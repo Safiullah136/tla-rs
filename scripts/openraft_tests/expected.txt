@@ -1,0 +1,17 @@
+# [O6] openraft unit tests whose outcome against the port differs from openraft's by design, with the
+# reason. run.sh fails if any other test fails, or if one of these passes (the list would be stale).
+#
+# fail: the test expects a run-time check to panic. In the port every routed panic site is a proof
+# obligation (O3): `check`/`check_host` have no run-time effect, and validit is erased (T10). The test
+# drives the code outside its verified contract (the violated condition is a precondition or B/K row).
+fail engine::handler::following_handler::install_snapshot_test::test_install_snapshot_conflict_with_committed
+fail engine::handler::following_handler::install_snapshot_test::test_install_snapshot_beyond_leader_vote
+fail engine::handler::following_handler::install_snapshot_test::test_install_snapshot_conflict_at_committed_index
+fail raft_state::io_state::io_progress::tests::test_accept_enforces_strict_monotonicity
+fail raft_state::io_state::io_progress::tests::test_submit_enforces_strict_monotonicity
+fail log_id_range::tests::test_log_id_range_validate
+fail progress::inflight::tests::test_inflight_ack
+#
+# skip: needs openraft's async runtime; the port's host runtime completes no pending future, so the
+# test never returns.
+skip raft::responder::impls::progress_responder::tests::test_twoshot_responder_ordering

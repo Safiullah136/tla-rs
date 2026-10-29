@@ -1,0 +1,50 @@
+# Fix KAD-11, KAD-12, KAD-13 (KG10), branch libp2p-kad-fixes, 2026-10-09 (on top of the earlier fixes)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list): `with_config`'s precondition `config.wf()` deleted
+verification results:: 756 verified, 0 errors (partial verification with `--verify-*`)
+(+ Config's type invariant, the eight verified setter bodies, capped_k3 / capped_opt_k3 / job_interval_k3)
+automatically chosen triggers: none
+trusted, new or restated: Config::new's defaults meet `wf` (by inspection; `new` stays outside verus!, KG10 now);
+Config's Clone (external_body, the derived field-wise clone, `r == *self`); Duration::is_zero (std: zero ticks)
+## upstream kad suite on the fork of the fixed port (with the new regression tests)
+test behaviour::test::config_keeps_only_usable_durations ... ok
+test behaviour::test::huge_record_ttl_survives_a_put ... ok
+test result: ok. 87 passed; 0 failed (lib: upstream's 73 + 14 regression tests)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression tests on unmodified upstream 4c083786 (tests added, nothing else): both fail
+test behaviour::test::config_keeps_only_usable_durations ... FAILED   (assertion `left == right` failed: KAD-11)
+test behaviour::test::huge_record_ttl_survives_a_put ... FAILED
+panicked at protocols/kad/src/behaviour.rs:1866:24: overflow when adding duration to instant   (node 1, on node 0's PUT)
+## the findings' witnesses, upstream vs the fork of the fixed port
+job_interval (KAD-11):
+upstream: control_none panicked=false; replication, publication, ... panicked=true (jobs.rs:251, :331)
+fork:     JOB_INTERVAL control_none / replication / publication / provider_publication / replication_max /
+          provider_publication_max: construct_or_first_poll_panicked=false
+pending_timeout (KAD-12):
+upstream: PENDING_TIMEOUT control_default: panicked=false pending_peer_is_b=true
+upstream: PENDING_TIMEOUT max: panicked=true   (kbucket/bucket.rs:340, overflow when adding duration to instant)
+fork:     PENDING_TIMEOUT control_default: panicked=false pending_peer_is_b=true
+fork:     PENDING_TIMEOUT max: panicked=false pending_peer_is_b=true
+remote_ttl (KAD-13):
+upstream: REMOTE_TTL local_put_record_default: panicked=false
+upstream: REMOTE_TTL local_put_record_ttl_max: panicked=true
+upstream: REMOTE_TTL local_put_record_to_ttl_max: panicked=true
+upstream: REMOTE_TTL record_control_default: x_panicked=false x_received_request=true
+upstream: REMOTE_TTL record_ttl_max: x_panicked=true
+upstream: REMOTE_TTL provider_control_default: x_panicked=false x_received_request=true
+upstream: REMOTE_TTL provider_ttl_max: x_panicked=true
+fork:     REMOTE_TTL local_put_record_default: panicked=false
+fork:     REMOTE_TTL local_put_record_ttl_max: panicked=false
+fork:     REMOTE_TTL local_put_record_to_ttl_max: panicked=false
+fork:     REMOTE_TTL record_control_default: x_panicked=false x_received_request=true
+fork:     REMOTE_TTL record_ttl_max: x_panicked=false x_received_request=true
+fork:     REMOTE_TTL provider_control_default: x_panicked=false x_received_request=true
+fork:     REMOTE_TTL provider_ttl_max: x_panicked=false x_received_request=true
+## the first cut's witnesses: the same lines differ as after KAD-07
+## lifecycle differential (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the same as after KAD-07)

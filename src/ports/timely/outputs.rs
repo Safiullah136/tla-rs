@@ -46,13 +46,14 @@ pub open spec fn table_dominates<S: PartialOrder>(tbl: OutTable<S>, l: Location,
         && 0 <= k < tbl[i].1.spec_entries()[j].1@.len() && (#[trigger] tbl[i].1.spec_entries()[j].1@[k]).spec_less_equal(&s)
 }
 
-/// Completeness: every path from an internal location (a child's port) to output `o` has its
-/// summary dominated by a summary listed for `(location, o)`.
+/// Completeness: every path from a location that is not a scope output (a child's port, or
+/// [D7] a scope input) to output `o` has its summary dominated by a summary listed for
+/// `(location, o)`.
 pub open spec fn table_complete<T: Timestamp>(b: Builder<T>, tbl: OutTable<T::Summary>) -> bool {
     let g = builder_dataflow(b);
     let shape = builder_shape(b);
     forall|l: Location, o: int, s: T::Summary| #![trigger is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)]
-        Tracker::<T>::loc_ok(shape, l) && l.node >= 1 && 0 <= o < shape[0].0
+        Tracker::<T>::loc_ok(shape, l) && (l.node >= 1 || (l.port is Source)) && 0 <= o < shape[0].0
         && is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)
         ==> table_dominates(tbl, l, o, s)
 }
@@ -87,13 +88,22 @@ pub open spec fn shape_bounds<T: Timestamp>(b: Builder<T>) -> bool {
     &&& shape_nonneg(shape)
     &&& num_locations(shape) <= usize::MAX
     &&& shape.len() <= usize::MAX
-    &&& num_locations(shape) > 0
 }
 
 /// The builder's graph is well-formed for a lawful timestamp type (`lemma_laws_dataflow` from
 /// the `laws_hold` hypothesis, plus no self-summaries: an input is never an output).
+/// [D7] At a location of the graph (so the graph has one: an empty dataflow has none, and
+/// `summarize_outputs` runs on it too).
+pub proof fn lemma_builder_dataflow_wf_at<T: Timestamp>(b: Builder<T>, l: Location)
+    requires laws_hold::<T>(), shape_bounds(b), Tracker::<T>::loc_ok(builder_shape(b), l),
+    ensures builder_dataflow(b).wf(),
+{
+    lemma_loc_index_inverse(builder_shape(b), l);
+    lemma_builder_dataflow_wf(b);
+}
+
 pub proof fn lemma_builder_dataflow_wf<T: Timestamp>(b: Builder<T>)
-    requires laws_hold::<T>(), shape_bounds(b),
+    requires laws_hold::<T>(), shape_bounds(b), num_locations(builder_shape(b)) > 0,
     ensures builder_dataflow(b).wf(),
 {
     let g = builder_dataflow(b);
@@ -259,18 +269,19 @@ pub open spec fn closure_ok<T: Timestamp>(b: Builder<T>, dom: spec_fn(Location, 
     &&& node0_blank(b)
 }
 
-/// Under `closure_ok`, every path from an internal location to an output has its summary dominated.
+/// Under `closure_ok`, every path from a location that is not a scope output to an output has its
+/// summary dominated.
 pub proof fn lemma_complete_from_closure<T: Timestamp>(b: Builder<T>, dom: spec_fn(Location, int, T::Summary) -> bool, l: Location, o: int, xs: Seq<Edge<T::Summary>>)
     requires
         laws_hold::<T>(), shape_bounds(b), edges_ok(b), b.wf(), closure_ok(b, dom),
-        Tracker::<T>::loc_ok(builder_shape(b), l), l.node >= 1, 0 <= o < builder_shape(b)[0].0,
+        Tracker::<T>::loc_ok(builder_shape(b), l), l.node >= 1 || (l.port is Source), 0 <= o < builder_shape(b)[0].0,
         path(builder_dataflow(b), loc_index(builder_shape(b), l), loc_index(builder_shape(b), output_loc(o)), xs),
     ensures dom(l, o, path_sum(builder_dataflow(b), xs)),
     decreases xs.len(),
 {
     let g = builder_dataflow(b);
     let shape = builder_shape(b);
-    lemma_builder_dataflow_wf(b);
+    lemma_builder_dataflow_wf_at(b, l);
     reveal(laws_hold);
     let out = output_loc(o);
     lemma_loc_index_inverse(shape, l);
@@ -330,6 +341,8 @@ pub proof fn lemma_complete_from_closure<T: Timestamp>(b: Builder<T>, dom: spec_
             (Port::Target(p), Port::Source(q)) => {
                 let n = l.node as int;
                 assert(l2.node == l.node);
+                // [D7] a target here is a child's (node 0's targets are the outputs, and node 0 is blank)
+                assert(n >= 1);
                 lemma_complete_from_closure(b, dom, l2, o, rest);
                 let src = Location { node: n as usize, port: Port::Source(q as usize) };
                 let tgt = Location { node: n as usize, port: Port::Target(p as usize) };
@@ -585,6 +598,77 @@ pub open spec fn rev_complete<T: Timestamp>(b: Builder<T>, rev: Seq<(Location, L
     let shape = builder_shape(b);
     forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len()
         ==> rev.contains(#[trigger] rev_entry(b, n, q, k))
+}
+
+// [P-1] The two reverse indexes `summarize_outputs` reads, as arrays indexed by location
+// (`src_of[n][p]`: the source of the edge into `Target(n, p)`; `rev_conn[n][q]`: the `(input,
+// entry)` pairs of node `n`'s connectivity that name output `q`), in place of the original's two
+// sorted vectors searched by `binary_search_by_key` / `partition_point`.
+
+/// `src_of` has a slot per input of every node.
+pub open spec fn src_shape<T: Timestamp>(b: Builder<T>, s: Seq<Vec<Option<Location>>>) -> bool {
+    &&& s.len() == b.nodes@.len()
+    &&& forall|n: int| 0 <= n < s.len() ==> (#[trigger] s[n])@.len() == b.nodes@[n]@.len()
+}
+
+/// Every source recorded in `src_of` is an edge's source.
+pub open spec fn src_sound<T: Timestamp>(b: Builder<T>, s: Seq<Vec<Option<Location>>>) -> bool {
+    forall|n: int, p: int| 0 <= n < s.len() && 0 <= p < s[n]@.len() && (#[trigger] s[n]@[p]) is Some
+        ==> rev_ok(b, (Location { node: n as usize, port: Port::Target(p as usize) }, s[n]@[p].unwrap()))
+}
+
+/// The edges before `(node, output, kk)` in the builder's walk order have a recorded source.
+pub open spec fn src_prefix<T: Timestamp>(b: Builder<T>, s: Seq<Vec<Option<Location>>>, node: int, output: int, kk: int) -> bool {
+    forall|n: int, q: int, k: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k < b.edges@[n]@[q]@.len()
+        && (n < node || (n == node && q < output) || (n == node && q == output && k < kk))
+        ==> s[(#[trigger] b.edges@[n]@[q]@[k]).node as int]@[b.edges@[n]@[q]@[k].port as int] is Some
+}
+
+/// Every edge's target has a recorded source.
+pub open spec fn src_complete<T: Timestamp>(b: Builder<T>, s: Seq<Vec<Option<Location>>>) -> bool {
+    forall|n: int, q: int, k: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k < b.edges@[n]@[q]@.len()
+        ==> s[(#[trigger] b.edges@[n]@[q]@[k]).node as int]@[b.edges@[n]@[q]@[k].port as int] is Some
+}
+
+/// `rev_conn` has a list per output of every node.
+pub open spec fn rc_shape<T: Timestamp>(b: Builder<T>, rc: Seq<Vec<Vec<(usize, usize)>>>, upto: int) -> bool {
+    &&& rc.len() == upto
+    &&& forall|n: int| 0 <= n < upto ==> (#[trigger] rc[n])@.len() == b.edges@[n]@.len()
+}
+
+/// Every pair listed for `(n, q)` is an entry of node `n`'s connectivity naming output `q`.
+pub open spec fn row_sound<T: Timestamp>(b: Builder<T>, n: int, row: Seq<Vec<(usize, usize)>>) -> bool {
+    forall|q: int, i: int| 0 <= q < row.len() && 0 <= i < row[q]@.len() ==> {
+        let pj = #[trigger] row[q]@[i];
+        &&& (pj.0 as int) < b.nodes@[n]@.len()
+        &&& (pj.1 as int) < b.nodes@[n]@[pj.0 as int].spec_entries().len()
+        &&& b.nodes@[n]@[pj.0 as int].spec_entries()[pj.1 as int].0 == q
+    }
+}
+
+/// The pair `(p, j)` is in the list (compared as integers).
+pub open spec fn pair_listed(l: Seq<(usize, usize)>, p: int, j: int) -> bool {
+    exists|i: int| 0 <= i < l.len() && (#[trigger] l[i]).0 as int == p && l[i].1 as int == j
+}
+
+/// The entries before `(pp, jj)` of node `n`'s connectivity are listed under their output.
+pub open spec fn row_complete<T: Timestamp>(b: Builder<T>, n: int, row: Seq<Vec<(usize, usize)>>, pp: int, jj: int) -> bool {
+    forall|p: int, j: int| 0 <= p < b.nodes@[n]@.len() && 0 <= j < b.nodes@[n]@[p].spec_entries().len() && (p < pp || (p == pp && j < jj))
+        ==> pair_listed(row[(#[trigger] b.nodes@[n]@[p].spec_entries()[j]).0 as int]@, p, j)
+}
+
+/// Every node below `upto` has its full reverse index.
+pub open spec fn rc_ok<T: Timestamp>(b: Builder<T>, rc: Seq<Vec<Vec<(usize, usize)>>>, upto: int) -> bool {
+    &&& rc_shape(b, rc, upto)
+    &&& forall|n: int| 0 <= n < upto ==> row_sound(b, n, (#[trigger] rc[n])@)
+    &&& forall|n: int| 0 <= n < upto ==> row_complete(b, n, (#[trigger] rc[n])@, b.nodes@[n]@.len() as int, 0)
+}
+
+/// The pairs `list[..i]` have been walked: each element of each listed entry's antichain is proposed.
+pub open spec fn list_walked<T: Timestamp>(b: Builder<T>, ps: Props<T::Summary>, n: int, list: Seq<(usize, usize)>, o: int, s: T::Summary, i: int) -> bool {
+    forall|i2: int, m: int| 0 <= i2 < i && 0 <= m < b.nodes@[n]@[list[i2].0 as int].spec_entries()[list[i2].1 as int].1@.len()
+        ==> props_dom(ps, Location { node: n as usize, port: Port::Target(list[i2].0) }, o,
+            (#[trigger] b.nodes@[n]@[list[i2].0 as int].spec_entries()[list[i2].1 as int].1@[m]).spec_followed_by(&s))
 }
 
 /// Every triple of `a1` is dominated in `a2`.
@@ -1153,7 +1237,7 @@ pub proof fn lemma_table_complete_from_rows<T: Timestamp>(b: Builder<T>, acc: Ac
     let g = builder_dataflow(b);
     let shape = builder_shape(b);
     assert forall|l: Location, o: int, s: T::Summary| #![trigger is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)]
-        Tracker::<T>::loc_ok(shape, l) && l.node >= 1 && 0 <= o < shape[0].0 && is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)
+        Tracker::<T>::loc_ok(shape, l) && (l.node >= 1 || (l.port is Source)) && 0 <= o < shape[0].0 && is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)
         implies table_dominates(tbl, l, o, s) by {
         let xs = choose|xs: Seq<Edge<T::Summary>>| #[trigger] path(g, loc_index(shape, l), loc_index(shape, output_loc(o)), xs) && s == path_sum(g, xs);
         lemma_complete_from_closure(b, dom_of_acc(acc), l, o, xs);

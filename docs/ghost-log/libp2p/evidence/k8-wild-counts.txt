@@ -1,0 +1,54 @@
+# K8-3: trigger counts on the public IPFS DHT (scripts/bench/libp2p-kad/wild/run.sh 600)
+# upstream rust-libp2p 4c083786 with log-only counters (wild/instrument.py, wild/wild.rs); one node, default kad config, protocol /ipfs/kad/1.0.0
+# workload: a query a second (closest peers of a random id, a /pk/ record of a random id, providers of four popular CIDs), at most 24 at once, a bootstrap a minute
+## run 1 2026-10-08T12:58:32Z
+WILD run_secs=600
+WILD queries_started=601
+WILD bootstraps_started=10
+WILD query_progress_events=51387
+WILD for_a_query_no_longer_in_the_pool=4704
+WILD kad02_reply_with_an_earlier_phase_request_out=608
+WILD kad02_taken_by_the_current_phase=31
+WILD kad16_get_providers_replies=50653
+WILD kad16_providers_learned_as_candidates=402088
+WILD kad16_replies_whose_providers_become_candidates=38418
+WILD kad18_reply_from_a_failed_peer=228
+WILD kad18_reported_to_the_application=87
+WILD phase_continuations=745
+WILD request_errors=13014
+WILD requests_sent=245297
+WILD responses=191615
+## run 2 2026-10-08T13:08:46Z
+WILD run_secs=600
+WILD queries_started=601
+WILD bootstraps_started=10
+WILD query_progress_events=53421
+WILD for_a_query_no_longer_in_the_pool=4479
+WILD kad02_reply_with_an_earlier_phase_request_out=447
+WILD kad02_taken_by_the_current_phase=12
+WILD kad16_get_providers_replies=52729
+WILD kad16_providers_learned_as_candidates=423509
+WILD kad16_replies_whose_providers_become_candidates=39359
+WILD kad18_reply_from_a_failed_peer=223
+WILD kad18_reported_to_the_application=94
+WILD phase_continuations=706
+WILD request_errors=13264
+WILD requests_sent=233362
+WILD responses=177942
+## run 3 2026-10-08T13:18:59Z
+WILD run_secs=600
+WILD queries_started=601
+WILD bootstraps_started=10
+WILD query_progress_events=53657
+WILD for_a_query_no_longer_in_the_pool=4197
+WILD kad02_reply_with_an_earlier_phase_request_out=240
+WILD kad02_taken_by_the_current_phase=10
+WILD kad16_get_providers_replies=52961
+WILD kad16_providers_learned_as_candidates=417573
+WILD kad16_replies_whose_providers_become_candidates=39757
+WILD kad18_reply_from_a_failed_peer=228
+WILD kad18_reported_to_the_application=122
+WILD phase_continuations=708
+WILD request_errors=12004
+WILD requests_sent=216746
+WILD responses=166223

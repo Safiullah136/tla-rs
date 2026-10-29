@@ -1,0 +1,45 @@
+# failure-log #24 and #25 (K3-6d, 2026-10-07): behaviour.rs lemma_announce_ok, SendAddProvider for the announcement a
+# provider publication's second phase hands out. Asserted conjunct by conjunct: the key and the provider (the node, by
+# announce_ok) verify. Two fail: the node still provides the key (#24: stop_providing during the publication leaves
+# its announcements going out, contrary to theorem_provider_intent); the announced addresses are provided[key] (#25:
+# the code announces the external addresses it held when the lookup ended; the stored own record has none).
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour --verify-function lemma_announce_ok
+#   --triggers-mode selective --multiple-errors 20 (unrelated warnings removed)
+#   | pub(crate) proof fn lemma_announce_ok(s1: snode::Node, kv: spec::Key, qv: Query, mq: spec::Query, qid: QueryId, ev: HandlerIn,
+#   |     t_enc: nat, me: PeerId)
+#   |     requires
+#   |         pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev),
+#   |         qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. },
+#   |         match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, key, .. } =>
+#   |             provider_id == me && kv == crate::ports::kad::view::key_view(key), _ => true },
+#   |         s1.id == peer_rank(me),
+#   |     ensures
+#   |         s1.provided.contains_key(kv),
+#   |         crate::ports::kad::transport::request_body(ev, t_enc, None, 0)
+#   |             == Some(spec::Body::AddProvider { key: kv, provider: s1.id, addrs: s1.provided[kv] }),
+#   | {
+#   |     if let HandlerIn::AddProvider { key: k, provider: p, .. } = ev {
+#   |         assert(crate::ports::kad::view::key_view(k) == kv); // the key
+#   |         assert(peer_rank(p.node_id) == s1.id); // the provider is the node
+#   |         assert(s1.provided.contains_key(kv)); // the node still provides the key
+#   |         assert(crate::ports::kad::view::addrs_view(p.multiaddrs@) == s1.provided[kv]); // the addresses it announces
+#   |     }
+#   | }
+#   | 
+#   | /// [port, K3] The send `poll` logs after the timeouts (the log `l1`): `SendRequest`, or `SendAddProvider` for a provider
+#   | /// publication's announcement; the log, the pending and issued requests and the next request number it leaves.
+error: assertion failed
+   --> src/ports/kad/behaviour.rs:767:16
+    |
+767 |         assert(s1.provided.contains_key(kv)); // the node still provides the key
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+error: assertion failed
+   --> src/ports/kad/behaviour.rs:768:16
+    |
+768 |         assert(crate::ports::kad::view::addrs_view(p.multiaddrs@) == s1.provided[kv]); // the addresses it announces
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 153 warnings emitted
+

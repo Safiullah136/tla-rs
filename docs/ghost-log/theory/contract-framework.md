@@ -1,0 +1,1341 @@
+# Ghost-log Proof Framework: From Effect Records to Valid Action Segments
+
+Design dated 2026-10-13. This document develops contracts and composition theorems from the two main proof obligations. It is a target design for proof refactoring; the formulas and interfaces use mathematical or Verus-style pseudocode. The small experiment in §8 verifies the core composition theorem and simplified instances of three implementation patterns. That section records the correspondence and differences between the design and code; the production case-study proofs had not yet migrated at that stage. Section 9 defines contracts for concurrent steps and the additional reasoning needed across steps. Sections 10–12 describe verified instances with one writer, multiple writers, and row-level locks.
+
+**The entire log remains coupled to the implementation. Closing an interval proves that its effects form valid action segments, and a shared theorem composes the closed portion into a spec execution.**
+
+Protocol state, execution progress, and phases are derived from the log rather than maintained as independently mutable ghost state. Local history snapshots preserve established facts; permission tokens control who may append records. Neither should become a second source of protocol state.
+
+Contracts define what each part must establish. `Couple` is a predicate relating the implementation to its log, maintained as an invariant by the relevant functions. `Exchange/Segment/Close` state the premises and conclusions for exchanging effects, certifying segments, and closing an interval. The idea borrowed from Lion is to make proof obligations and their composition precise. The objects and contracts themselves come from the ghost-log proof structure.
+
+## 1. Objects and the overall goal
+
+The framework uses the following objects:
+
+| Object | Meaning |
+|---|---|
+| `c : C` | Concrete program state, including opaque components constrained through interface contracts |
+| `H : Seq<E>` | The object’s shared effect log; contracts determine the recording granularity and correspondence to execution, and may permit appending a whole group at once |
+| `boundaries(H) : Seq<int>` | Certified closing positions derived from the `Close` records in `H`: 0 and the position after each `Close`. They are not stored separately; the log is the sole history |
+| `Mark` records | Host-boundary events such as handing out a Ready and its hard state, reporting persistence, physical transmission, compaction, installation, crashes, and recovery. Marks change no replay state and belong to no action segment; at a closed boundary they extend the closed prefix. The examples’ `Tau` segments correspond to these records in the core library |
+| `x : S` | Protocol state obtained by replay, possibly containing partial updates from an action |
+| `s : S` | A state of the atomic protocol spec |
+
+Replay and the spec use the same state type `S`. The names `x` and `s` distinguish values by their role: a replay result and a state in the corresponding spec execution. Fix an initial state `s0` satisfying `InitS(s0)`. Replay may update only some fields, so having type `S` does not imply that `x` is reachable through complete spec actions. Action validity is established when the interval closes.
+
+`Couple(c,H)` connects the log to the actual data layout, operating mode, and opaque storage. A view `view(c)` can extract information still present in the code. The log supplies evidence for history that has been compacted away—for example, past append records that explain the current snapshot.
+
+### 1.1 Individual effects: enabledness, updates, and observations
+
+Let `e : E` be an effect record, such as `Persist(v)`, `SendAck(k)`, or `Receive(m)`. Let `o : O` be a chosen external observation, such as a message delivered to a client. The protocol defines `enabled/apply`. Replay uses the spec’s observation function `obsS`, written here as `obsE`:
+
+```text
+enabled : S × E → bool
+apply   : S × E → S
+obsE    : S     → Seq<O>
+obsE(x) = obsS(x)
+```
+
+**`enabled(x,e)` states whether effect `e` is allowed in effect state `x`.** It gives the conditions for one effect. Sending `Ack(k)`, for example, needs a corresponding durable append; receiving a message needs evidence of a prior send. This is a local effect check, not a requirement that the effect already constitute a complete spec action.
+
+Each implementation function that appends records must establish these conditions for every new event to preserve `Valid`. Writing a condition into `enabled` does not prove that the code satisfies it.
+
+`Couple` and component contracts constrain the current representation, operating mode, and actual storage guarantees. Auxiliary history predicates express provenance relationships between records, as described in §3.
+
+**`apply(x,e)` defines the state after applying effect `e` to `x`.** For example, `Persist(v)` appends logical data, `SendAck(k)` adds a message to the send set, and `Receive(m)` extends the receive history. These are mathematical state updates, not physical disk writes or network transmissions. The first main obligation connects the records to actual operations.
+
+Together, the two functions define a valid effect step:
+
+```text
+x --e--> x' is valid iff:
+    enabled(x,e) ∧ x'=apply(x,e)
+```
+
+**`obsE(x)` extracts the complete external observation sequence up to replay state `x`.** It is the same function as the spec’s `obsS`; it changes no state and creates no observations. If observations are client message deliveries, it returns the accumulated delivery sequence. A send can change the send set without extending that sequence until delivery occurs.
+
+Observation data is part of `S`, updated by `apply` and extracted by `obsE`. The effect model must satisfy `obsE(s0)=[]`, and valid effects may only append observations: whenever `enabled(x,e)` holds, `obsE(x)` is a prefix of `obsE(apply(x,e))`. This retains the full ordered observation history, not just the latest output.
+
+### 1.2 Logs: replay, validity, and observations
+
+A log `H` contains a sequence of effects, replayed from an initial effect state `x`. The definitions above induce three functions:
+
+```text
+Replay : S × Seq<E> → S
+Valid  : S × Seq<E> → bool
+Obs    : Seq<E>     → Seq<O>
+```
+
+**`Replay(x,H)` applies the effects in order.** An empty log leaves the state unchanged. For an appended record, replay the previous log and apply the new effect:
+
+```text
+Replay(x,[])       = x
+Replay(x,H ++ [e]) = apply(Replay(x,H),e)
+```
+
+**`Valid(x,H)` checks that each effect is enabled when its turn comes.** It uses `Replay` to obtain the effect’s pre-state and then checks `enabled`:
+
+```text
+Valid(x,[])       = true
+Valid(x,H ++ [e]) = Valid(x,H) ∧ enabled(Replay(x,H),e)
+```
+
+Computing a replay state does not establish validity. `Replay` computes the result; `Valid` checks that the effects are allowed in that order.
+
+**`Obs(H)` extracts the log’s observations.** With a fixed protocol initial state `s0` satisfying `InitS(s0)`, define:
+
+```text
+Obs(H) = obsE(Replay(s0,H))
+```
+
+Replay the log, then read the resulting state’s complete observation sequence. `obsE` takes a state; `Obs` takes a log.
+
+**Interface difference recorded 2026-10-16.** In the production `ghost_log_core`, `replay_from` folds only `Set` records. `Send/Recv` do not enter the replay state; sends are projected separately through `seg_sends` and the `Send` records. Thus equal replay states do not imply equal send observations in that core. The I/O side is supplied separately by the input/output binding obligations in §5.3 (`wire_ok`, `sends_recorded`, `queue_ok_seq`); see also §8.1.
+
+### 1.3 An example
+
+This example observes client deliveries and uses three effect-state fields: a logical sequence `L`, a send set `sent`, and an accumulated receive sequence `received`. `Persist(v)` denotes a confirmed persistence effect. The corresponding request and the evidence that storage succeeded are omitted here; a concrete proof must establish both.
+
+Define the message effects as follows:
+
+```text
+enabled(x,SendAck(k)) = 1<=k<=len(x.L) ∧ Ack(k)∉x.sent
+apply(x,SendAck(k))   = insert Ack(k) into x.sent; leave all other fields unchanged
+
+enabled(x,Receive(m)) = m∈x.sent
+apply(x,Receive(m))  = append m to x.received; leave all other fields unchanged
+
+obsE(x) = x.received
+```
+
+Starting from the empty state, assuming the request and successful persistence have been justified:
+
+| New effect | Replayed `L` | Replayed `sent` | Replayed `received`, the current observation |
+|---|---|---|---|
+| Initial state | `[]` | `{}` | `[]` |
+| `Persist(10)` | `[10]` | `{}` | `[]` |
+| `SendAck(1)` | `[10]` | `{Ack(1)}` | `[]` |
+| `Receive(Ack(1))` | `[10]` | `{Ack(1)}` | `[Ack(1)]` |
+
+For this log, `Replay` returns the final row’s state, `Valid` checks the premises for persistence, sending, and receiving, and `Obs` returns `[Ack(1)]`.
+
+If `SendAck(1)` is recorded immediately in the empty state, `apply` can still compute a state containing that acknowledgment. But `enabled` is false, so `Valid` is false. The record cannot explain a valid execution.
+
+### 1.4 The spec and the overall goal
+
+The spec defines initial states with `InitS(s)`, valid actions with `NextS(s,a,s')`, and the complete observation sequence through state `s` with `obsS(s)`. Environmental behavior, including request arrival and message delivery, is also described by spec steps.
+
+Split the current actual log into:
+
+```text
+H = F ++ U
+F: the certified closed prefix
+U: the open tail
+```
+
+Closing is itself recorded. The effect type `E` includes `Close`, which changes no state, produces no observation, and is always enabled (`apply(x,Close)=x`, `enabled(x,Close)=true`). Closing positions are derived from the log:
+
+```text
+boundaries(H) = [0] ++ [ i+1 | H[i] = Close ]
+```
+
+This sequence is nonempty, starts at 0, is strictly increasing, and contains no position beyond `len(H)`. These properties follow from the definition; they are not separately maintained conditions. Let `b=boundaries(H).last()`, so `F=H[..b]` and `U=H[b..]`. The raft-rs ghost log follows this approach: `Close` and persistence marks are log records, with no second history outside the log.
+
+**Interface difference recorded 2026-10-16.** The core’s `last_boundary` handles one additional case: a `Mark` immediately following a boundary extends the closed prefix. Such marks represent host events, including a Ready handed out by raft-rs. A certificate uses the prefix before the Ready mark. For logs containing only Close boundaries, the two definitions agree.
+
+**What “the sole history” means (clarification added 2026-10-16).** `H` is a node’s *certified explanation* of its execution, not a literal record of every write. Its connection to the code is governed by four obligations, rather than a requirement that every record occur in the exact order of its corresponding concrete effect:
+
+1. *State.* Maintain `Couple(c,H)` at the agreed access boundaries. For a direct representation, this may be `Replay(s0,H)=view(c)`; with fine-grained concurrency, each owner restores the relation for its protected part (§3, §12). The interface determines whether the whole log must be closed (§5.3). Recording times must respect these boundaries and the observation contracts: raft-rs records during execution; Mako appends a whole group at the end of a call and proves its shape; Kad records routing-table maintenance at the next entry point that accesses the table (`catch_up`, the deferred-recording rule in §8.1).
+2. *Outputs.* Every message the code actually emits corresponds to a `Send` in the log, with equal contents under the message view (raft-rs `wire_ok`, Mako `sends_recorded`, Kad `queue_ok_seq`). This implication is one-way. The log may contain sends never physically emitted: Mako records one reply per batch component but sends only the last. The composition theorem’s causal premise requires only that actual deliveries be a subset of recorded sends; the extra sends are never delivered.
+3. *Inputs.* Every message consumed by the code corresponds to its segment’s `Recv`, or to the payload in its `Close` label, with equal contents under the message view. Inbound axioms such as KG2 provide this correspondence.
+4. *Intermediate states.* Logical intermediate states introduced by batch expansion, and additional `Send` records, belong to the explanation. They need not each occur as concrete execution states or sends.
+
+Read “ordinary events record actual effects” in §3 through these four obligations. Items 2 and 3 bind parameters and contents; item 1 binds state. Ordering is interpreted at segment granularity.
+
+Initially `H=[]` and `boundaries([])=[0]`. After discharging the `Close` contract, append a `Close` record to `H`; `boundaries` gains one position. Ordinary effect records are not `Close`, so appending them does not change the boundaries.
+
+The goal is for the entire log `H` to faithfully describe the code’s current protocol state and effects, while the closed prefix `F` can be organized into a valid spec execution. Complete action boundaries establish the state correspondence and preserve observations. If the final spec state is `s`, then:
+
+```text
+Obs(F) = obsS(s)
+```
+
+The open tail `U` may contain unfinished actions. It must still maintain coupling and local effect conditions, and its actions must be justified when it closes. The base framework does not require completing every open tail into a full spec execution.
+
+This conclusion concerns `F`. Boundary contracts connect the current execution to it at external interactions, recovery, and other agreed boundaries; see §5.
+
+## 2. The two main obligations and their contracts
+
+```text
+Concrete program state c
+    │ ① Faithful recording and state coupling
+    ▼
+Entire actual log H = F ++ U
+    │ ② Certify closing intervals and compose the closed portion
+    ▼
+A valid spec execution corresponding to F
+```
+
+Both relations take a log and the corresponding state:
+
+```text
+Couple      : C × Seq<E> → bool
+MatchesSpec : Seq<E> × S → bool
+```
+
+The implementation defines `Couple(c,H)`, relating concrete state to the log. The framework defines `MatchesSpec(H,s)` uniformly as `Replay(s0,H)=s`. The following sections explain how the two obligations establish and preserve coupling and closed-prefix validity. Section 5 combines them into the `Inv` maintained by implementation operations.
+
+The basic interfaces are:
+
+| Contract | Required guarantee |
+|---|---|
+| `Couple` | Implementation state corresponds to the entire actual log; relevant functions maintain the relation together |
+| `Exchange` | Adjacent events meeting the commutation condition remain valid when swapped and produce the same replay state |
+| `Segment` | A complete effect segment implements a valid spec action or a stutter |
+| `Close` | Use segment evidence, plus exchange evidence when needed, to close the current open tail and append a `Close` record |
+
+`Close` combines the local rules into an implementation-facing closure interface. A directly implemented complete action may need no exchange; a batched implementation may certify several action segments in one closure.
+
+Code proofs, existing lemmas, or declared environment contracts must establish every premise. The implementation must also show that its agreed interface boundaries meet the corresponding closure and publication conditions. Completing open prefixes is an optional extension in §7.
+
+## 3. First obligation: the coupling contract
+
+`Couple(c,H)` is a Boolean predicate relating concrete state `c` to the entire actual log `H`. Establish it initially and preserve it at agreed access boundaries: function handoffs for exclusive code, permission handoffs for concurrent code. The framework is parameterized by this predicate; each implementation supplies its definition:
+
+```text
+Couple : spec fn(C, Seq<E>) -> bool
+```
+
+The relation covers state that affects protocol behavior, including ordinary fields, compacted representations, storage evidence, and pending outputs. It can refer to past log records and describe intermediate states of unfinished actions.
+
+Use one main `Couple` for a system, maintained by its relevant functions. Its definition can use views, auxiliary predicates, and phase cases. In raft-rs, for example, the core relation is `state_view(c)=Replay(s0,H)`; additional predicates express the representation and provenance needed for snapshots or recovery. The concrete data structures and interfaces determine these relations.
+
+Ordinary log events record actual effects; `Close` records a completed proof and asserts no new runtime effect. Each exclusive or atomic append establishes `H'=H++Δ` and restores the corresponding coupling relation. Other threads may append during the enclosing critical section (§9). Actual code and component contracts determine the parameters and results in `Δ`, including allowed success, error, and failure outcomes. Precision follows the four obligations in §1.4: record `Receive(m)` for an actual receipt of `m`; bind each actual output to a content-equal `Send`; treat within-segment write order and batch-expanded intermediate records as part of the explanation. Equality of final states alone cannot establish accurate I/O recording, which is why §5.3 includes output binding.
+
+Prove the affected parts of the relation and reuse preservation lemmas for the rest. For example, a term-only update can reuse the snapshot relation when the concrete snapshot, replayed logical log, and referenced version evidence are unchanged. Such reuse must follow from the actual dependencies of the predicate.
+
+**With fine-grained concurrency, ownership determines which part of coupling a thread maintains.** For an exclusively owned partition `R`, write its local relation as `Couple_R(c_R,H)`. For a direct representation, at permission handoff boundaries:
+
+```text
+Couple_R(c_R,H) ≜ view(c_R) = Replay(s0,H)|R
+```
+
+`|R` projects the replay state onto partition `R`. All threads still use the same complete log; the local proof compares its protected data with the corresponding part of that replay. If permitted actions by other threads leave this part unchanged, the exit relation can also be established by replaying this step’s `Δ` from the local logical state at entry. `Δ` alone does not supply that initial state.
+
+Partition permissions and the shared-log invariant organize the overall coupling relation. A thread restores only the part it opened; another thread may still be modifying its own partition, so not every concrete field must equal replay at that instant. Shared fields and cross-partition relationships must also be protected and preserved. Disjoint memory alone does not discharge those obligations. Section 12 gives a concrete decomposition using row permissions.
+
+The common interface is `Couple` and its preservation obligation. The implementation supplies the predicate and its maintenance lemmas.
+
+The code must also establish and preserve `Valid(s0,H)` and an auxiliary history predicate `I(H)`:
+
+```text
+I : spec fn(Seq<E>) -> bool
+```
+
+`Valid` checks `enabled` for each effect in its replayed pre-state. `I` records provenance and identity relationships within the log, such as which request an output answers or which installation record identifies a version. Supply `I` as needed; it may be `true` when no additional history conditions are required.
+
+`I` examines only the log. Guarantees about current RAM, operating modes, actual storage contents, and recoverable versions still belong to `Couple(c,H)` and component contracts. This first layer preserves coupling and accurate recording over the entire log, including any open tail.
+
+## 4. Second obligation: close intervals and compose action segments
+
+### 4.1 `MatchesSpec`: equality of replay and spec state
+
+Both replay results and spec states have type `S`, so the framework defines:
+
+```text
+MatchesSpec(H,s) ≜ Replay(s0,H)=s
+```
+
+Applying the log’s effects in order produces exactly `s`. The definition is generic in event type `E`, state type `S`, and effect function `apply`; it does not require a separate state-comparison predicate for each protocol.
+
+In a closure proof, `H` is a closed prefix or an interpretation prefix formed by complete reordered segments. The state `s` is constructed from the spec’s initial state through valid actions. `MatchesSpec` checks state equality; `InitS/NextS` establish that the spec execution is valid.
+
+Replay and the spec use the same observation function, so state equality immediately gives:
+
+```text
+MatchesSpec(H,s) ⇒ Obs(H)=obsS(s)
+```
+
+An open tail can produce an `S` value with partial updates, still described by `Couple`; the base framework does not require it to be the endpoint of a valid spec execution. Intermediate states between complete reordered segments also have type `S`, but the code need not have visited them.
+
+### 4.2 `Exchange`: reorder effects before closing an interval
+
+At closure, if the recorded effects interleave action boundaries, use `Exchange` to reorder them before splitting them into complete action segments. If they already form valid segments, close directly with an empty exchange plan. Overlapping critical sections alone do not determine whether exchange is needed. `Exchange` is a generic proof template instantiated by event type; `P` is the interpretation prefix preceding the two adjacent events being swapped.
+
+`TypedEvent` provides `encode()`, embedding a typed event into the common log type `E`. `ExchangeWith<E2>` extends that interface with a `can_swap` condition and a `prove_exchange` method for a pair of event types. The method must satisfy the same preconditions and postconditions as the template:
+
+```text
+proof fn Exchange<E1: ExchangeWith<E2>, E2: TypedEvent>(
+    P: Seq<E>, e1: E1, e2: E2,
+)
+requires:
+    Valid(s0,P ++ [e1.encode(),e2.encode()])
+    E1::can_swap(P,e1,e2)
+
+ensures:
+    Valid(s0,P ++ [e2.encode(),e1.encode()])
+    Replay(s0,P ++ [e1.encode(),e2.encode()])
+        = Replay(s0,P ++ [e2.encode(),e1.encode()])
+{
+    E1::prove_exchange(P,e1,e2);
+}
+```
+
+The protocol supplies and verifies rule instances for the relevant event-type pairs. At closure, the proof connects the typed events to the two actual records, establishes the premises, and calls—for example—`Exchange::<PersistEvent,SendAckEvent>(P,persist,ack)`. The template is written once; type parameters select a verified instance. Each call must still prove `can_swap` for its concrete prefix and arguments.
+
+Different locks or keys do not by themselves imply commutativity. Check the events’ full effects and enabledness conditions, including observation order. Two events might update different rows but both append to one ordered reply sequence; swapping them would change replay. The event semantics determine both whether reordering is needed and which exchanges are valid.
+
+If `E` is an enum, ghost wrappers for its event variants implement the typed interfaces; the log remains `Seq<E>`. Implementations sharing an event model can reuse its rule instances and the common composition proof.
+
+For several exchanges, the implementation supplies a finite plan `p` that reorders interval `R` into `K`. Each step establishes the `Exchange` premises in the interpretation prefix at that point. Shared lemmas compose these calls.
+
+Write `Reorder(P,R,p,K)` for this reordering evidence. Whenever the original log `P++R` is valid, it guarantees:
+
+```text
+Valid(s0,P++K)
+Replay(s0,P++K) = Replay(s0,P++R)
+```
+
+The closure proof can therefore partition `K` and relate the resulting spec state back to the actual order `R`. Exchanges are confined to the interval being closed and produce only a proof-side interpretation sequence. The actual log and its certified prefix remain unchanged.
+
+The premises for exchange and segmentation come jointly from provenance facts in the actual log `H` and the replay state of the current interpretation prefix `P`. Rules connect them by event or version identity and prove the needed relationships. Equal replay states do not automatically turn `I(H)` into `I(P)` for a reordered prefix.
+
+**Implementation note, 2026-10-17.** The library’s deployed form of `Exchange` is at **segment granularity** (`src/protocol/ghost_log_defer.rs`). A `Seg` describes its opener, writes, sends, and label. `seg_holds(s, a)` requires the action to hold from `s`, its label to match the opener, and its send destinations to be valid. `commute(a, b)` requires their composed writes to agree in either order from every state, and each segment to hold after the other exactly when it held before—in effect, neither reads what the other writes. `lemma_swap_segs` implements the exchange rule for adjacent segments. Iterating it gives `lemma_defer`, the deferred-recording rule: if segment `d` actually precedes `segs` but is recorded afterward, and commutes with every segment in `segs`, then `log ++ d ++ segs` and `log ++ segs ++ d` yield the same certificate and replay state. Record-level `swap`/`reorder` remain at the end of the core, but this instance uses segment-level exchange. The first instance is Kad routing-table maintenance (§8.1, rule 2; `src/protocol/Kademlia/defer.rs`).
+
+### 4.3 `Segment`: return a certified effect segment
+
+After using `Exchange/Reorder` to arrange the effects, the closure proof selects a complete fragment `g`. `Segment` is instantiated by label type and returns a `CertifiedSegment` containing `events:Seq<E>` and a common `label` (`Act(a)/Tau`). Here `P` is the interpretation log preceding the segment, and `s` is its corresponding spec state.
+
+Each label type implements `SegmentLabel`, supplying its premise `pre`, a method `prove` that establishes the action or stutter guarantee, and a label mapping `to_label()`. The instance proves validity; the common template constructs the returned segment:
+
+```text
+proof fn Segment<L: SegmentLabel>(
+    P: Seq<E>, g: Seq<E>, s: S, label: L,
+) -> (seg: CertifiedSegment)
+requires:
+    MatchesSpec(P,s)
+    Valid(s0,P++g)
+    L::pre(P,g,label)
+
+ensures:
+    seg.events=g
+    seg.label=label.to_label()
+    match seg.label {
+        Act(a) => ∃s'. NextS(s,a,s') ∧ MatchesSpec(P++seg.events,s'),
+        Tau    => MatchesSpec(P++seg.events,s),
+    }
+{
+    L::prove(P,g,s,label);
+    CertifiedSegment { events: g, label: label.to_label() }
+}
+```
+
+The returned `seg` preserves the input fragment’s order. Its postcondition establishes a valid action or stutter in the given context `P,s`. Certification is a proved fact in that context; constructing a `CertifiedSegment` value alone does not certify it. Replay determines the state after the segment. `Close` still requires every segment to meet its guarantee at its own interpretation prefix before composing them.
+
+The label type selects the proof instance; action parameters remain values supplied on each call. For example:
+
+```text
+AppendLabel(v,k) → Act(Append(v))
+QueryLabel(q,n)  → Act(Query(q,n))
+CompactLabel(j) → Tau
+```
+
+For example, `AppendLabel::pre` checks matching `Persist` and `SendAck` effects for one request, the request’s validity, and the index relationship. The protocol verifies the rule instance. A closure site establishes its concrete premises and calls `seg=Segment::<AppendLabel>(P,g,s,label)`, reusing the template and segment-composition proof.
+
+Snapshot and recovery steps that preserve spec state are represented here as `Tau` segments, each with a label type supplying its premises and proof. In the shared core, they are recorded directly as `Mark` entries and do not form segments (§8). If recovery changes a spec field such as the node’s role, it corresponds to the appropriate recovery action instead.
+
+### 4.4 `Close`: compose the evidence and advance the closed boundary
+
+`Close` is a common composition template parameterized by the protocol’s events, state, and spec interface. It combines verified exchange and segment proofs without requiring separate instances for each event or label type.
+
+Consider log `H` with last boundary `b=boundaries(H).last()`. `LogInv(H)` states that its closed intervals are valid (§4.6), and `s` is the spec state for the previous closed prefix. Closure covers the entire current open tail:
+
+```text
+F = H[..b]       // Previous closed prefix
+R = H[b..]      // Nonempty interval to close
+```
+
+The implementation supplies an exchange plan `p` and a segmentation `G`. `G` contains the objects returned by `Segment` instances at their respective interpretation prefixes, with common event and label types. `flatten(G)` concatenates their `events`. Define the replay states at segment boundaries as `states[i]=Replay(s0,F++flatten(G[..i]))` for `0<=i<=len(G)`.
+
+`Actions(G)` extracts the actions from `Act(a)` labels in segment order, omitting `Tau`. The relation `NextSeqS(s,actions,s')` means that the sequence of spec actions is valid from `s` and ends in `s'`. It is derived uniformly from `NextS`:
+
+```text
+NextSeqS(s,[],s')          ≜ s'=s
+NextSeqS(s,[a]++rest,s')   ≜ ∃t. NextS(s,a,t) ∧ NextSeqS(t,rest,s')
+```
+
+`Close` has the following fixed contract. Its conclusions concern `H' = H ++ [Close]`; the caller subsequently appends that record to the actual log. Each call closes a nonempty open tail, hence `b<len(H)`. With no new effects, there is nothing to close.
+
+```text
+proof fn Close(H,p,G,s)
+requires:
+    LogInv(H)
+    b < len(H)
+    MatchesSpec(F,s)
+    Valid(s0,H)
+    Reorder(F,R,p,flatten(G))
+    ∀i. 0 <= i < len(G) ⇒ match G[i].label {
+        Act(a) => NextS(states[i],a,states[i+1]),
+        Tau    => states[i+1]=states[i],
+    }
+
+ensures:  // For H' = H ++ [Close]
+    boundaries(H') = boundaries(H) ++ [len(H')]
+    NextSeqS(s,Actions(G),states[len(G)])
+    MatchesSpec(H',states[len(G)])
+    LogInv(H')
+```
+
+`Reorder` establishes valid reordering while preserving every record of `R`; an empty plan is the identity. The per-segment premises are the action or stutter guarantees established by the `Segment` instances. The implementation supplies these premises. The template inducts over the segments to derive `NextSeqS`, then uses replay equality to establish the state correspondence for `H'`, since `Close` does not change replay. Appending `Close` preserves the old adjacent intervals and adds only `H'[b..]`, whose action sequence has just been proved valid. This yields the new `LogInv`; observation correspondence follows from `MatchesSpec`.
+
+For one `Act(a)` segment, `Actions(G)=[a]` and the execution guarantee is `NextS(s,a,states[len(G)])`. Several action segments yield a valid action sequence. If every segment is `Tau`, the spec state is unchanged.
+
+The caller then appends `Close`, leaving concrete state unchanged. The marker’s `enabled/apply` definitions establish that `Valid` is preserved and replay is unchanged. The implementation must additionally preserve its own `Couple(c,H)` and `I(H)`. Replay equality suffices if they depend only on replay; if they inspect positions or records, they need corresponding preservation lemmas. Together with the new `LogInv`, these facts restore the full `Inv`.
+
+Direct closure of a single action uses an empty exchange plan and one segment in `G`; multiple actions use the same template. The result concerns the new closed prefix. Subsequent implementation operations continue recording effects accurately and maintaining coupling over the full log.
+
+### 4.5 Closure conditions owed by the implementation
+
+The implementation must establish these premises at every actual `Close` call and declare the closure requirements at each interface boundary. For example:
+
+- A helper may return with an open tail that its caller closes after completing the work.
+- An interface returning a node certificate requires the certified interval to be closed.
+- Publication, recovery, and cancellation each need explicit boundary conditions.
+
+These conditions must cover the permitted code paths and environment interactions. Showing that one complete example can be reordered does not establish the closure contract for every argument and path admitted by the interface.
+
+The base framework neither requires every open tail to close immediately nor guarantees eventual closure.
+
+### 4.6 The second-layer invariant: `LogInv`
+
+`LogInv` is a Boolean predicate requiring each closed interval to correspond to a valid sequence of spec actions, starting and ending at the replay states of that interval’s boundaries.
+
+`boundaries(H)` supplies the intervals directly: interval `k` runs from `boundaries(H)[k]` to `boundaries(H)[k+1]`. Their structure follows from the definition, so the predicate only checks action validity:
+
+```text
+LogInv : spec fn(Seq<E>) -> bool
+
+LogInv(H) ≜
+    ∀k. 0<=k<len(boundaries(H))-1 ⇒
+        ∃actions. NextSeqS(
+            Replay(s0,H[..boundaries(H)[k]]),
+            actions,
+            Replay(s0,H[..boundaries(H)[k+1]])
+        )
+```
+
+**For every closed interval, a valid action sequence connects its initial replay state to its final replay state.** The sequence may contain several actions; stuttering uses an empty sequence. Adjacent intervals share a boundary replay state, so their action sequences compose.
+
+Initially `H=[]` and `boundaries([])=[0]`. There are no adjacent intervals, so `LogInv` holds. Each `Close` retains the old boundaries and adds an interval whose validity has been proved. Appending an ordinary effect leaves the boundaries and every old interval’s slice unchanged, preserving `LogInv`.
+
+The second obligation thus establishes and preserves validity of the closed portion. The open tail’s action validity is proved when it closes.
+
+## 5. The overall invariant, composition theorem, and external boundaries
+
+### 5.1 Combining the two layers into `Inv`
+
+The first layer maintains `Couple` between the code and the entire log; the second maintains `LogInv` for the closed portion. Their conjunction is the core of the overall invariant. Including effect validity and auxiliary history facts gives:
+
+```text
+Inv(c,H) ≜
+    Couple(c,H) ∧ LogInv(H)
+    ∧ Valid(s0,H) ∧ I(H)
+```
+
+**The framework rests on invariant preservation and accurate log extension.** A step with valid access permission that can commit its effects exclusively or atomically uses the following contract. Here `c,H` are its entry state, `c',H'` its exit state, `input/result` its actual arguments and result, and `Δ` its appended records:
+
+```text
+exec fn Step(input) -> result
+requires:
+    Inv(c,H)
+    Pre(input,c,H)
+
+ensures:
+    Inv(c',H')
+    ∃Δ. H' = H ++ Δ ∧ Effect(input,result,c,c',H,Δ)
+```
+
+`Pre` and `Effect` are instantiated for the operation. `Pre` gives its application-specific preconditions. `Effect` binds the actual input, return value, and effects—including parameters, results, and I/O—to `Δ`, under the recording semantics of §3. It is not enough to find some log that explains the final state. A call asked to write 10 might write and record 20 while preserving `Inv`, yet violate that call’s `Effect`. The equation `H'=H++Δ` also establishes append-only growth.
+
+In sequential code, a step is usually a function. A critical section can also be one step when one lock protects all state and the log. With fine-grained locks, each append still meets this contract, while `Couple` is maintained through the permission decomposition in §3 without acquiring other partitions’ memory. Other partitions may append while a lock is held, so the whole critical section restores its protected part of `Inv` and accurately records its own effects (§9). Even if it appends its entire `Δ` at unlock, the log growth from entry to exit may include other threads’ records. Returning from the function does not imply continued exclusive ownership of all shared state.
+
+Effect recording maintains `Couple/Valid/I`. For the closed portion, there are two cases:
+
+- Ordinary effects leave `boundaries(H')=boundaries(H)` and the closed intervals unchanged, so the previous `LogInv` remains valid.
+- A call to `Close` establishes §4’s segmentation premises and any needed exchange premises, appends `Close`, and extends `LogInv` through the closure proof.
+
+Together, these preservation proofs establish `Inv` on exit. Low-level helpers may use local contracts that callers compose. Intermediate states need not satisfy the full `Inv` wherever the access permissions permit it. Synchronization determines that region; it cannot extend across a boundary at which another thread may access the shared state.
+
+Initialization separately establishes `H=[]`, `Inv(c,[])`, an empty observation sequence, and correspondence with the spec initial state. The adjacent-interval condition in `LogInv` is then vacuous.
+
+### 5.2 Composition of the closed portion
+
+Fix `InitS(s0)`, and let `b=boundaries(H).last()` and `F=H[..b]`. The shared composition theorem gives:
+
+```text
+Inv(c,H) ⇒
+    ∃actions. NextSeqS(s0,actions,Replay(s0,F))
+```
+
+Maintaining `Inv` therefore establishes a valid sequence of actions from the spec initial state to the replay state of the closed prefix. Setting `s=Replay(s0,F)` also gives:
+
+```text
+MatchesSpec(F,s)
+Obs(F) = obsS(s)
+```
+
+The proof inducts over adjacent intervals in `boundaries(H)`. The first boundary is 0, whose replay state is `s0`. For each subsequent interval, `LogInv` provides a valid action sequence. Concatenating these sequences constructs a spec execution for all of `F`. Each interval’s exchange and segmentation obligations were already discharged at `Close`; the composition theorem reuses those results.
+
+The theorem provides both state and observation correspondence for `F`. It does not automatically establish either correspondence for the entire `H`.
+
+### 5.3 Connecting current execution to external interaction
+
+At an agreed boundary, relating the observations of the entire current execution to that spec execution additionally requires:
+
+```text
+Obs(H) = Obs(F)
+```
+
+Together with faithful recording, this establishes agreement between actual and spec observations at that boundary. `U=[]` is sufficient: then `H=F`, and current coupling connects directly to the closed state correspondence.
+
+Actual interfaces or environmental discipline must enforce these boundaries. Requiring closure on function return does not by itself cover a client delivery that already occurred inside the function. Nor may messages in an open tail be published as certified outputs without the corresponding proof.
+
+If new external observations are allowed while the tail is open, provide an additional observation-interpretation contract or use the open-prefix extension in §7. The base theorem does not complete those effects on its own.
+
+For multiple nodes, message provenance, identity, and causal scheduling must further compose their closed interpretations into a valid system execution. Each node satisfying its closure contract does not automatically establish network composition.
+
+## 6. Three examples under one spec
+
+This section uses a design example to explain the contracts’ division of work, retaining request identity, partial compaction, and storage versions. The verified `contract-example` implements a simplified instance; §8 lists the differences. Not every detail in this section is covered by that experiment’s verification.
+
+### 6.1 Shared spec and observations
+
+The append service has these actions:
+
+```text
+Append(v):   L := L ++ [v]; emit Ack(len(L))
+Query(q,n):  emit Reply(q,n,n >= len(L))
+Deliver(m):  deliver an emitted message m and append it to the observation history
+```
+
+Actions are bound to actual requests and their identities. The effect traces below omit request records; the combined trace in §6.5 draws `Close` records as vertical bars. A concrete proof must still preserve request provenance and observation correspondence.
+
+`L` is the logical sequence with a durability guarantee. Requests and client deliveries are observed; the network permits delayed, lost, and duplicate deliveries, while physical send times are hidden. Every actual receipt needs an actual-send justification. Each append request commits once in this example, and each Ack is physically sent at most once. An implementation with retransmission needs additional segment rules.
+
+Protocol state `S` contains `L`, a cumulative message set, a logical request view, and the full observations. Delivery does not remove a message from the cumulative set. The request view records identities and arguments of received and committed requests.
+
+`Ack(k)` and `Reply(q,n,result)` are messages. Their sending effects are written `SendAck(k)` and `SendReply(q,n,result)`; `SendAckEvent` and `SendReplyEvent` are the corresponding typed wrappers.
+
+Let `D(H)=Replay(s0,H).L` be the full logical sequence described by the log. `Couple` relates it to RAM and storage evidence. The log-to-spec relation uses the common definition `MatchesSpec(H,s) ≜ Replay(s0,H)=s`, comparing the entire protocol state.
+
+All three examples use `image=(base,sum,tail)`: the first `base` entries are summarized by `sum`, while `tail` retains the rest. Define:
+
+```text
+ImageRep(image,D) ≜
+    0 <= image.base <= len(D)
+    ∧ image.sum = sum_of(D[..image.base])
+    ∧ image.tail = D[image.base..]
+```
+
+During normal execution, `ImageRep(c.image,D(H))` is the data component of `Couple`. Other components cover messages, requests, observations, and storage evidence. Recovery uses mode cases of the same `Couple` (§6.4). Each example below expands the parts affected by the operation and proves the remaining parts unchanged.
+
+Every example uses §5’s `requires Inv / ensures Inv`. In the closure sketches, `b=boundaries(H).last()`, `F=H[..b]`, and `s=Replay(s0,F)` is the spec state corresponding to the old closed prefix.
+
+### 6.2 Batching: decompose the effects at closure
+
+Starting with empty data, the code persists two values, answers a query, and sends two acknowledgments, producing:
+
+```text
+P1=Persist(10); P2=Persist(20); Q=SendReply(q,1,false)
+A1=SendAck(1); A2=SendAck(2)
+```
+
+First preserve `Couple`. Successful persistence changes `image` from `(0,0,[])` to `(0,0,[10,20])`. Appending `P1,P2` likewise changes `D(H)` to `[10,20]`, establishing `ImageRep`. The query and send functions record their actual reply and acknowledgments while maintaining the message, request, and observation relations. The verified code writes an entire batch in one `persist_batch` call; `batch_effect` proves that its result agrees with replaying the individual effects for arbitrary batch length. The operation’s interior is not exposed to other accessors, so the intermediate replay value `[10]` need not be an observable storage version. Persistent storage is still modeled as a successful synchronous in-memory operation.
+
+A complete `Append` segment contains matching `Persist` and `SendAck` effects. After only `P1 P2 Q`, `Couple` already describes the current data and messages, while `LogInv` still constrains the old closed prefix. Each function maintains `Inv`, leaving this interval open. Once all effects are present, the closure proof reorders them:
+
+```text
+P1 P2 Q A1 A2
+    → P1 A1 P2 A2 Q
+    → [P1 A1] [P2 A2] [Q]
+    → Append(10); Append(20); Query(q,1)
+```
+
+The reordering uses two instances, `Exchange::<SendReplyEvent,SendAckEvent>` and `Exchange::<PersistEvent,SendAckEvent>`. Each call proves `can_swap` at its current prefix; together they form plan `p`. Then call `Segment` on each reordered fragment:
+
+```text
+g1 = Segment::<AppendLabel>(F, [P1,A1], s, AppendLabel(10,1))
+g2 = Segment::<AppendLabel>(F++g1.events, [P2,A2], s1, AppendLabel(20,2))
+g3 = Segment::<QueryLabel>(F++g1.events++g2.events, [Q], s2, QueryLabel(q,1))
+Close(H,p,[g1,g2,g3],s)
+```
+
+`s1` and `s2` are the replay states after the preceding segment. Each append segment checks the `Persist`/`SendAck` match and action premises; the query segment checks its reply against the data at that point. `Close` composes the three segments to establish `Append(10); Append(20); Query(q,1)`. The caller then appends `Close`, extending `LogInv`. The actual effect records retain their original order.
+
+If the client receives the query reply before closure, the base closed-prefix theorem does not yet explain that new observation. It needs §7’s completion rule or an observation-boundary contract. The verified small experiment permits delivery only at closed boundaries.
+
+Extending this exchange-based proof to arbitrary batch length requires constructing the corresponding exchange plan and segment sequence, then calling the same `Close`. Section 10 uses another verified route: inductively construct an action path and pass it to the same closure contract. Request and delivery records also need their own segment rules.
+
+### 6.3 Snapshot: close a representation-preserving stutter
+
+Starting from a closed `D=[10,20]`, compaction changes the representation and records `Compact(2)`:
+
+```text
+image: (0,0,[10,20]) → (2,30,[])
+D:     [10,20]      → [10,20]
+```
+
+First preserve `Couple`. Assume the old representation satisfies `ImageRep(old,D)` and compact `j` tail entries, where `0<=j<=len(old.tail)`. The code must establish:
+
+```text
+new.base = old.base+j
+new.sum  = old.sum+sum_of(old.tail[..j])
+new.tail = old.tail[j..]
+```
+
+Sequence-splitting lemmas then establish `ImageRep(new,D)`. Preservation lemmas retain the message, request, observation, and storage relationships, yielding the updated `Couple`. These representation lemmas are the compaction function’s concrete proof of the common coupling contract.
+
+Next discharge the closure conditions. Here `Compact(j)` records only a representation change, so its effect preserves the entire `S`: `apply(x,Compact(j))=x`. After matching the event and establishing validity, the `CompactLabel` instance of `Segment` proves `Tau`. No exchange is needed:
+
+```text
+seg = Segment::<CompactLabel>(F, [Compact(j)], s, CompactLabel(j))
+Close(H,[],[seg],s)
+```
+
+`Close` derives `NextSeqS(s,[],s)` and incorporates this stutter interval into `LogInv`. The representation proof has preserved `Couple`; together they establish `Inv` on return from compaction.
+
+The history supplies the full `D`, allowing the representation proof to check directly that `[10,20]` has summary `30`. An incorrect summary of `999` violates `ImageRep`. Even though `Compact` still replays as a stutter, coupling fails.
+
+Appending `30` after compaction uses the original append-segment rule and produces representation `(2,30,[30])`. Summation is a minimal example. An application snapshot needs its own execution function and equations; this example does not establish verification of raft-rs application snapshot payloads.
+
+### 6.4 Recovery: restore the representation of a closed state
+
+Begin with closed `D=[10,20]`, whose image has been successfully installed as durable version `v`, with no pending writes. The code then stages an uncommitted value, crashes, and recovers:
+
+```text
+Closed D=[10,20]; successfully install image=(2,30,[]) and record InstallDone(v)
+→ Stage(30) in a cancellable private buffer
+→ Crash; RAM is lost
+→ Load(v)
+→ Restore(v)，RAM=(2,30,[])
+```
+
+First maintain `Couple` through every phase. Its common part retains evidence that the image was actually installed and requires every permitted recovery version to represent the currently committed `D(H)`. Its data relation varies by mode:
+
+| Mode | Data relation within the same `Couple` |
+|---|---|
+| Ready | `ImageRep(c.image,D(H))`: RAM represents the full logical data |
+| Down | RAM is lost; persistence evidence guarantees that every permitted recovery version still represents `D(H)` |
+| Loading | The read is complete but RAM is not yet restored; the loaded image comes from the selected durable version and satisfies `ImageRep(loaded,D(H))` |
+
+A successful installation binds the object, version, contents, and log position, and provides the stated durability guarantee. The read interface guarantees that the returned contents come from that version. The code uses these contracts to establish `ImageRep(loaded,D(H))`; Restore copies the image into RAM and establishes the Ready-mode relation. The interface contracts and representation lemmas maintain `Couple`, including while the program is Down or Loading.
+
+Canceling the private buffer must also preserve committed data, required outputs, and dependencies of other committed operations. Message, request, and observation relations remain valid. Each path thereby establishes `Couple/Valid/I`.
+
+Next prove closure. In this instance, `InstallDone(v)`, `Stage(30)`, `Crash`, `Load(v)`, and `Restore(v)` all preserve the entire protocol state `S`. Their `Segment` instances—`InstallLabel(v)`, `StageLabel(30)`, `CrashLabel`, `LoadLabel(v)`, and `RestoreLabel(v)`—prove stuttering. No exchanges are needed. For example, Restore closes as follows:
+
+```text
+seg = Segment::<RestoreLabel>(F, [Restore(v)], s, RestoreLabel(v))
+Close(H,[],[seg],s)
+```
+
+Each `Close` adds a stutter interval to `LogInv`. Combined with the mode-specific preservation of `Couple`, this restores `Inv` at each function’s exit. Allowed failure paths and repeated crashes must also establish the corresponding coupling and segment premises. Network delivery uses its own action segments.
+
+The history retains actual events, including private updates and crashes. Canceling the buffer is justified by the concrete update and frame proof, not by deleting log entries. The ghost history need not be persisted; restart code still obtains its data from actual storage.
+
+If recovery changes a spec-relevant field such as the role, close it as the appropriate recovery action rather than `Tau`. A crash interrupting an open protocol action, or a write whose outcome is unknown, needs the additional rules in §7 and is not covered by this example.
+
+### 6.5 Combining the three patterns
+
+Vertical bars denote `Close` records. The five batching effects close as one interval after the exchange and segmentation proofs:
+
+```text
+P1 P2 Q A1 A2 | Compact(2) | InstallDone(v) |
+Stage(30) | Crash | Load(v) | Restore(v) |
+```
+
+Each part follows the same process. Implementation functions accurately record effects and preserve `Couple`; closure proofs establish the required `Exchange/Segment` premises; the shared `Close` extends `LogInv`. The same overall `Inv` holds before and after.
+
+| Pattern | Implementation-specific proof | Rule instances at closure | Actions for the new interval |
+|---|---|---|---|
+| Batching | Persistence results, query replies, and Ack provenance agree with the log | Ack exchange rules, `AppendLabel/QueryLabel` | Two Appends and one Query |
+| Snapshot | Compaction preserves `ImageRep` and the other coupling clauses | `CompactLabel`, empty exchange plan | Empty action sequence: a stutter |
+| Recovery | Durable-version provenance, read binding, and representation in each mode | Labels for the recovery steps, empty exchange plan | Empty action sequence: a stutter |
+
+The implementation-specific work lies in maintaining `Couple` and establishing rule premises. The `Segment` interface, `Close` composition proof, and `LogInv` definition are shared. Batching uses `Exchange`; snapshot and recovery use empty plans. This combined trace closes the batch before compaction and recovery, retaining `D=[10,20]`. Crashes during an open action are addressed in §7.
+
+## 7. Optional extensions: observations on open prefixes and mid-action crashes
+
+### 7.1 `Complete` for interpreting open prefixes
+
+If the target requires interpreting the whole log while an action is still open and observations have already occurred, add a completion rule:
+
+```text
+Complete(H,Hc) ≜
+    Hc preserves every actual record and their relative order
+    ∧ inserted effects only complete existing unfinished actions, with matching identities and evidence
+    ∧ Valid(s0,Hc)
+    ∧ Obs(Hc)=Obs(H)
+```
+
+Completion constructs a witness only. It neither appends to the actual log nor promises that the code will later execute the missing effects. Proving exchange and segmentation for `Hc` then gives a spec interpretation of the open prefix.
+
+For example, suppose the query reply has been delivered after `P1 P2 Q`. Under the selected network model, a proof can insert `SendAck` effects while leaving those acknowledgments undelivered, preserving the existing observations. If the program is Down, completion must insert them at a justified position; it cannot require an actual send while Down.
+
+This is a stronger proof target. The protocol and implementation must separately show that every required open prefix meets the completion, exchange, and segmentation conditions. The base framework does not impose this obligation or derive it from eventual closure.
+
+### 7.2 Crashes during an action and cancellation
+
+A crash may leave an open tail. The entire log must still accurately record changes to RAM, storage, and outputs, while the old closed-prefix certificate remains valid. That certificate does not automatically explain effects already produced by the open part, nor does it permit arbitrary history truncation.
+
+Canceling or resuming this work after recovery requires explicit cancellation rules, recovery actions, or a rule connecting to a durable prefix. Previously sent messages and observations must retain their justification, including messages that may be delivered after recovery.
+
+For example, a system might persist only `[10]`, send `Ack(2)`, and read back `[10]` after recovery. The storage contents may be correct, yet acknowledgment provenance and recovery compatibility still fail. If a write’s outcome is unknown, consider each outcome allowed by the fault model.
+
+## 8. Reuse and implementation status
+
+| Layer | Reusable assets | Instance obligations |
+|---|---|---|
+| Framework | Replay, MatchesSpec, append-preservation lemmas, exchange-context lemmas, boundary advancement, action/stutter composition | Prove the generic theorems once |
+| Protocol effect library | Effect semantics, action-segment rules, and exchange rules | Protocol meaning of requests, guards, messages, and historical provenance |
+| Representation and storage adaptation | Representation lemmas and patterns relating objects, versions, and contents | Concrete layout, encoding, storage API, and fault model |
+| Implementation | Organization of invariant-preservation and closure proofs | Couple and its maintenance lemmas, faithful effect recording, Inv preservation, Close premises, and required boundary conditions |
+
+With the same protocol and effect interface, changes in function decomposition or batch size should mainly affect implementation proofs. New representations, fault semantics, or interleavings may require new adaptations and rules; report that work explicitly.
+
+Recorded artifacts and scope:
+
+| Code | Existing structure | Relation to this design |
+|---|---|---|
+| [ghost_log_core](../../../src/protocol/ghost_log_core.rs) (`raft-rs` branch, 2026-10-14) | Shared library: `LogProtocol` (state, field, value, label, message, and mark types; `init`, `apply`, `enabled`, `action_holds`, `init_ok`, `next`, and two proof obligations), `Entry<P>`, `replay`, `valid`, Close-derived `boundaries`, opaque `refines`, `log_inv`, push/close/prefix/restrict lemmas, the entry theorem, and exchange module | The implementation defines `Couple`; `Segment` is `action_holds`; `Close` is `lemma_log_inv_push_close`, with one action per Close; `LogInv` is `log_inv`; `Tau` is `Mark`. It does not use a multi-action-per-Close `LogInv`; composition must iterate within the interval |
+| [ghost_log_toy](../../../src/examples/ghost_log_toy/) (same branch) | This append service instantiated over the core: batching, snapshot, and recovery in one implementation, with no exchange because each action closes its own segment; physical transmission, storage, and crash events are `Mark` records | 35 items verified; all five negative controls in `scripts/ghost_log_toy_negatives.py` rejected. raft-rs is another instance of the same core (mapping table in `docs/ghost-log/raftrs/coupling.md` §5b) |
+| [Raft ghost_log](../../../src/protocol/Raft/ghost_log.rs) | The Raft instance of the core: `Entry` is `Entry<RaftP>`, and segment predicates and lemmas delegate to the core. Raft supplies `wf` (labels and triggers), `routed`, certificates, and read-output witnesses, corresponding to `I(H)` here | An instance of the base closed-prefix target; `enabled ≡ true`, with local conditions in `I(H)` |
+| [raft-rs coupling](../../../src/ports/raftrs/coupling.rs) | `inv_mid` couples the full log; `inv` adds `fully_closed`; `close_seg` checks an action and appends Close | Reference for implementation-side invariant preservation and closure proofs |
+| [Mako coupling](../../../src/ports/mako/core/src/coupling.rs) (`work/mako-raft-log-refinement` branch, 2026-10-15) | A second implementation of the same Raft instance. `ginv` couples the full log through `replay == state_view`; spec fields absent from concrete code are read from replay, and `g_log_` is the sole ghost state. Each core call has a log-shape function and a ginv-preservation lemma. Closure uses the library’s proof-mode `lemma_group_open/set/send/close` operations (`ghost_log_local`). Entry point `step` additionally ensures `sends_recorded`: every message the shell emits from its return value—the (rank, message) pair extracted by `reply_send`—is a Send recorded by that call, corresponding to raft-rs `wire_ok` | A second implementation reference, showing whole-segment construction in ghost code. Segment/Close/LogInv and composition come from the library; Valid is vacuous as in raft-rs. Output binding is proved, rather than inferred by reading shell code |
+| Two libp2p-kad log layers (2026-10-14/15): the lookup log (the first-cut `src/ports/libp2p_kad/ghost_log.rs`, only on `libp2p-kad-fixes`, removed from main), and the [node log](../../../src/protocol/Kademlia/ghost_log.rs) (the K line, on main) | The lookup log instantiates the library’s segment-list encoding `ghost_log_segs` (`SegProtocol`: writes, steps, state invariant, enabled); Close is the library’s `close`, LogInv is `log_wf`, and Valid is vacuous. Since the evening of 2026-10-15, the node log directly uses `Entry<KadNodeP>`; Open payloads moved into Close labels and the translation route was retired. Its `log_inv` uses `group_ok_from`, and its two segment lemmas use library group operations. Six node-port ghost caches became replay queries; every entry point ensures `log_grows`, replacing three existential log substitutions with explicit extensions (H). Since 2026-10-16, `inv` includes `queue_ok_seq`: each wire-bound NotifyHandler corresponds to a Send from this node to that peer, with contents related by `transport::says`. `poll_k3` guarantees that events returned to the swarm are recorded, corresponding to raft-rs wire_ok and Mako sends_recorded | The first non-Raft instance; both encodings (segment lists and the translated record stream) connect to the same core. Node-level distributed composition (`protocol/Kademlia/compose.rs`, 2026-10-15) also instantiates the common theorem: one segment combines a clock step and a node step, with clock and deadline premises. Lookup-level conditional composition (`composition_*.rs`) is separate and remains Kad-specific |
+| [Timely worker log](../../../src/protocol/Timely/ghost_log.rs) (refactored 2026-10-16; R7 moved it to the protocol layer that day, leaving a bridge in the port’s `glog.rs`) | Fourth instance: `TimelyP<T>`, with worker-view state (`temp`, `prop`) and one worker action per segment (`action_seg`, via group lemmas). Recv opens a segment; sender and FIFO position appear in the label. Couple is `replay == lview` within the gate. Output coupling uses Told marks (`told_at`); Valid is vacuous. The four former histories—views, seg_ends, told, trace—became log queries or witnesses (H) | The second non-Raft instance. Since 2026-10-16, composition instantiates `ComposeProtocolEnv` (`src/protocol/Timely/ghost_log_compose.rs`). Combined-model environment steps outside worker actions (`RecvCap`, `Deliver`) become **environment marks**, written by two trusted boundary hooks (`extract_progress` consumeds and `harvest_inputs` input counts). `eadmits` states all trust in that unverified code. The model’s RecvUpd init guard follows from certificates, not an environment assumption (`theorem_compose_timely_t`) |
+| [Shared composition theorem](../../../src/protocol/ghost_log_compose.rs) (2026-10-15) and [Raft instance](../../../src/protocol/Raft/ghost_log_compose.rs) | Fold node certificates into distributed state according to a schedule, with environment premises for each segment. The theorem applies to any ComposeProtocol: the protocol supplies distributed state, the segment fold step, next relation, fold invariant, environment premises, and a one-segment/one-step lemma. Raft’s packet sets, history variables, and action reasoning stay in its instance | Interface for publication and network composition, retaining the names used by raft-rs and Mako. Since 2026-10-16, ComposeProtocolEnv/theorem_compose_env additionally schedule **environment marks**: Mark records selected by the protocol’s is_env, written by trusted boundary hooks, representing model steps of components outside the verified region. They use estep/eadmits, and certificates add env_ok, requiring environment marks at closed points. Timely uses this for RecvCap/Deliver |
+| [storage](../../../src/ports/raftrs/storage.rs) and [raft_log](../../../src/ports/raftrs/raft_log.rs) | Relation between history and compacted representations | Concrete evidence for representation and recovery provenance |
+| group-commit log_refines: `experiments/ghost-log/group-commit-comparison/ghost_log.rs` | Action witnesses and complete receive observations for arbitrary valid prefixes | Evidence for §7’s optional open-prefix extension, not the base target |
+| shared-pattern framework: `experiments/ghost-log/shared-pattern-framework/framework.rs` | Exchange, segment composition, and optional completion checks | Reuses composition machinery while separating completion and closure interfaces |
+| [contract-example](../../../experiments/ghost-log/contract-example/README.md) | Typed Exchange/Segment, a common Close, the LogInv composition theorem, and concrete Couple/Inv preservation; sequential and concurrent code share arbitrary-length action-path construction and closure rules | Feasibility experiment with its own framework implementation; ghost_log_toy is the corresponding shared-core instance |
+
+The group-commit and shared-pattern entries record historical local prototype results; their source files and verification scripts are not yet included in this repository. Their READMEs preserve the results and scope, but reproducing them requires the prototype sources. `contract-example` contains executable sequential and concurrent instances verified with `--no-cheating`; its README records the latest verification, execution, and negative-test results.
+
+The sequential driver `batch_scenario(server, batch, limit)` in `examples.rs` chooses a whole-batch write, one query, per-entry acknowledgments, and closure. Batch length, contents, query arguments, and prior closed history are arbitrary, subject to Inv, closed history, Ready mode, and sufficient capacity. It reuses `persist_batch/reply/ack`, proves the exact log and message sequence step by step, and closes through the shared sequential/concurrent `normalize/close_complete` rules in `rules.rs`. This order belongs to the example client; other callers may choose different orders under the operation and closure contracts. The acknowledgment status of old entries follows from the spec path for the closed history, without an extra Ack premise. The full example also compacts and recovers after batch closure, with client delivery restricted to closed boundaries. Sections 10–11 extend it to concurrency.
+
+The mathematical interfaces are represented in code as follows:
+
+| Definition in this document | Representation in contract-example |
+|---|---|
+| `s0`, `apply`, `NextS` | Initial state model::init(), effect function Model::effect; deterministic action functions encode NextS(s,a,t) as action_enabled(s,a) ∧ t=action(s,a) |
+| `MatchesSpec(P,s)` | Direct replay(s0,P)=s; segment/close compute s internally rather than taking it separately |
+| Exchange/Segment rule premises | The design permits premises to inspect all of P; the implementation’s can_swap/pre take only replay(s0,P), which suffices for these rules. Interfaces for rules depending on historical provenance remain future work |
+| Reorder and per-segment conditions | Encoded as plan_valid plus equality to the reordered result, and groups_ok; the latter checks segment_ok at each segment’s actual interpretation starting state |
+| Close | Returns (), ensuring that H.push(Close) satisfies LogInv/Valid, replay is unchanged, and the entire tail is closed. The caller appends the mark. Boundaries are derived, not separately stored. couple_close preserves this instance’s coupling under the appended mark, and I(H)=true |
+| Obs | Service::observe returns the full received sequence. Generic Model permits arbitrary observation types; the cumulative, append-only discipline is not yet a trait proof obligation |
+
+The three pattern instances also differ from the design example in the following ways:
+
+| Design example in §6 | Verified instance |
+|---|---|
+| Request identity q, request view, and request observations | Inputs are direct call arguments; state contains only entries/sent/received, observations contain only client deliveries, and I(H)=true |
+| Write several records, then send acknowledgments | Sequential and concurrent instances share persist_batch for arbitrary batch sizes. The sequential batch_scenario driver follows it with a query and individual acknowledgments, then uses the general closure rules |
+| Compact(j) compacts part of the tail | Compacts the whole tail, j=len(tail); the Compact event has no argument |
+| Bind object, version v, contents, and historical installation position | One synchronous durable image, maintaining disk.rep(D(H)) directly; no version selection or historical installation-position contract |
+| Loading and recovery | load enters Loading after the copy completes, then permits another crash; crashes inside the read loop are not covered |
+
+These differences delimit the experimental evidence. The quantified LogInv definition, preservation under ordinary appends, closure of the entire open tail, and composition of closed intervals are verified for general parameters. Request provenance, storage failures, crashes within open actions, and adaptation to production systems remain future work.
+
+The small experiment connects arbitrary-size batch recording, Inv preservation, closure composition, and subsequent snapshot/recovery. Sections 10–11 reuse the same operations and closure rules concurrently. Further work is to introduce real request and storage interfaces and connect the target system’s publication and failure boundaries, adding the open-prefix extension when a stronger scope requires it.
+
+Acceptance has two criteria: concrete proofs at each closure and required boundary; and reuse of existing action and composition theorems when a new pattern changes representation, provenance, or local premises. Completing arbitrary open prefixes is not an acceptance requirement for the base framework.
+
+### 8.1 Implemented interfaces and target design (2026-10-16)
+
+Section 4 describes the target interfaces. The three production instances considered here—raft-rs, Mako, and the Kad node port—use some of those interfaces directly and reach the remaining guarantees through simpler constructions. This historical comparison distinguishes unimplemented design elements from interfaces that were merely unused.
+
+| Interface | Design (§) | Implementation status | Difference |
+|---|---|---|---|
+| Segment (typed segment object) | §4.3 | The library has `ghost_log_segs::Segment<Q>` (`SegProtocol`), used by Kad’s lookup log on `libp2p-kad-fixes`. The three production node logs use core group lemmas (`lemma_group_open/set/send/close`, Kad’s full_seg), one action per segment | Production code constructs no segment object; the Close label identifies the segment’s action |
+| Exchange/Reorder | §4.2 | The record-level swap module at the end of the core (`ExchangeWith`, `Exchange`, stated over valid_from) had no users. **Since 2026-10-17, the segment-level ghost_log_defer (`Seg`, `commute`, `lemma_swap_segs`, `lemma_defer`) has one user**: Kad routing-table maintenance (`Kademlia/defer.rs`, table_free steps commute with maintenance, theorem_deferred_maintenance) | Production code still does not reorder at closure. It uses §4.2’s rule for deferred recording, as in rule 2 below |
+| Replay and observations | §1.2 | Core replay_from folds only Set; sends are projected through seg_sends and Send records | Replay equality does not imply equal send observations; input/output bindings provide the I/O side (§1.2, obligations 2 and 3) |
+| End of the closed prefix | §1.2 | Core last_boundary includes Marks immediately following a boundary | This document’s boundaries(H).last() considers only Close records |
+| Multi-action Close | §4.4 | Core Close certifies one action per segment; action_holds examines one label | A call closes several actions by appending several consecutive segments: Mako fae_groups uses one per entry, as does raft-rs batching |
+| Output binding at the publication boundary | §5.3 | raft-rs wire_ok; Mako sends_recorded for step’s return value, with tick payloads read from AppendSend.cmds_/terms_/entry_term_ and bound by payload_ok (2026-10-16); Kad queue_ok_seq in inv and on poll_k3’s returned events, with replies tied to the request_id-named stream_rpc and recorded publisher/TTL shape (2026-10-16) | Since K3-10 on 2026-10-16, Kad application GenerateEvent binding is also a theorem: query results (records/providers found, closest peers, publication results) correspond to logged outputs through ports/kad/outputs.rs event_ok, queue_ok_seq, and poll_k3. Request-side stream identity remains in KG2, where the handler tags streams by query. Since R8 on 2026-10-16, Timely also proves Subgraph::logs_core’s spec_sent() == sends_of(log), relating the transport’s record to the log’s Send sequence; this fixed a vacuity risk from recording SendUpd without sending it (timely/roadmap §10 R8). **Since 2026-10-17, ghost_log_bind unifies these interfaces**: an output is witnessed by a record (`witnessed`/`bound`, with growth, extension, and dequeue lemmas), or equals the Send projection (`sends_of`). Kad sent_ok/queue_ok_seq/event_ok and Timely sends_of instantiate it. raft-rs wire_ok (ghost_log_wire) and read outputs (ghost_log_outputs) are earlier special cases of witness binding. Mako’s separate crate has not adopted it |
+| Host boundary | §5.3 | raft-rs Ready/Persisted marks; Mako host-contract.md | A Verus host carrying durable certificates and Mako S1 remain future work |
+| H (§1.2) | §1.2 | Each of the three instances has a single ghost history; Kad also proves append-only log_grows | The clarification in §1.2 describes its meaning: a certified interpretation, not a literal write trace |
+
+**Two adaptation rules used in practice in place of closure-time exchange.**
+
+1. *Batch expansion.* When a call processes a batch—several log entries or several AppendEntries sends from one tick—it does not exchange records of a single action spanning the batch. Instead, it closes consecutive single-action segments within that call, each with its own Set, Send, and label. Outputs are projected from the segments: the physical reply is the final segment’s Send (Mako ae_log/lemma_ae_log_send), and each component has its own segment (send_segs). This route never requires a premise that adjacent effects commute.
+2. *Deferred catch-up.* An effect occurs before it is recorded and is later appended as a segment. Kad maintains `live_ok`: the difference between the live routing table and the logged table consists exactly of valid maintenance steps. The next entry point touching the table uses `catch_up` to record those steps. **Since 2026-10-17 this is a proved general library rule**, `ghost_log_defer::lemma_defer`: if the deferred segment commutes with every intervening segment, the actual and recorded orders yield the same certificate and final state. This `commute` premise is the Exchange premise of §4.2. Kad’s instance in Kademlia/defer.rs proves that maintenance reads and writes only table/manual and that all steps except four table-reading steps and nine routing steps leave them untouched (`lemma_table_frame`, `lemma_free_frame`), establishing `lemma_maint_commutes`. One port-side discipline remains a convention rather than a theorem: entry points touching the table must first call catch_up. This ensures that maintenance is deferred only across table-free segments, as the theorem requires.
+
+Like the three patterns in §6, neither adaptation changes Close or LogInv. They constrain how the implementation organizes effects into segments.
+
+## 9. A common concurrency contract: preserve each step, justify dependencies as needed
+
+**Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
+
+### 9.1 One step contract, different access boundaries
+
+The `Step` contract in §5.1 is the common proof unit. It may record partial effects without completing a spec action or calling Close. The LogInv and external-observation requirements remain those of §§4–5.
+
+| Execution model | Where Inv is acquired and restored |
+|---|---|
+| Exclusive ownership or an exclusive partition | Apply the sequential function contract to the owned state and log; transfer the relevant state, history, and proof evidence at handoff |
+| One lock protects all state and the log | Acquire the current Inv with the lock and restore it before release; a critical section can compose several ordinary functions |
+| Partition or row locks share one log | Each lock transfers its part of the invariant and permissions; each append atomically coordinates the shared log, either as a whole group at unlock or through incremental recording |
+| Sequentially consistent atomics | Acquire and restore the shared Inv within one atomic operation and its ghost update |
+
+Fix a shared state and its authoritative log `H`. Ownership, locks, or atomic-invariant mechanisms grant permission to modify them; possessing a log value alone grants no authority to change shared history. Read access does not permit state or log updates. A query that appends to the shared log needs the corresponding update permission; the queries in §10 use a write lock.
+
+Threads with exclusive ownership of separate partitions or actor states can use local contracts and then connect their histories through the composition layer of §5.3. Alternatively, partitions may share one authoritative log and coordinate appends through a shared ghost-resource protocol (§12). Separate local logs cannot simply be treated as the same H, and holding one lock says nothing about the stability of state protected by another.
+
+For a critical section holding permission for partition `R`, the outer contract has this common shape:
+
+```text
+On entry: Inv_R(c_R,H) ∧ Pre
+On exit:  Inv_R(c'_R,H') ∧ H ⪯ H'
+          This operation’s Δ is recorded accurately and in order within the suffix added to H' after H
+```
+
+`Inv_R` is the part of Inv transferred with that permission, including the local coupling from §3. The log-resource protocol maintains shared components such as log validity. H and H' are boundary snapshots of the same complete log. Δ may be a noncontiguous subsequence of the new suffix, interleaved with other threads’ records. The operation’s Effect binds every record’s arguments, results, and ownership; finding an event with equal contents is not sufficient. Exact appends and their composition establish this relation.
+
+At each append, §5.1’s equation H_after=H_before++Δᵢ still holds. Whole-group recording uses one Δᵢ=Δ. With incremental recording, Δ concatenates this operation’s individual Δᵢ in order. Section 9.6 discusses the choice.
+
+### 9.2 Boundary contracts for locks and atomics
+
+The following interface assumes one lock protects both state and log. It provides the protected state and invariant and ties release to the lock and history actually acquired:
+
+```text
+acquire(shared) -> (c,H,guard)
+ensures:
+    Inv(c,H)
+    guard belongs to shared and records the acquired history H_acq = H
+
+release(guard,c',H')
+requires:
+    guard matches the shared object being returned
+    Inv(c',H')
+    H_acq ⪯ H'
+```
+
+`⪯` denotes a log-prefix relation. The guard binds H_acq to the actual history acquired by this call; the caller cannot substitute another snapshot. It stores no independent protocol state. Release guarantees invariant restoration and history extension. Operations inside the critical section must still satisfy Step’s exact Effect contract; checking a prefix relation alone does not establish accurate recording.
+
+Atomics use the same Step contract, but the permitted invariant-opening scope covers only one atomic operation and its ghost update:
+
+```text
+Within the scope permitted by the atomic-invariant rule:
+    obtain current Inv(c,H) and establish this step’s Pre
+    perform the atomic operation and append Δ according to its actual result
+    prove Effect(input,result,c,c',H,Δ) and Inv(c',H++Δ)
+```
+
+The state and log updates belong to one atomic proof step. Verus provides this mechanism through [atomic_ghost](https://verus-lang.github.io/verus/verusdoc/vstd/atomic_ghost/index.html); ordinary ghost assignments do not synchronize threads. A load → compute → CAS sequence needs a proof for each atomic operation rather than being treated as one step. Inv must admit states another thread can observe between those operations, which may require adapting the predicate used for a lock-based implementation.
+
+### 9.3 Cross-step contracts used on demand
+
+If the next step depends only on current state, establish its Pre directly from the current Inv and checks. If it also depends on an earlier result—for example, continuing work on an entry persisted earlier—use this common proof interface:
+
+```text
+proof fn Resume<Rule: ResumeRule>(ctx, H0, c, H)
+requires:
+    Inv(c,H)
+    H0 ⪯ H
+    Rule::Past(ctx,H0)
+    Rule::Check(ctx,H0,c,H)
+
+ensures:
+    Rule::NextPre(ctx,c,H)
+{
+    Rule::establish(ctx,H0,c,H);
+}
+```
+
+A concrete application dependency instantiates ResumeRule with three predicates and an establish proof meeting the contract above:
+
+| Parameter or predicate | Meaning |
+|---|---|
+| ctx | The operation’s identity and prior results, such as a request ID, entry index, or value read earlier |
+| H0 | The actual history snapshot at which the previous phase established its fact |
+| Past(ctx,H0) | A fact proved by the previous phase |
+| Check(ctx,H0,c,H) | Additional conditions needed now, established through proved stability or a current runtime check |
+| NextPre(ctx,c,H) | The next operation’s precondition, instantiating its Pre |
+
+Resume is a proof function. It executes no application operation and adds no global invariant. Each rule instance proves that these premises imply NextPre; the common template forwards that proof. The values ctx and H0 retain existing information, while phases, progress, and other protocol facts remain derived from the log.
+
+Call Resume after reacquiring permission and before relying on the earlier result:
+
+```text
+Earlier phase: prove Past(ctx,H0), retain trusted evidence of that history, then return access permission
+Later phase: acquire current Inv → establish Check → call Resume → execute the next Step
+```
+
+The histories must belong to the same shared object. Its history tokens and append discipline establish H0 ⪯ H; saving a Ghost<Seq<E>> alone does not. Use NextPre within the current protected scope. After returning permission or crossing another step where interference is possible, reestablish the required premises. If the solver derives the next-step condition directly, the lemma call can be inlined or omitted.
+
+### 9.4 Two ways to justify cross-step relationships
+
+**Prove stability.** Choose the needed fact P(ctx,H) and an allowed history relation R(H0,H), then prove:
+
+```text
+proof fn Stable(ctx,H0,H)
+requires:
+    P(ctx,H0)
+    R(H0,H)
+ensures:
+    P(ctx,H)
+```
+
+Applying this rule requires three kinds of evidence:
+
+1. **Local compliance.** Every potentially intervening operation’s effect contract satisfies the relation, or an explicit component contract guarantees it.
+2. **Composable interference.** The relation is reflexive and transitive, or its reflexive transitive closure is used, covering zero or any finite number of intervening steps.
+3. **Stability of the fact.** Prove the required Stable instance to transfer the earlier fact to the current history.
+
+Prove these only for relationships that are actually needed. History-prefix reasoning and transitivity are reusable. Stronger relations, such as query-only interference, need support from permissions or operation contracts; callers cannot assume them freely. If Inv, H0 ⪯ H, and Past already imply NextPre, Check can be true. Otherwise, include the additional relation—or the current fact derived from it—in Check and establish it at the call site.
+
+**Check the current state.** For a condition that is not stable, reread, compare, or check it within the current protected scope, and prove that a successful check establishes Check. Verify the retry, abandonment, or error path when it fails. The Resume contract is unchanged; its premise comes from a current check instead of an assumption that the old value stayed fixed.
+
+For a service with append-only logical entries, a persist-then-ack operation can instantiate the interface as follows:
+
+| Item | Instance |
+|---|---|
+| ctx | Entry index k and value v |
+| Past | The previous phase proved that entry k durably contains v |
+| Stable relation | Permitted appends neither delete nor rewrite existing logical entries, so entry k still contains v |
+| Check | Ack(k) has not yet been sent |
+| NextPre | The current entry k may be acknowledged |
+
+Other threads may append new entries; the whole data sequence need not stay unchanged. If another thread can also acknowledge k, the unsent condition needs a current check or exclusive acknowledgment permission. A past Persist record alone cannot establish it. Similarly, a shared timestamp updated only by fetch_max can preserve max_ts ≥ t, but generally not max_ts = t.
+
+### 9.5 Composition, module boundaries, and existing code
+
+After initialization establishes Inv, step preservation and accurate recording keep the states at each handoff related to one history. Each Close satisfies the original closure contract, and §5’s theorem continues to explain the closed portion. Publication still meets §5.3’s observation requirements. Synchronization boundaries do not inherently require the entire log to be closed.
+
+A module can first be verified under explicit external contracts. A transaction core, for example, may assume an accurate snapshot and access guarantees for the relevant keys, then prove its output batch and result. The surrounding code subsequently establishes those premises during calls and application, connecting commit, apply, and reply correctly. Assumptions should describe concrete guarantees provided by external mechanisms; the module’s own conflict checks and generated effects remain code obligations. Once the surrounding proof meets the original contracts, the core proof can be reused.
+
+In [concurrent_framework.rs](../../../experiments/ghost-log/contract-example/concurrent_framework.rs), operation expresses exact recording of this step’s events after permitted interference; operations composes multiple appends within one or several critical sections. The query_interference predicate in [concurrent_rules.rs](../../../experiments/ghost-log/contract-example/concurrent_rules.rs) is a concrete stability instance. Section 10’s single-writer design uses history tokens to restrict interference to queries and thereby recover earlier data and Ack facts. That is the relation chosen by this implementation, not a framework requirement that every concurrent program preserve those fields.
+
+### 9.6 Whole-group and incremental recording
+
+**Fine-grained concurrency does not necessarily require event exchange.** First choose recording boundaries that respect access and observation contracts, then determine how to close the recorded work:
+
+| Recording strategy | Relationship between critical sections and the log | Log-to-spec proof |
+|---|---|---|
+| Append all of Δ at unlock | Critical sections may overlap, but other threads’ records cannot appear inside this Δ | If Δ already consists of valid action segments, partition and close it directly, then compose in append order |
+| Append effects incrementally during one operation | Other threads may record between appends, producing interleaving | If action segments need rearrangement, establish Exchange premises and reuse Segment/Close after reordering |
+
+Whole-group recording applies when intermediate changes remain exclusively owned by the thread and have not been observed by other threads or externally. At unlock, use the current complete log as the starting point and prove that Δ is valid, matches the concrete data and results, and respects I/O and dependency order. The single-row exchange operation in §12 uses this approach. The code still executes concurrently; the proof need not record every write inside the critical section separately.
+
+If intermediate effects have become visible through messages, shared data, or return values, record and explain them at the relevant boundaries. Restoring coupling at the end alone does not cover those observations. An operation spanning multiple critical sections must restore its local relation at every handoff; dependencies between steps continue to use §§9.3–9.4.
+
+Appending a whole group only prevents outside records from appearing inside Δ; it does not establish that Δ is a complete action. A batch may still need decomposition or reordering internally. Incremental recording does not automatically require exchange either. When exchange is needed, use §4.2’s rules and prove commutativity at each concrete prefix. The recording strategy changes neither the two main obligations nor the LogInv composition theorem.
+
+## 10. Verified concurrent instance: one writer and query threads
+
+**Ordinary functions preserve the original `Inv`; the lock provides it on acquisition and restores it
+on release. History tokens constrain interference between writes, allowing later operations to recover
+the facts they need from the log.**
+
+### 10.1 Keep the original function contracts
+
+The concurrent instance uses the `Server` in
+[implementation.rs](../../../experiments/ghost-log/contract-example/implementation.rs) directly. The
+original `Inv`, persist/reply/ack/deliver operations, snapshot/recovery code, and shared closure and
+composition proofs are unchanged. [batch.rs](../../../experiments/ghost-log/contract-example/batch.rs)
+adds `persist_batch` for arbitrary batch sizes to the same Server, with the same contract shape:
+
+```text
+requires Inv(c,H) ∧ operation preconditions
+ensures  Inv(c',H') ∧ H' = H + events of this operation
+```
+
+The entire batch is persisted in one call under the lock. Each Ack then acquires the lock separately.
+Queries may run between critical sections but cannot observe a partially persisted batch.
+
+### 10.2 One LockInv and a common release contract
+
+[concurrent_lock.rs](../../../experiments/ghost-log/contract-example/concurrent_lock.rs) places the
+Server in an `Arc<RwLock<…>>`. Let H be the current full log and L the full history recorded at the
+writer's previous lock release:
+
+```text
+QueryInterference(L,H) = L ⪯ H
+                         ∧ only SendReply/Close records follow L in H
+
+LockInv(c,H,L) = Server::Inv(c,H) ∧ Ready(c)
+               ∧ QueryInterference(L,H)
+               ∧ the paired history tokens belong to this shared object
+```
+
+`Ready` retains the original precondition for normal service operations; this concurrent example does
+not include crash/recovery. Every `Close` must still be certified by the original framework. `LockInv`
+adds no constraint on Ack order and does not prescribe when the log must close.
+
+```text
+acquire: obtain the current c, H, and LockInv
+execute: call ordinary implementation functions and append their effects
+release: restore LockInv and prove acquired_H ⪯ H'
+```
+
+All threads use the same release contract. The guard keeps the history observed on acquisition,
+`acquired_H`, and the underlying lock handle in private fields. Callers cannot replace that history to
+bypass the prefix requirement.
+
+### 10.3 No separate ThreadInv
+
+The cross-lock tokens use vstd's `GhostVarAuth<Seq<Event>>` and `GhostVar<Seq<Event>>` directly, with L as
+the value of both. The lock holds the authoritative half; the writer's `Session` holds the other half.
+Updating their value requires both resources. There is no custom resource algebra or separate record of
+protocol progress.
+
+Queries append only query records, leave L unchanged, and restore `LockInv` through transitivity of
+`QueryInterference`. After acquiring the lock, the writer uses the standard `agree` operation to
+establish that the paired values agree, obtaining `QueryInterference(L,H)`. Before releasing the lock,
+it advances both values to the current H'.
+
+There is no separate `ThreadInv(L)`. The `query_interference` lemma derives that the data sequence, Ack
+set, and receive sequence are unchanged from `QueryInterference(L,H)`. This follows from event replay
+and needs no additional `Valid(L)` premise. The lock's `Inv` still establishes event validity and the
+correspondence between concrete state and history. The automatic type invariant on `Session` checks
+only that the paired token belongs to the shared object; it contains no protocol, progress, or closure
+condition.
+
+The operations in [concurrent.rs](../../../experiments/ghost-log/contract-example/concurrent.rs) that
+use one critical section follow a common template:
+
+```text
+requires operation preconditions
+ensures  service identity is unchanged
+         operation(L,L',delta,queries)
+         return-value constraints, if any
+
+operation(L,L',delta,queries)
+    = ∃H. QueryInterference(L,H) ∧ L' = H + delta
+```
+
+For persist, the precondition is sufficient capacity and `delta` is `PersistEvents(batch)`. For ack, the
+precondition is the original one: the entry has been persisted and has not yet been acknowledged;
+`delta` is `[SendAck(index)]`. The acquire/release interfaces supply and restore `Inv`. Callers do not
+need to maintain `Valid` or `LogInv` for their snapshots, or an additional progress predicate.
+
+The `persist_effect` and `ack_effect` lemmas derive changes to entries, the Ack set, and `received` from
+the history relation when a caller needs them. These are separately proved consequences, not repeated
+exec postconditions or additional ghost state.
+
+Functions spanning several critical sections use the sequential composition
+`operations(L,L',steps,queries)`. Allowed interference may precede each step, while that step's own events
+remain contiguous. For `Session::append`, `steps` consists of the batch's Persist records followed by a
+separate step for each Ack. `operations_one` and `operations_push` compose these steps; `append_effect`
+derives the data and acknowledgment results from the resulting history. The proof neither assumes
+that all Acks occur consecutively nor treats the entire function as one critical section.
+
+A query holds no writer history token. Its effects follow from the original `reply` contract under the
+lock, and it satisfies the same release obligation. `finish` is the final observation boundary and
+continues to relate the complete outputs directly to a spec execution.
+
+### 10.4 Choose Ack and Close policies independently
+
+`Session::append` sends Acks in order in its local loop, but the loop invariant is not part of `LockInv`.
+The public ack interface permits any legal order. `out_of_order_ack_witness` verifies a complete
+execution containing `Ack(2)`, a query, and `Ack(1)`.
+
+Ordinary operations may leave an open tail even after all Acks have been sent. Once all threads have
+joined, `finish` passes the current tail to `close_complete`, then reuses the original
+`deliver/certificate` operations to deliver the actual send queue and construct a spec execution.
+Messages are not delivered before closure, preserving the original example's observation discipline.
+
+`normalize(s,U)` still constructs an action path for a valid effect sequence of any length. Persist
+corresponds to Append, SendReply to Query, and Receive to Deliver; SendAck introduces no additional
+action. If all entries present at the start have already been acknowledged, x is the actual replay
+state, and t is the witness's final state, then:
+
+```text
+t.entries  = x.entries
+t.received = x.received
+t.sent     = x.sent ∪ { Ack(i) | 1 ≤ i ≤ len(x.entries) }
+```
+
+Once the actual Acks are complete, these states agree, and `close_complete` passes the path to the
+existing `close_with_path`. This proof does not depend on Ack order, enumerate query positions, or
+require closure at every unlock.
+
+### 10.5 Overall guarantee and verification
+
+The common release contract preserves `Valid/LogInv` and log growth across any finite sequence of
+handoffs. [concurrent_framework.rs](../../../experiments/ghost-log/contract-example/concurrent_framework.rs)
+proves the shared composition theorems for prefixes, allowed interference, and schedules.
+
+`run` starts one writer and two query threads. The completed Session returns through join, and the main
+thread delivers the actual message queue after all joins complete. The postcondition still relates the
+full input, concrete image, complete receive sequence, valid spec execution, and Acks for all input
+entries. No additional failure branch has been introduced into normal operation. `batch_sequence`
+also proves that one Server can process any number of batches of different sizes in succession.
+
+This instance retains the original in-memory storage/network model and delivery-after-closure rule.
+Section 11 extends it to multiple writers. Operations spanning separate lock-protected objects, I/O
+outside the lock, atomic memory ordering, and liveness remain outside this instance's verified scope.
+Reproduction commands and recorded results are in the experiment's
+[README](../../../experiments/ghost-log/contract-example/README.md).
+
+<a id="multiwriter-instance"></a>
+
+## 11. Verified multiwriter instance: prefix tokens, Resume, and completion after join
+
+[multiwriter.rs](../../../experiments/ghost-log/contract-example/multiwriter.rs) extends the same Server,
+retaining the sequential code and the single-writer instance from §10. `run(left,right,rounds)` starts
+two append threads and one query thread. Each writer persists a batch of arbitrary size while holding
+the lock once, then reacquires it for each acknowledgment. Writers and queries may interleave freely
+between critical sections. Empty batches and batches with identical contents are supported.
+
+### 11.1 The base contract is unchanged
+
+Ordinary functions still preserve `Server::Inv` and record their effects accurately. Threads obtain and
+restore it through the common acquire/release interface, using the same `operation` contract:
+
+```text
+operation(L,L',Δ,any_event)
+    = ∃H_acq. L ⪯ H_acq ∧ L' = H_acq ++ Δ
+```
+
+`any_event` does not restrict the event types other threads may append. The lock's `Inv` still guarantees
+that the current state is valid; this relation does not authorize arbitrary state changes or fabricated
+events. L and L' are history snapshots held by this caller. Other threads may advance the shared log
+before the function returns.
+
+| Operation | Preconditions | Exact effect Δ | Result |
+|---|---|---|---|
+| `persist(batch,credits)` | Capacity permissions for this object equal to the batch length | `PersistEvents(batch)` | The allocated interval and its history token |
+| `ack_if_needed(past,index)` | past belongs to this object and already contains the entry | `[SendAck(index)]` if this call sends it; empty if it was already sent | Whether this call sent the Ack |
+| `append(batch,credits)` | Same as persist | persist and conditional Acks composed through `operations` | The batch's interval, contents, and completion history |
+
+Persist takes its starting position from the current state after acquiring the lock, rather than the
+entry count in the thread's old snapshot. The append loop tracks only the acknowledged part of its own
+batch. It does not require other batches to finish or the entire shared sequence to remain unchanged.
+
+### 11.2 Duplicable prefix tokens
+
+[history_resource.rs](../../../experiments/ghost-log/contract-example/history_resource.rs) wraps vstd's
+persistent set resources in a generic history interface:
+
+```text
+snapshot(authority(H)) -> Prefix(H)
+duplicate(Prefix(H0))  -> Prefix(H0)
+advance(authority(H),H') requires H ⪯ H'
+resume(authority(H),Prefix(H0)) ensures H0 ⪯ H
+```
+
+The authoritative set is exactly the set of prefixes of H; a token is a persistent singleton resource
+from that set. Extending the log only adds prefixes, so old tokens can be duplicated and passed to other
+threads. On reacquisition, their association with the same authority establishes the prefix relation.
+An ordinary ghost sequence cannot stand in for such a token. This wrapper reuses vstd's resource
+implementation and adds no trusted assumptions.
+
+[multiwriter_lock.rs](../../../experiments/ghost-log/contract-example/multiwriter_lock.rs) supplies `Inv`
+and the current authoritative history on acquisition. Release checks `Inv` and that the acquired history
+remains a prefix, advances the authority, and returns a new prefix token. Writers and queries use the
+same interface; the lock invariant has no query-only restriction.
+
+### 11.3 Stable facts and checks against current state
+
+[concurrent_framework.rs](../../../experiments/ghost-log/contract-example/concurrent_framework.rs)
+implements the generic `ResumeRule` and `resume`. Associated types accommodate different states, events,
+and operation contexts. Each instance implements `establish`, proving that Past, Check, the current Inv,
+and the history-prefix relation imply NextPre.
+
+[multiwriter_rules.rs](../../../experiments/ghost-log/contract-example/multiwriter_rules.rs) supplies the
+service-specific instance:
+
+- `stable` uses the event semantics to prove that existing logical entries are not overwritten and sent
+  messages are not removed. A history-prefix relation alone does not imply these state properties.
+- `stable_batch` carries the batch contents and completed Acks into an extended history, allowing other
+  threads to append any number of entries and Acks.
+- For `AckRule`, Past says that the entry already existed, Check says that its Ack has not yet been sent
+  in the current state, and NextPre is the original precondition of `Server::ack`.
+
+`ack_if_needed` scans the actual send queue under the lock. If the Ack has not been sent, it calls
+`resume::<AckRule>` and then the original ack operation. Otherwise, it neither sends again nor appends a
+SendAck. Both branches restore the same Inv and record their actual effects. Writers have no exclusive
+Ack permission; another thread may help acknowledge the same entry.
+
+`contended_ack` starts two threads competing to acknowledge the same entry, so the example exercises
+the current-state check rather than relying only on disjoint batches. It also produces a full spec
+execution certificate. A runtime test additionally checks that exactly one call reports sending the
+Ack and the other skips the duplicate.
+
+### 11.4 Derive global completion from the joined batches
+
+Each writer returns `Completed`, guaranteeing only that its own interval has the right contents and all
+Acks for that interval have been sent. These facts remain true as other writers append. After reacquiring
+the lock, `finish` combines them to establish global completion; individual writers neither require
+nor promise it.
+
+The proof must also establish that the intervals cover all entries. The example uses two permission
+resources, neither of which maintains independent protocol progress:
+
+1. **Interval ownership.** The lock's vstd `GhostISetAuth` represents exactly
+   `[0,len(replay(H).entries))`. Each persist extends this set and returns an exclusive token for its new
+   interval, making different batches' intervals disjoint. This token supports ownership and aggregation;
+   it does not restrict who may send an Ack.
+2. **Capacity permissions.** [entry_credits.rs](../../../experiments/ghost-log/contract-example/entry_credits.rs)
+   implements a bounded additive partial commutative monoid (PCM). The service initially allocates `usize::MAX` credits. Callers split
+   off each batch's share and retain the unused credits. The used count held by the lock always equals
+   `len(replay(H).entries)`. Persist transfers its share into the lock and proves that the current length
+   plus the batch length cannot overflow.
+
+At the end, the retained unused credits bound the entry count by the combined batch lengths. The two
+disjoint intervals have that total length, so they cover every entry. `joined_complete` combines this
+coverage with each interval's completion facts to establish global completion and prove that the
+final sequence is either `left ++ right` or `right ++ left`.
+
+These resources express linear permissions for capacity and intervals. Their corresponding state values
+are derived from H; there is no separate progress variable, phase flag, or Ack counter. Capacity and
+coverage support this example's claim that all input has completed. They are not extra conditions that
+every use of Resume must carry.
+
+### 11.5 Closure, outputs, and scope
+
+After combining the completion facts, `finish` calls the ordinary function `publish`. It preserves the
+original Inv and reuses `close_complete`, `deliver`, and `certificate` to relate the full actual receive
+sequence to a valid spec execution. The successful postcondition of `run` covers the concrete image,
+all input entries, every Ack, and the complete observation history, permitting either batch order.
+Apart from thread-join failure, there is no normal failure branch that abandons the proof when a check
+fails.
+
+The history resource, lock interface, persist, and conditional Ack support multiple writers. The current
+end-to-end harness and coverage lemma are specialized to two batches. The storage/network model and
+delivery-after-closure rule are unchanged. This batching instance still uses one lock; §12 gives a
+separate instance with row locks and a shared log. Reproduction commands, recorded verification results,
+and negative tests are in the experiment's
+[README](../../../experiments/ghost-log/contract-example/README.md).
+
+<a id="fine-grained-concurrency"></a>
+
+## 12. Verified fine-grained concurrency: row locks and one shared log
+
+**Data protection and execution history need not have the same granularity.**
+[table.rs](../../../experiments/ghost-log/contract-example/table.rs) implements a table of arbitrary
+length with fixed membership, one lock per row, and one authoritative ghost log for the whole table.
+Two threads may hold different row locks simultaneously. There is no table-wide runtime lock or extra
+global atomic counter for the log.
+
+### 12.1 Transfer row permissions and log permissions separately
+
+At runtime, a row contains an ordinary `u64` value and a `SeqCst` lock bit. The lock is implemented and
+verified using vstd's `PCell` and atomic operations, without new trusted wrappers.
+
+In the proof, each row lock holds the row's memory permission and an exclusive token for its logical
+key. A shared `AtomicInvariant` holds `HistoryAuth` and a `GhostMapAuth`, with:
+
+```text
+GhostMapAuth.value = replay(initial, H).rows
+```
+
+This map is the authoritative view of a permission resource. Its contents are determined entirely by
+the log; it cannot advance protocol state independently.
+
+While the row is unlocked, its concrete value agrees with its token. After acquiring the lock, a thread
+may update the data while the token temporarily retains the previously committed value. Only the lock
+holder can access the uncommitted value. Other threads may commit other rows, but without this row's
+token they cannot change its committed interpretation.
+
+`Couple` is therefore distributed across the shared log, row locks, and permissions held by threads.
+Acquiring a row lock opens only its part of the relation. The shared log invariant must still be restored
+each time it is opened atomically; a row's critical section does not permit arbitrary violations of the
+entire `Inv`.
+
+At the acquisition and return of row permissions, these resources together establish
+`view(c[k])=replay(initial,H).rows[k]`. The holder proves the relation only for that row. Records from other
+rows may extend the full log without changing the key it owns. The comparison uses one row of the full
+replay state, not `replay(Δ)` without an initial state.
+
+### 12.2 Append the entire Δ at unlock
+
+This instance appends `Δ=[Exchange(key,old,new),Close]` in the store that releases the row lock. `old`
+comes from the concrete value read after acquisition, and `new` from the row's concrete contents before
+release. The proof first establishes the old value by agreement between the row token and authoritative
+map, then updates the token and shared log, and finally returns the row resources.
+
+This recording strategy works because the critical section modifies only the exclusively held row,
+other threads cannot see intermediate values, and the return value is exposed after the append.
+Critical sections may overlap, but each one's Δ occupies a contiguous part of the log. The code remains
+concurrent, and other threads need not stop executing.
+
+The common interface is:
+
+```text
+acquire(k) -> guard
+    obtain access to row k, its invariant, and a history-prefix token H_acq
+
+read / write(k, guard)
+    access only row k and preserve the guard's identity; local changes are uncommitted
+
+release(k, guard) -> receipt
+    obtain the current authoritative history H_commit at the atomic unlock
+    use the token to prove H_acq ⪯ H_commit
+    use permissions to prove the row's old value still agrees with replay(H_commit)
+    preserve Inv, append exactly Δ, and prove this Close
+    return a valid prefix receipt with H_receipt = H_commit ++ Δ
+```
+
+The outer contract reuses `operation` from §11:
+
+```text
+operation(H_acq, H_receipt, Δ, allowed)
+    = ∃H_commit.
+        Interference(H_acq,H_commit,allowed)
+        ∧ H_receipt = H_commit ++ Δ
+```
+
+Other rows may commit freely. The row token establishes agreement for the current key without
+enumerating the code of other threads. The returned receipt certifies a prefix at commit time. Other
+threads may append before the function returns, so the receipt need not describe the full global
+history at return time.
+
+Every shared-log append needs an actual synchronization operation or a verified logically atomic
+interface to support it. This instance uses the unlock store. An implementation that records several
+times within one critical section can compose those appends with `operations`, as in §9.6. The current
+table instance appends one whole segment per unlock.
+
+### 12.3 One history explains the threads' actual results
+
+The spec in [table_model.rs](../../../experiments/ghost-log/contract-example/table_model.rs) performs an
+exchange on a key and returns its previous value. Each commit records one exchange exactly and reuses
+`framework::close_with_path` to close it. `LogInv` and the closed-prefix composition theorem are unchanged.
+
+Each Δ already represents a complete spec action, so append order directly yields a valid serial
+execution; this proof does not call swap. `Exchange` here is an event name. It also appends a result to
+the ordered `replies` sequence, so even two complete events on different keys cannot simply be swapped.
+The model preserves the recorded order without changing reply semantics to accommodate the proof.
+
+`checkpoint` reads the shared ghost history during an atomic load of a lock bit, without acquiring any
+row lock. `HistoryAuth::resume_all` establishes that each history certified by any finite collection of
+supplied tokens is a prefix of the checkpoint history. The original composition theorem then yields one
+valid spec execution containing records of all
+the actual return values.
+
+[table_examples.rs](../../../experiments/ghost-log/contract-example/table_examples.rs) separates the
+verification harness from the table API. `run` starts two actual threads, with either equal or distinct
+keys. `overlapping` holds two different row locks simultaneously and commits one row while the other
+remains locked with local modifications. Both prove that their actual return values appear in the same
+certified history. The API and initialization proof support any number of rows; two threads are simply
+the size of the current harness.
+
+### 12.4 Reuse and scope
+
+This instance reuses invariant preservation, exact recording, `Close`, log composition, and prefix
+tokens. It adds partitioned permissions and an atomic commit protocol connecting local updates to the
+shared log. The data-structure instance still supplies its own domain invariants and `Couple`; changing
+the locking layout need not leave the predicate unchanged.
+
+The instance verifies fine-grained coupling and a valid spec execution obtained by recording a whole
+segment when each overlapping critical section unlocks. It does not verify multiple effect records
+from one critical section interleaving with records from another and then being regrouped through
+swap. The batching instance verifies the reordering rules, but the two have not yet been combined in
+one fine-grained table instance.
+
+The scope is single-row operations on a table with fixed membership. Transactions across rows, shared
+indexes, dynamic deletion, and memory reclamation need their own permission and dependency proofs;
+they do not follow from the single-row invariant. The lock proof establishes safety, not freedom from
+deadlock or starvation. Together with the batching/snapshot examples, this instance exercises different
+parts of the framework; it does not combine all those optimizations into one table implementation.

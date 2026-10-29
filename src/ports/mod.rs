@@ -7,6 +7,13 @@ pub mod timely;
 pub mod tikv;
 /// [N1] The smoltcp TCP socket port (docs/ghost-log/smoltcp/roadmap.md).
 pub mod smoltcp;
+/// [O1] The openraft port (docs/ghost-log/openraft/roadmap.md).
+pub mod openraft;
+/// Closest-peer lookup scan coupled to an erased write log.
+pub mod kad; // [K1] rust-libp2p protocols/kad, unmodified upstream (docs/ghost-log/libp2p/port-audit.md)
 /// [A4] raft-rs port -> composition-theorem certificate (verification-only; see file).
 #[path = "raftrs/compose_bridge.rs"]
 pub mod raftrs_compose_bridge;
+/// [O5] openraft port -> composition-theorem certificate (verification-only; see file).
+#[path = "openraft/compose_bridge.rs"]
+pub mod openraft_compose_bridge;

@@ -4,7 +4,7 @@
 #
 # Usage:
 #   scripts/ci_local.sh                 # all six jobs
-#   scripts/ci_local.sh verify lint     # a subset: format test lint verify rolling drift
+#   scripts/ci_local.sh verify lint     # a subset: format test lint verify rolling drift mako
 #   scripts/ci_local.sh --report        # also post each job's result as a commit status of HEAD
 #                                       # (context "ci-local/<job>"), so the PR shows the checks;
 #                                       # refuses when the working tree is dirty
@@ -29,7 +29,7 @@ out="$repo/ci-local/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out"
 report=0; jobs_wanted=()
 for a in "$@"; do case "$a" in --report) report=1;; *) jobs_wanted+=("$a");; esac; done
-[ ${#jobs_wanted[@]} -eq 0 ] && jobs_wanted=(format test lint verify rolling drift)
+[ ${#jobs_wanted[@]} -eq 0 ] && jobs_wanted=(format test lint verify rolling drift mako)
 sha=$(git rev-parse HEAD)
 repo_slug=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
 if [ $report -eq 1 ] && [ -n "$(git status --porcelain)" ]; then
@@ -57,6 +57,16 @@ job_test() {
 
 job_lint() {
     python3 scripts/port_diff2_lint.py &&
+    python3 scripts/ghost_fields_lint.py &&
+    python3 scripts/trusted_manifest_lint.py &&
+    python3 scripts/trusted_manifest_lint.py --port src/ports/kad --manifest src/ports/kad/surface/trusted.txt &&
+    python3 scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt &&
+    python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check &&
+    python3 scripts/gate_gen.py src/ports/raftrs/surface/gate_schema.json --check &&
+    python3 scripts/views_gen.py src/ports/raftrs/surface/view_schema.json --check &&
+    python3 scripts/views_gen.py src/ports/kad/surface/view_schema.json --check &&
+    python3 scripts/kad_scope_table.py --check &&
+    python3 scripts/gate_gen.py src/ports/timely/surface/gate_schema.json --check &&
     (cd transpiler && cargo clippy --all-targets --all-features -- -D warnings)
 }
 
@@ -100,7 +110,15 @@ job_rolling() {
     python3 scripts/trigger_inventory.py parse "$log" --label "$v rolling (triggers-mode selective)" \
         --verus-version "$v" --root . --allow-empty -o "$out/trigger-inventory-rolling.json" &&
     python3 scripts/trigger_inventory.py report "$out/trigger-inventory-rolling.json" -o "$out/trigger-inventory-rolling.md" &&
-    { echo "### Rolling: $v (notes reported, not gated)"; cat "$out/trigger-inventory-rolling.md"; }
+    { echo "### Rolling: $v (notes reported, not gated)"; cat "$out/trigger-inventory-rolling.md"; } &&
+    # the audit-surface budget (A16): the surface may not grow without its index being regenerated
+    scripts/locality/audit_surface_check.sh "$VERUS_ROLLING" "$out/audit-surface" 2>&1 | tee "$out/audit-surface.log"
+}
+
+job_mako() {
+    # Mako's core is a crate of its own (A17): verify.sh rebuilds the frozen spec export under ci-local, verifies the
+    # core with the rolling Verus, and runs its manifest, schema and index checks
+    SPEC_EXPORT_DIR="$out/mako-spec" src/ports/mako/verify.sh --verus "$VERUS_ROLLING" 2>&1 | tee "$out/mako.log"
 }
 
 job_drift() {
@@ -119,7 +137,7 @@ job_drift() {
 
 # --- run them in parallel, one log each, then summarize -------------------------------
 declare -A pid start
-for j in format test lint verify rolling drift; do
+for j in format test lint verify rolling drift mako; do
     want "$j" || continue
     post_status "$j" pending "running on $(hostname)"
     start[$j]=$(date +%s)
@@ -129,7 +147,7 @@ done
 
 status=0
 printf '%-8s %-7s %7s   %s\n' JOB RESULT TIME LOG
-for j in format test lint verify rolling drift; do
+for j in format test lint verify rolling drift mako; do
     want "$j" || continue
     wait "${pid[$j]}"
     rc=$(sed -n 's/^exit=//p' "$out/$j.log" | tail -1)

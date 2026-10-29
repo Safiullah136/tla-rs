@@ -31,43 +31,55 @@ where a fact carries over.
 not part of this paper. This is a selection study: nothing below has been ported, specified, proved or
 benchmarked, and no candidate is claimed to meet all nine required criteria before a pilot has run.
 
-## 0. Current plan: five case studies (user, 2026-09-30)
+## 0. Current plan: six case studies (user, 2026-09-30; libp2p-kad added 2026-10-04; openraft replaced noraft 2026-10-05)
 
 | Direction | Case study | Spec it refines | Status |
 |---|---|---|---|
 | 1. Verify a mature system | tikv/raft-rs | Raft (ours, proved) | done (A0–A12) |
 | 1. Verify a mature system | Timely dataflow progress tracking (§4.1) | Timely progress (new; port the authors' Isabelle/TLAPS proofs) | to start: phase 1 |
-| 2. Verify an immature system, find bugs | sile/noraft (§5b) | Raft (ours), widened three ways | to start |
+| 1. Verify a mature system | rust-libp2p Kademlia DHT (§4.10, `../libp2p/survey.md`) | Kademlia routing table, lookup and records (new; from the paper and the libp2p spec) | to start: pilot |
+| 2. Verify an immature system, find bugs | databendlabs/openraft (`../openraft/roadmap.md`; replaced noraft, user, 2026-10-05) | Raft (ours), widened (roadmap §2: S2–S7 for the first cut, S8–S9 after) | planned: O0–O8 |
 | 2. Verify an immature system, find bugs | omnipaxos (§5b) | Multi-Paxos (new), widened for Sequence Paxos's trim, snapshots and log synchronisation | after the Paxos spec |
 | 3. From a spec to a verified, performant implementation | Multi-Paxos (§5c) | Multi-Paxos (new; proof shape from Chand, Liu, Stoller, FM 2016) | after the Paxos spec |
 
-**Two specs, each refined by two implementations.** The Raft spec is refined by raft-rs and by noraft; the new
+**Two specs, each refined by two implementations.** The Raft spec is refined by raft-rs and by openraft (openraft works on a widened copy, and a spec-to-spec theorem shows the raft-rs spec refines it: `../openraft/roadmap.md` §0, O9); the new
 Multi-Paxos spec by our performant implementation and by omnipaxos. With Timely, five case studies need three
 specs and three safety proofs, of which Raft's exists. The shared specs are also the paper's answer to "was the
 spec trimmed to fit the code?": one abstract spec accepts implementations by different authors at different
 maturity.
 
+**Three mature systems from three protocol families** (user, 2026-10-04): raft-rs (consensus), Timely (dataflow
+progress tracking) and libp2p-kad (overlay routing) are kept together to show the method's generality. libp2p-kad
+has the strongest industrial footprint of the three and a bug story on lookup termination and routing-table
+admission, but its safety properties are local to one node (`../libp2p/survey.md` §3, §6).
+
 **Order.**
 1. **Multi-Paxos spec and its safety proof.** It is the critical path, since it unblocks two case studies.
-2. **noraft,** in parallel. It is cheap, since the Raft spec and proof carry over, and it tests early whether the
-   Raft spec is abstract enough.
+2. **openraft,** in parallel (`../openraft/roadmap.md`). The Raft spec and proof carry over with widenings that
+   raft-rs must still satisfy, so it tests whether the Raft spec is abstract enough. Its first cut is about 11–13
+   weeks (roadmap §4), much more than noraft would have cost; in exchange it has production users (Databend's meta
+   service) and a 2026 run of safety fixes in the code we verify (`survey/round7/consensus.md`).
 3. **Timely phase 1,** in parallel. Settle the overlap question with the ETH group, the boundary and the
    integration route first (§3).
 4. **omnipaxos and the performant Multi-Paxos,** both on the Paxos spec. The performant one is benchmarked
    against Summerset MultiPaxos, with Compartmentalized MultiPaxos as the stretch target.
+5. **libp2p-kad pilot** (`../libp2p/survey.md` §7): the routing-table and lookup spec with its invariants, then
+   the re-injection of PR #4932's pre-fix iterator against the termination invariant. One to two weeks; it decides
+   whether the study's bug story holds.
 
 **Risks and fallbacks.**
-- **Four of five are consensus protocols,** so reviewers may ask whether the method only works for consensus.
-  Timely is the answer. If its phase 1 fails (overlap, or frontier safety cannot be reached), sctp-proto
-  (§4.2) replaces it; it is also not consensus.
+- **Four of six are consensus protocols,** so reviewers may ask whether the method only works for consensus.
+  Timely and libp2p-kad are the answer. If Timely's phase 1 fails (overlap, or frontier safety cannot be
+  reached), sctp-proto (§4.2) replaces it; it is also not consensus.
 - **For the omnipaxos slot, nodedb-raft** is a fallback bug-hunting candidate if its BUSL licence allows
   publishing a port.
+- **noraft** is the fallback for the openraft slot (cheaper, same spec, bug N1 already reproduced; §5b).
 - **Rabia** is the cheaper-proof fallback for direction 3.
 
 **Presentation.** OSDI's page limit does not allow five equally deep case studies. Two are deep, one for each
 kind of value of the method: raft-rs (verifying existing code) and the performant Multi-Paxos (developing
-from a spec). Three are shorter, each making one point: noraft and omnipaxos (bugs found), Timely (beyond
-consensus).
+from a spec). Four are shorter, each making one point: openraft and omnipaxos (bugs found), Timely and libp2p-kad (beyond
+consensus; libp2p-kad also carries the industrial-impact and interoperability points).
 
 ## 1. Criteria (fixed 2026-09-29)
 
@@ -165,7 +177,8 @@ document recommends:
 
 | Candidate | Proof we must write | What we can build on |
 |---|---|---|
-| noraft (§5b) | the Raft proof, widened for noraft's variant | our own machine-checked Raft proof |
+| openraft (`../openraft/roadmap.md`) | the Raft proof, widened (S2–S9) | our own machine-checked Raft proof |
+| noraft (§5b; replaced by openraft 2026-10-05) | the Raft proof, widened for noraft's variant | our own machine-checked Raft proof |
 | omnipaxos (§5b) | Sequence Paxos including trim, snapshots and log synchronisation | the authors' paper proof; their bounded TLA+ |
 | Multi-Paxos (§5c) | Multi-Paxos safety | a TLAPS proof of Multi-Paxos (Chand, Liu, Stoller, FM 2016, arXiv 1606.01387; Stony Brook); Lamport's Paxos invariants |
 | Timely (§4.1) | progress safety, in Verus | the authors' Isabelle proof (ITP 2021) and TLAPS proof (FORTE 2013), to port rather than rediscover; nested scopes are new |
@@ -556,6 +569,17 @@ removed). Commits are the pinned versions the surveys read.
 | iroh-gossip, rust-crdt, differential-dataflow | no | The main value is propagation or convergence, or the core is not a protocol state machine, even though safety forms exist |
 | maghemite (Oxide BGP, BFD, DDM) | keep for the multi-threaded follow-up | Fails only on shape and size; RIB-consistency bugs include #649, seen at a customer site |
 
+### 4.10 rust-libp2p Kademlia (`libp2p-kad`) — added 2026-10-04
+
+Surveyed in `../libp2p/survey.md` against the criteria of §1. In short: sequential core of 5,017 non-test lines
+with the per-connection handler as host (criterion 1 passes); the spec must be written from the Kademlia paper
+and the libp2p document, whose routing and lookup rules are non-normative (criterion 3 partial); the safety
+properties are routing-table admission and eviction, lookup termination and result correctness, and record
+quorum and expiry, all local to one node (criterion 2 partial); 15.2M downloads, used by Forest, fuel-core,
+rust-ipfs and Substrate, though Polkadot's default moved to litep2p in 2503-7 (criterion 5); fixed bugs in the
+termination rule (#4932, #4934) and admission (#1611), several panics, two open issues to explain (criterion 7).
+Alternatives rejected on shape: litep2p's Kademlia (async core) and sigp/discv5. Pilot defined in that document's §7.
+
 ## 5. What rounds 3 and 4 got wrong
 
 The independent survey and its cross-review corrected these; the corrections are applied above.
@@ -690,7 +714,8 @@ searches:
 
 ### Recommendation for this track
 
-1. **noraft first.**
+1. **noraft first.** (Superseded 2026-10-05: openraft takes this slot, §0. noraft stays the fallback, and N1 can
+   still serve as a short example.)
    - **Why:** our Raft spec and safety proof carry over; only the port and instrumentation are new. N1 sits on
      the persistence boundary that A11's certificates model, so the refinement should fail exactly at the
      acknowledgement of an unpersisted entry.

@@ -11,6 +11,12 @@ right above it, carries a `[port, T<n>]` tag (the transformation classes of port
     scripts/port_diff2_lint.py                 # check, exit 1 on unregistered exec changes
     scripts/port_diff2_lint.py --base <rev>    # another baseline
     scripts/port_diff2_lint.py --stats         # the ghost / exec line inventory (audit §10)
+    scripts/port_diff2_lint.py --port openraft # the openraft port (O4; base: O6 first item, 0de40df5)
+
+For openraft the port is seeded (scripts/port_seed_openraft.py), so the lint runs on the regenerated
+files: the O4 instrumentation lives in scripts/port_openraft_o4.py, and an executable rewrite is
+registered by an `[O<n>, T<n>]` tag. The port-own files (the coupling module, the shims, the module
+wiring) and the generated test files are outside the rule.
 
 The classification is syntactic; a line it cannot place is reported, never silently accepted.
 """
@@ -22,16 +28,26 @@ from collections import Counter
 
 BASE = "36c7b17c"  # port(A2 close): the last commit before the A3 instrumentation
 PATH = "src/ports/raftrs"
+# [O4] the openraft port: base, path, the port-own files (no openraft original, or hand-written shims)
+OPENRAFT = {
+    "base": "0de40df5",  # openraft O6 first item: the last commit before the O4 instrumentation
+    "path": "src/ports/openraft",
+    "own_dirs": ("src/ports/openraft/coupling/", "src/ports/openraft/shims/"),
+    "own_files": {"src/ports/openraft/mod.rs"} | {f"src/ports/openraft/{d}/mod.rs" for d in
+                  ("base", "batch", "config", "core", "display_ext", "errors", "raft", "replication", "storage")},
+    "register": re.compile(r"\[(O\d+(-\w+)?,\s*T\d+|T\d+\b)"),
+}
 # The port's own files (no raft-rs original): the coupling layer, the alpha view, the bridge to
 # the composition theorem, the shims, the module wiring, and ([A13]) the read outputs' witnesses.
 # Not subject to the only-add-proof rule.
-PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs", "outputs.rs"}
+PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs", "outputs.rs", "certs.rs",
+            "views.rs", "scope.rs", "couple.rs", "bindings.rs", "scope_gen.rs", "views_gen.rs"}  # [A16] surface/
 # Hand-written replacement modules (diff-1 ledger §4: the proto shell is T2, the error shell is
 # T8/T9): edits there are diff-1 work, registered as a whole.
 WHOLE_FILE_T = {"eraftpb.rs": "T2", "errors.rs": "T8"}
 
 GHOST_CALL = re.compile(
-    r"^\s*(self\.)?(ghost_set|ghost_send|ghost_emit|ghost_set_if|ghost_send_if|ghost_accept_append|"
+    r"^\s*(self\.|self\.state\.|self\.engine\.state\.|self\.engine\.|state\.)?(ghost_[a-z_]+|record_[a-z_]+|ghost_set|ghost_send|ghost_emit|ghost_set_if|ghost_send_if|ghost_accept_append|"
     r"open_recv|open_recv_if|open_tick|close_seg|close_seg_if|settle|reopen_recv_if|"
     r"lemma_[a-z0-9_]+|Self::lemma_[a-z0-9_]+|[A-Za-z_:]*::lemma_[a-z0-9_]+)\s*\(")
 GHOST_START = re.compile(r"^\s*(proof\s*\{|assert\s*\(|assert\s+forall|assert_seqs_equal|reveal|broadcast use)")
@@ -170,7 +186,8 @@ def strip_ghost_args(text):
 def strip_named_return(text):
     """`-> (r: T)` reads as `-> T` (return naming for a contract); trailing `{` dropped."""
     t = re.sub(r"->\s*\((\w+):\s*([^()]*(\([^()]*\))?[^()]*)\)", r"-> \2", text)
-    return t.rstrip().rstrip("{").rstrip()
+    t = re.sub(r"\bfor (\w+) in \w+: ", r"for \1 in ", t)   # [O4] a named for-loop iterator is ghost
+    return t.rstrip().rstrip("{").rstrip(";").rstrip(",").rstrip()
 
 
 def classify_hunk(lines3, regions=frozenset(), state=None):
@@ -304,7 +321,8 @@ def classify_hunk(lines3, regions=frozenset(), state=None):
                 in_contract = False
                 cat = "punct"
         elif re.match(r"^\s*let\s+ghost\b", text) or re.match(r"^\s*ghost\s", text) or re.match(r"^\s*tracked\s", text) \
-                or re.match(r"^\s*[\w.]+\s*=\s*Ghost\(", text) or re.match(r"^\s*\w+:\s*Ghost\(", text) or "Ghost<" in text:
+                or re.match(r"^\s*[\w.]+\s*=\s*Ghost\(", text) or re.match(r"^\s*\w+:\s*Ghost\(", text) or "Ghost<" in text \
+                or re.search(r"\bGhostState\b", text):   # [O4] openraft's ghost-state wrapper (all its fields are Ghost)
             cat = "ghost:let"
             d = (text.count("{") - text.count("}")) + (text.count("(") - text.count(")"))
             if d > 0:
@@ -348,12 +366,28 @@ def classify_hunk(lines3, regions=frozenset(), state=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default=BASE)
+    ap.add_argument("--base", default=None)
+    ap.add_argument("--port", default="raftrs", choices=("raftrs", "openraft"))
     ap.add_argument("--stats", action="store_true")
     ap.add_argument("--show", default="UNREGISTERED", help="which categories to print (substring), or 'none'")
     ap.add_argument("--breakdown", action="store_true", help="split the ghost lines into recording / contract / proof (audit §10)")
     args = ap.parse_args()
-    diff = subprocess.run(["git", "diff", "-U2", args.base, "--", PATH], capture_output=True, text=True, check=True).stdout
+    global REGISTER
+    path = PATH
+    own_dirs, own_files = (), set()
+    if args.port == "openraft":
+        path = OPENRAFT["path"]
+        own_dirs, own_files = OPENRAFT["own_dirs"], OPENRAFT["own_files"]
+        REGISTER = OPENRAFT["register"]
+        args.base = args.base or OPENRAFT["base"]
+    args.base = args.base or BASE
+
+    def port_own(fname):
+        if args.port == "raftrs":
+            return fname.split("/")[-1] in PORT_OWN
+        return fname in own_files or fname.startswith(own_dirs) or "/tests/" in fname or fname.endswith("_test.rs")
+
+    diff = subprocess.run(["git", "diff", "-U2", args.base, "--", path], capture_output=True, text=True, check=True).stdout
     counts = Counter()
     per_file = {}
     flagged = []
@@ -362,10 +396,12 @@ def main():
     file_state = {}
     for fname, lines in hunks(diff):
         base = fname.split("/")[-1]
-        if base in PORT_OWN:
+        if not fname.endswith(".rs"):  # [A16] surface/trusted.txt and the schemas: no code
+            continue
+        if port_own(fname):
             own[fname] += sum(1 for k, _, _ in lines if k == "+")
             continue
-        if base in WHOLE_FILE_T:
+        if args.port == "raftrs" and base in WHOLE_FILE_T:
             n = sum(1 for k, _, _ in lines if k != " ")
             counts[f"exec:whole-file-{WHOLE_FILE_T[base]}"] += n
             per_file.setdefault(fname, Counter())[f"exec:whole-file-{WHOLE_FILE_T[base]}"] += n
@@ -382,7 +418,7 @@ def main():
         rec = con = prf = 0
         for fname, lines in hunks(diff):
             base = fname.split("/")[-1]
-            if base in PORT_OWN or base in WHOLE_FILE_T:
+            if port_own(fname) or (args.port == "raftrs" and base in WHOLE_FILE_T):
                 continue
             regions = region_cache.setdefault(fname, ghost_regions(fname))
             for kind, text, cat in classify_hunk(lines, regions, {}):

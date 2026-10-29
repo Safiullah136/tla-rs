@@ -1,0 +1,178 @@
+//! [O4-8] The request builder of openraft `replication/stream_state.rs` (pinned: third_party/openraft.lock),
+//! lifted into a port-own carrier (as `core/protocol.rs`, TO1). `StreamState::next_request` reads the published
+//! submitted id, the entries, the published accepted io and the published commit, each at an `await` or a channel
+//! borrow, so the core may run between any two reads; it is extracted verbatim by scripts/port_seed_openraft.py
+//! (`LIFTS` in scripts/port_openraft_expansions.py) with `update_sent`. The carrier `StreamProtocol` holds the
+//! `StreamState` fields they touch; the log reader and the backoff consumer stay the host's, behind the host
+//! helpers below, whose contracts are host rows (coupling.md §2.12, §10).
+
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::StorageError;
+use crate::ports::openraft::entry::RaftEntry;
+use crate::ports::openraft::errors::ReplicationClosed;
+use crate::ports::openraft::log_id_range::LogIdRange;
+use crate::ports::openraft::progress::inflight_id::InflightId;
+use crate::ports::openraft::raft::AppendEntriesRequest;
+use crate::ports::openraft::raft_state::IOId;
+use crate::ports::openraft::replication::event_watcher::EventWatcher;
+use crate::ports::openraft::replication::payload::Payload;
+use crate::ports::openraft::replication::replication_context::ReplicationContext;
+use crate::ports::openraft::type_config::alias::EntryOf;
+use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::LogIdOptionExt;
+use vstd::prelude::*;
+
+verus! {
+
+/// The `StreamState` fields the lifted methods touch (`replication/stream_state.rs:33-56`, same names and types; the
+/// log reader and the backoff consumer are the host's).
+pub struct StreamProtocol {
+    pub replication_context: ReplicationContext,
+    pub event_watcher: EventWatcher,
+    pub payload: Option<Payload>,
+    pub inflight_id: Option<InflightId>,
+}
+
+impl StreamProtocol {
+    /// [O4-8] Host: `StreamState::get_log_id_range` (waits on the published submitted id; TO5: called, not awaited).
+    #[verifier::external_body]
+    fn get_log_id_range(&mut self) -> Option<LogIdRange>
+        ensures self.replication_context == old(self).replication_context,
+    {
+        unimplemented!("host: replication/stream_state.rs get_log_id_range")
+    }
+
+    /// [O4-8] Host: `StreamState::read_log_entries` (reads the entries from the log store).
+    #[verifier::external_body]
+    fn read_log_entries(&mut self, log_id_range: LogIdRange) -> (r: Result<(Vec<EntryOf>, LogIdRange), StorageError>)
+        // [K row 53] the log store returns the requested range's entries in order, from right after `prev`
+        ensures self.replication_context == old(self).replication_context,
+            match r {
+            Ok((es, rng)) => rng.prev == log_id_range.prev
+                && (es.len() > 0 ==> <EntryOf as RaftEntry>::log_id_spec(&es@[0]).index == <Option<LogIdOf> as LogIdOptionExt>::next_index_spec(&log_id_range.prev))
+                && crate::ports::openraft::coupling::stream::seg_consecutive(log_id_range.prev, es@),   // [O10-14] consecutively
+            Err(_) => true,
+        },
+    {
+        unimplemented!("host: replication/stream_state.rs read_log_entries")
+    }
+
+    /// [O4-8] Host: `StreamState::backoff_if_enabled`.
+    #[verifier::external_body]
+    fn backoff_if_enabled(&mut self)
+        ensures self.replication_context == old(self).replication_context,
+    {
+        unimplemented!("host: replication/stream_state.rs backoff_if_enabled")
+    }
+}
+
+// The methods of the `impl` below are verbatim from `replication/stream_state.rs`.
+
+impl StreamProtocol {
+    /// Generates the next AppendEntries request from the current log range.
+    ///
+    /// Returns `Ok(None)` when there are no more entries to send.
+    /// After each call, the payload is advanced or cleared according to its completion rule.
+    pub(crate) fn next_request(&mut self) -> (r: Result<Option<AppendEntriesRequest>, ReplicationClosed>)
+        // [O4-8] the request's commit is one the leader of the stream's vote published (coupling.md §2.12)
+        ensures r matches Ok(Some(req)) ==> crate::ports::openraft::coupling::stream::stream_commit_ok(old(self).replication_context.leader_vote.leader_id, req.leader_commit),
+            // [O10-14] IOMatch at the stream, the entries half: every component the follower may read the request as is a
+            // send the leader recorded, at a state of the stream's vote (K row 57 for where the values come from)
+            r matches Ok(Some(req)) ==> exists|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, old(self).replication_context.leader_vote.leader_id, old(self).replication_context.target, req.prev_log_id, req.entries@)
+                && crate::ports::openraft::coupling::stream::stream_sent(e, req.vote, old(self).replication_context.target,
+                    crate::ports::openraft::raft::message::LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),
+    {
+        // An empty range still sends one RPC and is then cleared by `update_sent()`.
+        let Some(log_id_range) = self.get_log_id_range() else {
+            return Ok(None);
+        };
+
+        crate::ports::openraft::shims::tracing::debug!("{}: log_id_range: {}", func_name!(), log_id_range);
+
+        let res = self.read_log_entries(log_id_range);
+        let (entries, sending_range) = match res {
+            Ok(x) => x,
+            Err(sto_err) => {
+                crate::ports::openraft::shims::tracing::error!("{} replication to target={}", sto_err, self.replication_context.target);
+
+                crate::ports::openraft::shims::verus_glue::notify_storage_error(&self.replication_context, sto_err);
+                return Err(ReplicationClosed::new("storage error"));
+            }
+        };
+
+        let accepted_io: IOId = crate::ports::openraft::shims::verus_glue::read_accepted(&self.event_watcher.io_accepted_rx);   // [O4-8, T3]
+        if self.replication_context.leader_changed(&accepted_io) {
+            return Ok(None);
+        }
+
+        self.update_sent(&sending_range);
+
+        let payload: AppendEntriesRequest = AppendEntriesRequest {
+            vote: self.replication_context.leader_vote.clone().into_vote(),
+            prev_log_id: sending_range.prev.clone(),
+            // Marking the commit as seen keeps the pending `committed_rx.changed()` from forcing a
+            // second, entry-less request that carries this same commit. A commit that advances
+            // after this read stays unseen and gets a request of its own.
+            leader_commit: crate::ports::openraft::shims::verus_glue::read_committed(&mut self.event_watcher.committed_rx),   // [O4-8, T3]
+            entries,
+        };
+
+        // [O4-8, finding row 3] the commit read off the channel is one the leader of the stream's vote published: the
+        // channel gives only that some vote's leader published it, and the leader check above read another channel
+        // earlier. F-O1 (findings.md) is a run where it fails: the node led again at a later vote and published there.
+        proof { crate::ports::openraft::shims::verus_glue::finding_row(3, crate::ports::openraft::coupling::stream::stream_commit_ok(self.replication_context.leader_vote.leader_id, payload.leader_commit)); }
+        // [O10-14, K row 57] the entries half: the values came from one state of the stream's leader; that the request's
+        // components are sends it recorded is proved
+        proof {
+            let v = self.replication_context.leader_vote.leader_id;
+            let target = self.replication_context.target;
+            // [K row 57] a stream's request comes from one state of its leader: once the stream at vote `v` has passed its
+            // leader check, some step boundary of this node at `v`, leading, holds the range's `prev` and the entries the
+            // store returned, and the target is another member. Why: the reads happened while the vote stayed `v` (it was
+            // `v` when the core spawned the stream, it is `v` at the check, votes only grow); at one vote a leader's log
+            // only grows (no other leader can cut it); the store returns what the core appended. The row says where the
+            // values come from; that they are recorded sends is `lemma_stream_sent`'s (coupling.md §2.12, §10).
+            crate::ports::openraft::shims::verus_glue::boundary_row(57, exists|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, v, target, payload.prev_log_id, payload.entries@));
+            let e = choose|e: crate::ports::openraft::engine::Engine| #[trigger] crate::ports::openraft::coupling::stream::stream_snapshot(e, v, target, payload.prev_log_id, payload.entries@);
+            let seg = crate::ports::openraft::raft::message::LogSegment { prev_log_id: payload.prev_log_id, entries: payload.entries };
+            assert(payload.vote.leader_id == v);
+            crate::ports::openraft::coupling::stream::lemma_stream_sent(e, payload.vote, target, seg);
+        }
+        if let Some(first) = payload.entries.first() {
+            crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
+                payload.prev_log_id.next_index(),
+                first.index(),
+                "expect AppendEntries prev_log_id({}) to be immediately before the first entry at index {}",
+                payload.prev_log_id.display(),
+                first.index()
+            );
+        }
+
+        let entry_count = payload.entries.len() as u64;
+        self.replication_context.replicate_batch.record(entry_count);
+
+        crate::ports::openraft::shims::tracing::debug!("next_request: AppendEntries: {}", payload);
+
+        self.backoff_if_enabled();
+
+        Ok(Some(payload))
+    }
+
+    /// Advances the payload after generating a request through `sent`.
+    ///
+    /// Clears the payload when its completion rule is satisfied.
+    fn update_sent(&mut self, sent: &LogIdRange)
+        ensures self.replication_context == old(self).replication_context, self.event_watcher == old(self).event_watcher,   // [O4-8]
+    {
+        let sent_last = sent.last.clone();
+
+        let Some(payload) = self.payload.take() else {
+            return;
+        };
+
+        self.payload = payload.update_sent(sent_last);
+    }
+
+}
+
+} // verus!

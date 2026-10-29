@@ -58,19 +58,30 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | other | T9 | one-off rewrites (`mem::take` ×5, `Option` combinators) | 5 | 0 | recorded item by item |
 | T9-import | | import re-anchoring: `crate::` → `crate::ports::timely::`, and the modules / crates the port does not carry → `shims::` | — | 55 lines (table in §4) | none |
 | external derives | T9-derive | `#[derive(Serialize, Deserialize, Columnar)]` and `#[columnar(..)]` dropped: proc-macro derives of external crates, which no shim can supply; the marker traits exist in `shims::serde` / `shims::columnar` so the `use` lines stay | 22 `Serialize` / `Deserialize` hits, 4 `Columnar` | 10 derive lists edited, 1 attribute dropped | none: the derives generate serialization code the progress module itself never calls (the `Bincode` wrapper is the wire format; the port's transport is the fork's) |
-| SmallVec | T10 | `SmallVec<[T; N]>` → `shims::smallvec::SmallVec<A>`, a `Vec<A::Item>` behind SmallVec's name, constructors (`new`, `with_capacity`, `from_buf`) and the methods used (`drain` returning a `smallvec::Drain`, `into_vec`, `IntoIterator`, `From<&[T]>`, the comparison / hash traits); the rest through `Deref<Target = Vec<_>>` | 18 sites (`change_batch.rs` 6, `frontier.rs` 6, `stamp.rs` 6) | 0 lines of ported code changed (shim) | the inline storage for ≤ N elements is lost: one heap allocation per non-empty `Antichain` / `Stamp` / `ChangeBatch` (N = 1, 1, 2). Measured in §6; raft-rs's T5 (a `Vec` for a stack array) cost tens of nanoseconds |
+| SmallVec | T10 | `SmallVec<[T; N]>` → `shims::smallvec::SmallVec<A>`, a `Vec<A::Item>` behind SmallVec's name, constructors (`new`, `with_capacity`, `from_buf`) and the methods used (`drain` returning a `smallvec::Drain`, `into_vec`, `IntoIterator`, `From<&[T]>`, the comparison / hash traits); the rest through `Deref<Target = Vec<_>>` | 18 sites (`change_batch.rs` 6, `frontier.rs` 6, `stamp.rs` 6) | 0 lines of ported code changed (shim) | the inline storage for ≤ N elements is lost: one heap allocation per non-empty `Antichain` / `Stamp` / `ChangeBatch` (N = 1, 1, 2). Measured in §6; raft-rs's T5 (a `Vec` for a stack array) cost tens of nanoseconds **Revised 2026-10-09 (P-2 fix, §6.4):** the shim holds up to two elements inline (`Repr::{Empty, One, Two, Heap}`), its `Deref` target is the slice; the interface and the view are unchanged |
 | columnar | T11 | `columnar::{Vecs, Index, Len}` reimplemented in `shims::columnar` **with columnar's own layout** (`values` back to back, `bounds` the end offsets; `Slice<&TC>` for `get`, `IterOwn` for `into_index_iter`), so the tracker's four tables keep their shape and the indexing code its cost | 21 sites (`reachability.rs` 13, `mod.rs` 4, `operate.rs` 2, `stamp.rs` 2) | 0 lines of ported code changed (shim) | equivalent: the same data layout and the same index arithmetic, without the generic `Columnar` machinery |
 | worklist heap | T12 | `BinaryHeap<Reverse<_>>` → a port-owned heap with a specification | 7 sites (`subgraph.rs` 4, `reachability.rs` 3) | 0 (D2) | the worklist is `propagate_all`'s hot loop; measured when it lands |
 | child interface | T13 | `Rc<RefCell<SharedProgress<T>>>` between a `Subgraph` and its children, and `Box<dyn Schedule>` / `Box<dyn Operate>` → a trusted child interface with the operator contract (G5) as its specification | 22 `Rc<RefCell` / `borrow` sites, 8 `dyn` | 0 (D2/D3; at D1 the originals compile as external code) | none: the same objects, behind a trait |
 | peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
 | types Verus cannot see as `Clone` | T15 | `()` → `Root` as the root timestamp; `Duration` timestamp impls external; no tuple `Timestamp` impl | 3 impl groups | D2 (2026-10-04) | the same values and orders; §4.3 |
 | a generic `.clone()` the spec needs | T16 | `t.clone()` on a `T: Clone` whose result a proof must name → `shims::ghost::clone_of(&t)` (the same call inside; trusted: the clone is the value, G10). Verus's `Clone` has no contract for a generic `T` | 3 sites (`MutableAntichain::rebuild` ×2, `from_elem`) | D3 (2026-10-04) | the same call, `#[inline]`; §4.4 |
-| `summarize_outputs` and `BinaryRuns` into `verus!` | T19 | the construction-time summary computation (trusted since D2) moved inside `verus!` and specified: the builder is passed instead of its two tables (the spec reads its shape); iterator chains → index loops (T3); the two pre-sorted reverse indexes (`binary_search_by_key` on the reverse-edge list, `partition_point` + `take_while` on the reverse-internal list) → a linear scan of the reverse-edge list and a direct scan of the connectivity rows (the same proposals, O(n) per visit instead of O(log n), at construction); `drain(..).peekable()` → an index loop over the sorted proposals; `mem::take` → a swap; `.clone()` → `clone_of`, `Default::default()` → `zero_of` (G10); `results.last_mut()` → an index; `into_iter().map(freeze).collect()` → a loop; the reverse-edge scan stops through its condition (`idx < nr && found.is_none()`) instead of a `break` (completeness needs a miss to have seen every entry) | 1 function (`summarize_outputs`), ~250 lines | D4 (2026-10-05) | same rounds, same proposals, same merges; §4.5 |
+| `summarize_outputs` and `BinaryRuns` into `verus!` | T19 | the construction-time summary computation (trusted since D2) moved inside `verus!` and specified: the builder is passed instead of its two tables (the spec reads its shape); iterator chains → index loops (T3); the two pre-sorted reverse indexes (`binary_search_by_key` on the reverse-edge list, `partition_point` + `take_while` on the reverse-internal list) → at D4 a linear scan of the reverse-edge list and a direct scan of the connectivity rows (O(n) per visit: quadratic in a scope's ports, finding P-1, §6.4); **since 2026-10-07 (P-1 fix)** two arrays indexed by location built once (`src_of[n][p]`, the source of the edge into `Target(n, p)`; `rev_conn[n][q]`, the `(input, entry)` pairs naming output `q`, in input-then-entry order), each lookup O(1), the same proposals in the same order; `drain(..).peekable()` → an index loop over the sorted proposals; `mem::take` → a swap; `.clone()` → `clone_of`, `Default::default()` → `zero_of` (G10); `results.last_mut()` → an index; `into_iter().map(freeze).collect()` → a loop; (at D4) the reverse-edge scan stopped through its condition instead of a `break`, the index lookup has none | 1 function (`summarize_outputs`), ~250 lines | D4 (2026-10-05) | same rounds, same proposals, same merges; §4.5 |
 | `BinaryRuns` (the sorted-runs map) | T20 | kept as is, its three methods trusted under a map contract (`position` finds a present key or none, `insert_batch` adds the batch, `into_sorted` is a permutation); `get_mut` → `position` + an index into `entries`, since a `&mut` return cannot carry the contract | 3 methods | D4 (2026-10-05) | the run structure is the structure's own invariant; the proof never needs the keys distinct (`freeze` merges duplicates anyway) |
 | `Antichain::insert` / `insert_ref` | T21 | `self.elements.iter().any(|x| x.less_equal(&element))` → the helper loop `any_less_equal`; `retain(|x| !element.less_equal(x))` → the shim's `retain_not_above` (the same call, specified); `element.clone()` → `clone_of` | 2 methods | D4 (2026-10-05) | the same tests; the methods now carry their contract (what `summarize_outputs` and `freeze` need) |
 | `PortConnectivityBuilder::freeze` | T22 | the consuming `for` → an index loop with swaps; `last_mut()` → an index; `for element in summary.drain()` → an index loop over `elements()` with `clone_of`; `TS: Clone` added to the bound (every summary type is `Clone`) | 1 method | D4 (2026-10-05) | the same merge; contract `conn_refines` (nothing invented, nothing lost up to domination) |
 | `Builder::is_acyclic` into `verus!` | T23 | the zero-cycle check (a trusted diagnostic since D2) inside `verus!` with a contract: `true` means no cycle of zero summaries in the builder's graph (`no_zero_path`); iterator chains → index loops (T3); the `index_of` closure → the method `index_of`; `vec![0; n]` → pushes; `Location::from` → `new_target`; `summary == &Default::default()` → the shim `is_zero` (G10); `iter().filter(..).count()` → a loop; `while let Some(..) = pop()` → `while len > 0` with `pop().unwrap()`; the two `+= 1` → `checked_add`, and an in-degree that would overflow a `usize` answers `false` (the original panics in debug builds, wraps in release) | 1 function, ~90 lines | G1 (2026-10-05) | the same counts in the same order, the same answer; §4.7 |
 | `Builder::build` gated | T24 | verified (trusted at D2): a graph that fails the check is refused (`refuse_zero_cycle`, a trusted diverging function that prints the original's two lines and aborts) where the original printed and proceeded; the tracker's ghost `acyclic` flag is set after the check and tied to the graph by `Tracker::wf` (`acyclic_flag_ok`: opaque, a function of the tables, so every method keeps it for free) | 1 function | G1 (2026-10-05) | the port's one behavioural change: a refusal instead of a warning (roadmap G1); §4.7 |
+| `implement_refines_empty!` written out | T25 | the macro's twelve `Refines<Root>` impls (integers) written out per type, each with the trait's new `spec fn spec_to_outer` (a `macro_rules!` body cannot carry a `spec fn`, as for the integer timestamps at D3); `Duration`'s instance stays out (T15) | 1 macro, 12 impls | D7 (2026-10-07) | the same impls; §4.10 |
+| `MutableAntichainFilter` supertrait | T26 | the trait gains `: Iterator<Item = (T, i64)> + Sized`, so `filter_through`'s contract can carry `update_iter`'s (the updates gain the filtered entries); the only impl is the blanket one over exactly such iterators | 1 trait header | D7 (2026-10-07) | no use changes; §4.10 |
+| `Refines` bound on the scope's spec block and `build` | T27 | the port's own `impl Subgraph` block (its specs, proofs and the trusted `assemble`) and `SubgraphBuilder::build` carry `TInner: Refines<TOuter>`, as the original's method block does: the scope's invariant speaks of `to_outer` | 1 impl header, 1 signature | D7 (2026-10-07) | every caller builds a child scope, whose timestamp refines its parent's; §4.10 |
+| `allocate_from` split | T28 | the call `summarize_outputs(&builder)` made in a verified `allocate_from`, the rest of the constructor (the iterator chains) the trusted `allocate_with`, which receives the table and states how it distributes the rows (a child's port gets its row flattened into the output tables, a scope input its row as the scope summary's); `build_tracker` returns the resulting ghost flag, `build` hands it to `assemble` | 1 function split, 1 call moved | D7 (2026-10-07) | the same call, the same order (the summaries were computed first in the original too); §4.11 |
+| `implement_timestamp!` written out | T29 | the macro's twelve `Timestamp` impls (integers) written out per type, each with the trait's new `spec fn spec_minimum` (a `macro_rules!` body cannot carry it); `minimum` gains `ensures r == spec_minimum()`; `Refines` gains `spec_to_inner` / `spec_summarize` / `obeys_refines_spec` (the identity and `Product` obey, the integers refining `Root` do not claim to) | 1 macro, 12 impls | D7 (2026-10-07) | the same impls; the `Refines` laws (`outview::refines_laws`) proved for the identity and `Product` |
+| the dataflow-construction surface and the D6 crates as shims | T30 | timely's `Scope` / `OperatorSlot` / `Stream` / pacts (`shims::dataflow`, the methods `builder_raw` calls, every body failing: not run in the crate), the `timely_container` crate copied whole (`shims::container`), the message encoding's crates (`shims::bytes` / `byteorder` / `bincode`, signatures only), `Bytesable`; the port's own module files for `dataflow/`, `dataflow/operators/`, `dataflow/operators/generic/` (the original's minus the operator library) and the not-ported `channels/pact.rs` (a re-export) | 4 module files, 6 shim modules | D6 (2026-10-07) | none on the ported code; §4.13 |
+| `Capability` declared inside `verus!` | T31 | the struct opaque (`external_body`) inside `verus!`, its `PartialOrder` impl inside `verus!` with the D3 trait's spec members (claiming nothing: `obeys_order_spec` false) and the default `less_than` copied in (T3) | 1 struct, 1 impl | D6 (2026-10-07) | the same order; §4.13 |
+| the push counter verified: its cell, its traits, its temporaries | T32 | `pushers::Counter`'s `Rc<RefCell<ChangeBatch<T>>>` as `shims::sharing::CountCell` (InvCell semantics: a ghost `pending` component and the invariant `count_inv`, a guard per borrow, `release` the guard's drop made explicit), constructed by `CountCell::from_batch(ChangeBatch::new())`; `produced()` outside `verus!` (`RefCell` in its signature); in `push`: the loop's iterator named, `update`'s two arguments named, the gate's temporary borrow named and `a \|\| { b }` written `if a { true } else { b }` (Verus rejects ghost code in that block); `Message` declared inside `verus!`; `Push` and `Accountable` inside `verus!` (`Accountable` gains `spec_record_count` and `record_count` ensures `r >= 0`); `Stamp::iter` states its iterator | 1 struct field, 1 constructor, 1 method moved, 5 temporaries / rewrites in `push`, 1 struct and 2 traits declared in `verus!` | D6 (2026-10-07) | the same calls in the same order; §4.15 |
+| `Stamp::map_into` / `map_pointwise` take `F: Fn` | T33 | `impl FnMut(&T) -> _` → a type parameter `F: Fn(&T) -> _`: Verus re-reads an `FnMut` closure's state after every call, so a contract about the images (`logic.ensures`) is stable only for `Fn`. Every caller in timely passes a pure closure (`feedback.rs:134`, `enterleave.rs:171`, `enterleave.rs:200`, `tests/stamps.rs`) | 2 signatures | D6 (2026-10-07) | none: no caller is rejected; §4.16 |
+| `compact`'s in-place writes as `set_delta` | T34 | `self.updates[k].1 = d` (an `IndexMut` through `DerefMut` to the `Vec`) → `self.updates.set_delta(k, d)`: the inline `SmallVec` derefs to a slice only (P-2); the sum is computed into a local first | 2 statements (`change_batch.rs`) | P-2 (2026-10-09) | the same writes; §6.4 |
+| `extract_progress` carries the scope's log | T35 | `fn extract_progress(&self, pointstamps, temp_active)` → the same plus two ghost arguments (`Ghost(shape)`, `Ghost(log0)`) and a ghost result (`Ghost<Seq<Entry>>`): the R5 hook records one `RecvCap` mark per consumed message in the log the caller passes in and takes back (`activate_child`, `inject_initial`). Ghost only: the exec body is unchanged, the signature erases to the original's | 2026-10-16 (R5b) |
 | `initialize`'s injection loop | T18 | `for child in self.children.iter_mut() { child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active); }` → the method `inject_initial` (an index loop inside `verus!`), which also starts the ghost log (G15) | 1 site (`initialize`) | D4 (2026-10-05) | the same loop; `initialize` stays plain Rust (T13) and calls it; §4.5 |
 | the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
@@ -98,7 +109,8 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 |---|---|---|
 | `progress/{mod,timestamp,stamp,operate,broadcast,change_batch,frontier,reachability,subgraph}.rs` | 3,981 | ported, file by file |
 | `order.rs` (`PartialOrder`, `TotalOrder`, `Product`, tuple orders) | 263 | ported (the progress module's bounds); its `columnation` region impls compile against a shim and are unused |
-| `dataflow/operators/capability.rs`, `generic/builder_{raw,rc}.rs`, `channels/{pushers,pullers}/counter.rs` | 1,353 | **not at D1**: the capability discipline (the operator side of G5) is D6's |
+| `dataflow/operators/capability.rs`, `generic/{builder_raw,builder_rc,handles,operator_info}.rs`, `channels/mod.rs`, `channels/{pushers,pullers}/{mod,counter}.rs`, `channels/pushers/{progress,tee,exchange}.rs` | 2,242 | **D6 (2026-10-07)**: ported, seeded verbatim (§4.13); the capability discipline (the operator side of G5) |
+| `dataflow/{scope,stream}.rs`, `channels/pact.rs`, `operators/generic/operator.rs`, `operators/{core,vec}/` | — | **shims** at D6 (T30): construction surface only; the operator library is not ported |
 | `logging.rs`, `logging_core`, `communication/`, `scheduling/`, `worker.rs` | — | **shims** (`shims.rs`, 941 lines): mechanisms under contract, §3.2 |
 | `columnar`, `columnation`, `smallvec`, `serde`, `itertools`, `timely_container`, `timely_logging` | — | **shims** (`shims.rs`) |
 | `*/tests`, doc tests | — | `cfg(test)` modules are carried verbatim inside the files but not compiled; doc tests are not carried |
@@ -109,7 +121,7 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 |---|---|---|---|
 | `shims::columnar` | `columnar::{Vecs, Slice, Index, Len, IterOwn, Columnar}` | the same layout and index arithmetic as columnar 0.13.2; **D2: `Vecs` inside `verus!`** with specs for the two nestings the tracker uses (`wf`: monotone offsets inside `values`; `spec_len` / `spec_ports` / `spec_entries`) and the verified readers `get1` / `get2` (bounds-checked index arithmetic). The `Index` / `Len` / `Slice` / `IterOwn` machinery that builds the lists stays outside, used by the trusted constructor only | a data structure of the port (T11) |
 | `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element — **D3**: a maximum by the element type's `cmp_spec`, i.e. for `Reverse<X>` a minimum of `X`, the worklist's minimality guard); `Reverse` as a plain struct Verus can see (its `Ord` outside; **D3**: its `Eq` / `Ord` spec impls reverse the inner order); `Once` (the one-element iterator; **D3**: obeys vstd's iterator laws, `remaining` = the item then nothing, so `update_iter(once(x))` has its contract); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call; the heap's maximum and `Reverse`'s order are std's documented behaviour |
-| `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by` (a permutation), `sort_by_first_key` (D3: `sort_unstable_by(|x, y| x.0.cmp(&y.0))` with its order stated: a permutation, sorted by `Ord`'s `cmp_spec` when the key type obeys it), `retain_nonzero` (D3: `retain(|x| x.1 != 0)` = `filter(nonzero_delta())`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) |
+| `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by` (a permutation), `sort_by_first_key` (D3: `sort_unstable_by(|x, y| x.0.cmp(&y.0))` with its order stated: a permutation, sorted by `Ord`'s `cmp_spec` when the key type obeys it), `retain_nonzero` (D3: `retain(|x| x.1 != 0)` = `filter(nonzero_delta())`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) **Since 2026-10-09 (P-2):** inline storage for up to two elements in a safe enum (`One(T)`, `Two([T; 2])`, `Heap(Vec<T>)`), `Deref` to the slice through `slice::from_ref` / the array's slice; verified now: `new`, `with_capacity`, `len`, `is_empty`, `as_slice`, `deref`, `push`, `clear`, `reserve`, `insert`, `pop`, `into_vec`, `from_vec`, `set_delta`, `extend`, `clone`; trusted as before (same contracts, bodies over the enum with inline fast paths): `drain` / `Drain::next`, `IntoIter`, `sort*`, `retain*`, `partition_point`, `from_slice`, `from_buf`; new trusted facts: `split2` (a slice pattern, one line) and two std specifications (`slice::from_ref`, `Vec::from([T; N])`) |
 | `shims::ghost` | — | **D3**: `ExactFlag`, a `Ghost<bool>` wrapped so a struct keeping it keeps its derives (`Debug` prints nothing, `==` is true; erased at runtime): `ChangeBatch`'s sticky "every accumulation was within `i64`" flag; `clone_of` (T16); **G1**: `is_zero` (`summary == &Default::default()`, T23) | `ExactFlag` is ghost (no trust); `clone_of` and `is_zero` are G10 (trusted: a timestamp's clone is the value; the default is the zero summary and `==` is equality on the summary types the port runs with) |
 | `Tracker::allocate_from` (trusted constructor, `reachability.rs`) | the original's constructor | builds the four nested tables and the per-operator antichains by iterator chains; **D3**: its postcondition states `refines` with a one-configuration trace, `exact`, `guarded`, and (the constructors' contract) `tables_of`: the shape is the builder's, each `nodes` row is the input's connectivity flattened in order (`conn_flat`, what the `flat_map` builds), each `edges` row is the output's target list; `Builder::build` passes the same contract on | **G11**: the initial configuration (empty antichains, empty worklist) is the spec's `init_config`; the tables are duplicate-free (the builder's antichains, one stream per input) and the shape indexable (`structural`); the tables are the builder's |
 | `shims::num` | — | `wrapping_add_i64` / `wrapping_neg_i64`: `i64::wrapping_add` / `wrapping_neg` with the contract "the result when it fits"; `CheckedAdd` (`checked_add` per integer type) | T8 (D2): the accumulations the original does with `+=` / `-x` on deltas; see §4.3 |
@@ -157,6 +169,9 @@ Every rewrite is on a `use` line, a path inside a type or expression (`crate::�
 `columnar::Vecs`), or a `#[derive]` list. No statement of the original changed.
 
 ### 4.2 The port's own files (no counterpart in the original)
+
+> Since A16 (2026-10-17) the audit surface `src/ports/timely/surface/` is port-own too: `views.rs`, `views_gen.rs`,
+> `scope.rs`, `scope_gen.rs`, `couple.rs`, `bindings.rs`, `view_schema.json`, `gate_schema.json`, `trusted.txt` (§4.17).
 
 | File | Lines | Role |
 |---|---|---|
@@ -736,7 +751,7 @@ at the call site.
 
 ### 4.5 D4: the composition (started 2026-10-05)
 
-`src/ports/timely/compose.rs` (port-owned, no original). The composition theorem for `N` workers,
+`src/ports/timely/compose.rs` (port-owned, no original; since R7, 2026-10-16, `src/protocol/Timely/ghost_log_compose.rs` on the protocol side, with `glog.rs` the port's bridge). The composition theorem for `N` workers,
 in the shape of raft-rs's (`../raftrs/composition.md`): certificates in, a schedule in, a spec
 behavior out.
 
@@ -1033,6 +1048,337 @@ generalised (next). `compose.rs` meanwhile instantiates the flat case: `local_ru
 No executable line changed (one local copy of `self.inputs` for the ghost branch). refine 88,
 compose 38, subgraph 50 items.
 
+### 4.9 D7 step 1, the composition over the nested model (2026-10-07)
+
+`compose.rs` now states the D4 composition over the nested model, so the worker logs of §4.8 meet the
+spec half's theorem. The inputs gain the scope's external classes (`Comp.e`, `Subgraph::ext`) and a
+third global event, `Deliver { p, x }` (the parent's record put on `p`'s scope input, the spec's
+`next_deliver`). The replayed view `glob_at` adds a received message's inner part and an accepted
+`d` whole; `pool_at` adds a delivered record. The hypotheses:
+
+- `certs_ok`: `local_run` over `e`; `e.wf(cri_po(g))`; no initial capability at an external
+  pointstamp.
+- `legal_performop` (G5) gains the scope guards of `next_performop_ext`: nothing minted at a scope
+  input, nothing dropped at a scope output.
+- `sched_ok`: an `Accept { d }` meets `accept_ok` (the guards and the environment premise of
+  `next_accept`, stated against the replayed configuration); a `RecvCap` takes nothing at a scope
+  output; a `Deliver` meets `deliver_ok` (at a scope input, dominated by every worker's view).
+
+`theorem_compose` derives `c_behavior_ext(g, e, ·)`, and `theorem_compose_safety` derives
+`safe_combined_ext` (every record not at a scope output) through `theorem_combined_safe_ext`.
+`theorem_frontier_output` takes the record off the scope outputs. The D4 statement is the corollary
+`theorem_compose_safety_flat` (`e == no_ext`, a root scope). Two new step lemmas cover `Accept` and
+`Deliver`. The `RecvUpd` step no longer needs the canonical-message argument of §4.8, since the
+nested model applies the inner part itself. compose: 42 items.
+
+**The instance lemma.** `refine::lemma_ext_of_wf` proves `Ext::wf` for `ext_of(shape)` over
+`dataflow_of_parts(shape, nodes, edges)` when node 0's rows in the tracker's tables are empty
+(`node0_rows_empty`). With node 0 blank, no summary leaves a node-0 target and none enters a node-0
+source (`lemma_node0_no_summary`), so every path from a scope output and every path into a scope
+input is empty (`lemma_no_path_from_n0_target`, `lemma_no_path_into_n0_source`). `build_tracker`
+now ensures `node0_rows_empty` for the tracker it builds, from the builder's empty node-0
+connectivity and `tables_of`. `Subgraph::wf` carries it, with the location-count bound of G14, and
+`Subgraph::lemma_scope_ext_wf` hands `certs_ok` the clause. `assemble` stays the trusted
+constructor (G13); the new wf clause is what `build_tracker` verifies for the tracker it hands
+over, as with G1's flag. refine +5 items, subgraph 51.
+
+**What is still a hypothesis** (roadmap §3.2, G16 and G17):
+
+- The environment premises (`accept_ok`'s domination clause, `deliver_ok`): step 3 discharges them
+  from the parent's safety at the scope's input.
+- `accept_ok`'s guards: `d` lies at child 0's sources (a port fact: `accept_frontier` updates only
+  `Source(0, i)`, not yet carried by the certificate), the view only advances and stays
+  non-negative (the parent's frontier is a frontier).
+- The scope guards on `PerformOp` / `RecvCap` and the empty initial capabilities at child 0: how the
+  scope is wired (inner operators' ports are not node 0's, a harvest drops at the input and mints at
+  the edges' targets, child 0 is `PerOperatorState::empty`). They sit beside G5 and G15.
+
+No executable line changed.
+
+### 4.10 D7 step 2, part 1: the scope's output report (2026-10-07)
+
+Roadmap §3.3.3 restates step 2: a scope is a non-local child of its parent, so what it owes the
+parent is a safe output report (`internals`), not a `PerformOp` of the parent's exchange. This part
+proves the report safe at the scope, under one premise still open (the table's completeness, below).
+
+**The model half** (`protocol/Timely/scope_out.rs`, 1 item). `lemma_scope_out`: for a worker of a
+reachable nested configuration, a record `(l, u)` not at a scope output and a path of summary `s` from
+`l` to output `o`, a complete table `sum_to` gives a pointstamp frontier element `u2` of the worker at
+some location `l2` (not a scope output) and a listed summary `s2` from `l2` to `o` with
+`results_in(u2, s2) ≤ results_in(u, s)`. The proof is the vacancy chain (a positive view entry below
+the record), the frontier below it, and the table's completeness on the path through it.
+
+**The table** (`outputs.rs`). `table_complete` now covers every location that is not a scope output:
+the children's ports and, new, the scope's inputs (node 0's sources). The closure argument already
+walked an edge from any source, node 0's included; only node 0's targets (the outputs) are left out.
+
+**A fact the code fixes.** `allocate_from` puts a scope input's row of `summarize_outputs`'s table into
+the scope summary it hands to the parent (`builder_summary`), not into the tracker's `output_changes`
+tables. So the scope's `internals` deliberately do not cover the pointstamps at its own inputs (the
+parent's frontier there): the parent covers those through its own frontier and the scope's summary.
+The scope's table, as the theorem reads it (`Subgraph::sum_to_scope`), is the tracker's rows for the
+children's ports and the scope summary's rows for the inputs.
+
+**The tracker's output side** (`outview.rs`, 22 items; `reachability.rs`). `out_view(tr, o)`: the
+images, at output `o`, of every location's pointstamp frontier under its table entries.
+`outs_since(a, b)`: from `a` to `b` each output's pending batch grew by the change of the output
+view (pointwise counts). `drain_target_changes` / `drain_source_changes` establish it run by run (the
+inner loop over a location's table entries accounts each `output_changes[o].update`; a `None` from
+`results_in` clears `exact`, G3); `propagate_worklist` moves no pointstamp (the spec's propagation
+keeps `pts`); `propagate_all` composes them. `drain_output_at` hands a batch out whole and leaves it
+empty. `Tracker::same_view` now includes the output batches and the tables, so every frame that keeps
+the view keeps the output side.
+
+**The scope's side** (`subgraph.rs`). `Refines` gains `spec_to_outer` (T25 for the integer instances);
+`ToOuter` yields the drained entries mapped by it (a real iterator spec, prophetic, over the drain's);
+`filter_through` carries `update_iter`'s contract (T26). `out_pending`: each output capability plus
+the tracker's output batch is the output view's image under `to_outer`; `scope_out_ok` (in `logs`):
+between calls the batches are empty, so each capability is that image. `propagate_pointstamps` keeps
+it: the propagation moves the batches in step with the view (`lemma_out_propagate`), and the internals
+loop moves each batch into its capability (`lemma_out_drain_step`). The flags (`out_flags`): lawful
+types at both levels, the tracker exact with exact output batches, the capabilities' accumulations
+exact. `assemble` (G13) now also delivers `scope_out_ok` for the fresh scope (empty batches,
+fresh capabilities, no pointstamps).
+
+**The theorem** (`Subgraph::lemma_scope_output`). For a worker whose view's `pts` is the tracker's
+(after its `Propagate`), any reachable nested configuration, any record not at a scope output and any
+path of summary `s` from it to output `o`: either the scope's output capability at `o` has a frontier
+element at or below `to_outer(results_in(u, s))`, or a pointstamp at a scope input with a
+scope-summary row to `o` lands at or below `results_in(u, s)`. Premises: `out_flags`, `to_outer`
+monotone (`to_outer_mono`), and `scope_tables_complete` (the scope's table complete for its graph).
+
+**Open in step 2.** (1) `scope_tables_complete` is a premise: it follows from `summarize_outputs`'s
+completeness (§4.5) once `allocate_from`'s distribution of the rows is stated (today the whole
+constructor is trusted, G11), the next part; it needs the table's rows to have distinct locations
+(`allocate_from` distributes them last-write-wins), which the grouping of `summarize_outputs`'s sorted
+entries gives once `into_sorted`'s contract states the sort. (2) The T-E1 / T-E2 reruns against the
+theorem. (3) Lifting `outputs == 0` from the gate. Done here: `to_outer_mono` for a timestamp refining
+itself, `u32` / `u64` / `usize` refining `Root`, and `Product`'s outer projection (`outview.rs`).
+Verbatim after this part: 77.8% (T25 writes a macro out, T26 and T27 are headers).
+
+### 4.11 D7 step 2, part 2: the table's completeness carried to the scope (2026-10-07)
+
+Part 1 took the scope's table as complete. It now follows from what §4.5 proved, through a chain
+whose only trusted link is the distribution of rows.
+
+- **One row per location.** `allocate_from` distributes the rows last-write-wins, so the table must
+  have one row per location. `summarize_outputs` now ensures it: `into_sorted`'s trusted contract states
+  the sort (by `(location, output)`), a location's entries are then contiguous
+  (`lemma_sorted_contiguous`: lexicographic order and antisymmetry suffice), and the grouping loop keeps
+  `rows_locs_ok` (opaque, two step lemmas).
+- **The split (T28).** `allocate_from` is verified: it calls `summarize_outputs` and passes the table
+  and its exactness flag to the trusted `allocate_with`, whose contract is `rows_dist` (a child's port
+  gets its row flattened, a scope input its row in the scope summary) plus the flag recorded in the
+  tracker (`tables_exact`). `lemma_tables_complete` turns `table_complete` + one row per location +
+  `rows_dist` into the scope table's completeness (`sum_complete` over `sum_to_parts`).
+- **To the scope.** `Builder::build` and `build_tracker` carry it as `tables_ok_parts(flag, ..)`, flag =
+  laws ∧ `single_source` (G14) ∧ `summarize_outputs` exact (G3); node 0 is blank by construction.
+  `assemble` stores the flag (`Subgraph::spec_tables_ok`), and `Subgraph::wf` ties it to the fixed
+  parts (opaque, so every method keeps it, as G1's flag). `lemma_scope_output`'s premise is now the
+  flag, not the table's completeness.
+- **An empty dataflow.** `summarize_outputs` required at least one location (`shape_bounds`), but an
+  empty dataflow has none and the original runs it there too. The bound moved to the one lemma that
+  needs it (`lemma_builder_dataflow_wf`, the graph's `wf`); its call sites hold a location
+  (`lemma_builder_dataflow_wf_at`).
+
+**T-E1 / T-E2, rerun (2026-10-07).** The same injections as in §4.5 fail the same obligations inside
+`summarize_outputs` (T-E1: `combined == ops[m].spec_followed_by(&summary)`; T-E2: the provenance
+precondition of `lemma_insert_provenance`); `allocate_from` still verifies, since it is checked against
+the contract, not the body. What changed is where the contract sits: it is now the first link of the
+verified chain that ends in `lemma_scope_output`, so a scope built by the buggy code can no longer
+obtain the table flag, and the safety of its output report (what the parent reads) is no longer
+established. That is a refinement finding at the scope's boundary: the bug breaks a fact the scope's
+report to its parent needs. The paper's stronger claim (the parent's frontier is wrong) waits for step
+3, which composes the two levels.
+
+**The gate lifted.** `gate()` no longer requires `outputs == 0`: a scope's output pointstamps are the
+external `tgt` class, reported (`[YYY]`) and never applied, which the drain invariant already handled
+for both classes. The subgraph proofs pass unchanged (56 items). The gate keeps "every child local"
+(a nested child of the scope is step 3).
+
+**What is trusted on this path.** `allocate_with`'s distribution (`rows_dist`, G11, the same kind of
+claim as `tables_of` for the connectivity), `into_sorted`'s sort (T20), `build` passing
+`build_tracker`'s flag to `assemble` and `assemble` storing it (G13). Hypotheses: `single_source` (G14),
+the summaries' exactness (G3).
+
+### 4.12 D7 step 3 under route B: the interface, the nested harness, T-E3 (2026-10-07)
+
+Route B (user, 2026-10-07): step 3 is stated assume-guarantee, with the two premises that tie the
+levels together kept as explicit interface premises; the joint behavior that would discharge them
+(3b proper, roadmap §3.3.5) is deferred. What is proved, per level:
+
+| Level | Theorem | Premise left open (the interface) | What would discharge it (route A) |
+|---|---|---|---|
+| the scope (inner) | `compose::theorem_compose_safety`: the scope's workers' logs, under `certs_ok` / `sched_ok` / `fifo`, form a `c_behavior_ext` and every state is `safe_combined_ext` | **G16**, inside `sched_ok`: `accept_ok` (an accepted frontier change lies at the scope inputs, advances, keeps the view non-negative, dominates every input record the worker has not seen consumed) and `deliver_ok` (a record delivered at a scope input is dominated by every worker's view) | the parent's `safe_combined` at `Target(c, i)`, through `to_inner`, and the told frontier's monotonicity, under the coupling "worker `q`'s inner view at the inputs is `to_inner` of `q`'s told frontier as of its last accept" |
+| the scope's report | `Subgraph::lemma_scope_output`: every inner record not at a scope output is covered by the reported output capabilities or by a scope-input pointstamp through the scope summary | none beyond the scope's own invariants (`logs`, `out_flags`, the table flag) | — |
+| the parent | `combined_nl::theorem_combined_safe_nl`: the parent with a non-local operator (two channels) is safe at every state | **H** (`prem_h`) at every state: every positive entry of what the second channel has in flight to `q` (the sum, and the head of each queue) lies at or above a positive entry of `q`'s view | the coverage invariant on views (roadmap §3.3.5): every positive entry of `q`'s inner view is covered by `q`'s parent view, from `lemma_scope_output` and the atomicity of a scope step |
+
+So the result under B reads: a scope is safe whenever its parent behaves as G16 says, and a parent is
+safe whenever its non-local children behave as H says; each side's report to the other is proved safe
+on its own side (`lemma_scope_output` for the scope's internals). The circularity (G16 needs the
+parent's safety, H needs the scope's) is the induction route A closes.
+
+**The nested harness (3d).** `diff_common.rs` gains cfg 5 / 6: a root-driven `Subgraph<Root, u64>`
+whose one child is a `Subgraph<u64, Product<u64, u64>>` (a non-local child) holding a chain of 1–3
+toy operators over `Product` timestamps (the toy is now generic over its timestamp; the cfg 3 / 4
+traces are unchanged). The driver keeps three views of a sent record consistent: the outer scope's
+input count (`u64`), the inner scope's input count and the first inner toy's inbox (`Product(t, 0)`).
+The shim worker has no channel events, so the driver activates the inner scope's path `[0, 1]` every
+round, a superset of what timely's worker does when the scope's progress channel has data (without it
+the inner scope is never rescheduled and its later toys never see the frontier move). Eager (5) and
+demand (6) mode. `diff.sh 8 200`: **56/56** byte-identical (cfg 5 / 6: 1,183–1,466 lines per trace;
+the parent's close makes the three inner toys drop their capabilities in turn and the outer scope
+report `internal [((), -1)]`).
+
+**T-E3, run (#360).** The re-injection moves the scope's `accept_frontier` from the head of
+`schedule()` to after the children are scheduled (`scripts/bench/timely/te3/`: `subgraph.patch` on
+the original, `port.patch` on the port). This is a superset of the historical bug, which skipped the
+accept only at set-up; the first call, the one #360 is about, behaves the same.
+
+- *The executable witness* (`te3/te3.sh 8 200`, the original patched against the original unpatched,
+  cfg 3 and cfg 5): in 12 of 16 runs a toy fed directly from the scope input is scheduled before the
+  parent's frontier is accepted, sees an empty frontier and drops its capability while the parent's
+  frontier is still open; in cfg 3 seed 3 it does so in the very call that consumes records at time 2.
+  In all six cfg 5 witnesses timely's own check then fires (`Operator prematurely shut down: itoy1`,
+  the panic in `PerOperatorState::schedule`) when the accepted frontier reaches the toy. The 4 runs without a
+  witness are the seeds whose step 0 sends nothing. The unpatched original: 0 of 16.
+- *The verifier*: the port with `port.patch` verifies (`ports::timely::progress::subgraph`, 56 items,
+  0 errors, rolling Verus). Under route B this is expected, and it is not a proof gap in the scope's
+  code: `step` keeps `wf` and `logs` in either order, since an `Accept` is legal on its own. What the
+  reordering breaks is G16. In the witness run worker 0's inner view at `Source(0, 0)` is still zero
+  (the initial view, `certs_ok`) when the record at `(1, 0)` reaches the first toy; the toy's
+  `PerformOp` consumes it, so a `Deliver` of that record must precede it in any schedule of the run,
+  and that `Deliver` fails `deliver_ok` (the view has no entry below it). The run has no schedule
+  satisfying `sched_ok`, and `theorem_compose_safety` says nothing about it.
+
+T-E3 is therefore an **interface finding under B**: the bug lives exactly in the premise the
+assume-guarantee split leaves to the host, and the proof flags it as "the environment premise G16
+fails", not as a failed obligation in the code. A proof-level catch needs route A: there G16 is derived
+from the parent's safety and the coupling above, and the coupling's "the inner view at the inputs is
+the told frontier as of the last accept, and every child step comes after the step's accept" would be
+an obligation of `step` that the reordered code cannot meet (expected, not yet run). The planned expectation (historical-bugs §3: "`outputs_ok`
+or the initial clause of `certs_ok` fails") does not hold in this form: the scope's initial view is
+zero at the external class by construction, and both clauses are proved for it.
+
+### 4.13 D6 step 1: the capability discipline seeded (2026-10-07)
+
+Fourteen files of `timely/src/dataflow/` seeded verbatim by `scripts/port_seed_timely.py` (two new
+rules: `::bincode::` and `byteorder::` to their shims): the capability layer (`operators/capability.rs`),
+the counters and the output session (`channels/{pushers,pullers}/counter.rs`, `pushers/progress.rs`),
+the message (`channels/mod.rs`), the operator builders (`generic/builder_rc.rs`, `builder_raw.rs`,
+`handles.rs`, `operator_info.rs`) and the channel plumbing they name (`pushers/{mod,tee,exchange}.rs`,
+`pullers/mod.rs`). What they reach and the port does not carry is T30; the one change to ported code
+is T31 (the port's `PartialOrder` has spec members since D3, so `Capability`'s impl moves into
+`verus!`). The crate compiles with no warning from the new files. Verbatim (`port_diff_timely.sh`):
+87.0–100% per file (`capability.rs` 98.8%, its rewrites the import lines and T31), the port total
+83.5% of 6,223 original lines.
+
+### 4.14 D6-1: records sent under an empty stamp are lost through an exchange (2026-10-07)
+
+**The defect.** PR #813 (2026-08-18, unreleased; upstream master is the pin) lets an output session be
+opened with an empty `CapabilitySet`: the message's stamp is empty, so it is counted at no pointstamp.
+`pushers::Counter::push` forwards a flush (`None`) only when its `produced` batch is non-empty:
+
+```rust
+// only propagate `None` if dirty (indicates flush)
+if message.is_some() || !self.produced.borrow_mut().is_empty() {
+    self.pushee.push(message);
+}
+```
+
+The gate rests on "a message was pushed since the last flush ⟹ `produced` is non-empty". Before #813
+every message carried a time, so every push made the batch dirty. An empty-stamp push leaves it clean,
+and the session's closing flush is swallowed. A pipeline pusher delivers on push and does not notice;
+`Exchange` buffers records in its container builders until a flush (or a push with a different
+stamp), so the records stay there. If the operator sends nothing else, they are never delivered: not
+while the dataflow runs, and not when it completes (the buffers are dropped with it). #813's message
+promises "best-effort delivery near dataflow teardown" for zero-capability messages; here the records
+are sent at the first step of a dataflow that then runs for 1,000 steps.
+
+**Witness** (`scripts/bench/timely/d6witness/`, against the pinned original, two workers): an operator
+holds its initial capability (the dataflow stays open), sends `[1, 2, 3]` once under
+`CapabilitySet::new()`, and a sink reads through `Exchange::new(|x| *x)`. After 1,000 steps: **0 of 3
+records received**, and 0 when the dataflow completes. Controls: the same send under the held
+capability through the exchange delivers 3 of 3 while open; the empty-stamp send through `Pipeline`
+delivers 3 of 3. Causal check: with `Counter` forwarding every flush (`counter_flush.patch`) the
+empty-stamp send through the exchange delivers 3 of 3. timely's own tests cover empty stamps only
+through `Pipeline` (`tests/stamps.rs::zero_capability_stamps`) and multi-element stamps through
+`Exchange`, not the combination.
+
+**Kind.** A delivery (liveness) defect, not a frontier-safety one: empty-stamp messages make no
+progress claim, so no frontier is wrong; records are lost. It is a regression of #813: the gate's
+premise held for every message before it.
+
+**How it was found.** While stating the counters' contracts for the D6 ledger (§4.13; roadmap, D6
+against the code, step 3): `Counter` is a counting wrapper, and its contract has to say when it forwards
+a flush. The premise above is the invariant that contract needs, and #813's empty stamp breaks it. Found
+by the specification work, then witnessed, then **confirmed by the verifier** (§4.15): the port's
+`Counter::push`, verified against the invariant its own gate relies on, fails exactly one obligation,
+at the data push, and passes once every message is assumed to carry a time (the pre-#813 premise).
+A fix would gate on "records forwarded since the last flush" instead of on `produced`. Not reported
+upstream.
+
+### 4.15 D6 step 3a: the push counter verified; D6-1 confirmed by the verifier (2026-10-07)
+
+`pushers::Counter` is inside `verus!` (T32). Its `produced` cell is shared (the operator's
+bookkeeping drains it at `publish_progress`), so it is modelled as vstd's `InvCell` is: the cell has
+a ghost component `pending` (records forwarded since the last forwarded flush) and a fixed invariant
+that every borrow may assume and must restore, the premise the code states for its own gate ("only
+propagate `None` if dirty (indicates flush)"):
+
+```
+count_inv(b, pending) = b.wf() && b.wf_ord()
+    && (b.exact() && key_laws ==> zmset_of(b@).nonneg())
+    && (pending && b.exact() && key_laws ==> exists t. zmset_of(b@).zcount(t) > 0)
+```
+
+`push` instruments the two borrows the code already makes. At a data push the loop accounts the
+record count at each stamp element (the loop invariant keeps the counts non-negative and records
+whether a positive count was added), `pending` becomes "pending, or the message carries records" (it
+is forwarded below), and the borrow is released. At a flush the gate reads `is_empty`; when it drops
+the flush, `count_inv` gives "nothing pending" (proved: the `exists` meets `is_empty`'s "the multiset
+was empty"); when it forwards it, `pending` is cleared. `CountGuard::update` / `is_empty` forward to
+`ChangeBatch`'s verified methods and carry their contracts; `release` requires the invariant.
+
+**The verifier on #813's code** (`scripts/bench/timely/d6witness/verify_d6_1.sh`, raw output
+excerpt `verify_d6_1.expected`): **one error**, `precondition not satisfied` at the data push's
+`produced.release()`, the failed precondition `count_inv(self.batch(), self.pending())`: a message
+with records and an empty stamp leaves the counts unchanged, possibly all zero, while records await a
+flush. **Control:** with the premise "every message carries a time" (`stamp@.len() > 0`, true of
+every message before #813) `push` verifies (4 items, 0 errors). So the failing obligation is exactly
+the empty stamp, which is D6-1 (§4.14): found while stating this contract, witnessed, and now the
+verifier's. In the crate the case is excluded by the gate G18 (roadmap §3.2: "a message carrying
+records carries a time"), one tagged `assume` in `push` that the script removes; with it the counter
+and `stamp.rs` verify (23 items).
+
+### 4.16 D6 step 2: the stamp's contracts (2026-10-07)
+
+What the capability layer and the scope boundaries need from `Stamp`, proved (`stamp.rs`, 19 items):
+`insert` leaves the inserted element (if inserted) and elements the stamp held before, nothing else
+(a `CapabilitySet`'s stamp is made of its capabilities' times); `map_into`'s result consists of images
+of the stamp's elements (`mapped_from`; feedback's new stamp is made of the times its input elements
+advance to); `map_pointwise`'s result is, as a multiset, the elements' images one by one (#813's
+obligation at enter and leave: both ends account a crossing message from its stamp, so the counts must
+agree element-wise); `iter` states its iterator (what a `for` loop over a stamp needs). T33 makes the
+two maps take `Fn` closures.
+
+Checked while here, in the light of D6-1: the only place in `dataflow/` and `progress/` that reads a
+count batch's emptiness as a signal is `Counter`'s gate. The same gate sits inside `enter`
+(`IngressNub` wraps its `Tee` in a `Counter`), so an empty-stamp message entering a scope whose first
+operator exchanges is lost the same way: a second path to D6-1, not a second defect.
+
+### 4.17 A16: the audit surface (2026-10-17)
+
+raft-rs's A16 (`../raftrs/roadmap.md` §3) applied to the port (`roadmap.md` §11). No diff-1 change; the proofs
+stay where they were.
+
+| Edit | File | What changed | Class |
+|---|---|---|---|
+| A16 | `alpha.rs` | the four law bundles (`key_laws`, `order_laws`, `ord_compat`, `antichain_laws`) moved verbatim to `surface/scope.rs`; `laws_hold` is generated from `surface/gate_schema.json` as `surface/scope_gen.rs` (the conjuncts verbatim); `alpha.rs` re-exports the names. Its 49 view functions stay: moving them to `surface/views.rs` (tried) pushed `summarize_outputs`'s final loop (`progress/reachability.rs`, 28M of ≈30M rlimit on `main`) over the default limit, and a doubled limit made the solver wander for over half an hour | port-own file |
+| A16 | `outview.rs` | its 23 spec functions moved verbatim to `surface/bindings.rs` (`to_outer_mono`, `refines_laws` to `surface/scope.rs`); the lemmas stay, the names are re-exported | port-own file |
+| A16 | `progress/subgraph.rs` | unchanged. `logs_core`, `logs` and `lview` were to move to `surface/couple.rs` and a generated `surface/views_gen.rs` (with the scope's fields `pub(crate)` and one-line wrappers left, as kad's); withdrawn: any spec function over `Subgraph<TOuter, TInner>` in another module, method or free function, makes Verus 0.2026.10.12 panic (`vir/src/sst_to_air.rs:510`). The three stay here and the index points at them | none |
+| A16 | `surface/trusted.txt` | every `external_body`, `assume_specification` and `uninterp` of `src/ports/timely`, 128 items on 87 lines, each with its reason; `scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt` in the lint job | manifest |
+
 ## 5. Compile status (D1 acceptance)
 
 - `verus --crate-type=dylib src/lib.rs --no-verify` (pinned 0.2026.08.02): compiles, 0 errors, 0
@@ -1076,14 +1422,18 @@ calls `advance()` before each `schedule()`, as the worker's `step` does.
 | 2 | `reachability::Tracker` on a random acyclic graph (3–6 nodes, 1–2 ports a side, random internal summaries 0/+1), random `update_source` / `update_target` on non-negative counts, `propagate_all` | `is_acyclic`, the scope summary, every `pushed` change (sorted), every node's `cap_counts` and the implication frontiers of all its ports, `tracking_anything`, `is_global` at a random location |
 | 3 | `Subgraph<(), u64>` with a chain of 2–4 toy operators (identity summary, one capability each that follows the input frontier), driven by sends at the parent's position, parent-frontier advances, a close after the midpoint, scheduled to quiescence | each toy's frontier changes, consumed counts and capability moves; the subgraph's reported `consumeds` / `internals` / `produceds` and its `schedule()` return value every round |
 | 4 | as 3 in `Demand` progress mode | the same |
+| 5 | [D7, 2026-10-07] a scope inside a scope: `Subgraph<(), u64>` holding one `Subgraph<u64, Product<u64,u64>>` with a chain of 1–3 toys over `Product`; the same driver, with every send counted at the outer input, the inner input and the first inner toy (§4.12) | as 3, the inner toys' frontiers and capabilities in `Product` |
+| 6 | as 5 in `Demand` progress mode | the same |
 
 The trace is substantive: in `cfg 3 seed 1` (1,823 lines) the toys consume on 79 rounds, capabilities move
 with the input frontier, and the close makes every toy drop its capability and the subgraph report
 `more=false`. The first cut of the shim `Activations` (consume-on-read) made the toys run only once; the
 subgraph trace showed it and the shim became timely's own logic (§3.2).
 
-Not covered yet (D5 proper): several workers and the real `Progcaster` channel, nested scopes (`Product`
-timestamps inside a subgraph), timely's own examples through a fork.
+Since 2026-10-07 (§4.12): cfg 5 / 6, a nested scope, **56/56**.
+
+Not covered yet (D5 proper): several workers and the real `Progcaster` channel (the nested scenario's
+driver stands in for the worker's channel events), timely's own examples through a fork.
 
 ### 6.2 Performance baseline (2026-10-04)
 
@@ -1139,6 +1489,162 @@ line within run-to-run noise of the D1 baseline (`Tracker::propagate_all` chain 
 first cut of the shims cost 8–10% on the tracker until the shim methods (`BinaryHeap::push` / `pop` /
 `peek`, `get2`, `wrapping_add_i64`, the `Run` and `Once` iterators) carried `#[inline]`, which the std
 methods they stand for have. The differential test stays at 40/40.
+
+### 6.4 D5: the fork, and timely's own tests on it (2026-10-07)
+
+**The fork** (`scripts/bench/timely/fork/make_fork.sh`, output `out/fork/timely`). A copy of the pinned
+timely in which the port and its spec are modules of the `timely` crate and timely's `progress` and
+`order` modules re-export them; everything else (worker, communication, scheduling, the operator
+library) is timely's own. It builds with a plain `cargo build` against `vstd` (git, the Verus release's
+revision), which erases the ghost code. The adapter steps, each a script:
+
+- `fork_layout.py`: the module wiring above; `lib.rs`'s `#![forbid(missing_docs)]` relaxed; timely's
+  `Capability` gets the `less_than` the port's `PartialOrder` no longer provides by default (T3).
+- `fork_shims.py`: the shims that stand for timely's runtime become re-exports of it (`worker`,
+  `logging*`, `communication`, `serde`, `timely_container`, `scheduling::{Schedule, activate}`,
+  `ExchangeData`); the port's `Bincode` keeps its type and gets timely's wire encoding verbatim;
+  `SmallVec` and the ghost `ExactFlag` get serde impls (a sequence; nothing).
+- `fork_derives.py`: the serde derives the seed dropped, restored by name (`Antichain`, `ChangeBatch`,
+  `Location`, `MutableAntichain`, `Port`, `PortConnectivity`, `Product`, `Root`, `Stamp`).
+- `fork_ghost_imports.py`: a plain build erases spec and proof items, so 607 `use` leaves naming only
+  ghost items move under `#[cfg(verus_only)]` and 30 impls of vstd's spec traits under
+  `#[cfg(verus_keep_ghost)]` (the guards Verus's documentation prescribes); two
+  `#[verifier::external]` written outside `verus!` become `cfg_attr`s.
+- `fork_impls.rs`: the original's `()` and `Duration` timestamp impls the port leaves out (T15),
+  verbatim, unverified.
+- The original's unit tests carried in the port's files call `update_iter` with an `IntoIterator`; the
+  port takes an `Iterator` (T3), so those calls get `.into_iter()`.
+
+The D6 `dataflow/` copy is not in the fork yet (its `Push` is the port's verified trait).
+
+**timely's test suite on the fork** (`cargo test -p timely --tests`, debug, as timely's CI runs it):
+every test passes, the same set as on the original: 11 unit tests (including the port files' own), 3
+`barrier`, 1 `gh_523`, 12 `shape_scaling` (six of them through a `region`, a nested scope, with up to
+100,000 inputs), 5 `stamps`. In release mode both the original and the fork hang in
+`builder_rc::tests::incorrect_capabilities`: a `#[should_panic]` test of the output-capability check
+that PR #689 made a `debug_assert!`, so without debug assertions the misused capabilities are never
+dropped and the dataflow never completes (the original's behaviour, not the port's).
+
+**Finding P-1: the port's `summarize_outputs` is quadratic in a scope's ports.** `shape_scaling`'s
+`subgraph_scaling` builds a region with N inputs and N outputs. Release timings, original → fork:
+N = 1,000: 0.02 s → 0.03 s; 10,000: 0.15 s → 0.50 s; 100,000: 1.49 s → 54.3 s. (`operator_scaling`,
+one operator with N ports outside any scope: 1.47 s → 1.79 s at 100,000.) Sampled stacks (gdb; perf is
+not permitted here) sit in `reachability::summarize_outputs`. At D2 the port replaced the original's
+two indexed lookups by scans to keep the proofs simple: a target's incoming edge by a linear scan of
+`reverse_edges` instead of `binary_search_by_key`, and a source's internal connections by a loop over
+all the node's inputs and their entries instead of `partition_point` on the sorted `reverse_internal`.
+Each is O(N) per worklist item, O(N²) in all, where the original is O(N log N). The module
+micro-benchmarks (§6.2) use small graphs and did not show it. A port-introduced cost, not timely's;
+the fix restores the original's sorted indices and binary searches with their contracts, and
+re-verifies `summarize_outputs` (whose completeness D7 step 2 relies on).
+
+**P-1 fixed (2026-10-07).** The two reverse indexes are arrays indexed by location, built once in a
+pass over the edges and a pass over the connectivity (`src_of[n][p]`: the source of the edge into
+`Target(n, p)`, the first in the builder's order, which is the first of the original's sorted list;
+`rev_conn[n][q]`: the `(input, entry)` pairs of node `n` naming output `q`, in input-then-entry order,
+which is the original's `take_while` order). Each lookup is an index, so the walk does exactly the
+original's proposals, in the same order, at O(1) per lookup instead of O(log n). The contracts
+(`outputs.rs`): `src_shape` / `src_sound` / `src_complete` (every recorded source is an edge's source;
+every edge's target has one) and `rc_ok` (`row_sound`: every listed pair names the output it is listed
+under; `row_complete`: every entry is listed, `pair_listed`), with `list_walked` for the walk; the
+completeness argument is the D4 one with "every input scanned" replaced by "every entry naming `q` is
+listed". `summarize_outputs` verifies again (soundness and completeness unchanged); T-E1 (#651
+re-injected) fails the same obligation as before (`combined == ops[m].spec_followed_by(&summary)`).
+Sorted vectors searched by `partition_point` would have been closer to the original's text, but need
+the location order's laws in every lookup; the indexes need none and are no slower. On the fork,
+release: `subgraph_scaling` N = 10,000: 0.50 s → 0.17 s (original 0.15 s); N = 100,000: 54.3 s → 1.76 s
+(original 1.49 s); `operator_scaling` N = 100,000: 1.68 s (original 1.47 s). The remaining 15–20% is
+the representation changes measured in §6.2 (T10).
+
+**timely's examples on the fork** (`fork/examples.sh`, release, 1 / 2 / 4 workers; the output
+compared as a multiset of lines with durations and rates removed, exit statuses compared): `hello`,
+`simple`, `distinct`, `wordcount`, `rc`, `unordered_input`, `threadless`, `columnar`, `barrier`,
+`bfs`, `exchange`, `hashjoin`, `pagerank`, `pingpong`, `unionfind` produce the original's output
+(51 runs, including the feedback loops of `barrier`, `bfs`, `pagerank`, `pingpong`); the latency loops
+`loopdemo` / `openloop` exit as the original does (their output is measured latencies); `event_driven`
+runs until killed on both (`for round in 0..`). The networked examples (`capture_send` / `recv`,
+`logging-send` / `recv`) are not run.
+
+**PR #813's stamps under several workers** (`fork/stamp_scenarios.rs`, `fork/stamps.sh`): five
+scenarios × 1 / 2 / 4 workers, each sink checking the frontier property on every message. Multi-element
+stamps through a feedback loop with an exchange (S1), into and out of a nested region with exchanges
+(S2), and out of an iterative scope with collapsing projections (S3): every record delivered, no
+violation, no stall. Empty stamps through an exchange (S4) and into a region that exchanges (S5):
+delivered with one worker, 0 of 10 with two and four (D6-1, its second path through `enter`
+witnessed; `findings.md`). The fork's 15 lines equal the original's.
+
+**A probe for refinement-level defects outside the gate** (2026-10-08, `scripts/bench/timely/probe/`;
+the question: is there a defect the refinement would catch if extended to timely's operator library
+or its transport?). Two test-only monitors on both trees (`probe_patch.py`): every message an operator
+built by `builder_rc` pulls is checked against the input frontier it was given for that schedule (the
+frontier property `safe_combined` states, observed at every operator input); every progress message
+a worker receives is checked for its sequence number per channel and source (G2: FIFO, no loss, no
+duplication). `probe_random.rs` builds random pipelines from the library (`map`, `filter`, `exchange`,
+`broadcast`, `concat`, `partition`, a frontier-driven stash on `unary_frontier`, a batching operator that
+sends under a `CapabilitySet`, regions, iterative scopes with feedback summaries 1 and 2, regions inside
+loops, and an operator that re-sends under two incomparable times), feeds each worker irregular epochs
+with a few steps between them, and runs to completion; each seed under five configurations (in-process
+typed channels with 1 / 2 / 4 workers, in-process binary channels with 2 / 4 workers, the latter through
+the zero-copy allocator #816 and #821 changed). 1,000 seeds, 5,000 runs per side: **no frontier
+violation (3.81 M messages checked), no sequence violation (2.32 M progress messages), no stall; the
+record multisets agree between the original and the fork, and between typed and binary channels.** Three
+earlier rounds found only defects of the probe's own operators (a loop counter its `map` disturbed; a
+batching operator that held its capability at its own input frontier inside a loop and so never let
+it empty; a stash that duplicated records per stamp element), each fixed in the probe. So within this
+coverage nothing points at a refinement-level defect in the operator library or the transport.
+
+**End-to-end throughput** (2026-10-08, `fork/perf.sh`: release, cores 100–107 of a shared 128-core
+machine, original and fork alternating, median of 5 wall times; ratio = fork / original):
+
+| example (args) | 1 worker | 2 workers | 4 workers |
+|---|---|---|---|
+| `barrier 1000000` (progress tracking only) | 2.75 → 2.35 s (0.85) | 4.14 → 5.04 s (1.22) | 6.19 → 8.42 s (1.36) |
+| `exchange 1000000 200` | 0.74 → 0.80 s (1.07) | 1.96 → 2.22 s (1.13) | 2.20 → 2.54 s (1.15) |
+| `pingpong 1000 300000` | 0.76 → 0.63 s (0.83) | 4.52 → 4.64 s (1.03) | 2.23 → 2.31 s (1.04) |
+| `pagerank 50000 500000` | 2.89 → 2.91 s (1.01) | 1.90 → 1.95 s (1.03) | 1.31 → 1.35 s (1.03) |
+| `bfs 1000000 10000000` | 1.16 → 1.19 s (1.03) | 0.66 → 0.66 s (1.00) | 0.35 → 0.36 s (1.03) |
+| `hashjoin 100000 1000000 10000` | 1.12 → 1.12 s (1.00) | 0.49 → 0.48 s (0.98) | 0.26 → 0.29 s (1.13) |
+| `unionfind 1000000 10000000 100000` | 1.88 → 1.93 s (1.03) | 1.13 → 1.16 s (1.03) | 0.94 → 0.95 s (1.01) |
+
+Data-bound examples are within a few percent; with one worker the progress-only `barrier` and
+`pingpong` are faster on the fork. **Finding P-2: with several workers `barrier` is 20–36% slower**
+(a 7-run repetition: 2 workers 4.07–4.17 s → 4.86–5.09 s, 4 workers 6.16–6.53 s → 7.41–8.87 s).
+Sampled stacks (gdb, 4 workers) show the fork's time in `free` and in glibc's arena lock
+(`__lll_lock_wait_private`), the freed objects being the `Vec` of a progress message's
+`ChangeBatch<(Location, T)>`. The original keeps those one- or two-update batches in `SmallVec<[_; 2]>`'s
+inline storage; the port's `SmallVec` is a `Vec` (T10), so every progress message allocates, and the
+receiving worker frees it on another thread, which contends for the allocator. This is T10's measured
+cost (§6.2: 10× on short-lived one-element structures) amplified by cross-thread frees; the smaller
+excesses of `exchange` and `hashjoin` at four workers are likely the same.
+
+**P-2 addressed (2026-10-09, user: "fix the performance without weakening the proof").** The shim
+`SmallVec` now keeps up to two elements inline in a safe enum (`Empty`, `One(T)`, `Two([T; 2])`,
+`Heap(Vec<T>)`): contiguous, so it derefs to a slice (`slice::from_ref` for one element, the array for
+two) with no `unsafe`; the view (the element sequence) and every contract are unchanged, so no proof of
+the port changed except `compact`'s two writes (T34). More of the shim is verified than before (`push`,
+`len`, `as_slice`, `deref`, `clear`, `set_delta`, `insert`, `pop`, `clone`, `from_vec`, ...); the trusted
+part is the same set of `external_body` methods as since D2, plus `split2` (moving out of a two-element
+array, a slice pattern Verus rejects) and two std specifications. Hot paths are in place (a heap
+`push`, `clear`, `set_delta`); the spill from two to the heap allocates once at capacity four, as
+smallvec does. Gate after the change: 3416 items verified (3406 before: the shim functions now verified), 0 errors, 0 trigger notes; harness 56/56; timely's tests pass on the fork.
+Results (median of 5–7, cores 100–107):
+
+| `barrier 1000000` | 1 worker | 2 workers | 4 workers |
+|---|---|---|---|
+| original | 2.76 s | 4.09–4.14 s | 6.21–6.34 s |
+| port, `Vec` shim (before) | 2.35 s (0.85) | 4.91 s (1.19) | 8.02 s (1.27) |
+| port, inline shim | 2.95–3.00 s (1.07–1.09) | 4.27–4.33 s (1.04–1.06) | 6.76–6.84 s (1.07–1.10) |
+
+The data-bound examples execute the same number of instructions as the original (callgrind,
+`exchange 1000000 200`: 5.306 G original, 5.290 G inline); their wall times move with code layout:
+`exchange` with one worker takes 0.74 s (original) against 1.04 s (inline), but 0.85 s against 0.97 s
+when both are built with 64-byte loop alignment (`-C llvm-args=-align-loops=64`), with the same
+instruction counts. On `barrier` (progress tracking only) the inline build executes about 20% more
+instructions than the original (callgrind, 20,000 rounds: 226 M original, 226 M `Vec` shim, 270 M
+inline), half of it the dispatch on the representation in `len` and `as_slice` on every access. A stored
+length would remove most of it, but Verus's type invariants must hold after every mutable borrow of a
+field, so a length updated after the representation cannot be one; that, or `unsafe` storage, is
+what is left.
 
 ### 6.3 Still planned (D5)
 

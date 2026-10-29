@@ -1,0 +1,33 @@
+{
+  "out": "src/ports/kad/surface/views_gen.rs",
+  "doc_out": "docs/ghost-log/libp2p/views.md",
+  "title": "The node view of the kad port",
+  "md_intro": "How a `Behaviour` reads as the spec's `Node`: the view the theorem's `replay == node_view` equation (`inv`, `surface/couple.rs`) goes through, as a table (`coupling.md` §2 kept it by hand). The expressions are the generated `node_view_body` (`src/ports/kad/surface/views_gen.rs`; `behaviour.rs` keeps `node_view` as a one-line `pub closed` wrapper because public contracts name it) verbatim; the views it calls (`record_view`, `provider_view`, the replay accessors, `queries_view`, `table_of`) are in `surface/views.rs` and `surface/couple.rs`, indexed in `audit-surface.md`. The messages have no single view: the wire and application bindings are predicates (`surface/transport.rs`, `surface/outputs.rs`).",
+  "uses": [
+    "use vstd::prelude::*;",
+    "#[allow(unused_imports)]", "use crate::protocol::Kademlia::{types as spec, node as snode};",
+    "use crate::ports::kad::behaviour::Behaviour;", "use crate::ports::kad::record::store::RecordStore;",
+    "#[allow(unused_imports)]", "use super::views::*;", "#[allow(unused_imports)]", "use super::couple::*;"
+  ],
+  "impl": "impl<TStore: RecordStore> Behaviour<TStore>",
+  "site_label": "behaviour field",
+  "state": {
+    "vis": "pub(crate)", "fn": "node_view_body", "type": "snode::Node",
+    "says": "how the behaviour reads as the spec's node (`coupling.md` §2). The request counter, the pending and issued requests, the outputs, the manual peers and the touched buckets are read from the replay of the ghost log, the node's only history (H, 2026-10-15).",
+    "lets": [["id", "self.gid()"], ["st", "self.store.records_view()"], ["pv", "self.store.providers_view()"]],
+    "fields": [
+      ["id", "id", "`local_peer_id`", "the node's rank (`peer_rank`, KG1)"],
+      ["store", "Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec@[k]))", "`store` (records)", "each record with its ghost deadline and version (`grec`)"],
+      ["providers", "Map::new(pv.dom(), |kp: (spec::Key, spec::PeerId)| provider_view(pv[kp]))", "`store` (provider records)", "by key and provider"],
+      ["provided", "Map::new(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).map(|kp: (spec::Key, spec::PeerId)| kp.0),\n                |k: spec::Key| provider_view(pv[(k, id)]).addrs)", "`store` (own provider records)", "the keys this node provides, with its addresses"],
+      ["next_seq", "self.gnext_seq()", "replay", "the request counter"],
+      ["pending", "self.gpending()", "replay", "the requests awaiting a reply"],
+      ["issued", "self.gissued()", "replay", "the requests issued"],
+      ["next_query", "self.queries.spec_next_id()", "`queries`", "the pool's next identifier"],
+      ["queries", "queries_view(self.queries, self.gqueries@)", "`queries` + `gqueries`", "the pool's queries as the spec's, and the ghost record of those the pool removed (`surface/couple.rs`)"],
+      ["outputs", "self.goutputs()", "replay", "the outputs handed to the application"],
+      ["table", "table_of(self.gtouched(), self.gtab@)", "`gtab` (the logged table) + replay", "the spec's table from the touched buckets of the logged routing table (`surface/couple.rs`)"],
+      ["manual", "self.gmanual()", "replay", "the peers the application added by hand"]
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+url=https://github.com/libp2p/rust-libp2p.git
+commit=4c08378612b6d410a22d141a0fe9df3e114b8755
+crate=libp2p-kad
+version=0.49.0
+source=protocols/kad/src/query/peers/closest.rs
+sha256=ad30090a79e8df52f011b3905f635bc3ebe3a9028cb4051b0fd081583643b73c

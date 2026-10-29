@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# The audit-surface budget (raftrs/roadmap.md §3 A16): dump the crate's VIR without verifying, and check that
+# no category of any case's audit surface grew beyond its checked-in index. Growth is allowed only together
+# with a regenerated index (audit_surface.py) and a commit message naming it.
+#   scripts/locality/audit_surface_check.sh <verus> <outdir>
+set -euo pipefail
+verus=$1; out=$2
+mkdir -p "$out/vir"
+"$verus" --crate-type=dylib src/lib.rs --no-verify --log vir --log vir-option=no_type \
+    --log-dir "$out/vir" --triggers-mode silent >/dev/null 2>&1
+python3 scripts/locality/parse_vir.py "$out/vir/crate.vir" "$out/funcs.json" >/dev/null
+rm -f "$out/vir/crate.vir"
+rc=0
+for pair in "raft-rs docs/ghost-log/raftrs/audit-surface.md" \
+            "kad docs/ghost-log/libp2p/audit-surface.md" \
+            "timely docs/ghost-log/timely/audit-surface.md"; do
+    set -- $pair
+    echo -n "$1: "
+    python3 scripts/locality/audit_surface.py "$out/funcs.json" "$1" --check "$2" || rc=1
+done
+exit $rc

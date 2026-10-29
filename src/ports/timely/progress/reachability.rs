@@ -108,13 +108,15 @@ use crate::ports::timely::refine::{structural, distinct_entries, distinct_target
     lemma_pconfig_shape_ok, lemma_image_single_zmset};
 use crate::ports::timely::alpha::{lemma_key_laws_target, lemma_key_laws_source, lemma_key_laws_pair, lemma_key_laws_location};
 use crate::ports::timely::refine::{pushes_since, tag_loc, lemma_pushes_run, lemma_pushes_since_refl, lemma_pushes_since_trans, lemma_pushes_since_same};
+use crate::ports::timely::outview::{tables_ok_parts, rows_dist, lemma_tables_complete};
+use crate::ports::timely::outview::{outs_since, oc_cnt, oc_cnt_v, oc_exact_v, lemma_out_entry_step, ent_cnt, loc_entries, same_tables, lemma_ent_cnt_add, lemma_ent_cnt_empty, lemma_ent_cnt_take_step, lemma_ent_cnt_take_all, lemma_ent_cnt_take0, lemma_outs_since_trans, lemma_outs_since_same, lemma_outs_since_run, lemma_outs_since_same_pts, lemma_propagate_all_pts};
 use crate::ports::timely::alpha::{builder_shape, builder_dataflow, lemma_index_loc_inverse};
 use crate::ports::timely::outputs::{builder_pre, shape_bounds, edges_ok, table_sound, output_loc, sum_ok, loc_part, todo_locs, props_locs, todo_ok, props_ok, acc_ok, rows_ok, rev_ok, lemma_builder_dataflow_wf, lemma_internal_in_graph, lemma_edge_in_graph, lemma_is_path_sum_step, lemma_conn_summaries_mem, lemma_acc_ok_add, lemma_acc_ok_perm, lemma_table_sound_from_rows, lemma_order_po_summary, lemma_props_perm};
 use crate::ports::timely::alpha::conn_summaries;
 use crate::ports::timely::alpha::{node_offset, lemma_node_offset_mono, dataflow_of_parts, lemma_builder_dataflow};
 use crate::ports::timely::acyclic::{no_zero_path, acyclic_flag_ok, check_pre, offsets_ok, wl_below, slots_from, entries_slots, target_processed, elem_slots, cnt, sum_sel, sel_is, shape_ok, degrees_ok, degrees_minus, wl_ok, zeros_covered, done_ok, slots_ordered_done, sel_complement, pos_count, lemma_sel_start, lemma_sel_insert, lemma_sel_next_node, lemma_sel_phase, lemma_sel_full, lemma_sum_sel_empty, lemma_cnt_empty, lemma_cnt_add, lemma_cnt_take_succ, lemma_cnt_take_le, lemma_load, lemma_charge, lemma_charge_wl, lemma_degrees_loaded, lemma_degrees_minus_start, lemma_degrees_minus_end, lemma_elem_slots_step, lemma_entries_slots_step, lemma_target_processed_le, lemma_pos_count_push, lemma_pos_count_update, lemma_pos_count_le_len, lemma_pos_count_nonneg, lemma_fill, lemma_pop, lemma_all_done, lemma_order_no_zero_path};
 use crate::ports::timely::order::PartialOrder;
-use crate::ports::timely::outputs::{table_complete, single_source, node0_blank, acc_dom, props_dom, todo_has, elem_in, dom_of_acc, dom_of_props, no_props, no_todo, prefix_of, expanded, acc_closed, seeds_closed, rev_entry, rev_prefix, rev_complete, seeds_prefix, acc_covered, elems_from, props_covered, inputs_walked, entries_walked, elems_walked, rows_has, rows_cover, lemma_push_keeps_contains, lemma_conn_summaries_rev, lemma_acc_dom_up, lemma_acc_dom_mono, lemma_acc_covered_trans, lemma_acc_step_covered, lemma_acc_push_covered, lemma_acc_perm_facts, lemma_acc_refl, lemma_dom_in_trans, lemma_todo_has_grow, lemma_props_dom_grow, lemma_props_dom_perm, lemma_expanded_source, lemma_expanded_target, lemma_expanded_props_to_acc, lemma_expanded_props_perm, lemma_expanded_props_grow, lemma_closed_transfer, lemma_table_complete_from_rows, lemma_batch_step, lemma_insert_covered, lemma_insert_provenance, lemma_insert_elems};
+use crate::ports::timely::outputs::{table_complete, single_source, node0_blank, acc_dom, props_dom, todo_has, elem_in, dom_of_acc, dom_of_props, no_props, no_todo, prefix_of, expanded, acc_closed, seeds_closed, seeds_prefix, acc_covered, elems_from, props_covered, elems_walked, src_shape, src_sound, src_prefix, src_complete, rc_ok, row_sound, row_complete, list_walked, pair_listed, rows_has, rows_cover, lemma_push_keeps_contains, lemma_conn_summaries_rev, lemma_acc_dom_up, lemma_acc_dom_mono, lemma_acc_covered_trans, lemma_acc_step_covered, lemma_acc_push_covered, lemma_acc_perm_facts, lemma_acc_refl, lemma_dom_in_trans, lemma_todo_has_grow, lemma_props_dom_grow, lemma_props_dom_perm, lemma_expanded_source, lemma_expanded_target, lemma_expanded_props_to_acc, lemma_expanded_props_perm, lemma_expanded_props_grow, lemma_closed_transfer, lemma_table_complete_from_rows, lemma_batch_step, lemma_insert_covered, lemma_insert_provenance, lemma_insert_elems};
 use crate::ports::timely::progress::operate::conn_refines;
 use crate::protocol::Timely::graph::{lemma_path_empty, lemma_plus_zero};
 use crate::protocol::Timely::combined::{cm_all, propagate_chain, propagate_step, propagate_all as spec_propagate_all};
@@ -341,11 +343,15 @@ impl<T: Timestamp> Builder<T> {
     pub fn build(self, logger: Option<logging::TrackerLogger<T>>) -> (r: (Tracker<T>, Connectivity<T::Summary>))
         requires self.wf(), self.shape@.len() > 0, check_pre(self),
         ensures r.0.wf(),
-            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
             tables_of(r.0, self),
             pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
             r.0.spec_pushed().len() == 0,
             r.0.spec_acyclic(),
+            // [D7] the scope's table is complete (under the laws, single-source edges, blank node 0
+            // and the summaries' exactness)
+            tables_ok_parts::<T>(laws_hold::<T>() && single_source(self) && node0_blank(self) && r.0.spec_tables_exact(),
+                r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@),
     {
 
         if !self.is_acyclic() {
@@ -1010,11 +1016,13 @@ pub struct Tracker<T:Timestamp> {
     // exactly tracked (`exact`: every accumulation within `i64`, every `results_in` total, every
     // batch exact) and lawfully driven (`guarded`: every pointstamp change at a time its
     // implications cover, the operator contract G5).
-    trace: Ghost<Seq<PConfig<T>>>,
     exact: Ghost<bool>,
     guarded: Ghost<bool>,
     // [G1] Ghost: whether the gated `build` checked the graph for zero cycles (`acyclic_ok`).
     acyclic: Ghost<bool>,
+    // [D7] Ghost: whether `summarize_outputs` composed every summary (G3), the condition of its
+    // completeness (read at construction only).
+    tables_exact: Ghost<bool>,
 }
 
 /// Target and source information for each operator.
@@ -1306,6 +1314,40 @@ impl<T: Timestamp> Tracker<T> {
         self.worklist@
     }
 
+    /// [D7] The scope-output tables at a target / a source: `(output, summary)` pairs
+    /// (`summarize_outputs`'s rows, flattened by `allocate_from`).
+    pub closed spec fn spec_tsum_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
+        self.target_summaries.spec_entries(n, p)
+    }
+    pub closed spec fn spec_ssum_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
+        self.source_summaries.spec_entries(n, p)
+    }
+    /// [D7] An output's pending batch (`output_changes[o]`), and whether every output batch's
+    /// accumulation stayed exact.
+    pub closed spec fn spec_out_batch(&self, o: int) -> Seq<(T, i64)> {
+        self.output_changes@[o]@
+    }
+    pub closed spec fn spec_out_exact(&self) -> bool {
+        forall|o: int| 0 <= o < self.output_changes@.len() ==> (#[trigger] self.output_changes@[o]).exact()
+    }
+    pub closed spec fn spec_out_exact_at(&self, o: int) -> bool {
+        self.output_changes@[o].exact()
+    }
+    /// [D7] The output batches and the tables themselves (for frames).
+    pub closed spec fn spec_out_all(&self) -> Seq<crate::ports::timely::progress::ChangeBatch<T>> { self.output_changes@ }
+    pub closed spec fn spec_tsums(&self) -> Vecs<Vecs<Vec<(usize, T::Summary)>>> { self.target_summaries }
+    pub closed spec fn spec_ssums(&self) -> Vecs<Vecs<Vec<(usize, T::Summary)>>> { self.source_summaries }
+    /// [D7] `spec_out_exact` is the conjunction of the per-output flags.
+    pub proof fn lemma_out_exact_at(&self)
+        ensures self.spec_out_exact() <==> forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_exact_at(o),
+    {
+        if forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_exact_at(o) {
+            assert forall|o: int| 0 <= o < self.output_changes@.len() implies (#[trigger] self.output_changes@[o]).exact() by {
+                assert(self.spec_out_exact_at(o));
+            }
+        }
+    }
+
     /// [D3] An operator's internal connectivity from input `p`: `(output, summary)` pairs.
     pub open spec fn spec_node_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
         self.spec_nodes().spec_entries(n, p)
@@ -1331,7 +1373,11 @@ impl<T: Timestamp> Tracker<T> {
     pub closed spec fn spec_source_exact(&self) -> bool { self.source_changes.exact() }
 
     /// [D3] The ghost trace and flags, for contracts.
-    pub closed spec fn spec_trace(&self) -> Seq<PConfig<T>> { self.trace@ }
+    /// [R4 2026-10-16] The configuration is reachable in the propagation model: some behavior ends at it.
+    /// (The behavior was a stored ghost trace, a second history beside the worker's log; now a witness.)
+    pub open spec fn reachable(&self) -> bool {
+        exists|b: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(*self), b) && b.last() == pconfig_of(*self)
+    }
     pub closed spec fn spec_exact(&self) -> bool { self.exact@ }
     pub closed spec fn spec_guarded(&self) -> bool { self.guarded@ }
 
@@ -1341,10 +1387,7 @@ impl<T: Timestamp> Tracker<T> {
     /// view needs. Established by the trusted constructor, kept by every method.
     pub open spec fn refines(&self) -> bool {
         &&& structural(*self)
-        &&& laws_hold::<T>() && self.spec_exact() && self.spec_guarded() ==> {
-            &&& propagate_behavior(dataflow_of(*self), self.spec_trace())
-            &&& self.spec_trace().last() == pconfig_of(*self)
-        }
+        &&& laws_hold::<T>() && self.spec_exact() && self.spec_guarded() ==> self.reachable()
     }
 
     /// [D3] What a method that touches neither the per-operator state nor the worklist (nor the
@@ -1352,7 +1395,19 @@ impl<T: Timestamp> Tracker<T> {
     pub open spec fn same_view(a: Self, b: Self) -> bool {
         &&& pconfig_of(a) == pconfig_of(b)
         &&& a.shape() == b.shape() && a.spec_nodes() == b.spec_nodes() && a.spec_edges() == b.spec_edges()
-        &&& a.spec_trace() == b.spec_trace() && a.spec_exact() == b.spec_exact() && a.spec_guarded() == b.spec_guarded()
+        &&& a.spec_exact() == b.spec_exact() && a.spec_guarded() == b.spec_guarded()
+        // [D7] the output side: the pending output batches and the scope-output tables
+        &&& a.spec_out_all() == b.spec_out_all() && a.spec_tsums() == b.spec_tsums() && a.spec_ssums() == b.spec_ssums()
+    }
+
+    /// [D7] The same view has the same output side, entry by entry.
+    pub proof fn lemma_same_view_out(a: Self, b: Self)
+        requires Self::same_view(a, b),
+        ensures
+            same_tables(a, b), b.spec_outputs() == a.spec_outputs(), b.spec_out_exact() == a.spec_out_exact(),
+            forall|o: int| #[trigger] b.spec_out_batch(o) == a.spec_out_batch(o),
+            forall|o: int| #[trigger] b.spec_out_exact_at(o) == a.spec_out_exact_at(o),
+    {
     }
 
     pub proof fn lemma_same_view_refines(a: Self, b: Self)
@@ -1383,7 +1438,8 @@ impl<T: Timestamp> Tracker<T> {
         requires
             a.spec_per_operator() == b.spec_per_operator(), a.spec_worklist() == b.spec_worklist(),
             a.spec_nodes() == b.spec_nodes(), a.spec_edges() == b.spec_edges(),
-            a.spec_trace() == b.spec_trace(), a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
+            a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
+            a.spec_out_all() == b.spec_out_all(), a.spec_tsums() == b.spec_tsums(), a.spec_ssums() == b.spec_ssums(),
         ensures Self::same_view(a, b), a.refines() ==> b.refines(),
     {
         Self::lemma_batches_only(a, b);
@@ -1394,11 +1450,27 @@ impl<T: Timestamp> Tracker<T> {
         requires
             a.per_operator@ == b.per_operator@, a.worklist@ == b.worklist@,
             a.nodes == b.nodes, a.edges == b.edges,
-            a.trace == b.trace, a.exact == b.exact, a.guarded == b.guarded,
+            a.exact == b.exact, a.guarded == b.guarded,
+            a.output_changes@ == b.output_changes@, a.target_summaries == b.target_summaries, a.source_summaries == b.source_summaries,
         ensures Self::same_view(a, b), a.refines() ==> b.refines(),
     {
         Self::lemma_pconfig_frame(a, b);
         if a.refines() { Self::lemma_same_view_refines(a, b); }
+    }
+
+    /// [D7] A method that touched only an output batch (`drain_output_at`) keeps the view and the
+    /// refinement; the output side is the caller's to account.
+    pub proof fn lemma_out_only(a: Self, b: Self)
+        requires
+            a.spec_per_operator() == b.spec_per_operator(), a.spec_worklist() == b.spec_worklist(),
+            a.spec_nodes() == b.spec_nodes(), a.spec_edges() == b.spec_edges(),
+            a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
+        ensures pconfig_of(a) == pconfig_of(b), a.shape() == b.shape(), dataflow_of(a) == dataflow_of(b), a.refines() ==> b.refines(),
+    {
+        Self::lemma_pconfig_frame(a, b);
+        assert(a.shape() == b.shape());
+        assert(dataflow_of(a) == dataflow_of(b));
+        if structural(a) { Self::lemma_structural_frame(a, b); }
     }
 
     /// [D3] The view depends on the per-operator state and the worklist's counts only.
@@ -1554,6 +1626,7 @@ impl<T: Timestamp> Tracker<T> {
 
     /// [G1] Whether the gated `build` checked this tracker's graph.
     pub closed spec fn spec_acyclic(&self) -> bool { self.acyclic@ }
+    pub closed spec fn spec_tables_exact(&self) -> bool { self.tables_exact@ }
 
     /// [G1] What the flag stands for.
     pub proof fn lemma_acyclic_flag(&self)
@@ -1701,16 +1774,55 @@ impl<T:Timestamp> Tracker<T> {
     /// output port.
     ///
     /// If the optional logger is provided, it will be used to log various tracker events.
-    // [port, D2] The constructor is trusted at D2: it builds the four nested lists and the
-    // scope summaries by iterator chains (`build_nested_vecs`, `summarize_outputs`), and its
-    // postcondition is the tracker's well-formedness. D3 states what it delivers.
-    #[verifier::external_body]
+    // [port, D7, T28] The call to `summarize_outputs` is made here, in the verified part; the rest
+    // of the constructor is `allocate_with`, which receives the table (the same value, the same
+    // call order: the summaries were computed first in the original too).
     pub fn allocate_from(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>) -> (r: (Self, Connectivity<T::Summary>))
-        requires builder.wf(), builder.shape@.len() > 0,
+        requires builder.wf(), builder.shape@.len() > 0, builder_pre(builder),
         ensures r.0.wf(),
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
+            tables_of(r.0, builder),
+            pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
+            r.0.spec_pushed().len() == 0,
+            // [D7] the scope's table (the tracker's rows and the scope summary) is complete, under
+            // the laws, the builder's single-source edges and blank node 0, and the summaries' exactness
+            tables_ok_parts::<T>(laws_hold::<T>() && single_source(builder) && node0_blank(builder) && r.0.spec_tables_exact(),
+                r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@),
+    {
+        let ghost b = builder;
+        // Compile summaries from each location to each scope output.
+        let (output_summaries, exact) = summarize_outputs::<T>(&builder);
+        let ghost tbl = output_summaries@;
+        let r = Self::allocate_with(builder, logger, output_summaries, exact);
+        proof {
+            reveal(tables_ok_parts);
+            if laws_hold::<T>() && single_source(b) && node0_blank(b) && r.0.spec_tables_exact() {
+                lemma_builder_dataflow(r.0, b);
+                assert(dataflow_of_parts::<T>(r.0.shape(), r.0.spec_nodes(), r.0.spec_edges()) == builder_dataflow(b));
+                lemma_tables_complete::<T>(b, tbl, r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@);
+            }
+        }
+        r
+    }
+
+    // [port, D2] The constructor is trusted at D2: it builds the four nested lists and the
+    // scope summaries by iterator chains (`build_nested_vecs`), and its postcondition is the
+    // tracker's well-formedness. D3 states what it delivers. [D7, T28] It receives the table of
+    // summaries to the outputs (computed by the caller) and distributes its rows.
+    #[verifier::external_body]
+    fn allocate_with(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>,
+        output_summaries: Vec<(Location, PortConnectivity<T::Summary>)>, exact: Ghost<bool>) -> (r: (Self, Connectivity<T::Summary>))
+        requires builder.wf(), builder.shape@.len() > 0,
+            forall|i: int, j: int| 0 <= i < j < output_summaries@.len() ==> (#[trigger] output_summaries@[i]).0 != (#[trigger] output_summaries@[j]).0,
+        ensures r.0.wf(),
+            // [D7, G11] trusted: a child's port gets its row flattened into the output tables (as
+            // `nodes` its connectivity), a scope input its row as the scope summary's; the
+            // summaries' exactness is recorded
+            rows_dist::<T>(r.0.shape(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@, output_summaries@),
+            r.0.spec_tables_exact() == exact@,
             // [D3, G11] trusted: the tracker is structural (duplicate-free tables, an indexable
             // shape), exact and guarded, and its trace is the spec's initial configuration
-            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
             // [D3, G11] trusted: the tables are the builder's (`per_operator` from `shape`,
             // `nodes` the connectivities flattened by the `flat_map` below, `edges` copied)
             tables_of(r.0, builder),
@@ -1732,7 +1844,7 @@ impl<T:Timestamp> Tracker<T> {
 
         // Compile summaries from each location to each scope output.
         // Collect into per-node, per-port buckets for flattening.
-        let output_summaries = summarize_outputs::<T>(&builder).0;
+        // [port, D7, T28] `let output_summaries = summarize_outputs::<T>(&builder).0;` made by the caller.
 
         // Temporary storage: target_sum[node][port] and source_sum[node][port].
         let mut target_sum: Vec<Vec<PortConnectivity<T::Summary>>> = builder.shape.iter()
@@ -1812,10 +1924,10 @@ impl<T:Timestamp> Tracker<T> {
             output_changes,
             total_counts: 0,
             logger,
-            trace: Ghost::assume_new(),
             exact: Ghost::assume_new(),
             guarded: Ghost::assume_new(),
             acyclic: Ghost(false),
+            tables_exact: exact,
         };
 
         (tracker, builder_summary)
@@ -1834,7 +1946,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() ==> old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view of a `propagate_all`: the pending changes applied at
             // once (`cm_all`, the RecvUpd's effect), then the spec's `propagate_all` to a
             // configuration whose worklists are empty
@@ -1845,6 +1956,9 @@ impl<T:Timestamp> Tracker<T> {
             // [D4] the output coupling: the pushed changes grew by the implications' frontier changes
             self.pushed_exact() ==> old(self).pushed_exact(),
             laws_hold::<T>() && self.spec_exact() && self.pushed_exact() ==> pushes_since(*old(self), *self),
+            // [D7] the output side: each output's batch grew by the change of the output view
+            same_tables(*old(self), *self), self.spec_out_exact() ==> old(self).spec_out_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() ==> outs_since(*old(self), *self),
     {
         // [port, D2] The logging branch of the original, verbatim inside a trusted helper
         // (G7: logging is outside the proof).
@@ -1883,7 +1997,48 @@ impl<T:Timestamp> Tracker<T> {
                 lemma_pushes_since_same(*old(self), *old(self), s2);
                 lemma_pushes_since_trans(*old(self), s2, *self);
             }
+            // [D7] the drains moved the output side in step; the worklist moved no pointstamp
+            if laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() {
+                assert(spec_propagate_all(dataflow_of(s2), pconfig_of(s2), pconfig_of(*self)));
+                lemma_propagate_all_pts(dataflow_of(s2), pconfig_of(s2), pconfig_of(*self));
+                lemma_outs_since_same_pts(s2, *self);
+                lemma_outs_since_trans(*old(self), s1, s2);
+                lemma_outs_since_trans(*old(self), s2, *self);
+            }
         }
+    }
+
+    /// [D7] A drain's run closed: its frontier changes `chs` at `location` moved the pointstamps
+    /// there, the output batches grew by their images, so the output side moved in step.
+    proof fn lemma_out_run_close(t0: Self, t_end: Self, s: Self, location: Location, chs: Seq<(T, i64)>, es: Seq<(usize, T::Summary)>)
+        requires
+            laws_hold::<T>(), structural(t0), Self::loc_ok(t0.shape(), location),
+            t_end.shape() == t0.shape(), t_end.output_changes@.len() == t0.output_changes@.len(),
+            s.per_operator == t_end.per_operator, s.output_changes == t_end.output_changes,
+            t_end.target_summaries == t0.target_summaries, t_end.source_summaries == t0.source_summaries,
+            s.target_summaries == t0.target_summaries, s.source_summaries == t0.source_summaries,
+            es == loc_entries(t0, location),
+            forall|l: Location| Self::loc_ok(t0.shape(), l) && l != location ==> #[trigger] glob_at(t_end, l) == glob_at(t0, l),
+            zmset_of(chs) == frontier_changes(po_of::<T>(), glob_at(t_end, location), glob_at(t0, location)),
+            forall|o: int, u: T| 0 <= o < t_end.output_changes@.len() ==>
+                #[trigger] oc_cnt_v(t_end.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs), u),
+        ensures outs_since(t0, s),
+    {
+        let po = po_of::<T>();
+        let fm1 = crate::protocol::Timely::propagate::frontier_mset(po, glob_at(t_end, location));
+        let fm0 = crate::protocol::Timely::propagate::frontier_mset(po, glob_at(t0, location));
+        crate::protocol::Timely::zmset::lemma_from_counts_wf(crate::protocol::Timely::order::frontier(po, glob_at(t_end, location)), |t: T| 1int);
+        crate::ports::timely::refine::lemma_add_sub_round(fm1, fm0);
+        assert(fm0.add(zmset_of(chs)) == fm1);
+        assert forall|o: int, u: T| 0 <= o < t0.spec_outputs() implies
+            #[trigger] oc_cnt(t_end, o, u) == oc_cnt(t0, o, u) + ent_cnt::<T>(loc_entries(t0, location), o, zmset_of(chs), u) by {
+            assert(oc_cnt_v(t_end.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs), u));
+        }
+        lemma_outs_since_run(t0, t_end, location, zmset_of(chs));
+        assert forall|l: Location| #[trigger] glob_at(s, l) == glob_at(t_end, l) by {}
+        assert forall|o: int| 0 <= o < t_end.spec_outputs() implies #[trigger] s.spec_out_batch(o) == t_end.spec_out_batch(o) by {}
+        lemma_outs_since_same(t_end, s);
+        lemma_outs_since_trans(t0, t_end, s);
     }
 
     /// Step 1 of `propagate_all`: drain the pending target changes into the per-port pointstamps,
@@ -1905,7 +2060,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() ==> old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view: the batch applied at once (`cm_all`), the batch empty
             self.spec_target_changes().len() == 0,
             self.spec_exact() ==> old(self).spec_target_exact(),
@@ -1914,6 +2068,9 @@ impl<T:Timestamp> Tracker<T> {
                 == cm_all(dataflow_of(*old(self)), pconfig_of(*old(self)), image(reloc_target::<T>(old(self).shape()), zmset_of(old(self).spec_target_changes()))),
             // [D4] the pushed changes are untouched
             self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
+            // [D7] the output side: each output's batch grew by the change of the output view
+            same_tables(*old(self), *self), self.spec_out_exact() ==> old(self).spec_out_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() ==> outs_since(*old(self), *self),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -1953,6 +2110,10 @@ impl<T:Timestamp> Tracker<T> {
                 lemma_cm_all_empty(g, c_old);
             }
         }
+        proof {
+            // [D7] nothing on the output side moved yet
+            lemma_outs_since_same(*old(self), *self);
+        }
         {
             let items = self.target_changes.unstable_internal_updates();
             let mut start: usize = 0;
@@ -1968,11 +2129,14 @@ impl<T:Timestamp> Tracker<T> {
                     self.refines(),
                     self.exact@ ==> old(self).exact@,
                     self.guarded@ ==> old(self).guarded@,
-                    old(self).trace@.is_prefix_of(self.trace@),
                     lh == laws_hold::<T>(), shape == Self::shape_of(old(self).per_operator@),
                     g == dataflow_of(*old(self)), c_old == pconfig_of(*old(self)), f == reloc_target::<T>(shape),
                     start <= items@.len(),
                     self.exact@ ==> still0,
+                    // [D7] the output side so far
+                    self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
+                    self.spec_out_exact() ==> old(self).spec_out_exact(),
+                    lh && self.exact@ && self.spec_out_exact() ==> outs_since(*old(self), *self),
                     // [D3] the processed prefix is applied: the tracker's view is `cm_all` of it
                     lh && self.exact@ ==> pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(start as int)))),
                 decreases items@.len() - start,
@@ -2006,9 +2170,17 @@ impl<T:Timestamp> Tracker<T> {
                 let changes = operator.pointstamps.update_iter(target_updates);
                 let ghost chs = vstd::std_specs::iter::IteratorSpec::remaining(&changes);
                 let ghost w1 = self.worklist@;
+                let ghost es = self.target_summaries.spec_entries(target.node as int, target.port as int);
                 proof {
                     assert forall|l2: Location, u: T| #[trigger] cm_contrib(location, chs.take(0), l2, u) == 0 by {
                         assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    }
+                    // [D7] the output batches are as at the run's start
+                    assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                    assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                        #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(0)), u) by {
+                        lemma_ent_cnt_empty::<T>(es, o, u);
                     }
                 }
                 for ch in it: changes
@@ -2018,11 +2190,17 @@ impl<T:Timestamp> Tracker<T> {
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::target_ok(shape, target),
                         location == (Location { node: target.node, port: Port::Target(target.port) }),
-                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact == t0.exact,
+                        self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                         lh == laws_hold::<T>(),
                         it.seq() == chs, it.index() <= chs.len(),
                         forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                             == wl_count(w1, l2, u) + cm_contrib(location, chs.take(it.index()), l2, u),
+                        // [D7] the output batches grew by the images of the changes so far
+                        self.target_summaries == t0.target_summaries, self.source_summaries == t0.source_summaries,
+                        es == self.target_summaries.spec_entries(target.node as int, target.port as int),
+                        oc_exact_v(self.output_changes@) ==> oc_exact_v(t0.output_changes@),
+                        lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(it.index())), u),
                 {
                     let (time, diff) = ch;
                     let ghost j = it.index();
@@ -2032,6 +2210,14 @@ impl<T:Timestamp> Tracker<T> {
                     // [port, D2, T3] `for entry in <slice>.iter()` as an index loop (the same elements, in order):
                     // the verifier relates each element to the list's specification by its index.
                     let summaries = self.target_summaries.get2(target.node, target.port);
+                    let ghost ocj = self.output_changes@;
+                    let ghost exj = self.exact@;
+                    proof {
+                        assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(0), o, ZMset::<T>::single(time, diff as int), u) by {
+                            lemma_ent_cnt_take0::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                        }
+                    }
                     for k in 0..summaries.len()
                         invariant
                             self.pushed_changes == old(self).pushed_changes,
@@ -2039,12 +2225,50 @@ impl<T:Timestamp> Tracker<T> {
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::target_ok(shape, target),
                             summaries@ == self.target_summaries.spec_entries(target.node as int, target.port as int),
+                            // [D7] the batches grew by this change's images under the entries so far
+                            self.exact@ ==> exj, oc_exact_v(self.output_changes@) ==> oc_exact_v(ocj),
+                            self.output_changes@.len() == ocj.len(),
+                            lh == laws_hold::<T>(),
+                            lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(k as int), o, ZMset::<T>::single(time, diff as int), u),
                     {
                         let entry = &summaries[k];
                         let output = entry.0;
                         let summary = &entry.1;
+                        let ghost ock = self.output_changes@;
                         if let Some(out_time) = summary.results_in(&time) {
                             self.output_changes[output].update(out_time, diff);
+                            proof {
+                                // the batches' exactness is sticky
+                                if oc_exact_v(self.output_changes@) {
+                                    assert forall|o: int| 0 <= o < ock.len() implies (#[trigger] ock[o]).exact() by {
+                                        assert(self.output_changes@[o].exact());
+                                        if o != output as int { assert(self.output_changes@[o] == ock[o]); }
+                                    }
+                                }
+                                if lh && self.exact@ {
+                                    reveal(laws_hold);
+                                    lemma_out_entry_step::<T>(ocj, ock, self.output_changes@, summaries@, k as int, time, diff, out_time);
+                                }
+                            }
+                        } else {
+                            // [D7] a summary without headroom (G3): the output image is dropped, exactness lost
+                            self.exact = Ghost(false);
+                        }
+                    }
+                    proof {
+                        // [D7] the run's prefix grew by this change
+                        if lh && self.exact@ && oc_exact_v(self.output_changes@) {
+                            assert(j < chs.len());
+                            assert(ch == chs[j]);
+                            assert(chs.take(j + 1) =~= chs.take(j).push(ch));
+                            crate::ports::timely::alpha::lemma_zmset_of_push(chs.take(j), ch);
+                            assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j + 1)), u) by {
+                                lemma_ent_cnt_take_all::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                                assert(oc_cnt_v(ocj, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j)), u));
+                                lemma_ent_cnt_add::<T>(es, o, zmset_of(chs.take(j)), ZMset::<T>::single(time, diff as int), u);
+                            }
                         }
                     }
                     let pushed = Reverse((time, Location::from(target), diff));
@@ -2060,6 +2284,7 @@ impl<T:Timestamp> Tracker<T> {
                         }
                     }
                 }
+                let ghost t_end = *self;
                 proof {
                     assert(chs.take(chs.len() as int) =~= chs);
                     Self::lemma_one_port_changed(t0, *self, location);
@@ -2085,15 +2310,11 @@ impl<T:Timestamp> Tracker<T> {
                     }
                     Self::lemma_close_cm_run(t0, t2, location, run, chs);
                     if lh && t2.exact@ && t2.guarded@ {
-                        lemma_behavior_append(dataflow_of(t0), t0.trace@, b);
+                        // [R4] the behavior that reached t0, extended by the run's chain
+                        let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                        lemma_behavior_append(dataflow_of(t0), tr, b);
+                        assert(propagate_behavior(dataflow_of(t2), tr + b.drop_first()));
                     }
-                }
-                self.trace = Ghost(self.trace@ + b.drop_first());
-                proof {
-                    Self::lemma_pconfig_frame(t2, *self);
-                    Self::lemma_structural_frame(t2, *self);
-                    assert(t0.trace@.is_prefix_of(self.trace@)) by { assert(t0.trace@ =~= self.trace@.subrange(0, t0.trace@.len() as int)); }
-                    lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                     assert(dataflow_of(*self) == dataflow_of(t0));
                     assert(self.refines());
                     // [D3] the run applied is `cm_all` of the run's entries, so the processed prefix grows by it
@@ -2116,6 +2337,26 @@ impl<T:Timestamp> Tracker<T> {
                         lemma_image_add_zmset(f, zmset_of(items@.take(start as int)), zmset_of(sub));
                         assert(pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(end as int)))));
                     }
+                    // [D7] the run moved the output side by the images of its frontier changes
+                    if self.spec_out_exact() {
+                        assert(oc_exact_v(self.output_changes@));
+                        assert(oc_exact_v(t0.output_changes@));
+                        assert(t0.spec_out_exact());
+                    }
+                    if lh && self.exact@ && self.spec_out_exact() {
+                        let pts = t_end.spec_port(location).pointstamps;
+                        let pts0 = t0.spec_port(location).pointstamps;
+                        assert(pts.updates_exact() && pts.changes_exact());
+                        assert(zmset_of(chs) == zmset_of(pts0.spec_changes()).add(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates()))));
+                        assert(pts0.spec_changes() =~= Seq::<(T, i64)>::empty());
+                        crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                        lemma_sub_wf(crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts.spec_updates())), crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts0.spec_updates())));
+                        lemma_add_empty(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        lemma_add_comm(ZMset::<T>::empty(), frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        Self::lemma_port_frame_pts(t0, t_end, location);
+                        Self::lemma_out_run_close(t0, t_end, *self, location, chs, es);
+                        lemma_outs_since_trans(*old(self), t0, *self);
+                    }
                 }
                 start = end;
             }
@@ -2132,7 +2373,13 @@ impl<T:Timestamp> Tracker<T> {
         }
         let ghost t3 = *self;
         self.target_changes.clear();
-        proof { Self::lemma_batches_only(t3, *self); }
+        proof {
+            Self::lemma_batches_only(t3, *self);
+            lemma_outs_since_same(t3, *self);
+            if lh && self.exact@ && self.spec_out_exact() {
+                lemma_outs_since_trans(*old(self), t3, *self);
+            }
+        }
     }
 
     /// Step 2 of `propagate_all`: drain the pending source changes into the per-port pointstamps,
@@ -2154,7 +2401,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() ==> old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view: the batch applied at once (`cm_all`), the batch empty
             self.spec_source_changes().len() == 0,
             self.spec_exact() ==> old(self).spec_source_exact(),
@@ -2163,6 +2409,9 @@ impl<T:Timestamp> Tracker<T> {
                 == cm_all(dataflow_of(*old(self)), pconfig_of(*old(self)), image(reloc_source::<T>(old(self).shape()), zmset_of(old(self).spec_source_changes()))),
             // [D4] the pushed changes are untouched
             self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
+            // [D7] the output side: each output's batch grew by the change of the output view
+            same_tables(*old(self), *self), self.spec_out_exact() ==> old(self).spec_out_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() ==> outs_since(*old(self), *self),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -2202,6 +2451,10 @@ impl<T:Timestamp> Tracker<T> {
                 lemma_cm_all_empty(g, c_old);
             }
         }
+        proof {
+            // [D7] nothing on the output side moved yet
+            lemma_outs_since_same(*old(self), *self);
+        }
         {
             let items = self.source_changes.unstable_internal_updates();
             let mut start: usize = 0;
@@ -2217,11 +2470,14 @@ impl<T:Timestamp> Tracker<T> {
                     self.refines(),
                     self.exact@ ==> old(self).exact@,
                     self.guarded@ ==> old(self).guarded@,
-                    old(self).trace@.is_prefix_of(self.trace@),
                     lh == laws_hold::<T>(), shape == Self::shape_of(old(self).per_operator@),
                     g == dataflow_of(*old(self)), c_old == pconfig_of(*old(self)), f == reloc_source::<T>(shape),
                     start <= items@.len(),
                     self.exact@ ==> still0,
+                    // [D7] the output side so far
+                    self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
+                    self.spec_out_exact() ==> old(self).spec_out_exact(),
+                    lh && self.exact@ && self.spec_out_exact() ==> outs_since(*old(self), *self),
                     // [D3] the processed prefix is applied: the tracker's view is `cm_all` of it
                     lh && self.exact@ ==> pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(start as int)))),
                 decreases items@.len() - start,
@@ -2252,9 +2508,17 @@ impl<T:Timestamp> Tracker<T> {
                 let changes = op_source.pointstamps.update_iter(source_updates);
                 let ghost chs = vstd::std_specs::iter::IteratorSpec::remaining(&changes);
                 let ghost w1 = self.worklist@;
+                let ghost es = self.source_summaries.spec_entries(source.node as int, source.port as int);
                 proof {
                     assert forall|l2: Location, u: T| #[trigger] cm_contrib(location, chs.take(0), l2, u) == 0 by {
                         assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    }
+                    // [D7] the output batches are as at the run's start
+                    assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                    assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                        #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(0)), u) by {
+                        lemma_ent_cnt_empty::<T>(es, o, u);
                     }
                 }
                 for ch in it: changes
@@ -2264,11 +2528,17 @@ impl<T:Timestamp> Tracker<T> {
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::source_ok(shape, source),
                         location == (Location { node: source.node, port: Port::Source(source.port) }),
-                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact == t0.exact,
+                        self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                         lh == laws_hold::<T>(),
                         it.seq() == chs, it.index() <= chs.len(),
                         forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                             == wl_count(w1, l2, u) + cm_contrib(location, chs.take(it.index()), l2, u),
+                        // [D7] the output batches grew by the images of the changes so far
+                        self.target_summaries == t0.target_summaries, self.source_summaries == t0.source_summaries,
+                        es == self.source_summaries.spec_entries(source.node as int, source.port as int),
+                        oc_exact_v(self.output_changes@) ==> oc_exact_v(t0.output_changes@),
+                        lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(it.index())), u),
                 {
                     let (time, diff) = ch;
                     let ghost j = it.index();
@@ -2278,6 +2548,14 @@ impl<T:Timestamp> Tracker<T> {
                     // [port, D2, T3] `for entry in <slice>.iter()` as an index loop (the same elements, in order):
                     // the verifier relates each element to the list's specification by its index.
                     let summaries = self.source_summaries.get2(source.node, source.port);
+                    let ghost ocj = self.output_changes@;
+                    let ghost exj = self.exact@;
+                    proof {
+                        assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(0), o, ZMset::<T>::single(time, diff as int), u) by {
+                            lemma_ent_cnt_take0::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                        }
+                    }
                     for k in 0..summaries.len()
                         invariant
                             self.pushed_changes == old(self).pushed_changes,
@@ -2285,12 +2563,50 @@ impl<T:Timestamp> Tracker<T> {
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::source_ok(shape, source),
                             summaries@ == self.source_summaries.spec_entries(source.node as int, source.port as int),
+                            // [D7] the batches grew by this change's images under the entries so far
+                            self.exact@ ==> exj, oc_exact_v(self.output_changes@) ==> oc_exact_v(ocj),
+                            self.output_changes@.len() == ocj.len(),
+                            lh == laws_hold::<T>(),
+                            lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(k as int), o, ZMset::<T>::single(time, diff as int), u),
                     {
                         let entry = &summaries[k];
                         let output = entry.0;
                         let summary = &entry.1;
+                        let ghost ock = self.output_changes@;
                         if let Some(out_time) = summary.results_in(&time) {
                             self.output_changes[output].update(out_time, diff);
+                            proof {
+                                // the batches' exactness is sticky
+                                if oc_exact_v(self.output_changes@) {
+                                    assert forall|o: int| 0 <= o < ock.len() implies (#[trigger] ock[o]).exact() by {
+                                        assert(self.output_changes@[o].exact());
+                                        if o != output as int { assert(self.output_changes@[o] == ock[o]); }
+                                    }
+                                }
+                                if lh && self.exact@ {
+                                    reveal(laws_hold);
+                                    lemma_out_entry_step::<T>(ocj, ock, self.output_changes@, summaries@, k as int, time, diff, out_time);
+                                }
+                            }
+                        } else {
+                            // [D7] a summary without headroom (G3): the output image is dropped, exactness lost
+                            self.exact = Ghost(false);
+                        }
+                    }
+                    proof {
+                        // [D7] the run's prefix grew by this change
+                        if lh && self.exact@ && oc_exact_v(self.output_changes@) {
+                            assert(j < chs.len());
+                            assert(ch == chs[j]);
+                            assert(chs.take(j + 1) =~= chs.take(j).push(ch));
+                            crate::ports::timely::alpha::lemma_zmset_of_push(chs.take(j), ch);
+                            assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j + 1)), u) by {
+                                lemma_ent_cnt_take_all::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                                assert(oc_cnt_v(ocj, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j)), u));
+                                lemma_ent_cnt_add::<T>(es, o, zmset_of(chs.take(j)), ZMset::<T>::single(time, diff as int), u);
+                            }
                         }
                     }
                     let pushed = Reverse((time, Location::from(source), diff));
@@ -2306,6 +2622,7 @@ impl<T:Timestamp> Tracker<T> {
                         }
                     }
                 }
+                let ghost t_end = *self;
                 proof {
                     assert(chs.take(chs.len() as int) =~= chs);
                     Self::lemma_one_port_changed(t0, *self, location);
@@ -2331,15 +2648,11 @@ impl<T:Timestamp> Tracker<T> {
                     }
                     Self::lemma_close_cm_run(t0, t2, location, run, chs);
                     if lh && t2.exact@ && t2.guarded@ {
-                        lemma_behavior_append(dataflow_of(t0), t0.trace@, b);
+                        // [R4] the behavior that reached t0, extended by the run's chain
+                        let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                        lemma_behavior_append(dataflow_of(t0), tr, b);
+                        assert(propagate_behavior(dataflow_of(t2), tr + b.drop_first()));
                     }
-                }
-                self.trace = Ghost(self.trace@ + b.drop_first());
-                proof {
-                    Self::lemma_pconfig_frame(t2, *self);
-                    Self::lemma_structural_frame(t2, *self);
-                    assert(t0.trace@.is_prefix_of(self.trace@)) by { assert(t0.trace@ =~= self.trace@.subrange(0, t0.trace@.len() as int)); }
-                    lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                     assert(dataflow_of(*self) == dataflow_of(t0));
                     assert(self.refines());
                     // [D3] the run applied is `cm_all` of the run's entries, so the processed prefix grows by it
@@ -2362,6 +2675,26 @@ impl<T:Timestamp> Tracker<T> {
                         lemma_image_add_zmset(f, zmset_of(items@.take(start as int)), zmset_of(sub));
                         assert(pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(end as int)))));
                     }
+                    // [D7] the run moved the output side by the images of its frontier changes
+                    if self.spec_out_exact() {
+                        assert(oc_exact_v(self.output_changes@));
+                        assert(oc_exact_v(t0.output_changes@));
+                        assert(t0.spec_out_exact());
+                    }
+                    if lh && self.exact@ && self.spec_out_exact() {
+                        let pts = t_end.spec_port(location).pointstamps;
+                        let pts0 = t0.spec_port(location).pointstamps;
+                        assert(pts.updates_exact() && pts.changes_exact());
+                        assert(zmset_of(chs) == zmset_of(pts0.spec_changes()).add(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates()))));
+                        assert(pts0.spec_changes() =~= Seq::<(T, i64)>::empty());
+                        crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                        lemma_sub_wf(crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts.spec_updates())), crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts0.spec_updates())));
+                        lemma_add_empty(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        lemma_add_comm(ZMset::<T>::empty(), frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        Self::lemma_port_frame_pts(t0, t_end, location);
+                        Self::lemma_out_run_close(t0, t_end, *self, location, chs, es);
+                        lemma_outs_since_trans(*old(self), t0, *self);
+                    }
                 }
                 start = end;
             }
@@ -2378,7 +2711,13 @@ impl<T:Timestamp> Tracker<T> {
         }
         let ghost t3 = *self;
         self.source_changes.clear();
-        proof { Self::lemma_batches_only(t3, *self); }
+        proof {
+            Self::lemma_batches_only(t3, *self);
+            lemma_outs_since_same(t3, *self);
+            if lh && self.exact@ && self.spec_out_exact() {
+                lemma_outs_since_trans(*old(self), t3, *self);
+            }
+        }
     }
 
     /// Step 3 of `propagate_all`: drain the worklist, propagating implications along summaries
@@ -2397,7 +2736,6 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.refines(),
             self.spec_exact() ==> old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
-            old(self).spec_trace().is_prefix_of(self.spec_trace()),
             // [D3] the Combined model's view: the worklist drained is the spec's `propagate_all`
             self.spec_worklist().len() == 0,
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(),
@@ -2405,6 +2743,9 @@ impl<T:Timestamp> Tracker<T> {
             // [D4] the output coupling: the pushed changes grew by the implications' frontier changes
             self.pushed_exact() ==> old(self).pushed_exact(),
             laws_hold::<T>() && self.spec_exact() && self.pushed_exact() ==> pushes_since(*old(self), *self),
+            // [D7] the output side is untouched (the pointstamps do not move: the spec's propagation)
+            same_tables(*old(self), *self), self.spec_out_exact() == old(self).spec_out_exact(),
+            forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_batch(o) == old(self).spec_out_batch(o),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -2415,6 +2756,7 @@ impl<T:Timestamp> Tracker<T> {
         loop
             invariant
                 self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                 self.wf(),
                 Self::shape_of(self.per_operator@) == shape,
                 self.nodes == old(self).nodes, self.edges == old(self).edges,
@@ -2422,7 +2764,6 @@ impl<T:Timestamp> Tracker<T> {
                 self.refines(),
                 self.exact@ ==> old(self).exact@,
                 self.guarded@ == old(self).guarded@,
-                old(self).trace@.is_prefix_of(self.trace@),
                 lh == laws_hold::<T>(), g == dataflow_of(*old(self)), shape == Self::shape_of(old(self).per_operator@),
                 // [D4] the pushed changes grew by the frontier changes of the implications
                 self.pushed_changes.exact() ==> old(self).pushed_changes.exact(),
@@ -2468,11 +2809,12 @@ impl<T:Timestamp> Tracker<T> {
             loop
                 invariant
                     self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
                     self.per_operator == t0.per_operator, self.nodes == t0.nodes, self.edges == t0.edges,
                     self.pushed_changes == t0.pushed_changes,
-                    self.trace == t0.trace, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
+                    self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                     lh == laws_hold::<T>(),
                     r == (time, location, diff0),
                     // [D3] the popped entries are the run's: its total so far, exact while flagged
@@ -2556,10 +2898,11 @@ impl<T:Timestamp> Tracker<T> {
                         for ch in it: changes
                             invariant
                                 self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Target(port_index),
-                                self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                 self.exact@ ==> ex1, lh == laws_hold::<T>(),
                                 entries_all == self.nodes.spec_entries(location.node as int, port_index as int),
                                 it.seq() == chs, it.index() <= chs.len(),
@@ -2589,10 +2932,11 @@ impl<T:Timestamp> Tracker<T> {
                             for k in 0..entries.len()
                                 invariant
                                     self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Target(port_index),
-                                    self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                    self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                     self.exact@ ==> exj, exj ==> ex1, lh == laws_hold::<T>(),
                                     self.pushed_changes == pj,
                                     entries@ == self.nodes.spec_entries(location.node as int, port_index as int),
@@ -2673,26 +3017,17 @@ impl<T:Timestamp> Tracker<T> {
                                 lemma_pushes_since_trans(*old(self), t0, *self);
                             }
                             if lh && self.exact@ && self.guarded@ {
-                                lemma_behavior_extend(dataflow_of(t0), t0.trace@, pconfig_of(*self));
+                                // [R4] the behavior that reached t0, extended by this step
+                                assert(t0.exact@ && t0.guarded@);
+                                let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                                lemma_behavior_extend(dataflow_of(t0), tr, pconfig_of(*self));
+                                assert(propagate_behavior(dataflow_of(*self), tr.push(pconfig_of(*self))));
                             }
                         }
-                        // (a ghost field written: the whole-struct views are re-established through
-                        // the frame lemmas, since `pconfig_of` closes over the tracker value)
                         let ghost t2 = *self;
-                        self.trace = Ghost(self.trace@.push(pconfig_of(*self)));
                         proof {
-                            Self::lemma_pconfig_frame(t2, *self);
-                            Self::lemma_structural_frame(t2, *self);
-                            assert(t0.trace@.is_prefix_of(self.trace@));
-                            lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                             assert(dataflow_of(*self) == dataflow_of(t0));
-                            assert(self.trace@.last() == pconfig_of(*self));
-                            if lh && self.exact@ && self.guarded@ {
-                                assert(t0.exact@ && t0.guarded@);
-                                assert(propagate_behavior(dataflow_of(t0), self.trace@));
-                            }
                             assert(self.refines());
-                            // [D4] the trace write left the pushed changes and the implications as they were
                             Self::lemma_imp_same(t2, *self);
                             if lh && self.exact@ && self.pushed_changes.exact() {
                                 lemma_pushes_since_same(*old(self), t2, *self);
@@ -2724,10 +3059,11 @@ impl<T:Timestamp> Tracker<T> {
                         for ch in it: changes
                             invariant
                                 self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Source(port_index),
-                                self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                 self.exact@ ==> ex1, lh == laws_hold::<T>(),
                                 targets_all == self.edges.spec_entries(location.node as int, port_index as int),
                                 it.seq() == chs, it.index() <= chs.len(),
@@ -2757,10 +3093,11 @@ impl<T:Timestamp> Tracker<T> {
                             for k in 0..targets.len()
                                 invariant
                                     self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Source(port_index),
-                                    self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
+                                    self.nodes == t0.nodes, self.edges == t0.edges, self.guarded == t0.guarded,
                                     self.exact@ ==> exj, exj ==> ex1, lh == laws_hold::<T>(),
                                     self.pushed_changes == pj,
                                     targets@ == self.edges.spec_entries(location.node as int, port_index as int),
@@ -2828,26 +3165,17 @@ impl<T:Timestamp> Tracker<T> {
                                 lemma_pushes_since_trans(*old(self), t0, *self);
                             }
                             if lh && self.exact@ && self.guarded@ {
-                                lemma_behavior_extend(dataflow_of(t0), t0.trace@, pconfig_of(*self));
+                                // [R4] the behavior that reached t0, extended by this step
+                                assert(t0.exact@ && t0.guarded@);
+                                let tr = choose|tr: Seq<PConfig<T>>| #[trigger] propagate_behavior(dataflow_of(t0), tr) && tr.last() == pconfig_of(t0);
+                                lemma_behavior_extend(dataflow_of(t0), tr, pconfig_of(*self));
+                                assert(propagate_behavior(dataflow_of(*self), tr.push(pconfig_of(*self))));
                             }
                         }
-                        // (a ghost field written: the whole-struct views are re-established through
-                        // the frame lemmas, since `pconfig_of` closes over the tracker value)
                         let ghost t2 = *self;
-                        self.trace = Ghost(self.trace@.push(pconfig_of(*self)));
                         proof {
-                            Self::lemma_pconfig_frame(t2, *self);
-                            Self::lemma_structural_frame(t2, *self);
-                            assert(t0.trace@.is_prefix_of(self.trace@));
-                            lemma_prefix_trans(old(self).trace@, t0.trace@, self.trace@);
                             assert(dataflow_of(*self) == dataflow_of(t0));
-                            assert(self.trace@.last() == pconfig_of(*self));
-                            if lh && self.exact@ && self.guarded@ {
-                                assert(t0.exact@ && t0.guarded@);
-                                assert(propagate_behavior(dataflow_of(t0), self.trace@));
-                            }
                             assert(self.refines());
-                            // [D4] the trace write left the pushed changes and the implications as they were
                             Self::lemma_imp_same(t2, *self);
                             if lh && self.exact@ && self.pushed_changes.exact() {
                                 lemma_pushes_since_same(*old(self), t2, *self);
@@ -2870,8 +3198,7 @@ impl<T:Timestamp> Tracker<T> {
                     if lh && self.exact@ && self.guarded@ {
                         assert(ksum == 0);
                         Self::lemma_pconfig_frame(t0, *self);
-                        assert(self.trace@ == t0.trace@);
-                        assert(self.trace@.last() == pconfig_of(*self));
+                        assert(self.reachable()); // [R4] the same configuration, the same witness
                     }
                     if lh && self.exact@ {
                         Self::lemma_pconfig_frame(t0, *self);
@@ -3038,9 +3365,17 @@ impl<T:Timestamp> Tracker<T> {
             // `lemma_view_frame` once the drain is consumed; the borrow forbids it here)
             self.spec_per_operator() == old(self).spec_per_operator(), self.spec_worklist() == old(self).spec_worklist(),
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
-            self.spec_trace() == old(self).spec_trace(), self.spec_exact() == old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
+            self.spec_exact() == old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(), self.pending_exact() == old(self).pending_exact(),
             self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
+            // [D7] the output's batch is handed out whole (its multiset, while exact) and left empty;
+            // the other batches and the tables are as they were
+            vstd::std_specs::iter::IteratorSpec::obeys_prophetic_iter_laws(&d),
+            self.spec_out_batch(output as int).len() == 0,
+            forall|o: int| 0 <= o < self.spec_outputs() && o != output as int ==> #[trigger] self.spec_out_batch(o) == old(self).spec_out_batch(o),
+            forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_exact_at(o) == old(self).spec_out_exact_at(o),
+            same_tables(*old(self), *self), self.spec_tsums() == old(self).spec_tsums(), self.spec_ssums() == old(self).spec_ssums(),
+            old(self).spec_out_exact_at(output as int) && key_laws::<T>() ==> zmset_of(vstd::std_specs::iter::IteratorSpec::remaining(&d)) == zmset_of(old(self).spec_out_batch(output as int)),
     {
         self.output_changes[output].drain()
     }
@@ -3141,11 +3476,108 @@ impl<K: Ord, V> BinaryRuns<K, V> {
     #[verifier::external_body]
     fn into_sorted(self) -> (r: Vec<(K, V)>)
         ensures r@.to_multiset() == self.entries@.to_multiset(),
+            // [D7] sorted by key (the `sort_unstable_by` on `cmp`)
+            forall|i: int, j: int| 0 <= i < j < r@.len() ==> (#[trigger] r@[i]).0.cmp_spec(&(#[trigger] r@[j]).0) != core::cmp::Ordering::Greater,
     {
         let mut entries = self.entries;
         entries.sort_unstable_by(|x, y| x.0.cmp(&y.0));
         entries
     }
+}
+
+/// [D7] In a list sorted by `(location, output)`, a location's entries are contiguous: an entry
+/// between two at the same location is at that location (lexicographic order and antisymmetry).
+proof fn lemma_sorted_contiguous<V>(s: Seq<((Location, usize), V)>, i: int, j: int, k: int)
+    requires
+        key_laws::<Location>(), key_laws::<usize>(),
+        forall|a: int, b: int| 0 <= a < b < s.len() ==> (#[trigger] s[a]).0.cmp_spec(&(#[trigger] s[b]).0) != core::cmp::Ordering::Greater,
+        0 <= i < j < k < s.len(), s[i].0.0 == s[k].0.0,
+    ensures s[j].0.0 == s[i].0.0,
+{
+    let l = s[i].0.0;
+    let m = s[j].0.0;
+    assert(s[i].0.cmp_spec(&s[j].0) != core::cmp::Ordering::Greater);
+    assert(s[j].0.cmp_spec(&s[k].0) != core::cmp::Ordering::Greater);
+    assert(l.cmp_spec(&m) != core::cmp::Ordering::Greater);
+    assert(m.cmp_spec(&l) != core::cmp::Ordering::Greater);
+    if l.cmp_spec(&m) == core::cmp::Ordering::Less {
+        assert(m.cmp_spec(&l) == core::cmp::Ordering::Greater);
+    }
+}
+
+/// [D7] The rows built from the first `si` sorted entries have distinct locations, each an
+/// entry's already read, the last row's the entry just before `si` (opaque: revealed in the two
+/// step lemmas below only).
+#[verifier::opaque]
+pub open spec fn rows_locs_ok<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>) -> bool {
+    &&& forall|r1: int, r2: int| 0 <= r1 < r2 < rows.len() ==> (#[trigger] rows[r1]).0 != (#[trigger] rows[r2]).0
+    &&& (si == 0 <==> rows.len() == 0)
+    &&& si > 0 ==> rows.last().0 == sorted0[si - 1].0.0
+    &&& forall|r: int| 0 <= r < rows.len() ==> exists|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == (#[trigger] rows[r]).0
+}
+
+pub open spec fn sorted_by_key<V>(s: Seq<((Location, usize), V)>) -> bool {
+    forall|a: int, c: int| 0 <= a < c < s.len() ==> (#[trigger] s[a]).0.cmp_spec(&(#[trigger] s[c]).0) != core::cmp::Ordering::Greater
+}
+
+/// The entry joins the last row (same location): the rows' locations are as before.
+proof fn lemma_rows_locs_append<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>, rows2: Seq<(Location, R)>)
+    requires
+        rows_locs_ok(sorted0, si, rows), 0 <= si < sorted0.len(), rows.len() > 0, rows.last().0 == sorted0[si].0.0,
+        rows2.len() == rows.len(), forall|r: int| 0 <= r < rows.len() ==> #[trigger] rows2[r].0 == rows[r].0,
+    ensures rows_locs_ok(sorted0, si + 1, rows2),
+{
+    reveal(rows_locs_ok);
+    assert forall|r1: int, r2: int| 0 <= r1 < r2 < rows2.len() implies (#[trigger] rows2[r1]).0 != (#[trigger] rows2[r2]).0 by {
+        assert(rows2[r1].0 == rows[r1].0 && rows2[r2].0 == rows[r2].0);
+    }
+    assert(rows2.last().0 == rows.last().0);
+    assert forall|r: int| 0 <= r < rows2.len() implies exists|i: int| 0 <= i < si + 1 && #[trigger] sorted0[i].0.0 == (#[trigger] rows2[r]).0 by {
+        let i = choose|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == rows[r].0;
+        assert(sorted0[i].0.0 == rows2[r].0);
+    }
+}
+
+/// The entry starts a new row (another location than the last row's): no earlier row has it,
+/// since a location's entries are contiguous.
+proof fn lemma_rows_locs_push<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>, row: (Location, R))
+    requires
+        key_laws::<Location>(), key_laws::<usize>(), sorted_by_key(sorted0),
+        rows_locs_ok(sorted0, si, rows), 0 <= si < sorted0.len(), row.0 == sorted0[si].0.0,
+        rows.len() > 0 ==> rows.last().0 != row.0,
+    ensures rows_locs_ok(sorted0, si + 1, rows.push(row)),
+{
+    reveal(rows_locs_ok);
+    let rows2 = rows.push(row);
+    assert forall|r: int| 0 <= r < rows.len() implies (#[trigger] rows[r]).0 != row.0 by {
+        let i = choose|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == rows[r].0;
+        if rows[r].0 == row.0 {
+            if i < si - 1 {
+                lemma_sorted_contiguous(sorted0, i, si - 1, si);
+            }
+            assert(rows.last().0 == row.0);
+        }
+    }
+    assert forall|r1: int, r2: int| 0 <= r1 < r2 < rows2.len() implies (#[trigger] rows2[r1]).0 != (#[trigger] rows2[r2]).0 by {
+        assert(rows2[r1] == rows[r1]);
+        if r2 < rows.len() { assert(rows2[r2] == rows[r2]); }
+    }
+    assert forall|r: int| 0 <= r < rows2.len() implies exists|i: int| 0 <= i < si + 1 && #[trigger] sorted0[i].0.0 == (#[trigger] rows2[r]).0 by {
+        if r < rows.len() {
+            let i = choose|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == rows[r].0;
+            assert(rows2[r] == rows[r]);
+        } else {
+            assert(sorted0[si].0.0 == rows2[r].0);
+        }
+    }
+}
+
+/// The rows' locations are distinct (the opaque predicate, unfolded).
+proof fn lemma_rows_locs_distinct<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>)
+    requires rows_locs_ok(sorted0, si, rows),
+    ensures forall|r1: int, r2: int| 0 <= r1 < r2 < rows.len() ==> (#[trigger] rows[r1]).0 != (#[trigger] rows[r2]).0,
+{
+    reveal(rows_locs_ok);
 }
 
 /// Determines summaries from locations to scope outputs.
@@ -3170,80 +3602,206 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
     ensures
         laws_hold::<T>() ==> table_sound(*builder, r.0@),
         laws_hold::<T>() && single_source(*builder) && node0_blank(*builder) && r.1@ ==> table_complete(*builder, r.0@),
+        // [D7] one row per location (what `allocate_from`'s distribution of the rows needs)
+        forall|i: int, j: int| 0 <= i < j < r.0@.len() ==> (#[trigger] r.0@[i]).0 != (#[trigger] r.0@[j]).0,
 {
     let ghost b = *builder;
     let ghost g = builder_dataflow(b);
     let ghost shape = builder_shape(b);
     let ghost lh = laws_hold::<T>();
-    proof { if lh { lemma_builder_dataflow_wf(b); } }
+    proof { if lh && num_locations(shape) > 0 { lemma_builder_dataflow_wf(b); } }
     let ghost mut exact: bool = true;
     let ghost ss = single_source(b);
 
     // A reverse edge map, to allow us to walk back up the dataflow graph.
-    // Sorted by target location; each target should have at most one source.
-    let mut reverse_edges: Vec<(Location, Location)> = Vec::new();
+    // [port, P-1, T19] Indexed by target location (`src_of[n][p]`: the source of the edge into
+    // `Target(n, p)`, the first in the builder's order), in place of the original's vector of
+    // `(target, source)` pairs sorted for `binary_search_by_key`: each target should have at most
+    // one source, and a lookup is an index instead of a search.
     let nn = builder.edges.len();
+    let mut src_of: Vec<Vec<Option<Location>>> = Vec::new();
     for node in 0..nn
         invariant
-            builder_pre(b),
-            nn == b.edges@.len(), b == *builder,
-            forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-            rev_prefix(b, reverse_edges@, node as int, 0, 0),
+            builder_pre(b), nn == b.edges@.len(), b == *builder,
+            src_of@.len() == node,
+            forall|n: int| 0 <= n < node ==> (#[trigger] src_of@[n])@.len() == b.nodes@[n]@.len(),
+            forall|n: int, p: int| 0 <= n < node && 0 <= p < src_of@[n]@.len() ==> (#[trigger] src_of@[n]@[p]) is None,
+    {
+        let ins = builder.nodes[node].len();
+        let mut row: Vec<Option<Location>> = Vec::new();
+        for p in 0..ins
+            invariant row@.len() == p, forall|i: int| 0 <= i < p ==> (#[trigger] row@[i]) is None,
+        {
+            row.push(None);
+        }
+        src_of.push(row);
+    }
+    proof { assert(src_shape(b, src_of@)); assert(src_sound(b, src_of@)); }
+    for node in 0..nn
+        invariant
+            builder_pre(b), nn == b.edges@.len(), b == *builder,
+            src_shape(b, src_of@), src_sound(b, src_of@),
+            src_prefix(b, src_of@, node as int, 0, 0),
     {
         let outs = builder.edges[node].len();
         for output in 0..outs
             invariant
-                builder_pre(b),
-                nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(),
-                forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-                rev_prefix(b, reverse_edges@, node as int, output as int, 0),
+                builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(),
+                src_shape(b, src_of@), src_sound(b, src_of@),
+                src_prefix(b, src_of@, node as int, output as int, 0),
         {
             let ts = builder.edges[node][output].len();
             for k in 0..ts
                 invariant
-                    builder_pre(b),
-                    nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(), output < outs,
+                    builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(), output < outs,
                     ts == b.edges@[node as int]@[output as int]@.len(),
-                    forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-                    rev_prefix(b, reverse_edges@, node as int, output as int, k as int),
+                    src_shape(b, src_of@), src_sound(b, src_of@),
+                    src_prefix(b, src_of@, node as int, output as int, k as int),
             {
                 let target = builder.edges[node][output][k];
-                proof { assert(b.edges@[node as int]@[output as int]@.contains(target)); }
-                let ghost rev_prev = reverse_edges@;
-                reverse_edges.push((Location::new_target(target.node, target.port), Location { node, port: Port::Source(output) }));
                 proof {
-                    let pushed = reverse_edges@[reverse_edges@.len() - 1];
-                    assert(pushed == rev_entry(b, node as int, output as int, k as int));
-                    assert forall|n: int, q: int, k2: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k2 < b.edges@[n]@[q]@.len()
-                        && (n < node || (n == node && q < output) || (n == node && q == output && k2 < k + 1))
-                        implies reverse_edges@.contains(#[trigger] rev_entry(b, n, q, k2)) by {
-                        if n == node && q == output && k2 == k {
-                            assert(reverse_edges@.contains(pushed));
+                    assert(b.edges@[node as int]@[output as int]@.contains(target));
+                    assert(builder_shape(b).len() == b.edges@.len());
+                    assert(Tracker::<T>::target_ok(builder_shape(b), b.edges@[node as int]@[output as int]@[k as int]));
+                    assert(b.nodes@[target.node as int]@.len() == builder_shape(b)[target.node as int].0);
+                }
+                if src_of[target.node][target.port].is_none() {
+                    let ghost s_prev = src_of@;
+                    src_of[target.node][target.port] = Some(Location { node, port: Port::Source(output) });
+                    proof {
+                        assert(src_of@.len() == s_prev.len());
+                        assert forall|n: int| 0 <= n < src_of@.len() implies (#[trigger] src_of@[n])@.len() == b.nodes@[n]@.len() by {
+                            if n != target.node as int { assert(src_of@[n] == s_prev[n]); }
+                        }
+                        assert forall|n: int, p: int| 0 <= n < src_of@.len() && 0 <= p < src_of@[n]@.len() && (#[trigger] src_of@[n]@[p]) is Some
+                            implies rev_ok(b, (Location { node: n as usize, port: Port::Target(p as usize) }, src_of@[n]@[p].unwrap())) by {
+                            if n == target.node as int && p == target.port as int {
+                                assert(b.edges@[node as int]@[output as int]@.contains(Target { node: target.node, port: target.port }));
+                            } else if n == target.node as int {
+                                assert(src_of@[n]@[p] == s_prev[n]@[p]);
+                            } else {
+                                assert(src_of@[n] == s_prev[n]);
+                            }
+                        }
+                        assert forall|n: int, q: int, k2: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k2 < b.edges@[n]@[q]@.len()
+                            && (n < node || (n == node && q < output) || (n == node && q == output && k2 < k + 1))
+                            implies src_of@[(#[trigger] b.edges@[n]@[q]@[k2]).node as int]@[b.edges@[n]@[q]@[k2].port as int] is Some by {
+                            let t2 = b.edges@[n]@[q]@[k2];
+                            if !(n == node && q == output && k2 == k) {
+                                assert(s_prev[t2.node as int]@[t2.port as int] is Some);
+                                if t2.node == target.node && t2.port == target.port {
+                                } else if t2.node == target.node {
+                                    assert(src_of@[t2.node as int]@[t2.port as int] == s_prev[t2.node as int]@[t2.port as int]);
+                                } else {
+                                    assert(src_of@[t2.node as int] == s_prev[t2.node as int]);
+                                }
+                            }
+                        }
+                    }
+                }
+                proof { assert(src_prefix(b, src_of@, node as int, output as int, k + 1)); }
+            }
+        }
+    }
+    proof {
+        assert forall|n: int, q: int, k: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k < b.edges@[n]@[q]@.len()
+            implies src_of@[(#[trigger] b.edges@[n]@[q]@[k]).node as int]@[b.edges@[n]@[q]@[k].port as int] is Some by {
+            assert(n < nn);
+        }
+        assert(src_complete(b, src_of@));
+    }
+
+    // [port, P-1, T19] The reverse internal summaries, indexed by node and output (`rev_conn[n][q]`:
+    // the `(input, entry)` pairs of node `n`'s connectivity naming output `q`, in increasing input
+    // then entry order), in place of the original's vector sorted for `partition_point`.
+    let mut rev_conn: Vec<Vec<Vec<(usize, usize)>>> = Vec::new();
+    for node in 0..nn
+        invariant
+            builder_pre(b), nn == b.edges@.len(), b == *builder,
+            rc_ok(b, rev_conn@, node as int),
+    {
+        let outs = builder.edges[node].len();
+        let mut row: Vec<Vec<(usize, usize)>> = Vec::new();
+        for q in 0..outs
+            invariant row@.len() == q, forall|i: int| 0 <= i < q ==> (#[trigger] row@[i])@.len() == 0,
+        {
+            row.push(Vec::new());
+        }
+        proof { assert(row_sound(b, node as int, row@)); assert(row_complete(b, node as int, row@, 0, 0)); }
+        let ins = builder.nodes[node].len();
+        for p in 0..ins
+            invariant
+                builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn,
+                ins == b.nodes@[node as int]@.len(), row@.len() == b.edges@[node as int]@.len(),
+                rc_ok(b, rev_conn@, node as int),
+                row_sound(b, node as int, row@),
+                row_complete(b, node as int, row@, p as int, 0),
+        {
+            let entries = builder.nodes[node][p].entries();
+            let ne = entries.len();
+            for j in 0..ne
+                invariant
+                    builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn, p < ins,
+                    ins == b.nodes@[node as int]@.len(), row@.len() == b.edges@[node as int]@.len(),
+                    entries@ == b.nodes@[node as int]@[p as int].spec_entries(), ne == entries@.len(),
+                    rc_ok(b, rev_conn@, node as int),
+                    row_sound(b, node as int, row@),
+                    row_complete(b, node as int, row@, p as int, j as int),
+            {
+                let q2 = entries[j].0;
+                proof {
+                    assert(b.nodes@[node as int]@[p as int].spec_entries()[j as int].0 < b.shape@[node as int].1);
+                }
+                let ghost r_prev = row@;
+                row[q2].push((p, j));
+                proof {
+                    assert(row@.len() == r_prev.len());
+                    assert forall|qq: int, i: int| 0 <= qq < row@.len() && 0 <= i < row@[qq]@.len() implies {
+                        let pj = #[trigger] row@[qq]@[i];
+                        &&& (pj.0 as int) < b.nodes@[node as int]@.len()
+                        &&& (pj.1 as int) < b.nodes@[node as int]@[pj.0 as int].spec_entries().len()
+                        &&& b.nodes@[node as int]@[pj.0 as int].spec_entries()[pj.1 as int].0 == qq
+                    } by {
+                        if qq == q2 as int {
+                            if i < r_prev[qq]@.len() { assert(row@[qq]@[i] == r_prev[qq]@[i]); }
                         } else {
-                            lemma_push_keeps_contains(rev_prev, pushed, rev_entry(b, n, q, k2));
+                            assert(row@[qq] == r_prev[qq]);
+                        }
+                    }
+                    assert forall|p3: int, j3: int| 0 <= p3 < b.nodes@[node as int]@.len() && 0 <= j3 < b.nodes@[node as int]@[p3].spec_entries().len() && (p3 < p || (p3 == p && j3 < j + 1))
+                        implies pair_listed(row@[(#[trigger] b.nodes@[node as int]@[p3].spec_entries()[j3]).0 as int]@, p3, j3) by {
+                        let qq = b.nodes@[node as int]@[p3].spec_entries()[j3].0 as int;
+                        if p3 == p && j3 == j {
+                            let last = row@[qq]@.len() - 1;
+                            assert(row@[qq]@[last] == (p, j));
+                        } else {
+                            assert(pair_listed(r_prev[qq]@, p3, j3));
+                            let i = choose|i: int| 0 <= i < r_prev[qq]@.len() && (#[trigger] r_prev[qq]@[i]).0 as int == p3 && r_prev[qq]@[i].1 as int == j3;
+                            if qq == q2 as int { assert(row@[qq]@[i] == r_prev[qq]@[i]); } else { assert(row@[qq] == r_prev[qq]); }
                         }
                     }
                 }
             }
+            proof {
+                assert forall|p3: int, j3: int| 0 <= p3 < b.nodes@[node as int]@.len() && 0 <= j3 < b.nodes@[node as int]@[p3].spec_entries().len() && (p3 < p + 1 || (p3 == p + 1 && j3 < 0))
+                    implies pair_listed(row@[(#[trigger] b.nodes@[node as int]@[p3].spec_entries()[j3]).0 as int]@, p3, j3) by {
+                    if p3 == p { assert(j3 < ne); }
+                }
+            }
         }
-    }
-    let ghost rev0 = reverse_edges@;
-    crate::ports::timely::shims::collections::sort_dedup(&mut reverse_edges);
-    proof {
-        assert forall|i: int| 0 <= i < reverse_edges@.len() implies rev_ok(b, #[trigger] reverse_edges@[i]) by {
-            assert(reverse_edges@.to_set().contains(reverse_edges@[i]));
-            assert(rev0.contains(reverse_edges@[i]));
-            let j = choose|j: int| 0 <= j < rev0.len() && rev0[j] == reverse_edges@[i];
+        let ghost rc_prev = rev_conn@;
+        rev_conn.push(row);
+        proof {
+            assert forall|n: int| 0 <= n < node + 1 implies (#[trigger] rev_conn@[n])@.len() == b.edges@[n]@.len() by {
+                if n < node { assert(rev_conn@[n] == rc_prev[n]); }
+            }
+            assert forall|n: int| 0 <= n < node + 1 implies row_sound(b, n, (#[trigger] rev_conn@[n])@) by {
+                if n < node { assert(rev_conn@[n] == rc_prev[n]); }
+            }
+            assert forall|n: int| 0 <= n < node + 1 implies row_complete(b, n, (#[trigger] rev_conn@[n])@, b.nodes@[n]@.len() as int, 0) by {
+                if n < node { assert(rev_conn@[n] == rc_prev[n]); }
+            }
         }
-        // [completeness] every edge has its reverse entry (the dedup keeps the set)
-        assert forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len()
-            implies reverse_edges@.contains(#[trigger] rev_entry(b, n, q, k)) by {
-            assert(shape.len() == b.edges@.len() && shape[n].1 == b.edges@[n]@.len());
-            assert(rev0.contains(rev_entry(b, n, q, k)));
-            assert(rev0.to_set().contains(rev_entry(b, n, q, k)));
-            assert(reverse_edges@.to_set().contains(rev_entry(b, n, q, k)));
-        }
-        assert(rev_complete(b, reverse_edges@));
     }
 
     // Accumulated summaries to scope outputs, keyed by `(location, output)`.
@@ -3294,7 +3852,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                         assert(Tracker::<T>::target_ok(shape, b.edges@[node as int]@[output as int]@[k as int]));
                         assert(loc_part(b, l, target.port as int));
                         if lh {
-                            lemma_builder_dataflow_wf(b);
+                            crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, l);
                             lemma_loc_index_inverse(shape, l);
                             lemma_path_empty(g, loc_index(shape, l));
                             assert(sum_ok(b, l, target.port as int, zero));
@@ -3338,13 +3896,12 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         invariant
             builder_pre(b),
             b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-            forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
+            src_shape(b, src_of@), src_sound(b, src_of@), src_complete(b, src_of@), rc_ok(b, rev_conn@, b.edges@.len() as int),
             proposals@.len() == 0,
             todo_locs(b, todo@),
             lh ==> todo_ok(b, todo@),
             lh ==> acc_ok(b, accumulated.entries@),
             ss == single_source(b),
-            rev_complete(b, reverse_edges@),
             lh && ss && exact ==> acc_closed(b, accumulated.entries@, no_props(), todo@),
             lh && ss && exact ==> seeds_closed(b, accumulated.entries@, no_props(), todo@),
     {
@@ -3357,12 +3914,11 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 builder_pre(b),
                 t <= ntodo, ntodo == todo@.len(),
                 b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
+                src_shape(b, src_of@), src_sound(b, src_of@), src_complete(b, src_of@), rc_ok(b, rev_conn@, b.edges@.len() as int),
                 todo_locs(b, todo@), props_locs(b, proposals@),
                 lh ==> todo_ok(b, todo@),
                 lh ==> props_ok(b, proposals@),
                 ss == single_source(b),
-                rev_complete(b, reverse_edges@),
                 exact ==> exact_c,
                 lh && ss && exact ==> forall|i: int| 0 <= i < t ==> expanded(b, dom_of_props(proposals@), (#[trigger] todo@[i]).0, todo@[i].1 as int, todo@[i].2),
             decreases ntodo - t,
@@ -3386,136 +3942,123 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                         assert(Tracker::<T>::loc_ok(shape, location));
                         assert(n < shape.len());
                         assert(b.nodes@.len() == shape.len());
+                        assert(rev_conn@[n as int]@.len() == b.edges@[n as int]@.len());
+                        assert(b.edges@[n as int]@.len() == shape[n as int].1);
                     }
-                    let inputs = builder.nodes[n].len();
-                    for p in 0..inputs
+                    // [port, P-1, T19] the original's `partition_point` on the sorted reverse internal
+                    // summaries, then `take_while` over the source's entries, as the index's list
+                    let list = &rev_conn[n][q];
+                    let nl = list.len();
+                    proof { assert(row_sound(b, n as int, rev_conn@[n as int]@)); }
+                    for i in 0..nl
                         invariant
                             builder_pre(b),
                             b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                            n < b.nodes@.len(), inputs == b.nodes@[n as int]@.len(),
+                            n < b.nodes@.len(), q < rev_conn@[n as int]@.len(), list@ == rev_conn@[n as int]@[q as int]@, nl == list@.len(),
+                            row_sound(b, n as int, rev_conn@[n as int]@),
                             location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
                             props_locs(b, proposals@),
                             lh ==> props_ok(b, proposals@),
                             ss == single_source(b),
                             exact ==> exact_t,
                             prefix_of(ps_t, proposals@),
-                            lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
+                            lh && ss && exact ==> list_walked(b, proposals@, n as int, list@, output as int, summary, i as int),
                     {
+                        let (p, j) = list[i];
+                        proof {
+                            let pj = rev_conn@[n as int]@[q as int]@[i as int];
+                            assert(pj == (p, j));
+                            assert((p as int) < b.nodes@[n as int]@.len());
+                            assert((j as int) < b.nodes@[n as int]@[p as int].spec_entries().len());
+                            assert(b.nodes@[n as int]@[p as int].spec_entries()[j as int].0 == q);
+                        }
                         let entries = builder.nodes[n][p].entries();
-                        let ne = entries.len();
-                        for j in 0..ne
+                        let ops = entries[j].1.elements();
+                        let nops = ops.len();
+                        for m in 0..nops
                             invariant
                                 builder_pre(b),
                                 b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                                n < b.nodes@.len(), inputs == b.nodes@[n as int]@.len(), p < inputs,
-                                entries@ == b.nodes@[n as int]@[p as int].spec_entries(), ne == entries@.len(),
+                                n < b.nodes@.len(), (p as int) < b.nodes@[n as int]@.len(),
+                                entries@ == b.nodes@[n as int]@[p as int].spec_entries(), (j as int) < entries@.len(), entries@[j as int].0 == q,
+                                ops@ == entries@[j as int].1@, nops == ops@.len(),
+                                i < nl, list@[i as int] == (p, j),
                                 location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
                                 props_locs(b, proposals@),
                                 lh ==> props_ok(b, proposals@),
                                 ss == single_source(b),
                                 exact ==> exact_t,
                                 prefix_of(ps_t, proposals@),
-                                lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
-                                lh && ss && exact ==> entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int),
+                                lh && ss && exact ==> list_walked(b, proposals@, n as int, list@, output as int, summary, i as int),
+                                lh && ss && exact ==> elems_walked::<T>(proposals@, ops@, Location { node: n, port: Port::Target(p) }, output as int, summary, m as int),
                         {
-                            if entries[j].0 == q {
-                                let ops = entries[j].1.elements();
-                                let nops = ops.len();
-                                for m in 0..nops
-                                    invariant
-                                        builder_pre(b),
-                                        b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                                        n < b.nodes@.len(), inputs == b.nodes@[n as int]@.len(), p < inputs,
-                                        entries@ == b.nodes@[n as int]@[p as int].spec_entries(), ne == entries@.len(), j < ne, entries@[j as int].0 == q,
-                                        ops@ == entries@[j as int].1@, nops == ops@.len(),
-                                        location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
-                                        props_locs(b, proposals@),
-                                        lh ==> props_ok(b, proposals@),
-                                        ss == single_source(b),
-                                        exact ==> exact_t,
-                                        prefix_of(ps_t, proposals@),
-                                        lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
-                                        lh && ss && exact ==> entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int),
-                                        lh && ss && exact ==> elems_walked::<T>(proposals@, ops@, Location { node: n, port: Port::Target(p) }, output as int, summary, m as int),
-                                {
-                                    match ops[m].followed_by(&summary) {
-                                        Some(combined) => {
-                                            let ghost l1 = Location { node: n, port: Port::Target(p) };
-                                            proof {
-                                                // the input `(n, p)` is a location: `p` indexes the node's connectivity rows
-                                                assert(b.nodes@[n as int]@.len() == shape[n as int].0);
-                                                assert(Tracker::<T>::loc_ok(shape, l1));
-                                                assert(loc_part(b, l1, output as int));
-                                                if lh {
-                                                    reveal(laws_hold);
-                                                    lemma_builder_dataflow_wf(b);
-                                                    assert(combined == ops@[m as int].spec_followed_by(&summary));
-                                                    lemma_conn_summaries_mem(entries@, j as int, m as int);
-                                                    lemma_internal_in_graph(b, n as int, p as int, q as int, ops@[m as int]);
-                                                    lemma_loc_index_inverse(shape, location);
-                                                    lemma_is_path_sum_step(g, loc_index(shape, l1), loc_index(shape, location), loc_index(shape, output_loc(output as int)), ops@[m as int], summary);
-                                                    assert(sum_ok(b, l1, output as int, combined));
-                                                }
-                                            }
-                                            let ghost ps_prev = proposals@;
-                                            proposals.push(((Location::new_target(n, p), output), combined));
-                                            proof {
-                                                lemma_props_dom_grow(ps_prev, proposals@);
-                                                if lh && ss && exact {
-                                                    reveal(laws_hold);
-                                                    let tgt = Location { node: n, port: Port::Target(p) };
-                                                    assert(proposals@[proposals@.len() - 1] == ((tgt, output), combined));
-                                                    assert(combined == ops@[m as int].spec_followed_by(&summary));
-                                                    assert(combined.spec_less_equal(&combined));
-                                                    assert(props_dom(proposals@, tgt, output as int, ops@[m as int].spec_followed_by(&summary)));
-                                                    assert(inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int));
-                                                    assert(entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int));
-                                                    assert(elems_walked::<T>(proposals@, ops@, tgt, output as int, summary, m + 1));
-                                                }
-                                            }
+                            match ops[m].followed_by(&summary) {
+                                Some(combined) => {
+                                    let ghost l1 = Location { node: n, port: Port::Target(p) };
+                                    proof {
+                                        // the input `(n, p)` is a location: `p` indexes the node's connectivity rows
+                                        assert(b.nodes@[n as int]@.len() == shape[n as int].0);
+                                        assert(Tracker::<T>::loc_ok(shape, l1));
+                                        assert(loc_part(b, l1, output as int));
+                                        if lh {
+                                            reveal(laws_hold);
+                                            crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, l1);
+                                            assert(combined == ops@[m as int].spec_followed_by(&summary));
+                                            lemma_conn_summaries_mem(entries@, j as int, m as int);
+                                            lemma_internal_in_graph(b, n as int, p as int, q as int, ops@[m as int]);
+                                            lemma_loc_index_inverse(shape, location);
+                                            lemma_is_path_sum_step(g, loc_index(shape, l1), loc_index(shape, location), loc_index(shape, output_loc(output as int)), ops@[m as int], summary);
+                                            assert(sum_ok(b, l1, output as int, combined));
                                         }
-                                        None => {
-                                            // [D4, G3] a composition without headroom: the proposal is dropped, completeness lost
-                                            proof { exact = false; }
+                                    }
+                                    let ghost ps_prev = proposals@;
+                                    proposals.push(((Location::new_target(n, p), output), combined));
+                                    proof {
+                                        lemma_props_dom_grow(ps_prev, proposals@);
+                                        if lh && ss && exact {
+                                            reveal(laws_hold);
+                                            let tgt = Location { node: n, port: Port::Target(p) };
+                                            assert(proposals@[proposals@.len() - 1] == ((tgt, output), combined));
+                                            assert(combined == ops@[m as int].spec_followed_by(&summary));
+                                            assert(combined.spec_less_equal(&combined));
+                                            assert(props_dom(proposals@, tgt, output as int, ops@[m as int].spec_followed_by(&summary)));
+                                            assert(elems_walked::<T>(proposals@, ops@, tgt, output as int, summary, m + 1));
                                         }
                                     }
                                 }
-                                proof {
-                                    if lh && ss && exact {
-                                        // [completeness] entry `j` has been walked: its elements are the antichain's
-                                        assert forall|j2: int, mm: int| 0 <= j2 < j + 1 && b.nodes@[n as int]@[p as int].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p as int].spec_entries()[j2].1@.len()
-                                            implies props_dom(proposals@, Location { node: n, port: Port::Target(p) }, output as int, (#[trigger] b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm]).spec_followed_by(&summary)) by {
-                                            if j2 == j {
-                                                assert(ops@[mm] == b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm]);
-                                            }
-                                        }
-                                        assert(entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j + 1));
-                                    }
+                                None => {
+                                    // [D4, G3] a composition without headroom: the proposal is dropped, completeness lost
+                                    proof { exact = false; }
                                 }
                             }
                         }
                         proof {
                             if lh && ss && exact {
-                                // [completeness] input `p` has been walked: every recorded summary is some entry's element
-                                assert forall|p2: int, op: T::Summary| 0 <= p2 < p + 1 && #[trigger] conn_summaries(b.nodes@[n as int]@[p2].spec_entries(), q as int).contains(op)
-                                    implies props_dom(proposals@, Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)) by {
-                                    if p2 == p {
-                                        lemma_conn_summaries_rev(b.nodes@[n as int]@[p as int].spec_entries(), q as int, op);
-                                        let (j2, mm) = choose|j2: int, mm: int| 0 <= j2 < b.nodes@[n as int]@[p as int].spec_entries().len() && b.nodes@[n as int]@[p as int].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p as int].spec_entries()[j2].1@.len() && #[trigger] b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm] == op;
-                                        assert(j2 < ne);
+                                // [completeness] pair `i` has been walked: its elements are the antichain's
+                                assert forall|i2: int, mm: int| 0 <= i2 < i + 1 && 0 <= mm < b.nodes@[n as int]@[list@[i2].0 as int].spec_entries()[list@[i2].1 as int].1@.len()
+                                    implies props_dom(proposals@, Location { node: n, port: Port::Target(list@[i2].0) }, output as int,
+                                        (#[trigger] b.nodes@[n as int]@[list@[i2].0 as int].spec_entries()[list@[i2].1 as int].1@[mm]).spec_followed_by(&summary)) by {
+                                    if i2 == i {
+                                        assert(ops@[mm] == b.nodes@[n as int]@[p as int].spec_entries()[j as int].1@[mm]);
                                     }
                                 }
-                                assert(inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p + 1));
+                                assert(list_walked(b, proposals@, n as int, list@, output as int, summary, i + 1));
                             }
                         }
                     }
                     proof {
                         if lh && ss && exact {
-                            // [completeness] every input walked: the triple is expanded into the proposals
+                            // [completeness] every listed pair walked, and every entry naming `q` is listed: the triple is expanded
                             assert(b.nodes@[n as int]@.len() == shape[n as int].0);
+                            assert(row_complete(b, n as int, rev_conn@[n as int]@, b.nodes@[n as int]@.len() as int, 0));
                             assert forall|p2: int, op: T::Summary| 0 <= p2 < shape[n as int].0
                                 && #[trigger] conn_summaries(b.nodes@[n as int]@[p2].spec_entries(), q as int).contains(op)
                                 implies dom_of_props(proposals@)(Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)) by {
+                                lemma_conn_summaries_rev(b.nodes@[n as int]@[p2].spec_entries(), q as int, op);
+                                let (j2, mm) = choose|j2: int, mm: int| 0 <= j2 < b.nodes@[n as int]@[p2].spec_entries().len() && b.nodes@[n as int]@[p2].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p2].spec_entries()[j2].1@.len() && #[trigger] b.nodes@[n as int]@[p2].spec_entries()[j2].1@[mm] == op;
+                                assert(pair_listed(rev_conn@[n as int]@[q as int]@, p2, j2));
+                                let i2 = choose|i2: int| 0 <= i2 < list@.len() && (#[trigger] list@[i2]).0 as int == p2 && list@[i2].1 as int == j2;
+                                assert(b.nodes@[n as int]@[list@[i2].0 as int].spec_entries()[list@[i2].1 as int].1@[mm] == op);
                                 assert(props_dom(proposals@, Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)));
                             }
                             assert(expanded(b, dom_of_props(proposals@), location, output as int, summary));
@@ -3526,28 +4069,16 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 // This is an input port of an operator, or a scope output.
                 // We want to walk back the (unique) edge leading to it.
                 Port::Target(_port) => {
-                    // [port, D4, T19] `reverse_edges.binary_search_by_key(&location, |(target, _)| *target)` as a scan
-                    // (it stops through its condition rather than a `break`, so that a miss is known to have seen every entry)
-                    let nr = reverse_edges.len();
-                    let mut idx: usize = 0;
-                    let mut found: Option<Location> = None;
-                    while idx < nr && found.is_none()
-                        invariant
-                            builder_pre(b),
-                            idx <= nr, nr == reverse_edges@.len(),
-                            forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-                            found is Some ==> exists|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, found.unwrap()),
-                            found is None ==> forall|i: int| 0 <= i < idx ==> (#[trigger] reverse_edges@[i]).0 != location,
-                        decreases nr - idx,
-                    {
-                        if reverse_edges[idx].0 == location {
-                            found = Some(reverse_edges[idx].1);
-                        }
-                        idx += 1;
+                    // [port, P-1, T19] `reverse_edges.binary_search_by_key(&location, |(target, _)| *target)` as a
+                    // lookup in the index by target location
+                    proof {
+                        assert(Tracker::<T>::loc_ok(shape, location));
+                        assert(b.nodes@[location.node as int]@.len() == shape[location.node as int].0);
                     }
+                    let found: Option<Location> = src_of[location.node][_port];
                     if let Some(source) = found {
                         proof {
-                            let i = choose|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, source);
+                            assert(src_of@[location.node as int]@[_port as int] == Some(source));
                             assert(rev_ok(b, (location, source)));
                             assert(shape.len() == b.edges@.len());
                             match (location.port, source.port) {
@@ -3556,7 +4087,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                     assert(Tracker::<T>::loc_ok(shape, source));
                                     assert(loc_part(b, source, output as int));
                                     if lh {
-                                        lemma_builder_dataflow_wf(b);
+                                        crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, source);
                                         let tg = Target { node: location.node, port: pp };
                                         let kk = choose|kk: int| 0 <= kk < b.edges@[source.node as int]@[qq as int]@.len() && b.edges@[source.node as int]@[qq as int]@[kk] == tg;
                                         lemma_edge_in_graph(b, source.node as int, qq as int, kk);
@@ -3583,7 +4114,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                 assert(shape.len() == b.edges@.len() && shape[n].1 == b.edges@[n]@.len());
                                 match found {
                                     Some(source) => {
-                                        let i = choose|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, source);
+                                        assert(src_of@[location.node as int]@[_port as int] == Some(source));
                                         assert(rev_ok(b, (location, source)));
                                         match source.port {
                                             Port::Source(sq) => {
@@ -3601,9 +4132,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                         }
                                     }
                                     None => {
-                                        assert(reverse_edges@.contains(rev_entry(b, n, q, k)));
-                                        let i = choose|i: int| 0 <= i < reverse_edges@.len() && reverse_edges@[i] == rev_entry(b, n, q, k);
-                                        assert(reverse_edges@[i].0 == location);
+                                        assert(src_of@[b.edges@[n]@[q]@[k].node as int]@[b.edges@[n]@[q]@[k].port as int] is Some);
                                         assert(false);
                                     }
                                 }
@@ -3969,6 +4498,12 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         }
     }
     let ghost sorted0 = sorted@;
+    proof {
+        lemma_key_laws_location();
+        crate::ports::timely::alpha::lemma_key_laws_usize();
+        assert(sorted_by_key(sorted0));
+        assert(rows_locs_ok(sorted0, 0, Seq::<(Location, PortConnectivityBuilder<T::Summary>)>::empty())) by { reveal(rows_locs_ok); }
+    }
     let mut results: Vec<(Location, PortConnectivityBuilder<T::Summary>)> = Vec::new();
     let ns = sorted.len();
     let mut si: usize = 0;
@@ -3981,6 +4516,10 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             ns == sorted0.len(),
             forall|i: int| si <= i < ns ==> #[trigger] sorted@[i] == sorted0[i],
             lh ==> forall|i: int| 0 <= i < si && (#[trigger] sorted0[i]).1@.len() > 0 ==> rows_has(results@, sorted0[i].0.0, sorted0[i].0.1, sorted0[i].1),
+            // [D7] the rows' locations are distinct: each comes from an entry already read, the last
+            // row's from the entry just before, and a location's entries are contiguous
+            key_laws::<Location>(), key_laws::<usize>(), sorted_by_key(sorted0),
+            rows_locs_ok(sorted0, si as int, results@),
         decreases ns - si,
     {
         let mut taken: ((Location, usize), Antichain<T::Summary>) = ((Location::new_target(0, 0), 0), Antichain::new());
@@ -3993,6 +4532,9 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             let ghost rows_before = results@;
             results[m - 1].1.add_port(output, antichain);
             proof {
+                // [D7] the locations are as before; the last row's is this entry's
+                assert forall|r: int| 0 <= r < results@.len() implies #[trigger] results@[r].0 == rows_before[r].0 by {}
+                lemma_rows_locs_append(sorted0, si as int, rows_before, results@);
                 if lh {
                     assert forall|i: int, j: int, k: int| 0 <= i < results@.len() && 0 <= j < results@[i].1.spec_entries().len() && 0 <= k < results@[i].1.spec_entries()[j].1@.len()
                         implies sum_ok(b, results@[i].0, results@[i].1.spec_entries()[j].0 as int, #[trigger] results@[i].1.spec_entries()[j].1@[k]) by {
@@ -4024,6 +4566,8 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             let ghost rows_before = results@;
             results.push((location, connectivity));
             proof {
+                // [D7] a new location: no earlier row has it
+                lemma_rows_locs_push(sorted0, si as int, rows_before, (location, connectivity));
                 if lh {
                     assert forall|i: int, j: int, k: int| 0 <= i < results@.len() && 0 <= j < results@[i].1.spec_entries().len() && 0 <= k < results@[i].1.spec_entries()[j].1@.len()
                         implies sum_ok(b, results@[i].0, results@[i].1.spec_entries()[j].0 as int, #[trigger] results@[i].1.spec_entries()[j].1@[k]) by {
@@ -4049,6 +4593,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         si += 1;
     }
     let ghost rows = results@;
+    proof { lemma_rows_locs_distinct(sorted0, ns as int, rows); }
     let mut frozen: Vec<(Location, PortConnectivity<T::Summary>)> = Vec::new();
     let nr = results.len();
     let mut ri: usize = 0;
@@ -4059,6 +4604,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             forall|i: int| ri <= i < nr ==> #[trigger] results@[i] == rows[i],
             frozen@.len() == ri,
             forall|i: int| 0 <= i < ri ==> (#[trigger] frozen@[i]).0 == rows[i].0,
+            forall|r1: int, r2: int| 0 <= r1 < r2 < rows.len() ==> (#[trigger] rows[r1]).0 != (#[trigger] rows[r2]).0,
             lh ==> forall|i: int| 0 <= i < ri ==> conn_refines(rows[i].1.spec_entries(), (#[trigger] frozen@[i]).1.spec_entries()),
         decreases nr - ri,
     {
@@ -4078,6 +4624,11 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         ri += 1;
     }
     proof {
+        // [D7] one row per location
+        assert forall|i: int, j: int| 0 <= i < j < frozen@.len() implies (#[trigger] frozen@[i]).0 != (#[trigger] frozen@[j]).0 by {
+            assert(frozen@[i].0 == rows[i].0);
+            assert(frozen@[j].0 == rows[j].0);
+        }
         if lh { lemma_table_sound_from_rows(b, rows, frozen@); }
         if lh && single_source(b) && node0_blank(b) && exact {
             // [completeness] the closure, grouped into rows and frozen, dominates every path sum

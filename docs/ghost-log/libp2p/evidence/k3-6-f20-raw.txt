@@ -1,0 +1,25 @@
+# failure-log #20 (K3-6, 2026-10-07): behaviour.rs Behaviour::query_finished, the GetClosestPeers arm (ReportClosest).
+# ReportClosest asks the lookup to be ready and its peers to be the closest set for c.replication; the code's
+# lookup aims at the number of results the application asked for (get_n_closest_peers: min(n, K_VALUE)).
+# Line 3354 fails; the same assertion when K_VALUE (20) results were asked closes (KG16: replication == 20; no error
+# reported for it). Everything else in query_finished verifies (every arm's segment).
+# Command: verus --crate-type=dylib src/lib.rs --verify-only-module ports::kad::behaviour
+#   --verify-function Behaviour::query_finished --triggers-mode selective --multiple-errors 20 (unrelated warnings removed)
+#   |                 proof {
+#   |                     qv.lemma_peers_result(peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id)));
+#   |                     lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+#   |                     assert(qv.spec_num_results() == self.gcfg@.replication); // the lookup's number of results (D7)
+#   |                     if qv.spec_num_results() == 20 {
+#   |                         reveal(table_inv);
+#   |                         assert(qv.spec_num_results() == self.gcfg@.replication); // the same, `K_VALUE` results asked (KG16)
+#   |                     }
+#   |                 }
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:3354:28
+     |
+3354 |                     assert(qv.spec_num_results() == self.gcfg@.replication); // the lookup's number of results (D7)
+     |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+
+verification results:: 0 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 1 previous error; 151 warnings emitted
+

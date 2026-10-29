@@ -1,0 +1,163 @@
+//! Port of openraft `openraft/src/engine/engine_output.rs` (pinned: third_party/openraft.lock).
+//! Seeded verbatim by scripts/port_seed_openraft.py (import re-anchoring and
+//! dropping proc-macro attributes only); every further edit is logged in
+//! docs/ghost-log/openraft/port-audit.md. Measure against the original with
+//! scripts/port_diff_openraft.sh.
+
+use std::collections::VecDeque;
+
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::config::Config;
+use crate::ports::openraft::engine::Command;
+use crate::ports::openraft::engine::Condition;
+use crate::ports::openraft::engine::command_scheduler::CommandScheduler;
+use crate::ports::openraft::engine::pending_responds::PendingResponds;
+use crate::ports::openraft::engine::respond_command::PendingRespond;
+use crate::ports::openraft::storage::RaftStateMachine;
+use vstd::prelude::*;
+
+verus! {
+
+/// The entry of output from Engine to the runtime.
+#[derive(Debug)]
+pub struct EngineOutput
+{
+    /// Command queue that needs to be executed by `RaftRuntime`.
+    pub commands: VecDeque<Command>,
+
+    /// Pending responds waiting for IO conditions to be met before sending.
+    pub pending_responds: PendingResponds,
+}
+
+impl Default for EngineOutput
+{
+    fn default() -> Self {
+        Self {
+            commands: VecDeque::new(),
+            pending_responds: PendingResponds::default(),
+        }
+    }
+}
+
+impl EngineOutput
+{
+    pub(crate) fn new(command_buffer_size: usize) -> Self {
+        let pending_capacity = 1024;
+        Self {
+            commands: VecDeque::with_capacity(command_buffer_size),
+            pending_responds: PendingResponds::new(pending_capacity),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.commands.len()
+    }
+
+    /// Push a command to the queue.
+    pub(crate) fn push_command(&mut self, cmd: Command)
+        ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
+    {
+        crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
+        self.commands.push_back(cmd)
+    }
+
+    pub(crate) fn prepend_command(&mut self, cmd: Command)
+        ensures self.commands@ == seq![cmd] + old(self).commands@, self.pending_responds == old(self).pending_responds,
+    {
+        crate::ports::openraft::shims::tracing::debug!("push front command: {:?}", cmd);
+        self.commands.push_front(cmd)
+    }
+
+    /// Put the command to the head of the queue or to a separate pending queue.
+    ///
+    /// This will be used when the command is not ready to be executed.
+    ///
+    /// Returns Ok if the cmd is put to a pending queue, means it is not put back, and other
+    /// commands in the main queue can still be processed.
+    pub(crate) fn postpone_command(&mut self, cmd: Command) -> Result<(), &'static str>
+        requires match cmd { Command::Respond { when, .. } => when is Some, _ => true },   // [B row] a Respond command is postponed only with a condition
+        // [O10-13] the move the reply binding follows: a reply on a log io joins `on_log_io` with that io, the queue
+        // is untouched; any other command goes back to the front
+        ensures match cmd {
+            Command::Respond { when: Some(Condition::IOFlushed { io_id }), resp } =>
+                self.pending_responds.on_log_io@ == old(self).pending_responds.on_log_io@.push(PendingRespond { wait_for: io_id, respond: resp }) && self.commands@ == old(self).commands@,
+            Command::Respond { .. } => self.pending_responds.on_log_io@ == old(self).pending_responds.on_log_io@ && self.commands@ == old(self).commands@,
+            _ => self.pending_responds == old(self).pending_responds && self.commands@ == seq![cmd] + old(self).commands@,
+        },
+    {
+        crate::ports::openraft::shims::tracing::debug!("postpone command: {:?}", cmd);
+
+        // For Respond command, put them to separate queue in order not to block other commands.
+        // For other commands, put them back to the front of the command queue.
+        match cmd {
+            Command::Respond { when, resp } => {
+                let pending_responds = &mut self.pending_responds;
+                match when {
+                    None => {
+                        crate::ports::openraft::shims::verus_glue::unreachable!("Respond command to postpone must have a condition");
+                    }
+                    Some(Condition::IOFlushed { io_id }) => {
+                        pending_responds.on_log_io.push_back(PendingRespond::new(io_id, resp));
+                    }
+                    Some(Condition::LogFlushed { log_id }) => {
+                        pending_responds.on_log_flush.push_back(PendingRespond::new(log_id, resp));
+                    }
+                    Some(Condition::Applied { log_id }) => {
+                        pending_responds.on_apply.push_back(PendingRespond::new(log_id, resp));
+                    }
+                    Some(Condition::Snapshot { log_id }) => {
+                        pending_responds.on_snapshot.push_back(PendingRespond::new(log_id, resp));
+                    }
+                }
+                Ok(())
+            }
+
+            _ => {
+                self.commands.push_front(cmd);
+                Err("Put back to the front of command queue")
+            }
+        }
+    }
+
+    /// Pop the first command to run from the queue.
+    pub(crate) fn pop_command(&mut self) -> (r: Option<Command>)
+        ensures self.pending_responds == old(self).pending_responds,
+            match r { Some(c) => old(self).commands@.len() > 0 && c == old(self).commands@[0] && self.commands@ == old(self).commands@.subrange(1, old(self).commands@.len() as int), None => self.commands@ == old(self).commands@ },
+    {
+        self.commands.pop_front()
+    }
+
+    /// Iterate all queued commands.
+    #[verifier::external_body]
+    pub(crate) fn iter_commands(&self) -> impl Iterator<Item = &Command> {
+        self.commands.iter()
+    }
+
+    /// Take all queued commands and clear the queue.
+    #[cfg(test)]
+    #[verifier::external]
+    pub(crate) fn take_commands(&mut self) -> Vec<Command> {
+        self.commands.drain(..).collect()
+    }
+
+    /// Clear all queued commands.
+    #[cfg(any(test, feature = "bench"))]
+    #[verifier::external]
+    pub(crate) fn clear_commands(&mut self) {
+        self.commands.clear()
+    }
+
+    /// Reorganize commands for better I/O performance.
+    ///
+    /// Currently performs:
+    /// - Merging consecutive `AppendEntries` commands from the same leader into one
+    ///
+    /// The batch size is limited by `config.max_in_batch_entries` to avoid high latency
+    /// from writing very large batches to storage. A value of 0 means unlimited batching.
+    pub(crate) fn sched_commands(&mut self, config: &Config) {
+        let mut scheduler = CommandScheduler::new(config, self);
+        scheduler.merge_front_append_entries();
+    }
+}
+
+} // verus!

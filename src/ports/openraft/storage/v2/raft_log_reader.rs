@@ -1,0 +1,344 @@
+//! Port of openraft `openraft/src/storage/v2/raft_log_reader.rs` (pinned: third_party/openraft.lock).
+//! Seeded verbatim by scripts/port_seed_openraft.py (import re-anchoring and
+//! dropping proc-macro attributes only); every further edit is logged in
+//! docs/ghost-log/openraft/port-audit.md. Measure against the original with
+//! scripts/port_diff_openraft.sh.
+
+use crate::ports::openraft::type_config_impl::C;
+use std::fmt::Debug;
+use std::io;
+use std::ops::RangeBounds;
+use std::ops::RangeInclusive;
+
+use crate::ports::openraft::shims::futures_util::Stream;
+
+use crate::ports::openraft::OptionalSend;
+use crate::ports::openraft::OptionalSync;
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::base::BoxStream;
+use crate::ports::openraft::engine::LogIdList;
+use crate::ports::openraft::errors::LeaderChanged;
+use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
+use crate::ports::openraft::type_config::alias::EntryOf;
+use crate::ports::openraft::type_config::alias::LeaderIdOf;
+use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::type_config::alias::VoteOf;
+use crate::ports::openraft::vote::RaftVote;
+
+/// Error that can occur when reading log entries from a leader-bounded stream.
+///
+/// This error is returned by [`RaftLogReader::leader_bounded_stream`] when either:
+/// - The leader has changed ([`LeaderChanged`])
+/// - An I/O error occurred during log reading
+#[derive(Debug)]
+pub enum LeaderBoundedStreamError
+{
+    /// The leader has changed, making the stream invalid.
+    LeaderChanged(LeaderChanged),
+
+    /// An I/O error occurred while reading log entries.
+    IoError(io::Error),
+}
+
+/// Result type for [`RaftLogReader::leader_bounded_stream`] stream items.
+pub type LeaderBoundedStreamResult = Result<EntryOf, LeaderBoundedStreamError>;
+
+/// Result type for [`RaftLogReader::entries_stream`] stream items.
+pub type EntriesStreamResult = Result<EntryOf, io::Error>;
+
+/// A trait defining the interface for a Raft log subsystem.
+///
+/// This interface is accessed read-only by replication sub-task: `ReplicationCore`.
+///
+/// A log reader must also be able to read the last saved vote by [`RaftLogStorage::save_vote`],
+/// See: [log-stream](`crate::ports::openraft::docs::protocol::replication::log_stream`).
+///
+/// Typically, the log reader implementation as such will be hidden behind an `Arc<T>` and
+/// this interface implemented on the `Arc<T>`. It can be co-implemented with [`RaftLogStorage`]
+/// interface on the same cloneable object if the underlying state machine is anyway synchronized.
+///
+/// [`RaftLogStorage`]: crate::ports::openraft::storage::RaftLogStorage
+/// [`RaftLogStorage::save_vote`]: crate::ports::openraft::storage::RaftLogStorage::save_vote
+pub trait RaftLogReader: OptionalSend + OptionalSync + 'static
+{
+    /// Read log entries as a stream, conditional on vote state.
+    ///
+    /// Returns log entries within the specified range as a stream, but only if:
+    /// - The current vote belongs to the given `leader`
+    /// - The vote is committed (i.e., [`Self::read_vote`]`.await?.is_committed()`)
+    ///
+    /// # Important
+    ///
+    /// The stream must stop yielding entries immediately and return [`LeaderChanged`] error if the
+    /// leader changes during iteration, as log truncation may occur and entries may no longer
+    /// be consecutive.
+    ///
+    /// # Arguments
+    ///
+    /// * `leader` - The expected leader ID. Entries are only returned if the vote belongs to this
+    ///   leader.
+    /// * `range` - The range of log indices to read.
+    ///
+    /// # Returns
+    ///
+    /// Returns a stream of log entries wrapped in `Result`. If the vote doesn't match the leader,
+    /// isn't committed, or changes during the read, returns a stream yielding a single
+    /// [`LeaderChanged`] error.
+    ///
+    /// # Default Implementation
+    ///
+    /// The default implementation is a very simple wrapper of [`Self::try_get_log_entries`], and
+    /// application should implement it for better performance.
+    ///
+    /// The default impl:
+    /// 1. Checks if the stored vote matches the given leader and is committed
+    /// 2. If conditions are met, calls [`Self::try_get_log_entries`] to get all entries
+    /// 3. Verifies the vote hasn't changed after reading entries
+    /// 4. Returns stream with [`LeaderChanged`] error if vote doesn't match or changed, otherwise
+    ///    returns entries as stream
+    async fn leader_bounded_stream<RB>(
+        &mut self,
+        leader: LeaderIdOf,
+        range: RB,
+    ) -> impl Stream<Item = LeaderBoundedStreamResult> + OptionalSend
+    where
+        RB: RangeBounds<u64> + Clone + Debug + OptionalSend,
+    {
+        use crate::ports::openraft::shims::futures_util::stream;
+
+        let changed_err = |leader, vote| {
+            let err = LeaderChanged::new(leader, vote);
+            LeaderBoundedStreamError::LeaderChanged(err)
+        };
+
+        let fu = async move {
+            let vote = self.read_vote().await?;
+
+            let Some(vote) = vote else {
+                return Ok::<BoxStream<_>, _>(Box::pin(stream::iter([Err(changed_err(leader, None))])));
+            };
+
+            if vote.leader_id() == &leader && vote.is_committed() {
+                // valid vote, continue
+            } else {
+                return Ok::<BoxStream<_>, _>(Box::pin(stream::iter([Err(changed_err(leader, Some(vote)))])));
+            }
+
+            let entries = self.try_get_log_entries(range).await?;
+
+            let current_vote = self.read_vote().await?;
+
+            if current_vote.as_ref() != Some(&vote) {
+                // Vote has changed, return empty stream
+                return Ok::<BoxStream<_>, _>(Box::pin(stream::iter([Err(changed_err(leader, current_vote))])));
+            }
+
+            // Vote unchanged
+            let stream = stream::iter(entries.into_iter().map(Ok));
+            Ok::<BoxStream<_>, io::Error>(Box::pin(stream))
+        };
+
+        match fu.await {
+            Ok(strm) => strm,
+            Err(io_err) => Box::pin(stream::iter([Err(LeaderBoundedStreamError::IoError(io_err))])),
+        }
+    }
+
+    /// Read log entries as a stream without leader validation.
+    ///
+    /// Returns log entries within the specified range as a stream. Unlike
+    /// [`leader_bounded_stream`](Self::leader_bounded_stream), this method does not check vote
+    /// state or leader validity.
+    ///
+    /// This method is primarily used for reading committed log entries that will no longer be
+    /// changed, such as when applying logs to the state machine. It can also be used during
+    /// initialization or when the leader context is not relevant.
+    ///
+    /// # Arguments
+    ///
+    /// * `range` - The range of log indices to read.
+    ///
+    /// # Returns
+    ///
+    /// Returns a stream of log entries wrapped in `Result`. I/O errors during reading are
+    /// propagated through the stream.
+    ///
+    /// # Default Implementation
+    ///
+    /// The default implementation calls [`Self::try_get_log_entries`] to get all entries and
+    /// converts them to a stream. Applications may implement this for better performance, such as
+    /// streaming entries incrementally.
+    async fn entries_stream<RB>(&mut self, range: RB) -> impl Stream<Item = EntriesStreamResult> + OptionalSend
+    where RB: RangeBounds<u64> + Clone + Debug + OptionalSend {
+        use crate::ports::openraft::shims::futures_util::stream;
+
+        let fu = async move {
+            let entries = self.try_get_log_entries(range).await?;
+
+            let stream = stream::iter(entries.into_iter().map(Ok));
+            Ok::<BoxStream<_>, io::Error>(Box::pin(stream))
+        };
+
+        match fu.await {
+            Ok(strm) => strm,
+            Err(io_err) => Box::pin(stream::iter([Err(io_err)])),
+        }
+    }
+
+    /// Get a series of log entries from storage.
+    ///
+    /// This method retrieves log entries within the specified range. The range is defined by
+    /// any type that implements `RangeBounds<u64>`, such as `start..end` or `start..=end`.
+    ///
+    /// ### Correctness requirements
+    ///
+    /// - Every entry in the range that the log **contains** must be returned. Unlike
+    ///   [`limited_get_log_entries()`](Self::limited_get_log_entries), which may return only the
+    ///   first several log entries, this method must not stop early.
+    ///
+    /// - The absence of an entry is tolerated **only at the beginning or end of the range, and only
+    ///   for entries the log genuinely does not contain**:
+    ///   - at the beginning: entries already removed by [`RaftLogStorage::purge`];
+    ///   - at the end: entries not yet stored by [`RaftLogStorage::append`].
+    ///
+    ///   This tolerance does **not** permit omitting an entry that has already been appended but is
+    ///   not yet visible to this reader handle (for example, a read-after-write or
+    ///   read-after-flush visibility lag in the storage implementation).
+    ///   [`RaftLogStorage::append`] requires appended entries to be readable the moment it returns
+    ///   — even before its flush callback fires — so once the log "contains" an entry, every reader
+    ///   handle must return it. Omitting such an entry is a storage contract violation, not a
+    ///   tolerated boundary short read, and openraft may treat it as a fatal error (committed
+    ///   entries are read back through this method on the apply path).
+    ///
+    ///   Missing entries *within* the range (i.e., holes) are never permitted and must result in an
+    ///   error.
+    ///
+    /// - The read operation must be atomic. That is, it should not reflect any state changes that
+    ///   occur after the read operation has started.
+    ///
+    /// [`RaftLogStorage::append`]: crate::ports::openraft::storage::RaftLogStorage::append
+    /// [`RaftLogStorage::purge`]: crate::ports::openraft::storage::RaftLogStorage::purge
+    async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
+        &mut self,
+        range: RB,
+    ) -> Result<Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>, io::Error>;
+
+    /// Return the last saved vote by [`RaftLogStorage::save_vote`].
+    ///
+    /// A log reader must also be able to read the last saved vote by [`RaftLogStorage::save_vote`],
+    /// See: [log-stream](`crate::ports::openraft::docs::protocol::replication::log_stream`)
+    ///
+    /// [`RaftLogStorage::save_vote`]: crate::ports::openraft::storage::RaftLogStorage::save_vote
+    async fn read_vote(&mut self) -> Result<Option<VoteOf>, io::Error>;
+
+    /// Returns log entries within range `[start, end)`, `end` is exclusive,
+    /// potentially limited by implementation-defined constraints.
+    ///
+    /// If the specified range is too large, the implementation may return only the first few log
+    /// entries to ensure the result is not excessively large.
+    ///
+    /// It must not return an empty result if the input range is not empty.
+    ///
+    /// The default implementation just returns the full range of log entries.
+    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>, io::Error> {
+        self.try_get_log_entries(start..end).await
+    }
+
+}
+
+#[cfg(any())]   // [O6] upstream test not run in the port: needs futures streams over the tokio runtime
+mod tests {
+    use crate::ports::openraft::type_config_impl::C;
+    use std::collections::VecDeque;
+
+    use crate::ports::openraft::shims::futures_util::StreamExt;
+
+    use super::LeaderBoundedStreamError;
+    use super::RaftLogReader;
+    use crate::ports::openraft::engine::testing::log_id;
+    use crate::ports::openraft::entry::RaftEntry;
+    use crate::ports::openraft::errors::LeaderChanged;
+    use crate::ports::openraft::type_config::TypeConfigExt;
+    use crate::ports::openraft::type_config::alias::EntryOf;
+    use crate::ports::openraft::type_config::alias::VoteOf;
+
+    struct ChangingVoteReader {
+        votes: VecDeque<Option<VoteOf>>,
+        entries: Vec<EntryOf>,
+        calls: Vec<&'static str>,
+    }
+
+    impl ChangingVoteReader {
+        fn new(votes: [Option<VoteOf>; 2], entries: Vec<EntryOf>) -> Self {
+            Self {
+                votes: VecDeque::from(votes),
+                entries,
+                calls: vec![],
+            }
+        }
+    }
+
+    impl RaftLogReader for ChangingVoteReader {
+        async fn try_get_log_entries<RB>(&mut self, _range: RB) -> Result<Vec<EntryOf>, std::io::Error>
+        where RB: std::ops::RangeBounds<u64> + Clone + std::fmt::Debug + crate::ports::openraft::OptionalSend {
+            self.calls.push("read_entries");
+            Ok(self.entries.clone())
+        }
+
+        async fn read_vote(&mut self) -> Result<Option<VoteOf>, std::io::Error> {
+            self.calls.push("read_vote");
+            Ok(self.votes.pop_front().unwrap_or(None))
+        }
+    }
+
+    #[test]
+    fn leader_bounded_stream_stops_when_vote_changes_between_reads() {
+        C::run(async {
+            let expected = VoteOf::new_committed(3, 1);
+            let changed = VoteOf::new(4, 2);
+            let leader = *expected.leader_id();
+            let entry = EntryOf::new_blank(log_id(3, 1, 7));
+
+            let mut reader = ChangingVoteReader::new([Some(expected), Some(changed)], vec![entry]);
+
+            let stream = reader.leader_bounded_stream(leader, 7..8).await;
+            let items: Vec<_> = stream.collect().await;
+
+            let [Err(LeaderBoundedStreamError::LeaderChanged(actual))] = items.as_slice() else {
+                panic!("expected one LeaderChanged item, got: {items:?}");
+            };
+
+            assert_eq!(&LeaderChanged::new(leader, Some(changed)), actual);
+            assert_eq!(vec!["read_vote", "read_entries", "read_vote"], reader.calls);
+        })
+    }
+}
+
+// [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
+// scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
+
+impl std::fmt::Display for LeaderBoundedStreamError
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LeaderChanged(e) => std::fmt::Display::fmt(e, f),
+            Self::IoError(e) => std::fmt::Display::fmt(e, f),
+        }
+    }
+}
+
+impl std::error::Error for LeaderBoundedStreamError{}
+
+impl From<LeaderChanged> for LeaderBoundedStreamError
+{
+    fn from(e: LeaderChanged) -> Self {
+        Self::LeaderChanged(e)
+    }
+}
+
+impl From<io::Error> for LeaderBoundedStreamError
+{
+    fn from(e: io::Error) -> Self {
+        Self::IoError(e)
+    }
+}

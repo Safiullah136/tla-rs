@@ -16,4 +16,10 @@ pub mod exchange_inv;
 pub mod exchange_mono;
 pub mod exchange_ext;
 pub mod combined_ext;
+pub mod scope_out;
+pub mod exchange_nl;
+pub mod combined_nl;
 pub mod exchange_safety;
+pub mod worker; // [R7] the worker model (views, local actions)
+pub mod ghost_log; // [R1, R7] the worker's ghost log, an instance of the common core
+pub mod ghost_log_compose; // [R5b, R7] the composition, an instance of the library's with environment events

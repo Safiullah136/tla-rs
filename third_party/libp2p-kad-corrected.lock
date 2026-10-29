@@ -1,0 +1,3 @@
+base_commit=4c08378612b6d410a22d141a0fe9df3e114b8755
+patch=libp2p-kad-correctness.patch
+patch_sha256=f4040994d40a89bed08525dfe3755e8bd9a909b6d3f2cfefdef52a846bbb5ce7

@@ -306,6 +306,7 @@ mod product {
 
     impl<TOuter: Timestamp, TInner: Timestamp> Timestamp for Product<TOuter, TInner> {
         type Summary = Product<TOuter::Summary, TInner::Summary>;
+        open spec fn spec_minimum() -> Self { Self { outer: TOuter::spec_minimum(), inner: TInner::spec_minimum() } }
         fn minimum() -> Self { Self { outer: TOuter::minimum(), inner: TInner::minimum() }}
     }
 
@@ -347,6 +348,10 @@ mod product {
     }
 
     impl<TOuter: Timestamp, TInner: Timestamp> Refines<TOuter> for Product<TOuter, TInner> {
+        open spec fn spec_to_outer(self) -> TOuter { self.outer }
+        open spec fn spec_to_inner(other: TOuter) -> Self { Product { outer: other, inner: TInner::spec_minimum() } }
+        open spec fn spec_summarize(path: <Self as Timestamp>::Summary) -> <TOuter as Timestamp>::Summary { path.outer }
+        open spec fn obeys_refines_spec() -> bool { true }
         fn to_inner(other: TOuter) -> Self {
             Product::new(other, TInner::minimum())
         }

@@ -1,0 +1,34 @@
+# Fix KAD-08 (KG15), branch libp2p-kad-fixes, 2026-10-08 (on top of KAD-10 and KAD-06)
+## Verus 0.2026.08.02 (pinned), kad modules (k3 list), view::axiom_no_unit_distance deleted
+verification results:: 745 verified, 0 errors (partial verification with `--verify-*`)
+(746 before: the axiom was an item; lemma_sched_repeats became lemma_sched_distinct)
+automatically chosen triggers: none
+## upstream kad suite on the fork of the fixed port (with the new regression test)
+test kbucket::tests::closest_buckets_visit_each_bucket_once ... ok
+test result: ok. 76 passed; 0 failed (lib: upstream's 73 + the regression tests of KAD-10, KAD-06, KAD-08)
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)
+## the regression test on unmodified upstream 4c083786 (test added, nothing else)
+test kbucket::tests::closest_buckets_visit_each_bucket_once ... FAILED
+assertion `left == right` failed: distance 0: a bucket named twice: [0, 0, 1, 2, 3, ..., 255]  left: 256 right: 257
+(the first distance tried, 0, already fails: the walk toward the node's own key names bucket 0 twice)
+## the first cut's witnesses (default run, --records, --routing), upstream vs the fork of the fixed port
+upstream 80 lines, port 83 lines
+28c28,29   (KAD-06, as in fix-kad06.txt)
+< RECORD_INBOUND filtered=false ack=true stored=true offered=false finite=false
+> RECORD_INBOUND filtered=false ack=true stored=true offered=false finite=true
+32c33,35   (KAD-08)
+< routing-distance-one count=2 bucket0_visits=2 indices=[0, 0, 1, 2, ..., 255]
+> routing-distance-one count=1 bucket0_visits=1 indices=[0, 1, 2, ..., 255]
+> OBSERVE src/kbucket.rs:1572 differs from the witnessed outcome   (the key at distance one: returned once, not twice)
+> OBSERVE src/kbucket.rs:1573 differs from the witnessed outcome   (256 bucket indices, not 257)
+(every other witness line is the same as upstream's)
+## lifecycle differential, fixed port (KAD-10 + KAD-06 + KAD-08) vs original (fork/lifecycle_diff_fixes.py)
+PASS --closest-traces: 1348 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --fixed-traces: 520 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --disjoint-traces: 134 traces equal; differing first where a fix changes behaviour: 609 by KAD-10; 0 unexplained
+PASS --routing-traces: 705 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+PASS --routing-geometry-traces: 330 traces equal; differing first where a fix changes behaviour: 78 by KAD-08; 0 unexplained
+PASS --expiry: 64 traces equal; differing first where a fix changes behaviour: none; 0 unexplained
+(the 78 geometry traces are those whose target distance has bit 0 set, or is zero: the original's schedule names
+ bucket 0 twice in a row and the port's once; where a peer sits at distance one, the original returns it twice and the
+ port once; the population is the same)

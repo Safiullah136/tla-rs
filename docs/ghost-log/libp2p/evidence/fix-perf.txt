@@ -1,0 +1,45 @@
+# The fixes branch: performance rerun after all fixes (port at 93e5921d), 2026-10-09
+# release build, toolchain 1.98.1; 128 cores, load average 25-32; perf/run.sh (7 runs, network 3 runs), upstream and the
+# fixes fork alternating, two rounds
+== round 1 upstream
+PERF add_addresses_5000: median_ms=7.850 min_ms=6.936 max_ms=12.275
+PERF queries_2000_and_poll: median_ms=744.087 min_ms=730.419 max_ms=765.108
+PERF queries_2000_and_poll_disjoint: median_ms=1690.049 min_ms=1683.329 max_ms=1703.475
+PERF store_ops: median_ms=208.047 min_ms=196.402 max_ms=208.366
+PERF network_lookups_30nodes_60: median_ms=1641.999 min_ms=1623.156 max_ms=1706.395
+PERF network_lookups_30nodes_60_disjoint: median_ms=10851.320 min_ms=1818.376 max_ms=20858.602
+== round 1 fixes
+PERF add_addresses_5000: median_ms=6.778 min_ms=6.704 max_ms=9.117
+PERF queries_2000_and_poll: median_ms=1119.566 min_ms=1111.307 max_ms=1150.609
+PERF queries_2000_and_poll_disjoint: median_ms=2200.111 min_ms=2178.228 max_ms=2229.091
+PERF store_ops: median_ms=194.284 min_ms=172.833 max_ms=196.359
+PERF network_lookups_30nodes_60: median_ms=1794.541 min_ms=1791.923 max_ms=1805.283
+PERF network_lookups_30nodes_60_disjoint: median_ms=1894.993 min_ms=1872.012 max_ms=2016.389
+== round 2 upstream
+PERF add_addresses_5000: median_ms=7.924 min_ms=6.559 max_ms=12.918
+PERF queries_2000_and_poll: median_ms=773.605 min_ms=731.172 max_ms=785.195
+PERF queries_2000_and_poll_disjoint: median_ms=1712.507 min_ms=1704.569 max_ms=1732.677
+PERF store_ops: median_ms=198.906 min_ms=187.311 max_ms=199.420
+PERF network_lookups_30nodes_60: median_ms=1687.944 min_ms=1647.086 max_ms=1779.889
+PERF network_lookups_30nodes_60_disjoint: median_ms=20800.757 min_ms=10710.312 max_ms=20962.359
+== round 2 fixes
+PERF add_addresses_5000: median_ms=7.646 min_ms=6.875 max_ms=11.762
+PERF queries_2000_and_poll: median_ms=1136.115 min_ms=1108.268 max_ms=1146.789
+PERF queries_2000_and_poll_disjoint: median_ms=2191.721 min_ms=2186.695 max_ms=2208.244
+PERF store_ops: median_ms=195.753 min_ms=169.741 max_ms=197.625
+PERF network_lookups_30nodes_60: median_ms=1770.399 min_ms=1692.728 max_ms=1846.226
+PERF network_lookups_30nodes_60_disjoint: median_ms=1983.984 min_ms=1981.390 max_ms=2107.658
+
+## O-K1's workload on the fixes fork (PERF_ONLY=net PERF_DISJOINT=1 PERF_SLOW=1 PERF_REPS=20)
+lookups over 1 s: none in 20 runs
+run times (ms): 1759 1790 1815 1838 1861 1870 1870 1872 1879 1882 1886 1900 1929 1942 1953 1954 1986 1992 2013 2065 
+
+## reading
+- disjoint network lookups (KAD-10): upstream's median 10.9 s and 20.8 s (one or two 10 s stalls per run), the main-line
+  port's 31.5 s (k7-2d-perf.txt); the fixes fork's 1.9-2.0 s, no stall in 20 more runs (upstream had 10 stalls in 7 of
+  10 runs, k7-2d-stall.txt)
+- the other workloads are within noise of the main-line port: queries_2000_and_poll 1120-1136 ms (main line 1131 ms,
+  upstream 744-777 ms: P-K2, the port's known overhead, recorded on the main line and not touched here), the disjoint
+  variant 2190-2200 ms (main line 2196 ms), store_ops, add_addresses and the plain network lookups as upstream
+- no fix adds measurable cost: the checks on the reply path (KAD-01, -02, -18) and the store lookups before an
+  announcement or a job's emission (KAD-15, KAD-04) are not on the workloads' hot paths

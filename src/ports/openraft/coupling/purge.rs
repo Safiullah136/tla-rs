@@ -1,0 +1,245 @@
+//! [O4-5] The purge (coupling.md §2.1): the log ids drop the prefix up to the purge target, the shadow log keeps it
+//! (raft-rs A10's device), so the spec sees no step. The target is a committed id this log holds (`snap_in`).
+
+use vstd::prelude::*;
+use crate::ports::openraft::coupling::rank::*;
+use crate::ports::openraft::coupling::view::*;
+use crate::ports::openraft::engine::{Engine, LogIdList};
+use crate::ports::openraft::raft_state::RaftState;
+use crate::ports::openraft::type_config::alias::{LogIdOf, CommittedLeaderIdOf};
+
+verus! {
+
+/// [O4-5, K row 46] A built snapshot's metadata: its last log id is a committed id of this log.
+pub open spec fn built_snap_ok(st: RaftState, meta: Option<crate::ports::openraft::type_config::alias::SnapshotMetaOf>) -> bool {
+    match meta { Some(m) => match m.last_log_id { Some(x) => st.low_in(x), None => true }, None => true }
+}
+
+/// [O4-5] What the install's log-id reasoning starts from (the state's invariant parts, a well-formed snapshot id).
+pub open spec fn install_pre(st: RaftState, x: LogIdOf) -> bool {
+    &&& st.wf() && st.has_room()
+    &&& st.log_ids_agree() && st.log_mono() && st.gate_log() && st.commit_in()
+    &&& st.universe().finite()
+    &&& log_id_wf(st.universe(), Some(x)) && x.index >= 1
+}
+
+/// [O4-5] The install's log ids: purged up to the snapshot's id where the log holds it, else only that id remains.
+pub open spec fn install_ids(l0: LogIdList<CommittedLeaderIdOf>, l1: LogIdList<CommittedLeaderIdOf>, x: LogIdOf) -> bool {
+    ||| (l0.at_view(x.index as int) == Some(x) && purged_by(l0, l1, x))
+    ||| (l0.at_view(x.index as int) != Some(x) && l1.purged == Some(x) && l1.key_log_ids@.len() == 0)
+}
+
+/// The state with the purged log ids.
+pub open spec fn with_ids(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>) -> RaftState {
+    RaftState { log_ids: l1, ..st }
+}
+
+/// A held id's leader is at most the target's when it lies below the target: the shadow log's terms do not decrease,
+/// and they are the held ids' leaders.
+pub proof fn lemma_leader_below(st: RaftState, u: LogIdOf, x: LogIdOf)
+    requires
+        st.log_ids.wf(),
+        st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        st.log_ids.at_view(u.index as int) == Some(u),
+        st.log_ids.at_view(x.index as int) == Some(x),
+        x.index <= u.index,
+    ensures
+        enc(st.universe(), x.leader_id.term, x.leader_id.node_id) <= enc(st.universe(), u.leader_id.term, u.leader_id.node_id),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    let l = st.log_ids;
+    let u_set = st.universe();
+    let g = st.gs.log_g@;
+    lemma_at_view_beyond(l);
+    if x.index == 0 {
+        assert(log_id_wf(u_set, l.at_view(0)));
+        assert(x.leader_id.term == 0);
+    } else {
+        lemma_at_view_holds(l, x.index as int);
+        lemma_at_view_holds(l, u.index as int);
+        assert(g[x.index - 1].term == enc(u_set, x.leader_id.term, x.leader_id.node_id));
+        assert(g[u.index - 1].term == enc(u_set, u.leader_id.term, u.leader_id.node_id));
+        if x.index < u.index { assert(g[x.index - 1].term <= g[u.index - 1].term); }
+    }
+}
+
+/// [O4-5] The purged id lies below a snapshot above the commit: it is at most the commit (the log's leaders do not
+/// decrease), and the snapshot's last id is above the commit at a greater index.
+pub proof fn lemma_purged_below_snap(st: RaftState, x: LogIdOf)
+    requires
+        st.log_ids.wf(),
+        st.log_ids_agree(), st.log_mono(), st.gate_log(), st.commit_in(),
+        st.universe().finite(),
+        log_id_wf(st.universe(), Some(x)), x.index >= 1,
+        <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(x), &st.io_state.apply_progress.accepted) == Some(core::cmp::Ordering::Greater),
+        st.io_state.apply_progress.accepted matches Some(c) ==> x.index > c.index,
+    ensures
+        st.log_ids.purged matches Some(p) ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&p, &x) == Some(core::cmp::Ordering::Less),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+    let us = st.universe();
+    let l = st.log_ids;
+    if let Some(p) = l.purged {
+        lemma_at_view_beyond(l);
+        assert(l.at_view(p.index as int) == Some(p));
+        assert(log_id_wf(us, Some(p))) by {
+            if p.index == 0 { assert(l.at_view(0) == Some(p)); }
+            else {
+                lemma_at_view_holds(l, p.index as int);
+                assert(l.holds_index(p.index as int) && l.leader_at(p.index as int) == p.leader_id);
+                assert(st.gs.log_g@[p.index - 1].term == enc(us, p.leader_id.term, p.leader_id.node_id));
+            }
+        }
+        // the snapshot's leader is at least the commit's, which is at least the purged id's
+        assert(enc(us, p.leader_id.term, p.leader_id.node_id) <= enc(us, x.leader_id.term, x.leader_id.node_id)) by {
+            crate::ports::openraft::shims::verus_glue::lemma_log_id_order(x, p);
+            if let Some(c) = st.io_state.apply_progress.accepted {
+                assert(st.lid_in(c));
+                crate::ports::openraft::shims::verus_glue::lemma_log_id_order(x, c);
+                lemma_enc_order(us, x.leader_id.term, x.leader_id.node_id, c.leader_id.term, c.leader_id.node_id);
+                lemma_enc_order(us, c.leader_id.term, c.leader_id.node_id, x.leader_id.term, x.leader_id.node_id);
+                if p.index == 0 {
+                    assert(p.leader_id.term == 0);
+                } else {
+                    if c.index >= 1 { lemma_at_view_holds(l, c.index as int); }
+                    lemma_leader_below(st, c, p);
+                }
+            } else {
+                assert(p.index == 0);
+                assert(p.leader_id.term == 0);
+            }
+        }
+        assert(x.index > p.index);
+        crate::ports::openraft::coupling::follow::lemma_lid_gt(us, x, p);
+        crate::ports::openraft::shims::verus_glue::lemma_log_id_order(p, x);
+    }
+}
+
+/// A log id of the log stays one after the purge.
+pub proof fn lemma_lid_in_purge(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>, u: LogIdOf, m: LogIdOf)
+    requires
+        st.log_ids.wf(),
+        st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        purged_by(st.log_ids, l1, u),
+        st.lid_in(m),
+    ensures
+        with_ids(st, l1).lid_in(m),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    let l0 = st.log_ids;
+    let us = st.universe();
+    let st1 = with_ids(st, l1);
+    lemma_at_view_beyond(l0);
+    lemma_at_view_beyond(l1);
+    // the held indices of the purged list are held before, at the same ids
+    if l1.holds_index(m.index as int) {
+        lemma_at_view_holds(l1, m.index as int);
+        lemma_at_view_holds(l0, m.index as int);
+    }
+    // below the target: a leader at most the target's
+    if (m.index as int) < (u.index as int) {
+        if m.index == 0 {
+            assert(m.leader_id.term == 0);
+        } else if l0.holds_index(m.index as int) {
+            lemma_at_view_holds(l0, m.index as int);
+            lemma_leader_below(st, u, m);
+        } else {
+            // below the old purged id: at most its leader, and it at most the target's
+            let p0 = l0.purged.unwrap();
+            assert((m.index as int) < (p0.index as int));
+            assert(l0.at_view(p0.index as int) == Some(p0));
+            lemma_leader_below(st, u, p0);
+        }
+    }
+}
+
+impl Engine {
+    /// [O4-5] A purge to the purge target keeps the invariant (the spec sees no step).
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_inv_purge(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { state: RaftState { log_ids: post.state.log_ids, ..pre.state }, output: post.output, ..pre }),
+            out_frame(pre.output, post.output),
+            post.state.log_ids == pre.state.log_ids
+                || (pre.state.purge_upto matches Some(u) && purged_by(pre.state.log_ids, post.state.log_ids, u)),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        if post.state.log_ids == pre.state.log_ids {
+            Engine::lemma_inv_out(pre, post);
+            return;
+        }
+        reveal(crate::ports::openraft::engine::LogIdList::wf);
+        let st = pre.state;
+        let st1 = post.state;
+        let u = st.purge_upto.unwrap();
+        let l0 = st.log_ids;
+        let l1 = st1.log_ids;
+        assert(st1 == with_ids(st, l1));
+        lemma_at_view_beyond(l0);
+        lemma_at_view_beyond(l1);
+        lemma_at_view_last(l0);
+        lemma_at_view_last(l1);
+        // the last id stays
+        assert(l0.last_spec() is Some);
+        assert(l1.last_spec() == l0.last_spec()) by {
+            let x0 = l0.last_spec().unwrap();
+            let x1 = l1.last_spec().unwrap();
+            assert(l1.at_view(x0.index as int) == Some(x0));
+        }
+        // every log id of the log stays one
+        assert forall|m: LogIdOf| #[trigger] st.lid_in(m) implies st1.lid_in(m) by {
+            lemma_lid_in_purge(st, l1, u, m);
+        }
+        // the log ids agree with the shadow log where they still hold
+        assert forall|p: int| #![trigger st1.gs.log_g@[p]] 0 <= p < st1.gs.log_g@.len() && l1.holds_index(p + 1) implies
+            st1.gs.log_g@[p].term == enc(st1.universe(), l1.leader_at(p + 1).term, l1.leader_at(p + 1).node_id)
+            && st1.universe().contains(l1.leader_at(p + 1).node_id) && l1.leader_at(p + 1).term > 0 by {
+            lemma_at_view_holds(l1, p + 1);
+            lemma_at_view_holds(l0, p + 1);
+        }
+        assert(st1.log_ids_agree());
+        assert(st1.gate_log());
+        assert(st1.commit_in());
+        // the snapshot and the purge target: held at or above the target, else below the new purged id
+        assert(st1.snap_in()) by {
+            if let Some(x) = st.snapshot_meta.last_log_id { if l0.at_view(x.index as int) == Some(x) && x.index >= u.index { assert(l1.at_view(x.index as int) == Some(x)); } }
+            if let Some(x) = st.purge_upto { if l0.at_view(x.index as int) == Some(x) && x.index >= u.index { assert(l1.at_view(x.index as int) == Some(x)); } }
+        }
+        // the accepted id and the cluster commit: where the log ids still hold, as before
+        assert forall|x: LogIdOf| #[trigger] st.id_here(x) implies st1.id_here(x) by {
+            if l1.holds_index(x.index as int) { lemma_at_view_holds(l1, x.index as int); lemma_at_view_holds(l0, x.index as int); }
+        }
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog()); Engine::lemma_same_tl_grows(pre, post); Engine::lemma_resp_ok_kept(pre, post);   // [O10-13]
+    }
+
+    /// [O4-5] A new snapshot, a new purge target or the io's snapshot flags keep the invariant when the clause on
+    /// the snapshot and the target holds after.
+    pub(crate) proof fn lemma_inv_snap_change(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { state: RaftState { io_state: post.state.io_state, snapshot_meta: post.state.snapshot_meta, purge_upto: post.state.purge_upto, ..pre.state }, output: post.output, ..pre }),
+            post.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted,
+            post.state.io_state.apply_progress.accepted == pre.state.io_state.apply_progress.accepted,
+            post.state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
+            out_frame(pre.output, post.output),
+            post.state.snap_in(),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog()); Engine::lemma_same_tl_grows(pre, post); Engine::lemma_resp_ok_kept(pre, post);   // [O10-13]
+    }
+}
+
+} // verus!

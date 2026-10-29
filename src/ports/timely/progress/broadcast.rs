@@ -17,7 +17,8 @@ use crate::ports::timely::shims::Bincode;
 use vstd::prelude::*;
 // [D3] the abstraction's multiset view and the received-message records
 use crate::ports::timely::alpha::{zmset_of, key_laws, lemma_zmset_of_add, lemma_zmset_of_wf};
-use crate::ports::timely::refine::{RecvRec, recs_sum};
+use crate::ports::timely::refine::{RecvRec, recs_sum, batch_msg};
+use crate::protocol::Timely::zmset::ZMset;
 use crate::protocol::Timely::zmset::{lemma_add_assoc, lemma_add_empty};
 use vstd::std_specs::iter::IteratorSpec;
 use crate::ports::timely::progress::reachability::Tracker;
@@ -44,6 +45,11 @@ pub struct ProgressChannel<T: Timestamp> {
 
 impl<T: Timestamp> ProgressChannel<T> {
     pub uninterp spec fn shape(&self) -> Seq<(int, int)>;
+    /// [R8] The transport's record: the batches handed to the pusher so far, in order, as the
+    /// spec's multisets over `(location, time)`. The model of the channel the output binding
+    /// (`Subgraph::logs_core`) is stated against; the composition's FIFO queues are fed by the
+    /// same `Send` records (G2).
+    pub uninterp spec fn sent(&self) -> Seq<ZMset<(int, T)>>;
 
     /// `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot.
     #[verifier::external_body]
@@ -51,6 +57,9 @@ impl<T: Timestamp> ProgressChannel<T> {
         ensures
             self.shape() == old(self).shape(),
             r is Some ==> r == to_push,
+            // [R8] a pushed batch is appended to the record; nothing else changes it
+            to_push is Some ==> self.sent() == old(self).sent().push(batch_msg(self.shape(), to_push.unwrap().payload.2@)),
+            to_push is None ==> self.sent() == old(self).sent(),
     {
         let mut to_push = to_push;
         self.pusher.push(&mut to_push);
@@ -65,6 +74,7 @@ impl<T: Timestamp> ProgressChannel<T> {
     pub fn pull(&mut self) -> (r: Option<ProgressMsg<T>>)
         ensures
             self.shape() == old(self).shape(),
+            self.sent() == old(self).sent(), // [R8] pulling changes nothing on the send side
             r is Some ==> r.unwrap().payload.2.wf() && r.unwrap().payload.2.wf_ord(),
             r is Some ==> forall|i: int| 0 <= i < r.unwrap().payload.2@.len()
                 ==> Tracker::<T>::loc_ok(self.shape(), (#[trigger] r.unwrap().payload.2@[i]).0.0),
@@ -184,27 +194,51 @@ pub struct Progcaster<T:Timestamp> {
 impl<T:Timestamp+Send> Progcaster<T> {
     /// [D2] The dataflow shape the channel carries (the subgraph's well-formedness ties it to
     /// its tracker's).
+    /// [R2] The worker's rank (the `source` field): where its broadcasts are recorded as sent from.
+    pub closed spec fn spec_source(&self) -> int { self.source as int }
+
     pub closed spec fn shape(&self) -> Seq<(int, int)> {
         self.channel.shape()
     }
 
+    /// [R8] What this caster has handed the transport (the channel's record).
+    pub closed spec fn sent(&self) -> Seq<ZMset<(int, T)>> { self.channel.sent() }
+
     /// Sends pointstamp changes to all workers.
-    pub fn send(&mut self, changes: &mut ChangeBatch<(Location, T)>)
+    // [R8] Returns (ghost) whether a batch went out: the transport receives the compacted buffer
+    // only when it is non-empty, and the ghost log records a `SendUpd` exactly then (a `SendUpd`
+    // recorded without a transmission would put a message in the model's FIFO queue that no receiver
+    // ever consumes, and the composition's premise on later receives could not hold).
+    pub fn send(&mut self, changes: &mut ChangeBatch<(Location, T)>) -> (pushed: Ghost<bool>)
         requires old(changes).wf() && old(changes).wf_ord(),
         ensures changes.wf() && changes.wf_ord(), changes@.len() == 0, self.shape() == old(self).shape(),
+            !pushed@ ==> self.sent() == old(self).sent(),
+            old(changes).exact() && key_laws::<(Location, T)>() ==> {
+                &&& pushed@ ==> self.sent() == old(self).sent().push(batch_msg(self.shape(), old(changes)@))
+                &&& !pushed@ ==> zmset_of(old(changes)@) == ZMset::<(Location, T)>::empty()
+            },
     {
-
+        let ghost mut pushed = false;
         changes.compact();
         if !changes.is_empty() {
 
             self.progress_logging.log_send(changes, self.source, self.channel_identifier, self.counter, self.identifier);
 
             // [port, D2, T3] `std::mem::take(changes)` (no vstd spec) as the swap it performs.
+            let ghost compacted = changes@;
             let mut taken: ChangeBatch<(Location, T)> = ChangeBatch::new();
             core::mem::swap(changes, &mut taken);
             let payload = (self.source, self.counter, taken);
             let to_push = Some(Bincode { payload });
             let to_push = self.channel.push(to_push);
+            proof {
+                pushed = true;
+                // the compaction kept the multiset (while exact), so the batch pushed reads as the buffer's
+                if old(changes).exact() && key_laws::<(Location, T)>() {
+                    assert(zmset_of(compacted) == zmset_of(old(changes)@));
+                    assert(batch_msg(self.shape(), compacted) == batch_msg(self.shape(), old(changes)@));
+                }
+            }
 
             if let Some(pushed) = to_push {
                 *changes = pushed.payload.2;
@@ -214,6 +248,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
             // [port, D2, T8] the sequence number wraps as the original's does in release.
             self.counter = self.counter.wrapping_add(1);
         }
+        Ghost(pushed)
     }
 
     /// Receives pointstamp changes from all workers.
@@ -224,6 +259,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
     pub fn recv(&mut self, changes: &mut ChangeBatch<(Location, T)>) -> (recs: Ghost<Seq<RecvRec<T>>>)
         requires old(changes).wf() && old(changes).wf_ord(),
         ensures changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(),
+            self.sent() == old(self).sent(), // [R8]
             // every key is an old key or a location of this dataflow
             forall|i: int| 0 <= i < changes@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
@@ -240,7 +276,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
         }
         while let Some(message) = self.channel.pull()
             invariant
-                changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(),
+                changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(), self.sent() == old(self).sent(),
                 forall|i: int| 0 <= i < changes@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
                     || Tracker::<T>::loc_ok(self.shape(), changes@[i].0.0),

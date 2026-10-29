@@ -32,11 +32,11 @@ use crate::ports::timely::progress::ChangeBatch;
 use crate::ports::timely::alpha::{pconfig_of, dataflow_of, zmset_of, laws_hold, key_laws, lemma_key_laws_location, lemma_key_laws_pair,
     lemma_zmset_of_add, lemma_zmset_of_push, loc_index, lemma_loc_index_inverse};
 use crate::protocol::Timely::exchange_ext::inner_part;
-use crate::ports::timely::refine::{LAction, LView, local_step, local_run, lemma_local_run_extend, lemma_local_run_append, batch_msg, reloc_loc, ext_of, lemma_inner_part_id, lemma_ext_of_root, lemma_recs_msgs_sum_wf, lemma_inner_part_add, lemma_inner_part_single, lemma_inner_part_empty, lemma_ext_of_loc,
+use crate::ports::timely::refine::{LAction, LView, local_step, local_run, lemma_local_run_extend, lemma_local_run_append, batch_msg, reloc_loc, ext_of, lemma_inner_part_id, lemma_ext_of_root, lemma_recs_msgs_sum_wf, lemma_inner_part_add, lemma_inner_part_single, lemma_inner_part_empty, lemma_ext_of_loc, node0_rows_empty, lemma_ext_of_wf,
     pending_view, RecvRec, recs_sum, recs_msgs_sum, recv_actions, recv_views, lemma_recv_run, lemma_image_recs_sum, lemma_image_add_zmset,
     lemma_image_empty_zmset, lemma_image_single_zmset, lemma_cm_all_add, lemma_cm_all_empty, lemma_cm_all_wf, lemma_pconfig_entries_wf,
     lemma_pconfig_shape_ok, lemma_add_sub_round, lemma_zmset_of_empty, structural, lemma_add_empty_right, lemma_pending_view_wf, lemma_image_wf};
-use crate::protocol::Timely::combined::{cm_all, msg_at, propagate_all as spec_propagate_all};
+use crate::protocol::Timely::combined::{cm_all, msg_at, cri_po, propagate_all as spec_propagate_all};
 use crate::protocol::Timely::zmset::{ZMset, lemma_add_assoc, lemma_add_comm, lemma_add_empty, lemma_add_wf, lemma_from_counts_wf};
 use crate::protocol::Timely::image::{image, image_count};
 use crate::ports::timely::shims::ghost::clone_of;
@@ -44,14 +44,29 @@ use crate::ports::timely::refine::lemma_prefix_trans;
 use crate::ports::timely::progress::broadcast::Progcaster;
 use crate::ports::timely::progress::reachability;
 use crate::ports::timely::progress::reachability::Tracker;
-use crate::ports::timely::alpha::{init_pconfig, num_locations, loc_of_index, lemma_index_loc_inverse, po_of};
+use crate::ports::timely::alpha::{init_pconfig, num_locations, loc_of_index, lemma_index_loc_inverse, po_of, lemma_node_offset_mono};
 use crate::ports::timely::refine::{pushed_view, pushes_since, lemma_msg_at_add, lemma_msg_at_single, lemma_msg_at_empty, lemma_msg_at_wf};
 use crate::protocol::Timely::propagate::{frontier_mset, frontier_changes};
 use crate::protocol::Timely::zmset::lemma_sub_wf;
-use crate::ports::timely::compose::init_view;
-use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow};
+use crate::protocol::Timely::ghost_log_compose::init_view;
+use crate::ports::timely::glog as gl; // [R2 2026-10-16] the log as an instance of the common core
+use crate::ports::timely::glog::LConsts;
+use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow, conn_flat};
 use crate::ports::timely::acyclic::check_pre;
 use crate::ports::timely::progress::timestamp::Refines;
+use crate::ports::timely::outview::{out_view, outer_fn, outs_since, oc_cnt, out_cnt, same_tables, lemma_out_view_congr, lemma_zmset_of_map, lemma_zcount_out_view,
+    loc_entries, to_outer_mono, lemma_out_view_pos, sum_to_parts, oloc_of, not_out_of, entries_parts, tables_ok_parts};
+use crate::ports::timely::outputs::single_source;
+use crate::ports::timely::refine::{n0_source, n0_target};
+use crate::ports::timely::alpha::{summaries_to, conn_summaries};
+use crate::protocol::Timely::scope_out::{sum_complete, lemma_scope_out};
+use crate::protocol::Timely::combined_ext::c_invs_ext;
+use crate::protocol::Timely::combined::CConfig;
+use crate::protocol::Timely::exchange::records;
+use crate::protocol::Timely::graph::is_path_sum;
+use crate::ports::timely::progress::timestamp::PathSummary;
+use crate::ports::timely::order::PartialOrder;
+use crate::ports::timely::alpha::{antichain_view, antichain_laws, lemma_laws_antichain};
 
 use crate::ports::timely::shims::worker::ProgressMode;
 use vstd::prelude::*;
@@ -166,7 +181,11 @@ where
     /// Now that initialization is complete, actually build a subgraph.
     // [port, D2, T13] Construction is plain Rust (iterator chains, `format!`, the worker); the
     // scope is assembled by the trusted `Subgraph::assemble`, whose postcondition is `wf`.
-    pub fn build<TOuter: Timestamp>(mut self, worker: &crate::ports::timely::shims::worker::Worker) -> Subgraph<TOuter, TInner> {
+    // [port, D7, T27] `where TInner: Refines<TOuter>` added: the scope it assembles speaks of
+    // `to_outer` (every caller builds a child scope, whose timestamp refines its parent's).
+    pub fn build<TOuter: Timestamp>(mut self, worker: &crate::ports::timely::shims::worker::Worker) -> Subgraph<TOuter, TInner>
+        where TInner: Refines<TOuter>
+    {
         // at this point, the subgraph is frozen. we should initialize any internal state which
         // may have been determined after construction (e.g. the numbers of inputs and outputs).
         // we also need to determine what to return as a summary and initial capabilities, which
@@ -210,7 +229,8 @@ where
         // the call instead of after the loops (no dependence either way). Its preconditions are
         // G14: `PerOperatorState::new`'s runtime asserts on the summaries, the builder's debug
         // asserts on the edges, and child 0's shape as `empty(outputs, inputs)` gives it.
-        let (tracker, scope_summary, _built) = build_tracker(&mut children, self.edge_stash, inputs, outputs, reachability_logging);
+        // [port, D7, T28] the fourth result is the ghost flag of the scope's table (passed on to `assemble`)
+        let (tracker, scope_summary, _built, tables_ok) = build_tracker(&mut children, self.edge_stash, inputs, outputs, reachability_logging);
 
         let progcaster = Progcaster::new(worker, Rc::clone(&self.path), self.identifier, logging, progress_logging);
 
@@ -250,11 +270,16 @@ where
             scope_summary,
             worker.config().progress_mode,
             notify_me,
+            tables_ok,
         )
     }
 }
 
 verus! {
+
+broadcast use crate::protocol::Timely::ghost_log::lemma_sends_of_action_seg, crate::ports::timely::glog::lemma_sends_of_recv_segs, // [R8] the sends projection
+    crate::protocol::Timely::ghost_log::lemma_told_at_push, crate::protocol::Timely::ghost_log::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
+    crate::protocol::Timely::ghost_log::lemma_env_ok_action_seg, crate::ports::timely::glog::lemma_env_ok_recv_segs; // [R5b] environment marks stay at closed points
 
 /// A dataflow subgraph.
 ///
@@ -311,21 +336,20 @@ where
 
     notify_me: Vec<FrontierInterest>,
 
-    // [D3] Ghost: the worker's log of local actions (the spec's PerformOp / SendUpd / RecvUpd /
-    // Propagate), the views along it, and the log length at the end of each `schedule()` (the
-    // ghost log's segments).
-    log: Ghost<Seq<LAction<TInner>>>,
-    views: Ghost<Seq<LView<TInner>>>,
-    seg_ends: Ghost<Seq<int>>,
+    // [D3, R2 2026-10-16] Ghost: the worker's log, an instance of the common core (`glog.rs`): one
+    // segment per local action (the spec's PerformOp / SendUpd / RecvUpd / Propagate / Accept),
+    // closed with the action as its label. The views along it are its replay, the boundaries its
+    // `Close` records; the log is the worker's only history (H).
+    log: Ghost<Seq<gl::Entry<TInner>>>,
     // [D3] Ghost, sticky: every buffer the view read was exact (captured before a buffer is
     // cleared, since a fresh buffer is exact again).
     exact: Ghost<bool>,
     // [D4] Ghost: the initial records, the pointstamps `initialize` injected (G15: every worker's
     // initial capabilities); the log's first view is the initial view with them.
     records: Ghost<ZMset<(int, TInner)>>,
-    // [D4] Ghost: per location (by index), the frontier the child has been told at that input: the
-    // sum of the changes handed to its `shared_progress.frontiers` (the output coupling, §2.4).
-    told: Ghost<Seq<ZMset<TInner>>>,
+    // [D7] Ghost: whether the scope's table of summaries to its outputs is complete (from
+    // `build_tracker`; tied to the fixed parts by `wf`, as G1's flag).
+    tables_ok: Ghost<bool>,
 }
 
 /// [D2] The number of `true` flags (the meaning of `incomplete_count`).
@@ -357,10 +381,13 @@ pub proof fn lemma_count_true_update(s: Seq<bool>, i: int, b: bool)
     }
 }
 
+// [port, D7, T27] this block (the port's own specs, proofs and the trusted constructor) carries
+// `TInner: Refines<TOuter>`, as the original's method block does: the scope's invariant speaks of
+// `to_outer` (its output report).
 impl<TOuter, TInner> Subgraph<TOuter, TInner>
 where
     TOuter: Timestamp,
-    TInner: Timestamp,
+    TInner: Timestamp+Refines<TOuter>,
 {
     /// [D2] Well-formed: the tracker is, and describes exactly the children (node 0 mirrors the
     /// scope: as many "inputs" as the scope has outputs and vice versa); every child's state agrees
@@ -395,17 +422,32 @@ where
         &&& self.activations.bound() == self.children@.len()
         &&& forall|i: int| 0 <= i < self.temp_active@.len() ==> ((#[trigger] self.temp_active@[i]).0 as int) < self.children@.len()
         &&& forall|i: int| 0 <= i < self.maybe_shutdown@.len() ==> ((#[trigger] self.maybe_shutdown@[i]) as int) < self.children@.len()
+        // [D7] node 0 has no internal connectivity (`build_tracker`): the scope's external
+        // classes are well formed (`lemma_scope_ext_wf`)
+        &&& node0_rows_empty::<TInner>(shape, self.pointstamp_tracker.spec_nodes())
+        // [D7] the table flag: the scope's table is complete when it is set
+        &&& tables_ok_parts::<TInner>(self.tables_ok@, shape, self.pointstamp_tracker.spec_nodes(), self.pointstamp_tracker.spec_edges(),
+                self.pointstamp_tracker.spec_tsums(), self.pointstamp_tracker.spec_ssums(), self.scope_summary@)
     }
 
     /// [D3] The ghost log, its views and its segment ends, for contracts.
-    pub closed spec fn spec_log(&self) -> Seq<LAction<TInner>> { self.log@ }
-    pub closed spec fn spec_views(&self) -> Seq<LView<TInner>> { self.views@ }
-    pub closed spec fn spec_seg_ends(&self) -> Seq<int> { self.seg_ends@ }
+    /// [R2] The log itself.
+    pub closed spec fn log_of(&self) -> Seq<gl::Entry<TInner>> { self.log@ }
+    /// [R2] The run's constants and its initial view (G15: the injected records).
+    pub open spec fn consts(&self) -> LConsts<TInner> { LConsts { g: self.dataflow(), e: self.ext() } }
+    pub open spec fn init_lview(&self) -> LView<TInner> { init_view(self.dataflow(), self.spec_records()) }
+    /// [R2] The worker's rank, where its broadcasts are recorded as sent from.
+    pub closed spec fn me(&self) -> int { self.progcaster.spec_source() }
+    /// The old shape, read off the log (the bridge of `glog.rs`): the actions and the views along them.
+    pub open spec fn spec_log(&self) -> Seq<LAction<TInner>> { gl::actions_of(self.log_of()) }
+    pub open spec fn spec_views(&self) -> Seq<LView<TInner>> { gl::views_of(self.init_lview(), self.log_of()) }
     pub closed spec fn spec_exact(&self) -> bool { self.exact@ }
     /// [D4] The initial records (what `initialize` injected), for contracts.
     pub closed spec fn spec_records(&self) -> ZMset<(int, TInner)> { self.records@ }
     /// [D4] The frontiers told to the children's inputs, by location index, for contracts.
-    pub closed spec fn spec_told(&self) -> Seq<ZMset<TInner>> { self.told@ }
+    /// [D4, R3] Per location (by index), the frontier the child has been told at that input: the sum
+    /// of the `Told` marks of the log (the output coupling, roadmap §2.4).
+    pub open spec fn spec_told(&self) -> Seq<ZMset<TInner>> { gl::told_of(self.log_of(), num_locations(self.spec_shape())) }
     /// [D4] The scope's shape (its tracker's), for contracts.
     pub closed spec fn spec_shape(&self) -> Seq<(int, int)> { self.pointstamp_tracker.shape() }
 
@@ -424,6 +466,17 @@ where
         self.pointstamp_tracker.spec_acyclic()
     }
 
+    /// [D7] The scope's external classes are well formed for its graph (what
+    /// `compose::certs_ok` asks): node 0 is blank, so nothing leaves a scope output and nothing
+    /// enters a scope input except along the empty path.
+    pub proof fn lemma_scope_ext_wf(&self)
+        requires self.wf(),
+        ensures self.ext().wf(cri_po(self.dataflow())),
+    {
+        let tr = self.pointstamp_tracker;
+        lemma_ext_of_wf::<TInner>(tr.shape(), tr.spec_nodes(), tr.spec_edges());
+    }
+
     /// [G1] The model's `no_zero_cycle` for the scope's graph: the gate's check (no proper cycle
     /// sums to zero) and the strict-advance law of the timestamp type.
     pub proof fn lemma_scope_no_zero_cycle(&self)
@@ -439,9 +492,8 @@ where
     /// pointstamp leaves for the parent) with local children only (every child's progress goes
     /// through the pre-exchange buffer).
     pub closed spec fn gate(&self) -> bool {
-        // [D7] scope inputs are allowed (their pointstamps are the external `src` class); scope
-        // outputs are not yet
-        &&& self.outputs == 0
+        // [D7] scope inputs and outputs are allowed (their pointstamps are the external `src` /
+        // `tgt` classes, reported to the parent, never applied); every child is local
         &&& forall|n: int| 0 <= n < self.children@.len() ==> (#[trigger] self.children@[n]).local
     }
 
@@ -471,17 +523,166 @@ where
     pub open spec fn logs(&self) -> bool {
         &&& self.logs_core()
         &&& self.outputs_ok()
+        &&& self.scope_out_ok()
+    }
+
+    /// [D7] The flags under which the scope's output side is accounted exactly: lawful types at
+    /// both levels, the tracker exact (every `results_in` total, G3) with exact output batches,
+    /// every output capability's accumulation exact.
+    pub closed spec fn out_flags(&self) -> bool {
+        &&& laws_hold::<TInner>() && laws_hold::<TOuter>()
+        &&& self.pointstamp_tracker.spec_exact() && self.pointstamp_tracker.spec_out_exact()
+        &&& forall|o: int| 0 <= o < self.output_capabilities@.len() ==> (#[trigger] self.output_capabilities@[o]).updates_exact()
+    }
+
+    /// [D7] The scope's output side in flight (roadmap §3.3.3): each output capability, plus what
+    /// the tracker's output batch still holds, is the output view (the images of the pointstamp
+    /// frontiers under the scope-output tables), through `to_outer`.
+    pub closed spec fn out_pending(&self) -> bool {
+        self.out_flags() ==> forall|o: int, v: TOuter| 0 <= o < self.outputs ==>
+            #[trigger] antichain_view(self.output_capabilities@[o]).zcount(v)
+                + image_count(outer_fn::<TInner, TOuter>(), zmset_of(self.pointstamp_tracker.spec_out_batch(o)), v)
+            == image_count(outer_fn::<TInner, TOuter>(), out_view(self.pointstamp_tracker, o), v)
+    }
+
+    /// [D7] Between calls nothing is pending at the outputs: each output capability is the output
+    /// view's image.
+    pub closed spec fn scope_out_ok(&self) -> bool {
+        &&& forall|o: int| 0 <= o < self.outputs ==> (#[trigger] self.pointstamp_tracker.spec_out_batch(o)).len() == 0
+        &&& self.out_pending()
+    }
+
+    /// [D7] The number of scope outputs, and the output capability at `o` as a multiset (its
+    /// updates), for contracts.
+    pub closed spec fn spec_outputs(&self) -> int { self.outputs as int }
+    /// [D7] Whether the scope's table is known complete (`build_tracker`'s flag).
+    pub closed spec fn spec_tables_ok(&self) -> bool { self.tables_ok@ }
+    pub closed spec fn spec_out_caps(&self, o: int) -> ZMset<TOuter> { antichain_view(self.output_capabilities@[o]) }
+    /// [D7] The tracker's pointstamps (the view's `pts` once nothing is pending), for contracts.
+    pub closed spec fn spec_pts(&self) -> Seq<ZMset<TInner>> { pconfig_of(self.pointstamp_tracker).pts }
+
+    /// [D7 step 2] The scope's table of summaries to its outputs, by location index: the tracker's
+    /// rows for the children's ports, the scope summary's rows for the scope's inputs (what
+    /// `allocate_from` does with `summarize_outputs`'s table: a scope input's row is the scope's
+    /// summary to its parent, not an entry of `output_changes`).
+    pub closed spec fn sum_to_scope(&self) -> spec_fn(int, int) -> Set<TInner::Summary> {
+        let tr = self.pointstamp_tracker;
+        sum_to_parts::<TInner>(tr.shape(), tr.spec_tsums(), tr.spec_ssums(), self.scope_summary@)
+    }
+
+    /// [D7 step 2] The scope's output `o`, by location index, and the locations that are not
+    /// scope outputs.
+    pub open spec fn oloc_of(shape: Seq<(int, int)>) -> spec_fn(int) -> int { oloc_of(shape) }
+    pub open spec fn not_out_of(shape: Seq<(int, int)>) -> spec_fn(int) -> bool { not_out_of(shape) }
+
+    /// [D7 step 2] The scope's table is complete for its graph (`summarize_outputs`'s
+    /// `table_complete`, read through `allocate_from`'s distribution of the rows).
+    pub open spec fn scope_tables_complete(&self) -> bool {
+        sum_complete(self.dataflow(), self.sum_to_scope(), Self::oloc_of(self.spec_shape()), Self::not_out_of(self.spec_shape()), self.spec_shape()[0].0)
+    }
+
+    /// [D7 step 2] THE SCOPE'S OUTPUT REPORT IS SAFE (roadmap §3.3.3). Take a worker whose view of
+    /// the pointstamps is the tracker's (after its `Propagate`), any reachable configuration of
+    /// the nested model (`c_invs_ext`), and any record `(l, u)` not at a scope output with a path
+    /// of summary `s` to output `o`. Either the scope's output capability at `o` (what it reports
+    /// to its parent as `internals`) holds an element at or below `to_outer(results_in(u, s))`,
+    /// or a pointstamp at a scope input `i` (the parent's own frontier there) with a scope-summary
+    /// row from `i` to `o` lands at or below `results_in(u, s)`: what the scope does not report,
+    /// the parent sees through its own frontier and the scope's summary.
+    pub proof fn lemma_scope_output(&self, c: CConfig<TInner>, q: int, l: int, u: TInner, o: int, s: TInner::Summary)
+        requires
+            self.wf(), self.logs(), self.out_flags(), to_outer_mono::<TInner, TOuter>(), self.spec_tables_ok(),
+            self.dataflow().wf(), self.dataflow().no_zero_cycle(),
+            c_invs_ext(self.dataflow(), self.ext(), c), 0 <= q < c.exch.n,
+            c.prop[q].pts == self.spec_pts(),
+            records(c.exch).zcount((l, u)) > 0, !self.ext().is_tgt((l, u)),
+            0 <= o < self.spec_outputs(), is_path_sum(self.dataflow(), l, Self::oloc_of(self.spec_shape())(o), s),
+        ensures
+            (exists|t2: TOuter| #[trigger] crate::protocol::Timely::order::frontier(po_of::<TOuter>(), self.spec_out_caps(o)).contains(t2)
+                && t2.spec_less_equal(&s.spec_results_in(u).spec_to_outer()))
+            || (exists|l2: int, u2: TInner, s2: TInner::Summary| 0 <= l2 < num_locations(self.spec_shape()) && n0_source(self.spec_shape(), l2)
+                && #[trigger] crate::protocol::Timely::order::frontier(po_of::<TInner>(), self.spec_pts()[l2]).contains(u2)
+                && #[trigger] self.sum_to_scope()(l2, o).contains(s2)
+                && s2.spec_results_in(u2).spec_less_equal(&s.spec_results_in(u))),
+    {
+        let g = self.dataflow();
+        let e = self.ext();
+        let tr = self.pointstamp_tracker;
+        let shape = tr.shape();
+        let oloc = Self::oloc_of(shape);
+        let not_out = Self::not_out_of(shape);
+        self.lemma_scope_ext_wf();
+        // the table is complete (the flag, through `wf`)
+        reveal(tables_ok_parts);
+        assert(self.scope_tables_complete());
+        assert forall|x: (int, TInner)| !(#[trigger] e.is_tgt(x)) implies not_out(x.0) by {}
+        assert(shape[0].0 == self.outputs as int);
+        lemma_scope_out(g, e, c, q, self.sum_to_scope(), oloc, not_out, shape[0].0, l, u, o, s);
+        let (l2, u2, s2) = choose|l2: int, u2: TInner, s2: TInner::Summary|
+            #[trigger] crate::protocol::Timely::order::frontier(g.po, c.prop[q].pts[l2]).contains(u2) && #[trigger] self.sum_to_scope()(l2, o).contains(s2)
+            && g.po.le(g.results_in(u2, s2), g.results_in(u, s)) && g.loc_ok(l2) && not_out(l2);
+        assert(g.po == po_of::<TInner>());
+        assert(g.results_in(u2, s2) == s2.spec_results_in(u2));
+        assert(g.results_in(u, s) == s.spec_results_in(u));
+        if n0_source(shape, l2) {
+            assert(s2.spec_results_in(u2).spec_less_equal(&s.spec_results_in(u)));
+        } else {
+            // a child's port: the tracker's row, so the output view holds the image
+            assert(!n0_target(shape, l2));
+            assert(self.sum_to_scope()(l2, o) == summaries_to(loc_entries(tr, loc_of_index(shape, l2)), o));
+            let r = s2.spec_results_in(u2);
+            crate::protocol::Timely::propagate::lemma_zcount_frontier_mset(po_of::<TInner>(), pconfig_of(tr).pts[l2], u2);
+            lemma_out_view_pos(tr, o, l2, u2, s2);
+            let of = outer_fn::<TInner, TOuter>();
+            crate::protocol::Timely::image::lemma_image_pos_of(of, out_view(tr, o), r);
+            // nothing is pending at the outputs between calls: the capability is the image
+            assert(tr.spec_out_batch(o) =~= Seq::<(TInner, i64)>::empty());
+            lemma_zmset_of_empty::<TInner>();
+            crate::protocol::Timely::zmset::lemma_empty_wf::<TInner>();
+            crate::protocol::Timely::zmset::lemma_add_empty(ZMset::<TInner>::empty());
+            crate::protocol::Timely::image::lemma_image_add(of, ZMset::<TInner>::empty(), ZMset::<TInner>::empty(), r.spec_to_outer());
+            let caps = self.spec_out_caps(o);
+            assert(caps.zcount(r.spec_to_outer()) > 0);
+            reveal(laws_hold);
+            lemma_laws_antichain::<TOuter>();
+            crate::protocol::Timely::order::lemma_frontier_below(po_of::<TOuter>(), caps, r.spec_to_outer());
+            let t2 = choose|x: TOuter| #[trigger] crate::protocol::Timely::order::frontier(po_of::<TOuter>(), caps).contains(x) && po_of::<TOuter>().le(x, r.spec_to_outer());
+            // to_outer is monotone, the outer order transitive
+            assert(r.spec_less_equal(&s.spec_results_in(u)));
+            assert(r.spec_to_outer().spec_less_equal(&s.spec_results_in(u).spec_to_outer()));
+            assert(t2.spec_less_equal(&r.spec_to_outer()));
+            assert(t2.spec_less_equal(&s.spec_results_in(u).spec_to_outer()));
+        }
+    }
+
+    /// [D7] What the output side depends on is framed by the tracker's view and the capabilities.
+    proof fn lemma_out_pending_frame(a: Self, b: Self)
+        requires
+            Tracker::<TInner>::same_view(a.pointstamp_tracker, b.pointstamp_tracker),
+            b.output_capabilities == a.output_capabilities, b.outputs == a.outputs,
+        ensures a.out_pending() ==> b.out_pending(), a.scope_out_ok() ==> b.scope_out_ok(),
+    {
+        Tracker::<TInner>::lemma_same_view_out(a.pointstamp_tracker, b.pointstamp_tracker);
+        assert forall|o: int| 0 <= o < a.outputs implies #[trigger] out_view(b.pointstamp_tracker, o) == out_view(a.pointstamp_tracker, o) by {
+            lemma_out_view_congr(a.pointstamp_tracker, b.pointstamp_tracker, o);
+        }
+        assert(b.out_flags() == a.out_flags());
     }
 
     /// [D3] The log part of `logs`.
     pub open spec fn logs_core(&self) -> bool {
-        &&& self.spec_views().len() >= 1
-        &&& self.spec_views()[0] == init_view(self.dataflow(), self.spec_records())
+        &&& gl::fully_closed(self.log_of())
+        &&& gl::env_ok(self.log_of()) // [R5b] environment marks only between segments
         &&& laws_hold::<TInner>() && self.gate() && self.view_exact() ==> {
-            &&& local_run(self.dataflow(), self.ext(), self.spec_views(), self.spec_log())
-            &&& self.spec_views().last() == self.lview()
+            &&& gl::log_inv(self.consts(), self.init_lview(), self.log_of())
+            &&& gl::replay(self.init_lview(), self.log_of()) == self.lview()
+            // [R8] the output binding: what the transport was handed is what the log's `Send` records say
+            &&& self.spec_sent() == gl::sends_of(self.log_of())
         }
     }
+
+    /// [R8] What the worker has handed its transport (the progcaster's record), for contracts.
+    pub closed spec fn spec_sent(&self) -> Seq<ZMset<(int, TInner)>> { self.progcaster.sent() }
 
     /// [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the
     /// frontier each child has been told at an input (`told`: the sum of the changes handed to its
@@ -491,10 +692,8 @@ where
         let shape = self.pointstamp_tracker.shape();
         self.gate() ==> {
             &&& self.pointstamp_tracker.spec_pushed().len() == 0
-            &&& self.told@.len() == num_locations(shape)
-            &&& forall|i: int| 0 <= i < self.told@.len() ==> (#[trigger] self.told@[i]).wf()
             &&& laws_hold::<TInner>() && self.view_exact() ==> forall|i: int| 0 <= i < num_locations(shape) && (loc_of_index(shape, i).port is Target)
-                ==> #[trigger] self.told@[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i])
+                ==> #[trigger] gl::told_at(self.log_of(), i) == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i])
         }
     }
 
@@ -507,6 +706,9 @@ where
             forall|i: int| 0 <= i < num_locations(self.spec_shape()) && (loc_of_index(self.spec_shape(), i).port is Target)
                 ==> #[trigger] self.spec_told()[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]),
     {
+        let shape = self.spec_shape();
+        lemma_node_offset_mono(shape, 0, shape.len() as int); // num_locations >= 0: the told sequence has that length
+        assert(num_locations(shape) >= 0);
     }
 
     /// [D4] Ready for `initialize`'s injection: nothing sent, nothing tracked, no action logged
@@ -514,7 +716,7 @@ where
     pub closed spec fn init_ready(&self) -> bool {
         &&& self.lview().temp == ZMset::<(int, TInner)>::empty()
         &&& pconfig_of(self.pointstamp_tracker) == init_pconfig(self.dataflow())
-        &&& self.log@.len() == 0
+        &&& gl::env_marks_after(Seq::<gl::Entry<TInner>>::empty(), self.log@) // [R5b] no action yet; the hooks' marks may precede it
     }
 
     /// [D4] The worker's certificate, as the composition takes it (`compose::certs_ok`): inside
@@ -527,25 +729,73 @@ where
             self.spec_views()[0] == init_view(self.dataflow(), self.spec_records()),
             self.spec_views().last() == self.lview(),
     {
+        gl::lemma_local_run_of_log(self.consts(), self.init_lview(), self.log_of()); // [R2] the bridge
+    }
+
+    /// [R5] The worker's certificate on its log, as `compose::certs_ok_e` takes it: inside the gate,
+    /// for a lawful type and while exact, the log is certified from the initial view and closed, and
+    /// replays to the worker's view.
+    pub proof fn lemma_worker_cert_e(&self)
+        requires self.wf(), self.logs(), laws_hold::<TInner>(), self.gate(), self.view_exact(),
+        ensures
+            gl::log_inv(self.consts(), self.init_lview(), self.log_of()),
+            gl::fully_closed(self.log_of()),
+            gl::env_ok(self.log_of()),
+            gl::replay(self.init_lview(), self.log_of()) == self.lview(),
+            self.spec_sent() == gl::sends_of(self.log_of()), // [R8] the output binding
+    {
     }
 
     /// [D3] What the methods that touch neither buffer nor the tracker's per-operator state,
     /// worklist and pending batches leave as it was: the view, the log and the gate.
     spec fn view_frame(a: Self, b: Self) -> bool {
         &&& Self::view_frame_core(a, b)
-        &&& b.told == a.told
         &&& b.pointstamp_tracker.spec_pushed() == a.pointstamp_tracker.spec_pushed()
     }
 
-    /// [D4] `view_frame` without the output side (the pushed changes and `told`).
-    spec fn view_frame_core(a: Self, b: Self) -> bool {
+    /// [R3] `view_frame_core` with the log grown by marks only (what the hand-out loop of
+    /// `propagate_pointstamps` keeps while it records what each input is told).
+    spec fn view_frame_marks(a: Self, b: Self) -> bool {
         &&& Tracker::<TInner>::same_view(a.pointstamp_tracker, b.pointstamp_tracker)
+        &&& b.output_capabilities == a.output_capabilities
         &&& b.pointstamp_tracker.spec_target_changes() == a.pointstamp_tracker.spec_target_changes()
         &&& b.pointstamp_tracker.spec_source_changes() == a.pointstamp_tracker.spec_source_changes()
         &&& b.pointstamp_tracker.pending_exact() == a.pointstamp_tracker.pending_exact()
         &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
         &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
-        &&& b.log == a.log && b.views == a.views && b.seg_ends == a.seg_ends && b.exact == a.exact && b.records == a.records
+        &&& gl::marks_after(a.log@, b.log@) && b.exact == a.exact && b.records == a.records
+        &&& b.progcaster == a.progcaster
+    }
+
+    /// [R3] Under the marks frame, the log part of `logs` is as before (marks are passive).
+    proof fn lemma_view_frame_marks_logs(a: Self, b: Self)
+        requires Self::view_frame_marks(a, b), a.logs_core(),
+        ensures b.logs_core(), b.lview() == a.lview(), b.gate() == a.gate(), b.view_exact() == a.view_exact(),
+    {
+        assert(b.pointstamp_tracker.shape() == a.pointstamp_tracker.shape());
+        assert(pending_view(b.pointstamp_tracker) == pending_view(a.pointstamp_tracker));
+        assert(dataflow_of(b.pointstamp_tracker) == dataflow_of(a.pointstamp_tracker));
+        assert(b.lview() == a.lview());
+        assert(b.consts() == a.consts() && b.init_lview() == a.init_lview());
+        if laws_hold::<TInner>() && a.gate() && a.view_exact() {
+            gl::lemma_marks_keep(a.consts(), a.init_lview(), a.log@, b.log@);
+        } else {
+            gl::lemma_marks_keep_closed(a.log@, b.log@);
+        }
+        gl::lemma_env_ok_marks(a.log@, b.log@); // [R5b]
+    }
+
+    /// [D4] `view_frame` without the output side (the pushed changes and `told`).
+    spec fn view_frame_core(a: Self, b: Self) -> bool {
+        &&& Tracker::<TInner>::same_view(a.pointstamp_tracker, b.pointstamp_tracker)
+        &&& b.output_capabilities == a.output_capabilities
+        &&& b.pointstamp_tracker.spec_target_changes() == a.pointstamp_tracker.spec_target_changes()
+        &&& b.pointstamp_tracker.spec_source_changes() == a.pointstamp_tracker.spec_source_changes()
+        &&& b.pointstamp_tracker.pending_exact() == a.pointstamp_tracker.pending_exact()
+        &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
+        &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
+        &&& b.log == a.log && b.exact == a.exact && b.records == a.records
+        &&& b.progcaster == a.progcaster
     }
 
     proof fn lemma_view_frame_trans(a: Self, b: Self, c: Self)
@@ -578,6 +828,154 @@ where
     {
         Self::lemma_view_frame_core_logs(a, b);
         assert(b.outputs_ok());
+        Self::lemma_out_pending_frame(a, b);
+    }
+
+    /// [D7] `view_frame` without the scope's output side (the tracker's output batches and the
+    /// output capabilities): what the internals loop of `propagate_pointstamps` keeps.
+    spec fn view_frame_noout(a: Self, b: Self) -> bool {
+        &&& pconfig_of(a.pointstamp_tracker) == pconfig_of(b.pointstamp_tracker)
+        &&& a.pointstamp_tracker.shape() == b.pointstamp_tracker.shape()
+        &&& a.pointstamp_tracker.spec_nodes() == b.pointstamp_tracker.spec_nodes() && a.pointstamp_tracker.spec_edges() == b.pointstamp_tracker.spec_edges()
+        &&& a.pointstamp_tracker.spec_exact() == b.pointstamp_tracker.spec_exact() && a.pointstamp_tracker.spec_guarded() == b.pointstamp_tracker.spec_guarded()
+        &&& a.pointstamp_tracker.spec_tsums() == b.pointstamp_tracker.spec_tsums() && a.pointstamp_tracker.spec_ssums() == b.pointstamp_tracker.spec_ssums()
+        &&& b.pointstamp_tracker.spec_outputs() == a.pointstamp_tracker.spec_outputs()
+        &&& b.pointstamp_tracker.spec_target_changes() == a.pointstamp_tracker.spec_target_changes()
+        &&& b.pointstamp_tracker.spec_source_changes() == a.pointstamp_tracker.spec_source_changes()
+        &&& b.pointstamp_tracker.pending_exact() == a.pointstamp_tracker.pending_exact()
+        &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
+        &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
+        &&& b.log == a.log && b.exact == a.exact && b.records == a.records
+        &&& b.pointstamp_tracker.spec_pushed() == a.pointstamp_tracker.spec_pushed()
+        &&& b.output_capabilities@.len() == a.output_capabilities@.len()
+        &&& b.progcaster == a.progcaster
+    }
+
+    proof fn lemma_view_frame_noout_logs(a: Self, b: Self)
+        requires Self::view_frame_noout(a, b), a.logs_core(), a.outputs_ok(),
+        ensures b.logs_core(), b.outputs_ok(), b.lview() == a.lview(), b.gate() == a.gate(), b.view_exact() == a.view_exact(),
+    {
+        assert(b.pointstamp_tracker.shape() == a.pointstamp_tracker.shape());
+        assert(pending_view(b.pointstamp_tracker) == pending_view(a.pointstamp_tracker));
+        assert(dataflow_of(b.pointstamp_tracker) == dataflow_of(a.pointstamp_tracker));
+        assert(b.lview() == a.lview());
+        assert(b.outputs_ok());
+    }
+
+    /// [D7] The propagation moved the output side in step: what the output batches gained is
+    /// what the output view gained, so the capabilities plus the batches are still its image.
+    proof fn lemma_out_propagate(s0: Self, tr1: Tracker<TInner>, s: Self)
+        requires
+            s0.wf(), s0.scope_out_ok(),
+            Tracker::<TInner>::same_view(s0.pointstamp_tracker, tr1),
+            s.output_capabilities == s0.output_capabilities, s.outputs == s0.outputs,
+            s.pointstamp_tracker.spec_outputs() == tr1.spec_outputs(), s.pointstamp_tracker.shape() == tr1.shape(),
+            same_tables(tr1, s.pointstamp_tracker),
+            s.pointstamp_tracker.spec_exact() ==> tr1.spec_exact(),
+            s.pointstamp_tracker.spec_out_exact() ==> tr1.spec_out_exact(),
+            laws_hold::<TInner>() && s.pointstamp_tracker.spec_exact() && s.pointstamp_tracker.spec_out_exact() ==> outs_since(tr1, s.pointstamp_tracker),
+        ensures s.out_pending(),
+    {
+        let tr0 = s0.pointstamp_tracker;
+        let tr2 = s.pointstamp_tracker;
+        if s.out_flags() {
+            Tracker::<TInner>::lemma_same_view_out(tr0, tr1);
+            assert(s0.out_flags());
+            assert forall|o: int, v: TOuter| 0 <= o < s.outputs implies
+                #[trigger] antichain_view(s.output_capabilities@[o]).zcount(v)
+                    + image_count(outer_fn::<TInner, TOuter>(), zmset_of(tr2.spec_out_batch(o)), v)
+                == image_count(outer_fn::<TInner, TOuter>(), out_view(tr2, o), v) by {
+                let of = outer_fn::<TInner, TOuter>();
+                let ob = zmset_of(tr2.spec_out_batch(o));
+                lemma_out_view_congr(tr0, tr1, o);
+                assert(tr0.spec_out_batch(o).len() == 0);
+                assert(tr1.spec_out_batch(o) =~= Seq::<(TInner, i64)>::empty());
+                lemma_zmset_of_empty::<TInner>();
+                // pointwise: the old view is the new view less the batch
+                assert forall|u: TInner| #[trigger] out_view(tr1, o).zcount(u) == out_view(tr2, o).sub(ob).zcount(u) by {
+                    lemma_zcount_out_view(tr1, o, u);
+                    lemma_zcount_out_view(tr2, o, u);
+                    assert(oc_cnt(tr2, o, u) + out_cnt(tr1, o, u) == oc_cnt(tr1, o, u) + out_cnt(tr2, o, u));
+                    crate::protocol::Timely::zmset::lemma_zcount_empty::<TInner>(u);
+                    crate::protocol::Timely::zmset::lemma_zcount_sub(out_view(tr2, o), ob, u);
+                }
+                crate::protocol::Timely::image::lemma_image_congr(of, out_view(tr1, o), out_view(tr2, o).sub(ob), v);
+                crate::protocol::Timely::image::lemma_image_sub(of, out_view(tr2, o), ob, v);
+                assert(antichain_view(s0.output_capabilities@[o]).zcount(v)
+                    + image_count(of, zmset_of(tr0.spec_out_batch(o)), v) == image_count(of, out_view(tr0, o), v));
+                assert(tr0.spec_out_batch(o) =~= Seq::<(TInner, i64)>::empty());
+                crate::protocol::Timely::zmset::lemma_empty_wf::<TInner>();
+                crate::protocol::Timely::zmset::lemma_add_empty(ZMset::<TInner>::empty());
+                crate::protocol::Timely::image::lemma_image_add(of, ZMset::<TInner>::empty(), ZMset::<TInner>::empty(), v);
+            }
+        }
+    }
+
+    /// [D7] One output drained into its capability: the capability gained the batch's image, the
+    /// batch is empty, nothing else on the output side moved.
+    proof fn lemma_out_drain_step(a: Self, b: Self, output: int, drained: Seq<(TInner, i64)>)
+        requires
+            a.wf(), 0 <= output < a.outputs, a.out_pending(),
+            b.outputs == a.outputs, b.output_capabilities@.len() == a.output_capabilities@.len(),
+            b.pointstamp_tracker.shape() == a.pointstamp_tracker.shape(), b.pointstamp_tracker.spec_outputs() == a.pointstamp_tracker.spec_outputs(),
+            pconfig_of(b.pointstamp_tracker).pts == pconfig_of(a.pointstamp_tracker).pts,
+            same_tables(a.pointstamp_tracker, b.pointstamp_tracker),
+            b.pointstamp_tracker.spec_exact() == a.pointstamp_tracker.spec_exact(),
+            forall|o: int| 0 <= o < a.outputs ==> #[trigger] b.pointstamp_tracker.spec_out_exact_at(o) == a.pointstamp_tracker.spec_out_exact_at(o),
+            b.pointstamp_tracker.spec_out_batch(output).len() == 0,
+            forall|o: int| 0 <= o < a.outputs && o != output ==> #[trigger] b.pointstamp_tracker.spec_out_batch(o) == a.pointstamp_tracker.spec_out_batch(o),
+            a.pointstamp_tracker.spec_out_exact_at(output) && key_laws::<TInner>() ==> zmset_of(drained) == zmset_of(a.pointstamp_tracker.spec_out_batch(output)),
+            forall|o: int| 0 <= o < a.outputs && o != output ==> #[trigger] b.output_capabilities@[o] == a.output_capabilities@[o],
+            b.output_capabilities@[output].updates_exact() ==> a.output_capabilities@[output].updates_exact(),
+            b.output_capabilities@[output].updates_exact() && antichain_laws::<TOuter>() ==>
+                zmset_of(b.output_capabilities@[output].spec_updates())
+                    == zmset_of(a.output_capabilities@[output].spec_updates() + drained.map_values(crate::ports::timely::progress::subgraph::outer_entry::<TInner, TOuter>())),
+        ensures b.out_pending(),
+    {
+        let ta = a.pointstamp_tracker;
+        let tb = b.pointstamp_tracker;
+        if b.out_flags() {
+            ta.lemma_out_exact_at();
+            tb.lemma_out_exact_at();
+            assert(ta.spec_outputs() == a.outputs);
+            assert forall|o: int| 0 <= o < ta.spec_outputs() implies #[trigger] ta.spec_out_exact_at(o) by {
+                assert(tb.spec_out_exact_at(o));
+            }
+            assert(ta.spec_out_exact());
+            assert forall|o: int| 0 <= o < a.output_capabilities@.len() implies (#[trigger] a.output_capabilities@[o]).updates_exact() by {
+                assert(b.output_capabilities@[o].updates_exact());
+                if o != output { assert(b.output_capabilities@[o] == a.output_capabilities@[o]); }
+            }
+            assert(a.out_flags());
+            reveal(laws_hold);
+            lemma_laws_antichain::<TOuter>();
+            let of = outer_fn::<TInner, TOuter>();
+            assert forall|o: int, v: TOuter| 0 <= o < b.outputs implies
+                #[trigger] antichain_view(b.output_capabilities@[o]).zcount(v)
+                    + image_count(of, zmset_of(tb.spec_out_batch(o)), v)
+                == image_count(of, out_view(tb, o), v) by {
+                lemma_out_view_congr(ta, tb, o);
+                assert(antichain_view(a.output_capabilities@[o]).zcount(v)
+                    + image_count(of, zmset_of(ta.spec_out_batch(o)), v) == image_count(of, out_view(ta, o), v));
+                if o == output {
+                    let ent = crate::ports::timely::progress::subgraph::outer_entry::<TInner, TOuter>();
+                    let m = |e: (TInner, i64)| (of(e.0), e.1);
+                    assert(drained.map_values(ent) =~= drained.map_values(m));
+                    lemma_zmset_of_add(a.output_capabilities@[output].spec_updates(), drained.map_values(m));
+                    crate::protocol::Timely::zmset::lemma_zcount_add(zmset_of(a.output_capabilities@[output].spec_updates()), zmset_of(drained.map_values(m)), v);
+                    lemma_zmset_of_map(drained, of, v);
+                    crate::protocol::Timely::image::lemma_image_congr(of, zmset_of(drained), zmset_of(ta.spec_out_batch(output)), v);
+                    assert(tb.spec_out_batch(output) =~= Seq::<(TInner, i64)>::empty());
+                    lemma_zmset_of_empty::<TInner>();
+                    crate::protocol::Timely::zmset::lemma_empty_wf::<TInner>();
+                    crate::protocol::Timely::zmset::lemma_add_empty(ZMset::<TInner>::empty());
+                    crate::protocol::Timely::image::lemma_image_add(of, ZMset::<TInner>::empty(), ZMset::<TInner>::empty(), v);
+                } else {
+                    assert(b.output_capabilities@[o] == a.output_capabilities@[o]);
+                    assert(tb.spec_out_batch(o) == ta.spec_out_batch(o));
+                }
+            }
+        }
     }
 
     /// [D3] The view's `prop` is a well-shaped, canonical configuration.
@@ -616,10 +1014,12 @@ where
         scope_summary: Connectivity<TInner::Summary>,
         progress_mode: ProgressMode,
         notify_me: Vec<FrontierInterest>,
+        tables_ok: Ghost<bool>,
     ) -> (r: Self)
         ensures r.wf(),
-            // [D3, G13] trusted: the log starts empty at the scope's initial view
-            r.logs(), r.spec_log().len() == 0, r.spec_views().len() == 1, r.spec_seg_ends().len() == 0, r.spec_exact(),
+            // [D3, G13] trusted: the log starts empty at the scope's initial view; [R8] the progcaster
+            // passed in is fresh (`build`), so it has handed the transport nothing (`logs` says so)
+            r.logs(), r.log_of().len() == 0, r.spec_exact(),
             // [D3] the scope's dataflow is its tracker's (the field is stored as given)
             r.dataflow() == dataflow_of(pointstamp_tracker),
             // [G1] the tracker's check flag is stored as given (it is `build_tracker`'s tracker)
@@ -627,6 +1027,9 @@ where
             // [D4, G13] trusted: no records yet (`build` passes fresh buffers and a fresh tracker,
             // G11), so the log's first view is the initial view with no records
             r.spec_records() == ZMset::<(int, TInner)>::empty(), r.init_ready(),
+            // [D7] the table flag is stored as given (it is `build_tracker`'s, whose contract ties it to
+            // the tracker's tables and the scope summary passed here)
+            r.spec_tables_ok() == tables_ok@,
     {
         Subgraph {
             name,
@@ -650,11 +1053,9 @@ where
             progress_mode,
             notify_me,
             log: Ghost::assume_new(),
-            views: Ghost::assume_new(),
-            seg_ends: Ghost::assume_new(),
             exact: Ghost::assume_new(),
             records: Ghost::assume_new(),
-            told: Ghost::assume_new(),
+            tables_ok,
         }
     }
 }
@@ -695,8 +1096,7 @@ where
     pub fn step(&mut self) -> bool
         requires old(self).wf(), old(self).logs(),
         ensures self.wf(), self.logs(),
-            old(self).spec_log().is_prefix_of(self.spec_log()),
-            self.spec_seg_ends() == old(self).spec_seg_ends().push(self.spec_log().len() as int),
+            old(self).log_of().is_prefix_of(self.log_of()), // [R2] the log only grows; every segment closed
     {
         let ghost lh = laws_hold::<TInner>();
 
@@ -743,18 +1143,23 @@ where
                 lemma_recv_run(g, e, v0, shape, recs@);
                 let vs = recv_views(g, e, v0, shape, recs@);
                 assert(vs.last() == self.lview());
-                lemma_local_run_append(g, e, s0.views@, s0.log@, vs, recv_actions(shape, recs@));
+                gl::lemma_recv_segs(self.consts(), self.init_lview(), s0.log@, self.me(), v0, shape, recs@); // [R2]
             }
         }
-        self.log = Ghost(self.log@ + recv_actions(shape, recs@));
-        self.views = Ghost(self.views@ + recv_views(g, self.ext(), s0.lview(), shape, recs@).drop_first());
+        self.log = Ghost(gl::recv_segs(s0.log@, self.me(), g, self.ext(), s0.lview(), shape, recs@));
         proof {
+            gl::lemma_recv_segs_closed(s0.log@, self.me(), g, self.ext(), s0.lview(), shape, recs@); // [R2]
             assert(s0.log@.is_prefix_of(self.log@)) by { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
             if s0.logs() { assert(self.logs()); }
         }
 
         // Commit and propagate final pointstamps.
+        let ghost sp = *self; // [R3]
         self.propagate_pointstamps();
+        proof {
+            gl::lemma_action_seg_closed(sp.log@, sp.me(), LAction::Propagate, self.lview());
+            lemma_prefix_trans(sp.log@, gl::action_seg(sp.log@, sp.me(), LAction::Propagate, self.lview()), self.log@);
+        }
 
         {   // Enqueue active children; scoped to let borrow drop.
             // [port, D2, T13] `for_extensions(path, |index| temp_active.push(Reverse(index)))`,
@@ -769,7 +1174,7 @@ where
         let ghost s1 = *self;
         let mut previous = 0;
         while let Some(Reverse(index)) = self.temp_active.pop()
-            invariant self.wf(), self.logs(), s1.log@.is_prefix_of(self.log@), self.seg_ends == s1.seg_ends,
+            invariant self.wf(), self.logs(), s1.log@.is_prefix_of(self.log@),
         {
             // De-duplicate, and don't revisit.
             if index > previous {
@@ -777,7 +1182,7 @@ where
                 let ghost s2 = *self;
                 self.activate_child(index);
                 proof {
-                    assert(s2.log@.is_prefix_of(self.log@)) by { assert(s2.log@ =~= self.log@.subrange(0, s2.log@.len() as int)); }
+                    gl::lemma_action_after_marks_prefix(s2.log@, self.log@, s2.me(), LAction::PerformOp { child: index as int, delta: self.lview().temp.sub(s2.lview().temp) }, self.lview());
                     lemma_prefix_trans(s1.log@, s2.log@, self.log@);
                 }
                 previous = index;
@@ -815,10 +1220,10 @@ where
                 assert(pending_view(self.pointstamp_tracker) == pending_view(s5.pointstamp_tracker));
                 assert(self.lview() == s5.lview());
             }
+            Self::lemma_out_pending_frame(s5, *self);
             assert(self.logs());
         }
-        // [D3] the segment closes
-        self.seg_ends = Ghost(self.seg_ends@.push(self.log@.len() as int));
+        // [D3, R2] every action closed its own segment: nothing to close here
         proof { lemma_prefix_trans(old(self).log@, s0.log@, self.log@); }
 
         incomplete || tracking
@@ -855,8 +1260,9 @@ where
     fn activate_child(&mut self, child_index: usize) -> bool
         requires old(self).wf(), child_index < old(self).children@.len(),
         ensures self.wf(),
-            self.log@ == old(self).log@.push(LAction::PerformOp { child: child_index as int, delta: self.lview().temp.sub(old(self).lview().temp) }),
-            self.seg_ends == old(self).seg_ends,
+            // [R5b] the `RecvCap` marks of the messages the child consumed (the trusted hook in
+            // `extract_progress`), then the PerformOp segment
+            gl::action_after_marks(old(self).log@, self.log@, old(self).me(), LAction::PerformOp { child: child_index as int, delta: self.lview().temp.sub(old(self).lview().temp) }, self.lview()),
             old(self).logs() ==> self.logs(),
     {
         let ghost shape = self.pointstamp_tracker.shape();
@@ -898,18 +1304,22 @@ where
         if child.local {
             let ghost before = self.local_pointstamp@;
             let ghost queued = self.temp_active@;
-            child.extract_progress(&mut self.local_pointstamp, &mut self.temp_active);
+            let l1 = child.extract_progress(&mut self.local_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = l1;
             proof { Self::lemma_extract_keeps_range(*child, child_index as int, shape, before, self.local_pointstamp@, queued, self.temp_active@); }
         }
         else {
             let ghost before = self.final_pointstamp@;
             let ghost queued = self.temp_active@;
-            child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active);
+            let l1 = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = l1;
             proof { Self::lemma_extract_keeps_range(*child, child_index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@); }
         }
         // [D3] the PerformOp step of the log: the buffer's view gained the child's change
         let ghost delta = self.lview().temp.sub(s0.lview().temp);
+        let ghost l1 = self.log@; // [R5b] the log with the hook's RecvCap marks
         proof {
+            if s0.logs() { gl::lemma_env_marks_keep(self.consts(), self.init_lview(), s0.log@, l1); }
             // the child keeps its locality (`same_shape`), so the gate is as before
             assert(self.children@.len() == s0.children@.len());
             assert(self.children@[child_index as int].local == s_a.children@[child_index as int].local);
@@ -935,11 +1345,16 @@ where
                 lemma_image_wf(reloc_loc::<TInner>(shape), zmset_of(self.local_pointstamp@));
                 lemma_add_sub_round(self.lview().temp, v0.temp);
                 assert(local_step(self.dataflow(), self.ext(), v0, LAction::PerformOp { child: child_index as int, delta }, self.lview()));
-                lemma_local_run_extend(self.dataflow(), self.ext(), s0.views@, s0.log@, LAction::PerformOp { child: child_index as int, delta }, self.lview());
+                gl::lemma_action_seg(self.consts(), self.init_lview(), l1, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()); // [R2]
             }
         }
-        self.log = Ghost(self.log@.push(LAction::PerformOp { child: child_index as int, delta }));
-        self.views = Ghost(self.views@.push(self.lview()));
+        self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()));
+        proof {
+            gl::lemma_action_seg_closed(l1, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview());
+            assert(gl::action_after_marks(s0.log@, self.log@, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview())) by {
+                assert(gl::env_marks_after(s0.log@, l1) && self.log@ == gl::action_seg(l1, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()));
+            }
+        }
 
         incomplete
     }
@@ -1006,7 +1421,7 @@ where
     fn accept_frontier(&mut self)
         requires old(self).wf(),
         ensures self.wf(), self.inputs == 0 ==> *self == *old(self),
-            old(self).log@.is_prefix_of(self.log@), self.seg_ends == old(self).seg_ends, self.exact == old(self).exact,
+            old(self).log@.is_prefix_of(self.log@), self.exact == old(self).exact,
             self.gate() == old(self).gate(),
             old(self).logs() ==> self.logs(),
     {
@@ -1022,8 +1437,8 @@ where
             invariant self.wf(), n == self.inputs, shared.inputs() == self.inputs, shared.outputs() == self.outputs,
                 self.inputs == old(self).inputs, self.inputs == 0 ==> *self == *old(self),
                 self.children == old(self).children, self.outputs == old(self).outputs,
-                self.log == old(self).log, self.views == old(self).views, self.seg_ends == old(self).seg_ends, self.exact == old(self).exact,
-                self.told == s0.told, self.records == s0.records,
+                self.log == old(self).log, self.exact == old(self).exact, self.progcaster == old(self).progcaster,
+                self.records == s0.records, self.output_capabilities == s0.output_capabilities,
                 self.local_pointstamp == s0.local_pointstamp, self.final_pointstamp == s0.final_pointstamp,
                 self.pointstamp_tracker.shape() == shape, Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
                 self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
@@ -1033,8 +1448,8 @@ where
             for (time, value) in shared.frontiers[port].drain()
                 invariant self.wf(), source.node == 0, source.port == port, port < self.inputs,
                     self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                    self.log == old(self).log, self.views == old(self).views, self.seg_ends == old(self).seg_ends, self.exact == old(self).exact,
-                    self.told == s0.told, self.records == s0.records,
+                    self.log == old(self).log, self.exact == old(self).exact, self.progcaster == old(self).progcaster,
+                    self.records == s0.records, self.output_capabilities == s0.output_capabilities,
                     self.local_pointstamp == s0.local_pointstamp, self.final_pointstamp == s0.final_pointstamp,
                     self.pointstamp_tracker.shape() == shape, Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
                     self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
@@ -1073,20 +1488,21 @@ where
                 assert(self.lview().prop == cm_all(g, v0.prop, d));
                 assert(self.lview().temp == v0.temp);
                 assert(local_step(g, e, v0, LAction::Accept { d }, self.lview()));
-                lemma_local_run_extend(g, e, s0.views@, s0.log@, LAction::Accept { d }, self.lview());
+                gl::lemma_action_seg(self.consts(), self.init_lview(), s0.log@, self.me(), LAction::Accept { d }, self.lview()); // [R2]
                 // the output coupling is as before: the implications are untouched
                 assert(self.lview().prop.imp == v0.prop.imp);
             }
         }
         if n > 0 {
-            self.log = Ghost(self.log@.push(LAction::Accept { d }));
-            self.views = Ghost(self.views@.push(self.lview()));
+            self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::Accept { d }, self.lview()));
+            proof { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::Accept { d }, self.lview()); }
         }
         proof {
             assert(s0.log@.is_prefix_of(self.log@)) by { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
             if s0.logs() {
                 if n > 0 {
                     assert(self.gate() == s0.gate());
+                    Self::lemma_out_pending_frame(s0, *self);
                     assert(self.logs());
                 } else {
                     assert(*self == s0);
@@ -1108,7 +1524,7 @@ where
     fn harvest_inputs(&mut self)
         requires old(self).wf(),
         ensures self.wf(), self.inputs == 0 ==> *self == *old(self),
-            old(self).log@.is_prefix_of(self.log@), self.seg_ends == old(self).seg_ends, self.exact == old(self).exact,
+            old(self).log@.is_prefix_of(self.log@), self.exact == old(self).exact,
             self.gate() == old(self).gate(),
             old(self).logs() ==> self.logs(),
     {
@@ -1120,8 +1536,8 @@ where
             invariant self.wf(), shape == self.pointstamp_tracker.shape(), ninputs == self.inputs,
                 self.inputs == old(self).inputs, self.inputs == 0 ==> *self == *old(self),
                 self.children == old(self).children, self.outputs == old(self).outputs,
-                self.log == old(self).log, self.views == old(self).views, self.seg_ends == old(self).seg_ends, self.exact == old(self).exact,
-                self.told == s0.told, self.records == s0.records,
+                gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact, self.progcaster == old(self).progcaster,
+                self.records == s0.records,
                 self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                 self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
         {
@@ -1131,8 +1547,8 @@ where
                 invariant self.wf(), shape == self.pointstamp_tracker.shape(), input < self.inputs, ninputs == self.inputs,
                     source == (Location { node: 0, port: Port::Source(input) }),
                     self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                    self.log == old(self).log, self.views == old(self).views, self.seg_ends == old(self).seg_ends, self.exact == old(self).exact,
-                    self.told == s0.told, self.records == s0.records,
+                    gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact, self.progcaster == old(self).progcaster,
+                    self.records == s0.records,
                     self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                     self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
             {
@@ -1142,21 +1558,39 @@ where
                     invariant self.wf(), shape == self.pointstamp_tracker.shape(), input < self.inputs, ninputs == self.inputs,
                         edges@ == self.children@[0].edges@[input as int]@,
                         self.inputs == old(self).inputs, self.children == old(self).children, self.outputs == old(self).outputs,
-                        self.log == old(self).log, self.views == old(self).views, self.seg_ends == old(self).seg_ends, self.exact == old(self).exact,
-                        self.told == s0.told, self.records == s0.records,
+                        gl::env_marks_after(old(self).log@, self.log@), self.exact == old(self).exact, self.progcaster == old(self).progcaster,
+                        self.records == s0.records,
                         self.pointstamp_tracker == s0.pointstamp_tracker, self.final_pointstamp == s0.final_pointstamp,
                         self.local_pointstamp.exact() ==> s0.local_pointstamp.exact(),
                 {
                     let target = edges[k];
                     self.local_pointstamp.update((Location::from(target), time.clone()), delta);
                 }
+                // [R5b, trusted hook] `delta` records entered the scope at this input at `time`
+                // (`input_messages`, counted by the parent's pushers): the Combined model's `Deliver`
+                // of each (the parent puts the record on this worker's scope input, G16) and then its
+                // `RecvCap` (operator 0 takes the record up), before the `PerformOp` of operator 0
+                // that consumes them. A zero or negative count records nothing.
+                let ghost x = (loc_index(shape, source), time);
+                let ghost lb = self.log@;
+                let ghost la = lb + gl::rep_mark(gl::LMark::<TInner>::Deliver { x }, delta as int);
+                let ghost lc = la + gl::rep_mark(gl::LMark::<TInner>::RecvCap { x }, delta as int);
+                proof {
+                    gl::lemma_rep_mark_env(lb, gl::LMark::<TInner>::Deliver { x }, delta as int);
+                    gl::lemma_rep_mark_env(la, gl::LMark::<TInner>::RecvCap { x }, delta as int);
+                    gl::lemma_env_marks_trans(lb, la, lc);
+                    gl::lemma_env_marks_trans(old(self).log@, lb, lc);
+                }
+                self.log = Ghost(lc);
                 // [port, D2, T8] `-delta` wraps as the original's does in release (finding D2-1).
                 self.local_pointstamp.update((source, time), crate::ports::timely::shims::num::wrapping_neg_i64(delta));
             }
         }
         // [D7] the PerformOp step of the log: the pre-exchange buffer's view gained the records
         let ghost delta = self.lview().temp.sub(s0.lview().temp);
+        let ghost l1 = self.log@; // [R5b] the log with the hook's Deliver / RecvCap marks
         proof {
+            if s0.logs() { gl::lemma_env_marks_keep(self.consts(), self.init_lview(), s0.log@, l1); }
             if s0.logs() && lh && self.gate() && self.view_exact() {
                 assert(s0.view_exact());
                 let v0 = s0.lview();
@@ -1166,15 +1600,19 @@ where
                 lemma_image_wf(reloc_loc::<TInner>(shape), zmset_of(self.local_pointstamp@));
                 lemma_add_sub_round(self.lview().temp, v0.temp);
                 assert(local_step(g, e, v0, LAction::PerformOp { child: 0, delta }, self.lview()));
-                lemma_local_run_extend(g, e, s0.views@, s0.log@, LAction::PerformOp { child: 0, delta }, self.lview());
+                gl::lemma_action_seg(self.consts(), self.init_lview(), l1, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()); // [R2]
             }
         }
         if ninputs > 0 {
-            self.log = Ghost(self.log@.push(LAction::PerformOp { child: 0, delta }));
-            self.views = Ghost(self.views@.push(self.lview()));
+            self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()));
+            proof { gl::lemma_action_seg_closed(l1, self.me(), LAction::PerformOp { child: 0, delta }, self.lview()); }
         }
         proof {
-            assert(s0.log@.is_prefix_of(self.log@)) by { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
+            if ninputs > 0 {
+                lemma_prefix_trans(s0.log@, l1, self.log@);
+            } else {
+                assert(s0.log@.is_prefix_of(self.log@)) by { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
+            }
             if s0.logs() {
                 if ninputs > 0 {
                     assert(self.gate() == s0.gate());
@@ -1196,8 +1634,6 @@ where
     fn inject_initial(&mut self)
         requires old(self).wf(), old(self).logs(), old(self).init_ready(),
         ensures self.wf(), self.logs(), self.init_ready(),
-            self.spec_log().len() == 0, self.spec_views().len() == 1, self.spec_seg_ends() == old(self).spec_seg_ends(),
-            self.spec_views()[0] == init_view(self.dataflow(), self.spec_records()),
     {
         let ghost s0 = *self;
         let ghost shape = self.pointstamp_tracker.shape();
@@ -1209,8 +1645,8 @@ where
                 shape == self.pointstamp_tracker.shape(),
                 self.pointstamp_tracker == s0.pointstamp_tracker,
                 self.local_pointstamp == s0.local_pointstamp,
-                self.log == s0.log, self.views == s0.views, self.seg_ends == s0.seg_ends, self.exact == s0.exact, self.records == s0.records,
-                self.told == s0.told, self.children == s0.children,
+                gl::env_marks_after(s0.log@, self.log@), self.exact == s0.exact, self.records == s0.records,
+                self.children == s0.children, self.output_capabilities == s0.output_capabilities, self.progcaster == s0.progcaster,
                 self.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
                 self.inputs == s0.inputs && self.outputs == s0.outputs,
             decreases n - index,
@@ -1219,27 +1655,56 @@ where
             let child = &self.children[index];
             let ghost before = self.final_pointstamp@;
             let ghost queued = self.temp_active@;
-            child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active);
-            proof { Self::lemma_extract_keeps_range(*child, index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@); }
+            let ghost lb = self.log@;
+            let l1 = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = l1;
+            proof {
+                Self::lemma_extract_keeps_range(*child, index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@);
+                gl::lemma_env_marks_trans(s0.log@, lb, self.log@);
+            }
             index += 1;
         }
         let ghost tr = self.pointstamp_tracker;
         let ghost m = pending_view(tr).add(inner_part(self.ext(), batch_msg(shape, self.final_pointstamp@)));
-        let ghost v0 = self.lview();
-        let ghost views1: Seq<LView<TInner>> = Seq::empty().push(v0);
         self.records = Ghost(m);
-        self.views = Ghost(views1);
-        proof {
-            assert(self.lview().temp == s0.lview().temp);
-            assert(self.lview().prop == cm_all(self.dataflow(), pconfig_of(tr), m));
-            assert(self.lview() == init_view(self.dataflow(), m));
-            assert(local_run(self.dataflow(), self.ext(), self.views@, self.log@));
-            // [D4] the output coupling is as before: the tracker (and so the implications) and `told` are untouched
-            assert(self.lview().prop.imp == s0.lview().prop.imp);
-            assert(self.view_exact() ==> s0.view_exact());
-            assert(self.gate() == s0.gate());
-            assert(self.outputs_ok());
+        proof { Self::lemma_inject_initial_end(s0, *self); }
+    }
+
+    /// [D4, R7] The end of `inject_initial`, as its own query (the function is at the solver's limit
+    /// in a full-crate run): with the records set to what the injection put in the post-exchange
+    /// buffer, the view is the initial view of those records, the log (the hooks' marks only) is
+    /// certified from it, and the output coupling is as before.
+    proof fn lemma_inject_initial_end(s0: Self, s1: Self)
+        requires
+            s0.wf(), s0.logs(), s0.init_ready(), s1.wf(),
+            s1.pointstamp_tracker == s0.pointstamp_tracker, s1.local_pointstamp == s0.local_pointstamp,
+            gl::env_marks_after(s0.log@, s1.log@), s1.exact == s0.exact, s1.children == s0.children,
+            s1.output_capabilities == s0.output_capabilities, s1.progcaster == s0.progcaster,
+            s1.inputs == s0.inputs && s1.outputs == s0.outputs,
+            s1.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
+            s1.records@ == pending_view(s1.pointstamp_tracker).add(inner_part(s1.ext(), batch_msg(s1.pointstamp_tracker.shape(), s1.final_pointstamp@))),
+        ensures s1.logs(), s1.init_ready(),
+    {
+        let tr = s1.pointstamp_tracker;
+        let m = s1.records@;
+        assert(s1.lview() == init_view(s1.dataflow(), m)) by {
+            assert(s1.lview().temp == s0.lview().temp);
+            assert(s1.lview().prop == cm_all(s1.dataflow(), pconfig_of(tr), m));
         }
+        // [R2] the empty log is certified from the initial view, and replays to it; [R5b] the
+        // hooks' marks before any action keep that (no segment yet, `init_ready`)
+        assert(s1.logs_core() && s1.init_ready()) by {
+            gl::lemma_marks_only_log(s1.consts(), s1.init_lview(), s0.log@, s1.log@);
+        }
+        // [D4] the output coupling is as before: the tracker (and so the implications) and `told` are untouched
+        assert(s1.view_exact() ==> s0.view_exact());
+        assert(s1.gate() == s0.gate());
+        assert(s1.outputs_ok()) by {
+            assert(s1.lview().prop.imp == s0.lview().prop.imp);
+            gl::lemma_env_marks_keep(s1.consts(), s1.init_lview(), s0.log@, s1.log@); // the marks tell nothing
+            assert(s0.outputs_ok());
+        }
+        assert(s1.scope_out_ok());
     }
 
     /// This method performs several steps that for reasons of correctness must
@@ -1254,10 +1719,12 @@ where
     // [D3] The log's Propagate: the post-exchange buffer moves into the tracker (the view is
     // unchanged: the received changes were already applied in it), then `propagate_all` is the
     // spec's `propagate_all` from the view's configuration (the tracker's contract).
+    #[verifier::rlimit(40)]
     fn propagate_pointstamps(&mut self)
         requires old(self).wf(),
         ensures self.wf(),
-            self.log@ == old(self).log@.push(LAction::Propagate), self.seg_ends == old(self).seg_ends,
+            // [R3] the Propagate segment, then the marks of what each input was told
+            gl::marks_after(gl::action_seg(old(self).log@, old(self).me(), LAction::Propagate, self.lview()), self.log@),
             old(self).logs() ==> self.logs(),
     {
         let ghost shape = self.pointstamp_tracker.shape();
@@ -1305,8 +1772,9 @@ where
                     // entries processed
                     self.local_pointstamp == s0.local_pointstamp, self.children == s0.children,
                     self.inputs == s0.inputs, self.outputs == s0.outputs, e == ext_of::<TInner>(shape),
-                    self.log == s0.log, self.views == s0.views, self.seg_ends == s0.seg_ends, self.exact == s0.exact,
-                    self.told == s0.told, self.records == s0.records,
+                    self.log == s0.log, self.exact == s0.exact, self.progcaster == s0.progcaster,
+                    self.records == s0.records,
+                    self.output_capabilities == s0.output_capabilities,
                     self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
                     Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
                     self.pointstamp_tracker.pending_exact() ==> tr0.pending_exact(),
@@ -1388,6 +1856,10 @@ where
         self.pointstamp_tracker.propagate_all();
         // [D3] the Propagate step of the log
         let ghost tr2 = self.pointstamp_tracker;
+        // [D7] the output side moved in step with the pointstamps: the capabilities plus the output
+        // batches are the output view's image
+        proof { if s0.logs() { Self::lemma_out_propagate(s0, tr1, *self); } }
+        let ghost s_p = *self;
         // [D4] the pushed changes' exactness joins the scope's sticky flag (captured before they are
         // handed out and cleared)
         let ghost e2 = self.exact@ && tr2.pushed_exact();
@@ -1431,11 +1903,11 @@ where
                 assert(self.lview().temp == v0.temp);
                 assert(spec_propagate_all(g, v0.prop, self.lview().prop));
                 assert(local_step(g, self.ext(), v0, LAction::Propagate, self.lview()));
-                lemma_local_run_extend(g, self.ext(), s0.views@, s0.log@, LAction::Propagate, self.lview());
+                gl::lemma_action_seg(self.consts(), self.init_lview(), s0.log@, self.me(), LAction::Propagate, self.lview()); // [R2]
             }
         }
-        self.log = Ghost(self.log@.push(LAction::Propagate));
-        self.views = Ghost(self.views@.push(self.lview()));
+        self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::Propagate, self.lview()));
+        proof { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::Propagate, self.lview()); }
         let ghost s2 = *self;
         proof { if s0.logs() { assert(self.logs_core()); } }
 
@@ -1446,21 +1918,21 @@ where
         self.pointstamp_tracker.pushed_compact();
         // [D4] the output coupling: each change handed to a child's input is accounted in `told`
         let ghost tr2c = self.pointstamp_tracker;
-        let ghost told0 = self.told@;
+        let ghost logb = self.log@; // [R3] the log before the hand-out: what each input had been told
         let ghost pv = tr2c.spec_pushed();
         let ghost nl = num_locations(shape);
         let ghost ok0 = s0.logs() && s0.gate();
         proof {
             if ok0 {
                 assert(self.gate() == s0.gate());
-                assert(told0.len() == nl);
                 assert(pv.take(0) =~= Seq::<((Location, TInner), i64)>::empty());
                 lemma_zmset_of_empty::<(Location, TInner)>();
                 lemma_image_empty_zmset::<(Location, TInner), (int, TInner)>(f);
                 assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                    implies #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(0)), i)) by {
+                    implies #[trigger] gl::told_at(self.log@, i) == gl::told_at(logb, i).add(msg_at(batch_msg(shape, pv.take(0)), i)) by {
                     lemma_msg_at_empty::<TInner>(i);
-                    lemma_add_empty(told0[i]);
+                    gl::lemma_told_at_wf(logb, i);
+                    lemma_add_empty(gl::told_at(logb, i));
                 }
             }
         }
@@ -1470,13 +1942,12 @@ where
                 invariant self.wf(), shape == self.pointstamp_tracker.shape(), pushed@ == self.pointstamp_tracker.spec_pushed(),
                     forall|i: int| 0 <= i < pushed@.len() ==> Tracker::<TInner>::loc_ok(shape, (#[trigger] pushed@[i]).0.0),
                     self.pointstamp_tracker == tr2c, pushed@ == pv,
-                    Self::view_frame_core(s2, *self),
-                    self.told@.len() == told0.len(), nl == num_locations(shape), f == reloc_loc::<TInner>(shape),
+                    self.output_capabilities == s_p.output_capabilities, self.outputs == s_p.outputs,
+                    Self::view_frame_marks(s2, *self),
+                    nl == num_locations(shape), f == reloc_loc::<TInner>(shape),
                     ok0 == (s0.logs() && s0.gate()),
-                    ok0 ==> told0.len() == nl,
-                    ok0 ==> forall|i: int| 0 <= i < self.told@.len() ==> (#[trigger] self.told@[i]).wf(),
                     ok0 ==> forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                        ==> #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(k as int)), i)),
+                        ==> #[trigger] gl::told_at(self.log@, i) == gl::told_at(logb, i).add(msg_at(batch_msg(shape, pv.take(k as int)), i)),
             {
                 let location = pushed[k].0.0;
                 // [port, D4, T16] `.clone()` as the shim `clone_of` (G10), so that the accounting names the time
@@ -1494,7 +1965,7 @@ where
 
                 // Targets are actionable, sources are not.
                 self.maybe_shutdown.push(location.node);
-                let ghost told_k = self.told@;
+                let ghost log_k = self.log@;
                 if let Port::Target(port) = location.port {
                     let activate = match self.children[location.node].notify[port] {
                         FrontierInterest::Always => true,
@@ -1508,25 +1979,31 @@ where
                         .borrow_mut()
                         .frontiers[port]
                         .update(time, diff);
-                    // [D4] the frontier told to that input gains the change
-                    self.told = Ghost(self.told@.update(idx, self.told@[idx].add(ZMset::<TInner>::single(time, diff as int))));
+                    // [D4, R3] the frontier told to that input gains the change: a mark of the log
+                    self.log = Ghost(self.log@.push(gl::Entry::<TInner>::Mark(gl::LMark::Told { loc: idx, time, diff: diff as int })));
+                    proof {
+                        assert(log_k =~= self.log@.subrange(0, log_k.len() as int));
+                        assert(s2.log@ =~= self.log@.subrange(0, s2.log@.len() as int));
+                    }
                 }
                 proof {
                     if ok0 {
                         let single_k = ZMset::<(int, TInner)>::single((idx, time), diff as int);
                         assert(batch_msg(shape, pv.take(k + 1)) == batch_msg(shape, pv.take(k as int)).add(single_k));
                         assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                            implies #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(k + 1)), i)) by {
+                            implies #[trigger] gl::told_at(self.log@, i) == gl::told_at(logb, i).add(msg_at(batch_msg(shape, pv.take(k + 1)), i)) by {
+                            gl::lemma_told_at_wf(logb, i);
+                            gl::lemma_told_at_wf(log_k, i);
                             lemma_msg_at_add(batch_msg(shape, pv.take(k as int)), single_k, i);
                             lemma_msg_at_single((idx, time), diff as int, i);
                             match location.port {
                                 Port::Target(port) => {
                                     if i == idx {
                                         assert(loc_of_index(shape, i) == location);
-                                        assert(self.told@[i] == told_k[idx].add(ZMset::<TInner>::single(time, diff as int)));
-                                        lemma_add_assoc(told0[i], msg_at(batch_msg(shape, pv.take(k as int)), i), ZMset::<TInner>::single(time, diff as int));
+                                        assert(gl::told_at(self.log@, i) == gl::told_at(log_k, idx).add(ZMset::<TInner>::single(time, diff as int)));
+                                        lemma_add_assoc(gl::told_at(logb, i), msg_at(batch_msg(shape, pv.take(k as int)), i), ZMset::<TInner>::single(time, diff as int));
                                     } else {
-                                        assert(self.told@[i] == told_k[i]);
+                                        assert(gl::told_at(self.log@, i) == gl::told_at(log_k, i));
                                         lemma_msg_at_wf(batch_msg(shape, pv.take(k as int)), i);
                                         lemma_add_empty(msg_at(batch_msg(shape, pv.take(k as int)), i));
                                     }
@@ -1534,17 +2011,10 @@ where
                                 Port::Source(_) => {
                                     assert(loc_of_index(shape, idx) == location);
                                     assert(i != idx);
-                                    assert(self.told@ == told_k);
+                                    assert(self.log@ == log_k);
                                     lemma_msg_at_wf(batch_msg(shape, pv.take(k as int)), i);
                                     lemma_add_empty(msg_at(batch_msg(shape, pv.take(k as int)), i));
                                 }
-                            }
-                        }
-                        assert forall|i: int| 0 <= i < self.told@.len() implies (#[trigger] self.told@[i]).wf() by {
-                            if i == idx && (location.port is Target) {
-                                lemma_add_wf(told_k[idx], ZMset::<TInner>::single(time, diff as int));
-                            } else {
-                                assert(self.told@[i] == told_k[i]);
                             }
                         }
                     }
@@ -1556,7 +2026,7 @@ where
         let ghost s3 = *self;
         proof {
             if s0.logs() {
-                Self::lemma_view_frame_core_logs(s2, *self);
+                Self::lemma_view_frame_marks_logs(s2, *self);
                 // [D4] the output coupling after the hand-out: what each input was told is the frontier of
                 // the new implications there (the old frontier plus the frontier change pushed)
                 assert(self.gate() == s0.gate());
@@ -1578,11 +2048,11 @@ where
                     assert(s0.lview().prop.imp == pconfig_of(tr0).imp);
                     assert(self.lview().prop.imp == pconfig_of(tr2).imp);
                     assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
-                        implies #[trigger] self.told@[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]) by {
+                        implies #[trigger] gl::told_at(self.log@, i) == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]) by {
                         let po = po_of::<TInner>();
                         let imp1 = pconfig_of(tr1).imp[i];
                         let imp2 = pconfig_of(tr2).imp[i];
-                        assert(told0[i] == frontier_mset(po, imp1));
+                        assert(gl::told_at(logb, i) == frontier_mset(po, imp1));
                         assert(msg_at(pushed_view(tr2), i) == msg_at(pushed_view(tr1), i).add(frontier_changes(po, imp2, imp1)));
                         lemma_msg_at_empty::<TInner>(i);
                         lemma_sub_wf(frontier_mset(po, imp2), frontier_mset(po, imp1));
@@ -1593,7 +2063,9 @@ where
                     }
                 }
                 assert(self.outputs_ok());
-                assert(self.logs());
+                // [D7] the output side is still in flight (drained below)
+                Self::lemma_out_pending_frame(s_p, *self);
+                assert(self.out_pending());
             }
         }
 
@@ -1619,29 +2091,45 @@ where
         // Extract child zero frontier changes and report as internal capability changes.
         // [port, D2, T3] the iterator chain (`drain().map(..).filter_through(..).for_each(..)`) as a loop
         // over the cell's guard, with `ToOuter` standing for the `map` closure.
+        let ghost s4 = *self;
+        proof {
+            if s0.logs() { Self::lemma_out_pending_frame(s3, *self); }
+            assert(Self::view_frame_noout(s3, *self));
+        }
         let mut shared = self.shared_progress.borrow_mut();
         let n = shared.internals.len();
         for output in 0..n
             invariant self.wf(), shape == self.pointstamp_tracker.shape(), n == self.outputs,
                 shared.inputs() == self.inputs, shared.outputs() == self.outputs,
-                Self::view_frame(s3, *self),
+                Self::view_frame_noout(s3, *self),
+                // [D7] the outputs drained so far are empty, and the output side is accounted
+                s0.logs() ==> self.out_pending(),
+                forall|o: int| 0 <= o < output ==> (#[trigger] self.pointstamp_tracker.spec_out_batch(o)).len() == 0,
         {
             let ghost pre = self.pointstamp_tracker;
             let ghost s_pre = *self;
             let outer = ToOuter::<TInner, TOuter> { inner: self.pointstamp_tracker.drain_output_at(output), _outer: core::marker::PhantomData };
+            let ghost drained = vstd::std_specs::iter::IteratorSpec::remaining(&outer.inner);
             let changes = outer.filter_through(&mut self.output_capabilities[output]);
             for (time, diff) in changes
                 invariant shared.inputs() == self.inputs, shared.outputs() == self.outputs, output < self.outputs,
             {
                 shared.internals[output].update(time, diff);
             }
-            // [D3] the drain touched the tracker's output batch only: its refinement is as before
+            // [D3] the drain touched the tracker's output batch only: its refinement is as before;
+            // [D7] the capability gained the batch's image
             proof {
-                crate::ports::timely::progress::reachability::Tracker::lemma_view_frame(pre, self.pointstamp_tracker);
-                Self::lemma_view_frame_trans(s3, s_pre, *self);
+                crate::ports::timely::progress::reachability::Tracker::lemma_out_only(pre, self.pointstamp_tracker);
+                assert(Self::view_frame_noout(s3, *self));
+                if s0.logs() { Self::lemma_out_drain_step(s_pre, *self, output as int, drained); }
             }
         }
-        proof { if s0.logs() { Self::lemma_view_frame_logs(s3, *self); } }
+        proof {
+            if s0.logs() {
+                Self::lemma_view_frame_noout_logs(s3, *self);
+                assert(self.scope_out_ok());
+            }
+        }
     }
 
     /// Sends local progress updates to all workers.
@@ -1653,7 +2141,7 @@ where
     fn send_progress(&mut self)
         requires old(self).wf(),
         ensures self.wf(),
-            old(self).log@.is_prefix_of(self.log@), self.seg_ends == old(self).seg_ends,
+            old(self).log@.is_prefix_of(self.log@),
             old(self).logs() ==> self.logs(),
     {
         let ghost lh = laws_hold::<TInner>();
@@ -1696,7 +2184,7 @@ where
         proof {
             assert(s1.children == s0.children && s1.inputs == s0.inputs && s1.outputs == s0.outputs);
             assert(s1.pointstamp_tracker == s0.pointstamp_tracker && s1.final_pointstamp == s0.final_pointstamp);
-            assert(s1.log == s0.log && s1.views == s0.views && s1.seg_ends == s0.seg_ends);
+            assert(s1.log == s0.log);
             if lh && s1.view_exact() {
                 assert(s1.lview() == s0.lview());
             }
@@ -1705,24 +2193,42 @@ where
             // [D3] the pre-exchange buffer's exactness is captured before it is emptied
             let ghost e1 = self.exact@ && self.local_pointstamp.exact();
             self.exact = Ghost(e1);
-            self.progcaster.send(&mut self.local_pointstamp);
-            // [D3] the SendUpd step of the log: the buffer's view goes out, the buffer is empty
+            let ghost sb = self.local_pointstamp@;
+            let pushed = self.progcaster.send(&mut self.local_pointstamp);
+            // [D3] the SendUpd step of the log: the buffer's view goes out, the buffer is empty.
+            // [R8] Recorded only when a batch went to the transport: when the compacted buffer was
+            // empty nothing was sent, the buffer's multiset was zero, and the view is as before.
             proof {
                 if s0.logs() && lh && self.gate() && self.view_exact() {
                     assert(s0.view_exact());
+                    reveal(laws_hold);
+                    lemma_key_laws_location();
+                    lemma_key_laws_pair::<Location, TInner>();
                     let v0 = s0.lview();
                     assert(self.lview().prop == v0.prop);
                     assert(self.local_pointstamp@ =~= Seq::<((Location, TInner), i64)>::empty());
                     lemma_zmset_of_empty::<(Location, TInner)>();
                     lemma_image_empty_zmset::<(Location, TInner), (int, TInner)>(reloc_loc::<TInner>(shape));
                     assert(self.lview().temp == ZMset::<(int, TInner)>::empty());
-                    assert(local_step(self.dataflow(), self.ext(), v0, LAction::SendUpd { msg: v0.temp }, self.lview()));
-                    lemma_local_run_extend(self.dataflow(), self.ext(), s0.views@, s0.log@, LAction::SendUpd { msg: v0.temp }, self.lview());
+                    if pushed@ {
+                        assert(local_step(self.dataflow(), self.ext(), v0, LAction::SendUpd { msg: v0.temp }, self.lview()));
+                        gl::lemma_action_seg(self.consts(), self.init_lview(), s0.log@, self.me(), LAction::SendUpd { msg: v0.temp }, self.lview()); // [R2]
+                        // the transport got the buffer as the spec's multiset: the segment's `Send`
+                        assert(self.progcaster.sent() == s0.progcaster.sent().push(batch_msg(shape, sb)));
+                        assert(batch_msg(shape, sb) == v0.temp);
+                    } else {
+                        // nothing went out: the buffer was zero, so the view is unchanged and no segment is due
+                        assert(zmset_of(sb) == ZMset::<(Location, TInner)>::empty());
+                        assert(v0.temp == ZMset::<(int, TInner)>::empty());
+                        assert(self.lview() == v0);
+                    }
                 }
             }
-            self.log = Ghost(self.log@.push(LAction::SendUpd { msg: s0.lview().temp }));
-            self.views = Ghost(self.views@.push(self.lview()));
-            proof { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
+            self.log = Ghost(if pushed@ { gl::action_seg(self.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()) } else { self.log@ });
+            proof {
+                if pushed@ { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()); }
+                assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int));
+            }
         } else {
             proof { assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int)); }
         }
@@ -1734,15 +2240,24 @@ where
 #[verifier::reject_recursive_types(TInner)]
 #[verifier::reject_recursive_types(TOuter)]
 pub struct ToOuter<'a, TInner: Timestamp, TOuter: Timestamp> {
-    inner: crate::ports::timely::shims::smallvec::Drain<'a, [(TInner, i64); 2]>,
-    _outer: core::marker::PhantomData<TOuter>,
+    pub inner: crate::ports::timely::shims::smallvec::Drain<'a, [(TInner, i64); 2]>,
+    pub _outer: core::marker::PhantomData<TOuter>,
 }
 
+/// [D7] The map `ToOuter` applies to an entry.
+pub open spec fn outer_entry<TInner: Timestamp + Refines<TOuter>, TOuter: Timestamp>() -> spec_fn((TInner, i64)) -> (TOuter, i64) {
+    |e: (TInner, i64)| (e.0.spec_to_outer(), e.1)
+}
+
+// [D7] What the iterator yields is the drained entries with their times mapped (`to_outer`), in
+// order: the prophetic laws of the inner drain, through the map.
 impl<'a, TInner: Timestamp + Refines<TOuter>, TOuter: Timestamp> vstd::std_specs::iter::IteratorSpecImpl for ToOuter<'a, TInner, TOuter> {
-    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
-    uninterp spec fn remaining(&self) -> Seq<Self::Item>;
-    uninterp spec fn will_return_none(&self) -> bool;
-    open spec fn decrease(&self) -> Option<nat> { None }
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { true }
+    #[verifier::prophetic]
+    open spec fn remaining(&self) -> Seq<Self::Item> { vstd::std_specs::iter::IteratorSpec::remaining(&self.inner).map_values(outer_entry::<TInner, TOuter>()) }
+    #[verifier::prophetic]
+    open spec fn will_return_none(&self) -> bool { vstd::std_specs::iter::IteratorSpec::will_return_none(&self.inner) }
+    open spec fn decrease(&self) -> Option<nat> { vstd::std_specs::iter::IteratorSpec::decrease(&self.inner) }
     open spec fn peek(&self, index: int) -> Option<Self::Item> { None }
 }
 
@@ -1904,7 +2419,7 @@ fn build_tracker<T: Timestamp>(
     inputs: usize,
     outputs: usize,
     logger: Option<reachability::logging::TrackerLogger<T>>,
-) -> (r: (Tracker<T>, Connectivity<T::Summary>, Ghost<reachability::Builder<T>>))
+) -> (r: (Tracker<T>, Connectivity<T::Summary>, Ghost<reachability::Builder<T>>, Ghost<bool>))
     requires
         1 <= old(children)@.len() < usize::MAX,
         old(children)@[0].inputs == outputs,
@@ -1915,7 +2430,7 @@ fn build_tracker<T: Timestamp>(
         // [G1, G14] the locations are countable in a `usize` (the check's in-degree table)
         num_locations(children_shape(old(children)@)) <= usize::MAX,
     ensures
-        r.0.wf(), r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+        r.0.wf(), r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(),
         // [G1] the gated `build` checked the graph: no cycle of zero summaries
         r.0.spec_acyclic(),
         r.2@.wf(), tables_of(r.0, r.2@),
@@ -1923,6 +2438,12 @@ fn build_tracker<T: Timestamp>(
         builder_shape(r.2@) == children_shape(old(children)@),
         r.2@.nodes@[0]@.len() == outputs,
         forall|p: int| 0 <= p < outputs ==> (#[trigger] r.2@.nodes@[0]@[p]).spec_entries().len() == 0,
+        // [D7] the same in the tracker's tables: node 0 is blank
+        node0_rows_empty::<T>(r.0.shape(), r.0.spec_nodes()),
+        // [D7] the scope's table is complete when the flag is set: the laws, the builder's
+        // single-source edges (G14) and the summaries' exactness (G3)
+        r.3@ == (laws_hold::<T>() && single_source(r.2@) && r.0.spec_tables_exact()),
+        tables_ok_parts::<T>(r.3@, r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@),
         forall|n: int| 1 <= n < old(children)@.len() ==> #[trigger] r.2@.nodes@[n] == old(children)@[n].internal_summary,
         forall|n: int, o: int| 0 <= n < old(children)@.len() && 0 <= o < old(children)@[n].outputs
             ==> (#[trigger] r.2@.edges@[n]@[o])@ == stash_edges(edge_stash@, n, o),
@@ -2059,7 +2580,19 @@ fn build_tracker<T: Timestamp>(
             }
         }
     }
-    (tracker, scope_summary, Ghost(b))
+    proof {
+        // [D7] node 0's rows are the builder's, flattened: empty
+        assert forall|p: int| 0 <= p < tracker.shape()[0].0 implies (#[trigger] tracker.spec_nodes().spec_entries(0, p)).len() == 0 by {
+            assert(b.nodes@[0]@[p].spec_entries().len() == 0);
+            assert(tracker.spec_nodes().spec_entries(0, p) == conn_flat(b.nodes@[0]@[p].spec_entries()));
+        }
+    }
+    proof {
+        // node 0 is blank in the builder (its rows are empty), so the builder's flag is this one
+        assert(crate::ports::timely::outputs::node0_blank(b));
+    }
+    let ghost flag = laws_hold::<T>() && single_source(b) && tracker.spec_tables_exact();
+    (tracker, scope_summary, Ghost(b), Ghost(flag))
 }
 
 
@@ -2219,9 +2752,14 @@ impl<T: Timestamp> PerOperatorState<T> {
     }
 
     /// Extracts shared progress information and converts to pointstamp changes.
-    fn extract_progress(&self, pointstamps: &mut ChangeBatch<(Location, T)>, temp_active: &mut BinaryHeap<Reverse<usize>>)
+    // [R5b] The two ghost arguments and the ghost result are the scope's log (T35): the consumed
+    // counts the child reports are the `RecvCap` events of the Combined model, recorded here by a
+    // trusted hook before the `PerformOp` the caller closes.
+    fn extract_progress(&self, pointstamps: &mut ChangeBatch<(Location, T)>, temp_active: &mut BinaryHeap<Reverse<usize>>,
+                        Ghost(shape): Ghost<Seq<(int, int)>>, Ghost(log0): Ghost<Seq<gl::Entry<T>>>) -> (log1: Ghost<Seq<gl::Entry<T>>>)
         requires old(pointstamps).wf() && old(pointstamps).wf_ord(), self.edges@.len() == self.shared_progress.outputs(),
         ensures pointstamps.wf() && pointstamps.wf_ord(),
+            gl::env_marks_after(log0, log1@), // [R5b] the RecvCap marks of the consumed messages
             pointstamps.exact() ==> old(pointstamps).exact(),
             forall|i: int| 0 <= i < pointstamps@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
@@ -2230,6 +2768,8 @@ impl<T: Timestamp> PerOperatorState<T> {
         // [port, D2, T3 / T13] `&mut *self.shared_progress.borrow_mut()`, then `iter_mut().enumerate()`
         // over each of the three batch lists, as the cell's guard and index loops.
         let mut shared_progress = self.shared_progress.borrow_mut();
+        let ghost mut log: Seq<gl::Entry<T>> = log0;
+        proof { gl::lemma_env_marks_refl(log0); }
 
         // Record consumed messages.
         let n_in = shared_progress.consumeds.len();
@@ -2239,6 +2779,7 @@ impl<T: Timestamp> PerOperatorState<T> {
                 forall|i: int| 0 <= i < pointstamps@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                 temp_active@ == old(temp_active)@,
+                gl::env_marks_after(log0, log),
         {
             let target = Location::new_target(self.index, input);
             for (time, delta) in shared_progress.consumeds[input].drain()
@@ -2246,7 +2787,18 @@ impl<T: Timestamp> PerOperatorState<T> {
                     target == (Location { node: self.index, port: Port::Target(input) }),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
+                    gl::env_marks_after(log0, log),
             {
+                // [R5b, trusted hook] `delta` messages reached the child at `(target, time)`, each
+                // carrying that capability: the Combined model's `RecvCap`, one per message, recorded
+                // before the `PerformOp` that consumes them (G5's consumeds clause). A zero or negative
+                // count records nothing.
+                proof {
+                    let m = gl::LMark::<T>::RecvCap { x: (loc_index(shape, target), time) };
+                    gl::lemma_rep_mark_env(log, m, delta as int);
+                    gl::lemma_env_marks_trans(log0, log, log + gl::rep_mark(m, delta as int));
+                    log = log + gl::rep_mark(m, delta as int);
+                }
                 // [port, D2, T8] `-delta` wraps as the original's does in release (finding D2-1).
                 pointstamps.update((target, time), crate::ports::timely::shims::num::wrapping_neg_i64(delta));
             }
@@ -2311,6 +2863,7 @@ impl<T: Timestamp> PerOperatorState<T> {
                 }
             }
         }
+        Ghost(log)
     }
 
     // [port, D2, G7] The debug validator (D8 replays #654 through it); trusted, outside the proof.

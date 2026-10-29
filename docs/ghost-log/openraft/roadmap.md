@@ -1,0 +1,754 @@
+# The openraft line: claims, scope, schedule
+
+> Started 2026-10-05 on branch `openraft` (worktree `.claude/worktrees/openraft`). This is the plan for proving
+> that the protocol core of [databendlabs/openraft](https://github.com/databendlabs/openraft) refines our
+> abstract Raft spec with the ghost-log method. Phases are the **O line** (O0–O9); boundary rows are **K1–Kn**;
+> transformation categories new to this port are **TO1–TOn** (the shared categories T1–T9 of
+> `../raftrs/port-audit.md` §2 apply unchanged). None of these clash with the raft-rs A line, B rows or the
+> Timely D line and G rows (`../README.md` §6–§7). Nothing below has been ported, specified or proved; §1 is
+> the only record of progress. The planning inputs (2026-10-05) were two measured studies, a port sizing and a
+> spec gap analysis; their numbers are quoted here and the scripts and probes are not kept in the repo.
+
+## 0.1 Status: the line is closed (2026-10-09)
+
+The user closed the line on 2026-10-09 after O6, and reopened it the same day for O8 (membership changes, §4 O8). The branch `openraft` was merged into `main` on 2026-10-29 (a fast-forward, with O10 through O10-15 and the F-O1 witness).
+
+**Done.**
+
+| Phase | Result |
+|---|---|
+| O0 | RaftOR, the widened copy of the spec and its safety proof |
+| O1–O3 | The port: 186 seeded files, 92% verbatim, inside `verus!`; panic-freedom |
+| O4 | The coupling: every Engine entry point and carrier method requires and ensures `inv` |
+| O5 | The composition: `theorem_openraft_safety`, `theorem_openraft_read_output` |
+| O6 | Fidelity and cost (below) |
+
+The last whole-crate rolling run has 4,040 items verified.
+
+| O6 evidence | Result |
+|---|---|
+| openraft's unit tests on the port | 336 pass, 7 fail by design (`port-audit.md` §11) |
+| Differential harness at the `RaftCore` boundary | 288/288 runs byte-identical (§12; 224 before the O8-4 membership mixes) |
+| Engine-level cost | 0.90–1.07 of the original's |
+| Runtime host: a fork running openraft's runtime over the verified port | 0.96–1.08 of the original's end-to-end throughput on `benchmarks/minimal` (§13) |
+
+**Findings** (`findings.md`):
+
+| Finding | Status |
+|---|---|
+| F-O2 | Witnessed on the pinned upstream (20/20), flagged first by the verifier. A restored leader reuses a lost entry's log id, and the state machines diverge |
+| F-O1 | Witnessed on the pinned upstream (20/20, one pause in the window), flagged first by the verifier (finding row 3). A replication stream can pair an old term's entries with a newer term's commit; a follower applies an overwritten entry. Fix checked (commit read before the leader check) |
+| F-O3 | A candidate from reading the host, not witnessed: an acknowledgement credited with a later request's sending time |
+
+The findings are reported upstream only when the line is done (user's rule); the decisions below are open.
+
+**Left open.**
+- **Boundary rows.**
+  - K rows 28–50 (host contracts) stay as assumptions by design.
+  - B rows 37, 38, 40 and 47 are cross-node facts that the spec's cluster invariants carry. Discharging them is
+    plumbing through the composition; it was judged not worth doing, since raft-rs keeps its B1–B49 the same
+    way.
+  - B row 39 cannot be discharged: F-O1 breaks it.
+  - B row 51 and the snapshot-cursor row are local and cheap, and are left undone.
+- **Done after the closing (2026-10-10):** O8 (membership by log; §1, `coupling.md` §2.13) and O9
+  (`raft-rs spec ⊑ RaftOR`, `theorem_subsumption`; `../spec/openraft-spec.md` §3), which gives claim 1 below
+  ("one abstract spec refined by two implementations") across the two specs: raft-rs refines Raft, and every
+  Raft behavior is a RaftOR behavior under the state map. Still out: O8-5 (F-O4's witness, only with the
+  user's agreement), K8 (log reversion).
+- **Not done in O6:**
+  - openraft's integration tests on the fork (option B);
+  - the fork's 4–8% end-to-end deltas, not attributed;
+  - the lifted request builder in the fork (TO5 is synchronous).
+- **Decisions for the user:**
+  - whether and how to report F-O2 (first check the released 0.9.x), F-O1 and F-O3;
+  - when `main` takes the `membership_induction` rolling fix (34745c6b; `main`'s Raft spec has the same
+    regression);
+- **Toolchain.** Verus 0.2026.10.08 rejects the port's front end; the line uses verus-1004.
+
+## 0.2 O10: the proof on the shared framework (started 2026-10-26, branch `openraft-reflex`)
+
+**Status (2026-10-29).** Done through O10-15 and merged into `main`; the step branches (`openraft-reflex`,
+`openraft-tickets`, `openraft-t2`, `openraft-k5`) are folded into `openraft` and deleted. Every step proves the
+three clauses of Reflex §4 (§3b of `coupling.md`): Couple at every Engine entry point and `RaftCore` method;
+IOMatch for the inbound requests, the leader's streams (entries, O10-14), the heartbeats (O10-15) and the replies
+(T7, T7b); LogRefines for every certified group, with the composition theorem over the certified logs. What the
+proof still rests on:
+- the K rows (host contracts), by design;
+- B rows 37, 38, 40 and 47 (cross-node facts the cluster invariants carry, not plumbed), and B row 51 and the
+  snapshot-cursor row (local, not done);
+- finding rows 1 and 2 (F-O2), 3 (F-O1, the stream's commit: the one IOMatch gap) and 4 (F-O4). F-O1 and F-O2 are
+  witnessed defects, so the code as it stands does not refine the spec at those points.
+
+Optional, none needed for the claims: the port-side fixes of F-O1 (read the commit before the leader check; the
+order of the two watch channels would become a host fact) and F-O2, each removing its finding rows; B row 51 and
+the snapshot-cursor row. F-O3 and F-O4 stay candidates: attempts to witness them (2026-10-29) did not get to a
+run. F-O3's mis-crediting in `drain_acked` is confirmed in the code (pipelined `stream_append` only); the stale
+read it could cause is not shown. F-O4's run as written does not reach its step 4 under the default
+configuration (the cut-off leader stays leader, and a restart restores it as leader).
+
+The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
+code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be
+spread over several steps and are connected by a ghost *ticket*, the four earlier lines' library is reused,
+and the library is extended for interleaving. The work is on branch `openraft-reflex` (worktree
+`.claude/worktrees/openraft-reflex`), cut from `openraft` at da349e33; `openraft` itself is untouched.
+
+**Toolchain.** `main` merged in (5fdf0274: 500 files, four conflicts in docs, the diff-2 lint and `ports/mod.rs`,
+resolved by union; three std specs that kad's shims already state removed from `shims/verus_glue.rs`). The
+merged crate verifies on Verus 0.2026.10.12 (`~/.local/verus-shim/verus-1012`, `main`'s rolling release):
+6,440 verified, one rlimit near-miss in raft-rs's `lemma_comp_after` (given `rlimit(30)`). The note in §0.1
+that 0.2026.10.08 rejects the port's front end no longer applies; the line now verifies on 1012, as `main`
+does. The pre-merge baseline on verus-1004 was 4,422 verified, 0 errors, as recorded.
+
+**Done.**
+
+| Step | Content | Commit |
+|---|---|---|
+| O10-1 | `src/protocol/ghost_log_tickets.rs`: the `single-action-close` experiment lifted onto `LogProtocol`/`LocalInv`. Records `Eff(entry) | Close(label, ids)`; `pending`, `certified_from` (the certified actions in closing order), `close_ok` (a valid selection, the exchange that moves the group ahead of the other pending effects, a segment's shape, `action_holds` from the certified state), `log_refines_from`; `lemma_accounting` (the raw replay is the certified state followed by the pending effects), `theorem_tickets_refines` (the certified states are a behavior); the `Book` ledger and `ticket_record`/`ticket_mark`/`ticket_close`. 38 verified, 0 trigger notes | 58c97ee2 |
+| O10-2 | RaftOR's log layer as an instance of the library, `main`'s T1/T6 transformation replayed on the copy: `RaftOrP: LogProtocol + LocalInv`, `Entry = Entry<RaftOrP>`, the field types generated from `ghost_log_schema.json` (the four RaftOR fields added), replay/boundaries/segments/`log_inv` as wrappers of the core's, the composition through `ghost_log_compose` (`ComposeProtocol`); the two read labels' extra parameters kept. 49 verified | a1699051 |
+| O10-3 | `RaftState` as the library's `LogNode`; `open_recv`/`open_tick`/`ghost_set`/`ghost_send`/`close_seg` call `open_group`/`record_set`/`record_send`/`close_group`. `gstate` + `segment`: 26 verified. The O9 `hide(accepted_after_step_aside)` in `follow.rs` replaced by an rlimit attribute: with the log layer an instance, the function is outside the module's reachable set and Verus 0.2026.10.12 panics on hiding it (ill-typed AIR, fuel variable) | 4b1a59ed |
+| O10-4 | `src/protocol/ghost_log_group.rs`: one closed group appended at once (`group`, `group_ok_at`, `lemma_group_closed`), openraft's `segment.rs` generalized; `segment.rs` to become its instance | in progress |
+
+**The finding, and the rule it led to (2026-10-26).** The one action of the verified scope whose code is
+spread over several steps is the follower's AppendEntries: accept (`append_entries`), the storage flush
+(`handle_local_io`), the reply (`Respond { when: IOFlushed }`, built at the accept from `stream_result` and
+sent by the host after the flush). Today the proof closes `LFollowerAppendEntries` at the accept, with
+`durable_len := log.len()` and the reply's `Send` recorded there, under K3/K12/K41; a lossy follower crash is
+out of scope.
+
+A ticket that opens at the accept and closes at the flush does not work if the certified sequence is the
+*closing* order: `LFollowerAppendEntries` folds the step-down in (`ae_term >= s.current_term`,
+`current_term := ae_term`); a higher-term vote between the accept and the flush closes `LStepDown` in its
+own call, the certified term passes `ae_term`, and the append's guard fails at its close. The pipelined
+second append (its prev check) and `LLearnCommit` (it reads `accepted`) depend on the first append for the
+same reason.
+
+The rule that fixes it, from the discussion: **a ticket is certified at the position it opened at, not at
+the position it closed at.** `Close(label, ids, at)` inserts the action at `at`, the number of certified
+actions when the ticket opened; `close_ok` checks the action from the certified state at `at` and
+re-validates every action certified after `at` from its shifted pre-state (its guard still holds and its
+group still produces its writes; the writes are concrete values, so the replay is unchanged). For the
+follower append this is exactly the real order: the accept happened before the vote. `LStepDown` reads
+only the term, which the append writes idempotently (`ae_term` is the current term); the pipelined append
+and `LLearnCommit` sit after `at` and now see the first append's entries and `accepted`, which is what their
+guards need. At a crash before the flush the ticket is open: its writes are pending, `durable_len` was not
+advanced (that `Set` is recorded at the flush), and `LRestart` keeps the durable prefix: the lossy follower
+crash is in scope. The two code facts the rule rests on were checked: the reply is fixed at the accept;
+`last_log_id()` is `log_ids.last()`, the log with its accepted entries, so a vote or a campaign in between
+reads the state the insertion gives it. This is the state-dependent form of `ghost_log_defer`'s rule
+(`theory/log-abstraction.md` §8.6, C1); the unconditional form served kad.
+
+**Plan (O10-5 to O10-12).**
+
+| Step | Content | Estimate |
+|---|---|---|
+| O10-5 library | **Done 2026-10-26** (45e44a64): `ghost_log_tickets` certifies at the open position. The ticket number is the position (`Book::begin` issues them in opening order); `Rec::Close(label, ids, t)`; the certified groups `cert_groups` are kept sorted by ticket (`insert_sorted`, split as `below`/`above` at `pos`); `path_ok` over the sorted groups; the accounting (raw replay = certified state + pending effects, each enabled) is a conjunct of `log_refines` rather than a lemma; `close_ok` = valid selection, fresh ticket, `path_ok` after the insertion, accounting after it; `lemma_path_ok_insert` reduces the path clause to the new group at its place plus the groups above re-validated from their shifted pre-states, `lemma_path_ok_append` to the sequential case; `theorem_tickets_refines` (the certified states are a behavior); the `Book` ledger also mirrors the retired tickets as the certified ones. 54 verified, 0 trigger notes. Negatives not yet ported | done |
+| O10-6 library | **Done 2026-10-26**: `ghost_log_tickets_bridge`: `lift` reads a sequential log as a ticket history (every entry an effect, each `Close` certifying its segment's pendable positions under the next ticket); `theorem_sequential_is_ticketed`: `wf ∧ routed ∧ log_inv` plus `opened` (a segment's first non-mark entry is an opener), `non_empty_segments` (no `Close` at a boundary) and `enabled_total` ⇒ `log_refines` of the lift, same raw replay, pending = the open tail's pendable positions, certified state = the replay of the closed prefix. Insertion is always an append, nothing is re-validated. 24 verified. The four instances satisfy the three hypotheses (every group is opened by `Recv`/`Tick`); stating that per instance is bookkeeping left for when an instance uses the ticket theorems | done |
+| O10-7 library | **Partly done 2026-10-26**: the reverse bridge `flatten` (`theorem_flatten`: the certified groups laid out as a sequential log satisfy `log_inv ∧ wf ∧ routed ∧ fully_closed` and replay to the certified state; so the existing composition theorem applies to a ticket history through its flattening) and `ticket_group` (a whole group opened, recorded and closed as one fresh ticket on a quiescent history: what `record_segment_if` becomes). The pair rule stays with the instance (O10-9): a generic footprint rule needs field read-sets the library does not have; `lemma_path_ok_insert` already states the obligation per group above | done / O10-9 |
+| O10-8a openraft | **Done 2026-10-26, withdrawn the same day** (see O10-8b; the commit ee2f8cf0 keeps the verified artifact; the files were restored to fe465495's) (the representation): `gs.log` is a `TLog { hist, book }`, a ticket history with its ledger; `glog()` is the *certified log* `cert_log(hist)` (the certified groups flattened), which under O4's discipline (`quiescent`, in `log_ok`) has exactly the shape the proofs were written against, so `replay`, `recorded`, the `segment` shapes, the read witnesses and the composition are untouched. Writers: `record_segment_if` through `ticket_segment`; the builders that compute their new log as a value (`ghost_send_all`, `record_batch`, `ghost_accept_comps`) through `extend_by` = `ticket_extend` (each new segment the next ticket); `ghost_init`, `ghost_campaign`, `ghost_flush_all` through `record_segment_if`; the five entry-by-entry operations and the `LogNode` instance are gone. `layer_ok` gains the shape `seq_disc` (openers at segments, no empty segment, no marks; opaque), carried by `lemma_segment`. `lemma_node_cert` reads the certificate off `lemma_log_ok_props`. Gate after the switch: 6,520 verified, 10 errors all in the new library lemmas' rlimits and three proof gaps; fixed, the gate at ee2f8cf0 is 6,530 verified, 0 errors, 0 trigger notes | done, withdrawn |
+| O10-8b (withdrawn 2026-10-26) | The follower's append as a ticket open from the accept to the flush. Withdrawn before it was built: every action that runs in between (a vote's reply carries `last_log_id`, `LLearnCommit` and the heartbeat reply write `durable_len := max(durable, commit)`, `LTimeout` needs the log durable) would have to be certified from a state that lacks the open ticket's writes, or be deferred to the flush with it; both are the cascade the rule was meant to avoid. The remainder of the append after the accept is *known* at the accept (`Set(DurableLen, len)`, the reply), so the sound reading is the early certification with owed effects (`theory/log-abstraction.md` §8.3 R3–R5, §6.4), which is what the proof does; what it lacked was the record of the effects being honored. The representation switch of O10-8a is therefore also withdrawn for openraft (a ticket history buys nothing while no ticket is open across calls; the bridge theorem states that the sequential log *is* a ticket history); the library modules stay | withdrawn |
+| O10-9 openraft | **Done 2026-10-26** (854086de, 2a9e1725, the restart commit): durability as certificates, raft-rs's A11 pattern. `coupling/certs.rs` is the `CertProtocol` instance (`LDurable` = the spec's term, grant and commit; `cert_local_ok` also carries the streams' `sends_ok` and `view_conf_ok`, the view's configuration being its log's, which a resume needs). `coupling/marks.rs`: a `Ready` mark at the end of **every** step (each Engine entry point's and each `RaftCore` method's exit, 36 sites; `Engine::mark_ready` / `mark_ready_owed`), numbered by the io the Engine has accepted by then (`io_num_g`, `next_io_g`: numbers in accept order, a step that accepts no io repeats the last); a `Persisted(n)` mark in `handle_local_io` for a numbered io (openraft reports a vote io under `IOId::Vote`, the Engine accepts `IOId::Log(vote, last)`: such a flush records nothing and the certificates stay pending until a later log io flushes). `certs_ok` is a conjunct of `log_ok` and of `sends.rs`'s `layer_ok`, so every recording keeps it with no per-site proof: the library's group lemmas gained 'a group carries no mark', `lemma_segment` concludes `certs_ok` for the segment, the entry-by-entry operations use the broadcast push lemma. **The restart** (`restart.rs`): `restart_ok(k, n)` replaces K row 41's `restart_ok(prev)`: the host names the certificate `k` it restarts from (one of the crashed incarnation's `Ready` marks, or its crash state) and the stored log length `n` (`durable_len ≤ n ≤ log.len()`); the ghost state is read off `k` (`gs_of_cert`), the rebuilt code state is required to couple to `k`'s durable log through the port's own clauses (`log_ids_agree`, `gate_log`, `log_mono`, `commit_in`, `snap_in` against `dv`, as raft-rs's `store_log_agrees`), `lemma_restart_logs` is gone. `ghost_restart` records `Ready(0)`/`Persisted(0)`, `LFlush` to `n`, then `LRestart`; it ensures the new incarnation's durable certificate is `k`. **What the row now says and what it does not.** Row 41 becomes: *the host restarts from the last certificate after which it held every recorded message* -- for a follower or candidate the step of the last flushed io (its reply waits for `IOFlushed`, its vote request for `SaveVote`, K11), for a leader its crash state (its streams send before its own flush; its `durable_len` is honest, advanced at the flush report), since the notification lag means the ghost's `durable_cert` can trail what the host knows. Two narrow lossy windows remain rows: a step whose vote io flushed but whose log io did not (openraft's `SaveVote` is synchronous, the append asynchronous; the certificate's term then disagrees with the stored vote: raft-rs's B46 has the same mid-Ready exclusion), and a conflicting append whose `TruncateLog` reached the disk but whose `AppendInputEntries` did not (the stored log is a prefix of neither certificate's; it loses only conflicting entries, which Raft never counted, but `LRestart` keeps exactly the durable prefix). Modules verified: certs/marks/restart/segment/commit 56/0, engine_impl/protocol/marks 70/0; whole-crate gate in O10-11 |
+| O10-10 openraft | **Done 2026-10-26**: `IOMatch` for the follower's reply, as a per-step postcondition (the `Respond` command carries no request, so it cannot be a `wire_ok` clause): `handle_append_entries` ensures the queued `Respond`'s value `r` has `recorded(glog, ae_reply_view(u, me, vote, r))` (`view.rs`: a success is the spec's `AppendResponse` with the match index the last log id's, a conflict a failure at the request's term, a higher vote a failure at this node's); `append_entries` ensures it of its result (`stream_of`), the three recording operations ensure the recorded reply (`reject_resp`, the last component's `fae_resp`), carried by `lemma_fae_seg`/`lemma_comps_log`/`ghost_accept_comps`. Two contract clauses (`update_vote`'s refusal names this node's vote; `ensure_log_consecutive`'s is a conflict) and three port rewrites (port-audit §14: `LogSegment::last` without closures, `map_err(Into::into)` and `Respond::new` written out, their `From`s having no spec). Verified: follow/view/marks/engine_impl/vote_handler/following_handler/log_segment/command 168/0. The leader's streams stay eager under K5; the snapshot reply carries only the vote |
+| O10-11 | **Done 2026-10-26**: whole-crate gate on 1012 at 36b4a921 (O10-10 tree): 6,560 verified, 0 errors, 0 trigger notes (14m41s); `coupling.md` §3b states the proof as Couple / IOMatch / LogRefines per step and where each is proved, §4 the persistence as built; `port-audit.md` §12.2's lossy-crash rows restated (in scope since O10-9 but for the two named windows), §14 the O10-10 rewrites; `scripts/ci_local.sh --report format test lint rolling drift` at 07f02617: format pass, lint pass, rolling pass (6,560 verified, 0 errors, notes 0, trigger choices 0), drift pass (on a sequential re-run), test pass (on a re-run: in the parallel run the `test` and `drift` jobs, and the integration tests among themselves, race on the transpiler's cargo target -- `rust-lld: cannot open .../build_script_build` -- and the race left truncated rlibs in `DPOR_based_model_tla_rs_checker/target` that made rustc `SIGBUS` until a `cargo clean`; nothing of the openraft tree is involved; the status posts failed (no GitHub token), logs under `ci-local/20261026-05*`) |
+| O10-12 paper | **Drafted 2026-10-26 (text below; the tex is the user's).** What S4 should say, from the four cases and this port: (1) *The closing point is early certification with owed effects.* A step closes its segment when the code decides the action (the follower's append at the accept; the leader's proposal at the append), and the effects the host delivers later (the reply after `IOFlushed`, the durable prefix after the flush) are *owed*: IOMatch binds each physical effect to the recorded one when it happens, and the effect's content is fixed at the close (openraft builds the reply at the accept; `last_log_id()` includes the accepted entries). This is the rule all four cases use; no case needed an interleaving of two open actions. (2) *Certificates make owed durable writes sound across a crash.* Every step's end is a certificate (a `Ready` mark with the summary the host persists by then); a flush report covers the certificates up to its io; a restart resumes from a certificate the host names, and the new incarnation's log starts there. The spec's `durable_len` may run ahead of the disk between a close and its flush; the certificate is what a crash falls back to. (3) *Certification at the open position is the generalization* for an action whose remainder is not known at its close (the library's ticket module and its bridges; kad's maintenance would be the instance): a ticket closes later, is inserted at the position it opened at, and every action certified after it is re-validated from its shifted pre-state (the state-dependent form of the deferral rule). It is stated and proved in the library but used by no case, because openraft's follower append is not such an action (every in-between action reads its writes). (4) *What the three clauses leave implicit*: the host rows that bind the owed effects (openraft: K3/K4/K11 and the restated row 41), the two narrow lossy windows, and that the composition reads the final incarnation's log |
+| O10-14 IOMatch at the stream | **Done 2026-10-28 (branch `openraft-k5`)**: the entries half of K5 for the replication stream is a theorem. `next_request` ensures that every component the follower may read its request as (`ent_comp` per entry in the view, `first_comp`, `empty_comp`) is a `Send` to the target recorded in the leader's ghost log at a state of the stream's vote (`coupling/stream.rs`: `stream_snapshot`, `stream_sent`, `lemma_stream_sent`, `lemma_comp_sent`; the leader's eager record `sends_ok` read backwards, field by field). Trusted: K row 57 (the request's `prev` and entries come from one state of the leader at the stream's vote: where the values come from, not that they were recorded) and K row 53 stated in full (consecutive entries). The commit half stays O4-8's (K row 52, finding row 3 = F-O1); K5 now covers only the heartbeat worker. This puts the stream into the paper's interface case: the network call after `next_request` only has to send the request it is given (coupling.md §2.12). GATE GREEN at 5540b640 (2026-10-28, `scripts/ci_local.sh --report`, rolling on Verus 0.2026.10.18): 6,635 verified / 0 errors, notes 0, trigger choices 0; format, lint, test, drift pass. K row 57 is stated through `boundary_row`: a new trusted proof fn for it, in `shims/` or in `coupling/stream.rs`, tipped `IOId::partial_cmp` and two RaftOR lemmas over the solver's edge |
+| O10-15 IOMatch for the heartbeats | **Done 2026-10-28 (branch `openraft-k5`)**: `broadcast_heartbeat` lifted into the carrier (T3: the iterator chain as a loop; the fork keeps upstream's, the method is not in `LIFTS`); the events it hands the host are proved IOMatch's queue (`coupling/heartbeat.rs`: `hb_events_sent`, `lemma_hb_sent`): the entry-less component at each follower's matching and the shares up to the commit are recorded sends. New invariant clause: a follower's matching is in the leader's shadow log at its term (`leader_ok`), from K row 34 stated in full (`ack_ok`). Trusted: K row 58 (a worker sends its last event as `AppendEntries` under its leader's vote) and boundary row 59 (a cluster commit from an earlier vote lies within the local commit: Raft's election restriction). K5 is retired. Hardened on the way: `lemma_responses_agree_old_self_install` hides the six invariants it only passes through, `lemma_leader_event_facts` rlimit 30 + spinoff (both had tipped when unrelated items were added), and `lemma_acc_agree` hides the invariant parts a follower's accept does not read (it tipped once `leader_ok` grew). GATE GREEN at bb204aca (2026-10-28, rolling on Verus 0.2026.10.18): 6,639 verified / 0 errors, notes 0, trigger choices 0; format, lint, test, drift pass. With O10-14 the AppendEntries path's IOMatch is complete but for the stream's commit (finding row 3, F-O1) |
+
+**O10-13 (branch `openraft-tickets`, 2026-10-26): the follower as S4's ticket + swap, literally.** The user's
+decision after the O10-9/O10-10 review: make openraft exhibit the paper's closing rule rather than the owed
+rule. The reply is recorded where it is sent (the flush report), not at the accept; the accept opens a ticket
+whose group is the segment without its `Send`; the flush report records the `Send`, pulls it back into the
+ticket's group (the swap: a `Send` commutes with everything after it, the spec's network being a set) and
+closes the ticket; every follower step that read the pending entries defers its close to the same flush (its
+outputs wait for that flush anyway: replies on `IOFlushed`, vote requests and replies after `SaveVote`, which
+completes after every earlier log io, K11/K28). Consequences: the certified log is the flushed prefix by
+construction, so `Ready`/`Persisted` marks and `durable_cert` go; the restart resumes from the certified state.
+What was checked before starting (the feasibility table in the session record): no follower step has an output
+that depends on unflushed state and leaves before the corresponding flush; pre-vote traffic reads as
+`CommitInfo{0/0}`, independent of the log. Two findings the analysis produced: (i) a conflict reject's reply
+leaves at once (`when: None`) while earlier appends are pending; it depends on no pending state, but its
+truncation does, so under a crash before those appends flush neither design can certify it (row 41 is then
+unsatisfiable: a hidden exclusion of O10-9, now explicit); (ii) the Engine accepts a vote io as
+`Log(vote, last)` while the host reports `Vote(vote)`, so ticket closes on vote ios must match by vote.
+The leader keeps the immediate rule (its streams send before its own flush); a node has open tickets only as
+a follower or candidate, and by K11/K28 they are all closed by the time it leads -- the close is driven at the
+next step's entry by those rows (the `Persisted` notification lags the flush), not by the notification.
+
+**As built (2026-10-26/27, T1–T4).** One rule for every step, not two regimes: a step opens a ticket that
+names two ios -- `Open.dep`, the io whose flush *certifies* the step (the accepted io, or the last open
+ticket's if that is later, so the dependencies are monotone by construction, `next_dep`), and `Open.rel`,
+the io whose flush *releases* the step's sends (the host's condition on the reply: `IOFlushed{accepted}`
+for the append reply and the echo, `IOFlushed{IOId::new(vote)}` for a vote reply and the stale-snapshot
+refusal, none when the host sends at the step). It records its opener and writes now; its sends when a
+flush report covers `rel` (`Open.sent`: where they were recorded; `None` = still owed). A settle
+(`ghost_settle`, after every ticket operation and at `handle_local_io`) first records the sends of
+*every* open ticket whose `rel` is covered (`tl_release`), then closes, in opening order, the leading
+tickets whose `dep` is covered (`tl_close_first`, the swap: the sends, recorded above later tickets'
+writes, are pulled back into the group); with monotone dependencies that prefix is every closable ticket
+(`lemma_settle_all`). The two ios are distinct for a vote refusal behind unflushed appends: the host
+releases it when the current vote's io is flushed, long before the appends' io certifies its ticket
+(the misalignment the 2026-10-27 review found when both were one field). A leader's eager sends are
+tickets with `rel = None`, released at the step and closed at its own flush. Representation: `gs.tl: TLog { hist,
+book, opens, open }` (`coupling/tickets.rs`); `glog()` is the *sequential view* `view(tl)` (the certified log,
+then every open group as if closed, owed sends included), which replays to the raw state (`tl_ok`), so every
+Couple clause and every step lemma that computes a log as a value is unchanged; `gcert()` = `cert(tl)` is
+what the refinement, the composition and a restart read; `raw_recorded(tl, m)` is the honest IOMatch
+fact (a `Send` of `m` in the raw history). The builders' values are read back as groups by `tl_extend`
+(one ticket per segment; `layer_ok` now carries `seq_disc ∧ canonical`, writes before sends, which
+`lemma_segment` threads through the ~15 recursive constructions as O10-9's `certs_ok` did). `Ready`/
+`Persisted` marks, `certs.rs`, `marks.rs` and the 36 `mark_ready` sites are gone; the restart
+(`restart_cert`) settles the crashed ghost log up to the io the host finds durable and resumes from its
+certified log, under the explicit row "every message the crashed incarnation sent is in that log"
+(finding (i)); the leader's lossy window is the same row. Residual early record: the snapshot-install reply
+(`Condition::Snapshot`, a cursor the ticket's io does not express) is recorded at the step. The vote reply's
+deferral lives in host code (`port_prelude.rs`), so its `rel` (`IOId::new(vote)`) states the host's rule.
+
+| Step | Content |
+|---|---|
+| T1 library (DONE a61c10e0) | `ghost_log_tickets_bridge`: open a group without closing (`ticket_open_group`: opener + sets recorded under a fresh ticket, the label and the owed sends kept by the caller), `ticket_add_sends` (record sends into an open ticket), `ticket_close_group` (close when every earlier ticket is closed: `lemma_path_ok_append`, no re-validation), `ticket_extend_open` (a closed sequential suffix recorded as open tickets, one per segment: what lets the follower builders stay), the raw view `effs_of` and its replay, `ticket_settle_upto` (close the open tickets with dependency ≤ n in order) |
+| T2 port representation (DONE, as built above) | `gs.log: TLog { hist, book }` + `open: Map<Ticket, Open { dep: u64, label, pre: LState, opener, sets, sends }>`; `glog()` = the raw entries (Couple), `gcert()` = `cert_log(hist)` (refinement, composition); `log_ok` = `ticket_ok ∧ open_ok` (every open ticket's group holds from the raw state at its opener, the opens are in dependency order, the certified groups are exactly the tickets whose io flushed) |
+| T3 follower append (IOMatch clauses `reply_bound`/`reply_bound_when`/`released` written; the queue-time owed claim and the flush-time recorded claim are linked only through the host's `IOFlushed` rule, see T4) | `ghost_accept_comps` records k open tickets (opener + sets, dependency = the accepted io); `handle_local_io(io)` records each released reply's `Send`, closes the tickets with dependency ≤ io in order, and binds the queued `Respond` to the recorded `Send` (IOMatch at the send) |
+| T4 (DONE 2026-10-27, 2568a63d) | the `dep`/`rel` split (the 2026-10-27 review's item 3: a vote refusal behind unflushed appends is released on the vote's io, certified with the appends'); dependencies monotone by construction (`next_dep`) with `io_le` transitivity (`lemma_io_le_trans`), so a settle closes every closable ticket (`lemma_settle_all`) and `settled` holds after every operation; `released` at `handle_local_io` (every ticket whose release io is covered has its sends raw-recorded), `reply_bound` on `handle_vote_req`, `bounds_kept` across operations (`tick_post`), `try_flush`'s cursor clause. The queue-to-send binding (review item 2) is T7; the vote io id naming, finding (ii), is now harmless for the refusal (its `rel` is the host's io) | heartbeat reply, `LearnCommit`, vote request/reply, snapshot install, the conflict reject: open tickets with dependency = the accepted (or vote) io; closes at the flush report or at the next step's entry by K11/K28 |
+| T5 restart (DONE as built: `restart_cert`, the explicit row for finding (i)) | `restart_ok(k)` with k = the certified state (`certified_from`); marks and certificates removed; finding (i) recorded as a row |
+| T6 | gate (pending), coupling.md §3b/§4 restated (done 2026-10-26), S4 note revised (below) |
+| T7b batch message map (DONE 2026-10-28, branch `openraft-t2`; the second review's item 4, one message -> k spec receives as an explicit proposition) | `recvs_of` (library `ghost_log_bind`: the messages of a log's `Recv` records in order, with push/concat lemmas) and, in follow.rs, `batch_map(u, v, seg, t0)` (the request's spec components past `t0`, or the one empty component), `step_down_recv`, `ae_recvs(u, v, seg, s0, r)` (the step's receives by the stream outcome: refusal on a lower vote = the first component; conflict = step-down (if the term rose) + first component; accept = step-down + batch map); `lemma_recvs_of_segment` (a segment adds its opener's receive only), `lemma_batch_map` (the components log adds exactly the batch map); ensured by `ghost_reject`, `ghost_ae_low_vote`, `ghost_ae_conflict`, `ghost_ae_vote`, `ghost_accept_comps`, `ghost_ae_accept`, `append_entries` (against `stream_of(r)`) and `handle_append_entries` (against the queued reply's value); coupling.md §2 "The spec steps" |
+| T7 queue binding (DONE 2026-10-27, branch `openraft-t2`; the second review's items 1 and 2) | **The reply binding is an invariant, and it reaches the host's send point.** `Engine::resp_ok` (view.rs) is a clause of `inv_g1`: every `Respond` in `output.commands` and every reply waiting in `pending_responds.on_log_io` is bound under its condition (`resp_ok_at(tl, universe, constants, commands, pending)`, opaque over its explicit arguments so that a step which keeps them keeps the clause by equality and the quantifiers stay out of every step's context -- open, they pushed `ghost_vote_req` and `lemma_campaign_coupled` over rlimit 200; `resp_bound`: an AppendEntries reply is `reply_bound_when` of `ae_reply_view` at some vote, a vote reply of `vote_resp_view`; snapshot and initialize replies are outside the binding). It is kept by every step through `out_frame` (now over message commands *and* replies, with the pending queue unchanged) or `out_frame_but_last` (the three functions that queue a reply: `handle_append_entries`, `handle_install_full_snapshot`, `accept_vote`, whose contracts name the reply they queued last; `Respond::new`'s variant is stated by the trait `RespondOf`, trusted on the one-line `From` dispatch), and transported across the ticket operations by `raw_grows ∧ bounds_kept`, which every ghost operation now ensures (`lemma_tick_grows`, `lemma_moved_same/trans`). The host's queue code got its contracts: `postpone_command` (a reply on `IOFlushed{io}` joins `on_log_io` with that io), `pop_if_satisfied` (the front reply leaves only once the actual cursor is at or above its io; closure contract on `into_respond`), `lemma_resp_ok_postpone/pop` (the invariant across the move). `theorem_respond_release` is the statement at the send: under `inv` and `quiet` (every ticket operation's postcondition, `settled_now ∧ released_now`), a pending reply whose io the flushed cursor covers is a message in the raw history -- `lemma_bound_released` turns "bound on a flushed io" into `raw_recorded`. The host loop that calls `pop_if_satisfied` and sends (`RaftCore::send_satisfied_responds`) is not ported; the theorem is what it would discharge at each pop. GATE GREEN at eb1fe3e9 (2026-10-28, `scripts/ci_local.sh --report`): rolling 6,625 verified / 0 errors, notes 0, trigger choices 0 (869s); test, drift, format, lint pass (format/lint and drift on re-runs: the first run's cargo targets were corrupted by the parallel DPOR-checker builds, and the scratch toolchain lacked rustfmt/clippy). The rolling shim is Verus 0.2026.10.18 now: the 2026-10-27 reboot wiped `/tmp` (the Verus installs) and the 10.12 rolling release is gone from GitHub; 10.26 drops vstd's `into_iter_remaining`, which the kad port uses, so 10.18 is the newest the crate compiles on; two RaftOR lemmas needed `rlimit(30)` on it (eb1fe3e9) and `Arc::clone`'s shim rustc 1.99's `AllocatorClone` bound |
+
+**S4 note, revised for O10-13 (2026-10-26; the tex is the user's).** What S4 should say, from the four cases and
+the two openraft branches: (1) *Two moments, two ios.* A step records its opener and writes when it runs, and its sends when the host
+sends them: a ticket names the io whose flush *releases* its sends (`rel`, the host's reply condition) and the
+io whose flush *certifies* it (`dep`, the accepted io; monotone in opening order). A flush report records the
+sends of every ticket whose `rel` it covers and closes, in opening order, every ticket whose `dep` it covers,
+pulling the recorded sends back into the group (the swap rule: a `Send` commutes with every effect recorded after the group's writes; proved once, in
+the library, `ticket_close_group` under `swap_ok`). Steps that read the pending writes are later tickets and
+close at the same flush, in opening order, so no ticket is re-validated: insertion is an append. openraft's
+follower append is the instance (one message, k entries, k tickets, k replies owed; one physical reply, the
+last). (2) *The certified log is the durable prefix by construction*, so persistence needs no marks and no
+separate certificate: a restart settles the crashed history up to the io the store holds and resumes from its
+certified log, under one explicit row -- every message the crashed node sent is certified -- whose failures are
+exactly the lossy windows the early-certification reading had to exclude by hand. (3) *Early certification with
+owed effects is the other reading of the same code* (branch `openraft-reflex`, O10-9/O10-10): close at the
+accept, record the reply early, bind it at the flush, and certify every step's end with a `Ready` mark. Both
+readings share the step lemmas (the sequential view `view(tl)` is the early-certified log); the difference is
+where the `Send` sits and what a crash falls back to. The ticket reading is literal S4; the other needs the
+fourth clause (certificates) the paper's three do not state. (4) *What the three clauses leave implicit*: the
+host rows that bind an owed send to its ticket's io (`IOFlushed`, K3/K4/K11, row 41), the residual early
+record of a reply held for a cursor the ticket's io does not express (the snapshot install), and that the
+composition reads the certified logs of the final incarnations.
+
+**Risks (O10-9, resolved).** The `Ready` number is a ghost counter in accept order, not the io id (which is not a number); the restart proof was rewritten around the certificate (the 'prefix of a coupled log is coupled' lemma became a host clause against the certificate's log, the same trust as before, stated in spec terms). **Open after O10-9.** The io numbering reaches a flushed vote io only when the Engine accepted it under the same id (`IOId::Vote`), which `elect` does and a step-down does not; the per-step `Ready` marks make every step end a certificate, which is the paper's closing point (S4), at the price of two marks where a `RaftCore` method wraps an Engine entry point.
+
+**Risks (O10-5, kept for the record).** The `at`-ordered fold costs more than the closing-order fold (a sorted insertion in a spec
+function; keep `certified` recursive on the history with an insertion step and prove accounting over
+it); rlimits in `close_ok` once re-validation unfolds several groups (keep `revalidated` opaque, one lemma
+per group); the pair lemmas may fail where openraft reads the flushed cursor rather than the accepted log
+(then the spec or the K rows have the gap, which is the kind of finding the line is for).
+
+**Superseded.** The earlier plan A (durability at the flush as a follower `LFlush`, the action closed at
+the accept) and plan B (in-flight send tokens) are both subsumed: the action stays atomic in the spec and
+closes at the flush, and the reply's `Send` is recorded when the host sends it.
+
+## 0. Claims and the structure of the artifacts
+
+**What the case study is for.**
+1. **One abstract spec, a second implementation by other authors.** openraft gets its own copy of the Raft spec,
+   safety proof and method layer (`src/protocol/RaftOR/`, user's decision 2026-10-05), widened for what openraft
+   does; raft-rs's spec in `src/protocol/Raft/` stays frozen, so its finished proof is never disturbed. A
+   spec-to-spec theorem (O9) then shows that every step of the raft-rs spec is a step of the widened spec. By
+   transitivity raft-rs refines the widened spec too, and the paper can still say that one abstract spec is
+   refined by two independent implementations: its answer to "was the spec tailored to the code?". O9 is also
+   the abstraction check: an openraft-shaped tightening would make it fail.
+2. **A bug story in live code.** openraft received a run of safety fixes in 2026, mostly reported by outside
+   users: #1802 (commit without a quorum, latent since 2023 in every release up to 0.9.24), #1808, #1795,
+   `cecb5de8d`, #1892, #2118; #2116 is still open (`../case-studies/survey/round7/consensus.md`, openraft
+   section). Its core changed by about half since July 2026.
+3. **Production use.** Databend's meta service (openraft `=0.10.0-alpha.29`), RobustMQ (0.9.24), hiqlite and
+   Rauthy (0.9.25), CnosDB (0.9.18, dormant). All of them run the **adv** leader-id mode.
+
+**Target claim**, two parts, as for raft-rs:
+
+```
+③c:     [the port of openraft's Engine and its protocol modules] refines RaftOR, the widened copy of the Raft
+        spec (§2); N nodes under any causal schedule satisfy its safety invariant   ← full-strength proof
+spec:   the raft-rs spec refines RaftOR (O9), so raft-rs's existing result carries over to RaftOR
+bridge: port fidelity (diff-1 ledger + differential testing, including openraft's own engine tests)
+```
+
+**Shape.** openraft separates an `Engine` (synchronous, sans-IO, `step(event) → Vec<Command>`) from an async
+`RaftCore` runtime that executes the commands. The Engine is the verified region; the runtime is the host, as
+raft-rs's caller is. Two complications that raft-rs did not have:
+- About 380 lines of protocol decisions sit in `core/raft_core.rs` (follower commit adoption at `:1689`,
+  `handle_tick_election`, read admission, membership-change admission, `does_vote_match`, 13 direct writes to
+  `engine.state`). They must be lifted into the verified region.
+- AppendEntries contents are not built in the Engine. `Command::Replicate` carries only a `LogIdRange`; the
+  async replication task (1,372 lines) reads the entries from the log store and sends them. E1 must therefore
+  be stated at that task; for the first cut it is a host contract (K5, user's decision 2026-10-05).
+
+**Sources, pinned.**
+
+| Source | Version | Use |
+|---|---|---|
+| openraft | `main` at `49488dd5` (2026-10-04, `v0.10.0-alpha.36-6`), pinned exactly | the verification target (O1–O6) |
+| quorum-set | 0.2.0 (2026-09-03; `Cargo.toml:40`; newest release) | holds `VecProgress` and the quorum sets since 2026-09; part of the verified region |
+| openraft | 0.9.24 (and 0.9.25) | bug re-injection only (O7): 0.9.24 still has #1802 and #1808 |
+| Our Raft spec, safety proof and method layer | `src/protocol/Raft/` (22.9K lines incl. the proof) | frozen for raft-rs; copied to `src/protocol/RaftOR/` in O0, and the copy is widened |
+
+Why `main` and not 0.9.25: it is what the largest user is closest to (Databend runs alpha.29, 54 core commits
+behind), and it is where the 2026 bugs were fixed and where new code lands (Pre-Vote 2026-06, joint quorum as
+`Vec<BTreeSet>` 2026-06, read queue 2026-08, single-step `append_membership` 2026-08, `quorum-set` 2026-09).
+Core churn is falling (35 commits in July, 18 in August, 9 in September); the exact pin removes it from the
+proof. 0.9.25 is the fallback if `main` becomes unstable.
+
+**Size of the verified region** (non-blank, non-comment code lines; `*_test.rs`, `tests/`, `testing.rs` and
+`#[cfg(test)]` items excluded):
+
+| Part | Lines |
+|---|---|
+| Protocol modules: `engine` 3,123, `raft_state` 1,034, `vote` 744, `progress` 533, `membership` 485, `proposer` 308, `log_id` 300, `entry` 337, `utime` 134, `node` 83, `change_members` 81, `log_id_range` 43, `quorum` 3 | 7,208 |
+| `quorum-set` 0.2.0, the part openraft uses (`progress/`, `quorum/`, lib) | 700 |
+| `raft_core.rs` protocol slice (the decisions listed above) | 378 |
+| Read queue (`core/linearizable_read`, `raft/linearizable_read`) | 457 |
+| **Verified region** | **≈ 8.7K** (raft-rs: 7.3K) |
+| Boundary types named by the core (`type_config`, messages, errors, config, storage traits, replication types), as shims | ≈ 1.5K of 2.7K |
+
+Without a cut, the import closure of `engine/` is the whole crate (21.9K lines), because `raft_core` pulls in
+the runtime, replication, storage, metrics and network.
+
+## 1. Progress
+
+| Phase | Content | Status |
+|---|---|---|
+| O0 | Copy the spec, safety proof and method layer to `src/protocol/RaftOR/`; widen the copy for the first cut (S2–S8, including persistence, restart and leader restore); safety proof of the copy | **Copy done 2026-10-05**: `src/protocol/RaftOR/` = `src/protocol/Raft/` with its crate paths rewritten (216 references), `raft_transpile.toml` left out; verifies unchanged on the pinned Verus (441 items, 0 errors, 0 trigger notes, 1 min 38 s). Widening: **S2–S7 and S8-1 done 2026-10-05** (`../spec/openraft-spec.md` §1; S6 = the accepted prefix, a new state field, invariant and commit range; S7 = the read index as a parameter, prefix acknowledgements; S8-1 = the durable and sent prefixes, `LFlush`, the self-count rule and the three invariants a lossy resume needs). **S8-2 done 2026-10-05**: `LRestart` (a crash keeps the durable prefix and the saved committed index; a leader resumes under `sent_len <= durable_len`), the ghost term log redefined as the leader's published prefix, `ResponsesAgree` on the durable prefix, the abstraction on the ghost committed log; T1 (no append or snapshot to oneself) in the packet invariants: the copy's one tightening, accepted by the user 2026-10-06 (O9 shows raft-rs never takes the self-addressed step); K13 (the saved committed index) recorded as boundary row K13 (user decision 2026-10-06). **O0 complete**: 530 items, 0 errors, 0 trigger notes on the pinned and the rolling release |
+| O1 | Port compiles in-crate, verbatim (A1 analogue) | **Done 2026-10-05** (`port-audit.md`). O1a: the tier, quorum-set, the boundary types and the runtime-trait crate seeded from the pinned sources into `src/ports/openraft/`; O1b: the protocol decisions of `raft_core.rs` (23 items, 742 original lines: commit adoption, election timing, read admission, membership-change admission, vote matching, local I/O and state-machine results, plus the leader-handler and write helpers they call) lifted by name into the carrier `core/protocol.rs`, with the read queue seeded. 186 seeded files, 24,021 original lines, 92.2% verbatim; 26 port-own files; the whole port is regenerated by `scripts/port_seed_openraft.py --force`; `verus --no-verify` builds the crate with 0 errors |
+| O2 | Inside `verus!`, exec obligations discharged (A2 analogue) | **Done 2026-10-06: the whole region, the lifted carrier included, is inside `verus!` and verifies — 708 items, 0 errors, 0 trigger notes on the pinned and the rolling Verus** (`port-audit.md` §8 the region and the Verus limitations, §9 the obligation inventory and how each kind was discharged; the trusted base of O2 is listed at the end of §9.1; step 4 = TO3, the handler borrow rewrite, §9.2: handler methods are associated functions over the Engine's fields, so that Engine-level facts can enter the handlers in O3/O4; step 5 = the carrier inside `verus!`, §9.3: its host bookkeeping (read queue, responder queue, runtime flags, stats) opaque with trusted operations; 81.3% verbatim) |
+| O3 | Panic-freedom and the core's structural invariants (A5 analogue) | **Done 2026-10-07 (merged from `openraft-o3`)**: 724 verified, 0 errors on pinned and rolling, no auto-chosen triggers. Every routed panic site is discharged; `Engine::wf` is required at every entry point and preserved along the election and leader-establishment paths; protocol-level facts inside the handlers are 27 numbered boundary rows (B/K/S, `port-audit.md` §10.2), to be discharged by O4. The remaining entry points' `ensures self.wf()` moves to O4 by the user's decision (O4's per-step proof of the coupling invariant includes it) |
+| O4 | Instrumentation and coupling: the ghost log, views, E1; every action closes (A3 analogue) | **In progress (started 2026-10-07)**: design `coupling.md` (ghost state on `RaftState`, the shadow log for the entries the Engine does not hold, `enc` terms, the grant record, E1 on commands, two committed indexes, certificates; steps O4-1…O4-7, about five weeks); also takes over from O3 `ensures self.wf()` on the non-election entry points and the 27 boundary rows. **O4-1 done 2026-10-07** (scaffolding: `src/ports/openraft/coupling/`, the base case `ghost_init`, the diff-2 lint for openraft; 742 verified, `coupling.md` §8). **O4-2 done 2026-10-07**: the election path end to end (campaign, vote request and response, Pre-Vote, establishment with the blank entry; 790 verified; boundary rows 30/31 and pending rows 2–5 open, `coupling.md` §9–§10); new step O4-Q (`VecProgress`'s quorum soundness) before O4-3. **O4-Q's election half done 2026-10-07**: `VecProgress`'s invariant is proved (update, construction) and carried by the candidate; the tally's `true` answer is the spec's majority, so boundary row 30 shrinks to the static-voters gate (815 verified); the leader's half goes with the commit rule in O4-3 **O4 done 2026-10-08** (exit reached: every Engine entry point and carrier method requires and ensures `inv`; the read path S7 coupled end to end, O4-7 R1–R4; snapshots and purge O4-5; restart and leader restore O4-6; 962 verified pinned and rolling). Open rows: K rows 28–50 (host contracts), B rows 37–40, 47, 51 and the snapshot cursor row, F-O2 (witnessed), F-O3 (candidate, K row 49). |
+| O5 | Composition: N node certificates + a causal schedule ⇒ safety (A4 analogue) | **Done 2026-10-08** (`src/ports/openraft/compose_bridge.rs`): `lemma_node_cert` (an Engine holding `inv` certifies its ghost log, the constants the cluster's: the static universe as the index space, the initial configuration a non-empty subset of it (O8-4; all of it before membership changes), the rank as the index); `theorem_openraft_safety` (N such Engines over one universe, any causal schedule ⇒ `RaftSafetyInvariant` after every step, from RaftOR's `theorem_compose_safety`); `theorem_openraft_read_output` (every read the leader answers names a ready read of the cluster with that context and index, linearizable: raft-rs A13 F2's local half), with `ghost_read_answer` leaving the witness segment (`local_read_seg`) and the witness surviving growth. 974 verified pinned and rolling. |
+| O6 | Fidelity and cost: differential testing, benchmarks, a runtime running the verified Engine | **First item done 2026-10-07**: openraft's own unit tests run against the port (`scripts/openraft_tests/run.sh`): of the 411 tests of the verified region, 343 run, 336 pass, 7 fail by design (they expect a run-time check the port proves instead), 68 cannot run (other type configurations, removed generic APIs, async runtime; `port-audit.md` §11). **Differential harness and cost done 2026-10-09** (`scripts/bench/openraft/diff/`, `port-audit.md` §12): one simulated cluster compiled against the pinned original and the port, at the boundary `RaftCore` calls; 224/224 runs byte-identical (3 and 5 nodes, drops, partitions, crash-restart, pre-vote, reads, external commands, transfer leader, snapshots with purge, transmission, install and restart); the port's protocol code costs 0.97–1.07 of the original's in the simulation and 0.90–0.99 on openraft's `leader_append_entries` benchmark. Not covered: membership changes, the lossy crash, the lifted request builder beyond its completion rule (§12.2). **Runtime host done 2026-10-09** (`scripts/bench/openraft/fork/`, `port-audit.md` §13): a fork of the pinned workspace whose `openraft` crate is openraft's runtime (`RaftCore`, replication, heartbeats, state-machine worker, storage helper, `Raft` API) over the verified port mounted verbatim (runtime monomorphized to `C`, 81 adapter edits at changed call sites); it runs openraft's `benchmarks/minimal` workload at 0.96–1.08 of the original's end-to-end throughput. Not done: openraft's integration tests on the fork (option B: memstore and the tests need the same monomorphization) |
+| O7 | Bug re-injection: the 2026 bugs put back, each flagged by a named obligation | **Dropped (user, 2026-10-09)**: the line found new defects instead (F-O1 flagged by the verifier, F-O2 witnessed, F-O3 at K row 49), which is the stronger evidence; the table in §4 stays as a record of what each would hit |
+| O8 | Membership changes: S9 (configuration as a function of the log), the gate lifted | **Started 2026-10-09** (§4 O8; K8 deferred, F-O4 witnessed after the verifier flags it): 8–11 weeks; motivated by candidate F-O4 (`change_membership` without the own-term barrier from a joint parent). O8-0, O8-1, O8-2 done 2026-10-09 (RaftOR with S9 verifies, 674 items, pinned and rolling); O8-3 and O8-4 done 2026-10-10 (coupling.md §2.13; F-O4 flagged at finding row 4; the harness's membership mixes 288/288 identical): O8-3a (a `SetConfig` entry applies unchecked, legality an invariant; `../spec/openraft-spec.md` S9 §4d) and O8-3a' (the knowledge rule at commit only, `EagerCommitted`; S9 §4e) done 2026-10-09, 705 items; O8-3b (the port's views and `mem_ok` under the gate; `coupling.md` §2.13) and O8-3c (quorums of the effective membership, boundary row 30 retired; no generic proof reads the gate) done 2026-10-09, whole crate 4238; O8-3d parts 1–2 done 2026-10-10 (the follower's accept, the snapshot install and the restart take configuration entries; `gate_log`'s no-change clause dropped; `coupling.md` §2.13); S9 §4f 2026-10-10 (the known-committed configuration entry, openraft's committed membership, as spec state; its invariant and the port's recordings; whole crate 4287); next O8-3d part 3 (the leader's batch, boundary row 33, F-O4's finding row) |
+| O9 | Spec subsumption: every step of the raft-rs spec is a step of RaftOR (`raft-rs spec ⊑ RaftOR`) | **Done 2026-10-10** (`src/protocol/RaftOR/subsumption/`, `../spec/openraft-spec.md` §3): `theorem_subsumption` lifts every prefix of a clean raft-rs behavior to a valid RaftOR behavior ending in relation with its last state, `theorem_subsumption_safety` RaftOR's safety invariant at the lift; the state map keeps every raft-rs field and chooses RaftOR's four history variables along the way, `conf_eager = false`; each raft-rs step is one RaftOR step after an optional `LFlush`; the one hypothesis is T1 on the behavior (`clean_step`: no step addresses its own node). One non-widening found and reworked: `LStepAside` reset a follower's accepted prefix (S6 revised). 126 items, whole crate 4,422 on the pinned Verus, no trigger notes |
+
+Planning done 2026-10-05 (this file); O0's copy and O1 landed the same day.
+
+## 2. The spec: what openraft needs
+
+Our spec admits most of openraft through views, as raft-rs needed V1–V5. Mapping of Engine entry points to
+`LNextAtomic` (27 branches):
+
+| openraft | Spec action | Status |
+|---|---|---|
+| `do_elect` | `LTimeout` | adv: widen (a term jump, below) |
+| `pre_elect`, pre-vote request/response | zero-component messages; a refusal carrying a higher vote reads as `LShareCommit` with commit 0/0, the receiver takes `LStepDown` | view (raft-rs A7's device; B26 does not arise, no commit is attached) |
+| `handle_vote_req` | `LGrantVote` / `LRejectVote` | view: `voted_for` becomes a ghost "granted at this term" record, because openraft's `vote` field is also overwritten by AppendEntries and adopted responses. Lease refusals fit `LRejectVote`, which is unguarded (B1) |
+| `handle_vote_resp` | `LReceiveVoteGranted` / `LStepDown` | view |
+| `establish_leader` | `LBecomeLeader` + `LClientRequest` (the blank entry) | as is |
+| `leader_append_entries` | k × `LClientRequest` | as is |
+| `handle_append_entries` + follower commit adoption | `LFollowerAppendEntries` (BR1/BR2), `LRejectAppendEntries` | widen ×3 (below) |
+| heartbeat (no entries, carries committed) | `LSendAppendEntries` / `LFollowerAppendEntries` with no entry | as is, apart from commit adoption |
+| `update_matching`, `try_commit_quorum_accepted`, `update_conflicting` | `LHandleAppendResponse`, `LAdvanceCommitIndex`, `LHandleAppendReject` | as is; the leader counts its own match only up to flushed entries, which is stricter |
+| `install_full_snapshot` | `LInstallSnapshot` | widen: the reply's match may be any value in [index, commit'] |
+| purge, trigger snapshot | none (the ghost log view of raft-rs A10) | view |
+| `change_membership`, `append_membership`, `add_learner` | `LProposeConfChange` | outside the first cut (O8); a learner-only entry reads as a no-change entry |
+| `refresh_server_state` | `LStepAside` | as is |
+| `transfer_leader` | zero-component message + `LTimeout` | view; `elect_by_leadership_transfer` skips the voter check (K10) |
+| reads (`get_read_log_id`, `handle_get_linearizer`, read queue) | `LReadRequest`, `LReadRecvAck`, `LReadAnswer` | widen (below) |
+| `initialize` | `LLoadConfig` | view: entry 0 (the initial membership at `(0, initializer)`) is dropped from the view; exactly one node initializes (K2) |
+| `startup` | `LRestart` (S8): the durable vote and log prefix survive; a node whose durable vote names it as committed leader may resume as leader only if its durable log holds every entry it sent under that leader id | widen (S8), in the first cut; K7 |
+
+**Leader identity.** In **std** mode a `LeaderId (T, N)` is compared by term, and two ids of the same term and
+different nodes are incomparable; the committed leader id is the term. In **adv** mode (the default, and what
+every user runs) `(T, N)` is ordered lexicographically, and the committed leader id is `(T, N)`. adv allows
+several leaders per term (`(T,1)` then `(T,2)`), but at most one per `(T, N)`. With a static universe (the
+analogue of B34), `enc(T, N) = T·|U| + rank(N)` is an order embedding: the vote order, the LogId order,
+`candidate_log_ok` and the commit check all become plain integer terms. **adv is standard Raft over ballots**,
+ElectionSafety per committed leader id is our ElectionSafety on `enc` terms, and nothing in the proof that ranks
+by term breaks. This corrects `../case-studies/survey/openraft.md` §4, which said ElectionSafety does not
+transfer to adv mode. The one gap: `elect` jumps from `enc(T, M)` to `enc(T+1, self)`, so `LTimeout` must
+accept any higher term, not only `current_term + 1`. std mode is then a different view function on the same
+spec.
+
+**Spec changes, by cost** (weeks of proof on the ~17K-line safety proof):
+
+| # | Change | Why openraft needs it | raft-rs spec step still admitted (O9)? | Proof touched | Cost | In |
+|---|---|---|---|---|---|---|
+| S1 | Views only: std ghost vote, adv `enc`, Pre-Vote, transfer, blank entry, purge, initialization entry | — | — | none | 0 | O4 |
+| S2 | `LTimeout` to any higher term | adv's term jump | yes (special case) | 19 uses of `current_term + 1` in the term/vote induction and message invariants | 3–5 days | O0 |
+| S3 | A rejection may truncate at ≥ commit and echo `read_ctx` | the follower truncates at `prev` on a conflict; a conflicting heartbeat still acks the read clock | yes | ResponsesAgree, LeaderSelfAgrees | ~1 week | O0 |
+| S4 | `prev < commit` counts as matching, the reply carries the segment end | `has_log_id` treats a prev below committed as present | yes | the H4 argument, `truncate_ok` | ~1 week | O0 |
+| S5 | Snapshot reply match in [index, commit'] | the reply is `{vote}`, the leader records match = snapshot index | yes | `SnapshotPrefixOk` arms | 2–3 days | O0 |
+| S6 | A per-node `accepted` prefix: the part of the log acknowledged to the current-term leader, reset on a term change; invariant `log.take(accepted) == term_log[current_term].take(accepted)`; a follower may commit up to it | under pipelining or a heartbeat at an old match, the follower adopts a commit beyond what this request carried, which `LLearnCommit` cannot absorb | yes (raft-rs's accepted = its matched prefix) | AcceptedAgrees, feeding into SCP | 1.5–2 weeks | O0 |
+| S7 | Reads: `LReadRequest` takes any index in [commit, len] whose entry has the current term; answers are local only; `read_ctx` becomes a sequence number with prefix acks | the read index is `max(blank entry, committed)` and can be uncommitted; no `committed_at_current_term` guard; no ReadIndexResp; one ack covers every read queued before it | yes | ReadsBlocked, ReadyReadsOk, `ack_ok` | 1.5–2 weeks | O0 |
+| S8 | Persistence, restart and leader restore in the spec (§2.1): a durable vote and durable log prefix per node, `LRestart` that keeps only the durable state, resume-as-leader guarded by "the durable log holds every entry sent under this leader id", `replicator_set` counting the leader only up to its durable index | **the leader replicates unflushed entries by design**, which breaks B45's premise; and leader restore is on by default | yes (raft-rs: durable = everything, restart = `LStepAside`) | `replicator_set`, `term_commit_quorum`, commit transfer / ARVote, SCP, plus restart arms in every induction | 3–4 weeks | O0 |
+| S9 | Membership as a function of the log: a node's quorum configuration is the fold of its log to the last or second-to-last configuration entry, with at most one uncommitted | openraft's configuration takes effect on append and reverts on truncation; it commits a leave-joint entry under the new quorum before applying it and elects under uncommitted configurations; no view bridges this to raft-rs's apply-time rule | yes (raft-rs is the "second-to-last" case) | A9's chain and both certificate maps, ConfCommitted, L1/L2, the three-case `lemma_commit_transfer`, the read-side `ack_ok`; plus a shared-constituent lemma for the single-step path | 5–8 weeks | O8 |
+
+**The rule for changes.** All of them are made in the copy, `src/protocol/RaftOR/`; `src/protocol/Raft/` is not
+edited. Every change must be a widening of the raft-rs spec, which O9 checks once for all of them: if a change
+cannot be shown to admit the raft-rs step it replaces, it is an openraft-shaped tightening and is reworked. Each
+change is recorded with its reason in a new `../spec/openraft-spec.md`, in the style of `../spec/raft-spec.md`.
+
+### 2.1 S8 in detail: persistence, restart and leader restore
+
+**Why it is in the first cut** (user, 2026-10-05). openraft has two departures that are each reasonable alone:
+the replication task sends entries that are submitted but not yet flushed (`replication/stream_state.rs`,
+`get_log_id_range` reads `io_submitted`), and a node whose durable vote names it as committed leader restarts as
+leader under the **same** leader id (`engine/engine_impl.rs:187`, `enable_leader_restore` defaults to true,
+`config/config.rs:674`). Together they suggest a scenario, read in the code and **not witnessed**:
+
+1. leader `(T, N)` writes entry 10 = X, sends it before the flush, and two followers persist it;
+2. the leader crashes and loses X; it restarts as leader `(T, N)` with a log ending at 9;
+3. it writes a new entry 10 = Y, whose log id `((T, N), 10)` equals X's;
+4. a follower holding X sees the same log id, keeps X and reports a match at 10;
+5. the leader commits index 10 on a quorum: Y on the leader, X on the followers.
+
+Raft's Log Matching rests on "one log id, one entry", which this breaks. openraft's own documentation warns
+about restore only for a stale state machine (`config.rs:565-580`); a search of its issues (13 hits for leader
+restore) found no report of this scenario.
+
+**How the spec models it.** A spec that admitted unconditional restore would not be safe, so the spec states the
+safe general rule and lets the code try to meet it:
+- per node, a durable vote and a durable log prefix; storage actions move the durable prefix forward (and
+  truncate it with the log); a granted vote is durable when the grant is sent (K11 carries this to the code);
+- sends may carry entries beyond the durable prefix (openraft's design, a widening);
+- `LRestart(n)`: the node keeps its durable vote and durable log prefix, and its persisted committed index if any;
+  it resumes as leader **only if** its durable log holds every entry it sent under its current leader id (a ghost
+  record of the longest prefix sent); otherwise it restarts as a follower, which is raft-rs's `LStepAside` case;
+- the leader counts itself in a commit quorum only up to its durable index (openraft already does this).
+
+**What we expect.** At `startup`, the code restores without any check of what was sent. The coupling must prove
+the resume guard, and on the reading above it cannot: the verifier should flag the restore path, and only then is
+a witness written on upstream (the raft-rs rule, §4 O3). If the guard turns out provable (a protection we did not
+see), the restore path is verified and the lead is closed. Either outcome is reported.
+
+## 3. Scope of the first cut, and the boundary rows
+
+**Gate for O1–O7** (configuration and API, not code edits, as raft-rs's gate):
+- adv mode, one concrete type config (NodeId = Term = u64, Node = (), Batch = Vec, opaque payload);
+- static voters from initialization; learner-only membership entries allowed; voter changes outside (S9);
+- `enable_leader_restore` at its default (on, inside the gate; §2.1); `allow_log_reversion = false`, no
+  `loosen-follower-log-revert`;
+- LeaseRead outside (clock); ReadIndex-style linearizable reads inside;
+- Pre-Vote, transfer leader, snapshots and purge inside.
+
+**Boundary rows** (initial list; each becomes either a run-time check at the verified entry points or a stated
+host contract, as raft-rs's B rows):
+
+| Row | Content | Kind |
+|---|---|---|
+| K1 | Static universe: all node ids belong to the initial membership (rank space for `enc`) | caller contract (B34's analogue) |
+| K2 | Exactly one node calls `initialize` | caller contract |
+| K3 | Command executor: a completion is reported only after the IO is durable (the flushed cursor is coupled to the spec's durable prefix, S8); commands run in order except for postponement on `when`; entries in (applied, upto] stay readable until applied (the open #2116 breaks this last clause) | host contract, until the executor is ported |
+| K4 | `handle_local_io` receives a flush only after the storage callback | host contract |
+| K5 | The replication task (`replication/stream_state.rs`, async) sends, for each request, the leader's vote, a `prev_log_id` immediately before the first entry, exactly the leader's log entries in (prev, last], and a `leader_commit` no larger than the leader's committed index; in pipeline mode it also picks the next range itself from the submitted log id | host contract for the whole first cut (user, 2026-10-05); #1795 lives here, so it stays outside the claim |
+| K6 | The leader's clock is monotonic (read-queue clock progress) | host assumption |
+| K7 | `enable_leader_restore` on (default); restart closes `LRestart` and resume-as-leader must meet its guard (§2.1) | inside the gate since 2026-10-05. The **candidate finding** (a restarted leader reissues log ids that followers hold with other payloads) is expected to surface as an unprovable obligation at `startup` |
+| K8 | `allow_log_reversion = false` | gate |
+| K9 | LeaseRead out of scope | permanent (as raft-rs's B33) |
+| K10 | A transfer-induced election checks voter status | to decide in O4 |
+| K11 | SaveVote finishes before the next command runs (`vote_handler/mod.rs:215-222` states this assumption but nothing enforces it); with S8 this is what makes a sent grant durable | host contract, a candidate for a run-time check |
+| K13 | The saved committed index a node restarts with covers every superseded configuration entry of its durable log (`LRestart`'s `superseded_conf_committed`), and a resuming leader's saved committed index is its current one. openraft reads its committed and effective membership off the last two membership entries of the log at startup, whichever its saved committed index says; `save_committed` is optional, so a host that does not save it (or whose save lags) has no restart step in the model until it raises the saved index to that entry (which is committed: `ConfCommitted`) | host contract (user decision 2026-10-06: recorded as a boundary row, `LRestart` unchanged; the alternative, a restart configuration read off the durable log itself, stays open for O8) |
+
+## 4. Phases
+
+The order is spec work in parallel with porting, then the "foundation" (exec obligations and panic-freedom),
+then the ghost log and refinement, then composition, fidelity and the bug experiments.
+
+```
+O0 copy + widen RaftOR (S2–S8) ───────────────────────────────┐
+O1 port compiles ─► O2 exec obligations ─► O3 panic-freedom ─► O4 log + coupling ─► O5 compose ─► O6 fidelity
+                                                                                              └─► O7 re-injection
+O9 raft-rs spec ⊑ RaftOR (after O0; redone after O8)
+O8 gate widening (S9 membership, K8 log reversion) after the first cut
+```
+
+### O0: copy and widen the spec (parallel with O1–O3; 8–10 weeks, the critical path)
+- Copy `src/protocol/Raft/` (spec, `refinement_proof/`, `ghost_log.rs`, `ghost_log_compose.rs`, 22.9K lines) to
+  `src/protocol/RaftOR/`; the copy verifies unchanged before any edit.
+- S2–S7 of §2, then S8 (§2.1). Start with S2 (adv), since the port is monomorphized to adv. S2–S7 are cheaper
+  than first estimated (5–7 weeks), since no raft-rs re-verification follows each change.
+- Exit: RaftOR's safety proof verifies with no `assume`; `../spec/openraft-spec.md` records each change with its
+  reason and states the model-checkability review by inspection (as `../spec/timely-spec.md` did).
+
+### O1: the port compiles (≈ 1 week)
+- Vendor the pinned sources into `src/ports/openraft/` with a fetch script and a lock file, as raft-rs and
+  Timely (`third_party/openraft.lock`, `scripts/fetch_openraft.sh`).
+- Cut at the boundary: the protocol modules verbatim; the 37 boundary files as shims (Timely-style); the
+  ≈ 380 decision lines of `raft_core.rs` lifted into a port-owned file. The lift is a new transformation
+  (**TO1**), because a verbatim `raft_core.rs` drags in the 22K-line closure; it must keep statement order and
+  be diffed against the original line by line.
+- Shims for about ten crates (`tracing`, `validit`, `display_more`, `derive_more`, `anyerror`, `thiserror`,
+  `openraft_macros`, `maplit`, `rand`, `quorum-set` vendored as source). The 33 `#[tracing::instrument]` and
+  63 `#[since]` proc-macro attributes cannot be shimmed by `macro_rules` and are deleted (**TO2**). Six
+  let-chains are rewritten for edition 2021 (T3).
+- Exit: the port builds in-crate; the diff-1 ledger starts.
+
+### O2: exec obligations (1.5–2 weeks)
+- Monomorphize to the one config (T4, forced: Verus rejects the GATs in `RaftTypeConfig`, `Batch<T>` and
+  `Responder<T>`; about 313 signature lines, against raft-rs's 31).
+- `C::now()` (12 sites) becomes an explicit input through an `external_body` clock; the one `rand` site is host.
+- Spec impls for the 8 hand-written `PartialOrd`/`Ord` impls (vote and leader-id orders), as pure additions.
+- 158 iterator chains and 64 closures: T3/T6 where Verus rejects them (`position`, `slice::swap`,
+  `sort_by` in quorum-set); VecDeque, BTreeMap/BTreeSet lookups and `impl Iterator` arguments already verify.
+- **Main risk:** handler structs holding `&'a mut` fields into the Engine (10 structs, 29 fields). The probe
+  compiled the pattern with a by-value receiver; two `&mut self` idioms failed. If this does not yield, a
+  registered transformation (**TO3**) rewrites the handler borrow, keeping the call graph. *Outcome: the
+  fields verified as they are, but no Engine-level fact can cross them; TO3 applied 2026-10-06
+  (`port-audit.md` §9.2), call graph unchanged.*
+- The `unsafe` repr cast in `log_id/std_log_id.rs:17` disappears with the adv monomorphization.
+- Exit: every module of the verified region inside `verus!`, 0 errors on the pinned and rolling Verus.
+
+### O3: panic-freedom and the structural invariants (2–3 weeks)
+- 83 sites in the core (25 `unwrap`, 1 `expect`, 1 `panic!`, 7 `unreachable!`, 4 `assert!`, 45
+  `debug_assert!`) plus about 10 in quorum-set become obligations; `abort` carries `requires false` (A5's
+  rule; `debug_assert` counts as `assert`, since it is a stated invariant the code relies on).
+- The invariants they need are the foundation the refinement proof reuses:
+  - `VecProgress`'s descending order (the #1802 class: a broken order made the scan commit a value two of five
+    voters held);
+  - `IOProgress` monotonicity, accepted ≤ submitted ≤ flushed;
+  - `membership_state`'s committed/effective relation, `leader_log_ids`, `RaftState::validate()` (the 16
+    `validit::less_equal!` checks in 7 `Validate` impls become the type invariants);
+  - the `Valid<T>` wrapper (about 47 writes through `DerefMut`) is reasoned about through its invariant.
+- Rule kept from raft-rs: the verifier flags a site first, a witness on upstream comes after. Flagged sites go
+  into a findings file with the raft-rs format.
+- Exit: 0 trusted panic sites in the verified region, except those listed as host contracts.
+
+### O4: the ghost log and the coupling (3–4 weeks)
+- Ghost operations next to the Engine's statements (pure additions, diff-2, the raft-rs lint).
+- Views: `enc` for leader ids; the ghost grant record for `voted_for`; V1/V2 (role-frozen votes, leader-frozen
+  matches) carried over; the `accepted` prefix (S6); the read queue to `pending_reads` (S7).
+- E1 at the output: messages in `Command::SendVote` / `SendPreVote` / `BroadcastTransferLeader` are covered
+  directly. For `Replicate`, E1 is stated at the Engine's command (the range and the leader's vote) and K5 maps
+  it to the wire message. Porting the payload construction is deferred (user, 2026-10-05): it is mechanism
+  around the protocol, though not free of safety consequences (#1795), and it is async.
+- Persistence (S8): the flushed cursors of `IOProgress` are coupled to the spec's durable vote and log prefix
+  through certificates (raft-rs A11's `certs.rs` is the template), with K3/K4 as the storage's honesty; the ghost
+  record of the longest prefix sent under the current leader id is kept by the coupling.
+- `startup` closes `LRestart`; the resume-as-leader guard is the obligation where the candidate of §2.1 is
+  expected to show.
+- Every Engine entry point closes its actions; the lifted `raft_core` decisions close theirs.
+- Exit: `inv` holds at every entry point; every action of §2's table closes, or a flagged site is recorded with
+  its reason.
+
+### O5: composition (≈ 1 week)
+`theorem_compose` is reused; the bridge supplies node certificates over `enc` ranks. Exit:
+`theorem_compose_safety` for the openraft port.
+
+### O6: fidelity and cost (1–2 weeks)
+- Differential testing at the Engine boundary: the same events into the port and the pinned original, compare
+  the command streams and state field by field. openraft ships 5.5K lines of pure-state Engine tests
+  (`engine/tests/`, `handler/*/…_test.rs`): run them against the port.
+- A runtime host: openraft's own `RaftCore` driving the verified Engine through the cut, running openraft's
+  integration tests and, if feasible, its turmoil simulation and Jepsen suite.
+- Benchmarks of the Engine paths, port vs original.
+
+### O7: bug re-injection (≈ 1 week)
+Put each fixed bug's pre-fix code back into the port and record which obligation fails. 0.9.24 supplies #1802
+and #1808.
+
+| Bug | Expected to fail | Phase |
+|---|---|---|
+| #1802 (VecProgress skipped `move_up`) | quorum-set's order invariant; then `LAdvanceCommitIndex`'s quorum guard | O3 / O4 |
+| #1808 (stale membership after snapshot) | the configuration coupling at install (needs S9's view, or the static gate makes it vacuous: say which) | O4 / O8 |
+| `cecb5de8d` (stale pipelined acks advanced `matching`) | V2's match monotonicity; harmful only under log reversion | O4, with K8 relaxed |
+| #1892 (higher-term snapshot at a lower index kept a conflicting tail) | no `LInstallSnapshot` outcome fits; the fixed code's asserts become panic obligations | O3 / O4 |
+| #2120 (out-of-order acks regress matching; fixed on main) | V2's match monotonicity, and the debug assert at `progress/entry/update.rs:144` | O3 / O4 |
+| #1795 (`prev_log_id = None` gap) | AppendEntries contiguity; in the replication task | outside the first cut (K5) |
+| #2118 (unflushed IO marked flushed) | the flush certificate (S8 coupling, K3/K4) | O4 |
+| leader restore (candidate, §2.1; not a re-injection: it is in the pinned code) | `LRestart`'s resume-as-leader guard | O4 |
+| #2116 (open: `unwrap` on a purge/apply race) | K3's readability clause | host; in the proof only if the executor is ported |
+| #2095, #2117 | client semantics, liveness | outside the method |
+
+**Mechanisms of the 2026 bugs** (read in the fixes at `49488dd5`, 2026-10-05; line numbers at that commit). Which
+layer each lives in decides which phase can catch it:
+
+| Bug | Fixed code | Mechanism | Layer | Invariant it broke |
+|---|---|---|---|---|
+| #1802 | now in `quorum-set` (last in-tree: `7c9d04bc^:progress/vec_progress.rs:291-294`); caller `replication_handler/mod.rs:215-229` | `update_with` re-sorted a voter only when it crossed `quorum_accepted` from below; one already above it that advanced was left out of order, and the prefix scan then counted a value held by 2 of 5 | Engine, progress | entries above `quorum_accepted` stay in descending order; the accepted value is held by a quorum |
+| #1808 | `membership_state/mod.rs:237-249`; call sites `following_handler/mod.rs:214,310` | snapshot install compared membership log ids by index only, so a stale uncommitted effective membership at a higher index survived the purge | Engine, following handler + membership state | effective membership = the last one in snapshot ∪ log, backed by an entry that still exists |
+| #1795 | `replication/mod.rs:178-190`, `stream_state.rs:74-81` (fatal on read error), `:102-109` (debug assert on contiguity) | a storage read error made `next_request` look exhausted; the retry recomputed the range with `prev = None` across the purged prefix; the first returned index is still not checked in release builds | runtime, replication stream (K5) | `entries[0].index == prev_log_id.next_index()` |
+| `cecb5de8d` | `progress/entry/update.rs:127-135`, `inflight/mod.rs:171-173`, `replication/mod.rs:275,523,532` | pipelined acks share one inflight id; after a reversion cleared it, queued acks still advanced `matching`; a pending watch notification replayed a consumed command | Engine progress + runtime | `matching[f]` never exceeds what f holds |
+| #1892 | `following_handler/mod.rs:263-283` (two release asserts), `storage/helper.rs:163-172`; crash site `replication_handler/mod.rs:428` | a snapshot at a higher leader id but lower index than the committed tail compared "greater" (log ids order by leader id first) and the conflicting tail stayed; restart adopted the hole | Engine + storage recovery | log ids monotone in leader id; a snapshot's last id ≤ the installer's vote and > committed |
+| #2095 | `raft_core.rs:2447,2469` (`LogEntryDiscarded`) | a truncated or purged entry's responder got `ForwardToLeader`, which promises "never appended" | RaftCore responders, client semantics | a retry-inviting error implies the write cannot commit |
+| #2116 (open) | `raft_core.rs:2493` (`get_log_id(..).unwrap()`); command from `engine_impl.rs:893-905`; `PurgeLog` from `log_handler/mod.rs:62` | under load `SaveCommittedAndApply` runs after a snapshot install dropped the log ids and queued `PurgeLog`, so the apply range starts below the purge boundary | RaftCore executor (K3) | the apply range stays inside the in-memory `log_ids` |
+| #2117 (open, rejected) | `engine_impl.rs:428-440` | a vote request rejected on log recency does not adopt the higher term; intentional in openraft, since a vote names a candidate | Engine | none of openraft's; classic Raft's "adopt any higher term" (liveness) |
+| #2118 | `vote_handler/mod.rs:215-223`; consumers `raft_core.rs:2347-2356`, `:2067-2068` | `become_leader` emitted `UpdateIOProgress { when: None }`, so a `LocalIO` notification marked the log flushed before any write completed; safe only under the store's ordering contract | Engine ↔ RaftCore ↔ storage (K3/K4, S8) | `log_progress.flushed ≤` what is durable |
+| #2120 (open; fixed on main by `8c790e54f`, `26f75780`) | `progress/entry/update.rs:139,144`; `replication/mod.rs:411-418` | an older ack carrying the live inflight id skipped the monotonicity guard, so `matching` moved backwards (debug assert; silent in release) | Engine progress, from the network ordering contract | `matching` monotone per follower |
+
+Pure Engine bugs, which the refinement sees: #1802, #1808, `cecb5de8d` (progress half), #1892, #2120. Runtime: #1795, #2116.
+Storage contract: #2118. Client semantics: #2095. Liveness: #2117.
+
+### O8: membership changes (plan of 2026-10-09; proposed, not started)
+
+**Why now.** A survey of openraft's membership code on 2026-10-09 turned up a likely safety defect outside the
+first cut's gate. `change_membership` skips the own-term commit barrier (`ensure_leader_log_committed`) that the
+single-step `append_membership` takes. The stated reason does not hold from a committed joint parent.
+- The claim (`core/raft_core.rs:570-573`) is that both proposals are joint and share a voter set.
+- From `[C1, C2]`, `Membership::change` → `bridge_to` returns the uniform `[C1]` (a rollback) or `[C2]` (any
+  voter-neutral change, e.g. `add_learner`).
+- Two leaders of different terms can each extend the same committed parent with a different one of these. When
+  `C1` and `C2` have disjoint majorities, so do the two children.
+
+A concrete four-step run (two leader changes, an operator rollback and a pending no-op) commits two entries at
+one index. This finding is not witnessed and is recorded as candidate F-O4. The same survey counts about 31
+genuine membership bugs in openraft's history, 11 of them safety-class (most recently #1808, latent for four
+years). The new single-step path is about six weeks old.
+
+**Goal.** Bring membership changes inside the verified region, so that the verifier, not a reader, flags F-O4,
+and the proof covers what openraft deployments do (add and remove nodes, learner promotion, joint and single-step
+changes).
+
+**Scope.**
+- In: K1 relaxed to "every node id ever named is in a fixed universe" (B34's analogue; the universe stays the
+  rank space).
+- Out: K8 (log reversion) stays a gate. It is independent of membership and is deferred.
+
+#### The spec change: S9, membership as a function of the log
+
+RaftOR inherits raft-rs's model (A9): a node's quorum configuration is its *applied* configuration
+(`config`/`outgoing`/`conf_index`), moved by `LApplyConfChange` once an entry is committed and applied.
+openraft's is *use-at-once*:
+- a configuration takes effect when its entry is appended, and reverts when the entry is truncated;
+- candidates campaign under an uncommitted configuration;
+- a leave-joint entry is committed under the new quorum;
+- restart and snapshot install rebuild the configuration from the last two configuration entries.
+
+No view bridges the two, so the spec widens. Following the abstract-spec rule, the widening is general, not
+openraft-shaped:
+
+1. **Configurations.** A configuration entry carries a list of voter sets (one set is uniform, two are joint).
+   A quorum is a majority of every set. This generalizes `LConfChange` (`EnterJoint`/`LeaveJoint`/single-voter
+   changes) to "set the configuration to X", with the joint shape as data.
+2. **The active configuration is a function of the log.** It is the configuration of some configuration entry
+   of the node's log at or after its last committed one. The node may advance it over its own log's
+   configuration entries (`LActivateConf`), and truncation pulls it back.
+   - raft-rs is the case "advance only to committed and applied entries";
+   - openraft is the case "advance at once to the last entry".
+
+   This is what makes O9 possible after O8: raft-rs's `LApplyConfChange` becomes an `LActivateConf`.
+3. **The proposal guard** (the step F-O4 hits). A leader may append a configuration entry only if:
+   - its log's previous configuration entry is committed (as now); and
+   - the new configuration is a *safe successor* of that parent, or the leader has committed an entry of its
+     own term (Ongaro's barrier).
+
+   "Safe successor" is a relation on configurations such that any two safe successors of one parent have
+   intersecting quorums: entering joint from `[C]` (any `[C, D]` keeps `C`), leaving joint from `[C1, C2]` to
+   `[C2]` only, or an unchanged voter set. Any other change (a rollback, a single-voter change) needs the
+   barrier. The relation is a parameter of the spec with this one obligation, so a different system can supply
+   its own. This is the standard reconfiguration condition in the literature's form, from the public record:
+   - Ongaro's single-server barrier;
+   - Adore's (PLDI 2022) R1+ and own-term commit;
+   - MongoRaftReconfig (CPP 2022).
+4. **Elections and commits** count the active configuration's quorum, as the code does. Read leases (S7) do
+   the same.
+5. **Snapshots and restart.** A snapshot carries its last configuration (it is part of the log prefix the spec
+   already keeps). Restart recomputes the active configuration from the durable log (this replaces K13's
+   `superseded_conf_committed` side condition).
+
+**The proof.** The safety invariant gains one clause:
+- *configuration intersection*: two configurations that are active, or may become active, at any two nodes in
+  terms where both could elect or commit, have intersecting quorums.
+
+It is maintained by the proposal guard and the "previous configuration committed" knowledge step (A9's L1/L2,
+reused).
+
+What changes: `membership_invariants.rs` and `membership_induction.rs` (2,700 lines, rewritten around the active
+configuration), the configuration cases of `commit_transfer.rs` (the three-case `lemma_commit_transfer`
+becomes "the committing quorum and the electing quorum intersect"), and the read side's `ack_ok`.
+
+What stays: the rest of the log and vote proofs (they consume "the quorums intersect", which the new clause
+supplies), S5 to S8, and the ghost-log composition (the label set gains `ActivateConf`).
+
+#### The coupling
+
+The coupling (`coupling.md`, new §2.13) relates:
+- `MembershipState`'s effective membership to the active configuration (the last configuration entry of the
+  log);
+- its committed membership to the last configuration entry at or below the commit.
+
+The work splits over the code that changes the membership:
+- the leader's `append_membership` and `rebuild_progresses`;
+- the follower's append, truncate and snapshot install (`following_handler`, `MembershipState::{append,
+  truncate, install_membership_snapshot}`, the #1808 fix);
+- the carrier's `change_membership`, `append_membership` and `ensure_leader_log_committed`;
+- restart (`startup` over the rebuilt state).
+
+`VecProgress`'s quorum soundness (O4-Q) extends from the static configuration to the joint `LeaderQuorumSet`
+(`Vec<BTreeSet>`, a majority of every set). `static_ok` and boundary row 30 are retired.
+
+**Expected outcome:**
+- `change_membership` meets the proposal guard on every path but one: from a committed joint parent to a
+  non-successor without the barrier. That one becomes a finding row (F-O4), as F-O1 did at row 3.
+- The two debug-only assertions the survey found become panic obligations (O3's discipline):
+  - a removed leader's `append_membership`;
+  - a snapshot-conflict truncation below the inferred committed membership.
+
+  Each is either proved unreachable or recorded.
+
+#### Steps and schedule
+
+| Step | Content | Estimate | Exit |
+|---|---|---|---|
+| O8-0 | Design | 1 week | `../spec/openraft-spec.md` S9 written: configuration type, active configuration, the safe-successor relation and its obligation, the proposal guard, snapshot/restart rules, the raft-rs special case (checked by inspection against `LApplyConfChange`); `coupling.md` §2.13 drafted |
+| O8-1 | Spec | 1 week | S9 in `src/protocol/RaftOR/` (types, `LActivateConf`, the generalized `LProposeConfChange`, quorums from the active configuration, snapshot/restart); the old proof breaks only where expected |
+| O8-2 | Safety proof | 3–4 weeks | `RaftSafetyInvariant` with configuration intersection verifies pinned and rolling, no trigger notes. **Done 2026-10-09**: one discipline per cluster (`conf_eager`), the eager transfer, election safety and reads (`../spec/openraft-spec.md` S9 §4b–4c); 674 items, pinned and rolling 0.2026.10.04, no trigger notes |
+| O8-3 | Port coupling | 2–3 weeks | Every entry point keeps `inv` with the gate lifted; the change-membership paths coupled; F-O4 flagged at a named finding row; row 30 and `static_ok` gone. **Done 2026-10-10** (O8-3a/a'/b/c/d, `coupling.md` §2.13): the gate's no-change clause and rows 30/33 gone; the follower's accept, the snapshot, the restart and the leader's batch recorded with configuration entries; S9 §4f (`conf_committed`); F-O4 = finding row 4 on `change_membership`'s path, proved on `append_membership`'s (`lemma_barrier`); V2 and the clock clause per progress entry (learners promoted keep theirs); 4296 items pinned, 0 trigger notes |
+| O8-4 | Composition and fidelity | 1 week | `theorem_openraft_safety` re-verified; the diff harness gains membership events (`change_membership`, `add_learner`, `append_membership`, joint and single-step) and stays byte-identical; the unit tests of the membership handlers rerun. **Done 2026-10-10**: the composition takes the initial configuration as a non-empty subset of the universe (`ghost_init`'s `cfg0`, `cluster_ok`), not every node; four membership mixes (14–17) in the harness, 288/288 identical with 6,825 membership requests (690 applied); openraft's membership-handler tests pass (402 ok, 7 by design) |
+| O8-5 | F-O4 | ≤ 1 week, with the user's agreement | An Engine-level or router witness of the four-step run on upstream (if not possible, the finding stays verifier-flagged, as F-O1) |
+
+The total is 8–11 weeks; the core (O8-1 to O8-3) is 6–8 weeks. O9 follows O8 (1–2 weeks) and maps raft-rs's
+apply-time rule to `LActivateConf`.
+
+**Stop conditions:**
+- O8-2 over 5 weeks: the first cut stands on static voters, S9 is reported as designed but unproved, and F-O4
+  stays a survey candidate.
+- O8-0 finds no general safe-successor relation that covers openraft's accepted changes without the barrier:
+  the spec takes the barrier for every change, and the spec note records that openraft's barrier-free joint
+  changes are a widening the spec does not need. The coupling still flags F-O4, since the code then has no
+  barrier at all for `change_membership`.
+
+**Decisions (user, 2026-10-09).**
+- The line is reopened for O8 on branch `openraft`.
+- K8 (log reversion) is deferred.
+- F-O4 is witnessed only after the verifier flags it (O8-3), in O8-5.
+
+### O9: spec subsumption (1–2 weeks; after O0, redone after O8)
+**Done 2026-10-10** (§1 O9 row; `../spec/openraft-spec.md` §3). The plan below stands as written, with one
+departure: S9 maps raft-rs's apply-time rule to the at-commit discipline (`conf_eager = false`), not to a
+"second-to-last" case (O8-2 replaced the per-entry rule by one discipline per cluster).
+
+Prove `raft-rs spec ⊑ RaftOR`: for every action of the frozen spec, the same step (under a state map) is a step
+of RaftOR. S2–S7 are guard implications, mostly by unfolding. S8 maps raft-rs's state with the durable prefix equal
+to the whole log and its restart to `LRestart`'s follower case. S9 (after O8) maps raft-rs's apply-time
+configuration to the "second-to-last" case. Composed with the existing raft-rs refinement, raft-rs refines
+RaftOR. Exit: the theorem verifies; a failure means a change in RaftOR was not a widening and is reworked.
+
+**Total.** First cut (O0–O7, O9): about 14–16 weeks, with O0 the critical path and O1–O3 alongside it. Full
+coverage (O8, then O9 again): another 7–10 weeks.
+
+## 5. Risks and stop conditions
+
+| Risk | Mitigation / stop condition |
+|---|---|
+| The `&mut` handler idiom does not verify | TO3, a registered borrow rewrite; if it changes the call graph, stop and re-plan the cut. *Applied 2026-10-06 for the Engine-level facts O3/O4 need; the call graph is unchanged (`port-audit.md` §9.2)* |
+| The AppendEntries payload is built in async code | kept outside as K5 and stated in the claim; porting it is a later option |
+| S9 (membership) proves more expensive than 8 weeks | the first cut stands on static voters; S9 is reported as future work, as raft-rs's A9 was scheduled late |
+| RaftOR drifts towards openraft's shape | O9 fails for that change: rework it in RaftOR; `src/protocol/Raft/` stays frozen |
+| Two copies of a ~17K-line proof | the raft-rs copy is frozen; a fix found in one is carried to the other by hand and recorded |
+| S8 costs more than 4 weeks (it is on the critical path) | fall back to restore off (K7 as a gate) and S8 in O8; the first cut then has no leader-restore result |
+| The leader-restore lead is wrong (a protection we did not see) | the restore path is verified instead; the bug story rests on O3 panic sites and O7 re-injection |
+| Churn on `main` | exact pin; re-pinning is a separate, recorded step |
+| Single maintainer, alpha API | the claim is about the pinned commit; Databend's alpha.29 is the deployment we name |
+| Overlap: Specula ran TLC on openraft (0 violations); Antithesis reports unspecified bugs | our claim is an unbounded proof of the code; prior-work statements from the public record only |
+
+## 6. Decisions taken and open
+
+Taken 2026-10-05: pin `main` at `49488dd5`; adv mode; 0.9.24 for re-injection; spec work in parallel with
+porting; the first-cut gate of §3.
+
+Taken by the user, 2026-10-05: openraft replaces noraft in `../case-studies/selection.md` §0 (direction 2,
+noraft the fallback); the replication task's payload construction stays outside for the first cut (K5);
+openraft gets its own copy of the spec (`src/protocol/RaftOR/`) with a spec-to-spec theorem (O9) instead of
+widening the shared spec; persistence and leader restore (S8, K7) move into O0 and the first cut.
+
+Open, for the user:
+- Whether to report the leader-restore candidate (K7) and the K11 assumption upstream once witnessed (so far no
+  upstream reports, by decision).

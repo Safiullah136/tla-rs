@@ -1,0 +1,30 @@
+# K3-5b part 2, 2026-10-07: the PutRecordRes arm through lemma_put_ack, with the KG28 call removed (evidence run).
+# Pinned Verus; command: verus --crate-type=dylib src/lib.rs <K3 modules> --triggers-mode selective --multiple-errors 60
+# Everything else verifies (555 verified); lemma_put_ack fails at exactly these assertions: failure-log #30.
+# [i]: the echo may answer another request to the source for the query (the lookup's FIND_NODE request of the earlier step);
+# [j]: it may echo another key or value. With axiom_response_gate (KG28) restored, 556 verified, 0 errors.
+
+        q1.lemma_cands_lookup();
+        // the echo answers a PUT_VALUE request (KG28): one of the publication step's, so the pending one to `src`
+        let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, body, None);
+        let seq = pkt.rpc.seq;
+        // EVIDENCE-RUN crate::ports::kad::transport::axiom_response_gate(v0, pkt);
+        let req = v0.issued[seq];
+        assert(req.kind is Put); // K3-5b [i]: the echo answers a PUT_VALUE request
+        assert(spec::request_matches(req.kind, pkt.body)); // K3-5b [j]: it echoes the requested key and value
+        assert(!crate::protocol::Kademlia::lookup_defs::lookup_kind(req.kind));
+        assert(req.step == mq.step);
+        assert(mq.active);
+
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:6056:16
+6056 |         assert(req.kind is Put); // K3-5b [i]: the echo answers a PUT_VALUE request
+     |                ^^^^^^^^^^^^^^^ assertion failed
+--
+error: assertion failed
+    --> src/ports/kad/behaviour.rs:6057:16
+6057 |         assert(spec::request_matches(req.kind, pkt.body)); // K3-5b [j]: it echoes the requested key and value
+     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+--
+verification results:: 555 verified, 1 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 156 warnings emitted
