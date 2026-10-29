@@ -6,7 +6,7 @@
 //! are contiguous in the engine's byte order and descend by commit timestamp (`seek_write`), and the two
 //! record codecs invert each other (the store's state reads back as what was written).
 use vstd::prelude::*;
-use crate::ports::tikv::txn_types::{Lock, Write};
+use crate::ports::tikv::txn_types::{Lock, Write, PessimisticLock, LockType}; // [T4b] the pessimistic lock's record
 
 verus! {
 
@@ -171,6 +171,23 @@ pub broadcast proof fn axiom_lock_bytes_len(l: Lock)
 pub uninterp spec fn lock_enc(l: Lock) -> Seq<u8>;
 pub broadcast proof fn axiom_lock_enc(l: Lock)
     ensures #[trigger] lock_of(lock_enc(l)) == Some(l),
+{ admit(); }
+
+/// [T4b] The record a pessimistic lock becomes (`PessimisticLock::into_lock`: `Lock::new(Pessimistic, ..)` with the
+/// lock's last change): its fields, as a predicate (the record's vectors have no spec constructor).
+pub open spec fn pess_record(l: Lock, pl: PessimisticLock) -> bool {
+    &&& l.lock_type == LockType::Pessimistic && l.primary@ == pl.primary@ && l.ts == pl.start_ts && l.ttl == pl.ttl
+    &&& l.short_value is None && l.for_update_ts == pl.for_update_ts && l.txn_size == 0 && l.min_commit_ts == pl.min_commit_ts
+    &&& !l.use_async_commit && !l.use_one_pc && l.secondaries@.len() == 0 && l.rollback_ts@.len() == 0
+    &&& l.last_change == pl.last_change && l.txn_source == 0 && l.is_locked_with_conflict == pl.is_locked_with_conflict
+    &&& l.generation == 0
+}
+
+/// [T4b] The bytes the engine writes into CF_LOCK for a `Modify::PessimisticLock` entry (`lock.into_lock().to_bytes()`,
+/// `tikv_kv/src/lib.rs:159-166, 821-824`), which read back as the pessimistic record (the codec's round trip).
+pub uninterp spec fn pess_lock_bytes(pl: PessimisticLock) -> Seq<u8>;
+pub broadcast proof fn axiom_pess_lock_bytes(pl: PessimisticLock)
+    ensures lock_of(#[trigger] pess_lock_bytes(pl)) is Some && pess_record(lock_of(pess_lock_bytes(pl)).unwrap(), pl),
 { admit(); }
 
 pub broadcast proof fn axiom_write_bytes_len(w: Write)

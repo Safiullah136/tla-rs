@@ -1080,14 +1080,14 @@ pub proof fn lemma_prewrite_async_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int
 // ---- batches on distinct (CF, key) pairs commute on the view ----
 
 /// [T3b-2] A plain entry (`Put` / `Delete`): the kinds `apply_modify` reads.
-pub open spec fn plain(m: Modify) -> bool { m is Put || m is Delete }
+pub open spec fn plain(m: Modify) -> bool { m is Put || m is Delete || m is PessimisticLock } // [T4b] a pessimistic lock is a CF_LOCK put
 
 pub open spec fn entry_cf(m: Modify) -> Seq<char> {
-    match m { Modify::Put(cf, _, _) => cf@, Modify::Delete(cf, _) => cf@, _ => Seq::empty() }
+    match m { Modify::Put(cf, _, _) => cf@, Modify::Delete(cf, _) => cf@, Modify::PessimisticLock(_, _) => CF_LOCK@, _ => Seq::empty() } // [T4b]
 }
 
 pub open spec fn entry_key(m: Modify) -> Seq<u8> {
-    match m { Modify::Put(_, k, _) => k.0@, Modify::Delete(_, k) => k.0@, _ => Seq::empty() }
+    match m { Modify::Put(_, k, _) => k.0@, Modify::Delete(_, k) => k.0@, Modify::PessimisticLock(k, _) => k.0@, _ => Seq::empty() } // [T4b]
 }
 
 /// [T3b-2] Two plain entries on different (CF, key) pairs commute.

@@ -273,6 +273,8 @@ pub open spec fn apply_modify(v: MvccView, m: Modify) -> MvccView {
             else if cf@ == CF_WRITE@ { MvccView { write: v.write.remove(k.0@), ..v } }
             else if cf@ == CF_DEFAULT@ { MvccView { default: v.default.remove(k.0@), ..v } }
             else { v },
+        // [T4b] a pessimistic lock: the engine puts its record into CF_LOCK
+        Modify::PessimisticLock(k, pl) => MvccView { lock: v.lock.insert(k.0@, crate::ports::tikv::surface::codec::pess_lock_bytes(pl)), ..v },
         _ => v,
     }
 }
@@ -290,6 +292,7 @@ pub open spec fn concerns(m: Modify, kb: Seq<u8>) -> bool {
     match m {
         Modify::Put(cf, k, _) => if cf@ == CF_LOCK@ { k.0@ == kb } else { user_of(k.0@) == kb },
         Modify::Delete(cf, k) => if cf@ == CF_LOCK@ { k.0@ == kb } else { user_of(k.0@) == kb },
+        Modify::PessimisticLock(k, _) => k.0@ == kb, // [T4b] a lock entry
         _ => true,
     }
 }

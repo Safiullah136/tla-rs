@@ -1628,3 +1628,13 @@ verifier's view), `ExPessimisticLockKeyResult` and `new_success`'s signature add
 `Modify::PessimisticLock(key, lock)` entry and the buffer's frame; `storage/mvcc/reader/reader.rs` — the snapshot
 reader's `get`, `load_data` and `get_old_value` (still `external_body`) ensure the reader's frame (reads; no scan mode,
 so no cursor opens). Manifest 314.
+
+### 4.80 [T4b-3a] The engine's pessimistic lock entry (2026-10-29)
+
+Port code unchanged. `surface/couple.rs`: `apply_modify` gives `Modify::PessimisticLock(k, pl)` the engine's effect — a
+CF_LOCK put of the bytes of `pl.into_lock()` (`tikv_kv/src/lib.rs:159-166, 821-824`) — and `concerns` makes it a lock
+entry on its key. `surface/codec.rs`: `pess_record` (the fields `PessimisticLock::into_lock` builds) and the trusted
+`pess_lock_bytes` / `axiom_pess_lock_bytes` (the bytes read back as that record; manifest 316). `surface/segments.rs`:
+`plain`, `entry_cf`, `entry_key` take the pessimistic entry as the CF_LOCK put it is (the commutation lemmas cover it).
+The harness's engine double applies it the same way. Every ports::tikv module verified (1,392/0 before the `plain`
+fix, `segments` and `couple` 85/0 after).

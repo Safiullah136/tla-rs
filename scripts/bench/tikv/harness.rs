@@ -236,6 +236,8 @@ mod mem_engine {
                 match m {
                     Modify::Put(cf, k, v) => { lines.push(format!("put {} {} => {}", cf, hex(&k.0), hex(&v))); self.cf_mut(cf).insert(k.0, v); },
                     Modify::Delete(cf, k) => { lines.push(format!("del {} {}", cf, hex(&k.0))); self.cf_mut(cf).remove(&k.0); },
+                    // [T4b] the engine puts a pessimistic lock's record into CF_LOCK (`tikv_kv`: `lock.into_lock().to_bytes()`)
+                    Modify::PessimisticLock(k, lock) => { let v = lock.into_lock().to_bytes(); lines.push(format!("put lock {} => {}", hex(&k.0), hex(&v))); self.cf_mut(CF_LOCK).insert(k.0, v); },
                     _ => { lines.push("other".to_string()); },
                 }
             }
