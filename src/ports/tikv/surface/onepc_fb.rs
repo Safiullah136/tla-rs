@@ -28,7 +28,7 @@ use crate::ports::tikv::surface::segments::{lemma_couple_lock_write, lemma_view_
 use crate::ports::tikv::txn_types::{LockType, LastChange};
 use crate::ports::tikv::surface::segments::{muts_hosted, floor_of, is_data_mutation, lemma_lock_shape_ok, lemma_kid_distinct};
 use crate::ports::tikv::surface::onepc::{onepc_chain_pre, lemma_onepc_chain_to, chain_pend, defaults_only, pend_entry_ok, virt_lock,
-    onepc_muts_ok, no_async_1pc};
+    onepc_muts_ok, own_async_sec, prim_not_async, key_among, distinct_keys};
 use crate::ports::tikv::storage::txn::{prewrite_facts, prewrite_step, prewrite_step_1pc, lock_batch, lock_shape, lock_type_of, too_large};
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_1pc, classic_of_pending};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
@@ -52,9 +52,14 @@ pub open spec fn lock_put_at(b: Seq<Modify>, kb: Seq<u8>) -> bool {
     exists|x: int| 0 <= x < b.len() && is_lock_put(#[trigger] b[x]) && b[x]->Put_1.0@ == kb
 }
 
-/// The transaction's own classic lock at the snapshot (what a duplicate step meets).
+/// The transaction's own lock at the snapshot (what a duplicate step meets).
+pub open spec fn own_lock(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
+    lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts
+}
+
+/// The transaction's own classic lock at the snapshot.
 pub open spec fn own_classic(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
-    lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && !lock_at(v, kb).unwrap().use_async_commit
+    own_lock(v, kb, start_ts) && !lock_at(v, kb).unwrap().use_async_commit
 }
 
 /// A lock record the fallback writes at `kb`: the key's prewrite facts at the snapshot, a classic record of the
@@ -91,9 +96,9 @@ pub open spec fn fb_batch_ok(cfg: TCfg, i: int, v: MvccView, b: Seq<Modify>, ms:
     &&& lock_keys_distinct(b) && lock_keys_among(b, ms, n)
 }
 
-/// Each of the first `n` mutations' keys has a lock record in the batch or the transaction's own classic lock.
+/// Each of the first `n` mutations' keys has a lock record in the batch or the transaction's own lock.
 pub open spec fn fb_covered(v: MvccView, b: Seq<Modify>, ms: Seq<Mutation>, n: int, start_ts: TimeStamp) -> bool {
-    forall|j: int| 0 <= j < n ==> lock_put_at(b, (#[trigger] ms[j]).spec_key().0@) || own_classic(v, ms[j].spec_key().0@, start_ts)
+    forall|j: int| 0 <= j < n ==> lock_put_at(b, (#[trigger] ms[j]).spec_key().0@) || own_lock(v, ms[j].spec_key().0@, start_ts)
 }
 
 /// [1PC-3c] What the action's contract leaves open (host-contract §3.z, as `prewrite_fallback_wrote` for the async
@@ -246,13 +251,18 @@ pub proof fn lemma_onepc_fb_base(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutatio
         assert(CF_DEFAULT@ != CF_LOCK@);
         if x < s0.len() { } else { assert(wrote); }
     }
-    // the pending locks' classic records
+    // the pending locks' classic records: each at an earlier step's key
     let b = states[fb + 1];
+    assert forall|q: int| 0 <= q < pend.len() implies (#[trigger] pend[q]).0.0@ != kb && exists|j: int| #![trigger ms[j]] 0 <= j < fb
+        && pend[q].0.0@ == ms[j].spec_key().0@ by {
+        let j = choose|j: int| #![trigger ms[j]] 0 <= j < fb && pend[q].0.0@ == ms[j].spec_key().0@ && outs[j] is Ok
+            && lock_floor(pend[q].1) == outs[j].unwrap().0.0 as int;
+        assert(ms[j].spec_key().0@ != ms[fb].spec_key().0@);
+    }
     assert forall|q: int| 0 <= q < pend.len() implies (#[trigger] b[nm + q]) is Put && b[nm + q]->Put_0@ == CF_LOCK@
-        && b[nm + q]->Put_1.0@ == ms[q].spec_key().0@ && lock_of(b[nm + q]->Put_2@) == Some(Lock { use_one_pc: false, ..pend[q].1 })
-        && fb_lock_ok(cfg, i, v, ms[q].spec_key().0@, Lock { use_one_pc: false, ..pend[q].1 }, start_ts, primary) by {
+        && b[nm + q]->Put_1.0@ == pend[q].0.0@ && lock_of(b[nm + q]->Put_2@) == Some(Lock { use_one_pc: false, ..pend[q].1 })
+        && fb_lock_ok(cfg, i, v, pend[q].0.0@, Lock { use_one_pc: false, ..pend[q].1 }, start_ts, primary) by {
         assert(pend_entry_ok(cfg, i, v, pend[q], start_ts, primary));
-        assert(pend[q].0.0@ == ms[q].spec_key().0@);
         let l = pend[q].1;
         let lc = Lock { use_one_pc: false, ..l };
         assert(crate::ports::tikv::surface::couple::lock_record_async_ok(virt_lock(l)));
@@ -260,7 +270,7 @@ pub proof fn lemma_onepc_fb_base(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutatio
         assert(lock_floor(lc) == lock_floor(l));
         assert(is_data_lock(lc) == is_data_lock(l));
     }
-    assert(pend.len() == fb);
+    assert(pend.len() <= fb);
     assert forall|x: int| 0 <= x < b.len() implies #[trigger] fb_entry_ok(cfg, i, v, b[x], start_ts, primary) by {
         if x < nm { assert(b[x] == mid[x]); } else { assert(b[x] == b[nm + (x - nm)]); }
     }
@@ -270,25 +280,31 @@ pub proof fn lemma_onepc_fb_base(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutatio
             assert(b[x1] == mid[x1] && b[x2] == mid[x2]);
         } else if x1 < nm {
             assert(b[x1] == mid[x1] && b[x2] == b[nm + (x2 - nm)]);
-            assert(ms[x2 - nm].spec_key().0@ != ms[fb].spec_key().0@);
+            assert(pend[x2 - nm].0.0@ != kb);
         } else if x2 < nm {
             assert(b[x2] == mid[x2] && b[x1] == b[nm + (x1 - nm)]);
-            assert(ms[x1 - nm].spec_key().0@ != ms[fb].spec_key().0@);
+            assert(pend[x1 - nm].0.0@ != kb);
         } else {
             assert(b[x1] == b[nm + (x1 - nm)] && b[x2] == b[nm + (x2 - nm)]);
-            if x1 - nm < x2 - nm { assert(ms[x1 - nm].spec_key().0@ != ms[x2 - nm].spec_key().0@); }
-            else { assert(ms[x2 - nm].spec_key().0@ != ms[x1 - nm].spec_key().0@); }
+            assert(pend[x1 - nm].0.0@ != pend[x2 - nm].0.0@);
         }
     }
     assert forall|x: int| 0 <= x < b.len() && is_lock_put(#[trigger] b[x]) implies
         exists|j: int| 0 <= j < fb + 1 && b[x]->Put_1.0@ == (#[trigger] ms[j]).spec_key().0@ by {
         if x < nm { assert(b[x] == mid[x]); assert(b[x]->Put_1.0@ == ms[fb].spec_key().0@); }
-        else { assert(b[x] == b[nm + (x - nm)]); assert(b[x]->Put_1.0@ == ms[x - nm].spec_key().0@); }
+        else {
+            assert(b[x] == b[nm + (x - nm)]);
+            let j = choose|j: int| #![trigger ms[j]] 0 <= j < fb && pend[x - nm].0.0@ == ms[j].spec_key().0@;
+            assert(b[x]->Put_1.0@ == ms[j].spec_key().0@);
+        }
     }
-    // the cover: a pending key's classic record; the failing key's record or own lock
-    assert forall|j: int| 0 <= j < fb + 1 implies lock_put_at(b, (#[trigger] ms[j]).spec_key().0@) || own_classic(v, ms[j].spec_key().0@, start_ts) by {
+    // the cover: a pending key's classic record, or the own async lock; the failing key's record or own lock
+    assert forall|j: int| 0 <= j < fb + 1 implies lock_put_at(b, (#[trigger] ms[j]).spec_key().0@) || own_lock(v, ms[j].spec_key().0@, start_ts) by {
         if j < fb {
-            assert(is_lock_put(b[nm + j]));
+            if key_among(pend, pend.len() as int, ms[j].spec_key().0@) {
+                let q = choose|q: int| 0 <= q < pend.len() && (#[trigger] pend[q]).0.0@ == ms[j].spec_key().0@;
+                assert(is_lock_put(b[nm + q]) && b[nm + q]->Put_1.0@ == ms[j].spec_key().0@);
+            }
         } else if wrote {
             let lk = nm - 1;
             assert(b[lk] == mid[lk]);
@@ -298,7 +314,7 @@ pub proof fn lemma_onepc_fb_base(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutatio
 }
 
 /// The classic steps after the fallback, folded: each wrote its record (a long value and a lock record) or met the
-/// transaction's own classic lock (`no_async_1pc`).
+/// transaction's own lock.
 pub proof fn lemma_onepc_fb_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fb: int, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>,
     outs: Seq<MvccResult<(TimeStamp, OldValue)>>, n: int)
@@ -328,25 +344,22 @@ pub proof fn lemma_onepc_fb_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mut
         let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
         if own {
             assert(new == old);
-            assert(!lock_at(v, kb).unwrap().use_async_commit) by {
-                if lock_at(v, kb).unwrap().use_async_commit { assert(!cfg.one_pc.contains(lock_txn(lock_at(v, kb).unwrap()))); }
-            }
             assert(fb_batch_ok(cfg, i, v, new, ms, n, start_ts, primary)) by {
                 assert forall|x: int| 0 <= x < new.len() && is_lock_put(#[trigger] new[x]) implies
                     exists|j2: int| 0 <= j2 < n && new[x]->Put_1.0@ == (#[trigger] ms[j2]).spec_key().0@ by {
                     let j2 = choose|j2: int| 0 <= j2 < n - 1 && old[x]->Put_1.0@ == (#[trigger] ms[j2]).spec_key().0@;
                 }
             }
-            assert(own_classic(v, kb, start_ts));
+            assert(own_lock(v, kb, start_ts));
         } else {
             assert(prewrite_facts(v, kb, start_ts)
                 && lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source));
             lemma_fb_push_lock(cfg, i, v, old, new, ms, j, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source);
             lemma_put_at_extend(old, new);
         }
-        assert forall|j2: int| 0 <= j2 < n implies lock_put_at(new, (#[trigger] ms[j2]).spec_key().0@) || own_classic(v, ms[j2].spec_key().0@, start_ts) by {
+        assert forall|j2: int| 0 <= j2 < n implies lock_put_at(new, (#[trigger] ms[j2]).spec_key().0@) || own_lock(v, ms[j2].spec_key().0@, start_ts) by {
             if j2 < j {
-                assert(lock_put_at(old, ms[j2].spec_key().0@) || own_classic(v, ms[j2].spec_key().0@, start_ts));
+                assert(lock_put_at(old, ms[j2].spec_key().0@) || own_lock(v, ms[j2].spec_key().0@, start_ts));
             }
         }
     }
@@ -903,8 +916,8 @@ pub proof fn lemma_onepc_fb_fold_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
 /// [1PC-3c] A one-phase command that fell back, as its certificate states it (the chain with its fallback step, the batch
 /// the chain's last state), is the history `onepc_fb_log`: it composes with the environment, and the view the batch
 /// leaves is coupled with it. The host's premises: the request's static ones (as for the no-fallback write), the
-/// one-phase client contracts (the whole transaction in the request, no `CheckNotExists`, no async record of a one-phase
-/// transaction), the transaction begun, and `onepc_fb_wrote` (the action's contract leaves the fallback's record a
+/// one-phase client contracts (the whole transaction in the request, no `CheckNotExists`, no async record of its own at
+/// the primary: `prim_not_async`), the transaction begun, and `onepc_fb_wrote` (the action's contract leaves the fallback's record a
 /// disjunction, as for the async fallback). No fence and no `!cancelled`: a fallback decides nothing.
 pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
     start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fb: int,
@@ -936,10 +949,13 @@ pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     assert(is_encoded(kbp) && mine(cfg, 0, kid(kbp)));
     axiom_kid(kbp);
     assert(kof(p) == kbp);
-    assert(lock_put_at(b, kbp) || own_classic(v, kbp, start_ts));
+    assert(lock_put_at(b, kbp) || own_lock(v, kbp, start_ts));
     if lock_put_at(b, kbp) {
         let x = choose|x: int| 0 <= x < b.len() && is_lock_put(#[trigger] b[x]) && b[x]->Put_1.0@ == kbp;
         assert(has_prim(cfg, b, t));
+    } else {
+        assert(lock_txn(lock_at(v, kof(p)).unwrap()) == t);
+        assert(own_classic(v, kof(p), start_ts)); // `prim_not_async`
     }
     assert(fb_pre(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts));
     lemma_onepc_fb_fold(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts, b.len() as int);

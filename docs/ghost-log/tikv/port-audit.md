@@ -1509,3 +1509,16 @@ Couple and `view_ok` read the two alike) — its composition, and the whole (`le
 `CommitTsTooLarge` wrote its record, and no later step reports it — what `write_lock` does but the action's contract leaves
 open, as `prewrite_fallback_wrote` for the async fallback (host-contract §3.z); it becomes a trusted premise of the host in
 1PC-4.
+
+### 4.74 [1PC-4a] The one-phase premise on the snapshot narrowed to the primary (2026-10-29)
+
+Port code unchanged. `surface/onepc.rs`: the premise `no_async_1pc` (no async record of a one-phase transaction anywhere
+in the view) is replaced by `prim_not_async` (none of its own at its primary), which the hosts can keep from the
+minima's frame they already carry (`mins_frame`: a minimum after an effect was there before, or is the effect's own
+prewrite's). The chain lemmas take the rest as the code allows it: a step that meets the transaction's own async lock at
+a secondary (`own_async_sec`) reports its minimum and pends nothing; the key keeps its lock, counts in the decision
+(`onepc_cover`, `onepc_max` over the pending and the own async minima), and stays locked by the decided transaction for
+a later resolve. `chain_pend` now relates each pending lock to some step (no longer step `q` to entry `q`);
+`lemma_onepc_chain_max` split out of `lemma_onepc_chain` (an rlimit). `surface/onepc_fb.rs`: the fallback's cover reads
+the transaction's own lock of either kind (`own_lock`), and the primary's own lock is classic by `prim_not_async`.
+Verified: `surface::onepc` 21/0, `surface::onepc_fb` 15/0; notes 0; manifest 303; audit 763.

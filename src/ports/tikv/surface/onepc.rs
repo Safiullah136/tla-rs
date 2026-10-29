@@ -21,7 +21,7 @@ use crate::ports::tikv::surface::segments::{lemma_prewrite_async_keeps_facts, le
 use crate::ports::tikv::surface::compose_bridge::{decide_label, store_composed, begun, authorized, commit_evidence_at, run_wf, lemma_run_wf,
     lemma_ev_prewrite_async, lemma_store_segment, lemma_ev_commit, lemma_decide_composed};
 use crate::ports::tikv::surface::store::store_inv;
-use crate::ports::tikv::surface::couple::{view_after, apply_modify};
+use crate::ports::tikv::surface::couple::{view_after, apply_modify, has_min};
 use crate::ports::tikv::surface::segments::{muts_hosted, floor_of, is_data_mutation, lemma_couple_lock_write, lemma_view_ok_lock_write};
 use crate::ports::tikv::surface::abort::lemma_view_after_append;
 use crate::ports::tikv::storage::txn::{prewrite_step_1pc, lock_shape_1pc, value_batch, pending_1pc, lock_type_of, long_value, too_large};
@@ -569,16 +569,33 @@ pub proof fn lemma_onepc_commits(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
 // the composition
 // ---------------------------------------------------------------------------------------------------------------
 
-/// The request carries every key of the transaction (the client contract: a one-phase request is the whole
-/// transaction).
-pub open spec fn onepc_cover(cfg: TCfg, pend: Seq<(Key, Lock, bool)>, t: int) -> bool {
-    forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> kid_among(pend, pend.len() as int, k)
+/// The transaction's own async lock at a secondary, at the snapshot: a duplicate step meets it and reports its minimum,
+/// and the key keeps it (no segment; the decision counts it, a later resolve commits it).
+pub open spec fn own_async_sec(cfg: TCfg, v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    &&& lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t && lock_at(v, kb).unwrap().use_async_commit
+    &&& kid(kb) != cfg.c[t].primary
 }
 
-/// `c` is the maximum of the pending minima.
-pub open spec fn onepc_max(pend: Seq<(Key, Lock, bool)>, c: int) -> bool {
+/// [1PC-4] A one-phase transaction's primary carries no async record of its own: the hosts' invariant (an async prewrite
+/// is never a one-phase transaction's, the client contract; a one-phase write leaves its primary committed, or classic
+/// after a fallback).
+pub open spec fn prim_not_async(cfg: TCfg, v: MvccView, t: int) -> bool {
+    lock_at(v, kof(cfg.c[t].primary)) is Some && lock_txn(lock_at(v, kof(cfg.c[t].primary)).unwrap()) == t
+        ==> !lock_at(v, kof(cfg.c[t].primary)).unwrap().use_async_commit
+}
+
+/// Every key of the transaction is pended, or holds the transaction's own async lock at a secondary (the client
+/// contract: a one-phase request is the whole transaction).
+pub open spec fn onepc_cover(cfg: TCfg, v: MvccView, pend: Seq<(Key, Lock, bool)>, t: int) -> bool {
+    forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> kid_among(pend, pend.len() as int, k) || own_async_sec(cfg, v, kof(k), t)
+}
+
+/// `c` is the maximum of the pending minima and the own async locks' minima.
+pub open spec fn onepc_max(cfg: TCfg, v: MvccView, pend: Seq<(Key, Lock, bool)>, t: int, c: int) -> bool {
     &&& forall|j: int| 0 <= j < pend.len() ==> lock_floor((#[trigger] pend[j]).1) <= c
-    &&& exists|j: int| 0 <= j < pend.len() && lock_floor((#[trigger] pend[j]).1) == c
+    &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) ==> lock_floor(lock_at(v, kof(k)).unwrap()) <= c
+    &&& (exists|j: int| 0 <= j < pend.len() && lock_floor((#[trigger] pend[j]).1) == c)
+        || (exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) && lock_floor(lock_at(v, kof(k)).unwrap()) == c)
 }
 
 /// The store's segments, one per step.
@@ -653,7 +670,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     requires
         store_composed(cfg, log, env, sched), onepc_pre(cfg, 0, log, v, pend, start_ts, primary),
         begun(env, start_ts.0 as int), !replay(env).cancelled.contains(start_ts.0 as int),
-        onepc_cover(cfg, pend, start_ts.0 as int), onepc_max(pend, c),
+        onepc_cover(cfg, v, pend, start_ts.0 as int), onepc_max(cfg, v, pend, start_ts.0 as int, c),
         recs_ok(pend, recs, start_ts, c), c <= u64::MAX,
     ensures ({
         let t = start_ts.0 as int;
@@ -668,7 +685,11 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     let len = pend.len() as int;
     let s0 = replay(log);
     // the primary is a pending key: hosted here, unlocked and without a version above the start or a rollback of `t`
-    assert(cfg.c[t].keys.contains(cfg.c[t].primary)) by { reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c)); }
+    assert(cfg.c[t].keys.contains(cfg.c[t].primary) && crate::protocol::TiKV::ghost_log::tcfg_ok(cfg) && cfg.n == 1) by {
+        reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c));
+    }
+    crate::ports::tikv::surface::codec::axiom_kof(cfg.c[t].primary);
+    assert(!own_async_sec(cfg, v, kof(cfg.c[t].primary), t));
     let jp = choose|j: int| 0 <= j < len && kid((#[trigger] pend[j]).0.0@) == cfg.c[t].primary;
     let kbp = pend[jp].0.0@;
     assert(pend_entry_ok(cfg, 0, v, pend[jp], start_ts, primary));
@@ -707,16 +728,46 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     let x = virt_view(v, pend, len);
     let s = replay(lp);
     lemma_virt_view(v, pend, len);
-    // the decision's premises: every key locked by `t` with its minimum, at most `c`, one at `c`; the primary's floor
+    // the decision's premises: every key locked by `t` with its minimum, at most `c`, one at `c`; the primary's floor.
+    // A key with the transaction's own async lock is no pending key (those are unlocked at the snapshot): as it was
+    assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) implies
+        !kid_among(pend, len, k) && s.locks.dom().contains(k) && s.locks[k] == t && s.mins.dom().contains(k)
+        && s.mins[k] == lock_floor(lock_at(v, kof(k)).unwrap()) by {
+        if kid_among(pend, len, k) {
+            let j = choose|j: int| 0 <= j < len && kid((#[trigger] pend[j]).0.0@) == k;
+            assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
+            crate::ports::tikv::surface::codec::axiom_kid(pend[j].0.0@);
+        }
+        assert(cfg.home.dom().contains(k) && 0 <= cfg.home[k] < cfg.n);
+        assert(mine(cfg, 0, k));
+        let lk = lock_at(v, kof(k)).unwrap();
+        assert(lock_at(v, kof(k)) is Some);
+        assert(s0.locks.dom().contains(k));
+        assert(s0.locks[k] == lock_txn(lk));
+        assert(has_min(cfg, k, lk));
+        assert(s0.mins.dom().contains(k));
+        assert(s0.mins[k] == lock_floor(lk));
+        assert(onepc_pinv(cfg, 0, log, v, pend, t, len));
+        assert(pinv_others(s0, s, pend, len));
+        assert(s.locks.dom().contains(k) == s0.locks.dom().contains(k));
+        assert(s.locks[k] == s0.locks[k] && s.mins.dom().contains(k) && s.mins[k] == s0.mins[k]);
+    }
     assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) implies s.locks.dom().contains(k) && s.locks[k] == t && s.mins.dom().contains(k)
         && s.mins[k] <= c by {
-        let j = choose|j: int| 0 <= j < len && kid((#[trigger] pend[j]).0.0@) == k;
-        assert(lock_floor(pend[j].1) <= c);
+        if kid_among(pend, len, k) {
+            let j = choose|j: int| 0 <= j < len && kid((#[trigger] pend[j]).0.0@) == k;
+            assert(lock_floor(pend[j].1) <= c);
+        }
     }
     assert(exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && s.mins[k] == c) by {
-        let j = choose|j: int| 0 <= j < len && lock_floor((#[trigger] pend[j]).1) == c;
-        assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
-        assert(cfg.c[t].keys.contains(kid(pend[j].0.0@)) && s.mins[kid(pend[j].0.0@)] == c);
+        if exists|j: int| 0 <= j < len && lock_floor((#[trigger] pend[j]).1) == c {
+            let j = choose|j: int| 0 <= j < len && lock_floor((#[trigger] pend[j]).1) == c;
+            assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
+            assert(cfg.c[t].keys.contains(kid(pend[j].0.0@)) && s.mins[kid(pend[j].0.0@)] == c);
+        } else {
+            let k = choose|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) && lock_floor(lock_at(v, kof(k)).unwrap()) == c;
+            assert(s.mins[k] == c);
+        }
     }
     assert(s.lock_min.dom().contains(cfg.c[t].primary) && s.lock_min[cfg.c[t].primary] <= c) by {
         assert(x.lock.dom().contains(kbp) && x.lock[kbp] == lock_enc(virt_lock(pend[jp].1)));
@@ -742,7 +793,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
         assert(lock_floor(pend[j].1) <= c);
     }
     assert(start_ts.0 < c) by {
-        let j = choose|j: int| 0 <= j < len && lock_floor((#[trigger] pend[j]).1) == c;
+        assert(lock_floor(pend[jp].1) <= c);
     }
     assert(onepc_cpre(cfg, 0, v, x, pend, recs, start_ts, primary, c));
     lemma_onepc_commits(cfg, 0, ld, v, x, pend, recs, start_ts, primary, c, len);
@@ -764,22 +815,23 @@ pub open spec fn onepc_req_cover(cfg: TCfg, ms: Seq<Mutation>, t: int) -> bool {
     forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> exists|j: int| 0 <= j < ms.len() && kid((#[trigger] ms[j]).spec_key().0@) == k
 }
 
-/// No async record of a one-phase transaction in the view (the client contract: a one-phase transaction sends one-phase
-/// requests only, whose records are the fallback's classic ones): the hosts' invariant (1PC-4).
-pub open spec fn no_async_1pc(cfg: TCfg, v: MvccView) -> bool {
-    forall|kb: Seq<u8>| #[trigger] lock_at(v, kb) is Some && lock_at(v, kb).unwrap().use_async_commit ==>
-        !cfg.one_pc.contains(lock_txn(lock_at(v, kb).unwrap()))
-}
-
 /// A batch of long values only.
 pub open spec fn defaults_only(b: Seq<Modify>) -> bool {
     forall|j: int| 0 <= j < b.len() ==> (#[trigger] b[j]) is Put && b[j]->Put_0@ == CF_DEFAULT@
 }
 
-/// The first `n` steps each pended its key's lock with the step's minimum.
-pub open spec fn chain_pend(ms: Seq<Mutation>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, pend: Seq<(Key, Lock, bool)>, n: int) -> bool {
-    &&& pend.len() == n
-    &&& forall|j: int| 0 <= j < n ==> (#[trigger] pend[j]).0.0@ == ms[j].spec_key().0@ && lock_floor(pend[j].1) == outs[j].unwrap().0.0 as int
+/// The pending locks after the first `n` steps: on distinct keys, each a step's key with the step's minimum; every step
+/// pended its key's lock or met the transaction's own async lock at a secondary, reporting its minimum.
+pub open spec fn chain_pend(cfg: TCfg, v: MvccView, ms: Seq<Mutation>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>,
+    pend: Seq<(Key, Lock, bool)>, n: int, t: int) -> bool
+{
+    &&& pend.len() <= n
+    &&& distinct_keys(pend)
+    &&& forall|q: int| #![trigger pend[q]] 0 <= q < pend.len() ==> exists|j: int| #![trigger ms[j]] 0 <= j < n
+        && pend[q].0.0@ == ms[j].spec_key().0@ && outs[j] is Ok && lock_floor(pend[q].1) == outs[j].unwrap().0.0 as int
+    &&& forall|j: int| #![trigger ms[j]] 0 <= j < n ==> key_among(pend, pend.len() as int, ms[j].spec_key().0@)
+        || (own_async_sec(cfg, v, ms[j].spec_key().0@, t) && outs[j] is Ok
+            && lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) == outs[j].unwrap().0.0 as int)
 }
 
 /// The premises the chain's facts are read under.
@@ -792,11 +844,12 @@ pub open spec fn onepc_chain_pre(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutatio
     &&& muts_hosted(cfg, i, ms, t) && tx_known(cfg, t) && view_ok(v)
     &&& start_ts.0 > 0 && ttl < TTL_BOUND
     &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
-    &&& onepc_muts_ok(ms) && no_async_1pc(cfg, v) && cfg.one_pc.contains(t)
+    &&& onepc_muts_ok(ms) && prim_not_async(cfg, v, t) && cfg.one_pc.contains(t)
 }
 
-/// Before the fallback every step pended its key's lock: a duplicate met the transaction's own lock, which is classic
-/// (`no_async_1pc`) and so reported no minimum (a fallback); a step that failed is no step of the chain there.
+/// Before the fallback every step pended its key's lock, or met the transaction's own async lock at a secondary (a
+/// duplicate meeting a classic one reports no minimum: the fallback; one at the primary is not there, `prim_not_async`);
+/// a step that failed is no step of the chain there.
 pub proof fn lemma_onepc_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fb: int, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>,
     outs: Seq<MvccResult<(TimeStamp, OldValue)>>, n: int)
@@ -804,8 +857,8 @@ pub proof fn lemma_onepc_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutati
         onepc_chain_pre(cfg, i, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
         0 <= n <= ms.len(), n <= fb,
     ensures
-        chain_pend(ms, outs, pends[n], n), defaults_only(states[n]),
-        forall|q: int| 0 <= q < n ==> #[trigger] pend_entry_ok(cfg, i, v, pends[n][q], start_ts, primary),
+        chain_pend(cfg, v, ms, outs, pends[n], n, start_ts.0 as int), defaults_only(states[n]),
+        forall|q: int| 0 <= q < pends[n].len() ==> #[trigger] pend_entry_ok(cfg, i, v, pends[n][q], start_ts, primary),
     decreases n,
 {
     let t = start_ts.0 as int;
@@ -815,37 +868,89 @@ pub proof fn lemma_onepc_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutati
         let m = ms[j];
         let kb = m.spec_key().0@;
         let r = outs[j];
+        let p0 = pends[j];
         assert(prewrite_step_1pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], pends[j], pends[j + 1], r)
             && !too_large(r) && (r is Ok ==> r.unwrap().0.0 != 0));
         assert(j != fb && (r is Ok || too_large(r)));
         assert(r is Ok);
         assert(!(m is CheckNotExists) && !(m is SharedLock));
-        let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
-        assert(!own) by {
-            if own {
-                if lock_at(v, kb).unwrap().use_async_commit { assert(!cfg.one_pc.contains(lock_txn(lock_at(v, kb).unwrap()))); }
-            }
-        }
-        let e = pends[n].last();
-        assert(pends[n] == pends[j].push(e));
-        let l = e.1;
-        assert(lock_shape_1pc(l, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source));
         assert(muts_hosted(cfg, i, ms, t));
         assert(is_encoded(kb) && mine(cfg, i, kid(kb)) && cfg.c[t].keys.contains(kid(kb)) && (is_data_mutation(m) <==> cfg.c[t].data_keys.contains(kid(kb))));
-        assert(lock_floor(l) == r.unwrap().0.0 as int);
-        assert(short_len_ok(l)) by {
-            if l.short_value is Some { assert(!long_value(m.spec_value())); }
+        let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
+        // the earlier pending keys are earlier steps' keys: none is this step's
+        assert forall|q: int| 0 <= q < p0.len() implies (#[trigger] p0[q]).0.0@ != kb by {
+            let j2 = choose|j2: int| #![trigger ms[j2]] 0 <= j2 < j && p0[q].0.0@ == ms[j2].spec_key().0@ && outs[j2] is Ok
+                && lock_floor(p0[q].1) == outs[j2].unwrap().0.0 as int;
+            assert(ms[j2].spec_key().0@ != ms[j].spec_key().0@);
         }
-        assert(lock_record_async_ok(virt_lock(l)));
-        assert(pend_entry_ok(cfg, i, v, e, start_ts, primary));
-        assert forall|q: int| 0 <= q < n implies #[trigger] pend_entry_ok(cfg, i, v, pends[n][q], start_ts, primary) by {
-            if q < j { assert(pends[n][q] == pends[j][q]); }
-        }
-        assert forall|q: int| 0 <= q < n implies (#[trigger] pends[n][q]).0.0@ == ms[q].spec_key().0@ && lock_floor(pends[n][q].1) == outs[q].unwrap().0.0 as int by {
-            if q < j { assert(pends[n][q] == pends[j][q]); }
-        }
-        assert forall|q: int| 0 <= q < states[n].len() implies (#[trigger] states[n][q]) is Put && states[n][q]->Put_0@ == CF_DEFAULT@ by {
-            if q < states[j].len() { assert(states[n][q] == states[j][q]); }
+        if own {
+            // the transaction's own lock: async (a classic one reports no minimum), at a secondary (`prim_not_async`)
+            let lk = lock_at(v, kb).unwrap();
+            assert(lk.use_async_commit);
+            assert(v.lock.dom().contains(kb));
+            assert(lk.min_commit_ts.0 > lk.ts.0);
+            assert(kid(kb) != cfg.c[t].primary) by {
+                if kid(kb) == cfg.c[t].primary { axiom_kid(kb); assert(kof(cfg.c[t].primary) == kb); }
+            }
+            assert(own_async_sec(cfg, v, kb, t));
+            assert(pends[n] == p0 && states[n] == states[j]);
+            assert forall|q: int| #![trigger pends[n][q]] 0 <= q < pends[n].len() implies exists|j2: int| #![trigger ms[j2]] 0 <= j2 < n
+                && pends[n][q].0.0@ == ms[j2].spec_key().0@ && outs[j2] is Ok && lock_floor(pends[n][q].1) == outs[j2].unwrap().0.0 as int by {
+                let j2 = choose|j2: int| #![trigger ms[j2]] 0 <= j2 < j && p0[q].0.0@ == ms[j2].spec_key().0@ && outs[j2] is Ok
+                    && lock_floor(p0[q].1) == outs[j2].unwrap().0.0 as int;
+            }
+            assert forall|j2: int| #![trigger ms[j2]] 0 <= j2 < n implies key_among(pends[n], pends[n].len() as int, ms[j2].spec_key().0@)
+                || (own_async_sec(cfg, v, ms[j2].spec_key().0@, t) && outs[j2] is Ok
+                    && lock_floor(lock_at(v, ms[j2].spec_key().0@).unwrap()) == outs[j2].unwrap().0.0 as int) by {}
+        } else {
+            let e = pends[n].last();
+            assert(pends[n] == p0.push(e));
+            let l = e.1;
+            assert(e.0.0@ == kb);
+            assert(lock_shape_1pc(l, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source));
+            assert(lock_floor(l) == r.unwrap().0.0 as int);
+            assert(short_len_ok(l)) by {
+                if l.short_value is Some { assert(!long_value(m.spec_value())); }
+            }
+            assert(lock_record_async_ok(virt_lock(l)));
+            assert(pend_entry_ok(cfg, i, v, e, start_ts, primary));
+            let pn = pends[n];
+            assert forall|q: int| 0 <= q < pn.len() implies #[trigger] pend_entry_ok(cfg, i, v, pn[q], start_ts, primary) by {
+                if q < p0.len() { assert(pn[q] == p0[q]); }
+            }
+            assert(distinct_keys(pn)) by {
+                assert forall|q1: int, q2: int| 0 <= q1 < pn.len() && 0 <= q2 < pn.len() && q1 != q2 implies (#[trigger] pn[q1]).0.0@ != (#[trigger] pn[q2]).0.0@ by {
+                    if q1 < p0.len() && q2 < p0.len() { assert(pn[q1] == p0[q1] && pn[q2] == p0[q2]); }
+                    else if q1 < p0.len() { assert(pn[q1] == p0[q1]); assert(p0[q1].0.0@ != kb); }
+                    else { assert(pn[q2] == p0[q2]); assert(p0[q2].0.0@ != kb); }
+                }
+            }
+            assert forall|q: int| #![trigger pn[q]] 0 <= q < pn.len() implies exists|j2: int| #![trigger ms[j2]] 0 <= j2 < n
+                && pn[q].0.0@ == ms[j2].spec_key().0@ && outs[j2] is Ok && lock_floor(pn[q].1) == outs[j2].unwrap().0.0 as int by {
+                if q < p0.len() {
+                    assert(pn[q] == p0[q]);
+                    let j2 = choose|j2: int| #![trigger ms[j2]] 0 <= j2 < j && p0[q].0.0@ == ms[j2].spec_key().0@ && outs[j2] is Ok
+                        && lock_floor(p0[q].1) == outs[j2].unwrap().0.0 as int;
+                } else {
+                    assert(pn[q] == e);
+                    assert(pn[q].0.0@ == ms[j].spec_key().0@);
+                }
+            }
+            assert forall|j2: int| #![trigger ms[j2]] 0 <= j2 < n implies key_among(pn, pn.len() as int, ms[j2].spec_key().0@)
+                || (own_async_sec(cfg, v, ms[j2].spec_key().0@, t) && outs[j2] is Ok
+                    && lock_floor(lock_at(v, ms[j2].spec_key().0@).unwrap()) == outs[j2].unwrap().0.0 as int) by {
+                if j2 < j {
+                    if key_among(p0, p0.len() as int, ms[j2].spec_key().0@) {
+                        let q = choose|q: int| 0 <= q < p0.len() && (#[trigger] p0[q]).0.0@ == ms[j2].spec_key().0@;
+                        assert(pn[q] == p0[q]);
+                    }
+                } else {
+                    assert(pn[p0.len() as int] == e);
+                }
+            }
+            assert forall|q: int| 0 <= q < states[n].len() implies (#[trigger] states[n][q]) is Put && states[n][q]->Put_0@ == CF_DEFAULT@ by {
+                if q < states[j].len() { assert(states[n][q] == states[j][q]); }
+            }
         }
     } else {
         assert(pends[0].len() == 0 && states[0].len() == 0);
@@ -939,6 +1044,95 @@ pub proof fn lemma_records_view(v: MvccView, old: Seq<Modify>, new: Seq<Modify>,
     }
 }
 
+/// [1PC-3b] The chain's maximum without a fallback: one of the pending minima or the own async locks' minima, at least
+/// each of them, above the start (the primary is pended); every key of the transaction pended or holding its own async lock.
+pub proof fn lemma_onepc_chain_max(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fb: int, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
+    requires
+        onepc_chain_pre(cfg, i, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
+        fb >= ms.len(), ms.len() > 0, onepc_req_cover(cfg, ms, start_ts.0 as int),
+        cfg.c[start_ts.0 as int].keys.contains(cfg.c[start_ts.0 as int].primary),
+        pends.len() == ms.len() + 1,
+        chain_pend(cfg, v, ms, outs, pends.last(), ms.len() as int, start_ts.0 as int),
+        pend_ok(cfg, i, v, pends.last(), start_ts, primary),
+    ensures ({
+        let pend = pends.last();
+        let c = fmax(outs, ms.len() as int);
+        &&& onepc_max(cfg, v, pend, start_ts.0 as int, c) && start_ts.0 < c <= u64::MAX
+        &&& onepc_cover(cfg, v, pend, start_ts.0 as int)
+    }),
+{
+    let t = start_ts.0 as int;
+    let len = ms.len() as int;
+    let pend = pends.last();
+    let c = fmax(outs, len);
+    // a pending key is unlocked at the snapshot, so a step's key is pended or holds the own async lock, not both
+    assert forall|j: int| 0 <= j < len && #[trigger] key_among(pend, pend.len() as int, ms[j].spec_key().0@) implies
+        !own_async_sec(cfg, v, ms[j].spec_key().0@, t) by {
+        let q = choose|q: int| 0 <= q < pend.len() && (#[trigger] pend[q]).0.0@ == ms[j].spec_key().0@;
+        assert(pend_entry_ok(cfg, i, v, pend[q], start_ts, primary));
+    }
+    // the maximum
+    assert forall|j: int| 0 <= j < len implies (#[trigger] outs[j]) is Ok by {
+        assert(j != fb && !too_large(outs[j]) && (outs[j] is Ok || too_large(outs[j])));
+    }
+    lemma_fmax_bounds(outs, len);
+    assert forall|q: int| 0 <= q < pend.len() implies lock_floor((#[trigger] pend[q]).1) <= c by {
+        let j = choose|j: int| #![trigger ms[j]] 0 <= j < len && pend[q].0.0@ == ms[j].spec_key().0@ && outs[j] is Ok
+            && lock_floor(pend[q].1) == outs[j].unwrap().0.0 as int;
+        assert(outs[j].unwrap().0.0 as int <= c);
+    }
+    // every key of the transaction is a step's (the request is the whole transaction)
+    assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) implies exists|j: int| #![trigger ms[j]] 0 <= j < len
+        && kid(ms[j].spec_key().0@) == k && kof(k) == ms[j].spec_key().0@ by {
+        let j = choose|j: int| 0 <= j < ms.len() && kid((#[trigger] ms[j]).spec_key().0@) == k;
+        assert(muts_hosted(cfg, i, ms, t));
+        assert(is_encoded(ms[j].spec_key().0@));
+        axiom_kid(ms[j].spec_key().0@);
+    }
+    assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) implies lock_floor(lock_at(v, kof(k)).unwrap()) <= c by {
+        let j = choose|j: int| #![trigger ms[j]] 0 <= j < len && kid(ms[j].spec_key().0@) == k && kof(k) == ms[j].spec_key().0@;
+        assert(!key_among(pend, pend.len() as int, ms[j].spec_key().0@));
+        assert(outs[j].unwrap().0.0 as int <= c);
+    }
+    let j0 = choose|j: int| 0 <= j < len && (#[trigger] outs[j]).unwrap().0.0 as int == c;
+    assert(muts_hosted(cfg, i, ms, t));
+    let kb0 = ms[j0].spec_key().0@;
+    axiom_kid(kb0);
+    if key_among(pend, pend.len() as int, kb0) {
+        let q = choose|q: int| 0 <= q < pend.len() && (#[trigger] pend[q]).0.0@ == kb0;
+        let j = choose|j: int| #![trigger ms[j]] 0 <= j < len && pend[q].0.0@ == ms[j].spec_key().0@ && outs[j] is Ok
+            && lock_floor(pend[q].1) == outs[j].unwrap().0.0 as int;
+        assert(j == j0) by { if j != j0 { assert(ms[j].spec_key().0@ != ms[j0].spec_key().0@); } }
+        assert(lock_floor(pend[q].1) == c);
+    } else {
+        assert(own_async_sec(cfg, v, kb0, t));
+        assert(cfg.c[t].keys.contains(kid(kb0)) && kof(kid(kb0)) == kb0);
+        assert(lock_floor(lock_at(v, kof(kid(kb0))).unwrap()) == c);
+    }
+    assert(onepc_max(cfg, v, pend, t, c));
+    // the primary is pended (a key with the own async lock is a secondary): its floor is above the start
+    let jp = choose|j: int| #![trigger ms[j]] 0 <= j < len && kid(ms[j].spec_key().0@) == cfg.c[t].primary && kof(cfg.c[t].primary) == ms[j].spec_key().0@;
+    assert(!own_async_sec(cfg, v, ms[jp].spec_key().0@, t));
+    let qp = choose|q: int| 0 <= q < pend.len() && (#[trigger] pend[q]).0.0@ == ms[jp].spec_key().0@;
+    assert(start_ts.0 < c) by {
+        assert(pend_entry_ok(cfg, i, v, pend[qp], start_ts, primary));
+        assert(lock_floor(pend[qp].1) <= c);
+    }
+    assert(c <= u64::MAX) by {
+        assert(outs[j0].unwrap().0.0 as int <= u64::MAX);
+    }
+    // the cover
+    assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) implies kid_among(pend, pend.len() as int, k) || own_async_sec(cfg, v, kof(k), t) by {
+        let j = choose|j: int| #![trigger ms[j]] 0 <= j < len && kid(ms[j].spec_key().0@) == k && kof(k) == ms[j].spec_key().0@;
+        if key_among(pend, pend.len() as int, ms[j].spec_key().0@) {
+            let q = choose|q: int| 0 <= q < pend.len() && (#[trigger] pend[q]).0.0@ == ms[j].spec_key().0@;
+            assert(kid(pend[q].0.0@) == k);
+        }
+    }
+}
+
 /// [1PC-3b] What the command's chain gives the surface: the pending locks with their facts, every key of the request
 /// pended, the maximum one of the minima and above each, the records `recs_ok`, and the view the batch leaves the one the
 /// virtual history ends at (lock and write families).
@@ -949,17 +1143,18 @@ pub proof fn lemma_onepc_chain(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>
         onepc_chain_pre(cfg, i, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
         fb >= ms.len(),
         records_of_pending(states.last(), batch, pends.last(), start_ts, fmax(outs, ms.len() as int)),
-        ms.len() > 0,
+        ms.len() > 0, onepc_req_cover(cfg, ms, start_ts.0 as int),
+        cfg.c[start_ts.0 as int].keys.contains(cfg.c[start_ts.0 as int].primary),
     ensures ({
         let pend = pends.last();
         let c = fmax(outs, ms.len() as int);
         let recs = Seq::new(pend.len(), |j: int| batch[states.last().len() + j]->Put_2@);
         let x = virt_view(v, pend, pend.len() as int);
-        &&& chain_pend(ms, outs, pend, ms.len() as int)
+        &&& chain_pend(cfg, v, ms, outs, pend, ms.len() as int, start_ts.0 as int)
         &&& pend_ok(cfg, i, v, pend, start_ts, primary)
-        &&& onepc_max(pend, c) && start_ts.0 < c <= u64::MAX
+        &&& onepc_max(cfg, v, pend, start_ts.0 as int, c) && start_ts.0 < c <= u64::MAX
         &&& recs_ok(pend, recs, start_ts, c)
-        &&& onepc_req_cover(cfg, ms, start_ts.0 as int) ==> onepc_cover(cfg, pend, start_ts.0 as int)
+        &&& onepc_cover(cfg, v, pend, start_ts.0 as int)
         &&& forall|xn: MvccView| #![trigger cinv_lock_view(x, xn, pend, pend.len() as int)]
             cinv_lock_view(x, xn, pend, pend.len() as int) && cinv_write_view(x, xn, pend, recs, c, pend.len() as int)
             ==> view_after(v, batch).lock == xn.lock && view_after(v, batch).write == xn.write
@@ -974,42 +1169,13 @@ pub proof fn lemma_onepc_chain(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>
     let c = fmax(outs, len);
     let recs = Seq::new(pend.len(), |j: int| batch[states.last().len() + j]->Put_2@);
     // the pending locks: their facts, on distinct keys (the request's)
-    assert(distinct_keys(pend)) by {
-        assert forall|j1: int, j2: int| 0 <= j1 < pend.len() && 0 <= j2 < pend.len() && j1 != j2 implies (#[trigger] pend[j1]).0.0@ != (#[trigger] pend[j2]).0.0@ by {
-            assert(pend[j1].0.0@ == ms[j1].spec_key().0@ && pend[j2].0.0@ == ms[j2].spec_key().0@);
-            if j1 < j2 { assert(ms[j1].spec_key().0@ != ms[j2].spec_key().0@); } else { assert(ms[j2].spec_key().0@ != ms[j1].spec_key().0@); }
-        }
-    }
     assert(pend_ok(cfg, i, v, pend, start_ts, primary));
-    // the maximum
-    assert forall|j: int| 0 <= j < len implies (#[trigger] outs[j]) is Ok by {
-        assert(j != fb && !too_large(outs[j]) && (outs[j] is Ok || too_large(outs[j])));
-    }
-    lemma_fmax_bounds(outs, len);
-    assert forall|j: int| 0 <= j < pend.len() implies lock_floor((#[trigger] pend[j]).1) <= c by { assert(outs[j].unwrap().0.0 as int <= c); }
-    assert(exists|j: int| 0 <= j < pend.len() && lock_floor((#[trigger] pend[j]).1) == c) by {
-        let j = choose|j: int| 0 <= j < len && (#[trigger] outs[j]).unwrap().0.0 as int == c;
-        assert(lock_floor(pend[j].1) == c);
-    }
-    assert(start_ts.0 < c) by {
-        assert(pend_entry_ok(cfg, i, v, pend[0], start_ts, primary));
-        assert(lock_floor(pend[0].1) <= c);
-    }
-    assert(c <= u64::MAX) by {
-        let j = choose|j: int| 0 <= j < len && (#[trigger] outs[j]).unwrap().0.0 as int == c;
-    }
+    lemma_onepc_chain_max(cfg, i, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs);
     // the records
     assert forall|j: int| 0 <= j < pend.len() implies write_of_ok(#[trigger] recs[j], pend[j].1, start_ts, c) by {
         assert(batch[states.last().len() + j] == batch[states.last().len() as int + j]);
     }
     assert(recs_ok(pend, recs, start_ts, c));
-    // the cover
-    if onepc_req_cover(cfg, ms, t) {
-        assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) implies kid_among(pend, pend.len() as int, k) by {
-            let j = choose|j: int| 0 <= j < ms.len() && kid((#[trigger] ms[j]).spec_key().0@) == k;
-            assert(kid(pend[j].0.0@) == k);
-        }
-    }
     // the view: long values, then the records
     let old = states.last();
     lemma_defaults_view(v, old);
@@ -1047,7 +1213,7 @@ pub proof fn lemma_onepc_chain(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>
 /// state with the pending locks' commit records at the maximum), is the history `onepc_log`: it composes with the
 /// environment, and the view the batch leaves is coupled with it. The host's premises: the request's static ones (as
 /// the async prewrite's: hosted keys, the primary, the floor, the TTL), the one-phase client contracts (the whole
-/// transaction in the request, no `CheckNotExists`, no async record of a one-phase transaction — `no_async_1pc`, the
+/// transaction in the request, no `CheckNotExists`, no async record of its own at the primary — `prim_not_async`, the
 /// hosts' invariant — and the transaction begun and not cancelled), and the fence (every read the store recorded at a
 /// data key of the request is below that key's minimum: the concurrency manager's, as for the async prewrite).
 pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
@@ -1077,11 +1243,13 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sche
     let len = pend.len() as int;
     let c = fmax(outs, ms.len() as int);
     let recs = Seq::new(pend.len(), |j: int| batch[states.last().len() + j]->Put_2@);
+    assert(cfg.c[t].keys.contains(cfg.c[t].primary)) by { reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c)); }
     lemma_onepc_chain(cfg, 0, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, batch);
     // the fence, per pending lock
-    assert forall|j: int, r: Read| 0 <= j < pend.len() && cfg.c[t].data_keys.contains(kid(pend[j].0.0@))
-        && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] pend[j]).0.0@) implies lock_floor(pend[j].1) > r.ts by {
-        assert(pend[j].0.0@ == ms[j].spec_key().0@);
+    assert forall|q: int, r: Read| 0 <= q < pend.len() && cfg.c[t].data_keys.contains(kid(pend[q].0.0@))
+        && #[trigger] replay(log).reads.contains(r) && r.key == kid((#[trigger] pend[q]).0.0@) implies lock_floor(pend[q].1) > r.ts by {
+        let j = choose|j: int| #![trigger ms[j]] 0 <= j < ms.len() && pend[q].0.0@ == ms[j].spec_key().0@ && outs[j] is Ok
+            && lock_floor(pend[q].1) == outs[j].unwrap().0.0 as int;
         assert(outs[j].unwrap().0.0 as int > r.ts);
     }
     assert(onepc_pre(cfg, 0, log, v, pend, start_ts, primary));
