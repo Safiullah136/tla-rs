@@ -5,8 +5,9 @@ The implementation records its effects in a ghost history. The proof shows that 
 represents the code and that its certified parts form legal spec actions. Shared library theorems then
 connect those actions to node executions and distributed safety properties.
 
-The project develops this method in Verus, with case studies in raft-rs, Mako, Kademlia, Timely, and
-OpenRaft. Each result has a defined scope, a particular specification, and explicit host assumptions.
+The project develops this method in Verus, with case studies in raft-rs, Mako, Kademlia, Timely,
+OpenRaft, and smoltcp. Each result has a defined scope, a particular specification, and explicit host
+assumptions.
 The code and documentation on `main` include both established proofs and ongoing extensions.
 
 **Start here:** the [verification guide](verification-guide.md) explains how to apply the method to a
@@ -91,7 +92,7 @@ segment validity alone does not prove distributed safety or liveness.
 | Distributed composition, including environment steps | [ghost_log_compose.rs](../../src/protocol/ghost_log_compose.rs) |
 
 Protocol instances live under [Raft](../../src/protocol/Raft/), [RaftOR](../../src/protocol/RaftOR/),
-[Kademlia](../../src/protocol/Kademlia/), and [Timely](../../src/protocol/Timely/). They supply event
+[Kademlia](../../src/protocol/Kademlia/), [Timely](../../src/protocol/Timely/), and [TCP](../../src/protocol/Tcp/). They supply event
 semantics, action predicates, and the connection to the protocol's distributed model. Implementation
 views, coupling, bindings, and path proofs live with each port.
 
@@ -166,16 +167,18 @@ interpreting a result; inclusion in the repository does not mean every extension
 | **libp2p-kad** | [Kademlia port](../../src/ports/kad/) covering routing, lookups, records, providers, and maintenance, with distributed property proofs | [Roadmap](libp2p/roadmap.md), [host assumptions](libp2p/gate.md), [audit surface](libp2p/audit-surface.md). The current port includes [documented fixes](libp2p/fixes.md); transport contracts and topology premises qualify the results |
 | **Timely** | [Progress-core port](../../src/ports/timely/) connected to the Combined model and composed frontier safety | [Roadmap](timely/roadmap.md), [gate](timely/gate.md), [audit surface](timely/audit-surface.md). Root-scope execution, timestamp laws, and operator/transport contracts define the main result; nested-scope results retain additional interface assumptions |
 | **OpenRaft** | [Engine/carrier port](../../src/ports/openraft/), RaftOR spec, and composition proofs; ticket-based follower AppendEntries work is in progress | [Roadmap](openraft/roadmap.md), [coupling](openraft/coupling.md). O10-13 still has queue-to-send binding and final verification work open; earlier successful runs do not certify the unfinished ticket migration |
+| **smoltcp** | [TCP socket port](../../src/ports/smoltcp/) refined against an RFC 9293 [endpoint spec](../../src/protocol/Tcp/), with robustness against any peer (R1–R4) and two-endpoint byte-stream safety (S1–S3) | [Roadmap](smoltcp/roadmap.md), [coupling](smoltcp/coupling.md), [spec notes](smoltcp/spec.md). The interface, the wire codec, the clock and Cubic congestion control are trusted. Premises exclude the reproduced defects. S1–S3 cover one incarnation of a connection; S4 (reusing a 4-tuple) and an audit surface remain open |
 
 For fidelity and defect evidence, consult the case's port audit and findings:
 [raft-rs](raftrs/port-audit.md) / [findings](raftrs/findings.md),
 [Mako](mako/roadmap.md) / [findings](mako/findings.md),
 [Kad](libp2p/port-audit.md) / [findings](libp2p/findings.md),
-[Timely](timely/port-audit.md) / [findings](timely/findings.md), and
-[OpenRaft](openraft/port-audit.md) / [findings](openraft/findings.md).
+[Timely](timely/port-audit.md) / [findings](timely/findings.md),
+[OpenRaft](openraft/port-audit.md) / [findings](openraft/findings.md), and
+[smoltcp](smoltcp/port-audit.md) / [findings](smoltcp/findings.md).
 These records distinguish proof failures, reproduced defects, fixes, and other discovery methods.
 
-Additional systems, including smoltcp and TiKV transaction processing, appear in the
+Additional systems, including TiKV transaction processing, appear in the
 [case-study research](case-studies/selection.md). Those studies and branch experiments are separate
 from the ports listed above. Verification of raft-rs does not establish verification of TiKV as a whole.
 
@@ -186,7 +189,7 @@ from the ports listed above. Verification of raft-rs does not establish verifica
 | Verify a new Rust system | [Verification guide](verification-guide.md) |
 | Read the proof contracts | [Contract framework](theory/contract-framework.md), then the shared library source in §2 |
 | Understand the abstraction and its limits | [Theory notes](theory/README.md), [log abstraction](theory/log-abstraction.md), [rule-based refactoring](theory/rule-based-refactoring.md) |
-| Inspect protocol models | [Raft spec](spec/raft-spec.md), [RaftOR spec and changes](spec/openraft-spec.md), [Kademlia spec](libp2p/spec.md), [Timely spec](spec/timely-spec.md) |
+| Inspect protocol models | [Raft spec](spec/raft-spec.md), [RaftOR spec and changes](spec/openraft-spec.md), [Kademlia spec](libp2p/spec.md), [Timely spec](spec/timely-spec.md), [TCP endpoint spec](smoltcp/spec.md) |
 | Review an implementation proof | The case's audit surface, gate, views, host contracts, and port audit linked in §4 |
 | Check proof-size measurements | [Dated library and case-study audit](theory/library-audit.md) |
 | Read earlier design discussions | [Method design](method/design.md), [implementation patterns](method/failure-patterns.md); use the current guide and framework for the proof interfaces |
@@ -222,6 +225,7 @@ completion records, and outstanding work; this page does not duplicate their sta
 | Timely (`D`) | [Timely roadmap](timely/roadmap.md) |
 | OpenRaft (`O`) | [OpenRaft roadmap](openraft/roadmap.md) |
 | Mako | [Mako roadmap](mako/roadmap.md) |
+| smoltcp (`N`) | [smoltcp roadmap](smoltcp/roadmap.md) |
 
 Roadmaps retain earlier plans and results. Read later progress entries alongside the current code:
 an old branch label, exclusion, or verification count may describe a superseded stage.

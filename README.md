@@ -70,6 +70,7 @@ and environment contracts. The case records distinguish established results from
 | libp2p-kad | Routing, lookups, records, providers, and maintenance; the current port includes documented fixes | [Overview and status](docs/ghost-log/libp2p/roadmap.md), [fixes](docs/ghost-log/libp2p/fixes.md) |
 | Timely | Progress tracking and composed frontier safety | [Overview and status](docs/ghost-log/timely/roadmap.md), [scope](docs/ghost-log/timely/gate.md) |
 | OpenRaft | Engine/carrier refinement; ticket-based follower AppendEntries work remains in progress | [Overview and status](docs/ghost-log/openraft/roadmap.md), [coupling](docs/ghost-log/openraft/coupling.md) |
+| smoltcp | TCP socket refined against an RFC 9293 endpoint spec, with robustness against any peer and two-endpoint byte-stream safety | [Overview and status](docs/ghost-log/smoltcp/roadmap.md), [coupling](docs/ghost-log/smoltcp/coupling.md) |
 
 For detailed scope, source locations, porting evidence, and findings, see the
 [case-study index](docs/ghost-log/README.md#4-case-studies).

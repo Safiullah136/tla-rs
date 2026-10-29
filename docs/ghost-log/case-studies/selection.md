@@ -563,7 +563,7 @@ removed). Commits are the pinned versions the surveys read.
 | TiKV resolved-ts | no | Correctness rests on hand-offs across threads (`update_max_ts` before `global_min_lock`, `RegionReadProgress`, `TxnStatusCache`) |
 | ibc-rs, Helios | no for OSDI | IBC: clean handlers and a normative spec, but upstream stalled since 2025-01-29, and chains prove each other's past state, which needs new composition work. Helios: a single-node verifier whose code mirrors its executable spec closely, so it shows little of the method |
 | tendermint-rs light client | no | `unsafe impl Send/Sync` in `voting_power.rs` (lines 194–195); slow releases; consensus-adjacent. #282 (nil votes counted) is a real safety bug, worth citing |
-| smoltcp | no (criterion 8) | Prior code-level verification exists (§2) |
+| smoltcp | no (criterion 8); taken up later | Prior code-level verification exists (§2). Taken up anyway: Shuai's first cut (2026-10-06), then the N line ([roadmap](../smoltcp/roadmap.md)), on `main` since 2026-10-29. The prior work of §2 still has to be cited against any claim about it |
 | rs-matter, stepfunc/dnp3, holo BGP | no | rs-matter: the sequential cut shrinks the property to replay protection. dnp3: non-commercial licence and state in async control flow. holo: no production users |
 | Crucible-like or VSR systems elsewhere, Neon, RisingWave, Qdrant, Databend, Readyset, libsql, Arroyo, steno, lapin, h2 | no | Shared state across tasks or threads, or size |
 | iroh-gossip, rust-crdt, differential-dataflow | no | The main value is propagation or convergence, or the core is not a protocol state machine, even though safety forms exist |
