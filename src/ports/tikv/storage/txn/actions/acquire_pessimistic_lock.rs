@@ -5,6 +5,13 @@
 
 // Copyright 2021 TiKV Project Authors. Licensed under Apache-2.0.
 
+use vstd::prelude::*; // [port, T4b]
+use crate::ports::tikv::surface::codec::is_encoded; // [port, T4b]
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, rolls_back}; // [port, T4b]
+use crate::ports::tikv::storage::mvcc::reader::rwf; // [port, T4b]
+use crate::ports::tikv::storage::mvcc::buffer_frame; // [port, T4b]
+use crate::ports::tikv::storage::kv::Modify; // [port, T4b]
+use crate::ports::tikv::txn_types::LockType; // [port, T4b]
 use crate::ports::tikv::shims::kvproto::kvrpcpb::WriteConflictReason;
 // #[PerformanceCriticalPath]
 use crate::ports::tikv::shims::tikv_util::Either;
@@ -27,6 +34,49 @@ use crate::ports::tikv::storage::{
     types::PessimisticLockKeyResult,
 };
 
+verus! { // [port, T4b] the acquire of one key, with its specification (`acquire_step`)
+
+/// [T4b] What a successful acquire establishes of the key, for the lock it writes at `f`: on a free key, every record
+/// at or below `f` (the conflict check on the newest record of any type, `f` the request's `for_update_ts` or, under
+/// `allow_lock_with_conflict`, the newest record's commit timestamp above it) and no rollback of the transaction at its
+/// start; on the transaction's own pessimistic lock, a larger `for_update_ts` than the lock's (the rewrite).
+pub open spec fn acquire_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, fut: TimeStamp, allow_lock_with_conflict: bool,
+    f: TimeStamp) -> bool
+{
+    ||| {
+        &&& lock_at(v, kb) is None
+        &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= f.0
+        &&& !rolls_back(v, kb, start_ts.0 as int)
+        &&& (f == fut || (allow_lock_with_conflict && f.0 > fut.0))
+    }
+    ||| {
+        &&& lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts
+        &&& lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic
+        &&& f == fut && fut.0 > lock_at(v, kb).unwrap().for_update_ts.0
+    }
+}
+
+/// [T4b] The acquire of one key on the batch: nothing written (an error; the transaction's own pessimistic lock at a
+/// `for_update_ts` as large; `lock_only_if_exists` on a missing value), or one `PessimisticLock` entry for the key with
+/// the request's primary, start, TTL and minimum, at a `for_update_ts` `acquire_facts` holds of.
+pub open spec fn acquire_step(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, fut: TimeStamp,
+    min_commit_ts: TimeStamp, allow_lock_with_conflict: bool, old: Seq<Modify>, new: Seq<Modify>,
+    r: MvccResult<(PessimisticLockKeyResult, OldValue)>) -> bool
+{
+    ||| new == old
+    ||| {
+        &&& r is Ok
+        &&& new == old.push(new.last())
+        &&& new.last() is PessimisticLock
+        &&& new.last()->PessimisticLock_0.0@ == kb
+        &&& new.last()->PessimisticLock_1.start_ts == start_ts
+        &&& new.last()->PessimisticLock_1.primary@ == primary
+        &&& new.last()->PessimisticLock_1.ttl == ttl
+        &&& new.last()->PessimisticLock_1.min_commit_ts == min_commit_ts
+        &&& acquire_facts(v, kb, start_ts, fut, allow_lock_with_conflict, new.last()->PessimisticLock_1.for_update_ts)
+    }
+}
+
 /// Acquires pessimistic lock on a single key. Optionally reads the previous
 /// value by the way.
 ///
@@ -46,6 +96,7 @@ use crate::ports::tikv::storage::{
 ///
 /// The second return value will also contains the previous value of the key if
 /// `need_old_value` is set, or `OldValue::Unspecified` otherwise.
+#[verifier::rlimit(40)] // [port, T4b]
 pub fn acquire_pessimistic_lock<S: Snapshot>(
     txn: &mut MvccTxn,
     reader: &mut SnapshotReader<S>,
@@ -61,7 +112,17 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
     lock_only_if_exists: bool,
     allow_lock_with_conflict: bool,
     is_shared_lock_req: bool,
-) -> MvccResult<(PessimisticLockKeyResult, OldValue)> {
+) -> (r: MvccResult<(PessimisticLockKeyResult, OldValue)>)
+    requires
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        old(txn).start_ts == old(reader).start_ts,
+        !is_shared_lock_req, // [T4b] shared locks are outside the gate
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        buffer_frame(*old(txn), *txn), txn.write_size == old(txn).write_size,
+        acquire_step(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, primary@, lock_ttl, for_update_ts,
+            min_commit_ts, allow_lock_with_conflict, old(txn).modifies@, txn.modifies@, r),
+{
     fail_point!("acquire_pessimistic_lock", |err| Err(
         crate::ports::tikv::storage::mvcc::txn::make_txn_error(err, &key, reader.start_ts).into()
     ));
@@ -81,9 +142,7 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
     // it infers a read to the value, in which case max_ts need to be updated to
     // guarantee the linearizability and snapshot isolation.
     if should_not_exist || need_value || need_check_existence {
-        txn.concurrency_manager.update_max_ts(for_update_ts, || {
-            format!("pessimistic_lock-{}-{}", reader.start_ts, for_update_ts)
-        })?;
+        update_max_ts_acquire(&txn.concurrency_manager, reader.start_ts, for_update_ts)?; // [port, T4b, T9-call] see `update_max_ts_acquire`
     }
 
     // When `need_value` is set, the value need to be loaded of course. If
@@ -159,11 +218,15 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
     }
 
     let mut conflict_info = None;
+    let ghost v = reader.reader.snapshot.mvcc_view(); // [port, T4b] the snapshot's view, for the proofs below
+    let ghost kb = key.0@;
+    let ghost fut0 = for_update_ts; // [port, T4b] the request's `for_update_ts`
 
     // Following seek_write read the previous write.
     let (prev_write_loaded, mut prev_write) = (true, None);
     let mut last_change;
     if let Some((commit_ts, write)) = reader.seek_write(&key, TimeStamp::max())? {
+        proof { crate::ports::tikv::surface::codec::axiom_with_ts(kb, commit_ts.0 as int); } // [port, T4b] the record's position (`view_ok`)
         // Find a previous write.
         if need_old_value {
             prev_write = Some(write.clone());
@@ -191,13 +254,19 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
                     conflict_start_ts: write.start_ts,
                     conflict_commit_ts: commit_ts,
                     key: key.into_raw()?,
-                    primary: primary.to_vec(),
+                    primary: primary_to_vec(primary), // [port, T4b, T9-call] `primary.to_vec()`
                     reason: WriteConflictReason::PessimisticRetry,
                 }
                 .into());
             }
         }
 
+        proof { // [port, T4b] every record at or below the lock's `for_update_ts` (the newest one is)
+            assert forall|c: int| #[trigger] has_version(v, kb, c) implies c <= for_update_ts.0 by {
+                crate::ports::tikv::surface::codec::axiom_with_ts(kb, c); // the record's position is a timestamp (`view_ok`)
+            }
+            assert(for_update_ts == fut0 || (allow_lock_with_conflict && for_update_ts.0 > fut0.0));
+        }
         // Handle rollback.
         // The rollback information may come from either a Rollback record or a record
         // with `has_overlapped_rollback` flag.
@@ -227,26 +296,32 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
                     }
                     .into());
                 }
+                proof { if has_version(v, kb, reader.start_ts.0 as int) { assert(older_commit_ts == reader.start_ts); } }
             }
         }
+        proof { assert(!rolls_back(v, kb, reader.start_ts.0 as int)); } // [port, T4b] no rollback of the transaction at its start
 
         // Check data constraint when acquiring pessimistic lock.
-        check_data_constraint(reader, should_not_exist, &write, commit_ts, &key).or_else(|e| {
-            if is_already_exist(&e) {
-                // If `allow_lock_with_conflict` is set and there is write conflict,
-                // and the constraint check doesn't pass on the latest version,
-                // return a WriteConflict error instead of AlreadyExist, to inform the
-                // client to retry.
-                if let Some(conflict_info) = conflict_info {
-                    return Err(conflict_info.into_write_conflict_error(
-                        reader.start_ts,
-                        primary.to_vec(),
-                        key.to_raw()?,
-                    ));
+        // [port, T4b, T3] `check_data_constraint(..).or_else(|e| { .. })?` as a `match` (a closure's result is opaque)
+        match check_data_constraint(reader, should_not_exist, &write, commit_ts, &key) {
+            Ok(()) => {},
+            Err(e) => {
+                if is_already_exist(&e) {
+                    // If `allow_lock_with_conflict` is set and there is write conflict,
+                    // and the constraint check doesn't pass on the latest version,
+                    // return a WriteConflict error instead of AlreadyExist, to inform the
+                    // client to retry.
+                    if let Some(conflict_info) = conflict_info {
+                        return Err(conflict_info.into_write_conflict_error(
+                            reader.start_ts,
+                            primary_to_vec(primary), // [port, T4b, T9-call] `primary.to_vec()`
+                            key.to_raw()?,
+                        ));
+                    }
                 }
-            }
-            Err(e)
-        })?;
+                return Err(e);
+            },
+        }
 
         last_change = next_last_change_info(&key, &write, txn.start_ts, reader, commit_ts)?;
 
@@ -278,9 +353,14 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
             };
         }
     } else {
+        proof { // [port, T4b] no record of the key at all (a record's position is a timestamp, `view_ok`)
+            assert forall|c: int| #[trigger] has_version(v, kb, c) implies false by {
+                crate::ports::tikv::surface::codec::axiom_with_ts(kb, c);
+            }
+        }
         last_change = LastChange::NotExist;
     }
-    if !tls_can_enable(LAST_CHANGE_TS) {
+    if !last_change_ts_enabled() { // [port, T4b, T9-call] `tls_can_enable(LAST_CHANGE_TS)`
         last_change = LastChange::Unknown;
     }
 
@@ -294,8 +374,9 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
         prev_write_loaded,
         prev_write,
     )?;
+    proof { assert(acquire_facts(v, kb, reader.start_ts, fut0, allow_lock_with_conflict, for_update_ts)); } // [port, T4b]
     let lock = PessimisticLock {
-        primary: primary.into(),
+        primary: primary_box(primary), // [port, T4b, T9-call] `primary.into()`
         start_ts: reader.start_ts,
         ttl: lock_ttl,
         for_update_ts,
@@ -320,7 +401,7 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
     } else if let Some(conflict_info) = conflict_info {
         return Err(conflict_info.into_write_conflict_error(
             reader.start_ts,
-            primary.to_vec(),
+            primary_to_vec(primary), // [port, T4b, T9-call] `primary.to_vec()`
             key.into_raw()?,
         ));
     }
@@ -346,7 +427,11 @@ fn load_old_value<S: Snapshot>(
     for_update_ts: TimeStamp,
     prev_write_loaded: bool,
     prev_write: Option<Write>,
-) -> MvccResult<OldValue> {
+) -> MvccResult<OldValue>
+    ensures // [port, T4b] a read: the reader's state as it was
+        rwf(old(reader).reader) ==> rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot,
+        reader.start_ts == old(reader).start_ts,
+{
     if !need_old_value {
         return Ok(OldValue::Unspecified);
     }
@@ -374,7 +459,17 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
     need_old_value: bool,
     allow_lock_with_conflict: bool,
     lock: Lock,
-) -> MvccResult<(PessimisticLockKeyResult, OldValue)> {
+) -> (r: MvccResult<(PessimisticLockKeyResult, OldValue)>)
+    requires
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        old(txn).start_ts == old(reader).start_ts,
+        lock_at(old(reader).reader.snapshot.mvcc_view(), key.0@) == Some(lock), // [T4b] the lock the acquire found
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        buffer_frame(*old(txn), *txn), txn.write_size == old(txn).write_size,
+        acquire_step(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, primary@, lock_ttl, for_update_ts,
+            min_commit_ts, allow_lock_with_conflict, old(txn).modifies@, txn.modifies@, r),
+{
     if lock.ts != reader.start_ts {
         return Err(ErrorInner::KeyIsLocked(lock.into_lock_info(key.into_raw()?)).into());
     }
@@ -403,8 +498,10 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
     if need_load_value || need_check_existence || should_not_exist {
         let write = reader.get_write_with_commit_ts(&key, for_update_ts)?;
         if let Some((write, commit_ts)) = write {
-            check_data_constraint(reader, should_not_exist, &write, commit_ts, &key).or_else(
-                |e| {
+            // [port, T4b, T3] `check_data_constraint(..).or_else(|e| { .. })?` as a `match` (a closure's result is opaque)
+            match check_data_constraint(reader, should_not_exist, &write, commit_ts, &key) {
+                Ok(()) => {},
+                Err(e) => {
                     if is_already_exist(&e) && commit_ts > requested_for_update_ts {
                         let conflict_info = ConflictInfo {
                             conflict_start_ts: write.start_ts,
@@ -412,13 +509,13 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
                         };
                         return Err(conflict_info.into_write_conflict_error(
                             reader.start_ts,
-                            primary.to_vec(),
+                            primary_to_vec(primary), // [port, T4b, T9-call] `primary.to_vec()`
                             key.to_raw()?,
                         ));
                     }
-                    Err(e)
+                    return Err(e);
                 },
-            )?;
+            }
 
             if need_load_value {
                 val = Some(reader.load_data(&key, write)?);
@@ -440,7 +537,7 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
     )?;
 
     let lock_to_write = PessimisticLock {
-        primary: primary.into(),
+        primary: primary_box(primary), // [port, T4b, T9-call] `primary.into()`
         start_ts: reader.start_ts,
         ttl: lock_ttl,
         for_update_ts,
@@ -481,7 +578,9 @@ fn handle_existing_shared_lock<S: Snapshot>(
     need_old_value: bool,
     allow_lock_with_conflict: bool,
     mut shared_locks: SharedLocks,
-) -> MvccResult<(PessimisticLockKeyResult, OldValue)> {
+) -> MvccResult<(PessimisticLockKeyResult, OldValue)>
+    requires false, // [port, T4b] shared locks are outside the gate
+{
     debug_assert!(!allow_lock_with_conflict);
 
     let need_load_value = need_value || (need_check_existence && need_old_value);
@@ -512,7 +611,7 @@ fn handle_existing_shared_lock<S: Snapshot>(
 
     if for_update_ts > existing_for_update_ts {
         let lock_to_write = PessimisticLock {
-            primary: primary.into(),
+            primary: primary_box(primary), // [port, T4b, T9-call] `primary.into()`
             start_ts: reader.start_ts,
             ttl: lock_ttl,
             for_update_ts,
@@ -534,6 +633,42 @@ fn handle_existing_shared_lock<S: Snapshot>(
         PessimisticLockKeyResult::new_success(need_value, need_check_existence, None, val),
         old_value,
     ))
+}
+
+/// [port, T4b, T9-call] `txn.concurrency_manager.update_max_ts(for_update_ts, || format!("pessimistic_lock-{}-{}", ..))`:
+/// the concurrency manager's `max_ts` bumped to the lock's `for_update_ts`, the closure building the diagnostic label.
+/// Forwarded: the verifier has no `format!` (as the prewrite's `update_max_ts_prewrite`).
+#[verifier::external_body]
+fn update_max_ts_acquire(cm: &crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager, start_ts: TimeStamp,
+    for_update_ts: TimeStamp) -> MvccResult<()>
+{
+    cm.update_max_ts(for_update_ts, || format!("pessimistic_lock-{}-{}", start_ts, for_update_ts))?;
+    Ok(())
+}
+
+/// [port, T4b, T9-call] `primary.to_vec()`: a copy of the primary's bytes (vstd has no spec for `[T]::to_vec`).
+#[verifier::external_body]
+fn primary_to_vec(primary: &[u8]) -> (r: Vec<u8>)
+    ensures r@ == primary@
+{
+    primary.to_vec()
+}
+
+/// [port, T4b, T9-call] `primary.into()`: the primary's bytes boxed (vstd has no spec for `From<&[u8]> for Box<[u8]>`).
+#[verifier::external_body]
+fn primary_box(primary: &[u8]) -> (r: Box<[u8]>)
+    ensures r@ == primary@
+{
+    primary.into()
+}
+
+/// [port, T4b, T9-call] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (`gate.md` H1); the feature constant
+/// lives outside `verus!`.
+#[verifier::external_body]
+fn last_change_ts_enabled() -> (r: bool)
+    ensures r == crate::ports::tikv::surface::host_types::features_enabled()
+{
+    tls_can_enable(LAST_CHANGE_TS)
 }
 
 #[derive(Clone, Copy)]
@@ -568,6 +703,8 @@ impl ConflictInfo {
 fn is_already_exist(res: &MvccError) -> bool {
     matches!(res, MvccError(box ErrorInner::AlreadyExist { .. }))
 }
+
+} // verus!
 
 #[cfg(test)] // [port, T9-cfg] TiKV exposes its mvcc test helpers to other crates; here they compile only as tests
 pub mod tests {

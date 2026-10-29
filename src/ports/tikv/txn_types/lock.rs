@@ -1081,9 +1081,11 @@ impl HeapSize for SharedLocks {
     }
 }
 
+verus! { // [port, T4b] the pessimistic lock the acquire writes, in the verifier's view
 /// A specialized lock only for pessimistic lock. This saves memory for cases
 /// that only pessimistic locks exist.
 #[derive(Clone, PartialEq)]
+#[verifier::allow(autoderive_clone_without_spec)] // [port, T4b] the clone is not on the gate's paths
 pub struct PessimisticLock {
     /// The primary key in raw format.
     pub primary: Box<[u8]>,
@@ -1095,6 +1097,7 @@ pub struct PessimisticLock {
     pub last_change: LastChange,
     pub is_locked_with_conflict: bool,
 }
+} // verus!
 
 impl PessimisticLock {
     pub fn to_lock(&self) -> Lock {
@@ -1221,6 +1224,11 @@ pub assume_specification[ SharedLocks::is_empty ](s: &SharedLocks) -> bool;
 pub assume_specification[ SharedLocks::into_lock_info ](s: SharedLocks, raw_key: Vec<u8>) -> LockInfo;
 pub assume_specification[ SharedLocks::update_lock ](s: &mut SharedLocks, lock: Lock) -> Result<()>;
 pub assume_specification[ SharedLocks::to_bytes ](s: &SharedLocks) -> Vec<u8>;
+// [T4b] the acquire's shared-lock paths (outside the gate: `is_shared_lock_req` is false)
+pub assume_specification[ SharedLocks::is_shrink_only ](s: &SharedLocks) -> bool;
+pub assume_specification[ SharedLocks::new ]() -> SharedLocks;
+pub assume_specification[ SharedLocks::insert_lock ](s: &mut SharedLocks, lock: Lock) -> Result<()>;
+pub assume_specification[ PessimisticLock::into_lock ](l: PessimisticLock) -> Lock;
 } // verus!
 
 #[cfg(test)]

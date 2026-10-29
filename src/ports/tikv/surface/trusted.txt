@@ -75,9 +75,9 @@ storage/mvcc/mod.rs:from                                   assume_spec    the bl
 
 # -- storage/mvcc/reader/reader.rs --
 storage/mvcc/reader/reader.rs:key_exist                    external_body  not on the slice's paths
-storage/mvcc/reader/reader.rs:get*2                        external_body  the value readers (the point getter reads values; not on the slice's write paths)
-storage/mvcc/reader/reader.rs:load_data*2                  external_body  not on the slice's paths
-storage/mvcc/reader/reader.rs:get_old_value                external_body  old values are not requested under the gate (`extra_op = Noop`)
+storage/mvcc/reader/reader.rs:get*2                        external_body  the value readers (the point getter reads values; not on the slice's write paths); [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value)
+storage/mvcc/reader/reader.rs:load_data*2                  external_body  not on the slice's paths; [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value)
+storage/mvcc/reader/reader.rs:get_old_value                external_body  old values are not requested under the gate (`extra_op = Noop`); [T4b] a read leaves the reader's state as it was
 storage/mvcc/reader/reader.rs:take_statistics              external_body  `mem::take` of the counters; the reader is otherwise unchanged
 storage/mvcc/reader/reader.rs:get_value                    external_body  not on the slice's paths
 storage/mvcc/reader/reader.rs:load_in_memory_pessimistic_lock external_body  RL1 (`gate.md`): the peer's in-memory pessimistic-lock table holds nothing under the gate, so a successful lookup finds no lock
@@ -88,7 +88,7 @@ storage/mvcc/reader/reader.rs:create_lock_cursor_if_not_exist external_body  the
 storage/mvcc/txn.rs:take_guards                            external_body  `mem::take` of the key-handle guards (host objects)
 storage/mvcc/txn.rs:take_locks_for_1pc                     external_body  [1PC-2] `mem::take` of the pending 1PC locks (vstd: no spec of the default left)
 storage/mvcc/txn.rs:take_new_locks                         external_body  `mem::take` of the new-lock list
-storage/mvcc/txn.rs:put_pessimistic_lock                   external_body  pessimistic: outside the gate (signature level)
+storage/mvcc/txn.rs:put_pessimistic_lock                   external_body  [T4b] appends `Modify::PessimisticLock(key, lock)` (and, for a new lock, its `LockInfo` to `new_locks`, built outside the verifier's view)
 storage/mvcc/txn.rs:put_shared_locks                       external_body  shared locks: outside the gate (signature level)
 
 # -- storage/txn/commands/mod.rs --
@@ -136,6 +136,8 @@ surface/host_types.rs:ExTxnStatusCache                     external_type  the st
 surface/host_types.rs:ExWriteResultLockInfo                external_type  a pessimistic command's lock-wait info (outside the gate; a write-result field)
 surface/host_types.rs:ExMvccInfo                           external_type  the debug read's payload (outside the slice; a process-result variant)
 surface/host_types.rs:ExPessimisticLockResults             external_type  pessimistic results (outside the gate; a process-result variant)
+surface/host_types.rs:ExPessimisticLockKeyResult           external_type  [T4b] the acquire's per-key reply (the client's; no decision reads it)
+surface/host_types.rs:new_success                          assume_spec    [T4b] builds the acquire's per-key reply
 surface/host_types.rs:ExRegionEpoch                        external_type  the region epoch (protobuf, host)
 surface/host_types.rs:get_version                          assume_spec    the epoch's version (host fact)
 surface/host_types.rs:ExCodecError                         external_type  the codec's error (host)
@@ -147,7 +149,6 @@ surface/host_types.rs:ExTxnExt                             external_type  the pe
 surface/host_types.rs:ExConcurrencyManager                 external_type  the concurrency manager (its lock table is empty under the gate; `max_ts` only bumped)
 surface/host_types.rs:ExRawKeyGuard                       external_type  [T3b-1] the concurrency manager's key lock (host; the `verus!` guard wraps it)
 surface/host_types.rs:ExRawSlotGuard                      external_type  [T3b-1] the concurrency manager's slot lock (host; the `verus!` guard wraps it)
-surface/host_types.rs:ExPessimisticLock                    external_type  a pessimistic lock record (outside the gate)
 surface/host_types.rs:ExIterOptions                        external_type  engine iterator options (host)
 surface/host_types.rs:ExReadOptions                        external_type  engine read options (host)
 surface/host_types.rs:ExWaitTimeout                        external_type  [T4b] an acquire's lock-wait timeout (lock waiting: the gate's shim)
@@ -174,6 +175,10 @@ txn_types/lock.rs:is_empty                                 assume_spec    shared
 txn_types/lock.rs:into_lock_info                           assume_spec    builds the protobuf `LockInfo` (host type) from a lock
 txn_types/lock.rs:update_lock                              assume_spec    shared locks: outside the gate (signature level)
 txn_types/lock.rs:to_bytes                                 assume_spec    codec (trusted): the encoding reads back as this lock, with length `lock_bytes_len`
+txn_types/lock.rs:is_shrink_only                           assume_spec    [T4b] shared locks: outside the gate (signature level)
+txn_types/lock.rs:new                                      assume_spec    [T4b] shared locks: outside the gate (signature level)
+txn_types/lock.rs:insert_lock                              assume_spec    [T4b] shared locks: outside the gate (signature level)
+txn_types/lock.rs:into_lock                                assume_spec    [T4b] a pessimistic lock into a shared-locks entry: outside the gate (signature level)
 
 # -- txn_types/mod.rs --
 txn_types/mod.rs:error_from                                uninterp       what a conversion into the txn_types `Error` yields (the subject of the axiom below)
@@ -213,6 +218,10 @@ txn_types/write.rs:is_protected                            external_body  the ma
 
 # -- T-slice, the prewrite action (2026-10-20) --
 storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept
+storage/txn/actions/acquire_pessimistic_lock.rs:update_max_ts_acquire  external_body  [T4b] `cm.update_max_ts(for_update_ts, || format!(..))`: `max_ts` bumped to the lock's `for_update_ts`; the closure is the diagnostic label (no `format!` in the verifier)
+storage/txn/actions/acquire_pessimistic_lock.rs:primary_to_vec  external_body  [T4b] `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
+storage/txn/actions/acquire_pessimistic_lock.rs:primary_box  external_body  [T4b] `primary.into()`: the primary's bytes boxed (vstd has no `From<&[u8]> for Box<[u8]>` spec)
+storage/txn/actions/acquire_pessimistic_lock.rs:last_change_ts_enabled  external_body  [T4b] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1)
 storage/txn/actions/prewrite.rs:update_max_ts_prewrite     external_body  `cm.update_max_ts(ts, || format!(..))`: `max_ts` bumped, never read for a decision under the gate; the closure is the diagnostic label (no `format!` in the verifier)
 storage/txn/actions/prewrite.rs:primary_to_vec             external_body  `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
 storage/txn/actions/prewrite.rs:last_change_ts_enabled     external_body  `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1); the feature constant lives outside `verus!`

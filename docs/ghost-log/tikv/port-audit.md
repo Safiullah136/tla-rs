@@ -1598,3 +1598,33 @@ gains `ScanLockReadTimeSource::pessimistic_rollback` (the variant TiKV's `label_
 `surface/host_types.rs` gains `ExWaitTimeout`, the external type of the acquire's lock-wait timeout (manifest 305).
 `surface/effects.rs`: `run_effect_exec` takes the three new kinds as unreachable, as the other kinds the host does not
 admit (`cmd_gate` is false of them until T4c).
+
+### 4.79 [T4b-2] `acquire_pessimistic_lock` (the action) in `verus!`, verified against `acquire_step` (2026-10-29)
+
+`storage/txn/actions/acquire_pessimistic_lock.rs`: the non-test part enters `verus!`. Specification: `acquire_facts`
+(on a free key, every record at or below the lock's `for_update_ts` — the request's, or under
+`allow_lock_with_conflict` the newest record's commit timestamp above it — and no rollback of the transaction at its
+start; on the transaction's own pessimistic lock, a larger `for_update_ts`) and `acquire_step` (nothing written, or one
+`PessimisticLock` entry for the key with the request's primary, start, TTL and minimum, at a `for_update_ts` the facts
+hold of). Contracts: `acquire_pessimistic_lock` requires the reader well formed on a well-formed view, an encoded key,
+the buffer's and the reader's start equal and `!is_shared_lock_req` (shared locks are outside the gate); ensures the
+reader's frame, the buffer's frame and `acquire_step` (`rlimit(40)`). `handle_existing_exclusive_lock` likewise, given
+the lock found; `handle_existing_shared_lock` `requires false`; `load_old_value` the reader's frame. Edits, each tagged
+in the file:
+- [T9-call] `txn.concurrency_manager.update_max_ts(for_update_ts, || format!(..))?` forwarded by `update_max_ts_acquire`
+  (`external_body`, as the prewrite's `update_max_ts_prewrite`).
+- [T9-call] `primary.to_vec()` as `primary_to_vec(primary)` (four sites) and `primary.into()` as `primary_box(primary)`
+  (three sites): vstd has no specification for `[T]::to_vec` or `From<&[u8]> for Box<[u8]>`.
+- [T9-call] `tls_can_enable(LAST_CHANGE_TS)` as `last_change_ts_enabled()`.
+- [T3] the two `check_data_constraint(..).or_else(|e| { .. })?` as `match`es (a closure's result is opaque); the arms are
+  the closure's body with `return Err(e)` for its tail.
+- Proof blocks (ghost) after the conflict check (every record at or below the lock's `for_update_ts`), after the
+  rollback checks (no rollback at the start) and on the no-record path.
+Elsewhere: `txn_types/lock.rs` — `PessimisticLock` enters `verus!` (the struct alone; its methods stay outside), and the
+signatures of `SharedLocks::{is_shrink_only, new, insert_lock}` and `PessimisticLock::into_lock` on the shared-lock paths
+(`assume_specification`, no ensures); `surface/host_types.rs` — `ExPessimisticLock` removed (the type is in the
+verifier's view), `ExPessimisticLockKeyResult` and `new_success`'s signature added (the per-key reply);
+`storage/mvcc/txn.rs` — `put_pessimistic_lock` (still `external_body`) ensures the batch's new
+`Modify::PessimisticLock(key, lock)` entry and the buffer's frame; `storage/mvcc/reader/reader.rs` — the snapshot
+reader's `get`, `load_data` and `get_old_value` (still `external_body`) ensure the reader's frame (reads; no scan mode,
+so no cursor opens). Manifest 314.

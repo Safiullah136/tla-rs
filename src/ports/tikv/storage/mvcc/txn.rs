@@ -256,8 +256,14 @@ impl MvccTxn {
 
     // Write a pessimistic lock. If the key doesn't have lock before, `is_new`
     // should be set.
-    #[verifier::external_body] // [port, T-slice] pessimistic: outside the gate (signature level)
-    pub(crate) fn put_pessimistic_lock(&mut self, key: Key, lock: PessimisticLock, is_new: bool) {
+    #[verifier::external_body] // [port, T-slice] pessimistic: outside the gate (signature level); [T4b] the batch's entry specified
+    pub(crate) fn put_pessimistic_lock(&mut self, key: Key, lock: PessimisticLock, is_new: bool)
+        ensures
+            // [T4b] the lock joins the batch as a `PessimisticLock` entry (the engine writes it into CF_LOCK); the byte
+            // counter is not touched (TiKV's `put_pessimistic_lock` does not count it)
+            self.modifies@ == old(self).modifies@.push(Modify::PessimisticLock(key, lock)),
+            buffer_frame(*old(self), *self), self.write_size == old(self).write_size,
+    {
         if is_new {
             self.new_locks
                 .push(lock.to_lock().into_lock_info(key.to_raw().unwrap()));

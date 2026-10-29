@@ -95,6 +95,15 @@ pub struct ExMvccInfo(crate::ports::tikv::storage::types::MvccInfo);
 #[verifier::external_body]
 pub struct ExPessimisticLockResults(crate::ports::tikv::storage::PessimisticLockResults);
 
+// [T4b] the acquire's per-key reply (the client's; no decision reads it)
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPessimisticLockKeyResult(crate::ports::tikv::storage::types::PessimisticLockKeyResult);
+
+pub assume_specification[ crate::ports::tikv::storage::types::PessimisticLockKeyResult::new_success ](
+    need_value: bool, need_check_existence: bool, locked_with_conflict_ts: Option<crate::ports::tikv::txn_types::TimeStamp>,
+    value: Option<crate::ports::tikv::txn_types::Value>) -> crate::ports::tikv::storage::types::PessimisticLockKeyResult;
+
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExRegionEpoch(crate::ports::tikv::shims::kvproto::metapb::RegionEpoch);
@@ -138,10 +147,6 @@ pub struct ExRawKeyGuard(crate::ports::tikv::shims::concurrency_manager::RawKeyG
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExRawSlotGuard(crate::ports::tikv::shims::concurrency_manager::RawSlotGuard);
-
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExPessimisticLock(crate::ports::tikv::txn_types::PessimisticLock);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]

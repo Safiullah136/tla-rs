@@ -148,7 +148,11 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
 
     #[inline(always)]
     #[verifier::external_body] // [port, T-slice] not on the slice's paths (the point getter reads)
-    pub fn get(&mut self, key: &Key, ts: TimeStamp) -> Result<Option<Value>> {
+    pub fn get(&mut self, key: &Key, ts: TimeStamp) -> Result<Option<Value>>
+        ensures // [T4b] a read: the reader's state as it was (no scan mode, so no cursor is opened; `rwf`)
+            rwf(old(self).reader) ==> rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot,
+            self.start_ts == old(self).start_ts,
+    {
         self.reader.get(key, ts, Some(self.start_ts))
     }
 
@@ -197,7 +201,11 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
 
     #[inline(always)]
     #[verifier::external_body] // [port, T-slice] not on the slice's paths
-    pub fn load_data(&mut self, key: &Key, write: Write) -> Result<Value> {
+    pub fn load_data(&mut self, key: &Key, write: Write) -> Result<Value>
+        ensures // [T4b] a read: the reader's state as it was (no scan mode, so no cursor is opened; `rwf`)
+            rwf(old(self).reader) ==> rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot,
+            self.start_ts == old(self).start_ts,
+    {
         self.reader.load_data(key, write)
     }
 
@@ -209,7 +217,11 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         ts: TimeStamp,
         prev_write_loaded: bool,
         prev_write: Option<Write>,
-    ) -> Result<OldValue> {
+    ) -> Result<OldValue>
+        ensures // [T4b] a read: the reader's state as it was (no scan mode, so no cursor is opened; `rwf`)
+            rwf(old(self).reader) ==> rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot,
+            self.start_ts == old(self).start_ts,
+    {
         self.reader
             .get_old_value(key, ts, prev_write_loaded, prev_write)
     }
