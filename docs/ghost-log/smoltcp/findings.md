@@ -8,7 +8,8 @@
 >
 > **Upstream.** The pin `87b463f5` is also the newest `master` (2026-10-09; `git ls-remote origin HEAD`),
 > so one run covers both. Every witness passes in a debug build and in a release build (`--release`);
-> where the two differ, the row says so.
+> where the two differ, the row says so. `master` has moved since (`24bda3b4` on 2026-10-29); §4
+> compares its TCP fixes with these findings.
 >
 > No upstream report is made until the user decides (roadmap §6).
 
@@ -78,3 +79,38 @@ Every finding in the table entered `failure-log.md` before its witness was writt
 - **P4.** This is a configuration finding rather than a defect: smoltcp documents `CLOSE_DELAY` = 10 s.
   The witness adds the egress lag. The quiet time after the last emission can be shorter than 10 s.
   How it bears on S4 (old duplicates in a new incarnation) is N0c's.
+
+## 4. Upstream after the pin
+
+Checked on 2026-10-29: `master` is `24bda3b4`. Four commits since the pin change the TCP socket. One of
+them, `5fe57a1`, only fixes Cubic's `no_std` build. The other three fix bugs. They are other
+authors' work, and each commit message says AI tools helped find the bug. None of them came from this
+line, because no finding has been reported upstream (roadmap §6).
+
+The comparison below comes from reading the code. The witnesses have not been re-run on the new
+`master`; running the freshly cloned upstream code was blocked in the session that wrote this section.
+
+| Upstream commit | What it fixes | Our earlier record (2026-10-09) | Found by this line? |
+|---|---|---|---|
+| `bd424c8` (2026-10-15, PR #1216) | A fast retransmission whose `emit` fails is never retried, so the connection can hang. `pending_fast_retransmit` is now cleared only after a successful `emit` | failure-log #12 names this cause: `dispatch_decide` clears the flag and sets the timer `Idle` before the segment is built, and a failing `emit` leaves both so | **The cause, yes; the consequence differs.** We report the safety consequence: the keep-alive's zero octet lands on an unacknowledged byte (TCP-12). The hang is liveness, which the spec does not state (roadmap §10). §1 mentions it in one clause ("the retransmission timer also stays idle with text in flight") |
+| `bfe5f95` (2026-10-17, PR #1219) | Two stalls between the RTO timer and the zero-window-probe timer. (a) An ACK of part of the data that also closes the window replaces the RTO timer with the probe timer. When the window reopens, the timer goes `Idle`, and the data in flight is never retransmitted. (b) An RTO that fires on a closed window leaves no probe timer | none | **No.** Both are liveness. Stall (a), however, is a second way into TCP-12's state (below) |
+| `336a1dd` (2026-10-22, PR #1223) | `last_scaled_window` underflows when a FIN arrives at a zero-window edge, which leaves RCV.NXT one past the right edge. The subtraction now saturates at 0 | failure-log #8 = TCP-08: the same state | **Yes.** Our record says that no panic follows from this state alone, and that still holds on `master`. The only caller, `window_to_update`, reads the window only in SYN-SENT to FIN-WAIT-2, and a FIN leaves those states. Upstream's test calls the private function directly |
+
+Effect on the findings of §1 (by reading; not yet witnessed on `master`):
+- **TCP-06** is fixed as a side effect of `336a1dd`. Its panic is the same subtraction, with RCV.NXT =
+  ISN + 1 one past an edge whose window is 0, and that subtraction now gives 0. The commit does not
+  mention the simultaneous open.
+- **TCP-12.** `bd424c8` closes the witnessed path, a refused fast retransmission. The pending flag
+  survives the failed `emit`, `seq_to_transmit` then sends the retransmission, and a keep-alive is
+  attached only to an empty segment. `bfe5f95` closes the second path, stall (a), by keeping the RTO
+  timer armed while data is in flight. The premise `ng_send` #12 excludes both paths: the verifier
+  flagged the keep-alive site, not a path, and the premise says that a keep-alive is due only when
+  nothing is in flight. §1, failure-log #12 and the witness, however, describe only the
+  fast-retransmission path. On the pin, the second path is reachable with an honest peer that
+  acknowledges part of the data and closes its window. It has not been witnessed whether that path,
+  with keep-alive on, puts the zero octet on an unacknowledged byte.
+- **TCP-08** is unchanged in substance: the state has no consequence by itself. It is now harmless in
+  `last_scaled_window` too.
+- **The other findings** (TCP-02, TCP-05, TCP-07, TCP-09 to TCP-11, TCP-13, TCP-14, P4): the three
+  commits leave their code unchanged. For example, the fast retransmission still takes
+  `min(effective_mss, tx_len)` octets from SND.UNA without the window limit (TCP-11).
