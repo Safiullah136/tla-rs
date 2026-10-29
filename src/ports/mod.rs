@@ -3,8 +3,6 @@
 pub mod raftrs;
 /// [D1] The Timely progress-tracking port (docs/ghost-log/timely/roadmap.md).
 pub mod timely;
-/// Classic optimistic TiKV transaction commands and independent-model coupling.
-pub mod tikv;
 /// [N1] The smoltcp TCP socket port (docs/ghost-log/smoltcp/roadmap.md).
 pub mod smoltcp;
 /// [O1] The openraft port (docs/ghost-log/openraft/roadmap.md).
