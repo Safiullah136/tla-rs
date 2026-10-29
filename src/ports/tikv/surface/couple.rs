@@ -1883,8 +1883,8 @@ pub proof fn lemma_pess_facts(cfg: TCfg, ds: DState, i: int)
     let g = global(cfg, ds);
     lemma_global_chars(cfg, ds);
     assert(store_ok(cfg, s, i));
-    assert forall|k: int, u: int| s.pess.dom().contains(k) && s.installed.dom().contains((u, k)) implies
-        s.installed[(u, k)] <= s.pess[k] by {
+    assert forall|k: int, u: int| #![trigger s.pess.dom().contains(k), s.installed.dom().contains((u, k))]
+        s.pess.dom().contains(k) && s.installed.dom().contains((u, k)) implies s.installed[(u, k)] <= s.pess[k] by {
         assert(s.locks.dom().contains(k));
         assert(hosted(cfg, k) && home_of(cfg, k) == i);
         assert(g.pess.dom().contains(k) && g.pess[k] == s.pess[k]);
