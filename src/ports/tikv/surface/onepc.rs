@@ -55,6 +55,7 @@ pub open spec fn pend_entry_ok(cfg: TCfg, i: int, v: MvccView, e: (Key, Lock, bo
     &&& lock_record_async_ok(virt_lock(e.1))
     &&& (is_data_lock(e.1) <==> cfg.c[t].data_keys.contains(kid(kb)))
     &&& lock_floor(e.1) >= cfg.c[t].initial_floor
+    &&& !e.1.use_async_commit && e.1.secondaries@.len() == 0 // [1PC-3c] the record a fallback writes is classic
 }
 
 /// The pending locks: each with its facts, pairwise on distinct keys.
@@ -788,21 +789,20 @@ pub open spec fn onepc_chain_pre(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutatio
 {
     let t = start_ts.0 as int;
     &&& prewrite_chain_1pc(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs)
-    &&& fb >= ms.len()
     &&& muts_hosted(cfg, i, ms, t) && tx_known(cfg, t) && view_ok(v)
     &&& start_ts.0 > 0 && ttl < TTL_BOUND
     &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
     &&& onepc_muts_ok(ms) && no_async_1pc(cfg, v) && cfg.one_pc.contains(t)
 }
 
-/// Without a fallback every step pended its key's lock: a duplicate met the transaction's own lock, which is classic
-/// (`no_async_1pc`) and so reported no minimum (a fallback); a step that failed is no step of a chain without one.
+/// Before the fallback every step pended its key's lock: a duplicate met the transaction's own lock, which is classic
+/// (`no_async_1pc`) and so reported no minimum (a fallback); a step that failed is no step of the chain there.
 pub proof fn lemma_onepc_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fb: int, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>,
     outs: Seq<MvccResult<(TimeStamp, OldValue)>>, n: int)
     requires
         onepc_chain_pre(cfg, i, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
-        0 <= n <= ms.len(),
+        0 <= n <= ms.len(), n <= fb,
     ensures
         chain_pend(ms, outs, pends[n], n), defaults_only(states[n]),
         forall|q: int| 0 <= q < n ==> #[trigger] pend_entry_ok(cfg, i, v, pends[n][q], start_ts, primary),
@@ -817,6 +817,7 @@ pub proof fn lemma_onepc_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutati
         let r = outs[j];
         assert(prewrite_step_1pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, states[j], states[j + 1], pends[j], pends[j + 1], r)
             && !too_large(r) && (r is Ok ==> r.unwrap().0.0 != 0));
+        assert(j != fb && (r is Ok || too_large(r)));
         assert(r is Ok);
         assert(!(m is CheckNotExists) && !(m is SharedLock));
         let own = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts;
@@ -946,6 +947,7 @@ pub proof fn lemma_onepc_chain(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>
     outs: Seq<MvccResult<(TimeStamp, OldValue)>>, batch: Seq<Modify>)
     requires
         onepc_chain_pre(cfg, i, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
+        fb >= ms.len(),
         records_of_pending(states.last(), batch, pends.last(), start_ts, fmax(outs, ms.len() as int)),
         ms.len() > 0,
     ensures ({
@@ -980,7 +982,9 @@ pub proof fn lemma_onepc_chain(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>
     }
     assert(pend_ok(cfg, i, v, pend, start_ts, primary));
     // the maximum
-    assert(forall|j: int| 0 <= j < len ==> (#[trigger] outs[j]) is Ok);
+    assert forall|j: int| 0 <= j < len implies (#[trigger] outs[j]) is Ok by {
+        assert(j != fb && !too_large(outs[j]) && (outs[j] is Ok || too_large(outs[j])));
+    }
     lemma_fmax_bounds(outs, len);
     assert forall|j: int| 0 <= j < pend.len() implies lock_floor((#[trigger] pend[j]).1) <= c by { assert(outs[j].unwrap().0.0 as int <= c); }
     assert(exists|j: int| 0 <= j < pend.len() && lock_floor((#[trigger] pend[j]).1) == c) by {
@@ -1052,6 +1056,7 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sche
     requires
         store_composed(cfg, log, env, sched), store_inv(cfg, 0, log, v),
         onepc_chain_pre(cfg, 0, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
+        fb >= ms.len(),
         records_of_pending(states.last(), batch, pends.last(), start_ts, fmax(outs, ms.len() as int)),
         ms.len() > 0, onepc_req_cover(cfg, ms, start_ts.0 as int),
         kid(enc_key(primary)) == cfg.c[start_ts.0 as int].primary,

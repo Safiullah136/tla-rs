@@ -934,8 +934,9 @@ pub open spec fn prewrite_chain_1pc(v: MvccView, ms: Seq<Mutation>, start_ts: Ti
     outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool
 {
     &&& prewrite_chain_1pc_to(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, ms.len() as int)
-    // [1PC-3b] without a fallback no step failed (a failure returns the error or reports the lock, and nothing is written)
-    &&& fb >= ms.len() ==> forall|j: int| 0 <= j < ms.len() ==> (#[trigger] outs[j]) is Ok
+    // [1PC-3b] no step failed but the fallback step (a failure returns the error or reports the lock, and nothing is
+    // written), or a later `CommitTsTooLarge` (which the action's contract does not exclude under two-phase commit)
+    &&& forall|j: int| 0 <= j < ms.len() && j != fb ==> (#[trigger] outs[j]) is Ok || too_large(outs[j])
 }
 
 /// [1PC-2] The one-phase chain over the first `n` steps (the loop's invariant; `n = ms.len()` is the chain).
@@ -1499,9 +1500,10 @@ impl<K: PrewriteKind> Prewriter<K> {
                 fallen ==> txn.locks_for_1pc@.len() == 0,
                 self.try_one_pc == (onepc && !fallen),
                 onepc ==> sk0 is None,
-                // [1PC-2] while one-phase, every step so far went through (an error returned or locked the key, or set the
-                // assertion failure that returns after the loop)
-                onepc && assertion_failure is None && locks@.len() == 0 ==> forall|j: int| 0 <= j < fb ==> (#[trigger] outs[j]) is Ok,
+                // [1PC-2] one-phase, every step so far but the fallback step went through (an error returned or locked the key,
+                // or set the assertion failure that returns after the loop) [1PC-3c: after the fallback too, but for a later
+                // `CommitTsTooLarge`, which the action's contract does not exclude under two-phase commit]
+                onepc && assertion_failure is None && locks@.len() == 0 ==> forall|j: int| 0 <= j < it.index() && j != fb ==> (#[trigger] outs[j]) is Ok || too_large(outs[j]),
                 props.start_ts == p0.start_ts, props.kind == TransactionKind::Optimistic(p0.kind.skips()),
                 // [T3b-2] the commit kind follows the secondaries (async until a fallback, two-phase after); [1PC-2] one-phase until a fallback
                 props.commit_kind == (if self.secondary_keys is Some { CommitKind::Async(p0.max_commit_ts) } else if self.try_one_pc { CommitKind::OnePc(p0.max_commit_ts) } else { CommitKind::TwoPc }),

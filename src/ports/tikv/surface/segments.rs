@@ -494,7 +494,7 @@ pub proof fn lemma_lock_batch_view(v0: MvccView, old: Seq<Modify>, new: Seq<Modi
 
 /// The lock record a gated prewrite writes is one `view_ok` admits (`lock_record_ok`), with the request's floor
 /// and the mutation's kind.
-proof fn lemma_lock_shape_ok(l: crate::ports::tikv::txn_types::Lock, m: Mutation, primary: Seq<u8>, start_ts: TimeStamp, ttl: u64,
+pub proof fn lemma_lock_shape_ok(l: crate::ports::tikv::txn_types::Lock, m: Mutation, primary: Seq<u8>, start_ts: TimeStamp, ttl: u64,
     txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64)
     requires
         !(m is CheckNotExists),

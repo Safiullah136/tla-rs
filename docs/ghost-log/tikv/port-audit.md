@@ -1491,3 +1491,21 @@ but takes no lock, so `DecideAsync`'s `all_locked` would fail — out of scope),
 transaction in the view (`no_async_1pc`, a host invariant for 1PC-4: a duplicate step meets a classic own lock, which
 reports no minimum and falls back), and the transaction begun and not cancelled (`DecideAsync`'s guard: the server
 decides, so the client may not have given up on the transaction while the request was in flight).
+
+### 4.73 [1PC-3c] The one-phase fallback's surface history (2026-10-29)
+
+Port code unchanged. `commands/prewrite.rs` (proof only): the loop's invariant that every step went through now covers
+the steps after the fallback too, but for a `CommitTsTooLarge` (the action's contract does not exclude it under two-phase
+commit), and `prewrite_chain_1pc` states it: every step but the fallback step is `Ok` or `CommitTsTooLarge`.
+`surface/segments.rs`: `lemma_lock_shape_ok` made `pub`. `surface/onepc.rs`: `pend_entry_ok` gains that a pending lock is
+classic without secondaries; `lemma_onepc_chain_to` holds for any prefix before the fallback. `surface/onepc_fb.rs` (new):
+the batch of a fallback (`lemma_onepc_fb_chain_to`: long values and lock records on distinct keys, each with its key's
+prewrite facts; every key of the request has a record or the transaction's own classic lock), the history — the primary's
+`Prewrite` at the initial floor, `PushMin` to its record's minimum when above it (`lemma_push_segment`), then each other
+record in the batch's order, `Prewrite` at the initial floor or, for a raised record, `PrewriteAsync{t, k, min}` with
+`fallen_back` witnessed by the primary (the async certificate on the record's async twin, then `lemma_raised_swap`: the
+Couple and `view_ok` read the two alike) — its composition, and the whole (`lemma_onepc_fb_write`: `store_composed` and
+`store_inv` at the view the batch leaves). A new premise, `onepc_fb_wrote`: the fallback step that reports
+`CommitTsTooLarge` wrote its record, and no later step reports it — what `write_lock` does but the action's contract leaves
+open, as `prewrite_fallback_wrote` for the async fallback (host-contract §3.z); it becomes a trusted premise of the host in
+1PC-4.
