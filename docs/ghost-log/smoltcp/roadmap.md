@@ -76,6 +76,17 @@ feature.
 | N9 | `main` merged in; the rolling Verus | **done** (2026-10-29). The branch, until then local only, pushed to `origin/smoltcp`; `main` (917590c1: the shared ghost-log library, openraft, kad and the later lines) merged in, three conflicts in module lists and `.gitignore`. Verus 0.2026.10.18 (the release `main` gates on): `Option::copied` is vstd's now, `cmp::min` / `cmp::max` are the crate-wide specifications of `ports/openraft/shims/verus_glue.rs`, `Duration` gains a `PartialOrdSpecImpl` (vstd's `Ord::min` needs both order specifications); port and spec 481 items, 0 errors, as on verus-1004. The TiKV 2PC files this branch carried from `work/tikv-2pc` removed (user's decision; three of their proofs exceed the default rlimit on 1018; the line lives on its own branch). Whole-crate gate at 69e4f2b8: format, lint, test, rolling (7,120 verified, 0 errors, 0 trigger notes) and drift pass. This closes N2's open item on the rolling Verus |
 | N10 | The shared library, and IOMatch in the contracts | **done** (2026-10-29, `coupling.md` §9). The endpoint log is the shared core's (`TcpP: LogProtocol + LocalInv`, a segment = `Tick` / whole-endpoint `Set` / `Send`? / `Close`); the composition is the library's (`TcpP: ComposeProtocol`, `theorem_compose` over its fold; the line's own fold retired). Every entry point in the gate states its records as I/O: `process` consumes `in_seg(repr)` (one record does) and sends exactly its reply; `dispatch` puts on the wire exactly its `Send` (through `emit`'s contract on `Context::wire`, NG-host made formal); the application calls receive and send nothing, `send_slice` / `recv_slice` record the application's bytes; the setters record nothing. 515 items, 0 errors, no `assume` |
 
+**Merged into `main`** on 2026-10-29 by fast-forward from `917590c1` (user's decision), at the state of
+N10 plus `findings.md` §4. The whole-crate gate at `59868172` passed (7,154 verified, 0 errors, 0 trigger
+notes); the commits after it change only documents. The history brings in the first cut's commits from
+`work/smoltcp`; their code left the build in N1, and only their documents remain, under `first-cut/`. The
+branch `smoltcp` is kept. Still open:
+- N0c (S4);
+- N7 and N8;
+- N5's historical re-injection;
+- an audit surface like the other cases';
+- the witness re-run on upstream's new `master` (`findings.md` §4).
+
 ## 2. What the first cut established, and what is kept
 
 **Established.**
