@@ -36,7 +36,7 @@ use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_o
 use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat, Entry, replay, log_inv, last_now, lemma_push,
     lemma_push_chain, lemma_replay_concat, lemma_empty_log, rec_entries, entries_of}; // [N10-2] the log on the shared core
 use crate::protocol::Tcp::ghost_log::{grows_by, rec_sends, sent_seq, no_recv, consumes_seg, lemma_grows_nil, lemma_grows_push,
-    lemma_grows_concat, lemma_replay_rec}; // [N10-3] what a call's records say about its I/O
+    lemma_grows_concat, lemma_replay_rec, lemma_rec_sends_concat}; // [N10-3] what a call's records say about its I/O
 use crate::ports::smoltcp::socket::{WireSeg, wire_of}; // [N10-3]
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
@@ -994,11 +994,64 @@ impl<'a> Socket<'a> {
             sb == (Socket { local_rx_last_seq: sb.local_rx_last_seq, ..s0 }),
             old(self).drop_frame(sb, reply) || old(self).reset_frame(sb, repr, reply),
         ensures self.wf(), self.coupled(),
+            // [N10-3] the records consume the segment received, and their one `Send`, if any, is the reply
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(repr))
+                && rec_sends(rs) == self.reply_sends(reply),
+            *self == (Socket { gh: SocketGhost { log: self.gh.log, ..old(self).gh }, ..*old(self) }),
+            old(self).gh == s0.gh, // [N10-3] nothing was logged since `s0`
     {
         proof { s0.lemma_early(sb, *self, repr, reply, t); s0.lemma_coupled_elim(); }
+        let ghost s1 = *self; // [N10-3]
         self.log_steps(Ghost(s0.early_recs(*self, repr, reply, t)));
-        proof { self.lemma_coupled_intro(); }
+        proof {
+            self.lemma_coupled_intro();
+            s0.lemma_early_io(s1, *self, repr, reply, t); // [N10-3]
+        }
     }
+
+    /// [N10-3] The segments a reply puts on the wire, as this socket reads them.
+    pub closed spec fn reply_sends(&self, reply: Option<(IpRepr, TcpRepr)>) -> Seq<Segment> {
+        match reply { Some(p) => seq![self.out_seg(p.1)], None => Seq::<Segment>::empty() }
+    }
+
+    /// [N10-3] What `early_recs` says about the I/O: its records consume the segment received (the first
+    /// one does), and their one `Send`, if any, is the reply as the socket after them reads it.
+    proof fn lemma_early_io(&self, s1: Socket<'a>, s2: Socket<'a>, repr: TcpRepr, reply: Option<(IpRepr, TcpRepr)>, t: nat)
+        requires s1.gh == self.gh,
+            s2 == (Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + entries_of(self.early_recs(s1, repr, reply, t))), ..s1.gh }, ..s1 }),
+        ensures grows_by(s1.gh.log@, s2.gh.log@, self.early_recs(s1, repr, reply, t)),
+            consumes_seg(self.early_recs(s1, repr, reply, t), self.in_seg(repr)),
+            rec_sends(self.early_recs(s1, repr, reply, t)) == s2.reply_sends(reply),
+    {
+        let rs = self.early_recs(s1, repr, reply, t);
+        let seg = self.in_seg(repr);
+        let e = self.ep();
+        reveal_with_fuel(rec_sends, 4);
+        assert(rs[0].recv == Some(seg));
+        assert forall|i: int| 0 <= i < rs.len() implies ((#[trigger] rs[i]).recv is Some ==> rs[i].recv == Some(seg)) by {}
+        assert(consumes_seg(rs, seg));
+        assert(s1.ep() == e);
+        lemma_replay_concat(s1.gh.log@, rs);
+        if let Some(p) = reply {
+            assert(rs.last() == s1.emit_rec(s1.out_seg(p.1), t));
+            assert(s2.ep() == rs.last().post);
+            assert(s2.out_seg(p.1) == s1.out_seg(p.1));
+            if rs.len() == 2 {
+                assert(rs.drop_first().drop_first() =~= Seq::<Rec>::empty());
+            } else {
+                assert(rs.drop_first().drop_first().drop_first() =~= Seq::<Rec>::empty());
+            }
+            assert(rec_sends(rs) =~= seq![s1.out_seg(p.1)]);
+        } else {
+            if rs.len() == 1 {
+                assert(rs.drop_first() =~= Seq::<Rec>::empty());
+            } else {
+                assert(rs.drop_first().drop_first() =~= Seq::<Rec>::empty());
+            }
+            assert(rec_sends(rs) =~= Seq::<Segment>::empty());
+        }
+    }
+
 
     /// [N3] Close what `process`'s main path closes (`lemma_main`). Ghost only.
     fn log_main<'r>(&mut self, Ghost(s0): Ghost<Socket<'a>>, Ghost(s_cw): Ghost<Socket<'a>>, Ghost(s_us): Ghost<Socket<'a>>,
@@ -1028,14 +1081,103 @@ impl<'a> Socket<'a> {
             },
             s0.ng_after_fin(repr), s0.ng_fin_text(repr),
         ensures self.wf(), self.coupled(),
+            // [N10-3] the records consume the segment received, and their one `Send`, if any, is the reply
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(repr))
+                && rec_sends(rs) == self.reply_sends(reply),
+            *self == (Socket { gh: SocketGhost { log: self.gh.log, ..old(self).gh }, ..*old(self) }),
+            old(self).gh.log == s0.gh.log, // [N10-3] nothing was logged since `s0`
     {
         proof {
             s0.lemma_main(s_cw, s_us, s_ur, *self, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t);
             assert(s0.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t));
             s0.lemma_ap_coupled(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t);
         }
+        let ghost s_pl = *self; // [N10-3]
+        proof { // [N10-3] the main path's segment is a SYN (LISTEN, SYN-SENT) or carries an ACK (elsewhere)
+            assert(s_us.us_post(s_cw, repr, sent_syn, sent_fin, ws, ss, ack_len));
+            assert(s_cw.state == s0.state);
+            assert(Self::eff_ctl(repr, ws, ss) == TcpControl::Syn || repr.ack_number is Some);
+            assert(Self::eff_ctl(repr, ws, ss) == TcpControl::Syn || s0.in_seg(repr).ack is Some);
+        }
         self.log_steps(Ghost(s0.main_recs(s_ur, *self, repr, ws, ss, payload, off, reply, t)));
-        proof { self.lemma_coupled_intro(); }
+        proof {
+            self.lemma_coupled_intro();
+            s0.lemma_main_io(s_ur, s_pl, *self, repr, ws, ss, payload, off, reply, t); // [N10-3]
+        }
+    }
+
+    /// [N10-3] `ack_recs`' records all consume the segment received and send nothing; there is one when the
+    /// segment is a SYN or carries an ACK.
+    proof fn lemma_ack_recs_io(&self, repr: TcpRepr, ctl: TcpControl, t: nat)
+        ensures forall|i: int| 0 <= i < self.ack_recs(repr, ctl, t).len() ==> (#[trigger] self.ack_recs(repr, ctl, t)[i]).recv == Some(self.in_seg(repr)),
+            rec_sends(self.ack_recs(repr, ctl, t)) == Seq::<Segment>::empty(),
+            ctl == TcpControl::Syn || self.in_seg(repr).ack is Some ==> self.ack_recs(repr, ctl, t).len() > 0,
+    {
+        reveal_with_fuel(rec_sends, 4);
+        let rs = self.ack_recs(repr, ctl, t);
+        if rs.len() == 0 {
+            assert(rec_sends(rs) =~= Seq::<Segment>::empty());
+        } else if rs.len() == 1 {
+            assert(rs.drop_first() =~= Seq::<Rec>::empty());
+            assert(rec_sends(rs) =~= Seq::<Segment>::empty());
+        } else if rs.len() == 2 {
+            assert(rs.drop_first().drop_first() =~= Seq::<Rec>::empty());
+            assert(rec_sends(rs) =~= Seq::<Segment>::empty());
+        } else {
+            assert(rs.drop_first().drop_first().drop_first() =~= Seq::<Rec>::empty());
+            assert(rec_sends(rs) =~= Seq::<Segment>::empty());
+        }
+    }
+
+    /// [N10-3] What `main_recs` says about the I/O: the ACK phase's and the data phase's records consume the
+    /// segment received (one does, as the segment is a SYN or carries an ACK), and their one `Send`, if any,
+    /// is the reply as the socket after them reads it.
+    proof fn lemma_main_io(&self, s_ur: Socket<'a>, s_pl: Socket<'a>, s2: Socket<'a>, repr: TcpRepr, ws: TcpSeqNumber,
+        ss: TcpSeqNumber, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat)
+        requires s_pl.gh.log == self.gh.log,
+            s2 == (Socket { gh: SocketGhost { log: Ghost(s_pl.gh.log@ + entries_of(self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t))), ..s_pl.gh }, ..s_pl }),
+            Self::eff_ctl(repr, ws, ss) == TcpControl::Syn || self.in_seg(repr).ack is Some,
+        ensures grows_by(s_pl.gh.log@, s2.gh.log@, self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t)),
+            consumes_seg(self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t), self.in_seg(repr)),
+            rec_sends(self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t)) == s2.reply_sends(reply),
+    {
+        let seg = self.in_seg(repr);
+        let ctl = Self::eff_ctl(repr, ws, ss);
+        let rsa = self.ack_recs(repr, ctl, t);
+        let e3 = run_end(self.ep(), rsa);
+        let stored = !(s_pl.rx_buffer == s_ur.rx_buffer && s_pl.assembler == s_ur.assembler);
+        let c = s_pl.rx_buffer.spec_len() - s_ur.rx_buffer.spec_len();
+        let lo = (e3.rcv_nxt + off) as nat;
+        let hi = (lo + payload.len()) as nat;
+        let nxt = (e3.rcv_nxt + c) as nat;
+        let closing = s_pl.state == State::Closed;
+        let fin_in = ctl == TcpControl::Fin;
+        let e6 = dr_e6(dr_e5(dr_e4(e3, seg, stored, lo, hi, nxt), fin_in, t), closing);
+        let out = match reply { Some(p) => Some(s_pl.out_seg_e(e6, p.1)), None => None };
+        let rsb = data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t);
+        let rs = rsa + rsb;
+        assert(rsb == self.data_recs(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t));
+        assert(rs == self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t));
+        self.lemma_ack_recs_io(repr, ctl, t);
+        lemma_data_recs_e_io(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t);
+        // the receptions: every one is the segment's, and the ACK phase has one
+        assert forall|i: int| 0 <= i < rs.len() implies ((#[trigger] rs[i]).recv is Some ==> rs[i].recv == Some(seg)) by {
+            if i < rsa.len() { assert(rs[i] == rsa[i]); } else { assert(rs[i] == rsb[i - rsa.len()]); }
+        }
+        assert(rs[0] == rsa[0]);
+        assert(consumes_seg(rs, seg));
+        // the sends: the reply, as the socket after the records reads it
+        lemma_rec_sends_concat(rsa, rsb);
+        assert(rec_sends(rs) =~= rec_sends(rsb));
+        lemma_replay_concat(s_pl.gh.log@, rs);
+        lemma_run_end_concat(self.ep(), rsa, rsb);
+        if let Some(p) = reply {
+            assert(s2.ep() == Socket::emit_rec_e(e6, s_pl.out_seg_e(e6, p.1), t).post);
+            assert(s2.out_seg(p.1) == s_pl.out_seg_e(e6, p.1));
+            assert(rec_sends(rs) =~= s2.reply_sends(reply));
+        } else {
+            assert(rec_sends(rs) =~= s2.reply_sends(reply));
+        }
     }
 
     /// [N3] Leaving TIME-WAIT early for a new open is the application's `Abort` (the spec's `Listen`
@@ -2517,6 +2659,53 @@ pub open spec fn data_recs_e(e3: Endpoint, seg: Segment, stored: bool, lo: nat, 
         + opt_rec(fin_in, Rec { step: Step::FinIn, now: t, recv: Some(seg), sent: None, post: e5 })
         + opt_rec(closing, Rec { step: Step::Finish, now: t, recv: None, sent: None, post: e6 })
         + (match out { Some(o) => seq![Socket::emit_rec_e(e6, o, t)], None => Seq::empty() })
+}
+
+/// [N10-3] `data_recs_e`'s receptions are the segment's, and its one send, if any, is `out`, by its last record.
+pub proof fn lemma_data_recs_e_io(e3: Endpoint, seg: Segment, stored: bool, lo: nat, hi: nat, nxt: nat, fin_in: bool,
+    closing: bool, out: Option<Segment>, t: nat)
+    ensures
+        forall|i: int| 0 <= i < data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t).len() ==>
+            ((#[trigger] data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t)[i]).recv is Some
+                ==> data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t)[i].recv == Some(seg)),
+        rec_sends(data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t))
+            == (match out { Some(o) => seq![o], None => Seq::<Segment>::empty() }),
+        out matches Some(o) ==> data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t).len() > 0
+            && data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t).last()
+                == Socket::emit_rec_e(dr_e6(dr_e5(dr_e4(e3, seg, stored, lo, hi, nxt), fin_in, t), closing), o, t),
+{
+    let e4 = dr_e4(e3, seg, stored, lo, hi, nxt);
+    let e5 = dr_e5(e4, fin_in, t);
+    let e6 = dr_e6(e5, closing);
+    let a = opt_rec(stored, Rec { step: Step::DataIn { lo, hi, nxt }, now: t, recv: Some(seg), sent: None, post: e4 });
+    let b = opt_rec(fin_in, Rec { step: Step::FinIn, now: t, recv: Some(seg), sent: None, post: e5 });
+    let c = opt_rec(closing, Rec { step: Step::Finish, now: t, recv: None, sent: None, post: e6 });
+    let d: Seq<Rec> = match out { Some(o) => seq![Socket::emit_rec_e(e6, o, t)], None => Seq::empty() };
+    let rs = data_recs_e(e3, seg, stored, lo, hi, nxt, fin_in, closing, out, t);
+    assert(rs == a + b + c + d);
+    reveal_with_fuel(rec_sends, 2);
+    assert(rec_sends(a) =~= Seq::<Segment>::empty()) by { if stored { assert(a.drop_first() =~= Seq::<Rec>::empty()); } }
+    assert(rec_sends(b) =~= Seq::<Segment>::empty()) by { if fin_in { assert(b.drop_first() =~= Seq::<Rec>::empty()); } }
+    assert(rec_sends(c) =~= Seq::<Segment>::empty()) by { if closing { assert(c.drop_first() =~= Seq::<Rec>::empty()); } }
+    assert(rec_sends(d) =~= (match out { Some(o) => seq![o], None => Seq::<Segment>::empty() })) by {
+        if out is Some { assert(d.drop_first() =~= Seq::<Rec>::empty()); }
+    }
+    lemma_rec_sends_concat(a, b);
+    lemma_rec_sends_concat(a + b, c);
+    lemma_rec_sends_concat(a + b + c, d);
+    assert(rec_sends(rs) =~= rec_sends(d));
+    assert forall|i: int| 0 <= i < rs.len() implies ((#[trigger] rs[i]).recv is Some ==> rs[i].recv == Some(seg)) by {
+        let ab = a + b;
+        let abc = ab + c;
+        if i < abc.len() {
+            assert(rs[i] == abc[i]);
+            if i < ab.len() {
+                assert(abc[i] == ab[i]);
+                if i < a.len() { assert(ab[i] == a[i]); } else { assert(ab[i] == b[i - a.len()]); }
+            } else { assert(abc[i] == c[i - ab.len()]); }
+        } else { assert(rs[i] == d[i - abc.len()]); }
+    }
+    if let Some(o) = out { assert(rs.last() == d.last()); }
 }
 
 /// [N3] A run's end, after two runs.
@@ -4256,7 +4445,7 @@ impl<'a> Socket<'a> {
         cx: &mut Context,
         ip_repr: &IpRepr,
         repr: &TcpRepr,
-    ) -> Option<(IpRepr, TcpRepr<'static>)>
+    ) -> (r: Option<(IpRepr, TcpRepr<'static>)>) // [N10-3] the result named, for the contract
         requires old(self).wf(), ctx_ok(old(cx)), repr_ok(repr), old(self).spec_accepts(ip_repr, repr), // [N2]
             old(self).ng_syn_window(repr), // [N2] failure-log #5 to #7
             old(self).ng_fin_edge(repr), // [N2] failure-log #8
@@ -4267,6 +4456,11 @@ impl<'a> Socket<'a> {
             old(self).ng_after_fin(*repr), // #14
             old(self).ng_fin_text(*repr), // #15
         ensures self.wf(), ctx_ok(cx), self.coupled(), // [N3]
+            // [N10-3] IOMatch: the log grows by this call's records; those that consume a segment consume the
+            // one received (and one does); the reply returned for the interface to send is exactly what they
+            // add as a `Send`
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), rs)
+                && consumes_seg(rs, old(self).in_seg(*repr)) && rec_sends(rs) == self.reply_sends(r),
     {
         hide(Socket::coupled); hide(Socket::rel); // [N3] the coupling goes through the lemmas
         hide(Socket::early_recs); hide(Socket::drop_frame); hide(Socket::reset_frame); // [N3]
@@ -4278,7 +4472,13 @@ impl<'a> Socket<'a> {
         let (sent_syn, sent_fin) = match self.process_check_ack(cx, ip_repr, repr) { // [port, NT7]
             Ok(v) => v,
             Err(reply) => {
+                let ghost s_e = *self; // [N10-3]
                 self.log_early(Ghost(s0), Ghost(s0), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore (+ Emit)
+                proof { // [N10-3] the records the early path closed
+                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+                        && rec_sends(rs) == self.reply_sends(reply);
+                    assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
+                }
                 return reply;
             },
         };
@@ -4286,7 +4486,13 @@ impl<'a> Socket<'a> {
         let (payload, payload_offset, window_start, segment_start) = match self.process_check_window(cx, ip_repr, repr) { // [port, NT7]
             Ok(v) => v,
             Err(reply) => {
+                let ghost s_e = *self; // [N10-3]
                 self.log_early(Ghost(s0), Ghost(s_ck), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore (+ Emit)
+                proof { // [N10-3] the records the early path closed
+                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+                        && rec_sends(rs) == self.reply_sends(reply);
+                    assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
+                }
                 return reply;
             },
         };
@@ -4296,7 +4502,13 @@ impl<'a> Socket<'a> {
         ) {
             Ok(v) => v,
             Err(reply) => {
+                let ghost s_e = *self; // [N10-3]
                 self.log_early(Ghost(s0), Ghost(s_cw), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore, or ResetIn (+ Listen) (+ Emit)
+                proof { // [N10-3] the records the early path closed
+                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+                        && rec_sends(rs) == self.reply_sends(reply);
+                    assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
+                }
                 return reply;
             },
         };
@@ -4305,9 +4517,15 @@ impl<'a> Socket<'a> {
         self.process_update_remote(cx, repr, ack_len, ack_all); // [port, NT7]
         let ghost s_ur = *self; // [N3]
         let r = self.process_payload(cx, ip_repr, repr, payload, payload_offset); // [port, NT7] (the result named, for the log)
+        let ghost s_e = *self; // [N10-3]
         self.log_main(Ghost(s0), Ghost(s_cw), Ghost(s_us), Ghost(s_ur), Ghost(*repr), Ghost(sent_syn), Ghost(sent_fin),
             Ghost(window_start), Ghost(segment_start), Ghost(ack_len), Ghost(payload@), Ghost(payload_offset as int), Ghost(r),
             Ghost(t)); // [N3] ⇒ SynIn, AckIn, WndIn, DataIn, FinIn, Finish, Emit (those taken)
+        proof { // [N10-3] the records the main path closed
+            let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+                && rec_sends(rs) == self.reply_sends(r);
+            assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
+        }
         r
     }
 
