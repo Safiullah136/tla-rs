@@ -33,10 +33,14 @@ use vstd::prelude::*;
 use crate::ports::smoltcp::wire::tcp::wrap32; // [N2]
 use crate::protocol::Tcp::types::{range, Segment, seg_len, seg_end, data_start, data_end}; // [N3] the endpoint spec and its ghost log (coupling.md)
 use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_ok, window_ok, text_end, mark_done, store};
-use crate::protocol::Tcp::ghost_log::{Rec, replay, log_inv, last_now, lemma_push, chain_ok, lemma_push_chain, run_end, lemma_chain_concat, lemma_replay_concat};
+use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat};
+use crate::protocol::Tcp::glog::{Entry, replay, log_inv, last_now, lemma_push, lemma_push_chain, lemma_replay_concat, lemma_empty_log,
+    rec_entries, entries_of}; // [N10-2] the log on the shared core
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
-use crate::protocol::Tcp::compose::{proj, causal, one_open, schedule_ok, streams_ok, theorem_compose_streams};
+use crate::protocol::Tcp::compose::streams_ok;
+use crate::protocol::Tcp::glog_compose::{count, nsegs, sched_ok, causal, certs_ok, ds_at, lemma_ds_props, lemma_seg_pre_end,
+    theorem_compose_streams}; // [N10-4]
 use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port, T3] the SACK loops
 
 // [port, N2] The module is inside `verus!` (formatting and `Error` impls outside, the code unmoved).
@@ -755,7 +759,7 @@ pub struct Socket<'a> {
 /// [N3] The ghost log of the endpoint spec, and the two initial sequence numbers that turn the
 /// wire's sequence numbers into the spec's offsets.
 pub struct SocketGhost {
-    pub log: Ghost<Seq<Rec>>,
+    pub log: Ghost<Seq<Entry>>,
     pub iss: Ghost<int>,
     pub irs: Ghost<int>,
 }
@@ -936,7 +940,7 @@ impl<'a> Socket<'a> {
     }
 
     /// [N4] The ghost log, the ISNs and the window shifts, for statements outside the socket.
-    pub closed spec fn ghost_log(&self) -> Seq<Rec> { self.gh.log@ }
+    pub closed spec fn ghost_log(&self) -> Seq<Entry> { self.gh.log@ }
     pub closed spec fn iss(&self) -> int { self.gh.iss@ }
     pub closed spec fn irs(&self) -> int { self.gh.irs@ }
     pub closed spec fn adv_shift(&self) -> u8 { self.remote_win_shift }
@@ -955,21 +959,21 @@ impl<'a> Socket<'a> {
     fn log_step(&mut self, Ghost(r): Ghost<Rec>)
         requires log_inv(tcp_cfg(), old(self).gh.log@), ep_ok(old(self).ep()), last_now(old(self).gh.log@) <= r.now,
             endpoint_step(tcp_cfg(), r.now, old(self).ep(), r.post, r.recv, r.sent, r.step),
-        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@.push(r)), ..old(self).gh }, ..*old(self) }),
+        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@ + rec_entries(r)), ..old(self).gh }, ..*old(self) }),
             log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()), self.ep() == r.post, last_now(self.gh.log@) == r.now,
     {
         proof {
             lemma_push(tcp_cfg(), self.gh.log@, r);
             crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, self.ep(), r.post, r.recv, r.sent, r.step);
         }
-        self.gh.log = Ghost(self.gh.log@.push(r));
+        self.gh.log = Ghost(self.gh.log@ + rec_entries(r));
     }
 
     /// [N3] Close a run of segments (possibly none). Ghost only.
     fn log_steps(&mut self, Ghost(rs): Ghost<Seq<Rec>>)
         requires log_inv(tcp_cfg(), old(self).gh.log@), ep_ok(old(self).ep()),
             chain_ok(tcp_cfg(), old(self).ep(), old(self).log_now(), rs),
-        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@ + rs), ..old(self).gh }, ..*old(self) }),
+        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@ + entries_of(rs)), ..old(self).gh }, ..*old(self) }),
             log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()),
             self.ep() == (if rs.len() == 0 { old(self).ep() } else { rs.last().post }),
             self.log_now() == (if rs.len() == 0 { old(self).log_now() } else { rs.last().now }),
@@ -979,7 +983,7 @@ impl<'a> Socket<'a> {
             lemma_push_chain(tcp_cfg(), self.gh.log@, rs);
             crate::protocol::Tcp::view::lemma_ep_ok_chain(tcp_cfg(), self.ep(), self.log_now(), rs);
         }
-        self.gh.log = Ghost(self.gh.log@ + rs);
+        self.gh.log = Ghost(self.gh.log@ + entries_of(rs));
     }
 
     /// [N3] Close what `process` closes when it returns early (`lemma_early`). Ghost only.
@@ -1993,7 +1997,7 @@ impl<'a> Socket<'a> {
     /// [N3] What the data phase starts from (the requires of `lemma_data_phase`, bundled).
     pub closed spec fn dp_pre(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
-        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>) -> bool {
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>) -> bool {
         &&& (self.wf())
         &&& (self.coupled())
         &&& (self.state != State::Closed)
@@ -2046,7 +2050,7 @@ impl<'a> Socket<'a> {
 
     pub closed spec fn dp_post(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
-        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>) -> bool {
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>) -> bool {
         let rs = self.data_recs(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss) == TcpControl::Fin, payload, off, reply, t);
         &&& chain_ok(tcp_cfg(), e3, t, rs)
         &&& (Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl }).rel()
@@ -2057,7 +2061,7 @@ impl<'a> Socket<'a> {
     /// ACK phase left; the coupling holds after them (`log` is the log they end).
     proof fn lemma_data_phase(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
-        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)
         requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
         ensures self.dp_post(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
     {
@@ -2072,7 +2076,7 @@ impl<'a> Socket<'a> {
     /// [N3] The data phase after a SYN in LISTEN or SYN-SENT: nothing to close.
     proof fn lemma_data_syn(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
-        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)
         requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state == State::Listen || self.state == State::SynSent,
         ensures self.dp_post(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
     {
@@ -2107,7 +2111,7 @@ impl<'a> Socket<'a> {
     /// [N3] The data phase in a synchronized state.
     proof fn lemma_data_sync(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
-        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)
         requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state != State::Listen, self.state != State::SynSent,
         ensures self.dp_post(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log),
     {
@@ -2155,7 +2159,7 @@ impl<'a> Socket<'a> {
     /// [N3] After the data phase in a synchronized state the coupling holds.
     proof fn lemma_data_rel(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
-        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Rec>)
+        ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)
         requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state != State::Listen, self.state != State::SynSent,
             replay(log) == self.data_ef(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss) == TcpControl::Fin, payload, off, reply, t),
         ensures (Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl }).rel(),
@@ -2295,7 +2299,7 @@ impl<'a> Socket<'a> {
         ensures ({
             let rs = self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t);
             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
-            &&& (Socket { gh: SocketGhost { log: Ghost(self.gh.log@ + rs), ..s_pl.gh }, ..s_pl }).rel()
+            &&& (Socket { gh: SocketGhost { log: Ghost(self.gh.log@ + entries_of(rs)), ..s_pl.gh }, ..s_pl }).rel()
             &&& s_pl.gh.log == self.gh.log
         }),
     {
@@ -2307,7 +2311,7 @@ impl<'a> Socket<'a> {
         let rsa = self.ack_recs(repr, ctl, t);
         let e3 = run_end(self.ep(), rsa);
         let rsb = self.data_recs(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t);
-        let lg = self.gh.log@ + (rsa + rsb);
+        let lg = self.gh.log@ + entries_of(rsa + rsb);
         lemma_replay_concat(self.gh.log@, rsa + rsb);
         lemma_run_end_concat(self.ep(), rsa, rsb);
         self.lemma_data_phase(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, lg);
@@ -2400,12 +2404,12 @@ impl<'a> Socket<'a> {
             s1.drop_frame(sb, reply) || s1.reset_frame(sb, repr, reply),
         ensures ({ let rs = self.early_recs(s1, repr, reply, t);
             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
-            &&& (Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + rs), ..s1.gh }, ..s1 }).rel()
+            &&& (Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + entries_of(rs)), ..s1.gh }, ..s1 }).rel()
             &&& rs.len() > 0 && s1.gh == self.gh }),
     {
         let rs = self.early_recs(s1, repr, reply, t);
         let e = self.ep();
-        let s2 = Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + rs), ..s1.gh }, ..s1 };
+        let s2 = Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + entries_of(rs)), ..s1.gh }, ..s1 };
         reveal_with_fuel(chain_ok, 4);
         assert(s1.ep() == e);
         if let Some(p) = reply {
@@ -2413,7 +2417,7 @@ impl<'a> Socket<'a> {
             s1.lemma_reply_ok(p.1);
         }
         assert(rs.len() > 0);
-        assert(s2.ep() == rs.last().post) by { assert((s1.gh.log@ + rs).last() == rs.last()); }
+        assert(s2.ep() == rs.last().post) by { lemma_replay_concat(s1.gh.log@, rs); }
         if rs.len() > 1 { assert(rs.drop_first().drop_first().len() == rs.len() - 2); }
         if s1.state == State::Listen && self.state == State::SynReceived {
             self.tx_buffer.lemma_len_bound();
@@ -2572,38 +2576,46 @@ pub proof fn lemma_wrap32_edge(l: i32, r: i32, w: int)
 fn log_push(gh: &mut SocketGhost, Ghost(r): Ghost<Rec>)
     requires log_inv(tcp_cfg(), old(gh).log@), ep_ok(replay(old(gh).log@)), last_now(old(gh).log@) <= r.now,
         endpoint_step(tcp_cfg(), r.now, replay(old(gh).log@), r.post, r.recv, r.sent, r.step),
-    ensures *gh == (SocketGhost { log: Ghost(old(gh).log@.push(r)), ..*old(gh) }),
+    ensures *gh == (SocketGhost { log: Ghost(old(gh).log@ + rec_entries(r)), ..*old(gh) }),
         log_inv(tcp_cfg(), gh.log@), ep_ok(replay(gh.log@)), replay(gh.log@) == r.post, last_now(gh.log@) == r.now,
 {
     proof {
         lemma_push(tcp_cfg(), gh.log@, r);
         crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, replay(gh.log@), r.post, r.recv, r.sent, r.step);
     }
-    gh.log = Ghost(gh.log@.push(r));
+    gh.log = Ghost(gh.log@ + rec_entries(r));
 }
 
-/// [N4] The network contract on a schedule of two sockets' records (NG-host, NG-net): each event is
-/// one socket's record (0 or 1), time does not go back, a segment received was emitted earlier by the
-/// other socket with the same view, and each socket opens once (one connection; S4 is N0c's).
-pub open spec fn net_contract(evs: Seq<(nat, Rec)>) -> bool {
-    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] evs[k].0 < 2
-    &&& forall|j: int, k: int| 0 <= j < k < evs.len() ==> #[trigger] evs[j].1.now <= #[trigger] evs[k].1.now
-    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] causal(evs, k)
-    &&& forall|k: int| 0 <= k < evs.len() ==> #[trigger] one_open(evs, k)
+/// [N4, N10-4] The network contract (NG-host, NG-net), over the two sockets' logs and a schedule of their
+/// segments (the library's): every entry names a socket with a segment left to run, the clock never goes
+/// back, a segment received is in the network from the other socket, each socket opens once (one
+/// connection; S4 is N0c's), and the schedule runs every segment of both logs.
+pub open spec fn net_contract(logs: Seq<Seq<Entry>>, sched: Seq<int>) -> bool {
+    &&& sched_ok(logs, sched)
+    &&& causal(tcp_cfg(), logs, sched)
+    &&& forall|i: int| 0 <= i < 2 ==> count(sched, i, sched.len() as int) == nsegs(#[trigger] logs[i])
 }
 
-/// [N4] `theorem_port_compose`: two smoltcp sockets whose ghost logs merge into a schedule that meets
-/// the network contract satisfy S1–S3 in both directions. With `recv_slice`'s and `send_slice`'s
-/// output coupling (§7.3 of coupling.md), S1 says: what the application read from `a` is a prefix of
-/// what `b`'s application wrote.
-pub proof fn theorem_port_compose<'x, 'y>(a: Socket<'x>, b: Socket<'y>, evs: Seq<(nat, Rec)>)
-    requires a.coupled(), b.coupled(), proj(evs, 0) == a.ghost_log(), proj(evs, 1) == b.ghost_log(), net_contract(evs),
+/// [N4, N10-4] `theorem_port_compose`: two smoltcp sockets whose segments are interleaved by a schedule
+/// that meets the network contract satisfy S1–S3 in both directions (the library's composition theorem,
+/// `glog_compose::theorem_compose`). With `recv_slice`'s and `send_slice`'s output coupling (§7.3 of
+/// coupling.md), S1 says: what the application read from `a` is a prefix of what `b`'s application wrote.
+pub proof fn theorem_port_compose<'x, 'y>(a: Socket<'x>, b: Socket<'y>, sched: Seq<int>)
+    requires a.coupled(), b.coupled(), net_contract(seq![a.ghost_log(), b.ghost_log()], sched),
     ensures streams_ok(a.ep(), b.ep()), streams_ok(b.ep(), a.ep()),
 {
-    assert(evs.take(evs.len() as int) =~= evs);
-    assert(schedule_ok(tcp_cfg(), evs));
-    theorem_compose_streams(tcp_cfg(), evs, evs.len() as int, 0);
-    theorem_compose_streams(tcp_cfg(), evs, evs.len() as int, 1);
+    let logs = seq![a.ghost_log(), b.ghost_log()];
+    let k = sched.len() as int;
+    assert(log_inv(tcp_cfg(), logs[0]) && log_inv(tcp_cfg(), logs[1]));
+    assert(certs_ok(tcp_cfg(), logs));
+    lemma_ds_props(tcp_cfg(), logs, sched, k);
+    lemma_seg_pre_end(tcp_cfg(), logs[0]);
+    lemma_seg_pre_end(tcp_cfg(), logs[1]);
+    assert(count(sched, 0, k) == nsegs(logs[0]) && count(sched, 1, k) == nsegs(logs[1]));
+    assert(ds_at(tcp_cfg(), logs, sched, k).eps[0] == a.ep());
+    assert(ds_at(tcp_cfg(), logs, sched, k).eps[1] == b.ep());
+    theorem_compose_streams(tcp_cfg(), logs, sched, k, 0);
+    theorem_compose_streams(tcp_cfg(), logs, sched, k, 1);
 }
 
 /// [N4] When the network contract's "same view" holds: the segment `a` emits reads the same at `b`
@@ -2791,7 +2803,7 @@ impl<'a> Socket<'a> {
         ensures r.wf(), r.spec_state() == State::Closed, r.coupled(), // [N3]
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
-        proof { rx_buffer.lemma_len_bound(); crate::protocol::Tcp::view::lemma_ep_ok_init(); } // [N2], [N3]
+        proof { rx_buffer.lemma_len_bound(); crate::protocol::Tcp::view::lemma_ep_ok_init(); lemma_empty_log(tcp_cfg()); } // [N2], [N3], [N10-2]
         let rx_capacity = rx_buffer.capacity();
         proof { assert(1usize << 30usize == 0x4000_0000) by (bit_vector); } // [N2] the bound the check below compares with
 

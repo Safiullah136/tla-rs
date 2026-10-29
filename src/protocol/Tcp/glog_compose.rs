@@ -17,6 +17,7 @@ use super::glog::*;
 use super::compose::streams_ok;
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
+use crate::protocol::ghost_log_core::{is_mark, boundaries, lemma_boundaries_basic, lemma_replay_from_push_passive};
 pub use crate::protocol::ghost_log_compose::count;
 
 verus! {
@@ -59,6 +60,31 @@ pub proof fn lemma_seg(c: Config, log: Seq<Entry>, k: int)
         gc::seg_sent::<TcpP>(log, k).len() <= 1,
 {
     gc::lemma_seg_facts::<TcpP>(init_endpoint(), log, c, k);
+}
+
+/// Marks do not move the replay.
+proof fn lemma_replay_marks(log: Seq<Entry>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= log.len(), forall|k: int| lo <= k < hi ==> is_mark::<TcpP>(#[trigger] log[k]),
+    ensures replay(log.take(hi)) == replay(log.take(lo)),
+    decreases hi - lo,
+{
+    if hi > lo {
+        lemma_replay_marks(log, lo, hi - 1);
+        assert(log.take(hi) =~= log.take(hi - 1).push(log[hi - 1]));
+        lemma_replay_from_push_passive::<TcpP>(init_endpoint(), log.take(hi - 1), log[hi - 1]);
+    }
+}
+
+/// After its last segment, a certified log is where it replays to.
+pub proof fn lemma_seg_pre_end(c: Config, log: Seq<Entry>)
+    requires log_inv(c, log),
+    ensures seg_pre(log, nsegs(log)) == replay(log),
+{
+    lemma_boundaries_basic::<TcpP>(log);
+    let b = boundaries::<TcpP>(log);
+    assert(b[b.len() - 1] == b.last());
+    lemma_replay_marks(log, b.last(), log.len() as int);
+    assert(log.take(log.len() as int) =~= log);
 }
 
 // ---------------------------------------------------------------------------------------------------
