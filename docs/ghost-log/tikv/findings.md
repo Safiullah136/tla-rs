@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-10-27. Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+Status as of 2026-10-29 (T-2 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
 `scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
@@ -188,3 +188,28 @@ races the round (the author says so). Aborting every open transaction of an inst
 `results/2026-10-27-v8.5.8/{run.log, a.out, tikv.toml, tikv-gc.log, tidb-B-gc-worker.log, tidb-A-resume.log}`;
 the proof: `src/ports/tikv/client/gc_safe_point.rs` (`theorem_report_protects`, `theorem_lapse_witness`),
 `src/protocol/TiKV/model.rs` (the guard set), `docs/ghost-log/tikv/gc.md` §4–5, §9, `client-model.md` §5.
+
+## Finding T-2 — a one-phase commit whose response was lost is reported as an ordinary failure after a Region split (known upstream, fixed)
+
+| | |
+|---|---|
+| status | **rediscovered** 2026-10-29 from a proof obligation; **known upstream**: tikv/client-go#2062 (2026-09-11), fixed by client-go#2063 (merged 2026-09-23) and cherry-picked to `tidb-8.5` (#2085, 2026-09-23) and the v8.5.6 / v8.5.8 hotfix branches (#2102, #2117, October). TiDB v8.5.8 as released pins client-go `c3b50791` (2026-08-03), before the fix. Not witnessed by us |
+| effect | the client returns an ordinary error (not `ErrResultUndetermined`) and runs failure cleanup for a transaction that TiKV has committed in one phase; TiDB skips its undetermined-result handling, and an application that retries applies the transaction twice |
+| where | client-go `txnkv/transaction/prewrite.go` `handleSingleBatch` (pinned commit): the deferred undetermined check reads the committer's current flags, `c.isAsyncCommit() \|\| c.isOnePC()`; on `EpochNotMatch` the batch is relocated and retried through `doActionOnMutations` with `actionPrewrite{retry: true}`, whose `checkOnePCFallBack` (`2pc.go`) turns one-phase commit off when the keys now span two Regions. `execute`'s deferred cleanup then takes the two-phase branch (`2pc.go`, `!committed && !undetermined`) |
+| trigger | a one-phase transaction without async commit (async commit off, or over its key-count / key-size limits: 1PC has no such limit), its prewrite executed by TiKV but the response lost (an RPC error), the Region split before the retry, and the two-phase retry failing for any ordinary reason (cancellation by `KILL` or a statement timeout, backoff exhausted, a lock it cannot resolve in time). A retry that succeeds is harmless: TiKV answers a two-phase prewrite on the transaction's own commit record with "committed" (`check_committed_record_on_err`) |
+
+**How the proof reached it.** 1PC-3b certifies a one-phase write as `PrewriteAsync` per key, the store's
+`DecideAsync`, and `ResolveCommit` per key (`surface/onepc.rs`). `DecideAsync`'s guard includes
+`!cancelled(t)`, and nothing at the store establishes it: at every command boundary a one-phase transaction holds no
+minimum, so the spec's `Cancel{t}` — the client gives up on `t` — is enabled while a one-phase request is still in
+flight, and the server commits it regardless. The premise left for the client (`lemma_onepc_composed`, roadmap row
+1PC-3b) is "a client does not give up on a one-phase transaction whose request may still be executed, or has been".
+Checking client-go against it located the path above: the only places that decline to record the uncertainty are the
+`prewriteCancelled` exemption (unreachable with one batch) and the flag check that a split-induced fallback falsifies.
+The fix in client-go#2063 is the premise: it reads the request's own `TryOnePc` and keeps the uncertainty when a
+fallback retry succeeds or fails (`handleRegionErr`, "Successful 2PC prewrites do not determine whether an earlier 1PC
+request committed").
+
+**Counting.** By the counting rule above it is a verification finding, but not a new one: the upstream report
+predates ours by seven weeks. It is evidence that the premise the proof isolates is the one the system needed.
+
