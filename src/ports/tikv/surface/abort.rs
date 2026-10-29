@@ -4522,7 +4522,11 @@ pub proof fn lemma_resolve_chain_held(v: MvccView, key_locks: Seq<(Key, Lock)>, 
         assert(old.modifies@ == states[j - 1].modifies@);
         if cts.0 != 0 {
             if outs[j - 1] is Some {
-                crate::ports::tikv::surface::couple::lemma_commit_batch_held(old.modifies@, states[j].modifies@, kb, cts.0 as int, dom);
+                if crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, kb).unwrap()) { // [T4c] a stale pessimistic lock: the unlock alone
+                    crate::ports::tikv::surface::couple::lemma_unlock_batch_held(old, states[j], kb, dom);
+                } else {
+                    crate::ports::tikv::surface::couple::lemma_commit_batch_held(old.modifies@, states[j].modifies@, kb, cts.0 as int, dom);
+                }
             }
         } else {
             lemma_cleanup_outcome_held(v, kb, t, false, old, states[j], outs[j - 1], dom);

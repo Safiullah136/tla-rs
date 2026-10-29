@@ -846,7 +846,11 @@ pub proof fn lemma_commit_chain_held(v: MvccView, keys: Seq<Key>, start_ts: Time
         let kb = keys[j - 1].0@;
         assert(commit_outcome_at(v, keys, start_ts, cts, states, outs, j - 1));
         if outs[j - 1] is Some {
-            lemma_commit_batch_held(states[j - 1].modifies@, states[j].modifies@, kb, cts.0 as int, dom);
+            if crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, kb).unwrap()) { // [T4c] a stale pessimistic lock: the unlock alone
+                crate::ports::tikv::surface::couple::lemma_unlock_batch_held(states[j - 1], states[j], kb, dom);
+            } else {
+                lemma_commit_batch_held(states[j - 1].modifies@, states[j].modifies@, kb, cts.0 as int, dom);
+            }
         }
     }
 }
@@ -868,7 +872,11 @@ pub proof fn lemma_commit_chain_untouched(v: MvccView, keys: Seq<Key>, start_ts:
         let kb = keys[j - 1].0@;
         assert(commit_outcome_at(v, keys, start_ts, cts, states, outs, j - 1));
         if outs[j - 1] is Some {
-            lemma_commit_keeps_untouched(states[j - 1].modifies@, states[j].modifies@, kb, cts.0 as int, other);
+            if crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, kb).unwrap()) { // [T4c] a stale pessimistic lock: the unlock alone
+                crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(states[j - 1], states[j], kb, other);
+            } else {
+                lemma_commit_keeps_untouched(states[j - 1].modifies@, states[j].modifies@, kb, cts.0 as int, other);
+            }
         }
     }
 }

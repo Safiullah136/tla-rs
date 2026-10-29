@@ -352,6 +352,28 @@ pub proof fn lemma_commit_batch_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq
     }
 }
 
+/// [T4c] The unlock of `kb` alone (a commit removing a stale pessimistic lock) adds an entry of `kb` alone.
+pub proof fn lemma_unlock_batch_held(old: MvccTxn, new: MvccTxn, kb: Seq<u8>, dom: ISet<u64>)
+    requires crate::ports::tikv::storage::mvcc::appended_del(old, new, CF_LOCK, kb), batch_held(old.modifies@, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new.modifies@, dom),
+{
+    let n = old.modifies@.len() as int;
+    assert forall|j: int| 0 <= j < new.modifies@.len() implies held(#[trigger] new.modifies@[j], dom) by {
+        if j < n { assert(new.modifies@[j] == old.modifies@[j]); }
+    }
+}
+
+/// [T4c] The unlock of `kb` alone concerns no other key.
+pub proof fn lemma_unlock_keeps_untouched(old: MvccTxn, new: MvccTxn, kb: Seq<u8>, other: Seq<u8>)
+    requires crate::ports::tikv::storage::mvcc::appended_del(old, new, CF_LOCK, kb), untouched(old.modifies@, other), other != kb,
+    ensures untouched(new.modifies@, other),
+{
+    let n = old.modifies@.len() as int;
+    assert forall|j: int| 0 <= j < new.modifies@.len() implies !concerns(#[trigger] new.modifies@[j], other) by {
+        if j < n { assert(new.modifies@[j] == old.modifies@[j]); }
+    }
+}
+
 /// A batch that does not concern `kb` leaves `kb`'s lock and versions as they were.
 pub proof fn lemma_untouched(v: MvccView, ms: Seq<Modify>, kb: Seq<u8>)
     requires untouched(ms, kb),
@@ -433,10 +455,16 @@ pub open spec fn commit_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, c
         Some(rel) => {
             let lock = lock_at(v, kb).unwrap();
             &&& lock_at(v, kb) is Some && lock.ts == start_ts && lock.min_commit_ts.0 <= commit_ts.0
-            &&& rel.start_ts == start_ts && rel.commit_ts == commit_ts && rel.key.0@ == kb
-            &&& commit_batch(old.modifies@, new.modifies@, kb, commit_ts.0 as int)
-            &&& write_of(commit_bytes(old.modifies@, new.modifies@)) is Some
-            &&& write_matches(write_of(commit_bytes(old.modifies@, new.modifies@)).unwrap(), commit_record(lock, start_ts, commit_ts.0 as int))
+            &&& rel.start_ts == start_ts && rel.key.0@ == kb
+            // a prewrite lock: committed (its record, then the unlock)
+            &&& (!is_pess_lock(lock) ==> rel.commit_ts == commit_ts
+                && commit_batch(old.modifies@, new.modifies@, kb, commit_ts.0 as int)
+                && write_of(commit_bytes(old.modifies@, new.modifies@)) is Some
+                && write_matches(write_of(commit_bytes(old.modifies@, new.modifies@)).unwrap(), commit_record(lock, start_ts, commit_ts.0 as int)))
+            // [T4c] the transaction's stale pessimistic lock: removed with no record (`commit.rs`: "rollback a pessimistic
+            // lock when trying to commit", the client's `PessimisticRollback` lost or a stale acquire)
+            &&& (is_pess_lock(lock) ==> rel.commit_ts == TimeStamp(0)
+                && crate::ports::tikv::storage::mvcc::appended_del(old, new, CF_LOCK, kb))
         },
         None => new == old && exists|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c),
     }

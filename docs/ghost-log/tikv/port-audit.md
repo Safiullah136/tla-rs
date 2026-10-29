@@ -1697,3 +1697,20 @@ Port code unchanged; specifications and proofs only.
   which the acquire's lift keeps (a fresh lock on the primary is of an undecided, hence unpushed, transaction).
   `lemma_compose_resolve_abort`'s frame of `mins` was restated with explicit triggers after the larger `store_ok`
   unsettled it.
+
+### 4.83 [T4c-1] The commit action under the widened view (2026-10-29)
+
+Port code unchanged. `storage/txn/actions/commit.rs` requires `view_ok_p`: the action's branch for the transaction's own
+pessimistic lock ("rollback a pessimistic lock when trying to commit": a lock left by a lost `PessimisticRollback` or a
+stale acquire) becomes reachable — after the `min_commit_ts` check the lock is deleted with no record and the released
+lock carries commit timestamp 0. `commit_outcome` (`surface/couple.rs`) states the two lock kinds as implications: a
+prewrite lock's commit record and unlock as before; a pessimistic lock's unlock alone (`appended_del` on CF_LOCK). The
+batch lemmas over commit and resolve chains (`lemma_commit_chain_held`, `lemma_commit_chain_untouched`,
+`lemma_resolve_chain_held`) take the unlock-only case through `lemma_unlock_batch_held` and
+`lemma_unlock_keeps_untouched`. The certificate of that case is the pessimistic rollback's (`lemma_pess_rollback_cert`),
+wired in at the command level (T4c's host step).
+
+Verification: the commit action 3/0, segments 66/0, abort + couple 118/0, the first module group 608/0. In the first
+run of the second group two async-prewrite lemmas failed (`lemma_async_step_async_core`,
+`lemma_prewrite_segments_async_base`) and passed on the rerun with no change to them: solver variance, to split if a
+gate meets it.
