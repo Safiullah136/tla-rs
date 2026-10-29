@@ -35,6 +35,9 @@ use crate::protocol::Tcp::types::{range, Segment, seg_len, seg_end, data_start, 
 use crate::protocol::Tcp::endpoint::{Endpoint, Open, fin_slot, rcv_point, emit_ok, window_ok, text_end, mark_done, store};
 use crate::protocol::Tcp::ghost_log::{Rec, chain_ok, run_end, lemma_chain_concat, Entry, replay, log_inv, last_now, lemma_push,
     lemma_push_chain, lemma_replay_concat, lemma_empty_log, rec_entries, entries_of}; // [N10-2] the log on the shared core
+use crate::protocol::Tcp::ghost_log::{grows_by, rec_sends, sent_seq, no_recv, consumes_seg, lemma_grows_nil, lemma_grows_push,
+    lemma_grows_concat, lemma_replay_rec}; // [N10-3] what a call's records say about its I/O
+use crate::ports::smoltcp::socket::{WireSeg, wire_of}; // [N10-3]
 use crate::protocol::Tcp::endpoint::{Step, endpoint_step, fresh};
 use crate::protocol::Tcp::view::{wrapm, tcp_cfg, unacked, ep_ok, unwrap};
 use crate::protocol::Tcp::compose::{streams_ok, count, nsegs, sched_ok, causal, certs_ok, ds_at, lemma_ds_props, lemma_seg_pre_end,
@@ -1127,6 +1130,47 @@ impl<'a> Socket<'a> {
     }
 
     /// [N3] The spec's `Emit` of `seg` at time `now` from the current endpoint.
+    /// [N10-3] `out_seg` of a wire record: the segment this socket reads in a packet the interface put on
+    /// the wire for it.
+    pub closed spec fn out_seg_w(&self, w: WireSeg) -> Segment {
+        let e = self.ep();
+        Segment {
+            syn: w.control == TcpControl::Syn,
+            fin: w.control == TcpControl::Fin,
+            rst: w.control == TcpControl::Rst,
+            seq: e.una + wrap32(w.seq_number.0 - self.local_seq_no.0),
+            ack: match w.ack_number {
+                Some(a) => Some(rcv_point(e) + wrap32(a.0 - wrapm(self.gh.irs@ + rcv_point(e)))),
+                None => None,
+            },
+            wnd: ((w.window_len as usize) << (if w.control == TcpControl::Syn { 0usize } else { self.remote_win_shift as usize })) as nat,
+            payload: w.payload,
+        }
+    }
+
+    /// [N10-3] A packet's wire record reads as the packet.
+    pub proof fn lemma_out_seg_w(&self, ip: IpRepr, r: TcpRepr)
+        ensures self.out_seg(r) == self.out_seg_w(wire_of(ip, r)),
+    {
+    }
+
+    /// [N10-3] IOMatch at the interface: what a call put on the wire (`w1` after `w0`: nothing, or one
+    /// packet), read as this socket's segments, is exactly what its records add as `Send`s (`sends`).
+    pub open spec fn wire_ok(&self, w0: Seq<WireSeg>, w1: Seq<WireSeg>, sends: Seq<Segment>) -> bool {
+        ||| w1 == w0 && sends == Seq::<Segment>::empty()
+        ||| exists|w: WireSeg| w1 == #[trigger] w0.push(w) && sends == seq![self.out_seg_w(w)]
+    }
+
+    /// [N10-3] After an emission is recorded, the socket still reads the packet as the recorded segment:
+    /// `Emit` moves neither SND.UNA nor RCV.NXT, and the fields the reading uses are untouched.
+    proof fn lemma_wire_view(&self, s1: Socket<'a>, seg: Segment, t: nat, w: WireSeg)
+        requires seg == s1.out_seg_w(w), self.gh.log@ == s1.gh.log@ + rec_entries(s1.emit_rec(seg, t)),
+            self.local_seq_no == s1.local_seq_no, self.gh.irs == s1.gh.irs, self.remote_win_shift == s1.remote_win_shift,
+        ensures self.out_seg_w(w) == seg,
+    {
+        lemma_replay_rec(s1.gh.log@, s1.emit_rec(seg, t));
+    }
+
     pub closed spec fn emit_rec(&self, seg: Segment, now: nat) -> Rec {
         let s = self.ep();
         let s1 = if seg.rst || seg_len(seg) == 0 || seg_end(seg) <= s.max_sent { s } else {
@@ -5334,13 +5378,40 @@ impl<'a> Socket<'a> {
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
                 #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
+            // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
+                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
         ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
+            // [N10-3] IOMatch: the log grows by this call's records, which consume nothing; what `emit` put on
+            // the wire, if anything, is the segment they add as a `Send`
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), final(self).ghost_log(), rs) && no_recv(rs)
+                && final(self).wire_ok(old(cx).wire@, final(cx).wire@, rec_sends(rs)),
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost w0 = cx.wire@; // [N10-3]
         let tuple = match self.dispatch_decide(cx) { // [port, NT7]
             Ok(tuple) => tuple,
-            Err(r) => return r,
+            Err(r) => {
+                proof { // [N10-3] timer actions only; the wire is untouched
+                    let rs1 = choose|rs: Seq<Rec>| #[trigger] grows_by(l0, self.gh.log@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty();
+                    assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs1) && no_recv(rs1));
+                    assert(self.wire_ok(w0, cx.wire@, rec_sends(rs1)));
+                }
+                return r;
+            },
         };
-        self.dispatch_send(cx, emit, tuple) // [port, NT7]
+        let ghost l1 = self.gh.log@; // [N10-3]
+        let ghost rs1 = choose|rs: Seq<Rec>| #[trigger] grows_by(l0, l1, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty();
+        let r = self.dispatch_send(cx, emit, tuple); // [port, NT7] [N10-3, T3] the result named, so that the proof can follow the call
+        proof {
+            let rs2 = choose|rs: Seq<Rec>| #[trigger] grows_by(l1, self.gh.log@, rs) && no_recv(rs)
+                && self.wire_ok(w0, cx.wire@, rec_sends(rs));
+            lemma_grows_concat(l0, l1, self.gh.log@, rs1, rs2);
+            assert(rec_sends(rs1) + rec_sends(rs2) =~= rec_sends(rs2));
+            assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs1 + rs2) && no_recv(rs1 + rs2));
+            assert(self.wire_ok(w0, cx.wire@, rec_sends(rs1 + rs2)));
+        }
+        r
     }
 
     /// [port, NT7] `dispatch`, part 1: the timers, and the decision whether to send.
@@ -5354,7 +5425,13 @@ impl<'a> Socket<'a> {
             r matches Ok(tuple) ==> self.tuple == Some(tuple) && self.ng_synack_window(),
             self.coupled(), self.log_now() <= cx.now.micros, // [N3]
             r is Ok ==> self.ng_send(cx.now.micros as int), // [N3]
+            // [N10-3] the context is untouched; the records are timer actions: no segment in or out
+            *cx == *old(cx),
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, self.gh.log@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty(),
     {
+        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost mut rd = Seq::<Rec>::empty(); // [N10-3] the call's records so far
+        proof { lemma_grows_nil(l0); }
         if self.tuple.is_none() {
             return Err(Ok(())); // [port, NT7]
         }
@@ -5369,6 +5446,7 @@ impl<'a> Socket<'a> {
         if !cx.has_ip_addr(tuple.local.addr) {
             net_debug!("source IP address no longer available, closing socket");
             self.reset();
+            proof { lemma_grows_push(l0, self.gh.log@, rd, old(self).abort_rec()); rd = rd.push(old(self).abort_rec()); } // [N10-3]
             self.log_step(Ghost(old(self).abort_rec())); // [N3] ⇒ Abort (the address is gone)
             return Err(Ok(())); // [port, NT7]
         }
@@ -5393,6 +5471,7 @@ impl<'a> Socket<'a> {
             // If a timeout expires, we should abort the connection.
             net_debug!("timeout exceeded");
             self.set_state(State::Closed);
+            proof { lemma_grows_push(l0, self.gh.log@, rd, self.abort_rec()); rd = rd.push(self.abort_rec()); } // [N10-3]
             self.log_step(Ghost(self.abort_rec())); // [N3] ⇒ Abort (timed out)
         } else if self.timer.should_retransmit(cx.now()) {
             if let Timer::Retransmit { .. } = self.timer {
@@ -5462,6 +5541,7 @@ impl<'a> Socket<'a> {
             tcp_trace!("TIME-WAIT timer expired");
             let ghost pre = *self; // [N3]
             self.reset();
+            proof { lemma_grows_push(l0, self.gh.log@, rd, pre.finish_rec(cx.now.micros as nat)); rd = rd.push(pre.finish_rec(cx.now.micros as nat)); } // [N10-3]
             self.log_step(Ghost(pre.finish_rec(cx.now.micros as nat))); // [N3] ⇒ Finish (TIME-WAIT is over)
             return Err(Ok(())); // [port, NT7]
         } else {
@@ -5483,10 +5563,18 @@ impl<'a> Socket<'a> {
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
                 #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
+            // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
+                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
         ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
+            // [N10-3] IOMatch: what `emit` put on the wire, if anything, is what the records add as a `Send`
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, final(self).gh.log@, rs) && no_recv(rs)
+                && final(self).wire_ok(old(cx).wire@, final(cx).wire@, rec_sends(rs)),
     {
         hide(Socket::coupled); // [N3] the coupling goes through the lemmas
         hide(wrap32); // [N3]
+        let ghost l0 = self.gh.log@; // [N10-3]
+        proof { lemma_grows_nil(l0); }
         let ghost s0 = *self; // [N3]
         let ghost mut g_off: int = 0; // [N3] where the text starts in the transmit buffer
         // Construct the lowered IP representation.
@@ -5774,8 +5862,11 @@ impl<'a> Socket<'a> {
         }
         let ghost s1 = *self; // [N3]
         let ghost r = self.emit_rec(seg, t); // [N3]
+        let ghost w = wire_of(ip_repr, repr); // [N10-3] the packet, as the wire records it
+        proof { s1.lemma_out_seg_w(ip_repr, repr); }
         emit(cx, packet_meta, (ip_repr, repr))?;
         log_push(&mut self.gh, Ghost(r)); // [N3] ⇒ Emit (the segment still borrows the transmit buffer)
+        proof { lemma_grows_push(l0, l0, Seq::<Rec>::empty(), r); } // [N10-3] the call's one record
 
         // We've sent something, whether useful data or a keep-alive packet, so rewind
         // the keep-alive timer.
@@ -5797,6 +5888,7 @@ impl<'a> Socket<'a> {
         if is_zero_window_probe {
             self.timer.rewind_zero_window_probe(cx.now());
             proof { s1.lemma_send_post(*self, repr, g_off, s0.pending_fast_retransmit, is_zero_window_probe, is_keep_alive, seq_b, pl_b, t); } // [N3]
+            proof { self.lemma_wire_view(s1, seg, t, w); } // [N10-3]
             return Ok(());
         }
 
@@ -5804,6 +5896,7 @@ impl<'a> Socket<'a> {
         // carry a fake segment.
         if is_keep_alive {
             proof { s1.lemma_send_post(*self, repr, g_off, s0.pending_fast_retransmit, is_zero_window_probe, is_keep_alive, seq_b, pl_b, t); } // [N3]
+            proof { self.lemma_wire_view(s1, seg, t, w); } // [N10-3]
             return Ok(());
         }
 
@@ -5844,6 +5937,7 @@ impl<'a> Socket<'a> {
 
         proof { reveal(wrap32); } // [N3] SND.NXT's bound in `wf` (N2's argument)
         proof { s1.lemma_send_post(*self, repr, g_off, s0.pending_fast_retransmit, is_zero_window_probe, is_keep_alive, seq_b, pl_b, t); } // [N3]
+        proof { self.lemma_wire_view(s1, seg, t, w); } // [N10-3]
         Ok(())
     }
 
