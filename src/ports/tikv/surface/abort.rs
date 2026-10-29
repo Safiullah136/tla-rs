@@ -2304,6 +2304,7 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
     assert(!s.installed.dom().contains((t, k)));
     assert(!s.commits.dom().contains(t));
     assert(!s.aborted.contains(t));
+    assert(!s.pess.dom().contains(k)); // [T4b-3c] the guard's: not a pessimistic lock (the Couple's mark)
     // --- the guard and the effect
     assert(local_guard(cfg, i, s, ev, a));
     assert(s_ == (Proj { pushed: s.pushed.insert(t, lower), lock_min: s.lock_min.insert(k, lower), ..s }));

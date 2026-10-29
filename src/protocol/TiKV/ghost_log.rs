@@ -517,6 +517,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& ev.begun
             &&& !s.commits.dom().contains(t) && !s.aborted.contains(t)
             &&& s.locks.dom().contains(c[t].primary) && s.locks[c[t].primary] == t
+            &&& !s.pess.dom().contains(c[t].primary) // [T4b] a push on a pessimistic lock is physical only (pessimistic.md §4)
             &&& s.lock_min.dom().contains(c[t].primary) && lower >= s.lock_min[c[t].primary]
         },
         // [GC] the environment advances the safe point: that the stores' locks are above it is the event's claim
@@ -586,19 +587,23 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& ev.no_mins // [T3b] no minimum recorded for `t` (the stores' fields: evidence)
         },
         // [T4a] a pessimistic lock (`acquire_pessimistic_lock`): a pessimistic transaction's request on a lockable key
-        // of its home; the key unlocked, or locked pessimistically by `t` (a re-lock); `Prewrite`'s record checks;
-        // every installed version at or below the lock's `for_update_ts` (local, from the records' commit timestamps)
+        // of its home; the key unlocked, or locked pessimistically by `t` (a re-lock); every installed version at or
+        // below the lock's `for_update_ts` (local, from the records' commit timestamps)
         Action::AcquirePessimistic { txn: t, key: k, fut: f } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && c[t].lockable.contains(k) && home_of(cfg, k) == i
             &&& cfg.pessimistic.contains(t)
             &&& ev.above_sp // [GC] P-GC1
             &&& ev.begun
             &&& (!s.locks.dom().contains(k) || (s.locks[k] == t && s.pess.dom().contains(k)))
-            &&& !s.installed.dom().contains((t, k))
-            &&& (!s.rollback.contains((t, k)) || (ev.decided_against && k != c[t].primary))
-            &&& !s.fence.contains((t, k))
-            // on the primary, `t` neither aborted nor committed (its own fields)
-            &&& (k == c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
+            // a fresh lock: `Prewrite`'s record checks, and on the primary `t` neither aborted nor committed (its own
+            // fields); [T4b] a re-lock makes none (TiKV checks nothing there; the spec's clauses follow from `wf` on
+            // the composed state, the lock being `t`'s)
+            &&& (!s.locks.dom().contains(k) ==> {
+                &&& !s.installed.dom().contains((t, k))
+                &&& (!s.rollback.contains((t, k)) || (ev.decided_against && k != c[t].primary))
+                &&& !s.fence.contains((t, k))
+                &&& (k == c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
+            })
             &&& f >= t
             &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] <= acquired_fut_local(s, t, k, f)
         },

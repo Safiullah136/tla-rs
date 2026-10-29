@@ -7,7 +7,9 @@
 
 use vstd::prelude::*; // [port, T4b]
 use crate::ports::tikv::surface::codec::is_encoded; // [port, T4b]
-use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, rolls_back}; // [port, T4b]
+use crate::ports::tikv::surface::views::{MvccView, view_ok_p, lock_at, write_at, has_version, rolls_back}; // [port, T4b]
+use crate::ports::tikv::surface::host_types::features_enabled; // [port, T4b-3c]
+pub use crate::ports::tikv::surface::couple::acquire_facts; // [port, T4b-3c] the specification moved to the surface (the certificate reads it)
 use crate::ports::tikv::storage::mvcc::reader::rwf; // [port, T4b]
 use crate::ports::tikv::storage::mvcc::buffer_frame; // [port, T4b]
 use crate::ports::tikv::storage::kv::Modify; // [port, T4b]
@@ -36,29 +38,10 @@ use crate::ports::tikv::storage::{
 
 verus! { // [port, T4b] the acquire of one key, with its specification (`acquire_step`)
 
-/// [T4b] What a successful acquire establishes of the key, for the lock it writes at `f`: on a free key, every record
-/// at or below `f` (the conflict check on the newest record of any type, `f` the request's `for_update_ts` or, under
-/// `allow_lock_with_conflict`, the newest record's commit timestamp above it) and no rollback of the transaction at its
-/// start; on the transaction's own pessimistic lock, a larger `for_update_ts` than the lock's (the rewrite).
-pub open spec fn acquire_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, fut: TimeStamp, allow_lock_with_conflict: bool,
-    f: TimeStamp) -> bool
-{
-    ||| {
-        &&& lock_at(v, kb) is None
-        &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= f.0
-        &&& !rolls_back(v, kb, start_ts.0 as int)
-        &&& (f == fut || (allow_lock_with_conflict && f.0 > fut.0))
-    }
-    ||| {
-        &&& lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts
-        &&& lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic
-        &&& f == fut && fut.0 > lock_at(v, kb).unwrap().for_update_ts.0
-    }
-}
-
 /// [T4b] The acquire of one key on the batch: nothing written (an error; the transaction's own pessimistic lock at a
 /// `for_update_ts` as large; `lock_only_if_exists` on a missing value), or one `PessimisticLock` entry for the key with
-/// the request's primary, start, TTL and minimum, at a `for_update_ts` `acquire_facts` holds of.
+/// the request's primary, start, TTL and minimum, at a `for_update_ts` `acquire_facts` holds of; [T4b-3c] with the
+/// feature switch off (`gate.md` H1), no last-change hint.
 pub open spec fn acquire_step(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, fut: TimeStamp,
     min_commit_ts: TimeStamp, allow_lock_with_conflict: bool, old: Seq<Modify>, new: Seq<Modify>,
     r: MvccResult<(PessimisticLockKeyResult, OldValue)>) -> bool
@@ -74,6 +57,7 @@ pub open spec fn acquire_step(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, pri
         &&& new.last()->PessimisticLock_1.ttl == ttl
         &&& new.last()->PessimisticLock_1.min_commit_ts == min_commit_ts
         &&& acquire_facts(v, kb, start_ts, fut, allow_lock_with_conflict, new.last()->PessimisticLock_1.for_update_ts)
+        &&& (!features_enabled() ==> new.last()->PessimisticLock_1.last_change == LastChange::Unknown)
     }
 }
 
@@ -114,9 +98,10 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
     is_shared_lock_req: bool,
 ) -> (r: MvccResult<(PessimisticLockKeyResult, OldValue)>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4b-3c] the widened view
         old(txn).start_ts == old(reader).start_ts,
         !is_shared_lock_req, // [T4b] shared locks are outside the gate
+        for_update_ts.0 >= old(reader).start_ts.0, // [T4b-3c] the client contract: a request's `for_update_ts` is at or above its start
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         buffer_frame(*old(txn), *txn), txn.write_size == old(txn).write_size,
@@ -461,9 +446,10 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
     lock: Lock,
 ) -> (r: MvccResult<(PessimisticLockKeyResult, OldValue)>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4b-3c] the widened view
         old(txn).start_ts == old(reader).start_ts,
         lock_at(old(reader).reader.snapshot.mvcc_view(), key.0@) == Some(lock), // [T4b] the lock the acquire found
+        for_update_ts.0 >= old(reader).start_ts.0, // [T4b-3c] the client contract (as the acquire's)
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         buffer_frame(*old(txn), *txn), txn.write_size == old(txn).write_size,
@@ -496,8 +482,10 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
     };
 
     if need_load_value || need_check_existence || should_not_exist {
+        proof { assert(for_update_ts.0 >= reader.start_ts.0); } // [port, T4b-3c] the request's, or the lock's (`view_ok_p`): nothing between it and the start to read past
         let write = reader.get_write_with_commit_ts(&key, for_update_ts)?;
         if let Some((write, commit_ts)) = write {
+            proof { crate::ports::tikv::surface::codec::axiom_with_ts(key.0@, commit_ts.0 as int); } // [port, T4b-3c] the found version's position (`view_ok_p`)
             // [port, T4b, T3] `check_data_constraint(..).or_else(|e| { .. })?` as a `match` (a closure's result is opaque)
             match check_data_constraint(reader, should_not_exist, &write, commit_ts, &key) {
                 Ok(()) => {},

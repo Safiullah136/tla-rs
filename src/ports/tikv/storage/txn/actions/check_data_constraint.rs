@@ -8,7 +8,7 @@
 // #[PerformanceCriticalPath]
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::is_encoded;
-use crate::ports::tikv::surface::views::view_ok;
+use crate::ports::tikv::surface::views::view_ok_p; // [T4b-3c] the widened view (the acquire calls it)
 use crate::ports::tikv::storage::mvcc::reader::rwf;
 use crate::ports::tikv::txn_types::{Key, TimeStamp, Write, WriteType};
 
@@ -31,7 +31,7 @@ pub(crate) fn check_data_constraint<S: Snapshot>(
     key: &Key,
 ) -> (r: MvccResult<()>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         write_commit_ts.0 > 0, // a found version's position (`view_ok`)
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,

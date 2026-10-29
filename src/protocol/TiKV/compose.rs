@@ -127,6 +127,10 @@ pub open spec fn store_ok(cfg: TCfg, s: Proj, i: int) -> bool {
     &&& forall|t: int| #[trigger] s.commits.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.aborted.contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.pushed.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
+    // [T4b] a pushed transaction does not hold its primary pessimistically (`PushMin` skips a pessimistic lock; a
+    // fresh lock on the primary is of a transaction neither committed nor aborted, hence unpushed)
+    &&& forall|t: int| #[trigger] s.pushed.dom().contains(t) ==>
+        !(s.pess.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t)
     &&& forall|t: int| #[trigger] s.commit_auth.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     // [T3b-4] a decision is a committed transaction's (its commit timestamp), at its primary
@@ -2541,11 +2545,20 @@ proof fn lemma_compose_resolve_abort(cfg: TCfg, ds: DState, i: int, label: TLabe
             }
         }
     } else {
+        assert(s_.mins == s.mins);
+        assert(ds_.stores[i].mins == ds.stores[i].mins);
         assert(g_.mins =~= g.mins) by {
-            assert forall|q: int| #![auto] g_.mins.dom().contains(q) || (g.mins).dom().contains(q) implies
-                g_.mins.dom().contains(q) == (g.mins).dom().contains(q)
-                && (g_.mins.dom().contains(q) ==> g_.mins[q] == (g.mins)[q]) by {
-                if hosted(cfg, q) && home_of(cfg, q) == i { assert(ds_.stores[i].mins == s_.mins); }
+            assert forall|q: int| #![trigger g_.mins.dom().contains(q)] #![trigger g.mins.dom().contains(q)]
+                g_.mins.dom().contains(q) == g.mins.dom().contains(q)
+                && (g_.mins.dom().contains(q) ==> g_.mins[q] == g.mins[q]) by {
+                if hosted(cfg, q) && home_of(cfg, q) == i {
+                    assert(g_.mins.dom().contains(q) == ds_.stores[i].mins.dom().contains(q));
+                    assert(g.mins.dom().contains(q) == ds.stores[i].mins.dom().contains(q));
+                    if g_.mins.dom().contains(q) {
+                        assert(g_.mins[q] == ds_.stores[i].mins[q]);
+                        assert(g.mins[q] == ds.stores[i].mins[q]);
+                    }
+                }
             }
         }
     }
@@ -3611,6 +3624,11 @@ proof fn lemma_compose_acquire(cfg: TCfg, ds: DState, i: int, label: TLabel, s_:
         assert(g.locks[k] == t);
         assert(g.pess.dom().contains(k) && g.pess[k] == s.pess[k]);
         assert(!s.mins.dom().contains(k)) by { assert(pess_wf(c, g)); assert(!g.mins.dom().contains(k)); }
+        // [T4b] the record checks the local guard skips on a re-lock: `wf`, the lock being `t`'s
+        assert(crate::protocol::TiKV::model::wf(c, g));
+        assert(!g.installed.contains((t, k)));
+        assert(!g.rollback.contains((t, k)) || ((g.aborted.contains(t) || g.cancelled.contains(t)) && k != c[t].primary));
+        assert(!g.fence.contains((t, k))) by { if g.fence.contains((t, k)) { assert(!crate::protocol::TiKV::model::owns(g, t, k)); } }
     } else {
         assert(!g.pess.dom().contains(k));
         assert(!s.mins.dom().contains(k));
@@ -3638,6 +3656,20 @@ proof fn lemma_compose_acquire(cfg: TCfg, ds: DState, i: int, label: TLabel, s_:
         }
         assert forall|p: (int, int)| #[trigger] s_.cp.dom().contains(p) implies hosted(cfg, p.1) && home_of(cfg, p.1) == i && cfg.pessimistic.contains(p.0) by {
             if p != (t, k) { assert(s.cp.dom().contains(p)); }
+        }
+        // [T4b] a pushed transaction does not hold its primary pessimistically: a re-lock's lock stood already; a fresh
+        // lock on the primary is of an unpushed transaction (a pushed one holds its primary, or is decided)
+        assert forall|u: int| #[trigger] s_.pushed.dom().contains(u) implies
+            !(s_.pess.dom().contains(c[u].primary) && s_.locks[c[u].primary] == u) by {
+            assert(s.pushed.dom().contains(u));
+            if c[u].primary == k && s_.locks[k] == u {
+                assert(u == t);
+                if !relock {
+                    assert(ds.stores[i].pushed.dom().contains(t));
+                    assert(primary_home(cfg, t) == i);
+                    assert(false);
+                }
+            }
         }
     }
     lemma_update_chars(cfg, ds, i, s_);

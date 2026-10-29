@@ -310,6 +310,51 @@ pub open spec fn view_ok(v: MvccView) -> bool {
     }
 }
 
+/// [T4b] `view_ok` widened for the pessimistic lock records (`acquire_pessimistic_lock`'s, pessimistic.md §4 T4b-3): a
+/// pessimistic record is not an async-commit one and sits at a `for_update_ts` at or above its start; a prewrite record
+/// carries none (the conversion's, T4c, will). The certificates of the acquire and of the pessimistic rollback read it;
+/// the hosts move to it in T4c (until then `view_ok`, which admits no pessimistic record, implies it:
+/// `lemma_view_ok_p`). The write clause is `view_ok`'s.
+pub open spec fn view_ok_p(v: MvccView) -> bool {
+    &&& forall|k: Seq<u8>| #[trigger] v.lock.dom().contains(k) ==> is_encoded(k) && {
+        let l = lock_of(v.lock[k]);
+        &&& l is Some
+        &&& l.unwrap().lock_type != LockType::Shared
+        &&& (l.unwrap().lock_type == LockType::Pessimistic ==>
+            !l.unwrap().use_async_commit && l.unwrap().for_update_ts.0 >= l.unwrap().ts.0)
+        &&& (l.unwrap().lock_type != LockType::Pessimistic ==> l.unwrap().for_update_ts.0 == 0)
+        &&& !l.unwrap().use_one_pc
+        &&& lock_marks_ok(v, k)
+        &&& l.unwrap().last_change == LastChange::Unknown
+        &&& l.unwrap().generation == 0
+        &&& short_len(l.unwrap().short_value) <= 255
+        &&& l.unwrap().ts.0 > 0
+        &&& l.unwrap().ttl < TTL_BOUND
+        &&& (l.unwrap().use_async_commit ==> l.unwrap().min_commit_ts.0 > l.unwrap().ts.0)
+    }
+    &&& forall|p: Seq<u8>| #[trigger] v.write.dom().contains(p) ==> ts_of(p) is Some && is_encoded(user_of(p))
+        && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {
+        let w = write_of(v.write[p]);
+        &&& w is Some
+        &&& (w.unwrap().gc_fence is Some ==> w.unwrap().has_overlapped_rollback)
+        &&& (w.unwrap().has_overlapped_rollback ==> w.unwrap().write_type != WriteType::Rollback)
+        &&& (w.unwrap().gc_fence is Some && w.unwrap().gc_fence.unwrap().0 != 0 ==>
+            fence_target(v, user_of(p), ts_of(p).unwrap(), w.unwrap().gc_fence.unwrap().0 as int))
+        &&& w.unwrap().last_change == LastChange::Unknown
+        &&& short_len(w.unwrap().short_value) <= 255
+        &&& (w.unwrap().write_type == WriteType::Rollback ==> w.unwrap().start_ts.0 == ts_of(p).unwrap())
+        &&& (w.unwrap().write_type != WriteType::Rollback ==> w.unwrap().start_ts.0 < ts_of(p).unwrap())
+        &&& w.unwrap().start_ts.0 > 0
+    }
+}
+
+/// [T4b] The gate's view is a widened one.
+pub proof fn lemma_view_ok_p(v: MvccView)
+    requires view_ok(v),
+    ensures view_ok_p(v),
+{
+}
+
 /// [T3b-5] What a record's GC fence `c` names: a data version of the key above the record's own version `c0`.
 pub open spec fn fence_target(v: MvccView, kb: Seq<u8>, c0: int, c: int) -> bool {
     has_version(v, kb, c) && c > c0 && is_data(write_at(v, kb, c).unwrap())

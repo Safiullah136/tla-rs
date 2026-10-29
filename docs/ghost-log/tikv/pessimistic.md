@@ -184,6 +184,14 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   4. `store_facts`: every installed version at a pessimistically locked key is at or below the lock's
      `for_update_ts` (`lock_order` at the conflict point), which the re-lock's certificate reads;
   5. the acquire's certificate (`acquire_step` to `AcquirePessimistic`) and the pessimistic rollback's.
+
+  Done (port-audit §4.80–§4.82): 1 and 3 as planned; 2 as `view_ok_p`, a widened view beside the strict `view_ok`
+  that the hosts keep until T4c (the readers and the acquire read the widened one; a prewrite record's
+  `for_update_ts` waits for the conversion); 4 as `pess_facts` (also: a pushed transaction does not hold its primary
+  pessimistically, a new `store_ok` clause, with `PushMin` refused on a pessimistic primary); 5 as
+  `lemma_acquire_cert` and `lemma_pess_rollback_cert`. The re-lock needs no record checks in the local guard (TiKV
+  makes none; the spec's follow from `wf`). The fresh acquire's certificate needs one premise the code does not
+  check, `acquire_pending` (P-1, §5.7).
 - **T4c** every existing command under the widened `view_ok` (the paths of §5.4 become live: the point getter lets a
   pessimistic lock through; the prewrite's pessimistic branches, `PrewritePessimistic(Async)` and the amend; commit and
   resolve deleting a stale pessimistic lock, `PessimisticRollback`; cleanup / rollback / check over a pessimistic lock,
@@ -262,5 +270,10 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   lock; `cleanup` does not, so a `Cleanup` / `Rollback` / `ResolveLock` (rolled back) of the committed transaction on
   that key panics. A resolver does not roll back a committed transaction; a client that misjudges its commit (T-2)
   does. The spec's `AcquirePessimistic` excludes a key the transaction installed, so the acquire's certificate will
-  fail exactly here.
+  fail exactly here. **Confirmed by T4b-3c (2026-10-29):** the fresh acquire's certificate needs `acquire_pending` —
+  no record of the transaction on the key, and on the primary the transaction neither committed nor aborted — and the
+  code establishes neither (port-audit §4.82). The second clause adds a case: an acquire of an aborted transaction's
+  primary whose rollback record was collapsed (a rollback written unprotected, e.g. by the client's own `Rollback`
+  with the lock missing) passes the rollback check. Reachability not established: a stale acquire must be executed
+  after its transaction's decision (a request delayed or retried past the client's commit or rollback).
 - **P-2** `zip(pessimistic_actions)` drops mutations when the action list is shorter (`commands/mod.rs:188-194`).

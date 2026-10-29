@@ -1659,3 +1659,41 @@ commit, cleanup, check-status, prewrite and check-secondary actions reach their 
 the Couple's new quantifiers in context the solver stopped matching them to the definitions (`pinv_others`,
 `cinv_others`, `recs_view_ok`'s frame): `pinv_others` is proved in place, `cinv_others` by `lemma_cinv_others_step`
 (quantifier-level triggers), and `lemma_records_view` names the previous step's frame at the position.
+
+### 4.82 [T4b-3c] The acquire's and the pessimistic rollback's certificates (2026-10-29)
+
+Port code unchanged; specifications and proofs only.
+
+- `surface/views.rs`: `view_ok_p`, the gate's view widened for pessimistic lock records — such a record is not an
+  async-commit one and sits at a `for_update_ts` at or above its start; a prewrite record still carries none (the
+  conversion's, T4c). The write clause is `view_ok`'s. `lemma_view_ok_p`: `view_ok` implies it.
+- `storage/mvcc/reader/reader.rs`, `storage/txn/actions/check_data_constraint.rs`: the preconditions, loop invariants
+  and helper lemmas read `view_ok_p` (their proofs use the write clause and a lock's decoding, which the two views
+  share); every caller's `view_ok` gives it, with no change at a call site.
+- `storage/txn/actions/acquire_pessimistic_lock.rs`: the action and `handle_existing_exclusive_lock` require
+  `view_ok_p`, so the re-lock of the transaction's own pessimistic lock is now a reachable path; `acquire_step` adds
+  that with the feature switch off (`gate.md` H1) the entry carries no last-change hint (a fresh lock's by the switch,
+  a re-lock's copied from the standing record, which `view_ok_p` says has none). `acquire_facts` moved to
+  `surface/couple.rs` (re-exported from the action) so that the certificate can read it.
+- `surface/couple.rs`: `lemma_acquire_cert` (`acquire_step`'s entry to `AcquirePessimistic{t, k, f}` at the entry's
+  `for_update_ts`: the local guard, the Couple to the effect, `view_ok_p` after) and `lemma_pess_rollback_cert` (the
+  transaction's own pessimistic lock deleted with no record, to `PessimisticRollback{t, k}`). `pess_facts`, proved of
+  every composed state by `lemma_pess_facts` and kept apart from `store_facts` so the other certificates' contexts do
+  not grow: an installed version of a pessimistically locked key is at or below the lock's `for_update_ts`
+  (`lock_order` at the conflict point, `pess_wf`), which the re-lock reads; a pushed transaction does not hold its
+  primary pessimistically, which the rollback of a primary reads.
+- **The P-1 premise** (`acquire_pending`, pessimistic.md §5.7). The fresh acquire's certificate cannot discharge two
+  clauses of the local guard from the code: no record of `t` on the key (`!installed(t, k)`), and on the primary `t`
+  neither committed nor aborted. The action's conflict check admits every record at or below the request's
+  `for_update_ts`, and under `allow_lock_with_conflict` any record (the lock is then taken at the newest record's
+  commit timestamp, which may be `t`'s own commit); its rollback check reads the record at `t`, which a collapsed
+  rollback no longer has. The certificate takes the premise from the request; the verifier names it. Whether a request
+  violating it reaches the store is the open half of P-1.
+- `surface/abort.rs`: `lemma_push_cert` names the guard's new clause (the Couple's mark: no pessimistic lock).
+- Protocol layer (`ghost_log.rs`, `compose.rs`): `AcquirePessimistic`'s local guard makes the record checks for a fresh
+  lock only (TiKV makes none on a re-lock; the spec's clauses follow from `wf` on the composed state, the lock being
+  `t`'s, and `lemma_compose_acquire` derives them); `PushMin`'s local guard excludes a pessimistic primary (the T4b
+  decision, pessimistic.md §4); `store_ok` gains "a pushed transaction does not hold its primary pessimistically",
+  which the acquire's lift keeps (a fresh lock on the primary is of an undecided, hence unpushed, transaction).
+  `lemma_compose_resolve_abort`'s frame of `mins` was restated with explicit triggers after the larger `store_ok`
+  unsettled it.
