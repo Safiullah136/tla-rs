@@ -147,6 +147,29 @@ premise.
   (`ghost_log.rs`, `compose.rs`).
 - **T4b** the code: port `acquire_pessimistic_lock` (action and command), `pessimistic_rollback`, the pessimistic
   branches of `prewrite` and of the abort-side commands; their certificates.
+  Read of the action for the certificates (2026-10-29):
+  - The fresh lock's conflict check reads the newest record of any type (`seek_write(key, max)`: a Rollback or a
+    Lock record above `for_update_ts` is a conflict too) — stricter than the spec's check over installed versions,
+    which is all a refinement needs. Under `allow_lock_with_conflict` the lock's `for_update_ts` is that record's
+    commit timestamp; the spec's `fut` is the effective value.
+  - The re-lock of the transaction's own pessimistic lock makes no conflict check and rewrites the lock only when the
+    request's `for_update_ts` is larger: sound because no version of the key can be installed while the lock stands
+    (`lock_order`: every installed version is at or below the lock's conflict point), which the certificate reads from
+    the store's facts. The spec's `raise(pess[k], fut)` is exactly the kept-or-rewritten value.
+  - Own rollback at the start (`PessimisticLockRolledBack`), `should_not_exist` (`AlreadyExist`),
+    `lock_only_if_exists` without a value, another transaction's lock (`KeyIsLocked`), its own prewrite lock
+    (`LockTypeNotMatch`): errors, stutters.
+  - Shared locks (`is_shared_lock_req`, `SharedLocks` in CF_LOCK) are out of the gate.
+  - The pessimistic lock record carries the request's `min_commit_ts`, and client-go sets it to `for_update_ts + 1`
+    (`txnkv/transaction/pessimistic.go`, `actionPessimisticLock.handleSingleBatch`, at TiDB v8.5.8's pin
+    `c3b50791`): never zero, so `check_txn_status` does push a pessimistic primary lock, and the push-loss case of
+    §3.1 is live. The composition's `lock_min` of a fresh pessimistic lock is the start's floor; the record's is
+    above it. **First design decision of T4b:** `lock_min_ok` for pessimistic transactions — the record's minimum is
+    `for_update_ts + 1`, above `lower[t]`, and the prewrite that converts the lock inherits the larger of it and the
+    request's (`prewrite.rs:528`), so a converted lock's minimum can be above `lower[t]` too. What the spec needs of
+    such a minimum is only that a read it lets through is below the commit, which the TSO's order gives (the commit
+    timestamp is drawn after the prewrites, hence above every `for_update_ts` the client locked at, `IssueCommit`'s
+    `ts > cpt`); the composition's clause must say that instead of `lock_min <= lower[t]`.
 - **T4c** the surface (the Couple with pessimistic lock records) and the hosts, harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
