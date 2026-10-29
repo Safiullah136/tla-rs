@@ -32,4 +32,5 @@ pub mod effects;
 /// [1PC-3b] A one-phase write's history: virtual async locks, the store's decision, the commits.
 pub mod onepc;
 pub mod onepc_fb; // [1PC-3c] the one-phase fallback
+pub mod onepc_host; // [1PC-4c] the one-phase chain for the concurrent host
 

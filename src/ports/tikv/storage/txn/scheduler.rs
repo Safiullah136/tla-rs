@@ -2927,6 +2927,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     pub(crate) open spec fn host_inv(&self) -> bool {
         let s = self.sched.inner;
         &&& run_ok(&self.e)
+        &&& crate::ports::tikv::surface::onepc::onepc_prims_ok(self.e.cfg(), replay(self.e.log())) // [1PC-4c]
         &&& s.sched_inv()
         &&& s.latches.tok_id@ == self.e.toks_id()
         &&& s.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64
@@ -2945,6 +2946,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
     pub(crate) fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Host<E, L>)
         requires run_ok(&e), latch_size > 0,
+            crate::ports::tikv::surface::onepc::onepc_prims_ok(e.cfg(), replay(e.log())), // [1PC-4c]
         ensures r.host_inv(), r.e.cfg() == e.cfg(), r.e.log() == e.log(), r.e.env() == e.env(), r.e.view() == e.view(),
     {
         let mut e1 = e;
@@ -3347,6 +3349,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             h0.host_inv(), 0 <= idx < h0.inflight.entries@.len(), h0.inflight.entries@[idx].cid == cid,
             h1.inflight.entries@ == h0.inflight.entries@.remove(idx), h1.snaps@ == h0.snaps@.remove(idx),
             h1.e.cfg() == h0.e.cfg(), h1.e.env() == h0.e.env(), h1.e.toks_id() == h0.e.toks_id(), run_ok(&h1.e),
+            crate::ports::tikv::surface::onepc::onepc_prims_ok(h1.e.cfg(), replay(h1.e.log())), // [1PC-4c]
             h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
             h1.sched.inner.id_alloc >= h0.sched.inner.id_alloc, h1.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64,
             !h1.sched.inner.slotted(cid),
@@ -4902,6 +4905,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             store_inv(old(e).cfg(), 0, log1, view_after(old(e).view(), batch.modifies@)),
             store_composed(old(e).cfg(), log1, old(e).env(), sch1),
             log_frame(replay(old(e).log()), replay(log1), old(tok).value()->Taken_0.spec_cmd()),
+            crate::ports::tikv::surface::onepc::onepc_prims_ok(old(e).cfg(), replay(log1)), // [1PC-4c]
         ensures
             e.log() == log1, e.view() == view_after(old(e).view(), batch.modifies@),
             e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.sched() == sch1, e.toks_id() == old(e).toks_id(),
@@ -5011,6 +5015,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// is the engine's; nothing is live, nothing pending, no transaction in use.
     pub(crate) fn new(e: E, latch_size: usize, lock_mgr: L, concurrency_manager: ConcurrencyManager, txn_status_cache: Arc<TxnStatusCache>) -> (r: Self)
         requires run_ok(&e), latch_size > 0,
+            crate::ports::tikv::surface::onepc::onepc_prims_ok(e.cfg(), replay(e.log())), // [1PC-4c]
         ensures r.wf(),
     {
         let mut e1 = e;
@@ -5402,7 +5407,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         e.fenced(&gg);
                     }
                     assert(crate::ports::tikv::surface::effects::guards_fenced(h, wrg.lock_guards@));
-                    if cmdg is Prewrite { crate::ports::tikv::surface::effects::premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); }
+                    if cmdg is Prewrite {
+                        crate::ports::tikv::surface::effects::premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg);
+                        crate::ports::tikv::surface::effects::premise_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); // [1PC-4c]
+                    }
+                    assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
                     let p = lemma_effect_certify(cfg, h, vn, env0, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;

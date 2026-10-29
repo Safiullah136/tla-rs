@@ -382,7 +382,7 @@ mod scenarios {
 
     /// [T3b-6] The minimum of the lock at `k`, read back off the engine (the fence shows in the trace).
     // [1PC-4b] the commit timestamps of `k`'s write records (the store's order: newest first)
-    fn commit_ts_note(e: &MemEngine, k: &str) -> String {
+    fn commit_ts_of(e: &MemEngine, k: &str) -> Vec<u64> {
         let kb = key(k).0;
         let mut ts: Vec<u64> = Vec::new();
         for (p, _) in e.write.iter() {
@@ -392,8 +392,9 @@ mod scenarios {
                 ts.push(!u64::from_be_bytes(b));
             }
         }
-        format!("{:?}", ts)
+        ts
     }
+    fn commit_ts_note(e: &MemEngine, k: &str) -> String { format!("{:?}", commit_ts_of(e, k)) }
 
     // [1PC-4b] a one-phase prewrite: no secondaries, `try_one_pc`
     fn prewrite_1pc_cmd(keys: &[&str], start_ts: u64) -> Prewrite {
@@ -938,6 +939,81 @@ mod scenarios {
             h.release_write(cell);
             e.note(format!("AG async prewrites through the concurrent host: {} of {} async primaries landed; the fence held for every read that went through -> {}; the fallback request's lock classic -> {}",
                 landed, n_txn, fence_held == through, fb_classic));
+        }
+        // AI. [1PC-4c] one-phase prewrites through the concurrent host, reads racing them. Six transactions' one-phase
+        //     writes (a primary and a secondary each) run on three workers while the main thread reads each primary at a
+        //     timestamp above the start. A read before the write pushes `max_ts`, so the commit lands above it; one meeting
+        //     the memory lock below its minimum is refused (`KeyIsLocked`); one after the commit sees it if it landed at
+        //     or below. Which happens is interleaving-dependent; recorded is that every read that went through agrees with
+        //     the commit timestamp that landed, that every transaction committed (no lock left), and that a seventh
+        //     request whose `max_commit_ts` is below its minimum fell back (classic locks, nothing committed).
+        {
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let (a, b) = (format!("o{}", 2 * i), format!("o{}", 2 * i + 1));
+                deliver(Command::Prewrite(prewrite_1pc_cmd(&[a.as_str(), b.as_str()], 7000 + 10 * i as u64)), cb_pw());
+            }
+            let mut pf = prewrite_1pc_cmd(&["of0", "of1"], 7100);
+            pf.max_commit_ts = TimeStamp::new(7100); // below the request's own minimum (7101): the fallback
+            deliver(Command::Prewrite(pf), cb_pw());
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            let cm = shared_cm();
+            let read_at = |k: &str, ts: u64| -> Result<Option<Vec<u8>>, String> {
+                let kk = key(k);
+                let t = TimeStamp::new(ts);
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                host.env_snapshot_ts(&mut cell, Ghost::assume_new());
+                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                h.release_write(cell);
+                match s {
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Err(x) => Err(format!("{}", x)),
+                }
+            };
+            let mut reads: Vec<(String, u64, Result<Option<Vec<u8>>, String>)> = Vec::new();
+            for i in 0..n_txn {
+                let k = format!("o{}", 2 * i);
+                let ts = 7005 + 10 * i as u64;
+                let r = read_at(&k, ts);
+                reads.push((k, ts, r));
+            }
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let mut through = 0usize;
+            let mut agree = 0usize;
+            for (k, ts, r) in &reads {
+                if let Ok(v) = r {
+                    through += 1;
+                    let c = commit_ts_of(&cell.e, k);
+                    let visible = c.len() == 1 && c[0] <= *ts;
+                    if v.is_some() == visible { agree += 1; }
+                }
+            }
+            let committed = (0..2 * n_txn).filter(|i| {
+                let k = format!("o{}", i);
+                cell.e.lock.get(&key(&k).0).is_none() && commit_ts_of(&cell.e, &k).len() == 1
+            }).count();
+            let fb_classic = ["of0", "of1"].iter().all(|k| match cell.e.lock.get(&key(k).0) {
+                Some(b) => match Lock::parse(b) { Ok(l) => !l.use_async_commit && !l.use_one_pc, Err(_) => false },
+                None => false,
+            }) && commit_ts_of(&cell.e, "of0").is_empty();
+            h.release_write(cell);
+            e.note(format!("AI one-phase prewrites through the concurrent host: {} of {} keys committed with no lock left; every read that went through agrees with the commit that landed -> {}; the fallback request's locks classic, nothing committed -> {}",
+                committed, 2 * n_txn, agree == through, fb_classic));
         }
         // AH. [1PC-4b] one-phase commit (`drive_prewrite_1pc`). t=9600 writes zh1 (primary) and zh2 in one phase: no lock
         //     reaches the store, the commit records land at the maximum of the minima; a read of zh2 above it sees the

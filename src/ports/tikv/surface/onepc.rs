@@ -397,6 +397,14 @@ pub open spec fn onepc_cinv(cfg: TCfg, i: int, log: Seq<Entry>, x: MvccView, pen
     &&& cinv_lock_view(x, xn, pend, n)
     &&& cinv_write_view(x, xn, pend, recs, c, n)
     &&& xn.default == x.default
+    &&& cinv_others(replay(log), replay(l2), pend, n) // [1PC-4c]
+}
+
+/// [1PC-4c] The keys not yet committed keep their locks and minima.
+pub open spec fn cinv_others(sd: Proj, s: Proj, pend: Seq<(Key, Lock, bool)>, n: int) -> bool {
+    forall|k: int| !kid_among(pend, n, k) ==> (#[trigger] s.locks.dom().contains(k) == sd.locks.dom().contains(k))
+        && (sd.locks.dom().contains(k) ==> s.locks[k] == sd.locks[k])
+        && (s.mins.dom().contains(k) == sd.mins.dom().contains(k)) && (sd.mins.dom().contains(k) ==> s.mins[k] == sd.mins[k])
 }
 
 /// The decision stands; the abort side and the evidence fields as they were.
@@ -547,6 +555,17 @@ pub proof fn lemma_onepc_cstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         }
     }
     assert(cinv_write_view(x, x2, pend, recs, c, n + 1));
+    assert(cinv_others(replay(log), s, pend, n));
+    assert forall|k2: int| !kid_among(pend, n + 1, k2) implies (#[trigger] s2.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2))
+        && (replay(log).locks.dom().contains(k2) ==> s2.locks[k2] == replay(log).locks[k2])
+        && (s2.mins.dom().contains(k2) == replay(log).mins.dom().contains(k2)) && (replay(log).mins.dom().contains(k2) ==> s2.mins[k2] == replay(log).mins[k2]) by {
+        assert(k2 != k) by { if k2 == k { assert(kid_among(pend, n + 1, k2)); } }
+        assert(!kid_among(pend, n, k2)) by {
+            if kid_among(pend, n, k2) { let j = choose|j: int| 0 <= j < n && kid((#[trigger] pend[j]).0.0@) == k2; assert(kid_among(pend, n + 1, k2)); }
+        }
+        assert(s.locks.dom().contains(k2) == replay(log).locks.dom().contains(k2));
+    }
+    assert(cinv_others(replay(log), s2, pend, n + 1));
     assert(onepc_cinv(cfg, i, log, x, pend, recs, t, c, n + 1));
 }
 
@@ -597,6 +616,23 @@ pub open spec fn onepc_max(cfg: TCfg, v: MvccView, pend: Seq<(Key, Lock, bool)>,
     &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) ==> lock_floor(lock_at(v, kof(k)).unwrap()) <= c
     &&& (exists|j: int| 0 <= j < pend.len() && lock_floor((#[trigger] pend[j]).1) == c)
         || (exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) && lock_floor(lock_at(v, kof(k)).unwrap()) == c)
+}
+
+/// [1PC-4c] A step's locks frame: every lock with a minimum afterwards was there before with the same owner, or is
+/// transaction `t`'s.
+pub open spec fn locks_frame(s0: Proj, s1: Proj, t: int) -> bool {
+    forall|k: int| #[trigger] s1.mins.dom().contains(k) && s1.locks.dom().contains(k) ==>
+        (s0.mins.dom().contains(k) && s0.locks.dom().contains(k) && s1.locks[k] == s0.locks[k]) || s1.locks[k] == t
+}
+
+/// [1PC-4c] What a one-phase write without a fallback leaves of the projection: the abort side and the fences as they
+/// were, the decision and the authority gaining `t` at `c`, the locks framed, the primary unlocked.
+pub open spec fn onepc_end_frame(cfg: TCfg, s0: Proj, s1: Proj, t: int, c: int) -> bool {
+    &&& s1.abort_auth == s0.abort_auth && s1.fence == s0.fence
+    &&& !s0.commit_auth.dom().contains(t) && !s0.decided.dom().contains(t)
+    &&& s1.commit_auth == s0.commit_auth.insert(t, c) && s1.decided == s0.decided.insert(t, c)
+    &&& locks_frame(s0, s1, t)
+    &&& !s1.locks.dom().contains(cfg.c[t].primary)
 }
 
 /// The store's segments, one per step.
@@ -680,6 +716,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
         &&& store_composed(cfg, l2, env, onepc_sched(onepc_sched(sched, pend.len() as int).push(0), pend.len() as int))
         &&& store_inv(cfg, 0, l2, commit_virt_view(x, pend, recs, c, pend.len() as int))
         &&& onepc_cinv(cfg, 0, onepc_dlog(cfg, log, pend, t, c), x, pend, recs, t, c, pend.len() as int)
+        &&& onepc_end_frame(cfg, replay(log), replay(l2), t, c) // [1PC-4c]
     }),
 {
     let t = start_ts.0 as int;
@@ -788,6 +825,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     assert(cinv_locked(sdp, pend, t, 0));
     assert(cinv_lock_view(x, x, pend, 0));
     assert(cinv_write_view(x, x, pend, recs, c, 0));
+    assert(cinv_others(sdp, sdp, pend, 0));
     assert(onepc_cinv(cfg, 0, ld, x, pend, recs, t, c, 0));
     assert forall|j: int| 0 <= j < len implies (#[trigger] pend[j]).1.min_commit_ts.0 <= c by {
         assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
@@ -799,6 +837,31 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     assert(onepc_cpre(cfg, 0, v, x, pend, recs, start_ts, primary, c));
     lemma_onepc_commits(cfg, 0, ld, v, x, pend, recs, start_ts, primary, c, len);
     lemma_onepc_commits_composed(cfg, ld, env, sd, v, x, pend, recs, start_ts, primary, c, len);
+    // [1PC-4c] the end frame: a pending key is unlocked at the end (the Couple at the final view), any other key's lock as
+    // it was (the commits, the decision, the prewrites leave it)
+    let l2 = onepc_log(cfg, log, pend, t, c);
+    let s1 = replay(l2);
+    let xn = commit_virt_view(x, pend, recs, c, len);
+    assert(cinv_frame(sdp, s1, t, c) && cinv_others(sdp, s1, pend, len) && cinv_lock_view(x, xn, pend, len));
+    assert(couple(cfg, 0, xn, s1));
+    assert forall|j: int| 0 <= j < len implies !s1.locks.dom().contains(kid((#[trigger] pend[j]).0.0@)) by {
+        assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
+        crate::ports::tikv::surface::codec::axiom_kid(pend[j].0.0@);
+        assert(!xn.lock.dom().contains(pend[j].0.0@));
+    }
+    assert(pinv_others(s0, s, pend, len));
+    assert forall|k: int| #[trigger] s1.mins.dom().contains(k) && s1.locks.dom().contains(k) implies
+        (s0.mins.dom().contains(k) && s0.locks.dom().contains(k) && s1.locks[k] == s0.locks[k]) || s1.locks[k] == t by {
+        if kid_among(pend, len, k) {
+            let j = choose|j: int| 0 <= j < len && kid((#[trigger] pend[j]).0.0@) == k;
+        } else {
+            assert(s.locks.dom().contains(k) == s0.locks.dom().contains(k));
+        }
+    }
+    assert(locks_frame(s0, s1, t));
+    assert(!s1.locks.dom().contains(cfg.c[t].primary)) by { assert(kid(pend[jp].0.0@) == cfg.c[t].primary); }
+    assert(s1.commit_auth == s0.commit_auth.insert(t, c) && s1.decided == s0.decided.insert(t, c));
+    assert(onepc_end_frame(cfg, s0, s1, t, c));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1238,6 +1301,7 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sche
         let l2 = onepc_log(cfg, log, pend, t, c);
         &&& store_composed(cfg, l2, env, onepc_sched(onepc_sched(sched, pend.len() as int).push(0), pend.len() as int))
         &&& store_inv(cfg, 0, l2, view_after(v, batch))
+        &&& onepc_end_frame(cfg, replay(log), replay(l2), t, c) // [1PC-4c]
     }),
 {
     let t = start_ts.0 as int;
@@ -1323,6 +1387,27 @@ pub proof fn lemma_onepc_clog_extends(cfg: TCfg, log: Seq<Entry>, pend: Seq<(Key
         let l = onepc_clog(cfg, log, pend, t, c, n - 1);
         lemma_action_seg_extends(cfg, l, commit_label(cfg, replay(l), kid(pend[n - 1].0.0@), t, c));
         lemma_extends_trans(log, l, onepc_clog(cfg, log, pend, t, c, n));
+    }
+}
+
+/// [1PC-4c] No one-phase transaction holds its primary with a minimum: the concurrent host's invariant (an async
+/// prewrite is never a one-phase transaction's, the client contract; a one-phase write leaves its primary committed, or
+/// classic after a fallback). `prim_not_async` is read off it through the Couple.
+pub open spec fn onepc_prims_ok(cfg: TCfg, s: Proj) -> bool {
+    forall|t: int| #[trigger] cfg.one_pc.contains(t) && tx_known(cfg, t) && s.locks.dom().contains(cfg.c[t].primary)
+        && s.locks[cfg.c[t].primary] == t ==> !s.mins.dom().contains(cfg.c[t].primary)
+}
+
+/// The invariant at the projection gives `prim_not_async` at a view coupled with it (the primary hosted here).
+pub proof fn lemma_prim_not_async_of(cfg: TCfg, i: int, v: MvccView, s: Proj, t: int)
+    requires onepc_prims_ok(cfg, s), couple(cfg, i, v, s), cfg.one_pc.contains(t), tx_known(cfg, t), mine(cfg, i, cfg.c[t].primary),
+    ensures prim_not_async(cfg, v, t),
+{
+    let p = cfg.c[t].primary;
+    if lock_at(v, kof(p)) is Some && lock_txn(lock_at(v, kof(p)).unwrap()) == t && lock_at(v, kof(p)).unwrap().use_async_commit {
+        assert(s.locks.dom().contains(p) && s.locks[p] == t);
+        assert(has_min(cfg, p, lock_at(v, kof(p)).unwrap()));
+        assert(s.mins.dom().contains(p));
     }
 }
 

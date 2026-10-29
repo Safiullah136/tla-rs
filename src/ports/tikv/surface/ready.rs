@@ -36,6 +36,8 @@ use crate::ports::tikv::surface::abort::{rl_fresh_of, rl_hosted, rl_old, resolve
 use crate::ports::tikv::surface::couple::commit_keys_cost;
 use crate::ports::tikv::surface::abort::{rollback_cost, rollback_keys_cost};
 use crate::protocol::TiKV::compose::tx_known;
+use crate::ports::tikv::surface::onepc::{onepc_req_cover, onepc_muts_ok, onepc_prims_ok}; // [1PC-4c]
+use crate::ports::tikv::storage::txn::commands::prewrite::prewrite_keys_cost_1pc; // [1PC-4c]
 
 verus! {
 
@@ -188,9 +190,35 @@ pub open spec fn txns_disjoint(a: Command, b: Command) -> bool {
     forall|t: int| !((#[trigger] cmd_has_txn(a, t)) && cmd_has_txn(b, t))
 }
 
-/// [T3b-6c-2] An async-commit prewrite (its secondaries listed): the one effect that installs new async locks.
+/// [T3b-6c-2] An async-commit prewrite (its secondaries listed), [1PC-4c] or a one-phase one (the fallback's raised
+/// records): the effects that install new minima, their own transaction's.
 pub open spec fn async_prewrite(cmd: Command) -> bool {
-    cmd is Prewrite && cmd->Prewrite_0.secondary_keys is Some
+    cmd is Prewrite && (cmd->Prewrite_0.secondary_keys is Some || cmd->Prewrite_0.try_one_pc)
+}
+
+/// [1PC-4c] A one-phase prewrite.
+pub open spec fn onepc_prewrite(cmd: Command) -> bool {
+    cmd is Prewrite && cmd->Prewrite_0.try_one_pc
+}
+
+/// [1PC-4c] The one-phase invariant is kept by a step whose new minima are each its own transaction's
+/// (`mins_frame`), when that transaction, if a one-phase one, holds no minimum at its primary afterwards.
+pub proof fn lemma_prims_kept(cfg: TCfg, s0: Proj, s1: Proj, e: Command)
+    requires
+        onepc_prims_ok(cfg, s0), mins_frame(s0, s1, e),
+        forall|t: int| #[trigger] cfg.one_pc.contains(t) && tx_known(cfg, t) && async_prewrite(e) && cmd_has_txn(e, t)
+            && s1.locks.dom().contains(cfg.c[t].primary) && s1.locks[cfg.c[t].primary] == t ==> !s1.mins.dom().contains(cfg.c[t].primary),
+    ensures onepc_prims_ok(cfg, s1),
+{
+    assert forall|t: int| #[trigger] cfg.one_pc.contains(t) && tx_known(cfg, t) && s1.locks.dom().contains(cfg.c[t].primary)
+        && s1.locks[cfg.c[t].primary] == t implies !s1.mins.dom().contains(cfg.c[t].primary) by {
+        let p = cfg.c[t].primary;
+        if s1.mins.dom().contains(p) {
+            if !(async_prewrite(e) && cmd_has_txn(e, s1.locks[p])) {
+                assert(s0.mins.dom().contains(p) && s0.locks.dom().contains(p) && s0.locks[p] == t);
+            }
+        }
+    }
 }
 
 /// [T3b-6c-2] The minima's frame under an effect: an async lock after was one before, with the same owner
@@ -214,6 +242,7 @@ pub proof fn lemma_mins_frame_of_shrink(s0: Proj, s1: Proj, e: Command)
 /// `fresh_start` fact must avoid). An empty request writes nothing.
 pub open spec fn eff_ex_at(cmd: Command, x: int) -> bool {
     match cmd {
+        Command::Prewrite(c) => c.try_one_pc, // [1PC-4c] a one-phase write commits at the maximum of the minima, unnamed
         Command::Commit(c) => x == c.commit_ts.0 as int,
         Command::Cleanup(c) => x == c.start_ts.0 as int,
         Command::CheckSecondaryLocks(c) => c.keys@.len() > 0 && x == c.start_ts.0 as int, // [T3b-3] the fences at the start timestamp
@@ -226,6 +255,7 @@ pub open spec fn eff_ex_at(cmd: Command, x: int) -> bool {
 }
 pub open spec fn eff_ex_start(cmd: Command, x: int) -> bool {
     match cmd {
+        Command::Prewrite(c) => c.try_one_pc, // [1PC-4c]
         Command::Commit(c) => x == c.commit_ts.0 as int,
         Command::ResolveLockLite(c) => c.resolve_keys@.len() > 0 && c.commit_ts.0 != 0 && x == c.commit_ts.0 as int,
         Command::ResolveLock(c) => rl_excluded_start(c.key_locks@, c.txn_status@, c.key_locks@.len() as int, x),
@@ -238,9 +268,12 @@ pub open spec fn eff_ex_start(cmd: Command, x: int) -> bool {
 pub open spec fn log_frame(s0: Proj, s1: Proj, e: Command) -> bool {
     &&& forall|k2: int, c2: int| !eff_ex_at(e, c2) && #[trigger] fresh_at(s0, k2, c2) ==> fresh_at(s1, k2, c2)
     &&& forall|k2: int, t2: int| !eff_ex_start(e, t2) && #[trigger] fresh_start(s0, k2, t2) ==> fresh_start(s1, k2, t2)
-    &&& s1.commit_auth == s0.commit_auth
     &&& s1.abort_auth == s0.abort_auth
-    &&& s1.decided == s0.decided // [T3b-4 step 2b] the decision evidence
+    // [T3b-4 step 2b] the decision evidence; [1PC-4c] a one-phase write adds its own (the store decides), every other
+    // effect leaves it
+    &&& forall|t: int| #[trigger] s0.commit_auth.dom().contains(t) ==> s1.commit_auth.dom().contains(t) && s1.commit_auth[t] == s0.commit_auth[t]
+    &&& forall|t: int| #[trigger] s0.decided.dom().contains(t) ==> s1.decided.dom().contains(t) && s1.decided[t] == s0.decided[t]
+    &&& !onepc_prewrite(e) ==> s1.commit_auth == s0.commit_auth && s1.decided == s0.decided
     // [T3b-4 step 2b-3] the fences only grow; [T3b-6c-2] no async lock appears but an async prewrite's own: what keeps
     // the resolver's fence evidence
     &&& forall|p: (int, int)| #[trigger] s0.fence.contains(p) ==> s1.fence.contains(p)
@@ -593,6 +626,32 @@ pub open spec fn resolve_static(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Ent
     &&& resolve_evidence(cfg, log, env, c.key_locks@, c.txn_status@, c.key_locks@.len() as int)
 }
 
+/// [1PC-4c] A one-phase prewrite's premises without freshness: `prewrite_static`'s, but one-phase (no secondaries,
+/// at least one mutation, the byte counter's room for the commit records too) and of a one-phase transaction whose
+/// request is all of it (`onepc_req_cover`) without a `CheckNotExists` (`onepc_muts_ok`).
+pub open spec fn prewrite_static_1pc(cfg: TCfg, i: int, c: Prewrite) -> bool {
+    let p = c.spec_prewriter(arbitrary());
+    let t = c.start_ts.0 as int;
+    &&& muts_hosted(cfg, i, c.mutations@, t) && tx_known(cfg, t)
+    &&& floor_of(c.start_ts, c.min_commit_ts) == cfg.c[t].initial_floor
+    &&& kid(crate::ports::tikv::surface::codec::enc_key(p.primary@)) == cfg.c[t].primary
+    &&& c.start_ts.0 > 0 && c.start_ts.0 < u64::MAX && c.lock_ttl < TTL_BOUND
+    &&& p.kind.optimistic() && !p.kind.skips()
+    &&& p.try_one_pc && p.secondary_keys is None && p.mutations@.len() > 0 && p.assertion_level == AssertionLevel::Off
+    &&& cfg.one_pc.contains(t) && onepc_req_cover(cfg, c.mutations@, t) && onepc_muts_ok(c.mutations@)
+    &&& !features_enabled()
+    &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
+        && !(p.mutations@[j].spec_mutation() is SharedLock)
+    &&& forall|j: int, j2: int| 0 <= j < j2 < p.mutations@.len() ==>
+        (#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@ != (#[trigger] p.mutations@[j2]).spec_mutation().spec_key().0@
+    &&& forall|j: int| 0 <= j < p.mutations@.len() ==>
+        (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
+        && p.mutations@[j].spec_expected_for_update_ts() is None
+    &&& forall|ms: Seq<Mutation>| #[trigger] ms.to_multiset() == p.mutations@.to_multiset() ==>
+        prewrite_keys_cost(muts::<Optimistic>(ms), p.primary@, p.secondary_keys) <= usize::MAX
+        && prewrite_keys_cost_1pc(muts::<Optimistic>(ms), p.primary@) <= usize::MAX
+}
+
 /// [T2-4g] The prewrite's premises without the keys' freshness: the request's shape (`prewriter_gate`'s static
 /// clauses: optimistic, [T3b-6c-2] secondaries admitted, no 1PC, the mutations encoded, distinct, plain, within the
 /// byte counter in any order), the mutations hosted for a known transaction, the floor, the TTL bound.
@@ -629,7 +688,9 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
         Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, 0, log, env, c),
-        Command::Prewrite(c) => prewrite_static(cfg, 0, c) && begun(env, c.start_ts.0 as int), // [T2-4g]
+        // [T2-4g]; [1PC-4c] or a one-phase request, its transaction not given up on (the store decides it)
+        Command::Prewrite(c) => (prewrite_static(cfg, 0, c) || (prewrite_static_1pc(cfg, 0, c) && !replay(env).cancelled.contains(c.start_ts.0 as int)))
+            && begun(env, c.start_ts.0 as int),
         Command::ResolveLock(c) => resolve_static(cfg, 0, log, env, c) && c.scan_key is None
             && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,

@@ -150,6 +150,17 @@ the authority and `aborted`), not `AbortPrimary` (`abort_action` takes the evide
 does not read `use_async_commit` on that path; what makes it safe is that an abort-authorized transaction never
 commits (`run_wf`, from `authority_sound` and `wf`), so the async lock it releases is not a decided one.
 
+### 3.v [1PC-4c] One-phase requests in the concurrent host: no host event cancels
+
+A one-phase request's readiness reads `!cancelled(t)` (`cmd_stable`): the store decides the transaction, and the spec's
+`DecideAsync` refuses a cancelled one. Readiness must survive every environment event, so `env_grows` now keeps the
+cancelled set equal rather than growing: none of the host's events (`begin`, `snapshot_ts`, `issue_commit`) cancels. A
+host that adds a cancellation event must give it the client contract the proof isolates — a client does not give up on
+a one-phase transaction whose request may still be, or has been, executed (findings.md T-2, client-go#2062). The
+store's half also carries `onepc_prims_ok` (no one-phase transaction holds its primary with a minimum), kept by every
+effect through `mins_frame` and the one-phase effect's end state, and assumed of the store a host starts from
+(`Host::new`, `CHost::new`).
+
 ### 3.w [T3b-5] The overlapped-rollback premise at the snapshot (until T3b-5 step 3)
 
 `cmd_view_ok` gains `cmd_overlap_free(cmd, v)`, assumed with it at the view a command snapshots (`CHost::run_next`,

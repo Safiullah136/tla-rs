@@ -52,6 +52,7 @@ pub open spec fn st_run_ok(st: StoreSt) -> bool {
     &&& st.id == 0
     &&& store_inv(st.cfg, 0, st.log, st.view)
     &&& store_composed(st.cfg, st.log, st.env, st.sched)
+    &&& crate::ports::tikv::surface::onepc::onepc_prims_ok(st.cfg, replay(st.log)) // [1PC-4c]
 }
 
 /// A state whose command is the context's task's (acquiring, parked or woken: the task is in the context).
@@ -293,7 +294,9 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
 pub open spec fn env_grows(env0: Seq<Entry>, env1: Seq<Entry>) -> bool {
     &&& forall|t: int| #[trigger] replay(env0).initial_floor.dom().contains(t) ==> replay(env1).initial_floor.dom().contains(t)
     &&& forall|t: int| #[trigger] replay(env0).tickets.dom().contains(t) ==> replay(env1).tickets.dom().contains(t) && replay(env1).tickets[t] == replay(env0).tickets[t]
-    &&& forall|t: int| #[trigger] replay(env0).cancelled.contains(t) ==> replay(env1).cancelled.contains(t)
+    // [1PC-4c] no host event cancels (a one-phase request's readiness reads `!cancelled`; a client's cancellation of a
+    // one-phase transaction whose request may be in flight is what the client contract excludes, findings.md T-2)
+    &&& replay(env1).cancelled == replay(env0).cancelled
     &&& replay(env1).safe_point == replay(env0).safe_point // [GC] the host's events leave the safe point (an advance is GC-6's event, with its premise)
 }
 

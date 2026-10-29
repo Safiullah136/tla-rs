@@ -1538,3 +1538,23 @@ pending lock (what the key guards give); `lemma_onepc_perm` (the one-phase facts
 the fallback on `max_commit_ts`, a read before a one-phase write whose commit lands above it): PASS 527. Audit index
 regenerated: 771 items (entries +1 `drive_prewrite_1pc`, trusted +1 `premise_1pc_fallback_wrote`, scope +1, other +5).
 Verified: `surface::drivers` 30/0, `surface::effects` 6/0, `surface::onepc` + `onepc_fb` 42/0; notes 0.
+
+### 4.76 [1PC-4c] One-phase commit in the concurrent host (2026-10-29)
+
+Port code unchanged. `surface/ready.rs`: `prewrite_static_1pc` (the one-phase request's static premises), `cmd_stable`
+admits it with `begun` and `!cancelled`; `eff_ex_at` / `eff_ex_start` of a one-phase prewrite exclude every timestamp
+(its commit timestamp is the server's; `cmd_ready` never admits a prewrite, so `lemma_ready_kept` does not meet it);
+`log_frame`'s decision evidence may grow (equal unless the effect is a one-phase prewrite); `async_prewrite` covers a
+one-phase prewrite (the fallback's raised minima are its own transaction's); `lemma_prims_kept`. `storage/txn/sched_store.rs`:
+`st_run_ok` carries `onepc_prims_ok`; `env_grows` keeps the cancelled set equal (host-contract §3.v).
+`storage/txn/scheduler.rs`: `host_inv`, `effect_c`, `Host::new` / `CHost::new` and `lemma_effect_done` carry the
+invariant; the concurrent effect calls the trusted `premise_1pc_fallback_wrote`. `surface/effects.rs`: `effect_ok` gains
+`onepc_prims_ok`, every arm keeps it (`lemma_prims_kept`); the one-phase arm is `lemma_effect_certify_1pc` (the chain
+re-based onto the effect's view, the fence off `guards_fenced`, `lemma_onepc_write` or `lemma_onepc_fb_write`, the
+frame). `surface/onepc.rs`: `onepc_prims_ok`, `lemma_prim_not_async_of`, `cinv_others` in the commit invariant,
+`locks_frame` and `onepc_end_frame` (what a one-phase write leaves of the projection), ensured by `lemma_onepc_write`.
+`surface/onepc_fb.rs`: `locks_frame` in the fallback's invariants; `lemma_onepc_fb_write` ensures the frame, the locks
+framed and the primary held without a minimum. `surface/onepc_host.rs` (new): `lemma_prewrite_chain_1pc_stable_same`,
+`lemma_prewrite_chain_1pc_held`, `lemma_records_held`. Harness scenario AI (one-phase prewrites through the concurrent
+host with racing reads; a fallback request): PASS 528. Verified: the full crate 5,713/0, notes 0; manifest 304; audit
+771 unchanged.

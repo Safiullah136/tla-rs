@@ -46,6 +46,14 @@ use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewr
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_async, guards_of, fmax, sec_at, Prewriter}; // [T3b-6c-2]
 use crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_1pc; // [1PC-4b]
 use crate::ports::tikv::surface::onepc_fb::onepc_fb_wrote; // [1PC-4b]
+use crate::ports::tikv::surface::onepc::{onepc_prims_ok, onepc_log, onepc_sched, onepc_chain_pre, onepc_end_frame, locks_frame, pend_entry_ok,
+    lemma_onepc_chain_to, lemma_onepc_write, lemma_onepc_log_extends, lemma_onepc_perm, lemma_prim_not_async_of, pinv_frame, onepc_req_cover}; // [1PC-4c]
+use crate::ports::tikv::surface::onepc_fb::{onepc_fb_log, onepc_fb_sched, lemma_onepc_fb_write, lemma_onepc_fb_log_extends, prim_held}; // [1PC-4c]
+use crate::ports::tikv::surface::onepc_host::{lemma_prewrite_chain_1pc_stable_same, lemma_prewrite_chain_1pc_held, lemma_records_held}; // [1PC-4c]
+use crate::ports::tikv::surface::ready::{lemma_prims_kept, prewrite_static_1pc, onepc_prewrite}; // [1PC-4c]
+use crate::ports::tikv::storage::txn::commands::prewrite::{records_of_pending, guards_of_1pc}; // [1PC-4c]
+use crate::ports::tikv::surface::compose_bridge::begun; // [1PC-4c]
+use crate::ports::tikv::surface::couple::lock_floor; // [1PC-4c]
 use crate::ports::tikv::txn_types::{Key, Lock};
 use crate::ports::tikv::surface::segments::{prewrite_log_async, lemma_prewrite_segments_async, lemma_prewrite_log_async_extends, async_chain_inv,
     lemma_prewrite_chain_async_stable_same, lemma_prewrite_chain_async_held, lemma_prewrite_chain_async_untouched, async_writes, classic_writes,
@@ -84,6 +92,7 @@ pub open spec fn effect_ok(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entr
     &&& store_composed(cfg, log1, env, sch1)
     &&& batch_held(wr.to_be_write.modifies@, dom)
     &&& log_frame(replay(h), replay(log1), cmd)
+    &&& onepc_prims_ok(cfg, replay(log1)) // [1PC-4c]
     // [T2-4g] (the `new_acquired_locks` clause gone: the lock-wait queues are the gate's empty shim, so the scheduler's
     // pessimistic finish returns at once whatever the list — and a prewrite's list is its new locks)
     &&& !(wr.pr is NextCommand)
@@ -449,7 +458,9 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
         cmd_classic(cmd, v0), // [T3b-2] the abort side's classic-lock premise (until T3b-4)
         cmd_overlap_free(cmd, v0), // [T3b-5] the overlapped-rollback premise (until T3b-5 step 3)
         // [T3b-6c-2] an async prewrite: the store's fence for its key guards, the fallback's record
-        cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr),
+        cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr)
+            && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
+        onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -480,6 +491,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
                     (log1, sch1)
         },
@@ -506,6 +518,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
             assert(replay(log1).mins == replay(h).mins && replay(log1).locks == replay(h).locks); // [T3b-4 step 2b-3] the fences touch no lock
             lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
             assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
             (log1, sch1)
         },
         Command::Cleanup(c) => {
@@ -530,6 +543,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_cleanup_outcome_held(vn, kb, ts, true, o, n, rel, dom);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
                     (log1, sch1)
         },
@@ -558,6 +572,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         if nk == 0 { assert(log1 == h); }
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
                     (log1, sch1)
         },
@@ -587,6 +602,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_check_outcome_held(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, dom);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
                     (log1, sch1)
         },
@@ -619,6 +635,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             if nk == 0 { assert(log1 == h); }
                             lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                             assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                         
                         (log1, sch1)
                     } else {
@@ -638,6 +655,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             if nk == 0 { assert(log1 == h); }
                             lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                             assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                         
                         (log1, sch1)
                     }
@@ -674,6 +692,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         if done == 0 { assert(log1 == h); }
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
                     (log1, sch1)
         },
@@ -691,6 +710,9 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 assert(view_after(vn, wr.to_be_write.modifies@) == vn);
                 assert(batch_held(wr.to_be_write.modifies@, dom));
                 (h, sch)
+            } else if pp.try_one_pc {
+                // [1PC-4c] a one-phase request (`lemma_effect_certify_1pc`)
+                lemma_effect_certify_1pc(cfg, h, vn, env, sch, dom, cmdg, v0, wr)
             } else if pp.secondary_keys is None {
                 // [T3b-2] a classic request: the certificate's classic chain
                 assert(prewriter_cert(pp, v0, Ok(wr)));
@@ -725,6 +747,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 // the frame: a prewrite installs and rolls back nothing, the evidence fields are untouched
                 lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg);
                 assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                 (log1, sch1)
             } else {
                 // [T3b-6c-2] an async-commit request: the certificate's async chain at the snapshot, re-based onto the
@@ -838,10 +861,129 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 }
                 assert(mins_frame(s0, s1, cmdg));
                 assert(log_frame(replay(h), replay(log1), cmdg));
+                lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                 (log1, sch1)
             }
         },
         _ => { assert(false); (h, sch) },
+    }
+}
+
+/// [1PC-4c] The effect of a one-phase request: the certificate's one-phase chain at the snapshot, re-based onto the
+/// effect's view (its keys look as at the snapshot: the latches); without a fallback the store decides
+/// (`lemma_onepc_write`: its fence off the key guards, `guards_fenced`), after one the classic records
+/// (`lemma_onepc_fb_write`: the fallback's record, `prewrite_1pc_fallback_wrote`).
+#[verifier::spinoff_prover]
+pub proof fn lemma_effect_certify_1pc(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, sch: Seq<int>, dom: ISet<u64>,
+    cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
+    requires
+        store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, sch),
+        cmd_stable(cfg, h, env, cmd), view_ok(v0),
+        keys_carried(cmd, v0, vn, dom),
+        effect_cert(cmd, v0, wr),
+        cmd is Prewrite && cmd->Prewrite_0.try_one_pc, wr.to_be_write.modifies@.len() > 0,
+        guards_fenced(h, wr.lock_guards@), prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr),
+        onepc_prims_ok(cfg, replay(h)),
+    ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
+{
+    let cmdg = cmd;
+    let cg = cmd->Prewrite_0;
+    let pp = cg.spec_prewriter(arbitrary());
+    let t = cg.start_ts;
+    let tt = t.0 as int;
+    assert forall|j: int| 0 <= j < cg.mutations@.len() implies
+        key_same(v0, vn, (#[trigger] cg.mutations@[j]).spec_key().0@) && dom.contains(key_hash(cg.mutations@[j].spec_key().0@)) by {
+        assert(cmd_keys(cmdg)[j] == cg.mutations@[j].spec_key());
+    }
+    assert(prewriter_cert(pp, v0, Ok(wr)));
+    assert(pp.secondary_keys is None);
+    let (ms, sP, pP, oP, fb) = choose|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_1pc(v0, muts::<Optimistic>(ms), pp.start_ts, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, states, pends, outs)
+        && ms.to_multiset() == pp.mutations@.to_multiset()
+        && (exists|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm))
+        && (fb >= ms.len() ==> records_of_pending(states.last(), wr.to_be_write.modifies@, pends.last(), pp.start_ts, fmax(outs, ms.len() as int))
+            && fmax(outs, ms.len() as int) > pp.start_ts.0 as int
+            && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 as int == fmax(outs, ms.len() as int)
+            && wr.known_txn_status@ == seq![(pp.start_ts, wr.pr->PrewriteResult_result.one_pc_commit_ts)]
+            && guards_of_1pc(wr.lock_guards@, pends.last(), false))
+        && (fb < ms.len() ==> wr.to_be_write.modifies@ == states.last()
+            && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0 && wr.lock_guards@.len() == 0);
+    let perm = choose|perm: Seq<int>| #[trigger] permuted(pp.mutations@, ms, perm);
+    let np = ms.len() as int;
+    let batch = wr.to_be_write.modifies@;
+    let pend = pP.last();
+    let c = fmax(oP, np);
+    lemma_muts_optimistic(ms);
+    assert(prewrite_static_1pc(cfg, 0, cg) && !replay(env).cancelled.contains(tt) && begun(env, tt));
+    lemma_muts_hosted_perm(cfg, 0, pp.mutations@, ms, perm, tt);
+    lemma_onepc_perm(cfg, pp.mutations@, ms, perm, tt);
+    assert(ms.len() == pp.mutations@.len());
+    // the mutations are the request's, permuted: their keys agree between the views and are held
+    assert forall|j: int| 0 <= j < ms.len() implies
+        key_same(v0, vn, (#[trigger] ms[j]).spec_key().0@) && dom.contains(key_hash(ms[j].spec_key().0@)) by {
+        assert(ms[j] == pp.mutations@[perm[j]]);
+    }
+    lemma_prewrite_chain_1pc_stable_same(v0, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP);
+    // no async record of the transaction at its primary (the host's invariant, through the Couple)
+    let p = cfg.c[tt].primary;
+    assert(cfg.c[tt].keys.contains(p)) by { reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c)); }
+    assert(onepc_req_cover(cfg, ms, tt));
+    let jp = choose|j: int| 0 <= j < ms.len() && kid((#[trigger] ms[j]).spec_key().0@) == p;
+    assert(mine(cfg, 0, p));
+    lemma_prim_not_async_of(cfg, 0, vn, replay(h), tt);
+    assert(onepc_chain_pre(cfg, 0, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP));
+    lemma_prewrite_chain_1pc_held(vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP, dom, np);
+    assert(sP.len() == np + 1 && pP.len() == np + 1 && sP.last() == sP[np] && pend == pP[np]);
+    let s0 = replay(h);
+    if fb >= np {
+        // the fence: each pending lock's key guard publishes it, and the store's recorded reads at a data key are
+        // below its minimum
+        lemma_onepc_chain_to(cfg, 0, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP, np);
+        assert forall|q: int, r: Read| 0 <= q < pend.len() && cfg.c[tt].data_keys.contains(kid(pend[q].0.0@))
+            && #[trigger] replay(h).reads.contains(r) && r.key == kid((#[trigger] pend[q]).0.0@) implies lock_floor(pend[q].1) > r.ts by {
+            assert(pend_entry_ok(cfg, 0, vn, pend[q], t, pp.primary@));
+            let g = choose|g: int| 0 <= g < wr.lock_guards@.len() && (#[trigger] wr.lock_guards@[g]).key@ == pend[q].0.0@
+                && wr.lock_guards@[g].published@ == Some(pend[q].1);
+            assert(is_data_lock(pend[q].1));
+            assert(r.ts < lock_min(wr.lock_guards@[g].published@.unwrap()));
+            assert(lock_min(pend[q].1) == lock_floor(pend[q].1));
+        }
+        lemma_onepc_write(cfg, h, env, sch, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
+            fb, sP, pP, oP, batch);
+        lemma_onepc_log_extends(cfg, h, pend, tt, c);
+        lemma_records_held(sP[np], batch, pend, t, c, dom);
+        let log1 = onepc_log(cfg, h, pend, tt, c);
+        let sch1 = onepc_sched(onepc_sched(sch, pend.len() as int).push(0), pend.len() as int);
+        let s1 = replay(log1);
+        // the frame: the evidence grows by the decision alone (`onepc_end_frame`); the locks are framed, the new
+        // ones the transaction's; its primary committed
+        assert(onepc_end_frame(cfg, s0, s1, tt, c));
+        assert(mins_frame(s0, s1, cmdg)) by {
+            assert(locks_frame(s0, s1, tt));
+            assert(async_prewrite(cmdg) && cmd_has_txn(cmdg, tt));
+        }
+        assert(log_frame(s0, s1, cmdg));
+        lemma_prims_kept(cfg, s0, s1, cmdg);
+        (log1, sch1)
+    } else {
+        assert(prewrite_1pc_fallback_wrote(pp, v0, wr));
+        assert(onepc_fb_wrote(ms, fb, sP, pP, oP));
+        lemma_onepc_fb_write(cfg, h, env, sch, vn, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
+            fb, sP, pP, oP);
+        assert(sP.last() == batch);
+        lemma_onepc_fb_log_extends(cfg, h, batch, tt);
+        let log1 = onepc_fb_log(cfg, h, batch, tt);
+        let sch1 = onepc_fb_sched(cfg, sch, batch, tt);
+        let s1 = replay(log1);
+        // the frame: the evidence as it was; the locks framed, the raised ones the transaction's; its primary
+        // held without a minimum
+        assert(pinv_frame(s0, s1) && locks_frame(s0, s1, tt) && prim_held(cfg, s1, tt));
+        assert(mins_frame(s0, s1, cmdg)) by {
+            assert(async_prewrite(cmdg) && cmd_has_txn(cmdg, tt));
+        }
+        assert(log_frame(s0, s1, cmdg));
+        lemma_prims_kept(cfg, s0, s1, cmdg);
+        (log1, sch1)
     }
 }
 
@@ -857,6 +999,7 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
         cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
         keys_carried(cmd, snap.mvcc_view(), vn, dom),
         ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
+        onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
     ensures r is Ok ==> effect_ok(cfg, h, vn, env, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
 {
     let ghost v0 = snap.mvcc_view();
@@ -879,7 +1022,10 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
                     e.fenced(&gg);
                 }
                 assert(guards_fenced(h, wr.lock_guards@));
-                if cmdg is Prewrite { premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr); }
+                if cmdg is Prewrite {
+                    premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr);
+                    premise_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr); // [1PC-4c]
+                }
                 let p = lemma_effect_certify(cfg, h, vn, env, sch, dom, cmdg, v0, wr);
                 log1 = p.0;
                 sch1 = p.1;

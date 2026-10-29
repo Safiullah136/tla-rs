@@ -20,7 +20,7 @@ use crate::ports::tikv::surface::couple::{mine, lock_floor, is_data_lock, couple
     lock_record_async_ok, lemma_prewrite_async_cert, prewrite_label, prewrite_ev, lemma_prewrite_cert};
 use crate::ports::tikv::surface::segments::{lemma_prewrite_keeps_facts, lemma_prewrite_async_keeps_facts};
 use crate::ports::tikv::surface::abort::{push_label, push_view, lemma_push_segment};
-use crate::ports::tikv::surface::onepc::{pinv_frame, pinv_pushed, onepc_req_cover};
+use crate::ports::tikv::surface::onepc::{pinv_frame, pinv_pushed, onepc_req_cover, locks_frame};
 use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, lemma_ev_prewrite, lemma_ev_prewrite_async, lemma_ev_push,
     lemma_store_segment};
 use crate::ports::tikv::surface::store::store_inv;
@@ -590,6 +590,7 @@ pub open spec fn prim_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, b: Se
     &&& pinv_frame(replay(log), replay(l1)) && pinv_pushed(replay(log), replay(l1), t)
     &&& prim_held(cfg, replay(l1), t)
     &&& w1.write == v.write
+    &&& locks_frame(replay(log), replay(l1), t) // [1PC-4c]
     // the log after the primary's `Prewrite` (the composition extends the run segment by segment)
     &&& has_prim(cfg, b, t) ==> log_inv(cfg, i, action_seg(cfg, log, prewrite_label(cfg.c[t].primary, t)))
         && fully_closed(action_seg(cfg, log, prewrite_label(cfg.c[t].primary, t)))
@@ -646,6 +647,12 @@ pub proof fn lemma_onepc_fb_prim(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
             assert forall|t2: int| t2 != t implies (#[trigger] s2.pushed.dom().contains(t2) == s.pushed.dom().contains(t2))
                 && (s.pushed.dom().contains(t2) ==> s2.pushed[t2] == s.pushed[t2]) by {}
             assert(prim_held(cfg, s2, t));
+            assert(locks_frame(s, s2, t)) by {
+                assert forall|k: int| #[trigger] s2.mins.dom().contains(k) && s2.locks.dom().contains(k) implies
+                    (s.mins.dom().contains(k) && s.locks.dom().contains(k) && s2.locks[k] == s.locks[k]) || s2.locks[k] == t by {
+                    if k != p { assert(s1.locks.dom().contains(k) == s.locks.dom().contains(k)); }
+                }
+            }
         } else {
             assert(lock_floor(l) == cfg.c[t].initial_floor);
             lemma_prewrite_cert(cfg, i, v, s, kb, l, start_ts, bb);
@@ -657,6 +664,10 @@ pub proof fn lemma_onepc_fb_prim(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
             assert forall|t2: int| t2 != t implies (#[trigger] s1.pushed.dom().contains(t2) == s.pushed.dom().contains(t2))
                 && (s.pushed.dom().contains(t2) ==> s1.pushed[t2] == s.pushed[t2]) by {}
             assert(prim_held(cfg, s1, t));
+            assert(locks_frame(s, s1, t)) by {
+                assert forall|k: int| #[trigger] s1.mins.dom().contains(k) && s1.locks.dom().contains(k) implies
+                    (s.mins.dom().contains(k) && s.locks.dom().contains(k) && s1.locks[k] == s.locks[k]) || s1.locks[k] == t by {}
+            }
         }
     } else {
         assert(own_classic(v, kof(p), start_ts));
@@ -666,6 +677,7 @@ pub proof fn lemma_onepc_fb_prim(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
         assert(s.locks[p] == lock_txn(lk));
         assert(!has_min(cfg, p, lk));
         assert(prim_held(cfg, s, t));
+        assert(locks_frame(s, s, t));
     }
 }
 
@@ -693,6 +705,7 @@ pub open spec fn finv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, b: Seq<Mo
     &&& pinv_frame(replay(log), replay(l2)) && pinv_pushed(replay(log), replay(l2), t)
     &&& prim_held(cfg, replay(l2), t)
     &&& finv_view(cfg, w1, w2, b, t, n)
+    &&& locks_frame(replay(log), replay(l2), t) // [1PC-4c]
 }
 
 /// One step of the fold: a record at the initial floor (`lemma_prewrite_cert`), or a raised one (the async certificate on
@@ -786,6 +799,16 @@ pub proof fn lemma_onepc_fb_fstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
             assert(s.pushed.dom().contains(t2) == s0.pushed.dom().contains(t2));
         }
         assert(prim_held(cfg, s2, t));
+        assert(locks_frame(s0, s2, t)) by {
+            assert(locks_frame(s0, s, t));
+            assert forall|k2: int| #[trigger] s2.mins.dom().contains(k2) && s2.locks.dom().contains(k2) implies
+                (s0.mins.dom().contains(k2) && s0.locks.dom().contains(k2) && s2.locks[k2] == s0.locks[k2]) || s2.locks[k2] == t by {
+                if k2 != k {
+                    assert(s2.locks.dom().contains(k2) == s.locks.dom().contains(k2) && s2.mins.dom().contains(k2) == s.mins.dom().contains(k2));
+                    assert(s.mins.dom().contains(k2) && s.locks.dom().contains(k2));
+                }
+            }
+        }
         assert forall|kb2: Seq<u8>| !seg_among(cfg, t, b, n + 1, kb2) implies (#[trigger] w_.lock.dom().contains(kb2) == w1.lock.dom().contains(kb2))
             && (w1.lock.dom().contains(kb2) ==> w_.lock[kb2] == w1.lock[kb2]) by {
             assert(kb2 != kb) by { if kb2 == kb { assert(seg_among(cfg, t, b, n + 1, kb2)); } }
@@ -815,6 +838,7 @@ pub proof fn lemma_onepc_fb_fold(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
         assert(fb_log(cfg, l1, b, t, 0) == l1);
         assert(fb_view(cfg, w1, b, t, 0) == w1);
         assert(finv_view(cfg, w1, w1, b, t, 0));
+        assert(locks_frame(replay(log), replay(l1), t));
     } else {
         lemma_onepc_fb_fold(cfg, i, log, v, b, ms, start_ts, primary, min_commit_ts, n - 1);
         lemma_onepc_fb_fstep(cfg, i, log, v, b, ms, start_ts, primary, min_commit_ts, n - 1);
@@ -934,6 +958,10 @@ pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
         let b = states.last();
         &&& store_composed(cfg, onepc_fb_log(cfg, log, b, t), env, onepc_fb_sched(cfg, sched, b, t))
         &&& store_inv(cfg, 0, onepc_fb_log(cfg, log, b, t), view_after(v, b))
+        // [1PC-4c] the evidence as it was, the locks framed, the primary held without a minimum
+        &&& pinv_frame(replay(log), replay(onepc_fb_log(cfg, log, b, t)))
+        &&& locks_frame(replay(log), replay(onepc_fb_log(cfg, log, b, t)), t)
+        &&& prim_held(cfg, replay(onepc_fb_log(cfg, log, b, t)), t)
     }),
 {
     let t = start_ts.0 as int;
