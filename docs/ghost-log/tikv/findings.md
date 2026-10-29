@@ -20,6 +20,16 @@ unmodified cluster. The verifier does the discovery; the witness confirms reacha
 The counting rule (the user's, 2026-10-06, reaffirmed 2026-10-27): an obligation the verifier cannot prove counts
 as a verification finding, whoever noticed the place first.
 
+Two kinds of finding (the user's distinction, 2026-10-29):
+
+- **Verification findings.** The verifier fails on code inside the verified region, or on a Verus model of the
+  outside code (`src/ports/tikv/client/`): the failed obligation names the defect. T-1 is one (P-GC1 is unprovable in
+  the GC client model without `session_held`).
+- **Contract-exposed findings.** The proof cannot discharge a premise inside its region and hands it outward as a
+  constraint on code it does not verify; checking that code against the constraint, by reading it, exposes a path that
+  violates it. The verifier does not run on the faulty code; what it contributes is the constraint, which says where
+  to look and what to check. T-2 is one (the one-phase decision's `!cancelled`, checked against client-go).
+
 ## Finding T-1 — a live transaction commits below the GC safe point once its TiDB instance's etcd session lapses (a deleted row is resurrected)
 
 | | |
@@ -210,6 +220,10 @@ The fix in client-go#2063 is the premise: it reads the request's own `TryOnePc` 
 fallback retry succeeds or fails (`handleRegionErr`, "Successful 2PC prewrites do not determine whether an earlier 1PC
 request committed").
 
-**Counting.** By the counting rule above it is a verification finding, but not a new one: the upstream report
-predates ours by seven weeks. It is evidence that the premise the proof isolates is the one the system needed.
+**Counting.** A contract-exposed finding (above), not a verification finding: client-go is outside the verified
+region and was checked against the premise by reading. Not new either: the upstream report predates ours by seven
+weeks. It is evidence that the premise the proof isolates is the one the system needed. Making it a verification
+finding would take a Verus model of client-go's one-phase commit path (as `client/lock_resolver.rs` for the resolver)
+that fails to prove "an ordinary error only for a transaction that is not, and will not be, committed" at `c3b50791`
+and proves it with #2063.
 
