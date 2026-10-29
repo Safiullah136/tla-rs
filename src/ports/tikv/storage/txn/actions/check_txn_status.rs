@@ -19,14 +19,15 @@ use crate::ports::tikv::storage::{
 // [port, T1c] the specifications the contracts name
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, axiom_with_ts, axiom_write_bytes_len, axiom_lock_bytes_len, lock_bytes_len, lock_of, short_len, write_of, WRITE_BYTES_OVERHEAD, LOCK_BYTES_OVERHEAD};
-use crate::ports::tikv::surface::views::{view_ok, lock_at, write_at, has_version, write_matches};
+use crate::ports::tikv::surface::views::{view_ok_p, lock_at, write_at, has_version, write_matches, TTL_BOUND};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn};
 use crate::ports::tikv::surface::abort::{cu_own, rb_put_ok, overlapped_ok, lemma_overlapped_below, lock_consistent, no_record, rollback_record, rollback_batch, rollback_put, unlock_batch,
     collapse_outcome, rollback_outcome, missing_lock_outcome, determined_status, collapse_cost, missing_lock_cost, rollback_cost,
     marks, mark_ok, rb_mark, is_put_lock, mark_cost, mark_due, lemma_mark_cost_nonneg, rollback_record_cost, // [T3b-5 step 3c-ii]
     rollback_put_norec, rollback_batch_norec, own_protected, // [T3b-5 step 3c (C)]
     is_put_rollback, is_del_version, is_unlock, lemma_single_rollback, lemma_no_record_not_rolled_back,
-    lock_exists_outcome, expired, pushes, pushed_lock, push_batch, push_cost, min_pushed_flag};
+    lock_exists_outcome, expired, pushes, pushed_lock, push_batch, push_cost, min_pushed_flag,
+    pess_unlock, pess_primary_outcome}; // [T4c]
 use crate::ports::tikv::storage::mvcc::reader::{rwf, commit_record_result, seek_write_result};
 use crate::ports::tikv::storage::mvcc::txn::{buffer_frame, appended_put, appended_del};
 use crate::ports::tikv::storage::kv::cf_size;
@@ -40,15 +41,31 @@ broadcast use axiom_with_ts, axiom_write_bytes_len, axiom_lock_bytes_len;
 
 // The returned `TxnStatus` is Some(..) if the transaction status is already
 // determined.
-#[verifier::external_body] // [port, T1c] pessimistic primary locks: outside the gate (signature level)
-fn check_txn_status_from_pessimistic_primary_lock(
+fn check_txn_status_from_pessimistic_primary_lock( // [port, T4c] in the gate (was `external_body`, T1c)
     txn: &mut MvccTxn,
     reader: &mut SnapshotReader<impl Snapshot>,
     primary_key: Key,
     lock: &Lock,
     current_ts: TimeStamp,
     resolving_pessimistic_lock: bool,
-) -> Result<(Option<TxnStatus>, Option<ReleasedLock>)> {
+) -> (r: Result<(Option<TxnStatus>, Option<ReleasedLock>)>)
+    requires
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
+        lock_at(old(reader).reader.snapshot.mvcc_view(), primary_key.0@) == Some(*lock), lock.ts == old(reader).start_ts,
+        lock.lock_type == LockType::Pessimistic,
+        old(txn).start_ts == old(reader).start_ts,
+        lock_consistent(old(reader).reader.snapshot.mvcc_view(), primary_key.0@),
+        old(txn).write_size + rollback_cost(primary_key.0@) <= usize::MAX,
+    ensures
+        rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        buffer_frame(*old(txn), *txn), txn.new_locks == old(txn).new_locks,
+        txn.write_size <= old(txn).write_size + rollback_cost(primary_key.0@),
+        r is Ok ==> pess_primary_outcome(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts, current_ts,
+            resolving_pessimistic_lock, *old(txn), *txn, r.unwrap()),
+{
+    let ghost v = reader.reader.snapshot.mvcc_view();
+    let ghost kb = primary_key.0@;
+    proof { assert(v.lock.dom().contains(kb)); assert(lock.ttl < TTL_BOUND); } // the gate's TTL bound: no overflow
     assert!(lock.is_pessimistic_lock());
     // Check the storage information first in case the force lock could be stale.
     // See https://github.com/pingcap/tidb/issues/43540 for more details.
@@ -129,9 +146,13 @@ pub fn check_txn_status_lock_exists(
     rollback_if_not_exist: bool,
 ) -> (r: Result<(TxnStatus, Option<ReleasedLock>)>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@), // [T4c] the widened view
         // the lock the command read is the key's, the transaction's own
         lock_at(old(reader).reader.snapshot.mvcc_view(), primary_key.0@) == Some(lock), lock.ts == old(reader).start_ts,
+        // [T4c] a pessimistic lock checked as a primary for a prewrite lock's resolution names the key as its primary (the
+        // Couple: the lock on a transaction's primary names it; the request's key is the transaction's primary)
+        verify_is_primary && !resolving_pessimistic_lock && lock.lock_type == LockType::Pessimistic ==>
+            crate::ports::tikv::surface::codec::enc_key(lock.primary@) == primary_key.0@,
         force_sync_commit ==> !lock.use_async_commit, // [T3b-4 step 2b-3] the fallback's premise: the client forces the classic path after its fallback (host-contract.md); an async lock otherwise stutters
         old(txn).start_ts == old(reader).start_ts,
         // [T1c] the store's facts through the Couple (`rollback_lock`'s)
@@ -299,7 +320,7 @@ pub fn check_determined_txn_status(
     reader: &mut SnapshotReader<impl Snapshot>,
     primary_key: &Key,
 ) -> (r: Result<Option<TxnStatus>>)
-    requires rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
+    requires rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         r is Ok ==> determined_status(old(reader).reader.snapshot.mvcc_view(), primary_key.0@, old(reader).start_ts, r.unwrap()),
@@ -332,7 +353,7 @@ pub fn check_txn_status_missing_lock(
     resolving_pessimistic_lock: bool,
 ) -> (r: Result<TxnStatus>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(primary_key.0@),
         old(txn).start_ts == old(reader).start_ts,
         // the mismatching lock, if any, is the key's, another transaction's ([T3b-5 step 3c-ii] async-commit ones admitted:
         // the mark); none passed means none to mark
@@ -563,7 +584,7 @@ pub fn rollback_lock(
     collapse_rollback: bool,
 ) -> (r: Result<Option<ReleasedLock>>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         // the lock the caller read is the key's, the transaction's own
         lock_at(old(reader).reader.snapshot.mvcc_view(), key.0@) == Some(*lock), lock.ts == old(reader).start_ts,
         old(txn).start_ts == old(reader).start_ts,
@@ -806,7 +827,7 @@ pub fn collapse_prev_rollback(
     key: &Key,
 ) -> (r: Result<()>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         old(txn).write_size + collapse_cost(key.0@) <= usize::MAX,
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,

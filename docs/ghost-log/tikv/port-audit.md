@@ -1714,3 +1714,29 @@ Verification: the commit action 3/0, segments 66/0, abort + couple 118/0, the fi
 run of the second group two async-prewrite lemmas failed (`lemma_async_step_async_core`,
 `lemma_prewrite_segments_async_base`) and passed on the rerun with no change to them: solver variance, to split if a
 gate meets it.
+
+The audit index of §4.83's commit gained `appended_del` (a view item: `commit_outcome` names it), not an item of the
+commit action's reach.
+
+### 4.84 [T4c-2] The abort side's actions under the widened view; the pessimistic primary's check in the gate (2026-10-29)
+
+Port code unchanged; one `external_body` removed.
+
+- `cleanup`, `rollback_lock`, `check_txn_status_missing_lock`, `check_determined_txn_status`, `collapse_prev_rollback`
+  and the one-phase helper of `actions/common.rs` require `view_ok_p`, as do the write-record helper lemmas they call
+  (`lemma_single_rollback`, `lemma_no_record_not_rolled_back`, `lemma_overlapped_below`, `lemma_rollback_own_ts`):
+  their proofs read the write clause, which the views share. `rollback_lock` over a pessimistic lock is the same code
+  as over a prewrite lock (the record is protected on the primary in either case).
+- `rollback_outcome` no longer states the released lock's `pessimistic` flag (it feeds the lock manager's wake-ups,
+  which the coupling does not read; the callers passed `false`, which a pessimistic lock's rollback does not give).
+  `cleanup`'s proof hint "the gate: not pessimistic" is gone with it.
+- `check_txn_status_from_pessimistic_primary_lock` is verified (was `external_body`, outside the gate since T1c; the
+  manifest line removed, 315 items): `pess_primary_outcome` — unlocked alone (a stale lock-with-conflict over a decided
+  transaction, the status its record's; or expired under `resolving_pessimistic_lock`), rolled back (expired
+  otherwise), or nothing while alive. `check_txn_status_lock_exists` requires `view_ok_p` and, for a pessimistic lock
+  checked as a primary on a prewrite lock's resolution, that the lock names the key as its primary (the Couple's
+  clause; it makes the "invalid pessimistic primary" path dead); `lock_exists_outcome` gains the unlock-alone arm. A
+  push of a pessimistic primary is the classic arm's code (a stutter in the ghost state, the T4b decision). The command
+  keeps `!resolving_pessimistic_lock` in its gate until the missing-lock path's resolving branch is taken.
+
+Verification: the two module groups 609/0 and 792/0 (the first group's extra function is the ported check).

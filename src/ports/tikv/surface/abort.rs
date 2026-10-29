@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, enc_key, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
-use crate::ports::tikv::surface::views::{key_same};
+use crate::ports::tikv::surface::views::{key_same, view_ok_p}; // [T4c] the widened view for the helpers the actions call
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND, fence_target, lock_marks_ok, lemma_lock_marks_of_key_same, lemma_lock_marks_classic, classic_lock};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
     fresh_start, fresh_at, apply_modify, view_after, untouched, concerns, lemma_untouched, commit_outcome, commit_bytes, commit_label, commit_view,
@@ -98,7 +98,7 @@ pub open spec fn overlapped_ok(v: MvccView, kb: Seq<u8>, t: int, ow: crate::port
 /// [T3b-5 step 3c-i] The overlapped write is another transaction's commit record, below `t` (`view_ok`: a commit
 /// record sits above its start timestamp; it is no rollback record, `t` not being rolled back).
 pub proof fn lemma_overlapped_below(v: MvccView, kb: Seq<u8>, t: int, ow: crate::ports::tikv::storage::mvcc::reader::OverlappedWrite)
-    requires view_ok(v), is_encoded(kb), overlapped_ok(v, kb, t, ow), !rolls_back(v, kb, t),
+    requires view_ok_p(v), is_encoded(kb), overlapped_ok(v, kb, t, ow), !rolls_back(v, kb, t),
     ensures ow.write.write_type != WriteType::Rollback, ow.write.start_ts.0 < t, short_len(ow.write.short_value) <= 255,
 {
     let p = with_ts(kb, t);
@@ -306,14 +306,15 @@ pub open spec fn collapse_outcome(v: MvccView, kb: Seq<u8>, t: int, old: MvccTxn
 
 /// What `rollback_lock` reports of key `kb`, locked by `start_ts` (`coupling.md` §3): the lock released (a rollback's
 /// release: commit timestamp zero); on a key already rolled back the unlock alone, else the rollback batch, its
-/// collapse (if the caller asked for one) removing an earlier rollback of the key.
+/// collapse (if the caller asked for one) removing an earlier rollback of the key. [T4c] The released lock's
+/// `pessimistic` flag is not stated (it feeds the lock manager's wake-ups alone, which the coupling does not read; a
+/// pessimistic lock's rollback raises it): `pessimistic` is the caller's argument, unconstrained.
 pub open spec fn rollback_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, pessimistic: bool, collapse: bool,
     old: MvccTxn, new: MvccTxn, r: Option<ReleasedLock>) -> bool
 {
     let t = start_ts.0 as int;
     let lock = lock_at(v, kb).unwrap();
     &&& r is Some && r.unwrap().start_ts == start_ts && r.unwrap().commit_ts.0 == 0 && r.unwrap().key.0@ == kb
-        && r.unwrap().pessimistic == pessimistic
     &&& if rolls_back(v, kb, t) {
         unlock_batch(old.modifies@, new.modifies@, kb)
     } else if has_version(v, kb, t) && !own_protected(v, kb) {
@@ -440,7 +441,7 @@ pub open spec fn determined_status(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp
 
 /// A rollback record sits at its own timestamp (`view_ok`).
 pub proof fn lemma_rollback_own_ts(v: MvccView, kb: Seq<u8>, c: int)
-    requires view_ok(v), is_encoded(kb), has_version(v, kb, c), write_at(v, kb, c).unwrap().write_type == WriteType::Rollback,
+    requires view_ok_p(v), is_encoded(kb), has_version(v, kb, c), write_at(v, kb, c).unwrap().write_type == WriteType::Rollback,
     ensures write_at(v, kb, c).unwrap().start_ts.0 as int == c,
 {
     let p = with_ts(kb, c);
@@ -452,7 +453,7 @@ pub proof fn lemma_rollback_own_ts(v: MvccView, kb: Seq<u8>, c: int)
 /// The transaction's single record, a rollback: the transaction is rolled back on the key, at its own timestamp.
 pub proof fn lemma_single_rollback(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, commit_ts: TimeStamp, write: Write)
     requires
-        view_ok(v), is_encoded(kb),
+        view_ok_p(v), is_encoded(kb),
         has_version(v, kb, commit_ts.0 as int), write_matches(write, write_at(v, kb, commit_ts.0 as int).unwrap()),
         write.start_ts == start_ts, write.write_type == WriteType::Rollback,
     ensures rolls_back(v, kb, start_ts.0 as int), commit_ts == start_ts,
@@ -462,7 +463,7 @@ pub proof fn lemma_single_rollback(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp
 
 /// No record of `t` on the key: in particular no rollback of `t`.
 pub proof fn lemma_no_record_not_rolled_back(v: MvccView, kb: Seq<u8>, t: int)
-    requires view_ok(v), is_encoded(kb), no_record(v, kb, t),
+    requires view_ok_p(v), is_encoded(kb), no_record(v, kb, t),
     ensures !rolls_back(v, kb, t),
 {
     if rolls_back(v, kb, t) { lemma_rollback_own_ts(v, kb, t); }
@@ -2235,8 +2236,30 @@ pub open spec fn lock_exists_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeSta
                 &&& min_commit_ts_pushed == min_pushed_flag(l2, caller_start_ts)
             }
         },
-        _ => false,
+        // [T4c] the transaction's pessimistic lock unlocked alone: stale (a lock-with-conflict over a decided
+        // transaction, the status its record's) or expired under `resolving_pessimistic_lock` (`PessimisticRollBack`)
+        _ => is_pess_lock(lock) && r.1 is Some && pess_unlock(kb, start_ts, old, new, r.1.unwrap()),
     }
+}
+
+/// [T4c] The transaction's pessimistic lock on `kb` deleted with no record (TiKV's pessimistic rollback inside the
+/// abort-side commands): the released lock and the batch's one CF_LOCK deletion.
+pub open spec fn pess_unlock(kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, rel: ReleasedLock) -> bool {
+    &&& rel.start_ts == start_ts && rel.commit_ts.0 == 0 && rel.key.0@ == kb
+    &&& appended_del(old, new, CF_LOCK, kb)
+}
+
+/// [T4c] What `check_txn_status_from_pessimistic_primary_lock` reports of the transaction's own pessimistic lock on
+/// `kb`: unlocked alone (stale, or expired under `resolving_pessimistic_lock`), rolled back (expired otherwise:
+/// `rollback_lock`), or nothing while the lock is alive (the caller goes on to the push).
+pub open spec fn pess_primary_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, current_ts: TimeStamp, resolving: bool,
+    old: MvccTxn, new: MvccTxn, r: (Option<TxnStatus>, Option<ReleasedLock>)) -> bool
+{
+    let lock = lock_at(v, kb).unwrap();
+    ||| r.0 is Some && r.1 is Some && pess_unlock(kb, start_ts, old, new, r.1.unwrap()) && !(r.0.unwrap() is TtlExpire)
+        && !(r.0.unwrap() is Uncommitted)
+    ||| r.0 is Some && r.0.unwrap() is TtlExpire && expired(lock, current_ts) && rollback_outcome(v, kb, start_ts, true, true, old, new, r.1)
+    ||| r.0 is None && r.1 is None && !expired(lock, current_ts) && new == old
 }
 
 /// What `CheckTxnStatus` reports of the primary `kb` (`coupling.md` §3): with the transaction's lock,
