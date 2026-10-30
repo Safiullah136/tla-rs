@@ -314,4 +314,12 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   constraint (`actions/prewrite.rs:476-500`) walks through "a stale pessimistic lock request of `T1` ... (maybe
   because of retrying due to network issue)" acquiring a lock past a newer version while the transaction goes on —
   the same mechanism, there arriving before the commit; P-1 asks for it after.
+  **TiKV side witnessed, 2026-10-30, v8.5.8** (`scripts/exp/p1-stale-lock/`): a force-lock acquire sent after the
+  transaction committed the key is granted (`LockedWithConflict` at the transaction's own commit timestamp), the lock
+  stands over the transaction's own commit record, and a `BatchRollback` of the transaction on the key then makes TiKV
+  panic in `rollback_lock` and exit. A resolver's `CheckTxnStatus` handles the lock correctly. Not shown: that stock
+  TiDB / client-go send a rollback of a committed transaction (the experiment's client plays it). The state is known
+  upstream (tidb#43540, 2023: a stale fair-locking request over a committed primary; fixed in `CheckTxnStatus` /
+  `CheckSecondaryLocks`, not in the acquire); the unguarded rollback paths are what the experiment adds (findings.md
+  T-3).
 - **P-2** `zip(pessimistic_actions)` drops mutations when the action list is shorter (`commands/mod.rs:188-194`).

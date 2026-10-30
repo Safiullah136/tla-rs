@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-10-29 (T-2 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+Status as of 2026-10-30 (T-3 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
 `scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
@@ -226,4 +226,24 @@ weeks. It is evidence that the premise the proof isolates is the one the system 
 finding would take a Verus model of client-go's one-phase commit path (as `client/lock_resolver.rs` for the resolver)
 that fails to prove "an ordinary error only for a transaction that is not, and will not be, committed" at `c3b50791`
 and proves it with #2063.
+
+## Finding T-3 — a late fair-locking request locks a key over its transaction's own commit; a rollback of the transaction there then crashes TiKV (the state known upstream)
+
+| | |
+|---|---|
+| status | **TiKV side witnessed** on v8.5.8, 2026-10-30 (`scripts/exp/p1-stale-lock/`, `results/2026-10-30-v8.5.8/`), with a client that plays the late request and the rollback. **The state is known upstream**: tidb#43540 (2023, closed) is the same late request over a committed primary; its fix guarded `CheckTxnStatus` and `CheckSecondaryLocks`, not the acquire nor `rollback_lock`'s other callers. A stock TiDB / client-go sequence reaching the crash is not known. Not reported upstream (the user decides) |
+| effect | the key holds the transaction's pessimistic lock over its own commit record (a state the spec excludes); a `BatchRollback` (likewise `Cleanup` with `current_ts` 0, or a rolling-back `ResolveLock`) of the transaction on the key makes TiKV panic in `rollback_lock` (`txn record found but not expected`) and exit. The lock goes through Raft, so the state outlives the crash. The resolvers' path (`CheckTxnStatus`, then commit or `PessimisticRollback`) removes the lock correctly |
+| where | TiKV `src/storage/txn/actions/acquire_pessimistic_lock.rs` (under `allow_lock_with_conflict` the newest record above the request's `for_update_ts` is not checked against the transaction itself), `src/storage/txn/actions/check_txn_status.rs` `rollback_lock` (the panic on the transaction's own commit record) |
+| trigger | a `PessimisticLock` request in `WakeUpModeForceLock` (TiDB's fair locking) executed after its transaction committed the key — a retried or delayed copy, which TiKV's own code expects (`actions/prewrite.rs:476-500`, tikv#14311) — and later a rollback of that transaction on that key, which a correct client does not send. Any client with access to TiKV's gRPC port can produce both: five valid requests bring a node down |
+
+**How the proof reached it.** The spec's `AcquirePessimistic` excludes a key the transaction installed. The
+acquire's certificate (`lemma_acquire_cert`, T4b-3c) cannot discharge that clause from the code and takes it as a
+premise (`acquire_pending`, port-audit §4.82): the verifier names the missing check. The place had been noticed in
+the survey (pessimistic.md §5.7, P-1) by reading `rollback_lock`'s panic; the certificate confirmed it, and showed a
+second variant the survey had missed (an aborted transaction's primary re-locked past a collapsed rollback). The
+experiment then established the TiKV side; the upstream search found the state's earlier report.
+
+**What it is, plainly.** Not a new correctness bug: with stock clients the known harm (tidb#43540) is fixed and the
+crash needs a rollback a correct client does not send. It is a rediscovery of a known state by the verifier, plus an
+unguarded path from that state to a node crash (a robustness issue, reachable by a misbehaving or malicious client).
 
