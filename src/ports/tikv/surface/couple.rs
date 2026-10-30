@@ -102,6 +102,9 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         && s.cp.dom().contains((s.locks[k], k)) && s.cp[(s.locks[k], k)] == s.pess[k]
         // a pessimistic lock's minimum: the start's floor
         && tx_known(cfg, s.locks[k]) && s.lock_min[k] == cfg.c[s.locks[k]].initial_floor
+    // [T4c] a pessimistic lock's transaction has no rollback on the key (the acquire refuses after one; a rollback of the
+    // locker takes the lock with it): what `check_secondary_locks` over the lock reads
+    &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.pess.dom().contains(k) ==> !rolls_back(v, kof(k), s.locks[k])
     // [T3b] the async minimum on a hosted key: present iff the lock record is an async-commit one (`use_async_commit`),
     // [1PC-3] or a raised classic one (a one-phase fallback's), and then the record's minimum
     &&& forall|k: int| mine(cfg, i, k) ==> (#[trigger] s.mins.dom().contains(k) <==>
@@ -1403,22 +1406,6 @@ pub proof fn lemma_read_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, key: Key, 
 // [T4b] The acquire of one key (`actions/acquire_pessimistic_lock.rs`): its certificate
 // ---------------------------------------------------------------------------------------------------
 
-/// [T4b] The facts of the composed state the pessimistic certificates read, beyond `store_facts` (kept apart so that
-/// the other certificates' contexts do not grow): every installed version of a pessimistically locked key is at or
-/// below the lock's `for_update_ts` (`lock_order` at the locker's conflict point, which is the lock's `for_update_ts`:
-/// `pess_wf`), what a re-lock reads; a pushed transaction does not hold its primary pessimistically (`store_ok`), what
-/// the pessimistic rollback of a primary reads.
-pub open spec fn pess_facts(cfg: TCfg, i: int, s: Proj) -> bool {
-    &&& forall|k: int, u: int| #![trigger s.pess.dom().contains(k), s.installed.dom().contains((u, k))]
-        s.pess.dom().contains(k) && s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] <= s.pess[k]
-    &&& forall|t: int| #[trigger] s.pushed.dom().contains(t) ==>
-        !(s.pess.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t)
-    // [T4c] a pessimistic lock's transaction has no rollback nor fence on the key (`store_ok`; a fence's transaction
-    // owns no lock on its key, `wf`): what `check_secondary_locks` over the lock reads (no record of the transaction)
-    &&& forall|k: int| #[trigger] s.pess.dom().contains(k) ==>
-        !s.rollback.contains((s.locks[k], k)) && !s.fence.contains((s.locks[k], k))
-}
-
 /// [T4b] The evidence an acquire request carries: `Begin{t}` (its start timestamp), above the safe point.
 pub open spec fn acquire_ev() -> Ev { Ev { begun: true, above_sp: true, ..no_ev() } }
 
@@ -1469,7 +1456,7 @@ pub open spec fn acquire_pending(cfg: TCfg, s: Proj, t: int, k: int) -> bool {
 pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, start_ts: TimeStamp, fut: TimeStamp,
     allow_lock_with_conflict: bool, pl: PessimisticLock)
     requires
-        view_ok_p(v), couple(cfg, i, v, s), store_facts(cfg, i, s), pess_facts(cfg, i, s),
+        view_ok_p(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int),
         // the client contract: a pessimistic transaction's request, on a key it may lock, at a `for_update_ts` at or
         // above its start; the lock on the primary names it; a TSO start; a bounded TTL
@@ -1519,13 +1506,11 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         assert(!s.fence.contains((t, k)));
         assert(f >= t);
     }
-    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] <= acquired_fut_local(s, t, k, f) by {
-        let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
-        assert(s.installed[(u, k)] == c);
-        if relock {
-            assert(s.pess.dom().contains(k));
-            assert(s.installed[(u, k)] <= s.pess[k]);
-        } else {
+    if !relock {
+        // a fresh lock: every installed version at or below it (a re-lock's: `lock_order`, read by the lift)
+        assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] <= f by {
+            let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
+            assert(s.installed[(u, k)] == c);
             assert(has_version(v, kb, c));
         }
     }
@@ -1679,11 +1664,11 @@ pub open spec fn pess_rollback_label(k: int, t: int) -> TLabel {
 
 /// [T4b] The certificate of a pessimistic rollback on `kb` (the transaction's own pessimistic lock, at a
 /// `for_update_ts` at most the request's, deleted with no record): the local guard of `PessimisticRollback{t, k}`
-/// holds of the projection (on the primary `t` is unpushed: `pess_facts`), the unlock carries the Couple to the
+/// holds of the projection, the unlock carries the Couple to the
 /// action's effect, and the view stays well formed.
 pub proof fn lemma_pess_rollback_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, start_ts: TimeStamp)
     requires
-        view_ok_p(v), couple(cfg, i, v, s), pess_facts(cfg, i, s),
+        view_ok_p(v), couple(cfg, i, v, s),
         is_encoded(kb), mine(cfg, i, kid(kb)),
         lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()), lock_at(v, kb).unwrap().ts == start_ts,
     ensures
@@ -1706,11 +1691,6 @@ pub proof fn lemma_pess_rollback_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, k
     assert(s.locks.dom().contains(k) && s.locks[k] == lock_txn(l0) && lock_txn(l0) == t);
     assert(s.pess.dom().contains(k));
     assert(tx_known(cfg, t));
-    if k == cfg.c[t].primary {
-        assert(!s.pushed.dom().contains(t)) by {
-            if s.pushed.dom().contains(t) { assert(!(s.pess.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t)); }
-        }
-    }
     assert(local_guard(cfg, i, s, no_ev(), a));
     // --- the projection after
     assert(!s.mins.dom().contains(k)) by { assert(!has_min(cfg, k, l0)); }
@@ -2227,42 +2207,6 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     // [T3b-4 step 2b-3] a minimum is a lock's (`store_ok`)
     assert forall|k: int| #[trigger] s.mins.dom().contains(k) implies s.locks.dom().contains(k) by {
         assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
-    }
-}
-
-/// [T4b] `pess_facts` of store `i` follows from the spec's `lock_order` and `pess_wf` on the composed state, and from
-/// the partition (`store_ok`, the installed records' commit timestamps).
-pub proof fn lemma_pess_facts(cfg: TCfg, ds: DState, i: int)
-    requires partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n,
-    ensures pess_facts(cfg, i, ds.stores[i]),
-{
-    let s = ds.stores[i];
-    let g = global(cfg, ds);
-    lemma_global_chars(cfg, ds);
-    assert(store_ok(cfg, s, i));
-    assert forall|k: int, u: int| #![trigger s.pess.dom().contains(k), s.installed.dom().contains((u, k))]
-        s.pess.dom().contains(k) && s.installed.dom().contains((u, k)) implies s.installed[(u, k)] <= s.pess[k] by {
-        assert(s.locks.dom().contains(k));
-        assert(hosted(cfg, k) && home_of(cfg, k) == i);
-        assert(g.pess.dom().contains(k) && g.pess[k] == s.pess[k]);
-        assert(g.locks.dom().contains(k) && g.locks[k] == s.locks[k]);
-        assert(g.installed.contains((u, k)));
-        assert(ds.stores[primary_home(cfg, u)].commits[u] == s.installed[(u, k)]);
-        assert(g.commits[u] == s.installed[(u, k)]);
-        assert(crate::protocol::TiKV::model::lock_order(g));
-        assert(crate::protocol::TiKV::model::pess_wf(cfg.c, g));
-        assert(g.cp.dom().contains((g.locks[k], k)) && g.cp[(g.locks[k], k)] == g.pess[k]);
-    }
-    assert forall|k: int| #[trigger] s.pess.dom().contains(k) implies
-        !s.rollback.contains((s.locks[k], k)) && !s.fence.contains((s.locks[k], k)) by {
-        assert(s.locks.dom().contains(k));
-        if s.fence.contains((s.locks[k], k)) {
-            assert(hosted(cfg, k) && home_of(cfg, k) == i);
-            assert(g.fence.contains((s.locks[k], k)));
-            assert(g.locks.dom().contains(k) && g.locks[k] == s.locks[k]);
-            assert(crate::protocol::TiKV::model::wf(cfg.c, g));
-            assert(!crate::protocol::TiKV::model::owns(g, s.locks[k], k));
-        }
     }
 }
 

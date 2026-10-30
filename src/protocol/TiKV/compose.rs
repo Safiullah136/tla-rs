@@ -3494,9 +3494,13 @@ proof fn lemma_pess_frame(cfg: TCfg, ds: DState, i: int, s_: Proj, k: int)
         }
     }
     assert(g_.commit_auth =~= g.commit_auth) by {
-        assert forall|u: int| #![auto] g_.commit_auth.dom().contains(u) == g.commit_auth.dom().contains(u)
+        assert forall|u: int| #![trigger g_.commit_auth.dom().contains(u)] #![trigger g.commit_auth.dom().contains(u)]
+            g_.commit_auth.dom().contains(u) == g.commit_auth.dom().contains(u)
             && (g_.commit_auth.dom().contains(u) ==> g_.commit_auth[u] == g.commit_auth[u]) by {
-            if 0 <= primary_home(cfg, u) < cfg.n && primary_home(cfg, u) == i { assert(ds_.stores[i].commit_auth == s.commit_auth); }
+            if 0 <= primary_home(cfg, u) < cfg.n {
+                if primary_home(cfg, u) == i { assert(ds_.stores[i].commit_auth == s.commit_auth); }
+                else { assert(ds_.stores[primary_home(cfg, u)] == ds.stores[primary_home(cfg, u)]); }
+            }
         }
     }
     assert(g_.abort_auth =~= g.abort_auth) by {
@@ -3643,9 +3647,17 @@ proof fn lemma_compose_acquire(cfg: TCfg, ds: DState, i: int, label: TLabel, s_:
     assert(!g.fence.contains((t, k)));
     assert forall|u: int| #![auto] g.installed.contains((u, k)) implies g.commits[u] <= acquired_fut(g, t, k, f) by {
         assert(s.installed.dom().contains((u, k)));
-        assert(s.installed[(u, k)] <= af);
         assert(ds.stores[primary_home(cfg, u)].commits[u] == s.installed[(u, k)]);
         assert(g.commits.dom().contains(u));
+        if relock {
+            // [T4c] a re-lock: every installed version at or below the lock's conflict point (`lock_order`), its
+            // `for_update_ts` (`pess_wf`)
+            assert(crate::protocol::TiKV::model::lock_order(g));
+            assert(g.commits[u] <= crate::protocol::TiKV::model::cpt(g, g.locks[k], k));
+            assert(g.cp.dom().contains((t, k)) && g.cp[(t, k)] == g.pess[k]);
+        } else {
+            assert(s.installed[(u, k)] <= af);
+        }
     }
     assert(t > g.safe_point);
     assert(acquire_ok(c, g, t, k, f));
@@ -3995,12 +4007,17 @@ proof fn lemma_compose_pess_rollback(cfg: TCfg, ds: DState, i: int, label: TLabe
     lemma_store_fields_same_tx(cfg, ds, ds_, i);
     assert(g_.lower =~= g.lower);
     assert(g_ == apply(c, g, label.action));
-    // the partition: a pushed transaction's primary lock stays (the rolled-back primary is unpushed)
+    // the partition: a pushed transaction's primary lock stays (the rolled-back primary is unpushed: [T4c] `store_ok`, a
+    // push skips a pessimistic primary)
+    assert(store_ok(cfg, s, i));
     assert forall|u: int| #[trigger] s.pushed.dom().contains(u)
         && s.locks.dom().contains(c[u].primary) && s.locks[c[u].primary] == u
         && !s.commits.dom().contains(u) && !s.aborted.contains(u)
         implies s_.locks.dom().contains(c[u].primary) && s_.locks[c[u].primary] == u by {
-        if c[u].primary == k { assert(u == t); }
+        if c[u].primary == k {
+            assert(u == t);
+            assert(!(s.pess.dom().contains(c[u].primary) && s.locks[c[u].primary] == u));
+        }
     }
     lemma_pess_partition(cfg, ds, i, s_);
     assert forall|j: int, k2: int| 0 <= j < cfg.n && #[trigger] ds_.stores[j].locks.dom().contains(k2) implies lock_min_ok(cfg, ds_, j, k2) by {

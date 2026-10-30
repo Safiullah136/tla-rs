@@ -603,9 +603,10 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
                 &&& !s.rollback.contains((t, k)) // [T4c] TiKV refuses after the transaction's rollback at the key (`PessimisticLockRolledBack`)
                 &&& !s.fence.contains((t, k))
                 &&& (k == c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
+                // [T4c] every installed version at or below the lock's `for_update_ts`; a re-lock's from `lock_order`
+                &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] <= f
             })
             &&& f >= t
-            &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] <= acquired_fut_local(s, t, k, f)
         },
         // [T4a] the prewrite of a key `t` locked pessimistically (local)
         Action::PrewritePessimistic { txn: t, key: k } => {
@@ -627,7 +628,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
         Action::PessimisticRollback { txn: t, key: k } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && home_of(cfg, k) == i && cfg.home.dom().contains(k)
             &&& s.locks.dom().contains(k) && s.locks[k] == t && s.pess.dom().contains(k)
-            &&& (k == c[t].primary ==> !s.pushed.dom().contains(t))
+            // [T4c] not of a pushed primary: `store_ok` (a push skips a pessimistic primary), read by the lift
         },
         _ => false,
     }

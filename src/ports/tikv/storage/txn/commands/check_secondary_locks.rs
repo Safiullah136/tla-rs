@@ -152,13 +152,13 @@ pub open spec fn csl_gate(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView) -> b
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
     &&& csl_keys_cost(keys) <= usize::MAX
     &&& csl_keys_cost(keys) + csl_marks_cost(keys, v) <= usize::MAX // [T3b-5 step 3c-ii] room for the marks of the keys' async locks
-    // [T4c] the store's facts through the Couple (`pess_facts`, `store_facts`): the transaction's pessimistic lock on a key
+    // [T4c] the store's facts through the Couple (and `store_facts`): the transaction's pessimistic lock on a key
     // carries no record of the transaction there
     &&& forall|j: int| 0 <= j < keys.len() ==> csl_pess_clean(v, #[trigger] keys[j].0@, start_ts)
 }
 
 /// [T4c] The transaction's own pessimistic lock on `kb`, if that is the lock there, comes with no record of the
-/// transaction on the key (no commit record: `wf`; no rollback or fence: `pess_facts`).
+/// transaction on the key (no commit record: `store_facts`; no rollback: the Couple).
 pub open spec fn csl_pess_clean(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
     lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic
         ==> no_record(v, kb, start_ts.0 as int)

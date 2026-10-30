@@ -1830,3 +1830,21 @@ Port code unchanged. `surface/couple.rs`:
   over no lock), `lemma_view_ok_p_record`, `lock_record_pess_ok`, `prewrite_pess_label`, `conv_pushed`.
 
 The couple module verified (the conversion's certificate after its lock reading was split into steps).
+
+### 4.90 [T4c-H1] No composition facts for the host to carry: two local guards relaxed, one Couple clause (2026-10-30)
+
+Port code unchanged. Before the hosts move to the widened view, the pessimistic certificates' reliance on facts the
+hosts do not carry (`pess_facts`, proved of the composed state) is removed:
+- `AcquirePessimistic`'s local guard checks "every installed version at or below the lock's `for_update_ts`" for a
+  fresh lock only; a re-lock's follows from `lock_order` at the conflict point (`pess_wf`), which
+  `lemma_compose_acquire` now reads.
+- `PessimisticRollback`'s local guard drops "not a pushed primary"; `lemma_compose_pess_rollback` reads it from
+  `store_ok` (a pushed transaction does not hold its primary pessimistically).
+- The Couple gains: a pessimistic lock's transaction has no rollback on the key (`!rolls_back`), which every
+  certificate keeps (the acquire refuses after one; a rollback of the locker removes its lock). `check_secondary_locks`'
+  store fact (`csl_pess_clean`) follows from it and `store_facts`.
+- `pess_facts` and `lemma_pess_facts` are gone; `lemma_acquire_cert` and `lemma_pess_rollback_cert` need only the Couple
+  and `store_facts`.
+- `lemma_pess_frame`'s `commit_auth` frame restated with explicit triggers (solver variance after the guard change).
+
+Protocol 135/0; ports 610/0 + 796/0.
