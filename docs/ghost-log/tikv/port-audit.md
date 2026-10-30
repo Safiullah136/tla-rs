@@ -1782,3 +1782,11 @@ Port code unchanged.
   `check_lock` drops "the lock is not pessimistic" and states that an optimistic prewrite succeeds on a prewrite lock
   only (its transaction's own pessimistic lock gives `LockTypeNotMatch`, another transaction's `KeyIsLocked`). The
   pessimistic prewrite (the request's `for_update_ts`, the conversion, the amend) stays outside the gate: T4c-5b.
+
+### 4.87 [T4c-5b-1] The widened view admits a converted prewrite record (2026-10-30)
+
+Port code unchanged. `view_ok_p`'s lock clause: a prewrite record carries `for_update_ts` 0 (an optimistic
+transaction's) or one at or above its start (a pessimistic transaction's conversion: `write_lock` keeps the larger of
+the request's and the lock's). Every action under the widened view verifies unchanged (none reads a prewrite record's
+`for_update_ts` beyond the released lock's flag, which the outcomes do not state); `lemma_acquire_cert`'s restatement
+of the clause follows. The two module groups 609/0 and 793/0.

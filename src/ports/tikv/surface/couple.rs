@@ -1643,7 +1643,7 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         &&& l2.unwrap().lock_type != LockType::Shared
         &&& (l2.unwrap().lock_type == LockType::Pessimistic ==>
             !l2.unwrap().use_async_commit && l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0)
-        &&& (l2.unwrap().lock_type != LockType::Pessimistic ==> l2.unwrap().for_update_ts.0 == 0)
+        &&& (l2.unwrap().lock_type != LockType::Pessimistic ==> l2.unwrap().for_update_ts.0 == 0 || l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0)
         &&& !l2.unwrap().use_one_pc
         &&& lock_marks_ok(v_, q)
         &&& l2.unwrap().last_change == LastChange::Unknown

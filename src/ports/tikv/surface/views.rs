@@ -311,10 +311,11 @@ pub open spec fn view_ok(v: MvccView) -> bool {
 }
 
 /// [T4b] `view_ok` widened for the pessimistic lock records (`acquire_pessimistic_lock`'s, pessimistic.md §4 T4b-3): a
-/// pessimistic record is not an async-commit one and sits at a `for_update_ts` at or above its start; a prewrite record
-/// carries none (the conversion's, T4c, will). The certificates of the acquire and of the pessimistic rollback read it;
-/// the hosts move to it in T4c (until then `view_ok`, which admits no pessimistic record, implies it:
-/// `lemma_view_ok_p`). The write clause is `view_ok`'s.
+/// pessimistic record is not an async-commit one and sits at a `for_update_ts` at or above its start; [T4c-5b] a
+/// prewrite record carries none (an optimistic transaction's) or one at or above its start (a pessimistic transaction's
+/// conversion keeps the larger of the request's and the lock's). The actions read it; the hosts move to it at T4c's
+/// host step (until then `view_ok`, which admits neither, implies it: `lemma_view_ok_p`). The write clause is
+/// `view_ok`'s.
 pub open spec fn view_ok_p(v: MvccView) -> bool {
     &&& forall|k: Seq<u8>| #[trigger] v.lock.dom().contains(k) ==> is_encoded(k) && {
         let l = lock_of(v.lock[k]);
@@ -322,7 +323,7 @@ pub open spec fn view_ok_p(v: MvccView) -> bool {
         &&& l.unwrap().lock_type != LockType::Shared
         &&& (l.unwrap().lock_type == LockType::Pessimistic ==>
             !l.unwrap().use_async_commit && l.unwrap().for_update_ts.0 >= l.unwrap().ts.0)
-        &&& (l.unwrap().lock_type != LockType::Pessimistic ==> l.unwrap().for_update_ts.0 == 0)
+        &&& (l.unwrap().lock_type != LockType::Pessimistic ==> l.unwrap().for_update_ts.0 == 0 || l.unwrap().for_update_ts.0 >= l.unwrap().ts.0)
         &&& !l.unwrap().use_one_pc
         &&& lock_marks_ok(v, k)
         &&& l.unwrap().last_change == LastChange::Unknown
