@@ -3823,7 +3823,12 @@ pub open spec fn resolve_outcome_at(v: MvccView, key_locks: Seq<(Key, Lock)>, st
     let kb = rl_key(key_locks, j);
     let t = rl_txn(key_locks, j);
     let cts = rl_cts(statuses, key_locks, j);
-    if cts.0 != 0 { commit_outcome(v, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j]) }
+    if cts.0 != 0 {
+        commit_outcome(v, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j])
+        // [T4c] a pessimistic lock the commit no longer finds (`TxnLockNotFound` on a pessimistic lock: TiKV skips it):
+        // nothing written
+        || (key_locks[j].1.lock_type == LockType::Pessimistic && outs[j] is None && states[j + 1] == rl_old(key_locks, states, j))
+    }
     else { cleanup_outcome(v, kb, t, false, rl_old(key_locks, states, j), states[j + 1], outs[j]) }
 }
 
@@ -4019,8 +4024,11 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         assert(kof(k) == kb);
         if cts.0 != 0 {
             let c = cts.0 as int;
-            assert(commit_outcome(v, kb, t, cts, old, new, r));
-            lemma_commit_outcome_stable(v, old.modifies@, kb, t, cts, old, new, r);
+            if commit_outcome(v, kb, t, cts, old, new, r) {
+                lemma_commit_outcome_stable(v, old.modifies@, kb, t, cts, old, new, r);
+            } else {
+                assert(r is None && new == old); // [T4c] a stale pessimistic lock the commit no longer finds: skipped
+            }
             if r is Some {
                 assert(fresh_at(s, k, c));
                 let lock = lock_at(vv, kb).unwrap();
@@ -4231,7 +4239,9 @@ pub proof fn lemma_resolve_chain_stable_same(v: MvccView, v2: MvccView, key_lock
         let t = rl_txn(key_locks, j);
         let cts = rl_cts(statuses, key_locks, j);
         if cts.0 != 0 {
-            lemma_commit_outcome_stable_same(v, v2, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j]);
+            if commit_outcome(v, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j]) { // [T4c] else the stale pessimistic skip, view-free
+                lemma_commit_outcome_stable_same(v, v2, kb, t, cts, rl_old(key_locks, states, j), states[j + 1], outs[j]);
+            }
         } else {
             lemma_cleanup_outcome_stable_same(v, v2, kb, t, false, rl_old(key_locks, states, j), states[j + 1], outs[j]);
         }

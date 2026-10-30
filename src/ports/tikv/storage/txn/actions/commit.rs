@@ -96,6 +96,7 @@ pub fn commit<S: Snapshot>(
         txn.write_size <= old(txn).write_size + per_key_cost(key.0@),
         r is Ok ==> commit_outcome(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, commit_ts,
             *old(txn), *txn, r.unwrap()),
+        r is Err ==> *txn == *old(txn), // [T4c] an error writes nothing (every check precedes the writes)
 {
     let ghost v = reader.reader.snapshot.mvcc_view();
     let ghost kb = key.0@;

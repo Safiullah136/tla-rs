@@ -275,5 +275,9 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   code establishes neither (port-audit §4.82). The second clause adds a case: an acquire of an aborted transaction's
   primary whose rollback record was collapsed (a rollback written unprotected, e.g. by the client's own `Rollback`
   with the lock missing) passes the rollback check. Reachability not established: a stale acquire must be executed
-  after its transaction's decision (a request delayed or retried past the client's commit or rollback).
+  after its transaction's decision (a request delayed or retried past the client's commit or rollback). TiKV's own
+  code expects stale acquires under `allow_lock_with_conflict`: the comment on the prewrite's `for_update_ts`
+  constraint (`actions/prewrite.rs:476-500`) walks through "a stale pessimistic lock request of `T1` ... (maybe
+  because of retrying due to network issue)" acquiring a lock past a newer version while the transaction goes on —
+  the same mechanism, there arriving before the commit; P-1 asks for it after.
 - **P-2** `zip(pessimistic_actions)` drops mutations when the action list is shorter (`commands/mod.rs:188-194`).

@@ -1766,3 +1766,19 @@ Port code unchanged; one wrapper's contract changed, one proof binding added.
 - The certificate of the new case is the pessimistic rollback's then the fence's (`PessimisticRollback{t, k}`,
   `FenceSecondary{t, k}` with the lock gone), both existing ghost actions: the ghost-log layer needs no widened
   `FenceSecondary`. Wired in at the host step.
+
+### 4.86 [T4c-4, T4c-5a] The resolve over pessimistic locks; the optimistic prewrite under the widened view (2026-10-30)
+
+Port code unchanged.
+
+- `commands/resolve_lock.rs`: the gate's clause "no pessimistic lock" (G1) is lifted — the resolve does not branch on
+  the lock's kind; the commit removes a stale pessimistic lock with no record (§4.83), the cleanup rolls one back as a
+  prewrite lock (§4.84). One path becomes live: TiKV skips a pessimistic lock the commit no longer finds
+  (`TxnLockNotFound` on a pessimistic lock: nothing written), which `resolve_outcome_at`'s commit arm now admits; the
+  commit action states that an error writes nothing (every check precedes the writes). `lemma_resolve_chain_segments`
+  and `lemma_resolve_chain_stable_same` take the skip (a stutter, the view unread). The hosts' readiness for a resolve
+  keeps its own "no pessimistic lock in the request" clause until the host step.
+- `actions/prewrite.rs`: the prewrite, its generation variant and `check_for_newer_version` require `view_ok_p`;
+  `check_lock` drops "the lock is not pessimistic" and states that an optimistic prewrite succeeds on a prewrite lock
+  only (its transaction's own pessimistic lock gives `LockTypeNotMatch`, another transaction's `KeyIsLocked`). The
+  pessimistic prewrite (the request's `for_update_ts`, the conversion, the amend) stays outside the gate: T4c-5b.

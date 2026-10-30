@@ -111,15 +111,15 @@ pub proof fn axiom_timestamp_key_model()
 }
 
 /// [T1c] The gate on a resolve (`gate.md` G12): the locks' keys encoded and pairwise distinct; each lock's
-/// transaction a TSO one with a status in the map, a commit status above it; no pessimistic lock (G1); the
-/// snapshot's state well formed; the two store facts per key; the batch's byte counter has room for every lock.
+/// transaction a TSO one with a status in the map, a commit status above it; the snapshot's state well formed; the
+/// two store facts per key; the batch's byte counter has room for every lock. [T4c] A pessimistic lock admitted (G1
+/// lifted: the commit removes a stale one with no record, the cleanup rolls it back as a prewrite lock).
 /// [T3b-2] The gate's per-lock conjuncts (named so that the gate assembles lock by lock; the one-forall form had
 /// become flaky to assemble).
 pub open spec fn resolve_gate_at(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView, j: int) -> bool {
     &&& is_encoded(rl_key(key_locks, j))
     &&& rl_txn(key_locks, j).0 > 0 && statuses.contains_key(rl_txn(key_locks, j))
     &&& (rl_cts(statuses, key_locks, j).0 != 0 ==> rl_txn(key_locks, j).0 < rl_cts(statuses, key_locks, j).0)
-    &&& key_locks[j].1.lock_type != LockType::Pessimistic
     // the cleanup's two store facts, for the locks rolled back
     &&& rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)) // [T3b-5 step 3c (C)] no overlap premise
 }
@@ -131,13 +131,12 @@ pub open spec fn resolve_gate(key_locks: Seq<(Key, Lock)>, statuses: Map<TimeSta
     &&& resolve_keys_cost(key_locks, statuses, key_locks.len() as int) <= usize::MAX
 }
 
-/// [T3b-2] The gate from the stable part's facts (`rl_hosted`, no pessimistic lock) and the two store facts per lock
+/// [T3b-2] The gate from the stable part's facts (`rl_hosted`) and the two store facts per lock
 /// rolled back, assembled lock by lock (the per-lock lemmas; quantified transfers had become flaky).
 pub proof fn lemma_resolve_gate_of(cfg: TCfg, i: int, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, v: MvccView)
     requires
         view_ok(v),
         rl_hosted(cfg, i, key_locks, statuses),
-        forall|j: int| 0 <= j < key_locks.len() ==> (#[trigger] key_locks[j]).1.lock_type != LockType::Pessimistic,
         forall|j: int| 0 <= j < key_locks.len() && rl_cts(statuses, key_locks, j).0 == 0 ==>
             lock_consistent(v, #[trigger] rl_key(key_locks, j)),
         resolve_keys_cost(key_locks, statuses, key_locks.len() as int) <= usize::MAX,
@@ -145,7 +144,6 @@ pub proof fn lemma_resolve_gate_of(cfg: TCfg, i: int, key_locks: Seq<(Key, Lock)
 {
     assert forall|j: int| 0 <= j < key_locks.len() implies #[trigger] resolve_gate_at(key_locks, statuses, v, j) by {
         lemma_rl_hosted_at(cfg, i, key_locks, statuses, j);
-        assert(key_locks[j].1.lock_type != LockType::Pessimistic);
         if rl_cts(statuses, key_locks, j).0 == 0 {
             assert(lock_consistent(v, rl_key(key_locks, j)));
         }
@@ -161,7 +159,6 @@ pub proof fn lemma_resolve_gate_at(key_locks: Seq<(Key, Lock)>, statuses: Map<Ti
         rl_txn(key_locks, j).0 > 0,
         statuses.contains_key(rl_txn(key_locks, j)),
         rl_cts(statuses, key_locks, j).0 != 0 ==> rl_txn(key_locks, j).0 < rl_cts(statuses, key_locks, j).0,
-        key_locks[j].1.lock_type != LockType::Pessimistic,
         rl_cts(statuses, key_locks, j).0 == 0 ==> lock_consistent(v, rl_key(key_locks, j)),
 {
     assert(resolve_gate_at(key_locks, statuses, v, j));
@@ -346,7 +343,9 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                 outs = outs.push(released);
                 assert(rl_key(kl, idx as int) == ck.0@ && rl_txn(kl, idx as int) == current_lock.ts && rl_cts(st, kl, idx as int) == commit_ts);
                 if commit_ts.0 != 0 {
-                    assert(commit_outcome(v, ck.0@, current_lock.ts, commit_ts, txn_before, txn, released));
+                    // [T4c] or the stale pessimistic lock already gone: nothing written
+                    assert(commit_outcome(v, ck.0@, current_lock.ts, commit_ts, txn_before, txn, released)
+                        || (current_lock.lock_type == LockType::Pessimistic && released is None && txn == txn_before));
                 } else {
                     assert(cleanup_outcome(v, ck.0@, current_lock.ts, false, txn_before, txn, released));
                 }

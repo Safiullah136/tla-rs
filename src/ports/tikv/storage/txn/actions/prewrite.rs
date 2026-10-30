@@ -10,7 +10,7 @@ use std::cmp;
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, dec_key, with_ts, lock_of, axiom_with_ts, axiom_lock_bytes_len, short_len, LOCK_BYTES_OVERHEAD, sec_bytes, lemma_sec_bytes_nonneg};
 use crate::ports::tikv::shims::concurrency_manager::{cm_lock_key, cm_lock_slot, slot_max_ts, slot_set, cm_unlock_slot}; // [T3b-2]
-use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, write_matches};
+use crate::ports::tikv::surface::views::{MvccView, view_ok_p, lock_at, write_at, has_version, write_matches};
 use crate::ports::tikv::surface::couple::rolls_back;
 use crate::ports::tikv::surface::host_types::features_enabled;
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result, seek_write_result};
@@ -375,7 +375,7 @@ pub fn prewrite<S: Snapshot>(
     expected_for_update_ts: Option<TimeStamp>,
 ) -> (r: Result<(TimeStamp, OldValue)>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(mutation.spec_key().0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(mutation.spec_key().0@), // [T4c] the widened view
         prewrite_gate(*txn_props, mutation, *secondary_keys, pessimistic_action, expected_for_update_ts, 0),
         old(txn).start_ts == txn_props.start_ts, old(reader).start_ts == txn_props.start_ts,
         txn_props.kind == TransactionKind::Optimistic(true) ==>
@@ -427,7 +427,7 @@ pub fn prewrite_with_generation<S: Snapshot>(
     generation: u64,
 ) -> (r: Result<(TimeStamp, OldValue)>)
     requires
-        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(mutation.spec_key().0@),
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(mutation.spec_key().0@), // [T4c] the widened view
         prewrite_gate(*txn_props, mutation, *secondary_keys, pessimistic_action, expected_for_update_ts, generation),
         old(txn).start_ts == txn_props.start_ts, old(reader).start_ts == txn_props.start_ts,
         // the command skipped the constraint check only over a key range it found empty (`can_skip_constraint_check`)
@@ -897,10 +897,11 @@ impl<'a> PrewriteMutation<'a> {
         requires
             self.txn_props.kind is Optimistic, generation_to_write == 0,
             pessimistic_action == PrewriteRequestPessimisticAction::SkipPessimisticCheck,
-            lock.lock_type != LockType::Pessimistic,
         ensures
             *self == (PrewriteMutation { last_change: self.last_change, ..*old(self) }),
             r is Ok ==> lock.ts == self.txn_props.start_ts && r.unwrap() is Locked,
+            // [T4c] an optimistic prewrite meeting its transaction's pessimistic lock fails (`LockTypeNotMatch`)
+            r is Ok ==> lock.lock_type != LockType::Pessimistic,
             // [T3b-2 C2] a duplicate reports the record's minimum when it is an async-commit one, 0 otherwise
             r is Ok ==> r.unwrap()->Locked_0 == (if lock.use_async_commit { lock.min_commit_ts } else { TimeStamp(0) }),
     {
@@ -1030,7 +1031,7 @@ impl<'a> PrewriteMutation<'a> {
         reader: &mut SnapshotReader<S>,
     ) -> (r: Result<Option<(Write, TimeStamp)>>)
         requires
-            rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(old(self).key.0@),
+            rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(old(self).key.0@),
             old(self).txn_props.kind is Optimistic,
         ensures
             rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
@@ -1059,7 +1060,7 @@ impl<'a> PrewriteMutation<'a> {
         loop
             invariant
                 rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
-                view_ok(v), v == reader.reader.snapshot.mvcc_view(), is_encoded(kb), kb == self.key.0@,
+                view_ok_p(v), v == reader.reader.snapshot.mvcc_view(), is_encoded(kb), kb == self.key.0@,
                 start_ts == self.txn_props.start_ts, self.txn_props.kind is Optimistic,
                 *self == (PrewriteMutation { last_change: self.last_change, ..*old(self) }),
                 seek_ts.0 == u64::MAX,
