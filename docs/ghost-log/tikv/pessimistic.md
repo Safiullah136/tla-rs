@@ -238,8 +238,9 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   rollback command verified and in both hosts, §4.94), H-3f-2 (the acquire: its errors are never the shared-lock
   refusal, three trusted conversion facts by decision, §4.95; the command verified, §4.96; in the sequential host with
   the P-1 premise, §4.97). H-3g (the pessimistic prewrite command verified,
-  §4.98; in the sequential host, §4.99). Remaining: a pessimistic commit in the hosts (`IssueCommit`'s `cp_ok`), the
-  acquire and the pessimistic prewrite in the concurrent host (a transaction frame on the effects), harness scenarios.
+  §4.98; in the sequential host, §4.99). H-3h (the
+  pessimistic ticket issue, §4.100). Remaining: the acquire and the pessimistic prewrite in the concurrent host (a
+  transaction frame on the effects), harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the

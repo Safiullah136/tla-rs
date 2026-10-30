@@ -1510,6 +1510,25 @@ pub open spec fn issue_label(t: int, ts: int) -> TLabel {
         mins_ok: true, not_all_mins: true, ..no_ev() } }
 }
 
+/// [T4c-H3h] The TSO's issue for a pessimistic transaction: the claims of `issue_label`, and `cp_ok` (every key of `t`
+/// prewritten, no pessimistic lock of it standing, the commit timestamp above `t`'s conflict points).
+pub open spec fn issue_label_p(t: int, ts: int) -> TLabel {
+    TLabel { action: Action::IssueCommit { txn: t, ts }, ev: Ev { pending: true, all_locked: true, lower_ok: true, ticket_ok: true,
+        mins_ok: true, not_all_mins: true, cp_ok: true, ..no_ev() } }
+}
+
+/// [T4c-H3h] The TSO's issue by the transaction's kind.
+pub open spec fn issue_label_c(cfg: TCfg, t: int, ts: int) -> TLabel {
+    if cfg.pessimistic.contains(t) { issue_label_p(t, ts) } else { issue_label(t, ts) }
+}
+
+/// [T4c-H3h] A pessimistic transaction's issue premise (the client's, after its prewrite replies): no pessimistic lock
+/// at a key of `t` (every one converted), the commit timestamp above each key's conflict point (the TSO is monotonic and
+/// the client asks for the commit timestamp after its last acquire).
+pub open spec fn pess_issue_ok(cfg: TCfg, log: Seq<Entry>, t: int, ts: int) -> bool {
+    forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> !replay(log).pess.dom().contains(k) && ts > proj_cpt(replay(log), t, k)
+}
+
 /// `Begin{t}`: a fresh transaction (above the clock).
 pub proof fn lemma_env_begin(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int)
     requires store_composed(cfg, log, env, sched), cfg.c.dom().contains(t), t > replay(env).clock,
@@ -1604,6 +1623,35 @@ pub proof fn lemma_env_snapshot(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sch
     lemma_env_segment(cfg, log, env, sched, label);
 }
 
+/// [T4c-H3h] A pessimistic transaction's conversion claim read through the composition: the store's pessimistic marks and
+/// conflict points are the composed state's (one store).
+proof fn lemma_issue_cp_ok(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int, ts: int)
+    requires
+        store_composed(cfg, log, env, sched), pess_issue_ok(cfg, log, t, ts),
+        forall|k: int| #[trigger] cfg.c[t].keys.contains(k) ==> replay(log).locks.dom().contains(k) && replay(log).locks[k] == t,
+    ensures ({
+        let g = global(cfg, run_state(cfg, log, env, sched));
+        forall|k: int| #![trigger cfg.c[t].keys.contains(k)] cfg.c[t].keys.contains(k) ==>
+            !g.pess.dom().contains(k) && ts > crate::protocol::TiKV::model::cpt(g, t, k)
+    }),
+{
+    reveal(store_composed);
+    crate::protocol::TiKV::compose_ext::lemma_final_inv(cfg, run_logs(log, env), sched);
+    lemma_run_state(cfg, log, env, sched);
+    let ds = run_state(cfg, log, env, sched);
+    let g = global(cfg, ds);
+    crate::protocol::TiKV::compose::lemma_global_chars(cfg, ds);
+    assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[0], 0));
+    assert forall|k: int| #![trigger cfg.c[t].keys.contains(k)] cfg.c[t].keys.contains(k) implies
+        !g.pess.dom().contains(k) && ts > crate::protocol::TiKV::model::cpt(g, t, k) by {
+        assert(replay(log).locks.dom().contains(k));
+        assert(crate::protocol::TiKV::compose::hosted(cfg, k) && crate::protocol::TiKV::ghost_log::home_of(cfg, k) == 0);
+        assert(!replay(log).pess.dom().contains(k) && ts > proj_cpt(replay(log), t, k));
+        assert(g.cp.dom().contains((t, k)) == replay(log).cp.dom().contains((t, k)));
+        if replay(log).cp.dom().contains((t, k)) { assert(g.cp[(t, k)] == replay(log).cp[(t, k)]); }
+    }
+}
+
 /// `IssueCommit{t, ts}`: the TSO issues `t`'s commit timestamp once every key of `t` is locked by `t` (the
 /// prewrites took effect), `t` is still pending, and `ts` is above the clock and `t`'s floor.
 pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, t: int, ts: int)
@@ -1612,12 +1660,12 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
         ts > replay(env).clock, begun(env, t), ts >= replay(env).initial_floor[t],
         !replay(env).tickets.dom().contains(t), !replay(env).cancelled.contains(t),
         !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t), !replay(log).pushed.dom().contains(t),
-        !cfg.pessimistic.contains(t), // [T4c] an optimistic transaction (its prewrite's client contract): no conversion claim
+        cfg.pessimistic.contains(t) ==> pess_issue_ok(cfg, log, t, ts), // [T4c-H3h] a pessimistic transaction: its conversion claim
         forall|k: int| cfg.c[t].keys.contains(k) ==> replay(log).locks.dom().contains(k) && #[trigger] replay(log).locks[k] == t,
         // [T3b] the client asks the TSO only after a fallback: none of `t`'s locks is an async one (the classic line)
         forall|k: int| replay(log).locks.dom().contains(k) && replay(log).locks[k] == t ==> !(#[trigger] replay(log).mins.dom().contains(k)),
     ensures ({
-        let env2 = action_seg(cfg, env, issue_label(t, ts));
+        let env2 = action_seg(cfg, env, issue_label_c(cfg, t, ts));
         &&& store_composed(cfg, log, env2, sched.push(1))
         &&& replay(env2).safe_point == replay(env).safe_point // [GC] no host event advances the safe point
         &&& ticketed(env2, t, ts)
@@ -1628,7 +1676,7 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
 {
     lemma_env_cert(cfg, log, env, sched);
     let e = replay(env);
-    let label = issue_label(t, ts);
+    let label = issue_label_c(cfg, t, ts);
     assert(local_guard(cfg, 1, e, label.ev, label.action));
     lemma_action_seg(cfg, 1, env, label);
     lemma_run_state(cfg, log, env, sched);
@@ -1657,6 +1705,14 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
     lemma_run_wf(cfg, log, env, sched);
     assert(!replay(log).decided.dom().contains(t));
     assert(!g.tickets.dom().contains(t));
+    // [T4c-H3h] a pessimistic transaction's conversion claim: the store's pessimistic marks and conflict points are the
+    // composed state's (one store)
+    if cfg.pessimistic.contains(t) {
+        assert forall|k: int| #[trigger] cfg.c[t].keys.contains(k) implies replay(log).locks.dom().contains(k) && replay(log).locks[k] == t by {
+            assert(replay(log).locks[k] == t);
+        }
+        lemma_issue_cp_ok(cfg, log, env, sched, t, ts);
+    }
     assert(ev_ok(cfg, g, label));
     lemma_env_segment(cfg, log, env, sched, label);
 }

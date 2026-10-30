@@ -263,8 +263,13 @@ pub trait Engine: Sized + Send + 'static {
             !replay(old(self).log()).pushed.dom().contains(t@),
             forall|k: int| old(self).cfg().c[t@].keys.contains(k) ==>
                 replay(old(self).log()).locks.dom().contains(k) && #[trigger] replay(old(self).log()).locks[k] == t@,
+            // [T4c-H3h] a pessimistic transaction's conversion claim (the client's, after its prewrite replies)
+            old(self).cfg().pessimistic.contains(t@) ==>
+                crate::ports::tikv::surface::compose_bridge::pess_issue_ok(old(self).cfg(), old(self).log(), t@, ts@),
         ensures
-            self.env() == action_seg(old(self).cfg(), old(self).env(), issue_label(t@, ts@)), self.sched() == old(self).sched().push(1),
+            // [T4c-H3h] the label by the transaction's kind (the classic one for an optimistic transaction)
+            self.env() == action_seg(old(self).cfg(), old(self).env(),
+                crate::ports::tikv::surface::compose_bridge::issue_label_c(old(self).cfg(), t@, ts@)), self.sched() == old(self).sched().push(1),
             self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 

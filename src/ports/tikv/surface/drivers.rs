@@ -955,7 +955,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             assert(!replay(h0).mins.dom().contains(k));
         }
         lemma_env_issue_commit(cfg, log1, env0, sch1, tt, cts.0 as int);
-        assert(env1 == action_seg(cfg, env0, issue_label(tt, cts.0 as int)));
+        assert(env1 == action_seg(cfg, env0, crate::ports::tikv::surface::compose_bridge::issue_label_c(cfg, tt, cts.0 as int)));
         assert(run_ok(e));
         assert(ticketed(env1, tt, cts.0 as int));
         assert(begun(env1, tt));
@@ -1616,6 +1616,41 @@ pub fn drive_acquire<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv
     let WriteResult { to_be_write: batch, .. } = wr;
     let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
     Ok(())
+}
+
+/// [T4c-H3h] The client asks the TSO for `t`'s commit timestamp once its prewrites took effect (every key of `t` locked by
+/// `t`, none an async lock; a pessimistic transaction's conversion claim, `pess_issue_ok`): `IssueCommit{t, ts}` on the
+/// environment's log, by the transaction's kind. The run continues with `t` ticketed at `ts`.
+pub fn drive_issue_commit<E: Engine>(e: &mut E, Ghost(t): Ghost<int>, Ghost(ts): Ghost<int>)
+    requires
+        run_ok(old(e)), old(e).cfg().c.dom().contains(t),
+        ts > replay(old(e).env()).clock, begun(old(e).env(), t), ts >= replay(old(e).env()).initial_floor[t],
+        !replay(old(e).env()).tickets.dom().contains(t), !replay(old(e).env()).cancelled.contains(t),
+        !replay(old(e).log()).commits.dom().contains(t), !replay(old(e).log()).aborted.contains(t),
+        !replay(old(e).log()).pushed.dom().contains(t),
+        old(e).cfg().pessimistic.contains(t) ==> crate::ports::tikv::surface::compose_bridge::pess_issue_ok(old(e).cfg(), old(e).log(), t, ts),
+        forall|k: int| #[trigger] old(e).cfg().c[t].keys.contains(k) ==>
+            replay(old(e).log()).locks.dom().contains(k) && replay(old(e).log()).locks[k] == t,
+        forall|k: int| replay(old(e).log()).locks.dom().contains(k) && replay(old(e).log()).locks[k] == t ==>
+            !(#[trigger] replay(old(e).log()).mins.dom().contains(k)),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.log() == old(e).log(), e.view() == old(e).view(),
+        ticketed(e.env(), t, ts), begun(e.env(), t),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    proof {
+        assert forall|k: int| cfg.c[t].keys.contains(k) implies replay(h0).locks.dom().contains(k) && #[trigger] replay(h0).locks[k] == t by {
+            assert(cfg.c[t].keys.contains(k));
+        }
+    }
+    e.issue_commit(Ghost(t), Ghost(ts));
+    proof {
+        lemma_env_issue_commit(cfg, h0, env0, sch0, t, ts);
+        assert(run_ok(e));
+    }
 }
 
 /// [T4c-H3g] A pessimistic transaction's two-phase prewrite runs on the store: its gate and the fold's premises of the

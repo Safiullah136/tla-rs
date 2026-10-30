@@ -5101,7 +5101,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             !replay(old(cell).e.env()).tickets.dom().contains(t), !replay(old(cell).e.env()).cancelled.contains(t),
             !replay(old(cell).e.log()).commits.dom().contains(t), !replay(old(cell).e.log()).aborted.contains(t),
             !replay(old(cell).e.log()).pushed.dom().contains(t),
-            !old(cell).e.cfg().pessimistic.contains(t), // [T4c] an optimistic transaction (a host premise: its prewrite's client contract)
+            old(cell).e.cfg().pessimistic.contains(t) ==> // [T4c-H3h] a pessimistic transaction's conversion claim (a host premise)
+                crate::ports::tikv::surface::compose_bridge::pess_issue_ok(old(cell).e.cfg(), old(cell).e.log(), t, ts),
             // (the trigger on the key set: with it on `locks[k]` the engine's precondition is not matched, probed)
             forall|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) ==>
                 replay(old(cell).e.log()).locks.dom().contains(k) && replay(old(cell).e.log()).locks[k] == t,
@@ -5110,7 +5111,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 !(#[trigger] replay(old(cell).e.log()).mins.dom().contains(k)),
         ensures
             self.e.pred().inv(*cell),
-            cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(), issue_label(t, ts)),
+            cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(),
+                crate::ports::tikv::surface::compose_bridge::issue_label_c(old(cell).e.cfg(), t, ts)), // [T4c-H3h] by the kind
             cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.cfg() == old(cell).e.cfg(),
             cell.e.toks_id() == old(cell).e.toks_id(),
     {

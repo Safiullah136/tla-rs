@@ -2072,3 +2072,16 @@ Supporting lemmas: the view after the batch (`lemma_lock_batch_p_view`), the sto
 certificate's permutation (`lemma_pp_premises_perm`). The composition (`lemma_pp_log_composed`) admits a step's two
 segments in turn (the fold exports the log after the first, `pp_mid`): the push and the acquire read `begun`.
 Verification: the two module groups 623/0 and 838/0.
+
+### 4.100 [T4c-H3h] A pessimistic transaction's commit timestamp in the hosts (2026-10-30)
+
+Port code unchanged. The TSO's issue (`IssueCommit{t, ts}`) asks a pessimistic transaction for the conversion claim
+`cp_ok`: no pessimistic lock of `t` standing at its keys, and `ts` above each key's conflict point. The issue's label now
+follows the transaction's kind (`issue_label_c`: the classic `issue_label` for an optimistic transaction, `issue_label_p`
+with `cp_ok` for a pessimistic one), in `lemma_env_issue_commit`, the engine's `issue_commit` (a host-trait method:
+ghost only) and the concurrent host's `CHost::env_issue_commit`. For a pessimistic transaction they take
+`pess_issue_ok` (the client's claim after its prewrite replies; the TSO is monotonic and the client asks for the commit
+timestamp after its last acquire), read through the composition by `lemma_issue_cp_ok` (the store's pessimistic marks
+and conflict points are the composed state's). The optimistic transaction's premise of §4.93 becomes this conditional.
+`drive_issue_commit` runs the issue alone in the sequential host, for either kind.
+Verification: the two module groups 623/0 and 840/0.
