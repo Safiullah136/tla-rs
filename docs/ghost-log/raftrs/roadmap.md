@@ -53,7 +53,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
 | A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H2, H4, L1, T1–T2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone; the field part generated from a schema); L3 stopped at a measured ceiling; measured 2026-10-14: M1-full behind a protocol-level contract 223 → 175, templated part inside raft-rs ≈2,290 lines (T3 pending), reasoning part unchanged; H3 done 2026-10-14 (the storage's `hist` gone: the view reads compacted positions from the replay; H holds in full, 5 ghost fields); left: T3–T5, L2–L3, the controlled change | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
 | A15 | raft-rs as an instance of the contract framework (`../theory/contract-framework.md`): one core for the framework's `Model`/`Segment`/`Close`/`LogInv` and A14's `LogProtocol`, with Raft and the toy service as its two instances; the port's proof unchanged | **Done 2026-10-14** (`9d6ebb49`; the docs step in the main checkout): the core carries the framework's `enabled`/`valid` and swap module; the toy service verifies on it (35 items, five negative controls rejected); the port is the other instance with no change | Audit in §3 A15: what maps directly, what the framework lacks (marks, composition), what Raft lacks (`Valid`, `Exchange`, `Tau`) |
-| A18 | The run theorem: the composition's fold-level premises (`sched_ok`, `causal`) derived from per-call contracts, for every case | **Planned 2026-10-30**, branch `run-theorem` (§3 A18) | — |
+| A18 | The run theorem: the composition's fold-level premises (`sched_ok`, `causal`) derived from per-call contracts, for every case | **In progress since 2026-10-30**, branch `run-theorem` (§3 A18): A18-1 (library) and A18-2 (smoltcp) done | library 17 items; TCP compose 18, smoltcp socket 221, 0 errors |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -1696,8 +1696,10 @@ implementations have no global clock: each node reads its own `Instant`, whose o
 distributed results of those two cases hold only for runs whose clocks agree with the causal order.
 
 **Goal.** Replace the fold-level premises by per-call contracts, and prove the rest. A run is described by
-the nodes' logs and, for every closed segment, the real time at which its opening record was made (its
-*stamp*, a ghost value no node reads). What stays trusted is a statement about one call or one packet:
+the nodes' logs, taken at call boundaries (a call in progress counts to its end), and, for every closed
+segment, the real time at which the call that made its opening record began (its *stamp*, a ghost value
+no node reads). That call starts after the packet the segment consumes arrived and before any packet the
+segment emits leaves, whatever order the call gives the emission and the ghost records. What stays trusted is a statement about one call or one packet:
 - **C1, one segment at a time.** Along one node's log the stamps do not decrease.
 - **C2, the network.** Every packet a segment consumes was emitted, addressed to the consumer, by a closed
   segment of some node whose stamp is smaller: no forgery, no misrouting, delivery after sending. Loss,
@@ -1710,8 +1712,9 @@ the nodes' logs and, for every closed segment, the real time at which its openin
 `theorem_run`: certified logs and a run with C1–C2 (C3–C4 where used) have a schedule that runs every
 closed segment exactly once, with `sched_ok` and `causal`; `theorem_compose` then gives the behavior. The
 schedule is the stamps' order, merged node by node (ties to the smaller node id). One implementation
-obligation appears: for C2 to hold at every cut of a run, a packet may leave only after the segment that
-records it has closed. Each case states how its code meets it, or proves it.
+obligation appears: for C2 to hold at every call boundary, the segment that records a packet must be
+closed by the end of the call that sends the packet. A node that crashes between the send and the
+record leaves that packet unexplained. Each case states how its code meets this.
 
 **Steps.**
 1. **A18-1, the library** (`src/protocol/ghost_log_run.rs`). `RunProtocol: ComposeProtocol` (the packet a
@@ -1739,6 +1742,21 @@ records it has closed. Each case states how its code meets it, or proves it.
    `ValidSchedule` paragraph for the user.
 
 **Gates.** After A18-2, A18-3, A18-4 and A18-6 (whole crate, default rlimit, empty trigger-note table).
+
+**Progress.**
+- *A18-1 done (2026-10-30, `7b703d98`).* `src/protocol/ghost_log_run.rs`: `RunProtocol`, `run_ok`, the
+  stamps' schedule (`pick`, `merge`: at every step the node whose next segment began first, ties to the
+  smaller id), `theorem_run`. Causality is proved step by step: the prefix before a step is a schedule the
+  composition theorem accepts (`lemma_admitted_at`), and a consumed packet's sender segment ran earlier
+  because the stamps would otherwise have picked it first. 17 items, 0 errors, no trigger notes.
+- *A18-2 done (2026-10-30).* smoltcp: the two-endpoint model has no global clock (`dist.rs`: an
+  endpoint's step carries its own reading; `stream.rs` and `compose.rs` follow, one model step per
+  segment); `TcpP: RunProtocol` with "each endpoint opens once" as the scope (`opens_once`);
+  `theorem_run_streams` and the port's `theorem_port_run` (two coupled sockets and `run_ok` give S1–S3
+  both ways; `net_contract` is now derived). `dispatch_send` appends its segment right after `emit`
+  returns `Ok` (on `Err` the log must stay as it was), so the call-boundary reading is the one that
+  holds; a crash between the two lines is outside, as any crash is for smoltcp. TCP compose 18 items,
+  smoltcp socket 221 items, 0 errors, no trigger notes.
 
 **End state.** Every case's distributed theorem holds for every run that meets C1–C2 (and C3–C4 where its
 statement uses time), with no premise over the whole fold. What is still trusted: C1, C2, C3, C4 where

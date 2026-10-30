@@ -87,6 +87,10 @@ branch `smoltcp` is kept. Still open:
 - an audit surface like the other cases';
 - the witness re-run on upstream's new `master` (`findings.md` §4).
 
+**A18-2 (2026-10-30, branch `run-theorem`).** The composition's schedule-level premise (`net_contract`)
+is derived from per-call and per-packet contracts by the library's run theorem; the two-endpoint model
+has no global clock any more (`coupling.md` §10, `spec.md` §4).
+
 ## 2. What the first cut established, and what is kept
 
 **Established.**

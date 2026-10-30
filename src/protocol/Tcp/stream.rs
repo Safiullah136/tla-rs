@@ -158,11 +158,11 @@ proof fn lemma_data_in(x: Endpoint, y: Endpoint, seg: Segment, lo: nat, hi: nat,
 }
 
 /// The step of endpoint `p` keeps the direction from the unchanged endpoint `x` to `p`.
-proof fn lemma_dir_receiver(c: Config, s: DState, s2: DState, p: nat, step: Step, recv: Option<Packet>,
+proof fn lemma_dir_receiver(c: Config, s: DState, s2: DState, p: nat, now: nat, step: Step, recv: Option<Packet>,
     sent: Option<Packet>)
     requires
         dinv(s),
-        next(c, s, s2, DStep::Ep { p, step, recv, sent }),
+        next(c, s, s2, DStep::Ep { p, now, step, recv, sent }),
     ensures
         dir_ok(s.eps[other(p) as int], s2.eps[p as int]),
 {
@@ -173,7 +173,7 @@ proof fn lemma_dir_receiver(c: Config, s: DState, s2: DState, p: nat, step: Step
         assert(rcv_point(y) == 1);
         return;
     }
-    lemma_grows(c, s.now, y, y2, seg_of(recv), seg_of(sent), step);
+    lemma_grows(c, now, y, y2, seg_of(recv), seg_of(sent), step);
     match step {
         Step::DataIn { lo, hi, nxt } => {
             let pk = recv.unwrap();
@@ -192,11 +192,11 @@ proof fn lemma_dir_receiver(c: Config, s: DState, s2: DState, p: nat, step: Step
 }
 
 /// The step of endpoint `p` keeps the direction from `p` to the unchanged endpoint `y`.
-proof fn lemma_dir_sender(c: Config, s: DState, s2: DState, p: nat, step: Step, recv: Option<Packet>,
+proof fn lemma_dir_sender(c: Config, s: DState, s2: DState, p: nat, now: nat, step: Step, recv: Option<Packet>,
     sent: Option<Packet>)
     requires
         dinv(s),
-        next(c, s, s2, DStep::Ep { p, step, recv, sent }),
+        next(c, s, s2, DStep::Ep { p, now, step, recv, sent }),
     ensures
         dir_ok(s2.eps[p as int], s.eps[other(p) as int]),
 {
@@ -206,7 +206,7 @@ proof fn lemma_dir_sender(c: Config, s: DState, s2: DState, p: nat, step: Step, 
     if opens(step) {
         return;
     }
-    lemma_grows(c, s.now, x, x2, seg_of(recv), seg_of(sent), step);
+    lemma_grows(c, now, x, x2, seg_of(recv), seg_of(sent), step);
     if step == Step::AckIn {
         let pk = recv.unwrap();
         assert(s.net.contains(pk));
@@ -217,11 +217,11 @@ proof fn lemma_dir_sender(c: Config, s: DState, s2: DState, p: nat, step: Step, 
     };
 }
 
-proof fn lemma_ep(c: Config, s: DState, s2: DState, p: nat, step: Step, recv: Option<Packet>,
+proof fn lemma_ep(c: Config, s: DState, s2: DState, p: nat, now: nat, step: Step, recv: Option<Packet>,
     sent: Option<Packet>)
     requires
         dinv(s),
-        next(c, s, s2, DStep::Ep { p, step, recv, sent }),
+        next(c, s, s2, DStep::Ep { p, now, step, recv, sent }),
     ensures
         ep_ok(s2.eps[p as int]),
 {
@@ -230,23 +230,23 @@ proof fn lemma_ep(c: Config, s: DState, s2: DState, p: nat, step: Step, recv: Op
     if opens(step) {
         lemma_fresh(e.incarnation + 1, e2.open);
     } else {
-        lemma_step_inv(c, s.now, e, e2, seg_of(recv), seg_of(sent), step);
-        lemma_grows(c, s.now, e, e2, seg_of(recv), seg_of(sent), step);
+        lemma_step_inv(c, now, e, e2, seg_of(recv), seg_of(sent), step);
+        lemma_grows(c, now, e, e2, seg_of(recv), seg_of(sent), step);
     }
 }
 
-proof fn lemma_packets(c: Config, s: DState, s2: DState, p: nat, step: Step, recv: Option<Packet>,
+proof fn lemma_packets(c: Config, s: DState, s2: DState, p: nat, now: nat, step: Step, recv: Option<Packet>,
     sent: Option<Packet>)
     requires
         dinv(s),
-        next(c, s, s2, DStep::Ep { p, step, recv, sent }),
+        next(c, s, s2, DStep::Ep { p, now, step, recv, sent }),
     ensures
         forall|pk: Packet| #[trigger] s2.net.contains(pk) ==> pk.src < 2 && pkt_ok(s2.eps[pk.src as int], pk.seg),
 {
     let e = s.eps[p as int];
     let e2 = s2.eps[p as int];
     if !opens(step) {
-        lemma_grows(c, s.now, e, e2, seg_of(recv), seg_of(sent), step);
+        lemma_grows(c, now, e, e2, seg_of(recv), seg_of(sent), step);
     }
     assert forall|pk: Packet| #[trigger] s2.net.contains(pk) implies pk.src < 2 && pkt_ok(s2.eps[pk.src as int], pk.seg) by {
         if sent == Some(pk) {
@@ -278,13 +278,12 @@ pub proof fn lemma_next(c: Config, s: DState, s2: DState, ds: DStep)
         dinv(s2),
 {
     match ds {
-        DStep::Tick { t } => {},
-        DStep::Ep { p, step, recv, sent } => {
+        DStep::Ep { p, now, step, recv, sent } => {
             let q = other(p);
-            lemma_ep(c, s, s2, p, step, recv, sent);
-            lemma_dir_receiver(c, s, s2, p, step, recv, sent);
-            lemma_dir_sender(c, s, s2, p, step, recv, sent);
-            lemma_packets(c, s, s2, p, step, recv, sent);
+            lemma_ep(c, s, s2, p, now, step, recv, sent);
+            lemma_dir_receiver(c, s, s2, p, now, step, recv, sent);
+            lemma_dir_sender(c, s, s2, p, now, step, recv, sent);
+            lemma_packets(c, s, s2, p, now, step, recv, sent);
             assert(s2.eps[q as int] == s.eps[q as int]);
             if p == 0 {
                 assert(dir_ok(s2.eps[1], s2.eps[0]));

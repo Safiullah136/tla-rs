@@ -1,7 +1,12 @@
 //! [A18-1] The run theorem, for any protocol: a run of N nodes, described by their certified logs and by
-//! the real time at which each closed segment began (its *stamp*, a ghost value no node reads), has a
-//! schedule that runs every closed segment exactly once and meets `sched_ok` and `causal`, so
-//! `theorem_compose` applies to it (docs/ghost-log/raftrs/roadmap.md §3 A18).
+//! a real time for each closed segment (its *stamp*, a ghost value no node reads), has a schedule that
+//! runs every closed segment exactly once and meets `sched_ok` and `causal`, so `theorem_compose`
+//! applies to it (docs/ghost-log/raftrs/roadmap.md §3 A18).
+//!
+//! A segment's stamp is the real time at which the call that made its opening record began. That call
+//! starts after the packet the segment consumes arrived (the packet is its input) and before any packet
+//! the segment emits leaves, whichever order the call's code gives the emission and the ghost records.
+//! The logs are taken at call boundaries: a call in progress is counted to its end.
 //!
 //! What stays trusted is a statement about one node or one packet (`run_ok`):
 //! - C1, one segment at a time: along one node's log the stamps do not decrease;
@@ -71,8 +76,8 @@ pub trait RunProtocol: ComposeProtocol {
 // The run
 // ---------------------------------------------------------------
 
-/// A run as the trusted contracts describe it: `stamp[i][k]` is the real time at which segment `k` of
-/// node `i` began.
+/// A run as the trusted contracts describe it: `stamp[i][k]` is the real time at which the call that
+/// opened segment `k` of node `i` began.
 pub open spec fn run_ok<Q: RunProtocol>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, stamp: Seq<Seq<int>>) -> bool {
     &&& stamp.len() == Q::n(cfg)
     &&& forall|i: int| 0 <= i < Q::n(cfg) ==> (#[trigger] stamp[i]).len() == nsegs::<Q>(logs[i])

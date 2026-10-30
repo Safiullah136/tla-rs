@@ -132,7 +132,10 @@ correct endpoint for the theorems, each is scoped):
 **Scope of the theorems.**
 - **R1–R4** hold for any sequence of incoming segments, with no network premise.
 - **S1–S3** hold on `dist.rs`: two endpoints, each opening once, over a network that loses, duplicates
-  and reorders but delivers only emitted segments.
+  and reorders but delivers only emitted segments. Since A18-2 (2026-10-30) the model has no global
+  clock: an endpoint's step carries its own reading, which its actions compare only with its own earlier
+  readings (TIME-WAIT), so S1–S3 need no relation between the two endpoints' clocks. S4 (N0c) will
+  relate the readings to real time.
 
 The proof carries one invariant, `stream.rs::dinv`, with three parts:
 - every segment in flight is either a keep-alive inside acknowledged space or carries its sender's own

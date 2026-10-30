@@ -2826,9 +2826,10 @@ fn log_push(gh: &mut SocketGhost, Ghost(r): Ghost<Rec>)
 }
 
 /// [N4, N10-4] The network contract (NG-host, NG-net), over the two sockets' logs and a schedule of their
-/// segments (the library's): every entry names a socket with a segment left to run, the clock never goes
-/// back, a segment received is in the network from the other socket, each socket opens once (one
-/// connection; S4 is N0c's), and the schedule runs every segment of both logs.
+/// segments (the library's): every entry names a socket with a segment left to run, a segment received
+/// is in the network from the other socket, each socket opens once (one connection; S4 is N0c's), and the
+/// schedule runs every segment of both logs. Since A18-2 it is a consequence of the run's per-packet
+/// contracts (`theorem_port_run`).
 pub open spec fn net_contract(logs: Seq<Seq<Entry>>, sched: Seq<int>) -> bool {
     &&& sched_ok(logs, sched)
     &&& causal(tcp_cfg(), logs, sched)
@@ -2855,6 +2856,25 @@ pub proof fn theorem_port_compose<'x, 'y>(a: Socket<'x>, b: Socket<'y>, sched: S
     assert(ds_at(tcp_cfg(), logs, sched, k).eps[1] == b.ep());
     theorem_compose_streams(tcp_cfg(), logs, sched, k, 0);
     theorem_compose_streams(tcp_cfg(), logs, sched, k, 1);
+}
+
+/// [A18-2] `theorem_port_run`: two smoltcp sockets whose run meets the per-packet contracts of
+/// `ghost_log_run::run_ok` satisfy S1–S3 in both directions. The contracts: each socket runs one segment
+/// at a time (C1); every segment one socket consumed, the other emitted in a segment that began earlier
+/// (C2: the network delivers only what was sent, to the other socket, after it was sent, and the two
+/// sockets read it alike, `lemma_view_agree`); each socket opens once. No premise over the whole schedule
+/// is left: the schedule is the library's `theorem_run`, and `net_contract` follows.
+pub proof fn theorem_port_run<'x, 'y>(a: Socket<'x>, b: Socket<'y>, stamp: Seq<Seq<int>>)
+    requires a.coupled(), b.coupled(),
+        crate::protocol::ghost_log_run::run_ok::<crate::protocol::Tcp::ghost_log::TcpP>(tcp_cfg(), seq![a.ghost_log(), b.ghost_log()], stamp),
+    ensures streams_ok(a.ep(), b.ep()), streams_ok(b.ep(), a.ep()),
+{
+    let logs = seq![a.ghost_log(), b.ghost_log()];
+    assert(log_inv(tcp_cfg(), logs[0]) && log_inv(tcp_cfg(), logs[1]));
+    assert(certs_ok(tcp_cfg(), logs));
+    let sched = crate::protocol::Tcp::compose::theorem_run_streams(tcp_cfg(), logs, stamp);
+    assert(net_contract(logs, sched));
+    theorem_port_compose(a, b, sched);
 }
 
 /// [N4] When the network contract's "same view" holds: the segment `a` emits reads the same at `b`

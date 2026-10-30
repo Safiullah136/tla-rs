@@ -645,3 +645,29 @@ that the network delivered to a socket's `process` a packet the other socket's i
 scale). Gate unchanged: the closure APIs `send(f)` / `recv(f)` stay outside.
 
 The result: 515 items verified (port and TCP spec), 0 errors, no `assume`.
+
+## 10. A18-2: the run theorem (2026-10-30)
+
+`net_contract` was a premise over the whole schedule. The library's run theorem
+(`protocol/ghost_log_run.rs`, `../raftrs/roadmap.md` §3 A18) derives it from contracts about one call or
+one packet, and the port's top theorem is now `theorem_port_run`:
+
+```
+a.coupled() ∧ b.coupled() ∧ run_ok(logs, stamp)  ⇒  S1–S3 both ways
+```
+
+`run_ok` asks, for a stamp per segment (the real time at which the call that opened it began):
+- **C1.** Along one socket's log the stamps do not decrease: a socket runs one call at a time.
+- **C2.** Every segment a socket consumed, the other socket emitted in a segment whose stamp is smaller:
+  the network delivers only what was sent, to the other socket, after it was sent, and the two sockets
+  read it alike (`lemma_view_agree`'s premises).
+- **Scope.** Each socket opens once (`opens_once`); several incarnations are S4's.
+
+The model change this needed: `dist.rs` has no global clock any more. The old model moved one shared
+clock to each segment's reading, so the schedule had to keep both sockets' readings in order, which two
+machines' clocks need not do. No S1–S3 clause compares the two endpoints' times.
+
+**The order inside `dispatch_send`.** `emit` runs first and the segment's records are appended after it
+returns `Ok`: on `Err` the log must stay as it was. The stamp is the call's start, before the emission, so
+C2 holds for logs taken at call boundaries. A socket that crashes between `emit` and the append leaves
+its last segment unexplained, which is outside the theorem, as every crash is for smoltcp.
