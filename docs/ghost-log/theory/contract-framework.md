@@ -503,6 +503,53 @@ If new external observations are allowed while the tail is open, provide an addi
 
 For multiple nodes, message provenance, identity, and causal scheduling must further compose their closed interpretations into a valid system execution. Each node satisfying its closure contract does not automatically establish network composition.
 
+### 5.4 From a run to a schedule (A18, 2026-10-30)
+
+The shared composition theorem (`theorem_compose`) takes the node certificates and a schedule of their
+segments, with two premises over the whole schedule: every step names a node with a segment left
+(`sched_ok`), and every step is admitted by the state it runs from (`causal`; in most cases, the packet
+the segment consumes is in the model's network). Nothing in the theorem says that a real run has such a
+schedule. `ghost_log_run::theorem_run` derives both premises from contracts about one call or one packet.
+
+A run is described by the nodes' logs, taken at call boundaries (a call in progress counts to its end),
+and by a *stamp* for each closed segment: the real time at which the call that opened the segment began.
+That call starts after the packet the segment consumes has arrived, and before any packet the segment
+emits leaves. The trusted contracts (`run_ok`) are:
+
+- **C1, one segment at a time.** Along one node's log the stamps do not decrease.
+- **C2, the network.** Every packet a segment consumes was emitted, to that node, by a closed segment of
+  some node whose stamp is smaller: no forgery, no misrouting, delivery after sending. Loss, duplication
+  and reordering stay allowed.
+- **The case's scope** (`node_scope`), a condition on one node's own log; for example TCP's single open
+  per endpoint, or Kademlia's `timely` (a packet consumed within Δ of its sending).
+
+The schedule is the stamps' order, merged node by node with ties to the smaller node id. It runs every
+closed segment exactly once. A packet a segment consumes was emitted at an earlier step, because the
+stamps would otherwise have chosen the emitting segment first. A protocol supplies `RunProtocol`: the
+packet a segment consumes, the packets it emits, membership in the model's network, and three lemmas (an
+emitted packet is in the network after its step; the network keeps its packets; a segment whose packet is
+in the network, of a node within the scope, is admitted). This needs a grow-only network, which Raft,
+RaftOR, Kademlia and the TCP model have. A network that consumes its messages needs its own argument over
+the stamps' schedule (`stamp_sched`, `lemma_stamp_sched`); Timely's progress queues have one
+(`Timely/run.rs`: the fold's queues are the updates sent and not yet received).
+
+C2 asks one thing of the implementation: the segment that records a packet must be closed by the end of
+the call that sends it; a node that crashes between the send and the record leaves that packet
+unexplained. How each case meets it:
+
+| Case | Why a sent packet's segment is closed |
+|---|---|
+| raft-rs | messages leave after `ready()` hands them out in a closed certificate, and the host persists the Ready before it sends (B23, B45); a crash truncates the log to the persisted certificate, which still holds every sent message's `Send` |
+| Mako | the shell sends a reply's messages after the call that recorded them returns |
+| Kademlia | the `SendRequest` segment closes at the poll that builds the request; the handler encodes it later (KG20) |
+| OpenRaft | a sent message is raw-recorded when it leaves; a held reply after the settle that releases its ticket; F-O1's message is the known exception (finding row 3) |
+| smoltcp | `dispatch_send` appends the segment right after `emit` returns `Ok` (on `Err` the log must not change), within the same call; a crash between the two lines is outside |
+| Timely | progress updates under `fifo_ok`; the operators' and the parent's contracts (G5, G16, the capability pool) stay premises over the run's schedule |
+
+What remains trusted after the run theorem is C1, C2, each case's scope and, for Timely, the interface
+contracts. These are statements about one call, one packet or one component boundary, not about a whole
+schedule.
+
 ## 6. Three examples under one spec
 
 This section uses a design example to explain the contracts’ division of work, retaining request identity, partial compaction, and storage versions. The verified `contract-example` implements a simplified instance; §8 lists the differences. Not every detail in this section is covered by that experiment’s verification.

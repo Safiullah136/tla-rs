@@ -311,6 +311,7 @@ inductive proofs.
 | Segment exchange and deferred recording | [ghost_log_defer](../../src/protocol/ghost_log_defer.rs) |
 | Tickets for unfinished actions and a bridge to a serial explanation | [ghost_log_tickets](../../src/protocol/ghost_log_tickets.rs), [ghost_log_tickets_bridge](../../src/protocol/ghost_log_tickets_bridge.rs) |
 | Composing node certificates under a causal schedule | [ghost_log_compose](../../src/protocol/ghost_log_compose.rs) |
+| Building that schedule from a run: per-call and per-packet contracts instead of schedule premises | [ghost_log_run](../../src/protocol/ghost_log_run.rs) |
 
 The library supplies common contracts; each instance establishes their premises for its protocol and
 execution. Templates do not eliminate the reasoning about what an action means. When something is
@@ -370,9 +371,15 @@ function contracts.
 
 **Distributed composition.** The local `theorem_log_refines` produces a spec execution for a closed log.
 The shared `theorem_compose` additionally requires node certificates, a valid schedule, and message
-causality. Explain how actual I/O establishes those premises and which parts remain network or host
-assumptions. A theorem conditional on `causal` does not itself prove that the running system satisfies
-that condition.
+causality over the whole schedule. A theorem conditional on `causal` does not itself prove that the
+running system satisfies that condition, so do not leave those two as premises: instantiate `RunProtocol`
+and use `theorem_run` ([ghost_log_run](../../src/protocol/ghost_log_run.rs)), whose premises are about one
+call or one packet (C1: a node runs one segment at a time; C2: every consumed packet was emitted to the
+node by a closed segment that began earlier; a node-local scope). State how your code meets C2 (the
+segment that records a sent packet is closed by the end of the call that sends it) and which parts remain
+network or host assumptions. A network that consumes its messages (FIFO queues, pools) needs its own
+argument over the stamps' schedule (`stamp_sched`), as Timely's `run.rs` gives for its progress queues.
+The [contract framework §5.4](theory/contract-framework.md) lists how each case meets C2.
 
 See raft-rs's [bindings](../../src/ports/raftrs/surface/bindings.rs),
 [composition bridge](../../src/ports/raftrs/compose_bridge.rs), and

@@ -90,6 +90,7 @@ segment validity alone does not prove distributed safety or liveness.
 | Persistence certificates | [ghost_log_certs.rs](../../src/protocol/ghost_log_certs.rs) |
 | Deferred recording and interleaved actions | [ghost_log_defer.rs](../../src/protocol/ghost_log_defer.rs), [ghost_log_tickets.rs](../../src/protocol/ghost_log_tickets.rs), [ticket bridge](../../src/protocol/ghost_log_tickets_bridge.rs) |
 | Distributed composition, including environment steps | [ghost_log_compose.rs](../../src/protocol/ghost_log_compose.rs) |
+| The schedule built from a run, so that composition rests on per-call and per-packet contracts (A18) | [ghost_log_run.rs](../../src/protocol/ghost_log_run.rs) |
 
 Protocol instances live under [Raft](../../src/protocol/Raft/), [RaftOR](../../src/protocol/RaftOR/),
 [Kademlia](../../src/protocol/Kademlia/), [Timely](../../src/protocol/Timely/), and [TCP](../../src/protocol/Tcp/). They supply event
