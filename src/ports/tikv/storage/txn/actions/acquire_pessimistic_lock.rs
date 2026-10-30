@@ -38,6 +38,8 @@ use crate::ports::tikv::storage::{
 
 verus! { // [port, T4b] the acquire of one key, with its specification (`acquire_step`)
 
+broadcast use crate::ports::tikv::storage::mvcc::group_error_not_shrink; // [T4c-H3f]
+
 /// [T4b] The acquire of one key on the batch: nothing written (an error; the transaction's own pessimistic lock at a
 /// `for_update_ts` as large; `lock_only_if_exists` on a missing value), or one `PessimisticLock` entry for the key with
 /// the request's primary, start, TTL and minimum, at a `for_update_ts` `acquire_facts` holds of; [T4b-3c] with the
@@ -107,6 +109,7 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
         buffer_frame(*old(txn), *txn), txn.write_size == old(txn).write_size,
         acquire_step(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, primary@, lock_ttl, for_update_ts,
             min_commit_ts, allow_lock_with_conflict, old(txn).modifies@, txn.modifies@, r),
+        r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f] never the shared-lock refusal
 {
     fail_point!("acquire_pessimistic_lock", |err| Err(
         crate::ports::tikv::storage::mvcc::txn::make_txn_error(err, &key, reader.start_ts).into()
@@ -412,10 +415,11 @@ fn load_old_value<S: Snapshot>(
     for_update_ts: TimeStamp,
     prev_write_loaded: bool,
     prev_write: Option<Write>,
-) -> MvccResult<OldValue>
+) -> (r: MvccResult<OldValue>)
     ensures // [port, T4b] a read: the reader's state as it was
         rwf(old(reader).reader) ==> rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot,
         reader.start_ts == old(reader).start_ts,
+        r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
 {
     if !need_old_value {
         return Ok(OldValue::Unspecified);
@@ -455,6 +459,7 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
         buffer_frame(*old(txn), *txn), txn.write_size == old(txn).write_size,
         acquire_step(old(reader).reader.snapshot.mvcc_view(), key.0@, old(reader).start_ts, primary@, lock_ttl, for_update_ts,
             min_commit_ts, allow_lock_with_conflict, old(txn).modifies@, txn.modifies@, r),
+        r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
 {
     if lock.ts != reader.start_ts {
         return Err(ErrorInner::KeyIsLocked(lock.into_lock_info(key.into_raw()?)).into());
@@ -628,7 +633,8 @@ fn handle_existing_shared_lock<S: Snapshot>(
 /// Forwarded: the verifier has no `format!` (as the prewrite's `update_max_ts_prewrite`).
 #[verifier::external_body]
 fn update_max_ts_acquire(cm: &crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager, start_ts: TimeStamp,
-    for_update_ts: TimeStamp) -> MvccResult<()>
+    for_update_ts: TimeStamp) -> (r: MvccResult<()>)
+    ensures r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f] the manager's `InvalidMaxTsUpdate`
 {
     cm.update_max_ts(for_update_ts, || format!("pessimistic_lock-{}-{}", start_ts, for_update_ts))?;
     Ok(())
@@ -675,7 +681,9 @@ impl ConflictInfo {
         start_ts: TimeStamp,
         primary: Vec<u8>,
         key: Vec<u8>,
-    ) -> MvccError {
+    ) -> (r: MvccError)
+        ensures crate::ports::tikv::storage::mvcc::not_shrink(r), // [T4c-H3f] a write conflict
+    {
         ErrorInner::WriteConflict {
             start_ts,
             conflict_start_ts: self.conflict_start_ts,

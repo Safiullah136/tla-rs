@@ -71,16 +71,19 @@ storage/kv/stats.rs:mut_cf_statistics                      external_body  the co
 # -- storage/mvcc/mod.rs --
 storage/mvcc/mod.rs:error_from                             uninterp       what a conversion into the MVCC `Error` yields (the subject of the axiom below)
 storage/mvcc/mod.rs:axiom_error_from_inner                 admit          converting an `ErrorInner` boxes it
+storage/mvcc/mod.rs:axiom_error_from_kv                 admit          [T4c-H3f] converting a kv error yields `Kv`, never `NotInShrinkMode` (the `From` impl)
+storage/mvcc/mod.rs:axiom_error_from_codec              admit          [T4c-H3f] converting a codec error yields `Codec`, never `NotInShrinkMode` (the `From` impl)
+storage/mvcc/mod.rs:axiom_error_from_txn_types          admit          [T4c-H3f] converting a txn_types error yields `Io` / `Codec` / its own variant, never `NotInShrinkMode` (the `From` impl)
 storage/mvcc/mod.rs:from                                   assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
 
 # -- storage/mvcc/reader/reader.rs --
 storage/mvcc/reader/reader.rs:key_exist                    external_body  not on the slice's paths
-storage/mvcc/reader/reader.rs:get*2                        external_body  the value readers (the point getter reads values; not on the slice's write paths); [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value)
-storage/mvcc/reader/reader.rs:load_data*2                  external_body  not on the slice's paths; [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value)
-storage/mvcc/reader/reader.rs:get_old_value                external_body  old values are not requested under the gate (`extra_op = Noop`); [T4b] a read leaves the reader's state as it was
+storage/mvcc/reader/reader.rs:get*2                        external_body  the value readers (the point getter reads values; not on the slice's write paths); [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value); [T4c-H3f] the snapshot reader's: its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/mvcc/reader/reader.rs:load_data*2                  external_body  not on the slice's paths; [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value); [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/mvcc/reader/reader.rs:get_old_value                external_body  old values are not requested under the gate (`extra_op = Noop`); [T4b] a read leaves the reader's state as it was; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
 storage/mvcc/reader/reader.rs:take_statistics              external_body  `mem::take` of the counters; the reader is otherwise unchanged
 storage/mvcc/reader/reader.rs:get_value                    external_body  not on the slice's paths
-storage/mvcc/reader/reader.rs:load_in_memory_pessimistic_lock external_body  RL1 (`gate.md`): the peer's in-memory pessimistic-lock table holds nothing under the gate, so a successful lookup finds no lock
+storage/mvcc/reader/reader.rs:load_in_memory_pessimistic_lock external_body  RL1 (`gate.md`): the peer's in-memory pessimistic-lock table holds nothing under the gate, so a successful lookup finds no lock; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
 storage/mvcc/reader/reader.rs:create_data_cursor           external_body  the data cursor is not built by a point reader (`scan_mode` None)
 storage/mvcc/reader/reader.rs:create_lock_cursor_if_not_exist external_body  the lock cursor is not built by a point reader
 
@@ -219,8 +222,8 @@ txn_types/write.rs:protected_marker_vec                    external_body  the pr
 txn_types/write.rs:is_protected                            external_body  the marker compare (a closure over the constant): `protected_ref` (T1c)
 
 # -- T-slice, the prewrite action (2026-10-20) --
-storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept
-storage/txn/actions/acquire_pessimistic_lock.rs:update_max_ts_acquire  external_body  [T4b] `cm.update_max_ts(for_update_ts, || format!(..))`: `max_ts` bumped to the lock's `for_update_ts`; the closure is the diagnostic label (no `format!` in the verifier)
+storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/txn/actions/acquire_pessimistic_lock.rs:update_max_ts_acquire  external_body  [T4b] `cm.update_max_ts(for_update_ts, || format!(..))`: `max_ts` bumped to the lock's `for_update_ts`; the closure is the diagnostic label (no `format!` in the verifier); [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
 storage/txn/actions/acquire_pessimistic_lock.rs:primary_to_vec  external_body  [T4b] `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
 storage/txn/actions/acquire_pessimistic_lock.rs:primary_box  external_body  [T4b] `primary.into()`: the primary's bytes boxed (vstd has no `From<&[u8]> for Box<[u8]>` spec)
 storage/txn/actions/acquire_pessimistic_lock.rs:last_change_ts_enabled  external_body  [T4b] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1)

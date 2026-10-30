@@ -1952,3 +1952,28 @@ reads.
 `lemma_async_step_none` (the async prewrite chain, untouched) failed once in a module run and passed alone: its closing
 invariant is now asserted conjunct by conjunct.
 Verification: the two module groups 615/0 and 816/0 (the command module joins the second).
+
+### 4.95 [T4c-H3f-2a] The acquire's errors are never the shared-lock refusal (2026-10-30)
+
+Port code unchanged; specifications and three trusted facts added (user decision, 2026-10-30).
+
+Why. The acquire command (`commands/acquire_pessimistic_lock.rs`) matches the action's error: on `NotInShrinkMode` (the
+action's refusal over a key holding shared locks alone) it rewrites the key's shared locks (`put_shared_locks`, an
+`external_body` with no specification) and replies `KeyIsLocked`. Under the widened view there is no shared-lock record,
+so the arm is dead; but the MVCC error conversions are uninterpreted (`error_from`) and the engine, codec and in-memory
+lock-table reads constrain only their `Ok` results, so nothing said the action's error was not that variant.
+
+What. `mvcc::not_shrink(e)` (the error is not `NotInShrinkMode`), and:
+- three admitted conversion facts (`axiom_error_from_kv`, `axiom_error_from_codec`, `axiom_error_from_txn_types`; with
+  `axiom_error_from_inner`, the broadcast group `group_error_not_shrink`): converting a kv, codec or txn_types error
+  yields its own variant (the `From` impls in `mvcc/mod.rs`);
+- `r is Err ==> not_shrink(r->Err_0)` added to the trusted wrappers on the acquire's path (`SnapshotReader::get`,
+  `load_data`, `get_old_value`; `load_in_memory_pessimistic_lock`; `next_last_change_info`; `update_max_ts_acquire`),
+  each a read's or the concurrency manager's error;
+- the same clause proved of the verified functions on the path: `SnapshotReader::{load_lock, get_write,
+  get_write_with_commit_ts, seek_write}`, `MvccReader::{load_lock, seek_write, get_write, get_write_with_commit_ts,
+  create_write_cursor}`, `check_data_constraint`, the action's `handle_existing_exclusive_lock`, `load_old_value`,
+  `into_write_conflict_error`, and `acquire_pessimistic_lock` itself (its own `NotInShrinkMode` sits in the shared-lock
+  branch, which `load_lock_result` excludes under the widened view).
+Trusted manifest: 317 items (three admits added; six reasons extended).
+Verification: the two module groups 618/0 and 816/0.

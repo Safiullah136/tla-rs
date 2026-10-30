@@ -23,6 +23,8 @@ use crate::ports::tikv::storage::{
 /// the key.
 verus! { // [port, T-slice] the uniqueness check of an insert: an error or nothing (the reader is unchanged)
 
+broadcast use crate::ports::tikv::storage::mvcc::group_error_not_shrink; // [T4c-H3f]
+
 pub(crate) fn check_data_constraint<S: Snapshot>(
     reader: &mut SnapshotReader<S>,
     should_not_exist: bool,
@@ -35,6 +37,7 @@ pub(crate) fn check_data_constraint<S: Snapshot>(
         write_commit_ts.0 > 0, // a found version's position (`view_ok`)
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
 {
     // Here we assume `write` is the latest version of the key. So it should not
     // contain a GC fence ts. Otherwise, it must be an already-deleted version.

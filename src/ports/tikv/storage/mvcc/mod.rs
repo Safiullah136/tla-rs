@@ -294,6 +294,33 @@ pub broadcast proof fn axiom_error_from_inner(e: ErrorInner)
     ensures *(#[trigger] error_from::<ErrorInner>(e)).0 == e,
 { admit(); }
 
+/// [T4c-H3f] An error other than the shared-lock refusal (`NotInShrinkMode`, which `acquire_pessimistic_lock` raises over
+/// a key holding shared locks alone): what the acquire's reads and the action return under the widened view (no
+/// shared-lock record), so the command's shared-lock arm is dead.
+pub open spec fn not_shrink(e: Error) -> bool { !((*e.0) is NotInShrinkMode) }
+
+/// [T4c-H3f] The conversions from the other crates' errors (the `From` impls below: `Kv`, `Codec`, a txn_types error's
+/// `Io` / `Codec` / own variant, the shim codec's `box_err!` `Other`) never yield the shared-lock refusal. One admitted
+/// fact per source type, as `axiom_error_from_inner` is for `ErrorInner` itself.
+pub broadcast proof fn axiom_error_from_kv(e: crate::ports::tikv::storage::kv::Error)
+    ensures not_shrink(#[trigger] error_from::<crate::ports::tikv::storage::kv::Error>(e)),
+{ admit(); }
+
+pub broadcast proof fn axiom_error_from_codec(e: crate::ports::tikv::shims::tikv_util::codec::Error)
+    ensures not_shrink(#[trigger] error_from::<crate::ports::tikv::shims::tikv_util::codec::Error>(e)),
+{ admit(); }
+
+pub broadcast proof fn axiom_error_from_txn_types(e: crate::ports::tikv::txn_types::Error)
+    ensures not_shrink(#[trigger] error_from::<crate::ports::tikv::txn_types::Error>(e)),
+{ admit(); }
+
+pub broadcast group group_error_not_shrink {
+    axiom_error_from_inner,
+    axiom_error_from_kv,
+    axiom_error_from_codec,
+    axiom_error_from_txn_types,
+}
+
 pub assume_specification<T: Into<ErrorInner>>[ <Error as From<T>>::from ](err: T) -> (r: Error)
     ensures r == error_from::<T>(err);
 
