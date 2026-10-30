@@ -93,9 +93,6 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
         Command::CheckTxnStatus(c) => check_view_ok(c, v),
         // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
         Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
-        // [T4c-H3k] the pessimistic prewrite's floor premise: the transaction's pessimistic locks at its secondaries carry
-        // a floor at most the request's (a client contract, like the drivers' `pp_premises`)
-        Command::PrewritePessimistic(c) => crate::ports::tikv::surface::segments::pp_floor(v, pp_muts(c), c.start_ts, c.primary@, c.min_commit_ts),
         _ => true,
     }
     &&& cmd_classic(cmd, v)
@@ -780,8 +777,8 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
         Command::CheckSecondaryLocks(c) => csl_static(cfg, 0, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, 0, c), // [T4c-H3f] static: it reads no history
         // [T4c-H3j] the acquire's static premises (P-1 is the readiness kept across the effects, `lemma_ready_kept`)
-        Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::segments::acq_static(cfg, 0, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts)
-            && begun(env, c.start_ts.0 as int),
+        Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::segments::acq_static(cfg, 0, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts,
+            c.min_commit_ts) && begun(env, c.start_ts.0 as int),
         Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, 0, log, env, c),
@@ -807,11 +804,12 @@ pub open spec fn noop_facts() -> crate::ports::tikv::storage::txn::commands::Con
 }
 
 /// [T4c-H3k] A pessimistic prewrite's readiness — it reads no history: no `for_update_ts` constraint; the drivers'
-/// premises but the floor at the view (`pp_static_m`; the floor is the snapshot's, `cmd_view_ok`); and of the prewriter
-/// the request becomes (`matches_p`), the gate at every well-formed view (the gate reads the view's `view_ok` alone).
+/// premises (`pp_premises`: [T4c-H3l] no view clause, the secondaries' pessimistic floor is the Couple's); and of the
+/// prewriter the request becomes (`matches_p`), the gate at every well-formed view (the gate reads the view's `view_ok`
+/// alone).
 pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic) -> bool {
     &&& c.for_update_ts_constraints@.len() == 0
-    &&& crate::ports::tikv::surface::segments::pp_static_m(cfg, i, pp_muts(c), c.start_ts, c.primary@, c.lock_ttl, c.min_commit_ts, c.for_update_ts)
+    &&& crate::ports::tikv::surface::segments::pp_premises(cfg, i, pp_muts(c), c.start_ts, c.primary@, c.lock_ttl, c.min_commit_ts, c.for_update_ts)
     &&& forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>, v: MvccView| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && crate::ports::tikv::surface::views::view_ok(v) ==>
         #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v, noop_facts())
 }

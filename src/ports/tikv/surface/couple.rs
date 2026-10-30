@@ -101,6 +101,11 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         && s.cp.dom().contains((s.locks[k], k)) && s.cp[(s.locks[k], k)] == s.pess[k]
         // a pessimistic lock's minimum: the start's floor
         && tx_known(cfg, s.locks[k]) && s.lock_min[k] == cfg.c[s.locks[k]].initial_floor
+    // [T4c-H3l] a pessimistic lock record at a secondary carries a floor at most its transaction's (the acquire's request
+    // contract: its minimum at most the transaction's floor; a primary's record may be pushed above it). What a
+    // conversion reads: TiKV keeps the larger of the record's and the request's minimum
+    &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.pess.dom().contains(k) && k != cfg.c[s.locks[k]].primary ==>
+        lock_floor(lock_at(v, kof(k)).unwrap()) <= cfg.c[s.locks[k]].initial_floor
     // [T4c] a pessimistic lock's transaction has no rollback on the key (the acquire refuses after one; a rollback of the
     // locker takes the lock with it): what `check_secondary_locks` over the lock reads
     &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.pess.dom().contains(k) ==> !rolls_back(v, kof(k), s.locks[k])
@@ -1470,6 +1475,24 @@ pub open spec fn acquire_pending(cfg: TCfg, s: Proj, t: int, k: int) -> bool {
     &&& (k == cfg.c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
 }
 
+/// [T4c-H3l] The Couple's floor clause read at a key: a pessimistic lock record at a secondary of its transaction carries a
+/// floor at most the transaction's.
+pub proof fn lemma_pess_floor(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>)
+    requires
+        couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)),
+        lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()),
+    ensures
+        kid(kb) != cfg.c[lock_txn(lock_at(v, kb).unwrap())].primary ==>
+            lock_floor(lock_at(v, kb).unwrap()) <= cfg.c[lock_txn(lock_at(v, kb).unwrap())].initial_floor,
+{
+    let k = kid(kb);
+    assert(kof(k) == kb);
+    assert(lock_at(v, kof(k)) is Some);
+    assert(s.locks.dom().contains(k));
+    assert(s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
+    assert(s.pess.dom().contains(k));
+}
+
 /// [T4c-H3g] A pessimistic transaction's prewrite of a key (`PrewritePessimistic`: the pessimistic mark gone) keeps the
 /// store's facts.
 pub proof fn lemma_prewrite_pess_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int)
@@ -1563,6 +1586,9 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         pl.start_ts == start_ts, pl.last_change == LastChange::Unknown,
         // P-1: a fresh lock's transaction is pending at the store
         lock_at(v, kb) is None ==> acquire_pending(cfg, s, start_ts.0 as int, kid(kb)),
+        // [T4c-H3l] the client contract: the request's minimum puts a floor at most the transaction's (`floor_of`)
+        (if pl.min_commit_ts.0 as int > start_ts.0 as int + 1 { pl.min_commit_ts.0 as int } else { start_ts.0 as int + 1 })
+            <= cfg.c[start_ts.0 as int].initial_floor,
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, acquire_ev(),
             Action::AcquirePessimistic { txn: start_ts.0 as int, key: kid(kb), fut: pl.for_update_ts.0 as int }),
@@ -1644,6 +1670,11 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
             assert(s.pess.dom().contains(k2));
             assert(s.locks[k2] != t || (t, k2) != (t, k));
         }
+    }
+    // [T4c-H3l] the new record's floor is the request's
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.pess.dom().contains(k2) && k2 != cfg.c[s_.locks[k2]].primary implies
+        lock_floor(lock_at(v_, kof(k2)).unwrap()) <= cfg.c[s_.locks[k2]].initial_floor by {
+        if k2 != k { assert(s.pess.dom().contains(k2)); } else { assert(l.min_commit_ts == pl.min_commit_ts && l.ts == start_ts); }
     }
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s_.mins.dom().contains(k2) <==>
         (lock_at(v_, kof(k2)) is Some && has_min(cfg, k2, lock_at(v_, kof(k2)).unwrap()))) by {}
@@ -1764,6 +1795,8 @@ pub proof fn lemma_pess_push_couple(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
         view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)),
         lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()),
         l2 == (Lock { min_commit_ts: l2.min_commit_ts, ..lock_at(v, kb).unwrap() }), lock_of(b) == Some(l2),
+        // [T4c-H3l] the record pushed is its transaction's primary (`check_txn_status`'s key)
+        kid(kb) == cfg.c[lock_txn(lock_at(v, kb).unwrap())].primary,
     ensures
         couple(cfg, i, crate::ports::tikv::surface::abort::push_view(v, kb, b), s),
         view_ok(crate::ports::tikv::surface::abort::push_view(v, kb, b)),
@@ -1803,6 +1836,11 @@ pub proof fn lemma_pess_push_couple(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
         && s.cp.dom().contains((s.locks[k2], k2)) && s.cp[(s.locks[k2], k2)] == s.pess[k2]
         && tx_known(cfg, s.locks[k2]) && s.lock_min[k2] == cfg.c[s.locks[k2]].initial_floor by {
         if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); }
+    }
+    // [T4c-H3l] a primary's record is pushed: the secondaries' floors as they were
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.pess.dom().contains(k2) && k2 != cfg.c[s.locks[k2]].primary implies
+        lock_floor(lock_at(v_, kof(k2)).unwrap()) <= cfg.c[s.locks[k2]].initial_floor by {
+        if k2 == k { assert(lock_at(v, kof(k)) is Some); assert(s.locks.dom().contains(k)); assert(s.locks[k] == lock_txn(lock)); }
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.pess.dom().contains(k2) implies !rolls_back(v_, kof(k2), s.locks[k2]) by {}
     assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s.mins.dom().contains(k2) <==>

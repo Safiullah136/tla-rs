@@ -173,12 +173,10 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::ResolveLock(c) => resolve_gate(c.key_locks@, c.txn_status@, v),
         // [T2-4g] the prewrite's gate, with the write context's facts the hosts use (`ExtraOp::Noop`; the gate reads nothing else of them)
         Command::Prewrite(c) => prewriter_gate(c.spec_prewriter(arbitrary()), v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }),
-        // [T4c-H3k] the pessimistic prewrite's: no constraint, the gate of the prewriter it becomes; and its floor premise at
-        // the view (`cmd_view_ok`'s, carried to the effect)
+        // [T4c-H3k] the pessimistic prewrite's: no constraint, the gate of the prewriter it becomes
         Command::PrewritePessimistic(c) => c.for_update_ts_constraints@.len() == 0
             && (forall|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
-                prewriter_gate(pw, v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }))
-            && crate::ports::tikv::surface::segments::pp_floor(v, crate::ports::tikv::surface::ready::pp_muts(c), c.start_ts, c.primary@, c.min_commit_ts),
+                prewriter_gate(pw, v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false })),
         _ => false,
     }
 }
@@ -412,7 +410,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
             // [T2-4g] the request's shape is the stable part's; the view is well formed
             assert(cmd_gate(cmdg, v0));
         },
-        Command::PrewritePessimistic(c) => { // [T4c-H3k] the gate from the stable part at the well-formed view; the floor from `cmd_view_ok`
+        Command::PrewritePessimistic(c) => { // [T4c-H3k] the gate from the stable part at the well-formed view
             assert forall|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) implies
                 prewriter_gate(pw, v0, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }) by {
                 assert(prewriter_gate(pw, v0, crate::ports::tikv::surface::ready::noop_facts()));
@@ -529,7 +527,6 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
             && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
         cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, cmd), // [T4c-H3j] P-1 at the history the effect extends
-        cmd is PrewritePessimistic ==> cmd_gate(cmd, v0), // [T4c-H3k] the floor premise at the snapshot (the gate carries it)
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -682,10 +679,9 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 let fut = cg.for_update_ts;
                 let tsz = cg.txn_size;
                 let src = pw.ctx.txn_source;
-                // the floor at the snapshot (the gate), at the current view (the keys held); the premises in the order processed
-                crate::ports::tikv::surface::segments::lemma_pp_floor_same(v0, vn, ms0, ts, pr, mct);
-                crate::ports::tikv::surface::segments::lemma_pp_premises_of(cfg, 0, vn, ms0, ts, pr, ttl, mct, fut);
-                crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, vn, pw.mutations@, ms, perm, ts, pr, ttl, mct, fut);
+                // the premises in the order processed ([T4c-H3l] the secondaries' pessimistic floor is the Couple's)
+                assert(cmd_stable(cfg, h, env, cmdg));
+                crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, pw.mutations@, ms, perm, ts, pr, ttl, mct, fut);
                 // the chain at the current view, its keys held
                 assert forall|j: int| 0 <= j < mts.len() implies key_same(v0, vn, (#[trigger] mts[j]).spec_key().0@) && dom.contains(key_hash(mts[j].spec_key().0@)) by {
                     assert(ms[j] == pw.mutations@[perm[j]]);

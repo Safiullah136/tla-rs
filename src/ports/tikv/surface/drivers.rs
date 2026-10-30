@@ -180,7 +180,7 @@ pub open spec fn rollback_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Rollback)
 /// the transaction's, the feature switch off; P-1, the client's protocol: it acquires only while its transaction is
 /// pending at the store, which TiKV does not check, findings T-3); no shared lock requested.
 pub open spec fn acq_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: crate::ports::tikv::storage::txn::commands::AcquirePessimisticLock) -> bool {
-    &&& crate::ports::tikv::surface::segments::acq_premises(cfg, i, log, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts)
+    &&& crate::ports::tikv::surface::segments::acq_premises(cfg, i, log, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts, c.min_commit_ts)
     &&& forall|j: int| 0 <= j < c.keys@.len() ==> !(#[trigger] c.keys@[j]).2
 }
 
@@ -1663,7 +1663,7 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
         c.for_update_ts_constraints@.len() == 0,
         forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
             crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, old(e).view(), ctx.facts())
-            && crate::ports::tikv::surface::segments::pp_premises(old(e).cfg(), 0, old(e).view(), muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@), c.start_ts, c.primary@,
+            && crate::ports::tikv::surface::segments::pp_premises(old(e).cfg(), 0, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@), c.start_ts, c.primary@,
                 c.lock_ttl, c.min_commit_ts, c.for_update_ts),
         begun(old(e).env(), c.start_ts.0 as int),
     ensures
@@ -1703,7 +1703,7 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
             assert(crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v0, ctx.facts()));
             assert(!pw.kind.optimistic() && !pw.try_one_pc && pw.secondary_keys is None);
             let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
-            crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, v0, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
+            crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
             assert(pw.kind.pess_fut() == cg.for_update_ts);
             crate::ports::tikv::surface::segments::lemma_pp_segments(cfg, 0, h0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source,
                 cg.for_update_ts, sP, oP, np);

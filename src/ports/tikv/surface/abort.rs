@@ -3669,6 +3669,7 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         assert(push_batch(old.modifies@, new.modifies@, kb, l2));
         let b = new.modifies@.last()->Put_2@;
         assert(lock_of(b) == Some(l2));
+        assert(crate::ports::tikv::surface::couple::lock_txn(lock) == lock_ts.0 as int); // [T4c-H3l] the check's key, the primary
         crate::ports::tikv::surface::couple::lemma_pess_push_couple(cfg, i, v, replay(log), kb, l2, b);
         lemma_extends_refl(log);
         assert(mins_shrink(replay(log), replay(log)));

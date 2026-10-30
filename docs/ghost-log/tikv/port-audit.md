@@ -2145,7 +2145,8 @@ request becomes at every well-formed view, as the gate reads the view's `view_ok
 its transaction the start's, its gate the command's (no constraint; the prewriter's gate) and its certificate the
 command's (`matches_p` and `prewriter_cert`); the dispatch calls the verified `process_write`.
 
-- The floor premise (`pp_floor`, the view clause of `pp_premises` named by the request alone) is `cmd_view_ok`'s:
+- (Superseded by §4.104: the floor is the Couple's, and no view premise remains.) The floor premise (`pp_floor`, the
+  view clause of `pp_premises` named by the request alone) is `cmd_view_ok`'s:
   read at the snapshot (the concurrent host's listed assumption, host-contract §3.y), turned into the gate there
   (`lemma_cmd_gate`), carried by `exec_ok` to the effect, and moved to the current view by the latches
   (`lemma_pp_floor_same`); `lemma_effect_certify` takes the gate of a pessimistic prewrite as a premise.
@@ -2158,3 +2159,28 @@ command's (`matches_p` and `prewriter_cert`); the dispatch calls the verified `p
 - A negative control (an `assert(false)` after the chain's folding in the new arm) fails as it should.
 Verification: `effects` 7/0, `ready` + `sched_store` + `scheduler` 135/0, the six new or changed segment lemmas 1/0
 each; the two module groups 623/0 and 849/0; the audit surface matches its index (825 items).
+
+### 4.104 [T4c-H3l] A secondary's pessimistic floor in the Couple (2026-10-30)
+
+Port code unchanged. The pessimistic prewrite's floor premise moves from the view to the Couple. A conversion keeps the
+larger of the lock record's minimum and the request's, so at a secondary it needs the transaction's pessimistic lock
+to carry a floor at most the transaction's. Until now that was a premise on the view: `pp_premises`' view clause on
+the drivers, and on `CHost` `pp_floor` inside the assumed `cmd_view_ok` (§4.103).
+
+- The Couple gains a clause: a pessimistic lock record at a secondary of its transaction has a floor (`lock_floor`) at
+  most the transaction's (`initial_floor`). A primary's record is excluded, because `check_txn_status` may push it.
+- The acquire establishes the clause (`lemma_acquire_cert`). The record's minimum is the request's (`acquire_step`,
+  for a fresh lock and a re-lock alike), and the request carries the client contract `floor_of(start_ts,
+  min_commit_ts) ≤ initial_floor` (`acq_static`, so a static premise of the acquire's readiness, checked at arrival).
+  client-go takes `for_update_ts + 1` for its acquires and its prewrite, and prewrites at its latest `for_update_ts`.
+- Every other step keeps the clause. A conversion, a pessimistic rollback, a commit or resolve of the stale lock and a
+  fence remove the record. A push touches a primary's record only: `lemma_pess_push_couple` gains the premise that the
+  pushed record is its transaction's primary, which `lemma_check_segments` has (the check's key). No other step
+  writes a pessimistic record.
+- The conversion reads the clause through `lemma_pess_floor` (in `lemma_pp_segments`). `pp_premises` loses its view
+  parameter and clause. `pp_static_m`, `pp_floor`, `lemma_pp_premises_of` and `lemma_pp_floor_same` are deleted.
+  `cmd_view_ok` loses its pessimistic prewrite arm, `cmd_gate` its floor conjunct, and `lemma_effect_certify` its
+  premise "a pessimistic prewrite's gate". `CHost`'s snapshot assumption (host-contract §3.y) covers the byte bounds
+  alone again.
+Verification: the two module groups 623/0 and 848/0 (two lemmas deleted, `lemma_pess_floor` added); the audit surface
+matches its index (825 items).

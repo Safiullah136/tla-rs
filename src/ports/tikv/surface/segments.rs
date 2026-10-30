@@ -643,20 +643,24 @@ pub proof fn lemma_pr_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStam
 
 /// [T4c-H3f] The acquire's premises on a request (`acq_ready`'s, as the fold reads them): a pessimistic transaction's
 /// request on keys it may lock, hosted here, encoded and distinct; a TSO start, a bounded TTL, the request's primary the
-/// transaction's, the feature switch off; and P-1 at each key, at the history `log`.
+/// transaction's, the feature switch off; [T4c-H3l] the request's minimum at most the transaction's floor; and P-1 at
+/// each key, at the history `log`.
 pub open spec fn acq_premises(cfg: TCfg, i: int, log: Seq<Entry>, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp,
-    primary: Seq<u8>, ttl: u64, fut: TimeStamp) -> bool
+    primary: Seq<u8>, ttl: u64, fut: TimeStamp, min_commit_ts: TimeStamp) -> bool
 {
-    &&& acq_static(cfg, i, keys, start_ts, primary, ttl, fut)
+    &&& acq_static(cfg, i, keys, start_ts, primary, ttl, fut, min_commit_ts)
     &&& acq_pending_keys(cfg, log, keys, start_ts.0 as int)
 }
 
 /// [T4c-H3j] The acquire's premises that read no history (the request's shape and the client contract).
 pub open spec fn acq_static(cfg: TCfg, i: int, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
-    fut: TimeStamp) -> bool
+    fut: TimeStamp, min_commit_ts: TimeStamp) -> bool
 {
     let t = start_ts.0 as int;
     &&& tx_known(cfg, t) && cfg.pessimistic.contains(t) && start_ts.0 > 0 && fut.0 >= start_ts.0
+    // [T4c-H3l] the client contract: the acquire's minimum puts a floor at most the transaction's (client-go takes
+    // `for_update_ts + 1` for its acquires and its prewrite, and prewrites at its latest `for_update_ts`)
+    &&& floor_of(start_ts, min_commit_ts) <= cfg.c[t].initial_floor
     &&& ttl < TTL_BOUND && !crate::ports::tikv::surface::host_types::features_enabled()
     &&& kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[t].primary
     &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded((#[trigger] keys[j]).0.0@) && mine(cfg, i, kid(keys[j].0.0@))
@@ -757,7 +761,7 @@ pub proof fn lemma_acq_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         log_inv(cfg, i, log), fully_closed(log),
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs),
-        acq_premises(cfg, i, log, keys, start_ts, primary, ttl, fut),
+        acq_premises(cfg, i, log, keys, start_ts, primary, ttl, fut, min_commit_ts),
         0 <= j <= keys.len(),
     ensures ({
         let l = acq_log(cfg, log, keys, start_ts.0 as int, states, j);
@@ -809,6 +813,7 @@ pub proof fn lemma_acq_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
                     assert(kb == crate::ports::tikv::surface::codec::enc_key(primary));
                 }
             }
+            assert(pl.min_commit_ts == min_commit_ts); // [T4c-H3l] the record's minimum is the request's
             crate::ports::tikv::surface::couple::lemma_acquire_cert(cfg, i, vj, s, kb, start_ts, fut, allow, pl);
             let label = crate::ports::tikv::surface::couple::acquire_label(k, t, f);
             let s_ = local_apply(cfg, s, crate::ports::tikv::surface::couple::acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: f });
@@ -868,10 +873,10 @@ pub proof fn lemma_lock_batch_p_view(v0: MvccView, old: Seq<Modify>, new: Seq<Mo
 
 /// [T4c-H3g] The pessimistic prewrite's premises (`pp_ready`'s, as the fold reads them): the optimistic prewrite's request
 /// contract (`muts_hosted`, the floor, the primary, a TSO start, a bounded TTL) for a pessimistic transaction, on keys it
-/// may lock, at a `for_update_ts` at or above its start; and, at the view, a pessimistic lock of the transaction at a
-/// secondary carries a floor no higher than the transaction's (the client takes `for_update_ts + 1` for both its acquires
-/// and its prewrite, and prewrites at its latest `for_update_ts`).
-pub open spec fn pp_premises(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+/// may lock, at a `for_update_ts` at or above its start. [T4c-H3l] They read no view: the floor of the transaction's
+/// pessimistic lock at a secondary, which the conversion reads, is the Couple's (`lemma_pess_floor`; the acquire's
+/// request contract).
+pub open spec fn pp_premises(cfg: TCfg, i: int, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     min_commit_ts: TimeStamp, fut: TimeStamp) -> bool
 {
     let t = start_ts.0 as int;
@@ -880,65 +885,16 @@ pub open spec fn pp_premises(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, 
     &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
     &&& kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[t].primary
     &&& forall|j: int| 0 <= j < ms.len() ==> cfg.c[t].lockable.contains(kid((#[trigger] ms[j]).spec_key().0@))
-        && (lock_at(v, ms[j].spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, ms[j].spec_key().0@).unwrap())
-            && lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts && kid(ms[j].spec_key().0@) != cfg.c[t].primary
-            ==> lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) <= cfg.c[t].initial_floor)
-}
-
-/// [T4c-H3k] `pp_premises` but the floor at the view: what a pessimistic prewrite's readiness keeps (no view).
-pub open spec fn pp_static_m(cfg: TCfg, i: int, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
-    min_commit_ts: TimeStamp, fut: TimeStamp) -> bool
-{
-    let t = start_ts.0 as int;
-    &&& muts_hosted(cfg, i, ms, t) && tx_known(cfg, t) && cfg.pessimistic.contains(t)
-    &&& start_ts.0 > 0 && ttl < TTL_BOUND && fut.0 >= start_ts.0
-    &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
-    &&& kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[t].primary
-    &&& forall|j: int| 0 <= j < ms.len() ==> cfg.c[t].lockable.contains(kid((#[trigger] ms[j]).spec_key().0@))
-}
-
-/// [T4c-H3k] `pp_premises`' floor at the view, named by the request alone (its primary, its floor): the transaction's
-/// pessimistic lock at a secondary carries a floor at most the request's (the client contract, host-contract.md).
-pub open spec fn pp_floor(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, min_commit_ts: TimeStamp) -> bool {
-    forall|j: int| 0 <= j < ms.len() ==>
-        (lock_at(v, (#[trigger] ms[j]).spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, ms[j].spec_key().0@).unwrap())
-            && lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts && kid(ms[j].spec_key().0@) != kid(crate::ports::tikv::surface::codec::enc_key(primary))
-            ==> lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) <= floor_of(start_ts, min_commit_ts))
-}
-
-/// [T4c-H3k] The two parts make the driver's premises.
-pub proof fn lemma_pp_premises_of(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
-    min_commit_ts: TimeStamp, fut: TimeStamp)
-    requires pp_static_m(cfg, i, ms, start_ts, primary, ttl, min_commit_ts, fut), pp_floor(v, ms, start_ts, primary, min_commit_ts),
-    ensures pp_premises(cfg, i, v, ms, start_ts, primary, ttl, min_commit_ts, fut),
-{
-    let t = start_ts.0 as int;
-    assert forall|j: int| 0 <= j < ms.len() implies cfg.c[t].lockable.contains(kid((#[trigger] ms[j]).spec_key().0@))
-        && (lock_at(v, ms[j].spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, ms[j].spec_key().0@).unwrap())
-            && lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts && kid(ms[j].spec_key().0@) != cfg.c[t].primary
-            ==> lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) <= cfg.c[t].initial_floor) by {}
-}
-
-/// [T4c-H3k] The floor premise at a view agreeing on the keys (`key_same`: the latches).
-pub proof fn lemma_pp_floor_same(v: MvccView, v2: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, min_commit_ts: TimeStamp)
-    requires
-        pp_floor(v, ms, start_ts, primary, min_commit_ts),
-        forall|j: int| 0 <= j < ms.len() ==> key_same(v, v2, (#[trigger] ms[j]).spec_key().0@),
-    ensures pp_floor(v2, ms, start_ts, primary, min_commit_ts),
-{
-    assert forall|j: int| 0 <= j < ms.len() implies #[trigger] lock_at(v2, ms[j].spec_key().0@) == lock_at(v, ms[j].spec_key().0@) by {
-        assert(key_same(v, v2, ms[j].spec_key().0@));
-    }
 }
 
 /// [T4c-H3g] The premises hold of the mutations in the order processed (an index permutation of the request's).
-pub proof fn lemma_pp_premises_perm(cfg: TCfg, i: int, v: MvccView, ns: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>,
+pub proof fn lemma_pp_premises_perm(cfg: TCfg, i: int, ns: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>,
     ms: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>, perm: Seq<int>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     min_commit_ts: TimeStamp, fut: TimeStamp)
     requires
         permuted(ns, ms, perm),
-        pp_premises(cfg, i, v, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ns), start_ts, primary, ttl, min_commit_ts, fut),
-    ensures pp_premises(cfg, i, v, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), start_ts, primary, ttl, min_commit_ts, fut),
+        pp_premises(cfg, i, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ns), start_ts, primary, ttl, min_commit_ts, fut),
+    ensures pp_premises(cfg, i, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), start_ts, primary, ttl, min_commit_ts, fut),
 {
     let a = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ns);
     let b = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms);
@@ -946,10 +902,7 @@ pub proof fn lemma_pp_premises_perm(cfg: TCfg, i: int, v: MvccView, ns: Seq<crat
         assert forall|j: int| 0 <= j < b.len() implies #[trigger] b[j] == a[perm[j]] by { assert(ms[j] == ns[perm[j]]); }
     }
     lemma_muts_hosted_perm(cfg, i, a, b, perm, start_ts.0 as int);
-    assert forall|j: int| 0 <= j < b.len() implies cfg.c[start_ts.0 as int].lockable.contains(kid((#[trigger] b[j]).spec_key().0@))
-        && (lock_at(v, b[j].spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, b[j].spec_key().0@).unwrap())
-            && lock_at(v, b[j].spec_key().0@).unwrap().ts == start_ts && kid(b[j].spec_key().0@) != cfg.c[start_ts.0 as int].primary
-            ==> lock_floor(lock_at(v, b[j].spec_key().0@).unwrap()) <= cfg.c[start_ts.0 as int].initial_floor) by {
+    assert forall|j: int| 0 <= j < b.len() implies cfg.c[start_ts.0 as int].lockable.contains(kid((#[trigger] b[j]).spec_key().0@)) by {
         assert(b[j] == a[perm[j]]);
     }
 }
@@ -1014,7 +967,7 @@ pub proof fn lemma_pp_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts,
             txn_source, fut, states, outs),
-        pp_premises(cfg, i, v, ms, start_ts, primary, ttl, min_commit_ts, fut),
+        pp_premises(cfg, i, ms, start_ts, primary, ttl, min_commit_ts, fut),
         0 <= j <= ms.len(),
     ensures ({
         let l = pp_log(cfg, log, v, ms, start_ts.0 as int, states, j);
@@ -1087,6 +1040,7 @@ pub proof fn lemma_pp_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
                 assert(l0.ts == start_ts && l0.lock_type == LockType::Pessimistic);
                 assert(lock_at(vj, kb) == Some(l0));
                 assert(crate::ports::tikv::surface::couple::lock_record_pess_ok(lk));
+                crate::ports::tikv::surface::couple::lemma_pess_floor(cfg, i, v, replay(log), kb); // [T4c-H3l] the lock's floor, the Couple's
                 assert(lock_floor(lk) >= cfg.c[t].initial_floor);
                 assert(k != cfg.c[t].primary ==> lock_floor(lk) == cfg.c[t].initial_floor);
                 crate::ports::tikv::surface::couple::lemma_conversion_cert(cfg, i, vj, s, kb, lk, b);
