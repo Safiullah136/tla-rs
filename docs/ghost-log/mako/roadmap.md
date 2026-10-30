@@ -34,11 +34,12 @@ Documents: this roadmap; [findings.md](findings.md) (every bug found);
   The ghost log is the core's only proof state (the method's H, as in
   raft-rs after H3): the spec fields the core keeps no copy of are read from
   its replay (§6).
-- **Against which spec.** This repository's Raft spec on `main` at
-  `6ae41008` (2026-10-15, after the common ghost-log library), plus the
-  library's group lemmas (`1bb2f142`, the manifest's base), plus two
-  patches (§2). Until 2026-10-15 it was the spec of `d7e04ed7` (2026-09-27);
-  §6 records the move.
+- **Against which spec.** This repository's Raft spec at `2915cec7` (the
+  manifest's base: `main` at `5f483897` plus the library's run theorem and
+  Raft's instance of it, A18-3), plus two patches (§2). The Raft spec files
+  are the same as at `1bb2f142` (2026-10-15 to 2026-10-30, §8) and at
+  `6ae41008`; until 2026-10-15 it was the spec of `d7e04ed7` (2026-09-27);
+  §6 records that move.
 - **The gate** (the verified configuration): snapshots off, failover on, a
   static membership containing the server. Mako fails closed outside it when
   `MAKO_RAFT_VERIFIED_GATES=1`.
@@ -74,7 +75,7 @@ cd src/ports/mako/core && cargo test              # ghost code erased; B17's wit
 ## 2. The spec
 
 The spec is not duplicated in the tree. `verify.sh` rebuilds it from this
-repository's history at `1bb2f142` (`main` at `6ae41008` plus the library's group lemmas, §6), applies the two patches, checks every
+repository's history at `2915cec7` (§8; `1bb2f142` before, §6), applies the two patches, checks every
 spec file's sha256 against the manifest, exports it once with Verus and
 imports it into the core's proof (the core refers to it as `glr::...`).
 
@@ -353,4 +354,33 @@ stated: that the other events append no `Recv` (true of their shapes, `timeout_l
 `advance_log`, ...; not a theorem). The index also resolves the spec's trait declarations to `RaftP`'s
 implementations (instance 267 → 515 lines). The own figure is 375 (bindings 115 → 136 plus the message
 constructors `comp_msg` / `empty_msg` and `spec_follower` the column names); 411 verified, 0 errors.
+
+## 8. The run theorem (A18-3, 2026-10-30)
+
+`theorem_mako_safety` took a schedule of the cores' segments with `sched_ok` and `causal`, premises over
+the whole schedule. The library's run theorem (`src/protocol/ghost_log_run.rs`,
+`../raftrs/roadmap.md` §3 A18) builds that schedule from a run, and `theorem_mako_run_safety`
+(`core/src/coupling.rs`) states Mako's cluster safety with per-packet contracts only:
+
+```
+every core keeps inv and ginv, at its rank in an n-member cluster
+∧ run_ok(the cores' logs, stamp)
+⇒ a schedule that runs every closed segment of every core once,
+  with RaftSafetyInvariant after every step
+```
+
+`run_ok` asks, for a stamp per segment (the real time at which the call that opened it began), that each
+core runs one call at a time (C1), and that every message a segment consumed was emitted to that core by a
+segment that began earlier (C2). Mako meets C2 at every call boundary: the shell sends a reply's messages
+after the call that recorded them has returned (host-contract.md §2, the sender's column), so their
+segments are closed when the messages leave.
+
+**The spec pin moved** from `1bb2f142` to `2915cec7`, the commit that adds Raft's instance of the run
+theorem. Among the hashed files only `Raft/ghost_log_compose.rs` (the library instance of A14 T6 and the
+run instance) and `ghost_log_local.rs` changed; the Raft spec files are byte for byte the same, and both
+patches apply unchanged. The library's `ghost_log_compose.rs` and `ghost_log_run.rs` are hashed too now.
+The manifest was moved by hand (its generator is not in this repository). `lemma_cluster_certs` factors
+the certificate step out of `theorem_mako_safety`, which keeps its statement. Verus 0.2026.10.18: 413
+verified, 0 errors (411 before, plus the two new items); the audit-surface index is regenerated for the
+new export (the `glr@` rows now point into `2915cec7`).
 

@@ -6,10 +6,10 @@ crate of its own, not a module of tla-rs: the main crate's build does not
 compile it.
 
 - **Verify**: `./verify.sh [--verus PATH]` (else `VERUS_PATH`, else `verus` on
-  `PATH`; Verus 0.2026.10.12.4bfc2b4). It rebuilds the spec the core is proved
-  against (this repository at `1bb2f142`, `main` at `6ae41008` plus the library's group lemmas, plus `spec/patches/`, checked file by
+  `PATH`; Verus 0.2026.10.18). It rebuilds the spec the core is proved
+  against (this repository at `2915cec7`, `main` at `5f483897` plus the library's run theorem, plus `spec/patches/`, checked file by
   file against `spec/SPEC_VERSION.toml`), then runs Verus on the core.
-  Expected: `394 verified, 0 errors`, then the three A16 checks: `trusted.txt` lists every trusted
+  Expected: `413 verified, 0 errors`, then the three A16 checks: `trusted.txt` lists every trusted
   item (`blocks_for`, `value_view`, `axiom_value_view_clone`), the generated `surface/scope_gen.rs` /
   `views_gen.rs` match their schemas, and the audit surface is within `docs/ghost-log/mako/audit-surface.md`
   (a second Verus run without verification dumps the VIR for it; `AUDIT_SURFACE=0` skips it).

@@ -2255,6 +2255,20 @@ pub proof fn theorem_mako_safety<C>(cores: Seq<RaftCore<C>>, n: int, sched: Seq<
         glr::protocol::Raft::refinement_proof::invariants::RaftSafetyInvariant(
             glr::protocol::Raft::ghost_log_compose::ds_at(cluster_logs(cores), n, Set::<int>::range(0, n), sched, k)),
 {
+    lemma_cluster_certs(cores, n);
+    glr::protocol::Raft::ghost_log_compose::theorem_compose_safety(cluster_logs(cores), n, Set::<int>::range(0, n), sched, k);
+}
+
+// The cluster's logs are certificates: every core keeps ginv, for its rank in an
+// n-member cluster.
+pub proof fn lemma_cluster_certs<C>(cores: Seq<RaftCore<C>>, n: int)
+    requires
+        0 < n,
+        cores.len() == n,
+        forall|i: int| 0 <= i < n ==> (#[trigger] cores[i]).inv() && cores[i].ginv()
+            && cores[i].n_view() == n && cores[i].my_rank() == i,
+    ensures glr::protocol::Raft::ghost_log_compose::certs_ok(cluster_logs(cores), n, Set::<int>::range(0, n)),
+{
     let logs = cluster_logs(cores);
     let cfg0 = Set::<int>::range(0, n);
     // n fits: a configuration of u16 sites has at most 2^16 members
@@ -2266,8 +2280,30 @@ pub proof fn theorem_mako_safety<C>(cores: Seq<RaftCore<C>>, n: int, sched: Seq<
         glr::protocol::Raft::ghost_log_compose::node_cert(#[trigger] logs[i], n, cfg0, i) by {
         lemma_node_cert(&cores[i]);
     }
-    assert(glr::protocol::Raft::ghost_log_compose::certs_ok(logs, n, cfg0));
-    glr::protocol::Raft::ghost_log_compose::theorem_compose_safety(logs, n, cfg0, sched, k);
+}
+
+// [A18-3] Cluster safety for every run: the library's run theorem builds the
+// schedule from the run's per-packet contracts (ghost_log_run::run_ok: each core
+// runs one segment at a time; every packet a segment consumed was emitted to it by a
+// segment that began earlier), so no premise over the whole schedule is left. The
+// schedule runs every closed segment of every core once.
+pub proof fn theorem_mako_run_safety<C>(cores: Seq<RaftCore<C>>, n: int, stamp: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        0 < n,
+        cores.len() == n,
+        forall|i: int| 0 <= i < n ==> (#[trigger] cores[i]).inv() && cores[i].ginv()
+            && cores[i].n_view() == n && cores[i].my_rank() == i,
+        glr::protocol::ghost_log_run::run_ok::<glr::protocol::Raft::ghost_log::RaftP>(
+            glr::protocol::Raft::ghost_log_compose::raft_cfg(n, Set::<int>::range(0, n)), cluster_logs(cores), stamp),
+    ensures
+        forall|i: int| 0 <= i < n ==> #[trigger] glr::protocol::ghost_log_compose::count(sched, i, sched.len() as int)
+            == glr::protocol::Raft::ghost_log_compose::nsegs(cluster_logs(cores)[i]),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            glr::protocol::Raft::refinement_proof::invariants::RaftSafetyInvariant(
+                #[trigger] glr::protocol::Raft::ghost_log_compose::ds_at(cluster_logs(cores), n, Set::<int>::range(0, n), sched, k)),
+{
+    lemma_cluster_certs(cores, n);
+    glr::protocol::Raft::ghost_log_compose::theorem_run_safety(cluster_logs(cores), n, Set::<int>::range(0, n), stamp)
 }
 
 // ===========================================================================
