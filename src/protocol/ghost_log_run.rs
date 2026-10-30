@@ -513,4 +513,71 @@ pub proof fn theorem_run<Q: RunProtocol>(cfg: Q::Cfg, logs: Seq<Seq<Entry<Q>>>, 
     sched
 }
 
+// ---------------------------------------------------------------
+// [A18-6] The stamps' schedule on its own, for any per-node item counts
+// ---------------------------------------------------------------
+
+/// The stamps' schedule over `ns[i]` items of each node `i` (segments, or events with environment
+/// marks): the same merge `theorem_run` builds.
+pub open spec fn stamp_sched(ns: Seq<int>, stamp: Seq<Seq<int>>) -> Seq<int> {
+    merge(ns, stamp, zeros(ns.len() as int), remaining(ns, zeros(ns.len() as int), ns.len() as int) as nat)
+}
+
+/// C1 over item counts: a stamp per item, not decreasing along each node's items.
+pub open spec fn stamps_ok(ns: Seq<int>, stamp: Seq<Seq<int>>) -> bool {
+    &&& stamp.len() == ns.len()
+    &&& forall|i: int| 0 <= i < ns.len() ==> 0 <= #[trigger] ns[i] && stamp[i].len() == ns[i]
+    &&& forall|i: int, k1: int, k2: int| #![trigger stamp[i][k1], stamp[i][k2]]
+            0 <= i < ns.len() && 0 <= k1 <= k2 < ns[i] ==> stamp[i][k1] <= stamp[i][k2]
+}
+
+/// The stamps' schedule runs every item once, each node's in order, and an item whose stamp is smaller
+/// than that of the item a step runs has run before that step.
+pub proof fn lemma_stamp_sched(ns: Seq<int>, stamp: Seq<Seq<int>>)
+    requires stamps_ok(ns, stamp),
+    ensures
+        forall|t: int| 0 <= t < stamp_sched(ns, stamp).len() ==>
+            0 <= #[trigger] stamp_sched(ns, stamp)[t] < ns.len()
+            && count(stamp_sched(ns, stamp), stamp_sched(ns, stamp)[t], t) < ns[stamp_sched(ns, stamp)[t]],
+        forall|i: int| 0 <= i < ns.len() ==>
+            #[trigger] count(stamp_sched(ns, stamp), i, stamp_sched(ns, stamp).len() as int) == ns[i],
+        forall|t: int, j: int, e1: int| #![trigger stamp_sched(ns, stamp)[t], stamp[j][e1]]
+            0 <= t < stamp_sched(ns, stamp).len() && 0 <= j < ns.len() && 0 <= e1 < ns[j]
+            && stamp[j][e1] < stamp[stamp_sched(ns, stamp)[t]][count(stamp_sched(ns, stamp), stamp_sched(ns, stamp)[t], t)]
+            ==> count(stamp_sched(ns, stamp), j, t) > e1,
+{
+    let n = ns.len() as int;
+    let z = zeros(n);
+    assert forall|i: int| 0 <= i < z.len() implies #[trigger] z[i] <= ns[i] by {}
+    lemma_remaining_nonneg(ns, z, n);
+    let fuel = remaining(ns, z, n) as nat;
+    let s = merge(ns, stamp, z, fuel);
+    assert(s == stamp_sched(ns, stamp));
+    lemma_merge(ns, stamp, z, fuel);
+    lemma_merge_complete(ns, stamp, z, fuel);
+    assert forall|t: int| 0 <= t < s.len() implies 0 <= #[trigger] s[t] < n && count(s, s[t], t) < ns[s[t]] by {
+        let c = ctr(z, s, t);
+        lemma_pick(ns, stamp, c, n);
+        assert(c[s[t]] == count(s, s[t], t));
+    }
+    assert forall|i: int| 0 <= i < n implies #[trigger] count(s, i, s.len() as int) == ns[i] by {
+        assert(z[i] + count(s, i, s.len() as int) == ns[i]);
+    }
+    assert forall|t: int, j: int, e1: int| #![trigger s[t], stamp[j][e1]]
+        0 <= t < s.len() && 0 <= j < n && 0 <= e1 < ns[j] && stamp[j][e1] < stamp[s[t]][count(s, s[t], t)]
+        implies count(s, j, t) > e1 by {
+        let c = ctr(z, s, t);
+        lemma_pick(ns, stamp, c, n);
+        lemma_count_nonneg(s, j, t);
+        let i = s[t];
+        assert(c[i] == count(s, i, t));
+        if count(s, j, t) <= e1 {
+            assert(c[j] == count(s, j, t));
+            assert(c[j] < ns[j]);
+            assert(before(stamp, i, c[i], j, c[j]));
+            assert(stamp[j][c[j]] <= stamp[j][e1]);
+        }
+    }
+}
+
 } // verus!

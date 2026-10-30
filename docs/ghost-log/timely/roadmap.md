@@ -90,6 +90,24 @@ the operator library, the transport) scores low on finding defects for its cost.
   gate admitting non-local children); T-E4 (#186, needs D6); D8's Differential / Materialize runs; the
   rest of P-2 (a stored length, blocked by Verus's type-invariant rule, or `unsafe` inline storage).
 
+## 0.2 A18-6: the progress channels on the run theorem (2026-10-30, branch `run-theorem`)
+
+`causal_t` asks every scheduled event to be admitted by the state it runs from. Its transport part, a
+receive of a progress update taking the head of its FIFO queue (G2), is now derived from a run
+(`src/protocol/Timely/run.rs`, `../raftrs/roadmap.md` §3 A18). The schedule is the run's events in the
+order they began (the library's `stamp_sched`; a stamp is the real time at which the call that recorded
+the event began). G2 becomes a contract about one channel and one update, `fifo_ok`: the `r`-th update a
+worker receives from `from` is the `r`-th update `from` sent, and the sending event began earlier. The
+fold's queues are then always the updates sent and not yet received (`chan_ok`, `queues_ok`), and
+`theorem_run_timely` concludes `causal_t`, the Combined behavior and frontier safety after every event
+of the run, with every event of every worker run once.
+
+What stays a premise over the run's schedule is the rest of `causal_t` (`iface_t`): G5 (a `PerformOp` has
+a legal decomposition), G16 (the parent's frontier and records) and the capability pool (a `RecvCap`'s
+capability is in it). These are the operators' and the parent scope's interface contracts. The pool
+could become per-message only if the log recorded which data messages a `PerformOp` minted; it does not.
+15 items, 0 errors, no trigger notes.
+
 ## 1. Progress
 
 | Phase | Content | Status |
@@ -271,7 +289,7 @@ identity and the position in its queue, which `Recv(src, m)` already carries.
 | # | Type | Issue | Resolution |
 |---|---|---|---|
 | G1 | host contract, checked at construction | the model assumes no cycle of zero summaries (`no_zero_cycle`; without it could-result-in is not antisymmetric and the exchange proof does not apply). Timely's `Builder::build` only prints "Cycle detected without timestamp increment" and proceeds | the port's gated constructor refuses a graph that fails `is_acyclic`; the check itself enters the verified region (it decides `no_zero_cycle` for the finite graph). This is the first verifier-flagged site to expect: the model needs a condition the code does not enforce. **Done 2026-10-05** (`port-audit.md` §4.7): `is_acyclic` verified to decide `no_zero_path` (T23), `build` refuses and sets the tracker's ghost flag (T24), `lemma_scope_no_zero_cycle` gives the model's `no_zero_cycle` from the flag and the strict-advance law `advance_law` (proved for `Root` and `Product`; for the integers it is G3's headroom hypothesis) |
-| G2 | transport contract (composition) | progress messages between a pair of workers are delivered in order, exactly once; data messages are delivered at most once each; **R8:** the channel's record `sent()` is the batches handed to the pusher, in order (what the output binding is stated against) | the `Progcaster`'s channel (`worker.broadcast`, `timely_communication`) is a mechanism under a written contract; the `counter` field is not used by the proof |
+| G2 | transport contract (composition) | progress messages between a pair of workers are delivered in order, exactly once (since A18-6 the per-channel contract `run.rs::fifo_ok`, from which the FIFO-head premise of `causal_t` is derived); data messages are delivered at most once each; **R8:** the channel's record `sent()` is the batches handed to the pusher, in order (what the output binding is stated against) | the `Progcaster`'s channel (`worker.broadcast`, `timely_communication`) is a mechanism under a written contract; the `counter` field is not used by the proof |
 | G3 | spec widening or boundary | `PathSummary::results_in` returns `None` on overflow and the tracker drops that implication; the locale's `results_in` is total | either the spec takes a partial `results_in` and the safety statement is restricted to timestamps with headroom, or the port requires headroom as raft-rs does for terms. Decided in D0 |
 | G4 | trusted trait laws | the `Timestamp` / `PathSummary` instances satisfy the laws of §2.1 (in particular `Ord` is a linear extension of `PartialOrder`, which is what makes the heap's pop a globally minimal worklist entry, the guard of `propagate`) | trusted for the std instances and `Product`; stated as trait specs so a user instance is checked where it is written in Verus |
 | G5 | operator contract (until D6) | the batches a child reports at `extract_progress` are a legal `PerformOp`: consumeds are bounded by the messages it received, internals are minted from capabilities it holds (`≤`), produceds are minted under a held capability (`<` in the could-result-in order, which an edge of summary 0 to a different location gives) | trusted at D3 (the Timely analogue of raft-rs's storage trait); D6 verifies `capability.rs` and the counters so that every operator built through `builder_rc` discharges it; user code outside the capability API stays trusted **2026-10-16:** the consumeds half is now a recorded event: the hook in `extract_progress` writes one `RecvCap` mark per consumed message before the `PerformOp` segment (§10.1), and `legal_decomp`'s `neg ≤ caps` is checked against the capabilities those marks moved in |
