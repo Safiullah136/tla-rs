@@ -1774,21 +1774,34 @@ pub proof fn lemma_csl_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<u8
     assert(lock_at(v2, kb) == lock_at(v, kb));
     assert forall|c: int| #[trigger] rolls_back(v2, kb, c) == rolls_back(v, kb, c) by {}
     assert forall|t2: int, c: int| #[trigger] installs(v2, kb, t2, c) == installs(v, kb, t2, c) by {}
-    assert(no_record(v2, kb, t) == no_record(v, kb, t)) by {
-        if no_record(v, kb, t) {
-            assert forall|c: int| #[trigger] has_version(v2, kb, c) implies write_at(v2, kb, c).unwrap().start_ts.0 as int != t by { assert(has_version(v, kb, c)); }
-        }
-        if no_record(v2, kb, t) {
-            assert forall|c: int| #[trigger] has_version(v, kb, c) implies write_at(v, kb, c).unwrap().start_ts.0 as int != t by { assert(has_version(v2, kb, c)); }
+    if st is RolledBack {
+        if lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic {
+            // [T4c] the transaction's own pessimistic lock: the unlock, then the fence from the buffer after it
+            let mid = choose|mid: MvccTxn| #[trigger] appended_del(old, mid, CF_LOCK, kb) && fence_outcome(v, kb, start_ts, mid, new);
+            lemma_fence_outcome_same(v, v2, kb, start_ts, mid, new);
+            assert(appended_del(old, mid, CF_LOCK, kb) && fence_outcome(v2, kb, start_ts, mid, new));
+        } else if !(rolls_back(v, kb, t) && new == old) {
+            lemma_fence_outcome_same(v, v2, kb, start_ts, old, new);
         }
     }
-    if st is RolledBack && !(rolls_back(v, kb, t) && new == old) {
-        let w = fence_witness(v, kb, start_ts, old, new);
-        lemma_fence_witness(v, kb, start_ts, old, new);
-        assert(fence_batch(old.modifies@, new.modifies@, kb, t, w));
-        if w is Some { assert(write_at(v2, kb, w.unwrap()) == write_at(v, kb, w.unwrap())); }
-        assert(fence_outcome(v2, kb, start_ts, old, new));
+}
+
+/// [T4c] A fence's outcome reads the key alone (`lemma_csl_outcome_stable_same`'s fence case, for a buffer that may
+/// start with the unlock of the transaction's own pessimistic lock).
+pub proof fn lemma_fence_outcome_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn)
+    requires fence_outcome(v, kb, start_ts, old, new), key_same(v, v2, kb),
+    ensures fence_outcome(v2, kb, start_ts, old, new),
+{
+    let t = start_ts.0 as int;
+    assert(lock_at(v2, kb) == lock_at(v, kb));
+    assert forall|c: int| #[trigger] rolls_back(v2, kb, c) == rolls_back(v, kb, c) by {}
+    assert(no_record(v2, kb, t)) by {
+        assert forall|c: int| #[trigger] has_version(v2, kb, c) implies write_at(v2, kb, c).unwrap().start_ts.0 as int != t by { assert(has_version(v, kb, c)); }
     }
+    let w = fence_witness(v, kb, start_ts, old, new);
+    lemma_fence_witness(v, kb, start_ts, old, new);
+    assert(fence_batch(old.modifies@, new.modifies@, kb, t, w));
+    if w is Some { assert(write_at(v2, kb, w.unwrap()) == write_at(v, kb, w.unwrap())); }
 }
 
 pub proof fn lemma_csl_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn, st: SecondaryLockStatus)
@@ -1943,7 +1956,14 @@ pub proof fn lemma_csl_outcome_held(v: MvccView, kb: Seq<u8>, start_ts: TimeStam
     ensures batch_held(new.modifies@, dom),
 {
     let t = start_ts.0 as int;
-    if new == old { } else {
+    if st is RolledBack && lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic {
+        // [T4c] the transaction's own pessimistic lock: the unlock, then the fence
+        let mid = choose|mid: MvccTxn| #[trigger] appended_del(old, mid, CF_LOCK, kb) && fence_outcome(v, kb, start_ts, mid, new);
+        crate::ports::tikv::surface::couple::lemma_unlock_batch_held(old, mid, kb, dom);
+        lemma_fence_witness(v, kb, start_ts, mid, new);
+        let w = fence_witness(v, kb, start_ts, mid, new);
+        lemma_fence_put_held(mid.modifies@, new.modifies@, kb, t, w, dom);
+    } else if new == old { } else {
         lemma_fence_witness(v, kb, start_ts, old, new);
         let w = fence_witness(v, kb, start_ts, old, new);
         lemma_fence_put_held(old.modifies@, new.modifies@, kb, t, w, dom);

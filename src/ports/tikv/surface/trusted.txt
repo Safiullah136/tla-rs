@@ -246,7 +246,7 @@ storage/types.rs:push                                  external_body  [T3b-3] `S
 storage/txn/commands/check_secondary_locks.rs:update_max_ts_csl  external_body  [T3b-3] `cm.update_max_ts(ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate
 storage/txn/commands/check_secondary_locks.rs:meter_lock_info  external_body  [T3b-3] `result_size += lock_info.compute_size() as u64`: the reply-size metric (the shim's `compute_size` is 0)
 storage/txn/commands/check_secondary_locks.rs:meter_network_out  external_body  [T3b-3] `record_network_out_bytes(result_size)`: the reply-size metric (a no-op shim)
-storage/txn/commands/check_secondary_locks.rs:unwrap_none_dead  external_body  [T3b-3] `TxnCommitRecord::unwrap_none(region_id)` on the pessimistic path: dead under the gate (`requires false`)
+storage/txn/commands/check_secondary_locks.rs:unwrap_none_checked  external_body  [T3b-3, T4c] `TxnCommitRecord::unwrap_none(region_id)` on the pessimistic path: the variant's overlapped write (panics on a record; the caller shows there is none)
 storage/txn/commands/resolve_lock.rs:axiom_timestamp_key_model  assume  `TimeStamp` obeys vstd's hash-table key model (a newtype over `u64`, derived `Hash`/`Eq`); vstd asks the user to assume it for a custom key type (T1c)
 storage/txn/commands/resolve_lock.rs:sort_dedup_known        external_body  `known_txn_status.sort(); dedup()`: the entries as a set unchanged (vstd has no `sort`/`dedup` spec) (T1c)
 storage/txn/commands/resolve_lock.rs:next_read_phase         external_body  the continuation (`ResolveLockReadPhase` as a `Command`, a host type) built as a process result (T1c)

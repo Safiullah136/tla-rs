@@ -600,7 +600,7 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             // the composed state, the lock being `t`'s)
             &&& (!s.locks.dom().contains(k) ==> {
                 &&& !s.installed.dom().contains((t, k))
-                &&& (!s.rollback.contains((t, k)) || (ev.decided_against && k != c[t].primary))
+                &&& !s.rollback.contains((t, k)) // [T4c] TiKV refuses after the transaction's rollback at the key (`PessimisticLockRolledBack`)
                 &&& !s.fence.contains((t, k))
                 &&& (k == c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
             })

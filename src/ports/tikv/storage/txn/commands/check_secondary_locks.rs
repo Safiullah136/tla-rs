@@ -15,7 +15,7 @@ use vstd::prelude::*; // [port, T3b-3]
 use crate::ports::tikv::surface::codec::{axiom_with_ts, axiom_write_bytes_len, write_bytes_len, WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::abort::{rollback_record_cost, collapse_cost};
 use crate::ports::tikv::surface::codec::short_len; // [T3b-5 step 3c-i]
-use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, has_version, write_at, write_matches};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, view_ok_p, lock_at, has_version, write_at, write_matches};
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, write_of};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, untouched, lemma_untouched_pending};
 use crate::ports::tikv::surface::abort::{rb_put_ok, overlapped_ok, lemma_overlapped_below, rollback_record, no_record, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
@@ -152,6 +152,28 @@ pub open spec fn csl_gate(keys: Seq<Key>, start_ts: TimeStamp, v: MvccView) -> b
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
     &&& csl_keys_cost(keys) <= usize::MAX
     &&& csl_keys_cost(keys) + csl_marks_cost(keys, v) <= usize::MAX // [T3b-5 step 3c-ii] room for the marks of the keys' async locks
+    // [T4c] the store's facts through the Couple (`pess_facts`, `store_facts`): the transaction's pessimistic lock on a key
+    // carries no record of the transaction there
+    &&& forall|j: int| 0 <= j < keys.len() ==> csl_pess_clean(v, #[trigger] keys[j].0@, start_ts)
+}
+
+/// [T4c] The transaction's own pessimistic lock on `kb`, if that is the lock there, comes with no record of the
+/// transaction on the key (no commit record: `wf`; no rollback or fence: `pess_facts`).
+pub open spec fn csl_pess_clean(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
+    lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic
+        ==> no_record(v, kb, start_ts.0 as int)
+}
+
+/// [T4c] What `check_status_from_lock` does with the transaction's own pessimistic lock: unlocks it and reports the
+/// rollback due (no record of the transaction on the key), with the slot the rollback goes to.
+pub open spec fn csl_pess_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, old: MvccTxn, new: MvccTxn,
+    r: (SecondaryLockStatus, bool, Option<OverlappedWrite>, Option<ReleasedLock>)) -> bool
+{
+    let t = start_ts.0 as int;
+    &&& r.0 is RolledBack && r.1
+    &&& r.3 is Some && crate::ports::tikv::surface::abort::pess_unlock(kb, start_ts, old, new, r.3.unwrap())
+    &&& no_record(v, kb, t)
+    &&& (r.2 is None ==> !has_version(v, kb, t)) && (r.2 is Some ==> overlapped_ok(v, kb, t, r.2.unwrap()))
 }
 
 /// [T3b-3] What one key reports (`coupling.md` §4.17): the transaction's own lock → `Locked` (nothing written); no lock
@@ -163,7 +185,10 @@ pub open spec fn csl_key_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, 
     match st {
         SecondaryLockStatus::Locked(lock) => own && lock_at(v, kb) == Some(lock) && new == old,
         SecondaryLockStatus::Committed(cts) => !own && installs(v, kb, t, cts.0 as int) && new == old,
-        SecondaryLockStatus::RolledBack => !own && ((rolls_back(v, kb, t) && new == old) || fence_outcome(v, kb, start_ts, old, new)),
+        SecondaryLockStatus::RolledBack => (!own && ((rolls_back(v, kb, t) && new == old) || fence_outcome(v, kb, start_ts, old, new)))
+            // [T4c] the transaction's own pessimistic lock: unlocked, then the fence
+            || (own && lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic
+                && exists|mid: MvccTxn| #[trigger] appended_del(old, mid, CF_LOCK, kb) && fence_outcome(v, kb, start_ts, mid, new)),
     }
 }
 
@@ -238,7 +263,7 @@ fn check_determined_txn_status<S: Snapshot>(
     key: &Key,
 ) -> (r: Result<(SecondaryLockStatus, bool, Option<OverlappedWrite>)>)
     requires
-        rwf(old(reader).reader.reader), view_ok(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader.reader), view_ok_p(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4c] the widened view
     ensures
         rwf(reader.reader.reader), reader.reader.reader.snapshot == old(reader).reader.reader.snapshot, reader.reader.start_ts == old(reader).reader.start_ts,
         r is Ok ==> determined_outcome(old(reader).reader.reader.snapshot.mvcc_view(), key.0@, old(reader).reader.start_ts, r.unwrap()),
@@ -277,8 +302,8 @@ fn check_determined_txn_status<S: Snapshot>(
     }
 }
 
-// [port, T3b-3, T3] the reader reached as a field (`&mut reader.reader`, T9-call); the pessimistic branches are dead
-// under the gate (`view_ok`: no pessimistic lock), the lock is reported
+// [port, T3b-3, T3] the reader reached as a field (`&mut reader.reader`, T9-call); [T4c] the pessimistic branches live
+// under the widened view (the transaction's own pessimistic lock: unlocked, its rollback due), a prewrite lock reported
 fn check_status_from_lock<S: Snapshot>(
     txn: &mut MvccTxn,
     reader: &mut ReaderWithStats<'_, S>,
@@ -292,13 +317,22 @@ fn check_status_from_lock<S: Snapshot>(
     Option<ReleasedLock>,
 )>)
     requires
-        rwf(old(reader).reader.reader), view_ok(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@),
-        lock.lock_type != LockType::Pessimistic,
+        rwf(old(reader).reader.reader), view_ok_p(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        // [T4c] the transaction's own lock, as read; the store's facts; room for the unlock
+        lock_at(old(reader).reader.reader.snapshot.mvcc_view(), key.0@) == Some(lock), lock.ts == old(reader).reader.start_ts,
+        old(txn).start_ts == old(reader).reader.start_ts,
+        csl_pess_clean(old(reader).reader.reader.snapshot.mvcc_view(), key.0@, old(reader).reader.start_ts),
+        old(txn).write_size + cf_size(CF_LOCK) + key.0@.len() <= usize::MAX,
     ensures
         rwf(reader.reader.reader), reader.reader.reader.snapshot == old(reader).reader.reader.snapshot, reader.reader.start_ts == old(reader).reader.start_ts,
-        *txn == *old(txn),
-        r is Ok && r.unwrap() == (SecondaryLockStatus::Locked(lock), false, None::<OverlappedWrite>, None::<ReleasedLock>),
+        lock.lock_type != LockType::Pessimistic ==> *txn == *old(txn) && r is Ok
+            && r.unwrap() == (SecondaryLockStatus::Locked(lock), false, None::<OverlappedWrite>, None::<ReleasedLock>),
+        lock.lock_type == LockType::Pessimistic && r is Ok ==> csl_pess_outcome(old(reader).reader.reader.snapshot.mvcc_view(), key.0@,
+            old(reader).reader.start_ts, *old(txn), *txn, r.unwrap()),
 {
+    let ghost v = reader.reader.reader.snapshot.mvcc_view();
+    let ghost kb = key.0@;
+    let ghost t = reader.reader.start_ts.0 as int;
     let mut overlapped_write = None;
     if lock.is_pessimistic_lock_with_conflict() {
         assert(lock.lock_type == LockType::Pessimistic); // [port, T3b-3, T3] `assert!(lock.is_pessimistic_lock())` in the specification's terms (the branch is dead under the gate)
@@ -327,7 +361,17 @@ fn check_status_from_lock<S: Snapshot>(
         let overlapped_write_res = if lock.is_pessimistic_lock_with_conflict() {
             overlapped_write
         } else {
-            unwrap_none_dead(reader.reader.get_txn_commit_record(key)?, region_id)
+            let rec = reader.reader.get_txn_commit_record(key)?; // [port, T4c, T3] bound, for the proof
+            let ghost rec0 = rec;
+            proof {
+                // no record of the transaction on the key (`csl_pess_clean`): the reader reports none
+                match rec0 {
+                    TxnCommitRecord::SingleRecord { commit_ts, write } => { assert(has_version(v, kb, commit_ts.0 as int)); },
+                    TxnCommitRecord::OverlappedRollback { .. } => { assert(rolls_back(v, kb, t)); },
+                    _ => {},
+                }
+            }
+            unwrap_none_checked(rec, region_id)
         };
         Ok((
             SecondaryLockStatus::RolledBack,
@@ -340,10 +384,12 @@ fn check_status_from_lock<S: Snapshot>(
     }
 }
 
-/// [port, T3b-3, T3-panic] `TxnCommitRecord::unwrap_none(region_id)` on the pessimistic path (dead under the gate).
+/// [port, T3b-3, T3-panic] `TxnCommitRecord::unwrap_none(region_id)` on the pessimistic path: the variant's overlapped
+/// write; [T4c] the caller shows there is no record (`unwrap_none` panics on one).
 #[verifier::external_body]
-fn unwrap_none_dead(r: TxnCommitRecord, region_id: u64) -> Option<OverlappedWrite>
-    requires false,
+fn unwrap_none_checked(r: TxnCommitRecord, region_id: u64) -> (o: Option<OverlappedWrite>)
+    requires r is None,
+    ensures o == r->None_overlapped_write,
 {
     r.unwrap_none(region_id)
 }
@@ -426,7 +472,15 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
             let (status, need_rollback, rollback_overlapped_write) = match reader.reader.load_lock(&key)? {
                 // The lock exists, the lock information is returned.
                 Some(Either::Left(lock)) if lock.ts == self.start_ts => {
-                    proof { assert(v.lock.dom().contains(kb)); }
+                    proof {
+                        assert(v.lock.dom().contains(kb));
+                        // [T4c] the store's facts at the key; room for an unlock (the key's share of the marks' budget)
+                        assert(csl_pess_clean(v, self.keys@[idx as int].0@, self.start_ts));
+                        crate::ports::tikv::surface::codec::lemma_sec_bytes_nonneg(lock_at(v, kb).unwrap().secondaries@);
+                        assert(mark_cost_opt(kb, lock_at(v, kb)) >= cf_size(CF_LOCK) + kb.len());
+                        assert(txn.write_size + cf_size(CF_LOCK) + kb.len()
+                            <= csl_keys_cost(self.keys@.take(idx as int + 1)) + csl_marks_cost(self.keys@.take(idx as int + 1), v));
+                    }
                     let (status, need_rollback, rollback_overlapped_write, lock_released) =
                         check_status_from_lock(&mut txn, &mut reader, lock, &key, region_id)?;
                     released_lock = lock_released;
@@ -454,7 +508,16 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                 }
             };
             let ghost txn_mid = txn;
+            let ghost own_pess = lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == self.start_ts
+                && lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic; // [T4c]
             proof {
+                // [T4c] the buffer after the lock's handling: as before, or the unlock of the transaction's own pessimistic
+                // lock with its rollback due
+                assert(own_pess ==> appended_del(txn_before, txn_mid, CF_LOCK, kb) && need_rollback && status is RolledBack
+                    && no_record(v, kb, t) && mismatch_lock is None
+                    && (rollback_overlapped_write is None ==> !has_version(v, kb, t))
+                    && (rollback_overlapped_write is Some ==> overlapped_ok(v, kb, t, rollback_overlapped_write.unwrap())));
+                assert(!own_pess ==> txn_mid == txn_before);
                 // [T3b-5 step 3c-ii] the mismatching lock, if any, is the key's record (another transaction's); none means
                 // nothing to mark (no lock, or the transaction's own)
                 assert(mismatch_lock is Some ==> lock_at(v, kb) == mismatch_lock && mismatch_lock.unwrap().ts != self.start_ts);
@@ -480,6 +543,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                 proof {
                     assert(txn_mk.write_size <= txn_before.write_size + mark_cost_opt(kb, lock_at(v, kb)));
                     assert(txn_mk.start_ts == self.start_ts);
+                    assert(txn_mid.start_ts == self.start_ts); // [T4c]
                 }
                 // We must protect this rollback in case this rollback is collapsed and a stale
                 // acquire_pessimistic_lock and prewrite succeed again.
@@ -506,13 +570,13 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                     }
                     collapse_prev_rollback(&mut txn, &mut reader.reader, &key)?;
                     proof {
-                        let ms0 = txn_before.modifies@;
+                        let ms0 = txn_mid.modifies@; // [T4c] after the unlock of the transaction's own pessimistic lock, if any
                         let ms2 = txn.modifies@;
                         let n = ms0.len() as int;
                         assert(CF_WRITE@ != CF_LOCK@);
                         assert(ms2.take(n) =~= ms0);
                         // [T3b-5 step 3c-ii] the mark first, iff written (a lock put at `n`; else the record sits there)
-                        let marked = txn_mk != txn_before;
+                        let marked = txn_mk != txn_mid;
                         if marked {
                             assert(txn_mk.modifies@ == ms0.push(txn_mk.modifies@.last()));
                             assert(ms2[n] == txn_mk.modifies@.last());
@@ -563,12 +627,13 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                             assert(c != t) by { if c == t { assert(has_version(v, kb, t)); assert(write_at(v, kb, t).unwrap().start_ts.0 as int != t); } }
                             assert(fence_batch(ms0, ms2, kb, t, Some(c)));
                         }
-                        assert(fence_outcome(v, kb, self.start_ts, txn_before, txn));
+                        assert(fence_outcome(v, kb, self.start_ts, txn_mid, txn));
                     }
                 }
             }
             released_locks.push(released_lock);
             proof {
+                if own_pess { assert(appended_del(txn_before, txn_mid, CF_LOCK, kb) && fence_outcome(v, kb, self.start_ts, txn_mid, txn)); } // [T4c] the unlock, then the fence
                 assert(csl_key_outcome(v, kb, self.start_ts, txn_before, txn, status));
             }
             match status {
@@ -596,7 +661,12 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckSecondaryLocks {
                 }
                 assert forall|j: int| idx + 1 <= j < self.keys@.len() implies untouched(txn.modifies@, #[trigger] self.keys@[j].0@) by {
                     assert(self.keys@[j].0@ != kb);
-                    lemma_fence_keeps_untouched(v, kb, self.start_ts, txn_before, txn, self.keys@[j].0@);
+                    if own_pess { // [T4c] the unlock, then the fence
+                        crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(txn_before, txn_mid, kb, self.keys@[j].0@);
+                        lemma_fence_keeps_untouched(v, kb, self.start_ts, txn_mid, txn, self.keys@[j].0@);
+                    } else {
+                        lemma_fence_keeps_untouched(v, kb, self.start_ts, txn_before, txn, self.keys@[j].0@);
+                    }
                 }
             }
             idx += 1;

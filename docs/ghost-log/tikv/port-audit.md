@@ -1740,3 +1740,29 @@ Port code unchanged; one `external_body` removed.
   keeps `!resolving_pessimistic_lock` in its gate until the missing-lock path's resolving branch is taken.
 
 Verification: the two module groups 609/0 and 792/0 (the first group's extra function is the ported check).
+
+### 4.85 [T4c-3] `check_secondary_locks` over the transaction's pessimistic lock (2026-10-30)
+
+Port code unchanged; one wrapper's contract changed, one proof binding added.
+
+- `commands/check_secondary_locks.rs`: `check_status_from_lock` requires `view_ok_p` and the transaction's own lock as
+  read; its pessimistic branches are live — the lock is unlocked and its rollback reported due (`csl_pess_outcome`),
+  under the store fact `csl_pess_clean` (the transaction's pessimistic lock on a key carries no record of the
+  transaction there), now a clause of `csl_gate`. The lock-with-conflict path's early return (a record found) is dead
+  under it. `unwrap_none_dead` (`requires false`) became `unwrap_none_checked`: `TxnCommitRecord::unwrap_none`'s
+  overlapped write, `requires r is None` (the manifest line's reason updated); the record from
+  `get_txn_commit_record` is bound to a ghost copy so the proof can show it is `None` (`[port, T4c, T3]`).
+  `csl_key_outcome`'s `RolledBack` gains the own-pessimistic-lock case: the unlock, then the fence from the buffer
+  after it. The loop's fence proof starts from that buffer (`txn_mid`); the unlock is paid from the key's share of the
+  marks' budget (`mark_cost_opt` of the lock standing there). `check_determined_txn_status` (this file's) reads
+  `view_ok_p`.
+- `surface/abort.rs`: `lemma_csl_outcome_stable_same` and `lemma_csl_outcome_held` take the unlock-then-fence case
+  (`lemma_fence_outcome_same`, the fence's view transfer, factored out).
+- The store fact behind `csl_pess_clean`: `pess_facts` gains "a pessimistic lock's transaction has no rollback nor
+  fence on the key". Its rollback half is a new `store_ok` clause of the composition, which the fresh acquire's local
+  guard now keeps by refusing after the transaction's rollback at the key (the `decided_against` exception dropped:
+  TiKV's acquire returns `PessimisticLockRolledBack` there, and the certificate always had the fact); its fence half is
+  `wf`'s (a fence's transaction owns no lock on the key). The spec is unchanged.
+- The certificate of the new case is the pessimistic rollback's then the fence's (`PessimisticRollback{t, k}`,
+  `FenceSecondary{t, k}` with the lock gone), both existing ghost actions: the ghost-log layer needs no widened
+  `FenceSecondary`. Wired in at the host step.

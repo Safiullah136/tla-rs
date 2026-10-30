@@ -1413,6 +1413,10 @@ pub open spec fn pess_facts(cfg: TCfg, i: int, s: Proj) -> bool {
         s.pess.dom().contains(k) && s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] <= s.pess[k]
     &&& forall|t: int| #[trigger] s.pushed.dom().contains(t) ==>
         !(s.pess.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t)
+    // [T4c] a pessimistic lock's transaction has no rollback nor fence on the key (`store_ok`; a fence's transaction
+    // owns no lock on its key, `wf`): what `check_secondary_locks` over the lock reads (no record of the transaction)
+    &&& forall|k: int| #[trigger] s.pess.dom().contains(k) ==>
+        !s.rollback.contains((s.locks[k], k)) && !s.fence.contains((s.locks[k], k))
 }
 
 /// [T4b] The evidence an acquire request carries: `Begin{t}` (its start timestamp), above the safe point.
@@ -1923,6 +1927,17 @@ pub proof fn lemma_pess_facts(cfg: TCfg, ds: DState, i: int)
         assert(crate::protocol::TiKV::model::lock_order(g));
         assert(crate::protocol::TiKV::model::pess_wf(cfg.c, g));
         assert(g.cp.dom().contains((g.locks[k], k)) && g.cp[(g.locks[k], k)] == g.pess[k]);
+    }
+    assert forall|k: int| #[trigger] s.pess.dom().contains(k) implies
+        !s.rollback.contains((s.locks[k], k)) && !s.fence.contains((s.locks[k], k)) by {
+        assert(s.locks.dom().contains(k));
+        if s.fence.contains((s.locks[k], k)) {
+            assert(hosted(cfg, k) && home_of(cfg, k) == i);
+            assert(g.fence.contains((s.locks[k], k)));
+            assert(g.locks.dom().contains(k) && g.locks[k] == s.locks[k]);
+            assert(crate::protocol::TiKV::model::wf(cfg.c, g));
+            assert(!crate::protocol::TiKV::model::owns(g, s.locks[k], k));
+        }
     }
 }
 

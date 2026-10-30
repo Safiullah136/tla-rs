@@ -131,6 +131,9 @@ pub open spec fn store_ok(cfg: TCfg, s: Proj, i: int) -> bool {
     // fresh lock on the primary is of a transaction neither committed nor aborted, hence unpushed)
     &&& forall|t: int| #[trigger] s.pushed.dom().contains(t) ==>
         !(s.pess.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t)
+    // [T4c] a pessimistic lock's transaction has no rollback on the key (a fresh lock is refused after one; a rollback of
+    // the locker takes the lock with it)
+    &&& forall|k: int| #[trigger] s.pess.dom().contains(k) ==> !s.rollback.contains((s.locks[k], k))
     &&& forall|t: int| #[trigger] s.commit_auth.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     // [T3b-4] a decision is a committed transaction's (its commit timestamp), at its primary
@@ -3656,6 +3659,10 @@ proof fn lemma_compose_acquire(cfg: TCfg, ds: DState, i: int, label: TLabel, s_:
         }
         assert forall|p: (int, int)| #[trigger] s_.cp.dom().contains(p) implies hosted(cfg, p.1) && home_of(cfg, p.1) == i && cfg.pessimistic.contains(p.0) by {
             if p != (t, k) { assert(s.cp.dom().contains(p)); }
+        }
+        // [T4c] no rollback of a pessimistic lock's transaction on its key: a fresh lock's guard; the others as they were
+        assert forall|k2: int| #[trigger] s_.pess.dom().contains(k2) implies !s_.rollback.contains((s_.locks[k2], k2)) by {
+            if k2 != k { assert(s.pess.dom().contains(k2)); } else if relock { assert(s.pess.dom().contains(k)); }
         }
         // [T4b] a pushed transaction does not hold its primary pessimistically: a re-lock's lock stood already; a fresh
         // lock on the primary is of an unpushed transaction (a pushed one holds its primary, or is decided)
