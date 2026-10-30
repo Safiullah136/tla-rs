@@ -1923,3 +1923,32 @@ pessimistic transactions are admitted. What read the clause:
 `lemma_single_no_pess` and its twelve calls are removed.
 Verification: the two module groups 609/1 and 803/1, the one failure in both (`CHost::env_issue_commit`, the premise
 not yet added) fixed and re-verified alone.
+
+### 4.94 [T4c-H3f-1] The pessimistic rollback command: its certificate and both hosts (2026-10-30)
+
+Port changes, `storage/txn/commands/pessimistic_rollback.rs` (logic unchanged):
+- [port, T4c-H3f, T3] `for key in keys { .. }` as an index loop over the keys (each key cloned out of the vector),
+  carrying the chain's invariants.
+- [port, T4c-H3f, T9-call] `reader.load_lock(&key)` as `reader.reader.load_lock(&key)` (the `Deref` coercion made
+  explicit).
+- The `WriteCommand` impl moved into a `verus!` block. It sat outside any, so it was compiled but not verified (the
+  acquire command's impl still is).
+
+The gate (`pr_gate`): the widened view; encoded, distinct keys; the byte counter's room for every unlock
+(`pr_keys_cost`); the keys form (`scan_key` none: the read phase stays out). The certificate: the batch is the chain of
+the keys' outcomes (`pr_chain`, `pr_outcome_at`): the transaction's pessimistic lock at or below the request's
+`for_update_ts` removed (`pr_rolls`, `unlock_key`), anything else left; no lock acquired. A negative control (an
+`assert(false)` after the loop) fails as it should.
+
+Surface: `pr_log` / `pr_sched` and `lemma_pr_segments` (each removed lock is the transaction's pessimistic lock:
+`lemma_pess_rollback_cert`; the step writes the locks, their minima and the pessimistic marks alone, a frame stated as a
+`Proj` equality), `lemma_pr_log_composed` (no evidence), `pr_ready`, `drive_pess_rollback` (the sequential host). The concurrent host
+admits the kind: `cmd_ready` / `cmd_stable` (`pr_ready`, which reads no history, so every other effect keeps it), `cmd_keys`
+(the latches: `gen_lock!(keys: multiple)`), `cmd_has_txn`, `cmd_gate`, `effect_cert` (the certificate, with the reply
+`MultiRes` and no status learnt), the dispatch, and `lemma_effect_certify`'s arm (the chain re-read at the current view,
+`lemma_pr_chain_stable_same`; the batch held, `lemma_pr_chain_held`; the frame `log_frame` from `mins_shrink`, no
+freshness excluded). The certificate also states the reply kind and the empty status list, which the scheduler's finish
+reads.
+`lemma_async_step_none` (the async prewrite chain, untouched) failed once in a module run and passed alone: its closing
+invariant is now asserted conjunct by conjunct.
+Verification: the two module groups 615/0 and 816/0 (the command module joins the second).

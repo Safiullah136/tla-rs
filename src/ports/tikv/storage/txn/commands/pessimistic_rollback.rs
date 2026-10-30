@@ -7,6 +7,15 @@
 
 // #[PerformanceCriticalPath]
 use std::mem;
+use vstd::prelude::*; // [port, T4c-H3f]
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at};
+use crate::ports::tikv::surface::codec::is_encoded;
+use crate::ports::tikv::surface::couple::is_pess_lock;
+use crate::ports::tikv::storage::mvcc::reader::rwf;
+use crate::ports::tikv::storage::mvcc::appended_del;
+use crate::ports::tikv::storage::kv::cf_size;
+use crate::ports::tikv::shims::engine_traits::CF_LOCK;
+use crate::ports::tikv::storage::txn::commands::ContextFacts;
 
 use crate::ports::tikv::shims::tikv_util::Either;
 use crate::ports::tikv::txn_types::{Key, TimeStamp};
@@ -59,10 +68,91 @@ impl CommandExt for PessimisticRollback {
     gen_lock!(keys: multiple);
 }
 
+verus! { // [port, T4c-H3f] the pessimistic rollback command, with its certificate (`surface/couple.rs`: `PessimisticRollback`)
+
+/// [T4c-H3f] A key's pessimistic rollback: the transaction's pessimistic lock at or below the request's `for_update_ts`
+/// is removed (`unlock_key`); any other lock, or none, is left.
+pub open spec fn pr_rolls(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, for_update_ts: TimeStamp) -> bool {
+    &&& lock_at(v, kb) is Some && is_pess_lock(lock_at(v, kb).unwrap())
+    &&& lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().for_update_ts.0 <= for_update_ts.0
+}
+
+pub open spec fn pr_key_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, for_update_ts: TimeStamp, old: MvccTxn, new: MvccTxn) -> bool {
+    if pr_rolls(v, kb, start_ts, for_update_ts) { appended_del(old, new, CF_LOCK, kb) } else { new == old }
+}
+
+/// The `j`-th key's outcome, named for the induction.
+pub open spec fn pr_outcome_at(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, for_update_ts: TimeStamp, states: Seq<MvccTxn>, j: int) -> bool {
+    pr_key_outcome(v, keys[j].0@, start_ts, for_update_ts, states[j], states[j + 1])
+}
+
+/// The chain over the keys, in order, from an empty buffer of the transaction.
+pub open spec fn pr_chain(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, for_update_ts: TimeStamp, states: Seq<MvccTxn>) -> bool {
+    &&& states.len() == keys.len() + 1
+    &&& states[0].modifies@.len() == 0 && states[0].start_ts == start_ts
+    &&& forall|j: int| 0 <= j < keys.len() ==> #[trigger] pr_outcome_at(v, keys, start_ts, for_update_ts, states, j)
+}
+
+/// The bytes the unlocks charge the batch at most.
+pub open spec fn pr_keys_cost(keys: Seq<Key>) -> int
+    decreases keys.len(),
+{
+    if keys.len() == 0 { 0 } else { pr_keys_cost(keys.drop_last()) + cf_size(CF_LOCK) + keys.last().0@.len() }
+}
+
+pub proof fn lemma_pr_cost_step(keys: Seq<Key>, i: int)
+    requires 0 <= i < keys.len(),
+    ensures pr_keys_cost(keys.take(i + 1)) == pr_keys_cost(keys.take(i)) + cf_size(CF_LOCK) + keys[i].0@.len(),
+{
+    assert(keys.take(i + 1).drop_last() =~= keys.take(i));
+    assert(keys.take(i + 1).last() == keys[i]);
+}
+
+pub proof fn lemma_pr_cost_prefix(keys: Seq<Key>, i: int)
+    requires 0 <= i <= keys.len(),
+    ensures pr_keys_cost(keys.take(i)) <= pr_keys_cost(keys),
+    decreases keys.len() - i,
+{
+    if i < keys.len() {
+        lemma_pr_cost_step(keys, i);
+        lemma_pr_cost_prefix(keys, i + 1);
+    } else {
+        assert(keys.take(i) =~= keys);
+    }
+}
+
+/// [T4c-H3f] The gate on a pessimistic rollback request: encoded, distinct keys; the snapshot's state well formed; the
+/// batch's byte counter has room for every unlock; the keys form (no read phase to chain: `scan_key` none).
+pub open spec fn pr_gate(keys: Seq<Key>, v: MvccView) -> bool {
+    &&& view_ok(v)
+    &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded(#[trigger] keys[j].0@)
+    &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
+    &&& pr_keys_cost(keys) <= usize::MAX
+}
+
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for PessimisticRollback {
+    open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool { pr_gate(self.keys@, snapshot.mvcc_view()) && self.scan_key is None }
+
+    /// The certificate: the batch is the chain of the keys' pessimistic rollbacks; the reply the keys' results (no
+    /// chained read phase, under the gate); no status learnt, no lock acquired.
+    open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool {
+        r is Ok ==> {
+            let wr = r.unwrap();
+            &&& exists|states: Seq<MvccTxn>| #[trigger] pr_chain(snapshot.mvcc_view(), self.keys@, self.start_ts, self.for_update_ts, states)
+                && wr.to_be_write.modifies@ == states.last().modifies@
+            &&& wr.pr is MultiRes
+            &&& wr.known_txn_status@.len() == 0
+            &&& wr.new_acquired_locks@.len() == 0
+        }
+    }
+
     /// Delete any pessimistic lock with small for_update_ts belongs to this
     /// transaction.
-    fn process_write(mut self, snapshot: S, context: WriteContext<'_, L>) -> Result<WriteResult> {
+    fn process_write(mut self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>) {
+        let ghost v = snapshot.mvcc_view();
+        let ghost ks = self.keys@;
+        let ghost start_ts = self.start_ts;
+        let ghost fut = self.for_update_ts;
         let mut txn = MvccTxn::new(self.start_ts, context.concurrency_manager);
         let mut reader = ReaderWithStats::new(
             SnapshotReader::new_with_ctx(self.start_ts, snapshot, &self.ctx),
@@ -74,7 +164,29 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for PessimisticRollback {
 
         let rows = keys.len();
         let mut released_locks = ReleasedLocks::new();
-        for key in keys {
+        // [port, T4c-H3f, T3] `for key in keys { .. }` as an index loop over the keys (the verifier's loops carry
+        // invariants; each key is cloned out of the vector); the reader reached as a field (`reader.reader`: the
+        // `Deref` coercion made explicit, T9-call)
+        let ghost mut states: Seq<MvccTxn> = seq![txn];
+        let mut idx: usize = 0;
+        while idx < keys.len()
+            invariant
+                idx <= keys@.len(), keys@ == ks, self.start_ts == start_ts, self.for_update_ts == fut,
+                pr_gate(ks, v),
+                rwf(reader.reader.reader), reader.reader.reader.snapshot.mvcc_view() == v, reader.reader.start_ts == start_ts,
+                txn.start_ts == start_ts, txn.locks_for_1pc@.len() == 0, txn.new_locks@.len() == 0,
+                states.len() == idx + 1, states[0].modifies@.len() == 0, states[0].start_ts == start_ts,
+                states.last() == txn,
+                forall|j: int| 0 <= j < idx ==> #[trigger] pr_outcome_at(v, ks, start_ts, fut, states, j),
+                txn.write_size <= pr_keys_cost(ks.take(idx as int)),
+            decreases keys@.len() - idx,
+        {
+            let key = keys[idx].clone();
+            proof {
+                lemma_pr_cost_step(ks, idx as int);
+                lemma_pr_cost_prefix(ks, idx as int + 1);
+            }
+            let ghost txn_before = txn;
             fail_point!("pessimistic_rollback", |err| Err(
                 crate::ports::tikv::storage::mvcc::Error::from(crate::ports::tikv::storage::mvcc::txn::make_txn_error(
                     err,
@@ -83,7 +195,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for PessimisticRollback {
                 ))
                 .into()
             ));
-            let released_lock: MvccResult<_> = if let Some(lock) = reader.load_lock(&key)? {
+            let released_lock: MvccResult<_> = if let Some(lock) = reader.reader.load_lock(&key)? {
                 match lock {
                     Either::Left(lock) => {
                         if lock.is_pessimistic_lock()
@@ -126,7 +238,19 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for PessimisticRollback {
                 Ok(None)
             };
             released_locks.push(released_lock?);
+            proof {
+                let ghost prev = states;
+                states = states.push(txn);
+                assert(pr_key_outcome(v, ks[idx as int].0@, start_ts, fut, txn_before, txn));
+                assert(pr_outcome_at(v, ks, start_ts, fut, states, idx as int));
+                assert forall|j: int| 0 <= j < idx implies #[trigger] pr_outcome_at(v, ks, start_ts, fut, states, j) by {
+                    assert(pr_outcome_at(v, ks, start_ts, fut, prev, j));
+                    assert(states[j] == prev[j] && states[j + 1] == prev[j + 1]);
+                }
+            }
+            idx += 1;
         }
+        proof { assert(pr_chain(v, ks, start_ts, fut, states)); }
 
         let pr = if self.scan_key.is_none() {
             ProcessResult::MultiRes { results: vec![] }
@@ -160,6 +284,8 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for PessimisticRollback {
         })
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 #[cfg(test)] // [port, T9-cfg] TiKV exposes its mvcc test helpers to other crates; here they compile only as tests

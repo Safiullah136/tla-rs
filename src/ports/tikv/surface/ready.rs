@@ -54,6 +54,7 @@ pub open spec fn cmd_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Com
         Command::Commit(c) => commit_ready(cfg, 0, log, c) && commit_evidence(cfg, log, env, c),
         Command::Cleanup(c) => cleanup_ready(cfg, 0, log, c) && abort_evidence(cfg, log, env, c),
         Command::CheckSecondaryLocks(c) => csl_ready(cfg, 0, log, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
+        Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, 0, c), // [T4c-H3f] no evidence
         Command::Rollback(c) => rollback_ready(cfg, 0, log, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_ready_log(cfg, 0, log, env, c),
         Command::ResolveLockLite(c) => lite_ready(cfg, 0, log, env, c),
@@ -70,6 +71,7 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
         Command::Commit(c) => c.keys@,
         Command::Cleanup(c) => seq![c.key],
         Command::CheckSecondaryLocks(c) => c.keys@, // [T3b-3]
+        Command::PessimisticRollback(c) => c.keys@, // [T4c-H3f] (`gen_lock!(keys: multiple)`)
         Command::Rollback(c) => c.keys@,
         Command::CheckTxnStatus(c) => seq![c.primary_key],
         Command::ResolveLockLite(c) => c.resolve_keys@,
@@ -178,6 +180,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
         Command::Commit(c) => t == c.lock_ts.0 as int,
         Command::Cleanup(c) => t == c.start_ts.0 as int,
         Command::CheckSecondaryLocks(c) => t == c.start_ts.0 as int, // [T3b-3]
+        Command::PessimisticRollback(c) => t == c.start_ts.0 as int, // [T4c-H3f]
         Command::Rollback(c) => t == c.start_ts.0 as int,
         Command::CheckTxnStatus(c) => t == c.lock_ts.0 as int,
         Command::ResolveLockLite(c) => t == c.start_ts.0 as int,
@@ -727,6 +730,7 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
         Command::Commit(c) => commit_static(cfg, 0, c) && commit_evidence(cfg, log, env, c),
         Command::Cleanup(c) => cleanup_static(cfg, 0, c) && abort_evidence(cfg, log, env, c),
         Command::CheckSecondaryLocks(c) => csl_static(cfg, 0, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
+        Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, 0, c), // [T4c-H3f] static: it reads no history
         Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, 0, log, env, c),

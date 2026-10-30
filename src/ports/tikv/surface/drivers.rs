@@ -174,6 +174,14 @@ pub open spec fn rollback_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Rollback)
     &&& rollback_keys_cost(c.keys@) <= usize::MAX
 }
 
+/// [T4c-H3f] The premises of a pessimistic rollback the run must establish: the keys form (no read phase), the keys hosted
+/// here, encoded and distinct, room in the byte counter. No evidence: the action reads the store's own fields.
+pub open spec fn pr_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn::commands::PessimisticRollback) -> bool {
+    &&& crate::ports::tikv::surface::segments::pr_hosted(cfg, i, c.keys@)
+    &&& crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_keys_cost(c.keys@) <= usize::MAX
+    &&& c.scan_key is None
+}
+
 /// [T1c] The premises of a lite resolve the run must establish: with a commit timestamp, the commit's premises and
 /// evidence over the keys (begun, ticketed; a secondary's commit authorized by the primary's reply); without one,
 /// the rollback's premises and evidence.
@@ -1550,6 +1558,44 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     Ok(())
 }
 
+
+/// [T4c-H3f] A pessimistic rollback runs on the store: its gate from the view, its chain folded into the history key by key
+/// (a `PessimisticRollback` per lock it removed).
+pub fn drive_pess_rollback<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::PessimisticRollback,
+    ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        pr_ready(old(e).cfg(), 0, c),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost ks = c.keys@;
+    let ghost ts = c.start_ts;
+    let ghost fut = c.for_update_ts;
+    proof { assert(crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_gate(ks, v0)); }
+    let snap = e.snapshot();
+    let rc = <crate::ports::tikv::storage::txn::commands::PessimisticRollback as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost sR = choose|states: Seq<MvccTxn>|
+        #[trigger] crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_chain(v0, ks, ts, fut, states)
+        && wr.to_be_write.modifies@ == states.last().modifies@;
+    let ghost nk = ks.len() as int;
+    let ghost log1 = crate::ports::tikv::surface::segments::pr_log(cfg, h0, v0, ks, ts, fut, nk);
+    let ghost sch1 = crate::ports::tikv::surface::segments::pr_sched(sch0, v0, ks, ts, fut, nk);
+    proof {
+        crate::ports::tikv::surface::segments::lemma_pr_segments(cfg, 0, h0, v0, ks, ts, fut, sR, nk);
+        crate::ports::tikv::surface::compose_bridge::lemma_pr_log_composed(cfg, h0, env0, sch0, v0, ks, ts, fut, sR, nk);
+        assert(sR.last() == sR[nk]);
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
 
 /// [T1c] A lite resolve runs on the store: the keys committed (the commit chain, as `Commit`) or rolled back (the
 /// rollback chain, as `Rollback`), by the status the resolver carries.

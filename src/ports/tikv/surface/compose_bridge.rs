@@ -537,6 +537,34 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
     }
 }
 
+/// [T4c-H3f] A pessimistic rollback's segments extend the run: a `PessimisticRollback` carries no evidence.
+pub proof fn lemma_pr_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
+    start_ts: TimeStamp, fut: TimeStamp, states: Seq<MvccTxn>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_chain(v, keys, start_ts, fut, states),
+        crate::ports::tikv::surface::segments::pr_hosted(cfg, 0, keys),
+        0 <= j <= keys.len(),
+    ensures
+        store_composed(cfg, crate::ports::tikv::surface::segments::pr_log(cfg, log, v, keys, start_ts, fut, j), env,
+            crate::ports::tikv::surface::segments::pr_sched(sched, v, keys, start_ts, fut, j)),
+    decreases j,
+{
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_pr_log_composed(cfg, log, env, sched, v, keys, start_ts, fut, states, j - 1);
+        crate::ports::tikv::surface::segments::lemma_pr_segments(cfg, 0, log, v, keys, start_ts, fut, states, j);
+        let l = crate::ports::tikv::surface::segments::pr_log(cfg, log, v, keys, start_ts, fut, j - 1);
+        let sc = crate::ports::tikv::surface::segments::pr_sched(sched, v, keys, start_ts, fut, j - 1);
+        if crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_rolls(v, keys[j - 1].0@, start_ts, fut) {
+            let label = crate::ports::tikv::surface::couple::pess_rollback_label(kid(keys[j - 1].0@), start_ts.0 as int);
+            assert(crate::ports::tikv::surface::segments::pr_log(cfg, log, v, keys, start_ts, fut, j) == action_seg(cfg, l, label));
+            lemma_store_segment(cfg, l, env, sc, label);
+        }
+    }
+}
+
 /// [T1c] A rollback shape's segments extend the run: the rollback's label is admitted (its evidence), the collapse
 /// carries none.
 pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, kb: Seq<u8>,

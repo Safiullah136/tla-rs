@@ -481,6 +481,159 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
     }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [T4c-H3f] The pessimistic rollback command: its chain as segments
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4c-H3f] The keys a pessimistic rollback request names: encoded, hosted here, distinct (a pessimistic lock may sit on
+/// a key the transaction only locks, so no key of the transaction is asked for).
+pub open spec fn pr_hosted(cfg: TCfg, i: int, keys: Seq<Key>) -> bool {
+    &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded(#[trigger] keys[j].0@) && mine(cfg, i, kid(keys[j].0@))
+    &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> #[trigger] keys[j].0@ != #[trigger] keys[j2].0@
+}
+
+/// [T4c-H3f] The log after the first `j` keys of a pessimistic rollback: a `PessimisticRollback` segment per key whose lock
+/// went, nothing for the others.
+pub open spec fn pr_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, fut: TimeStamp, j: int) -> Seq<Entry>
+    decreases j,
+{
+    if j <= 0 { log } else {
+        let l = pr_log(cfg, log, v, keys, start_ts, fut, j - 1);
+        if crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_rolls(v, keys[j - 1].0@, start_ts, fut) {
+            action_seg(cfg, l, crate::ports::tikv::surface::couple::pess_rollback_label(kid(keys[j - 1].0@), start_ts.0 as int))
+        } else { l }
+    }
+}
+
+pub open spec fn pr_sched(sched: Seq<int>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, fut: TimeStamp, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let sc = pr_sched(sched, v, keys, start_ts, fut, j - 1);
+        if crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_rolls(v, keys[j - 1].0@, start_ts, fut) { sc.push(0) } else { sc }
+    }
+}
+
+/// [T4c-H3f] The chain of a pessimistic rollback, folded into the log key by key: each removed lock is the transaction's
+/// pessimistic lock (`lemma_pess_rollback_cert`); the log stays certified and coupled to the view after the batch so far;
+/// the remaining keys are untouched; the step writes the locks, their minima and the pessimistic marks alone.
+pub proof fn lemma_pr_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, fut: TimeStamp,
+    states: Seq<MvccTxn>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_chain(v, keys, start_ts, fut, states),
+        pr_hosted(cfg, i, keys),
+        0 <= j <= keys.len(),
+    ensures ({
+        let l = pr_log(cfg, log, v, keys, start_ts, fut, j);
+        &&& log_inv(cfg, i, l) && fully_closed(l) && extends(log, l)
+        &&& couple(cfg, i, view_after(v, states[j].modifies@), replay(l))
+        &&& view_ok(view_after(v, states[j].modifies@))
+        &&& store_facts(cfg, i, replay(l))
+        &&& forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@)
+        &&& replay(l) == (Proj { locks: replay(l).locks, lock_min: replay(l).lock_min, mins: replay(l).mins, pess: replay(l).pess, ..replay(log) })
+        &&& crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(l))
+    }),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+        assert(view_after(v, states[0].modifies@) == v);
+        lemma_extends_refl(log);
+        assert(crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(log)));
+        assert forall|j2: int| 0 <= j2 < keys.len() implies untouched(states[0].modifies@, #[trigger] keys[j2].0@) by {}
+    } else {
+        lemma_pr_segments(cfg, i, log, v, keys, start_ts, fut, states, j - 1);
+        let l = pr_log(cfg, log, v, keys, start_ts, fut, j - 1);
+        let s = replay(l);
+        let old = states[j - 1];
+        let new = states[j];
+        let kb = keys[j - 1].0@;
+        let k = kid(kb);
+        let vj = view_after(v, old.modifies@);
+        assert(crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_outcome_at(v, keys, start_ts, fut, states, j - 1));
+        assert(crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_key_outcome(v, kb, start_ts, fut, old, new));
+        assert(is_encoded(kb) && mine(cfg, i, k));
+        assert(untouched(old.modifies@, kb));
+        lemma_untouched(v, old.modifies@, kb);
+        assert(lock_at(vj, kb) == lock_at(v, kb));
+        if crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_rolls(v, kb, start_ts, fut) {
+            assert(kof(k) == kb);
+            // the Couple at the running view, step by step
+            assert(lock_at(vj, kof(k)) is Some);
+            assert(s.locks.dom().contains(k));
+            assert(s.locks[k] == lock_txn(lock_at(vj, kof(k)).unwrap()));
+            assert(s.locks[k] == t);
+            assert(crate::ports::tikv::surface::couple::is_pess_lock(lock_at(vj, kof(k)).unwrap()));
+            assert(s.pess.dom().contains(k));
+            assert(!crate::ports::tikv::surface::couple::has_min(cfg, k, lock_at(vj, kof(k)).unwrap()));
+            assert(!s.mins.dom().contains(k));
+            let label = crate::ports::tikv::surface::couple::pess_rollback_label(k, t);
+            crate::ports::tikv::surface::couple::lemma_pess_rollback_cert(cfg, i, vj, s, kb, start_ts);
+            let s_ = local_apply(cfg, s, crate::protocol::TiKV::ghost_log::no_ev(), Action::PessimisticRollback { txn: t, key: k });
+            lemma_action_seg(cfg, i, l, label);
+            let l2 = action_seg(cfg, l, label);
+            assert(pr_log(cfg, log, v, keys, start_ts, fut, j) == l2);
+            assert(replay(l2) == s_);
+            crate::ports::tikv::surface::couple::lemma_pess_rollback_keeps_facts(cfg, i, s, k, t);
+            lemma_action_seg_extends(cfg, l, label);
+            lemma_extends_trans(log, l, l2);
+            // the view after: the unlock alone
+            assert(new.modifies@ == old.modifies@.push(new.modifies@.last()));
+            assert(new.modifies@.drop_last() == old.modifies@);
+            crate::ports::tikv::surface::abort::lemma_apply_unlock(vj, new.modifies@.last(), kb);
+            assert(view_after(v, new.modifies@) == crate::ports::tikv::surface::couple::pess_rollback_view(vj, kb));
+            assert(crate::ports::tikv::surface::couple::mins_shrink(s, s_));
+            crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
+            assert forall|j2: int| j <= j2 < keys.len() implies untouched(new.modifies@, #[trigger] keys[j2].0@) by {
+                assert(keys[j2].0@ != kb);
+                crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(old, new, kb, keys[j2].0@);
+            }
+        } else {
+            assert(new == old);
+            assert(pr_log(cfg, log, v, keys, start_ts, fut, j) == l);
+        }
+    }
+}
+
+/// [T4c-H3f] A pessimistic rollback's chain reads each key alone: the same at a view agreeing on the keys.
+pub proof fn lemma_pr_chain_stable_same(v: MvccView, v2: MvccView, keys: Seq<Key>, start_ts: TimeStamp, fut: TimeStamp, states: Seq<MvccTxn>)
+    requires
+        crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_chain(v, keys, start_ts, fut, states),
+        forall|j: int| 0 <= j < keys.len() ==> key_same(v, v2, (#[trigger] keys[j]).0@),
+    ensures crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_chain(v2, keys, start_ts, fut, states),
+{
+    assert forall|j: int| 0 <= j < keys.len() implies #[trigger] crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_outcome_at(v2, keys, start_ts, fut, states, j) by {
+        assert(crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_outcome_at(v, keys, start_ts, fut, states, j));
+        assert(key_same(v, v2, keys[j].0@));
+    }
+}
+
+/// [T4c-H3f] A pessimistic rollback's batch holds entries of its keys alone.
+pub proof fn lemma_pr_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, fut: TimeStamp, states: Seq<MvccTxn>, dom: ISet<u64>, j: int)
+    requires
+        crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_chain(v, keys, start_ts, fut, states),
+        forall|j2: int| 0 <= j2 < keys.len() ==> dom.contains(key_hash((#[trigger] keys[j2]).0@)),
+        0 <= j <= keys.len(),
+    ensures crate::ports::tikv::surface::couple::batch_held(states[j].modifies@, dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].modifies@.len() == 0);
+        assert forall|i: int| 0 <= i < states[0].modifies@.len() implies held(#[trigger] states[0].modifies@[i], dom) by {}
+    } else {
+        lemma_pr_chain_held(v, keys, start_ts, fut, states, dom, j - 1);
+        assert(crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_outcome_at(v, keys, start_ts, fut, states, j - 1));
+        if crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_rolls(v, keys[j - 1].0@, start_ts, fut) {
+            crate::ports::tikv::surface::couple::lemma_unlock_batch_held(states[j - 1], states[j], keys[j - 1].0@, dom);
+        } else {
+            assert(states[j] == states[j - 1]);
+        }
+    }
+}
+
 /// The `j`-th conjunct of `commit_chain`, named for the induction.
 pub open spec fn commit_outcome_at(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp,
     states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> bool
@@ -2002,6 +2155,21 @@ proof fn lemma_async_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         assert(prewrite_log_async(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == l);
         assert(async_base_view(v, ms, fb, states, j) == base);
         lemma_async_framed_mono(log, l, ms, fb, j);
+        // the invariant at `j`, conjunct by conjunct (brittle as one query): the view, the untouched keys, the steps' clauses
+        assert(async_view(v, ms, fb, states, j) == vj);
+        assert forall|j2: int| j <= j2 < ms.len() implies untouched(states[j], (#[trigger] ms[j2]).spec_key().0@) by {
+            assert(untouched(states[j - 1], ms[j2].spec_key().0@));
+        }
+        assert forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] async_writes(v, ms, start_ts, primary, sk, fb, outs, j2) implies
+            s.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s.locks[kid(ms[j2].spec_key().0@)] == t
+            && s.mins.dom().contains(kid(ms[j2].spec_key().0@)) && s.mins[kid(ms[j2].spec_key().0@)] == outs[j2].unwrap().0.0 as int by {
+            assert(j2 < j - 1);
+        }
+        assert forall|j2: int| 0 <= j2 < j && j2 != fb && #[trigger] classic_writes(v, ms, start_ts, primary, sk, fb, outs, j2) implies
+            s.locks.dom().contains(kid(ms[j2].spec_key().0@)) && s.locks[kid(ms[j2].spec_key().0@)] == t
+            && !s.mins.dom().contains(kid(ms[j2].spec_key().0@)) by {
+            assert(j2 < j - 1);
+        }
 }
 
 /// [T3b-2] An async request hands every step some secondaries (the list, or an empty one).
