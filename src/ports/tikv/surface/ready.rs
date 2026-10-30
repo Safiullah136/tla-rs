@@ -19,6 +19,7 @@ use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
 use crate::ports::tikv::surface::abort::{rl_excluded_at, rl_excluded_start, rl_fresh, rl_key, rl_txn, rl_cts, resolve_keys_cost};
 use crate::ports::tikv::surface::compose_bridge::{run_wf, begun, ticketed, authorized, resolve_evidence, resolve_evidence_at, abort_evidence_keys, lemma_resolve_evidence_frame};
 use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::compose_bridge::{run_wf_cp, proj_cpt}; // [T4c]
 use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, resolver_abort_evidence_keys}; // [T3b-4 step 2b-3]
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
 use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
@@ -507,6 +508,42 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
 // [T2-4e] Freshness as a current check: what the view the code checked says of the history
 // ---------------------------------------------------------------------------------------------------
 
+/// [T4c] An installed version of a key the transaction locks sits below the transaction's commit timestamp: at or below
+/// the lock's conflict point (`run_wf`'s lock order), which is the start or, for a converted pessimistic lock, below the
+/// ticket or the decision (`run_wf_cp`; the transaction is not aborted: the Couple at its primary, the commit
+/// authority at a secondary).
+pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, k: int, t: int, c: int)
+    requires
+        couple(cfg, i, v, replay(log)), run_wf(log, env), run_wf_cp(cfg, log, env),
+        mine(cfg, i, k), tx_known(cfg, t), cfg.c[t].keys.contains(k),
+        replay(log).locks.dom().contains(k), replay(log).locks[k] == t, t < c,
+        commit_evidence_at(log, env, t, c),
+        k != cfg.c[t].primary ==> authorized(log, t, c),
+    ensures forall|u: int| #[trigger] replay(log).installed.dom().contains((u, k)) ==> replay(log).installed[(u, k)] < c,
+{
+    let s = replay(log);
+    if k == cfg.c[t].primary {
+        assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == i);
+        assert(s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t);
+        assert(!s.aborted.contains(t));
+    } else {
+        assert(s.commit_auth.dom().contains(t));
+        assert(!s.aborted.contains(t));
+    }
+    assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] < c by {
+        assert(s.installed[(u, k)] <= proj_cpt(s, s.locks[k], k));
+        if s.cp.dom().contains((t, k)) {
+            if ticketed(env, t, c) {
+                assert(replay(env).tickets.dom().contains(t));
+                assert(s.cp[(t, k)] < replay(env).tickets[t]);
+            } else {
+                assert(decided_at(s, t, c));
+                assert(s.cp[(t, k)] < s.decided[t]);
+            }
+        }
+    }
+}
+
 /// A key the commit's certificate commits (`commit_outcome Some`: the transaction's lock is on it) is fresh for the
 /// commit timestamp in the coupled history: the transaction installed nothing at it (`store_facts`: a locked key has
 /// no installed record of its locker), no other transaction's record carries this timestamp (an installed value is
@@ -520,6 +557,10 @@ pub proof fn lemma_commit_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v:
         start_ts.0 < cts.0, // [T3b-4 step 2b] the order alone (a ticket's by `run_wf`, a decision's too; `commit_static`)
         commit_chain(v, keys, start_ts, cts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int),
+        // [T4c] the commit's evidence (a converted lock's conflict point is below the commit timestamp)
+        run_wf_cp(cfg, log, env), tx_known(cfg, start_ts.0 as int), commit_evidence_at(log, env, start_ts.0 as int, cts.0 as int),
+        forall|j: int| 0 <= j < keys.len() && kid((#[trigger] keys[j]).0@) != cfg.c[start_ts.0 as int].primary ==>
+            authorized(log, start_ts.0 as int, cts.0 as int),
         forall|j: int| 0 <= j < keys.len() ==> !rolls_back(v, (#[trigger] keys[j]).0@, cts.0 as int), // [T3b-5] `cmd_overlap_free`
     ensures forall|j: int| 0 <= j < keys.len() && outs[j] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j].0@), cts.0 as int),
 {
@@ -544,11 +585,10 @@ pub proof fn lemma_commit_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v:
         assert(lock_txn(lock) == t);
         assert(s.locks.dom().contains(k) && s.locks[k] == t);
         assert(!s.installed.dom().contains((t, k)));
-        // [T3b-5] the lock order: every installed version of the key is at or below the locker's start, below its ticket
-        assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != c by {
-            assert(s.installed[(u, k)] <= s.locks[k]);
-            assert(t < c);
-        }
+        // [T3b-5] the lock order: every installed version of the key is at or below the locker's conflict point, below its
+        // ticket ([T4c] `lemma_installed_below_commit`)
+        assert(cfg.c[t].keys.contains(k));
+        lemma_installed_below_commit(cfg, i, log, v, env, k, t, c);
         // no rollback at the commit timestamp (`cmd_overlap_free`; through the Couple a rollback or a fence is a record)
         assert(!rolls_back(v, kb, c));
         if s.rollback.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }
@@ -639,6 +679,7 @@ pub open spec fn prewrite_static_1pc(cfg: TCfg, i: int, c: Prewrite) -> bool {
     &&& p.kind.optimistic() && !p.kind.skips()
     &&& p.try_one_pc && p.secondary_keys is None && p.mutations@.len() > 0 && p.assertion_level == AssertionLevel::Off
     &&& cfg.one_pc.contains(t) && onepc_req_cover(cfg, c.mutations@, t) && onepc_muts_ok(c.mutations@)
+    &&& !cfg.pessimistic.contains(t) // [T4c] the client contract: an optimistic request is an optimistic transaction's
     &&& !features_enabled()
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
         && !(p.mutations@[j].spec_mutation() is SharedLock)
@@ -666,6 +707,7 @@ pub open spec fn prewrite_static(cfg: TCfg, i: int, c: Prewrite) -> bool {
     &&& !p.try_one_pc && p.assertion_level == AssertionLevel::Off // [T3b-6c-2] secondaries admitted (an async-commit request)
     // [1PC-3] the client contract on the protocol: a one-phase transaction's requests are one-phase ones
     &&& !cfg.one_pc.contains(c.start_ts.0 as int)
+    &&& !cfg.pessimistic.contains(c.start_ts.0 as int) // [T4c] the client contract: an optimistic request is an optimistic transaction's
     &&& !features_enabled()
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==> is_encoded((#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@)
         && !(p.mutations@[j].spec_mutation() is SharedLock)
@@ -723,6 +765,7 @@ pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v
     key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int)
     requires
         couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(log, env),
+        run_wf_cp(cfg, log, env), // [T4c]
         resolve_chain(v, key_locks, statuses, states, outs, done), done == key_locks.len(),
         rl_hosted(cfg, i, key_locks, statuses),
         resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
@@ -759,11 +802,9 @@ pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v
                 assert(!s.installed.dom().contains((t, k)));
                 // [T3b-4 step 2b] `t < c`: a ticket is above its transaction, a decision too (`run_wf`)
                 if ticketed(env, t, c) { assert(t < c); } else { assert(decided_at(s, t, c)); assert(t < c); }
-                // [T3b-5] the lock order, and no rollback at the commit timestamp (`rl_overlap_free`)
-                assert forall|u: int| #[trigger] s.installed.dom().contains((u, k)) implies s.installed[(u, k)] != c by {
-                    assert(s.installed[(u, k)] <= s.locks[k]);
-                    assert(t < c);
-                }
+                // [T3b-5] the lock order ([T4c] at the conflict point), and no rollback at the commit timestamp (`rl_overlap_free`)
+                assert(tx_known(cfg, t) && cfg.c[t].keys.contains(k));
+                lemma_installed_below_commit(cfg, i, log, v, env, k, t, c);
                 assert(!rolls_back(v, kb, c));
                 if s.rollback.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }
                 if s.fence.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }

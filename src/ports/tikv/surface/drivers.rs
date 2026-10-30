@@ -110,6 +110,7 @@ pub open spec fn prewrite_ready(cfg: TCfg, i: int, log: Seq<Entry>, p: Prewrite)
     &&& forall|j: int| 0 <= j < p.mutations@.len() ==>
         fresh_start(replay(log), kid((#[trigger] p.mutations@[j]).spec_key().0@), p.start_ts.0 as int)
     &&& !cfg.one_pc.contains(p.start_ts.0 as int) // [1PC-3] the client contract on the protocol (no one-phase request here)
+    &&& !cfg.pessimistic.contains(p.start_ts.0 as int) // [T4c] the client contract: an optimistic request is an optimistic transaction's
 }
 
 /// [1PC-4b] A one-phase prewrite request the store can run: its mutations hosted here with the client contract
@@ -121,6 +122,7 @@ pub open spec fn prewrite_ready_1pc(cfg: TCfg, i: int, p: Prewrite) -> bool {
     &&& floor_of(p.start_ts, p.min_commit_ts) == cfg.c[t].initial_floor
     &&& kid(crate::ports::tikv::surface::codec::enc_key(p.spec_prewriter(arbitrary()).primary@)) == cfg.c[t].primary
     &&& cfg.one_pc.contains(t) && onepc_req_cover(cfg, p.mutations@, t) && onepc_muts_ok(p.mutations@)
+    &&& !cfg.pessimistic.contains(t) // [T4c] the client contract: an optimistic request is an optimistic transaction's
 }
 
 /// [T1c] The premises of a cleanup the run must establish: the request names a hosted key of a known transaction,
@@ -288,7 +290,6 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -383,7 +384,6 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
         latches.wf(), latches.tok_id == old(latches).tok_id,
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -570,7 +570,6 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
         r is Ok ==> read_admitted(e.view(), key, ts) && read_value_ok(e.view(), key.0@, ts.0 as int, false, r.unwrap()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -703,7 +702,6 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -840,7 +838,6 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -977,7 +974,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             assert(replay(log1).commits.dom().contains(tt));
             assert(false);
         }
-        // [T4c, staged until H-3e] the primary's lock is a prewrite lock: its commit, not a pessimistic rollback
+        // [T4c] the primary's lock is a prewrite lock (an optimistic transaction's): its commit, not a pessimistic rollback
         crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, i, v1, replay(log1), cpk[0].0@);
         assert(oC[0].unwrap().commit_ts == cts);
         assert(replay(log2).commits.dom().contains(tt) && replay(log2).commits[tt] == cts.0 as int);
@@ -1133,7 +1130,6 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         latches.wf(),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -1374,7 +1370,6 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1566,7 +1561,6 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1636,7 +1630,6 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1700,7 +1693,6 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -2053,7 +2045,6 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
-    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -2216,11 +2207,11 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
     proof {
         lemma_run_wf(cfg, log2, env0, sch2);
         // the keys' freshness at the decision: no installed version at it (the lock order), no rollback or fence (the fresh run)
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, log2, env0, sch2); // [T4c]
         assert forall|k: int| #[trigger] cfg.c[tt].keys.contains(k) implies fresh_at(replay(log2), k, rr) by {
             assert(replay(log2).locks.dom().contains(k) && replay(log2).locks[k] == tt);
-            assert forall|u: int| #[trigger] replay(log2).installed.dom().contains((u, k)) implies replay(log2).installed[(u, k)] != rr by {
-                assert(replay(log2).installed[(u, k)] <= replay(log2).locks[k]);
-            }
+            // [T4c] the lock order at the conflict point, below the decision
+            crate::ports::tikv::surface::ready::lemma_installed_below_commit(cfg, 0, log2, v1, env0, k, tt, rr);
             assert(replay(log2).rollback == replay(h0).rollback && replay(log2).fence == replay(h0).fence);
             assert(!replay(h0).rollback.contains((rr, k)) && !replay(h0).fence.contains((rr, k)));
         }

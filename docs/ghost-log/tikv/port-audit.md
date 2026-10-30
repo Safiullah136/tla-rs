@@ -1899,3 +1899,27 @@ Still staged on `single`: the drivers' and the concurrent host's `lemma_single_n
 `drive_run`), and the bridge's two uses of the clause (`run_wf`'s lock order, which under pessimistic locks bounds an
 installed version by the locker's conflict point; the async fallback's witness, a prewrite lock). H-3e lifts them.
 Verification: the two module groups 610/0 and 803/0.
+
+### 4.93 [T4c-H3e] `single` without its pessimistic clause (2026-10-30)
+
+Port code unchanged. The ports' configuration `single` is now one store and the environment; the configuration's
+pessimistic transactions are admitted. What read the clause:
+- **`run_wf`'s lock order**: an installed version of a key a transaction locks is at or below the locker's conflict
+  point (`proj_cpt`: a pessimistic acquire's `for_update_ts`, else the start; the spec's `lock_order` read through the
+  composition). The commit's freshness at its key (`lemma_installed_below_commit`, read by
+  `lemma_commit_fresh_from_view`, `lemma_resolve_fresh_from_view` and the async driver) takes the conflict point below
+  the commit timestamp from a new `run_wf_cp`: `pess_wf` bounds an unaborted transaction's conflict point on a key of its
+  own below its ticket, the TSO's or its decision (`DecideAsync` sets the ticket); the transaction is not aborted (the
+  Couple at its primary, the commit authority at a secondary: `authority_sound`, `wf`).
+- **the async fallback's witness** (`lemma_ev_prewrite_async`: `fallen_back` excludes a pessimistic lock) and **the
+  environment's ticket issue** (`IssueCommit`'s guard asks a pessimistic transaction for `cp_ok`): the transaction is an
+  optimistic one. A client-contract clause on the optimistic and one-phase prewrite requests (`prewrite_ready`,
+  `prewrite_ready_1pc`, `prewrite_static`, `prewrite_static_1pc`: `!cfg.pessimistic.contains(start_ts)`; in TiKV an
+  optimistic request carries no `for_update_ts`, which a pessimistic transaction's prewrite always does), threaded
+  through the async and one-phase fallback composition lemmas, `lemma_env_issue_commit` and the concurrent host's
+  `CHost::env_issue_commit` (a host premise, host-contract.md).
+- **`drive_run`'s primary**: a prewrite lock by the same contract (`lemma_no_pess_lock` now reads "an optimistic
+  transaction's lock").
+`lemma_single_no_pess` and its twelve calls are removed.
+Verification: the two module groups 609/1 and 803/1, the one failure in both (`CHost::env_issue_commit`, the premise
+not yet added) fixed and re-verified alone.

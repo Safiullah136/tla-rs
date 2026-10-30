@@ -181,10 +181,11 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     &&& forall|k: int| #[trigger] s.pess.dom().contains(k) ==> s.locks.dom().contains(k) && cfg.pessimistic.contains(s.locks[k])
 }
 
-/// [T4c, staged until the hosts take pessimistic transactions] Under a configuration without pessimistic transactions (the
-/// ports' `single`), the lock on a hosted key is not a pessimistic one (`store_facts`, the Couple).
+/// [T4c] An optimistic transaction's lock on a hosted key is not a pessimistic one (`store_facts`: a pessimistic lock is a
+/// pessimistic transaction's; the Couple).
 pub proof fn lemma_no_pess_lock(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>)
-    requires couple(cfg, i, v, s), store_facts(cfg, i, s), is_encoded(kb), mine(cfg, i, kid(kb)), cfg.pessimistic == Set::<int>::empty(),
+    requires couple(cfg, i, v, s), store_facts(cfg, i, s), is_encoded(kb), mine(cfg, i, kid(kb)),
+        lock_at(v, kb) is Some ==> !cfg.pessimistic.contains(lock_txn(lock_at(v, kb).unwrap())),
     ensures lock_at(v, kb) is Some ==> !is_pess_lock(lock_at(v, kb).unwrap()),
 {
     let k = kid(kb);

@@ -906,6 +906,7 @@ pub proof fn lemma_onepc_fb_fold_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
     requires
         store_composed(cfg, log, env, sched), fb_pre(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts),
         begun(env, start_ts.0 as int), 0 <= n <= b.len(),
+        !cfg.pessimistic.contains(start_ts.0 as int), // [T4c] an optimistic transaction (the client contract)
     ensures ({
         let t = start_ts.0 as int;
         store_composed(cfg, fb_log(cfg, prim_log(cfg, log, b, t), b, t, n), env, fb_sched(cfg, prim_sched(cfg, sched, b, t), b, t, n))
@@ -955,6 +956,7 @@ pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
         fb < ms.len(), onepc_fb_wrote(ms, fb, states, pends, outs), onepc_req_cover(cfg, ms, start_ts.0 as int),
         kid(enc_key(primary)) == cfg.c[start_ts.0 as int].primary,
         begun(env, start_ts.0 as int),
+        !cfg.pessimistic.contains(start_ts.0 as int), // [T4c] an optimistic transaction (the client contract)
     ensures ({
         let t = start_ts.0 as int;
         let b = states.last();

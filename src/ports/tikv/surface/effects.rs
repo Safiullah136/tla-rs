@@ -475,7 +475,6 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
-    crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(cfg, h, env, sch); // [T4c, staged until H-3]
     let cmdg = cmd;
     lemma_extends_refl(h);
     lemma_run_wf(cfg, h, env, sch);
@@ -495,6 +494,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         }
                         lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
+                        crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, h, env, sch); // [T4c]
                         lemma_commit_fresh_from_view(cfg, 0, h, vn, env, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         lemma_decided_commit_of_evidence(cfg, h, env, sch, cg.lock_ts.0 as int, cg.commit_ts.0 as int); // [T3b-4 step 2b]
                         lemma_commit_segments(cfg, 0, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
@@ -637,6 +637,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             assert forall|j: int| 0 <= j < ks.len() implies !rolls_back(vn, (#[trigger] ks[j]).0@, cts.0 as int) by {
                                 assert(cmd_overlap_free(cmdg, vn));
                             } // [T3b-5]
+                            crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, h, env, sch); // [T4c]
                             lemma_commit_fresh_from_view(cfg, 0, h, vn, env, ks, ts, cts, sC, oC); // [T2-4e]
                             lemma_decided_commit_of_evidence(cfg, h, env, sch, ts.0 as int, cts.0 as int); // [T3b-4 step 2b]
                             lemma_commit_segments(cfg, 0, h, vn, ks, ts, cts, sC, oC, nk);
@@ -688,6 +689,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                     let sch1 = resolve_sched(sch, vn, kl, st, sR, oR, done);
                                             assert(done == kl.len());
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
+                        crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, h, env, sch); // [T4c]
                         lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, kl, st, sR, oR, done); // [T2-4e]
                         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status (`resolve_evidence_at`, `run_wf`)
                         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies

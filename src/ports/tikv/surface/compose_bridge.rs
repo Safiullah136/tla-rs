@@ -44,9 +44,9 @@ verus! {
 // The single-store run
 // ---------------------------------------------------------------------------------------------------
 
-/// The slice's configuration: one store (index 0) and the environment node (index 1).
-/// [T4a] and optimistic transactions only: the ports carry no pessimistic action yet (T4b, T4c lift the clause).
-pub open spec fn single(cfg: TCfg) -> bool { tcfg_ok(cfg) && cfg.n == 1 && cfg.pessimistic == Set::<int>::empty() }
+/// The slice's configuration: one store (index 0) and the environment node (index 1). [T4c] Pessimistic transactions
+/// admitted (the clause `cfg.pessimistic` empty, T4a's, lifted).
+pub open spec fn single(cfg: TCfg) -> bool { tcfg_ok(cfg) && cfg.n == 1 }
 
 pub open spec fn run_logs(log: Seq<Entry>, env: Seq<Entry>) -> Seq<Seq<Entry>> { seq![log, env] }
 
@@ -56,14 +56,6 @@ pub open spec fn run_logs(log: Seq<Entry>, env: Seq<Entry>) -> Seq<Seq<Entry>> {
 #[verifier::opaque]
 pub open spec fn store_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>) -> bool {
     single(cfg) && composed(cfg, run_logs(log, env), sched) // [T3b-4 step 2] the decisions are in
-}
-
-/// [T4c, staged until H-3] The ports' configuration has no pessimistic transaction (`single`).
-pub proof fn lemma_single_no_pess(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
-    requires store_composed(cfg, log, env, sched),
-    ensures cfg.pessimistic == Set::<int>::empty(),
-{
-    reveal(store_composed);
 }
 
 /// The run's composed state.
@@ -94,9 +86,10 @@ pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
     // [T3b-3] a fence's transaction began (`wf`)
     &&& forall|p: (int, int)| #[trigger] s.fence.contains(p) ==> e.initial_floor.dom().contains(p.0)
     // [T3b-5] the lock order (`lock_order`): an installed version of a key a transaction locks is at or below the
-    // locker's start timestamp; a ticket is above its transaction (`wf`). What the commit's freshness is read from
-    // (`lemma_commit_fresh_from_view`) once decided timestamps may coincide with begun ones.
-    &&& forall|k: int, u: int| #![auto] s.locks.dom().contains(k) && s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] <= s.locks[k]
+    // locker's start timestamp ([T4c] its conflict point: the start, or a pessimistic lock's `for_update_ts`); a ticket is
+    // above its transaction (`wf`). What the commit's freshness is read from (`lemma_installed_below_commit`) once decided
+    // timestamps may coincide with begun ones.
+    &&& forall|k: int, u: int| #![auto] s.locks.dom().contains(k) && s.installed.dom().contains((u, k)) ==> s.installed[(u, k)] <= proj_cpt(s, s.locks[k], k)
     &&& forall|t: int| #[trigger] e.tickets.dom().contains(t) ==> t < e.tickets[t]
     // [T3b-4 step 2b-3] a fenced transaction never commits (`wf`): what keeps the resolver's rollback of an async primary
     // off a decided transaction
@@ -104,6 +97,73 @@ pub open spec fn run_wf(log: Seq<Entry>, env: Seq<Entry>) -> bool {
     // [C-2] the abort authority is of an aborted transaction, which never commits (`authority_sound`, `wf`): what keeps the
     // resolver's rollback of an async primary on the authority off a decided transaction
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> !s.commits.dom().contains(t)
+}
+
+/// [T4c] The conflict point of `t` at `k` in a store's projection (the spec's `cpt`): a pessimistic acquire's
+/// `for_update_ts`, else the start.
+pub open spec fn proj_cpt(s: Proj, t: int, k: int) -> int {
+    if s.cp.dom().contains((t, k)) { s.cp[(t, k)] } else { t }
+}
+
+/// [T4c] The conflict points against the commit timestamps (`pess_wf`: an unaborted transaction's conflict point on a key
+/// of its own is below its ticket — the TSO's, or its decision), and the commit authority's transaction not aborted
+/// (`authority_sound`, `wf`): what bounds an installed version below a converted lock's commit.
+pub open spec fn run_wf_cp(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>) -> bool {
+    let s = replay(log);
+    let e = replay(env);
+    &&& forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), e.tickets.dom().contains(t)]
+        e.tickets.dom().contains(t) && !s.aborted.contains(t) && tx_known(cfg, t) && cfg.c[t].keys.contains(k)
+        && s.cp.dom().contains((t, k)) ==> s.cp[(t, k)] < e.tickets[t]
+    &&& forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), s.decided.dom().contains(t)]
+        s.decided.dom().contains(t) && !s.aborted.contains(t) && tx_known(cfg, t) && cfg.c[t].keys.contains(k)
+        && s.cp.dom().contains((t, k)) ==> s.cp[(t, k)] < s.decided[t]
+    &&& forall|t: int| #[trigger] s.commit_auth.dom().contains(t) && tx_known(cfg, t) ==> !s.aborted.contains(t)
+}
+
+pub proof fn lemma_run_wf_cp(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
+    requires store_composed(cfg, log, env, sched),
+    ensures run_wf_cp(cfg, log, env),
+{
+    reveal(store_composed);
+    let logs = run_logs(log, env);
+    crate::protocol::TiKV::compose_ext::lemma_final_inv(cfg, logs, sched);
+    lemma_run_state(cfg, log, env, sched);
+    let ds = run_state(cfg, log, env, sched);
+    let g = global(cfg, ds);
+    let s = replay(log);
+    let e = replay(env);
+    crate::protocol::TiKV::compose::lemma_global_chars(cfg, ds);
+    assert(crate::protocol::TiKV::model::pess_wf(cfg.c, g));
+    assert(crate::protocol::TiKV::model::wf(cfg.c, g));
+    assert(crate::protocol::TiKV::model::authority_sound(g));
+    assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[0], 0));
+    assert(crate::protocol::TiKV::compose::gdecided(cfg, ds) =~= s.decided);
+    assert forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), e.tickets.dom().contains(t)]
+        e.tickets.dom().contains(t) && !s.aborted.contains(t) && tx_known(cfg, t) && cfg.c[t].keys.contains(k)
+        && s.cp.dom().contains((t, k)) implies s.cp[(t, k)] < e.tickets[t] by {
+        assert(0 <= primary_home(cfg, t) < cfg.n);
+        assert(primary_home(cfg, t) == 0);
+        assert(!g.aborted.contains(t));
+        assert(!s.decided.dom().contains(t)) by { lemma_run_wf(cfg, log, env, sched); }
+        assert(g.tickets.dom().contains(t) && g.tickets[t] == e.tickets[t]);
+        assert(g.cp.dom().contains((t, k)) && g.cp[(t, k)] == s.cp[(t, k)]);
+    }
+    assert forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), s.decided.dom().contains(t)]
+        s.decided.dom().contains(t) && !s.aborted.contains(t) && tx_known(cfg, t) && cfg.c[t].keys.contains(k)
+        && s.cp.dom().contains((t, k)) implies s.cp[(t, k)] < s.decided[t] by {
+        assert(0 <= primary_home(cfg, t) < cfg.n);
+        assert(primary_home(cfg, t) == 0);
+        assert(!g.aborted.contains(t));
+        assert(g.tickets.dom().contains(t) && g.tickets[t] == s.decided[t]);
+        assert(g.cp.dom().contains((t, k)) && g.cp[(t, k)] == s.cp[(t, k)]);
+    }
+    assert forall|t: int| #[trigger] s.commit_auth.dom().contains(t) && tx_known(cfg, t) implies !s.aborted.contains(t) by {
+        assert(0 <= primary_home(cfg, t) < cfg.n);
+        assert(primary_home(cfg, t) == 0);
+        assert(g.commit_auth.dom().contains(t));
+        assert(g.commits.dom().contains(t));
+        assert(!g.aborted.contains(t));
+    }
 }
 
 pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
@@ -178,7 +238,7 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
     // [T3b-5] the lock order and the tickets' height, off the composed state's invariant
     assert(crate::protocol::TiKV::model::lock_order(g));
     crate::protocol::TiKV::compose::lemma_global_chars(cfg, ds);
-    assert forall|k: int, u: int| #![auto] s.locks.dom().contains(k) && s.installed.dom().contains((u, k)) implies s.installed[(u, k)] <= s.locks[k] by {
+    assert forall|k: int, u: int| #![auto] s.locks.dom().contains(k) && s.installed.dom().contains((u, k)) implies s.installed[(u, k)] <= proj_cpt(s, s.locks[k], k) by {
         assert(ds.stores[0].installed.dom().contains((u, k)));
         assert(primary_home(cfg, u) == 0);
         assert(s.commits.dom().contains(u) && s.commits[u] == s.installed[(u, k)]);
@@ -186,11 +246,10 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Se
         assert(g.installed.contains((u, k)));
         assert(g.locks.dom().contains(k) && g.locks[k] == s.locks[k]);
         assert(g.commits[u] == s.commits[u]);
-        // [T4a] no conflict point: no pessimistic transaction (`single`)
-        assert(!g.cp.dom().contains((g.locks[k], k))) by {
-            if g.cp.dom().contains((g.locks[k], k)) { assert(cfg.pessimistic.contains(g.locks[k])); }
-        }
-        assert(g.commits[u] <= g.locks[k]);
+        // [T4c] the conflict point is the store's
+        assert(g.cp.dom().contains((g.locks[k], k)) == s.cp.dom().contains((s.locks[k], k)));
+        if s.cp.dom().contains((s.locks[k], k)) { assert(g.cp[(g.locks[k], k)] == s.cp[(s.locks[k], k)]); }
+        assert(g.commits[u] <= crate::protocol::TiKV::model::cpt(g, g.locks[k], k));
     }
     assert forall|t: int| #[trigger] e.tickets.dom().contains(t) implies t < e.tickets[t] by {
         assert(g.tickets.dom().contains(t) && g.tickets[t] == e.tickets[t]);
@@ -1018,14 +1077,14 @@ pub proof fn lemma_prewrite_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
 pub proof fn lemma_ev_prewrite_async(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int, min: int, fb: bool, kw: int)
     requires
         store_composed(cfg, log, env, sched), begun(env, t), tx_known(cfg, t),
-        fb ==> cfg.c[t].keys.contains(kw) && fb_witness(replay(log), kw, t),
+        fb ==> cfg.c[t].keys.contains(kw) && fb_witness(replay(log), kw, t) && !cfg.pessimistic.contains(t), // [T4c] an optimistic transaction
     ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), prewrite_async_label(k, t, min, fb)),
 {
     lemma_run_state(cfg, log, env, sched);
     let g = global(cfg, run_state(cfg, log, env, sched));
     if fb {
         assert(owns(g, t, kw) && !g.mins.dom().contains(kw));
-        // [T4a] and not a pessimistic lock: no pessimistic transaction (`single`)
+        // [T4a] and not a pessimistic lock: [T4c] the transaction is an optimistic one (the request's client contract)
         reveal(store_composed);
         crate::protocol::TiKV::compose_ext::lemma_final_inv(cfg, run_logs(log, env), sched);
         crate::protocol::TiKV::compose::lemma_global_chars(cfg, run_state(cfg, log, env, sched));
@@ -1065,6 +1124,7 @@ pub proof fn lemma_prewrite_log_async_composed(cfg: TCfg, log: Seq<Entry>, env: 
         start_ts.0 > 0, ttl < TTL_BOUND,
         floor_of(start_ts, min_commit_ts) == cfg.c[start_ts.0 as int].initial_floor,
         !cfg.one_pc.contains(start_ts.0 as int), // [1PC-3] an async request's transaction is not a one-phase one (the client contract)
+        !cfg.pessimistic.contains(start_ts.0 as int), // [T4c] nor a pessimistic one (the client contract)
         fb < ms.len() && crate::ports::tikv::storage::txn::too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len(),
         fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && async_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
             && cfg.c[start_ts.0 as int].data_keys.contains(kid(ms[j2].spec_key().0@)) // [T3b-6]
@@ -1430,6 +1490,7 @@ pub proof fn lemma_env_issue_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
         ts > replay(env).clock, begun(env, t), ts >= replay(env).initial_floor[t],
         !replay(env).tickets.dom().contains(t), !replay(env).cancelled.contains(t),
         !replay(log).commits.dom().contains(t), !replay(log).aborted.contains(t), !replay(log).pushed.dom().contains(t),
+        !cfg.pessimistic.contains(t), // [T4c] an optimistic transaction (its prewrite's client contract): no conversion claim
         forall|k: int| cfg.c[t].keys.contains(k) ==> replay(log).locks.dom().contains(k) && #[trigger] replay(log).locks[k] == t,
         // [T3b] the client asks the TSO only after a fallback: none of `t`'s locks is an async one (the classic line)
         forall|k: int| replay(log).locks.dom().contains(k) && replay(log).locks[k] == t ==> !(#[trigger] replay(log).mins.dom().contains(k)),

@@ -234,8 +234,9 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   Done 2026-10-30 as H1 (no composition facts beyond `store_facts`) and H2 (one view, the hosts' pessimistic branches
   staged on `single`; gate-ts86), and H-3a–d (the staged branches wired: the resolve's and the commit's stale lock as
   `PessimisticRollback`, the check's pessimistic primary, the fence over the transaction's own pessimistic lock;
-  port-audit §4.92). Remaining: H-3e, `single` without its pessimistic clause; the three pessimistic commands in the
-  hosts; harness scenarios.
+  port-audit §4.92; gate-ts87), and H-3e (`single` without its pessimistic clause, §4.93). Remaining: the three
+  pessimistic commands in the hosts (their command certificates first: the commands' `gate` is still the trait's
+  `false`), harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the

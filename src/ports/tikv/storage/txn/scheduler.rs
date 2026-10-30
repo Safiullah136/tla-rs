@@ -5101,6 +5101,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             !replay(old(cell).e.env()).tickets.dom().contains(t), !replay(old(cell).e.env()).cancelled.contains(t),
             !replay(old(cell).e.log()).commits.dom().contains(t), !replay(old(cell).e.log()).aborted.contains(t),
             !replay(old(cell).e.log()).pushed.dom().contains(t),
+            !old(cell).e.cfg().pessimistic.contains(t), // [T4c] an optimistic transaction (a host premise: its prewrite's client contract)
             // (the trigger on the key set: with it on `locks[k]` the engine's precondition is not matched, probed)
             forall|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) ==>
                 replay(old(cell).e.log()).locks.dom().contains(k) && replay(old(cell).e.log()).locks[k] == t,
