@@ -298,6 +298,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j2].0@), cts.0 as int),
         start_ts.0 < cts.0,
         decided_commit(replay(log), start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b] a decided transaction: decided and committed at `cts`
+        cfg.pessimistic == Set::<int>::empty(), // [T4c, staged until H-3] no pessimistic transaction (the ports' `single`)
         0 <= j <= keys.len(),
     ensures
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
@@ -362,6 +363,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 assert(untouched(old, kb));
                 lemma_untouched(v, old, kb);
                 assert(lock_at(vj, kb) == Some(lock));
+                crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, i, vj, s, kb); // [T4c, staged] a prewrite lock
                 let b = commit_bytes(old, new);
                 assert(fresh_at(s, k, c));
                 lemma_marked_of_fresh(cfg, i, vj, s, kb, c); // [T3b-5 step 3b]
@@ -2113,7 +2115,9 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
             assert(!lk.use_async_commit) by {
                 if lk.use_async_commit { assert(v.lock.dom().contains(kb)); assert(lk.min_commit_ts.0 > lk.ts.0); assert(lk.ts.0 > 0); }
             }
-            assert(s.locks.dom().contains(k) && s.locks[k] == lock_txn(lk));
+            assert(mine(cfg, i, k)); // the Couple's lock clause at `k`, in steps (brittle as one)
+            assert(s.locks.dom().contains(k));
+            assert(s.locks[k] == lock_txn(lk));
             assert(lock_txn(lk) == t);
             assert(!crate::ports::tikv::surface::couple::raised_classic(cfg, k, lk)); // [1PC-3] not a one-phase transaction's
             assert(!s.mins.dom().contains(k));

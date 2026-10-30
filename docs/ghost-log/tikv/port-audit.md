@@ -1848,3 +1848,28 @@ hosts do not carry (`pess_facts`, proved of the composed state) is removed:
 - `lemma_pess_frame`'s `commit_auth` frame restated with explicit triggers (solver variance after the guard change).
 
 Protocol 135/0; ports 610/0 + 796/0.
+
+### 4.91 [T4c-H2] One view: the hosts move to the widened `view_ok` (2026-10-30)
+
+Port code unchanged. `view_ok` is now the widened view (a pessimistic record: not async, `for_update_ts` at or above
+its start; a prewrite record: `for_update_ts` 0 or at or above its start); `view_ok_p` is folded into it and every use
+renamed. The hosts' store invariant (`store_inv`), every certificate and every action read the one view.
+
+What the switch needed:
+- the certificates' restatements of the lock clause (the prewrite's, the async prewrite's, the push's, the one-phase
+  fallback's) widened;
+- the commit and resolve commands' "other keys untouched" proofs take the unlock-only case
+  (`lemma_unlock_keeps_untouched`); `check_status_from_lock` states its buffer frame (`new_locks`, `locks_for_1pc`);
+- `prewrite_step`: an optimistic duplicate meets a prewrite lock (`check_lock` refuses the transaction's
+  pessimistic lock);
+- the gates' new store facts discharged at the hosts: `csl_pess_clean` (`lemma_csl_pess_clean_of` from the Couple and
+  `store_facts`, carried to the snapshot by `lemma_csl_pess_clean_same`) and the check's primary-name clause, now on
+  the transaction's own lock (`lemma_pess_primary_named`);
+- **staged until H-3**: the segment lemmas whose pessimistic branches are not yet wired at the hosts
+  (`lemma_commit_segments`, `lemma_resolve_chain_segments`, `lemma_csl_chain_segments`, `lemma_csl_chain_composed`,
+  `lemma_check_batch_view`) take `cfg.pessimistic` empty — the ports' configuration `single` — and read "no
+  pessimistic lock at the key" from it (`lemma_no_pess_lock`: `store_facts` now says a pessimistic lock is a
+  pessimistic transaction's, from `store_ok`); the drivers and the concurrent host's effect get it from
+  `store_composed` (`lemma_single_no_pess`). H-3 lifts `single`'s clause and wires those branches.
+- two brittle Couple instantiations split into steps (`lemma_prewrite_segments_async_base`, `lemma_effect_certify`).
+Verification: the two module groups 610/0 and 800/0.

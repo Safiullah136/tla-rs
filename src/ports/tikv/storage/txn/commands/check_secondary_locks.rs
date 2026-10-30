@@ -15,7 +15,7 @@ use vstd::prelude::*; // [port, T3b-3]
 use crate::ports::tikv::surface::codec::{axiom_with_ts, axiom_write_bytes_len, write_bytes_len, WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::surface::abort::{rollback_record_cost, collapse_cost};
 use crate::ports::tikv::surface::codec::short_len; // [T3b-5 step 3c-i]
-use crate::ports::tikv::surface::views::{MvccView, view_ok, view_ok_p, lock_at, has_version, write_at, write_matches};
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, has_version, write_at, write_matches};
 use crate::ports::tikv::surface::codec::{is_encoded, with_ts, write_of};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, untouched, lemma_untouched_pending};
 use crate::ports::tikv::surface::abort::{rb_put_ok, overlapped_ok, lemma_overlapped_below, rollback_record, no_record, fence_outcome, fence_batch, is_put_rollback, is_del_version, missing_lock_cost,
@@ -263,7 +263,7 @@ fn check_determined_txn_status<S: Snapshot>(
     key: &Key,
 ) -> (r: Result<(SecondaryLockStatus, bool, Option<OverlappedWrite>)>)
     requires
-        rwf(old(reader).reader.reader), view_ok_p(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4c] the widened view
+        rwf(old(reader).reader.reader), view_ok(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4c] the widened view
     ensures
         rwf(reader.reader.reader), reader.reader.reader.snapshot == old(reader).reader.reader.snapshot, reader.reader.start_ts == old(reader).reader.start_ts,
         r is Ok ==> determined_outcome(old(reader).reader.reader.snapshot.mvcc_view(), key.0@, old(reader).reader.start_ts, r.unwrap()),
@@ -317,7 +317,7 @@ fn check_status_from_lock<S: Snapshot>(
     Option<ReleasedLock>,
 )>)
     requires
-        rwf(old(reader).reader.reader), view_ok_p(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader.reader), view_ok(old(reader).reader.reader.snapshot.mvcc_view()), is_encoded(key.0@),
         // [T4c] the transaction's own lock, as read; the store's facts; room for the unlock
         lock_at(old(reader).reader.reader.snapshot.mvcc_view(), key.0@) == Some(lock), lock.ts == old(reader).reader.start_ts,
         old(txn).start_ts == old(reader).reader.start_ts,
@@ -325,6 +325,7 @@ fn check_status_from_lock<S: Snapshot>(
         old(txn).write_size + cf_size(CF_LOCK) + key.0@.len() <= usize::MAX,
     ensures
         rwf(reader.reader.reader), reader.reader.reader.snapshot == old(reader).reader.reader.snapshot, reader.reader.start_ts == old(reader).reader.start_ts,
+        txn.new_locks == old(txn).new_locks, txn.locks_for_1pc == old(txn).locks_for_1pc, txn.start_ts == old(txn).start_ts, // [T4c] the unlock adds no lock
         lock.lock_type != LockType::Pessimistic ==> *txn == *old(txn) && r is Ok
             && r.unwrap() == (SecondaryLockStatus::Locked(lock), false, None::<OverlappedWrite>, None::<ReleasedLock>),
         lock.lock_type == LockType::Pessimistic && r is Ok ==> csl_pess_outcome(old(reader).reader.reader.snapshot.mvcc_view(), key.0@,

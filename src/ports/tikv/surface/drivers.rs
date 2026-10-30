@@ -288,6 +288,7 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -382,6 +383,7 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
         latches.wf(), latches.tok_id == old(latches).tok_id,
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -568,6 +570,7 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
         r is Ok ==> read_admitted(e.view(), key, ts) && read_value_ok(e.view(), key.0@, ts.0 as int, false, r.unwrap()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -700,6 +703,7 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -836,6 +840,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -1125,6 +1130,7 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         latches.wf(),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -1365,6 +1371,7 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1373,6 +1380,11 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
     let ghost ks = c.keys@;
     let ghost ts = c.start_ts;
     proof {
+        // [T4c] the store fact at each key (the Couple and `store_facts`)
+        assert forall|j: int| 0 <= j < ks.len() implies
+            crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_pess_clean(v0, #[trigger] ks[j].0@, ts) by {
+            crate::ports::tikv::surface::abort::lemma_csl_pess_clean_of(cfg, 0, v0, replay(h0), ks[j].0@, ts);
+        }
         assert(csl_gate(ks, ts, v0));
     }
     let snap = e.snapshot();
@@ -1461,6 +1473,7 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     let ghost ts = c.lock_ts;
     proof {
         lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
+        crate::ports::tikv::surface::abort::lemma_pess_primary_named(cfg, 0, v0, replay(h0), kb, ts); // [T4c]
         assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, cg.force_sync_commit, v0));
     }
     let snap = e.snapshot();
@@ -1479,6 +1492,7 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     proof {
         lemma_env_cert(cfg, h0, env0, sch0);
         lemma_check_segments(cfg, 0, h0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+        crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, 0, v0, replay(h0), kb); // [T4c, staged until H-3]
         lemma_check_batch_view(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
         lemma_check_log_composed(cfg, h0, env0, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
         assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
@@ -1550,6 +1564,7 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1619,6 +1634,7 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1682,6 +1698,7 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -2034,6 +2051,7 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(e.cfg(), e.log(), e.env(), e.sched()); } // [T4c, staged until H-3]
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();

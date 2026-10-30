@@ -482,9 +482,11 @@ pub proof fn lemma_raised_swap(cfg: TCfg, i: int, w: MvccView, s: Proj, kb: Seq<
     assert forall|q: Seq<u8>| #[trigger] v2.lock.dom().contains(q) implies is_encoded(q) && {
         let l2 = lock_of(v2.lock[q]);
         &&& l2 is Some
-        &&& l2.unwrap().lock_type != LockType::Shared && l2.unwrap().lock_type != LockType::Pessimistic
+        &&& l2.unwrap().lock_type != LockType::Shared
+        &&& (l2.unwrap().lock_type == LockType::Pessimistic ==>
+            !l2.unwrap().use_async_commit && l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0) // [T4c] the widened view
+        &&& (l2.unwrap().lock_type != LockType::Pessimistic ==> l2.unwrap().for_update_ts.0 == 0 || l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0)
         &&& !l2.unwrap().use_one_pc
-        &&& l2.unwrap().for_update_ts.0 == 0
         &&& lock_marks_ok(v2, q)
         &&& l2.unwrap().last_change == LastChange::Unknown
         &&& l2.unwrap().generation == 0

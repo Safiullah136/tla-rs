@@ -289,6 +289,13 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 assert(cmd_keys(cmdg)[j] == ks[j]);
             }
             assert(crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_keys_cost(ks) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(ks, v0) <= usize::MAX); // [T3b-5 step 3c-ii] from `cmd_view_ok`
+            // [T4c] the store fact at each key, read at the current view and carried to the snapshot (the keys agree)
+            assert forall|j: int| 0 <= j < ks.len() implies
+                crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_pess_clean(v0, #[trigger] ks[j].0@, ts) by {
+                assert(cmd_keys(cmdg)[j] == ks[j]);
+                crate::ports::tikv::surface::abort::lemma_csl_pess_clean_of(cfg, 0, vn, replay(h), ks[j].0@, ts);
+                crate::ports::tikv::surface::abort::lemma_csl_pess_clean_same(vn, v0, ks[j].0@, ts);
+            }
             assert(csl_gate(ks, ts, v0));
         },
         Command::Cleanup(c) => {
@@ -328,6 +335,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 lemma_lock_consistent_of(cfg, 0, vn, replay(h), kb);
                 assert(key_same(vn, v0, kb));
                 lemma_lock_consistent_same(vn, v0, kb);
+                crate::ports::tikv::surface::abort::lemma_pess_primary_named(cfg, 0, vn, replay(h), kb, ts); // [T4c]
                 assert(cg.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v0, kb)); // [T3b-4 step 2b-3] from `cmd_view_ok`
                 assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, cg.force_sync_commit, v0));
         },
@@ -467,6 +475,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
+    crate::ports::tikv::surface::compose_bridge::lemma_single_no_pess(cfg, h, env, sch); // [T4c, staged until H-3]
     let cmdg = cmd;
     lemma_extends_refl(h);
     lemma_run_wf(cfg, h, env, sch);
@@ -599,6 +608,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_env_cert(cfg, h, env, sch);
                         assert(lock_at(vn, kb) == lock_at(v0, kb)); // the key the same
                         lemma_check_segments(cfg, 0, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+                        crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, 0, vn, replay(h), kb); // [T4c, staged until H-3]
                         lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
                         lemma_check_log_composed(cfg, h, env, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
                         assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
@@ -855,7 +865,11 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             assert(lock_at(view_after(vn, sP[np]), kb) == lock_at(vn, kb));
                             assert(couple(cfg, 0, view_after(vn, sP[np]), s1));
                             assert(couple(cfg, 0, vn, s0));
-                            assert(s0.locks.dom().contains(k) && s0.mins.dom().contains(k) && s1.locks[k] == s0.locks[k]);
+                            // the Couple's lock and minimum clauses at `k`, in steps (brittle as one)
+                            assert(lock_at(vn, kof(k)) is Some);
+                            assert(s0.locks.dom().contains(k));
+                            assert(s0.mins.dom().contains(k));
+                            assert(s1.locks[k] == s0.locks[k]);
                         }
                     } else {
                         assert(async_framed(h, log1, ms, fb, np));

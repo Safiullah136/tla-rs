@@ -268,10 +268,15 @@ pub open spec fn view_ok(v: MvccView) -> bool {
     &&& forall|k: Seq<u8>| #[trigger] v.lock.dom().contains(k) ==> is_encoded(k) && {
         let l = lock_of(v.lock[k]);
         &&& l is Some
-        &&& l.unwrap().lock_type != LockType::Shared && l.unwrap().lock_type != LockType::Pessimistic
+        &&& l.unwrap().lock_type != LockType::Shared
+        // [T4c] a pessimistic record (`acquire_pessimistic_lock`'s) is not an async-commit one and sits at a
+        // `for_update_ts` at or above its start; a prewrite record carries none (an optimistic transaction's) or one at
+        // or above its start (a pessimistic transaction's conversion)
+        &&& (l.unwrap().lock_type == LockType::Pessimistic ==>
+            !l.unwrap().use_async_commit && l.unwrap().for_update_ts.0 >= l.unwrap().ts.0)
+        &&& (l.unwrap().lock_type != LockType::Pessimistic ==> l.unwrap().for_update_ts.0 == 0 || l.unwrap().for_update_ts.0 >= l.unwrap().ts.0)
         // [T3b-2] async-commit records admitted (`use_async_commit`, the secondaries); still no 1PC
         &&& !l.unwrap().use_one_pc
-        &&& l.unwrap().for_update_ts.0 == 0
         // [T3b-5] the lock's rollback marks (`mark_rollback_on_mismatching_lock`), tied to the key's records
         &&& lock_marks_ok(v, k)
         &&& l.unwrap().last_change == LastChange::Unknown
@@ -308,52 +313,6 @@ pub open spec fn view_ok(v: MvccView) -> bool {
         // a record's transaction is a TSO timestamp (positive)
         &&& w.unwrap().start_ts.0 > 0
     }
-}
-
-/// [T4b] `view_ok` widened for the pessimistic lock records (`acquire_pessimistic_lock`'s, pessimistic.md §4 T4b-3): a
-/// pessimistic record is not an async-commit one and sits at a `for_update_ts` at or above its start; [T4c-5b] a
-/// prewrite record carries none (an optimistic transaction's) or one at or above its start (a pessimistic transaction's
-/// conversion keeps the larger of the request's and the lock's). The actions read it; the hosts move to it at T4c's
-/// host step (until then `view_ok`, which admits neither, implies it: `lemma_view_ok_p`). The write clause is
-/// `view_ok`'s.
-pub open spec fn view_ok_p(v: MvccView) -> bool {
-    &&& forall|k: Seq<u8>| #[trigger] v.lock.dom().contains(k) ==> is_encoded(k) && {
-        let l = lock_of(v.lock[k]);
-        &&& l is Some
-        &&& l.unwrap().lock_type != LockType::Shared
-        &&& (l.unwrap().lock_type == LockType::Pessimistic ==>
-            !l.unwrap().use_async_commit && l.unwrap().for_update_ts.0 >= l.unwrap().ts.0)
-        &&& (l.unwrap().lock_type != LockType::Pessimistic ==> l.unwrap().for_update_ts.0 == 0 || l.unwrap().for_update_ts.0 >= l.unwrap().ts.0)
-        &&& !l.unwrap().use_one_pc
-        &&& lock_marks_ok(v, k)
-        &&& l.unwrap().last_change == LastChange::Unknown
-        &&& l.unwrap().generation == 0
-        &&& short_len(l.unwrap().short_value) <= 255
-        &&& l.unwrap().ts.0 > 0
-        &&& l.unwrap().ttl < TTL_BOUND
-        &&& (l.unwrap().use_async_commit ==> l.unwrap().min_commit_ts.0 > l.unwrap().ts.0)
-    }
-    &&& forall|p: Seq<u8>| #[trigger] v.write.dom().contains(p) ==> ts_of(p) is Some && is_encoded(user_of(p))
-        && p == with_ts(user_of(p), ts_of(p).unwrap()) && 0 < ts_of(p).unwrap() <= u64::MAX && {
-        let w = write_of(v.write[p]);
-        &&& w is Some
-        &&& (w.unwrap().gc_fence is Some ==> w.unwrap().has_overlapped_rollback)
-        &&& (w.unwrap().has_overlapped_rollback ==> w.unwrap().write_type != WriteType::Rollback)
-        &&& (w.unwrap().gc_fence is Some && w.unwrap().gc_fence.unwrap().0 != 0 ==>
-            fence_target(v, user_of(p), ts_of(p).unwrap(), w.unwrap().gc_fence.unwrap().0 as int))
-        &&& w.unwrap().last_change == LastChange::Unknown
-        &&& short_len(w.unwrap().short_value) <= 255
-        &&& (w.unwrap().write_type == WriteType::Rollback ==> w.unwrap().start_ts.0 == ts_of(p).unwrap())
-        &&& (w.unwrap().write_type != WriteType::Rollback ==> w.unwrap().start_ts.0 < ts_of(p).unwrap())
-        &&& w.unwrap().start_ts.0 > 0
-    }
-}
-
-/// [T4b] The gate's view is a widened one.
-pub proof fn lemma_view_ok_p(v: MvccView)
-    requires view_ok(v),
-    ensures view_ok_p(v),
-{
 }
 
 /// [T3b-5] What a record's GC fence `c` names: a data version of the key above the record's own version `c0`.

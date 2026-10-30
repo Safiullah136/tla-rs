@@ -21,7 +21,7 @@ use crate::ports::tikv::storage::{
 // [port, T1c] the specifications the contract names
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::is_encoded;
-use crate::ports::tikv::surface::views::{view_ok_p, lock_at, TTL_BOUND, write_at, has_version};
+use crate::ports::tikv::surface::views::{view_ok, lock_at, TTL_BOUND, write_at, has_version};
 use crate::ports::tikv::surface::couple::{rolls_back, plain_rollback};
 use crate::ports::tikv::surface::abort::{cu_own, lock_consistent, cleanup_outcome, rollback_outcome, missing_lock_outcome, rollback_cost,
     rollback_fits, rollback_put, rollback_put_norec, lemma_no_record_not_rolled_back, marks, mark_ok, rb_mark, mark_cost, lemma_mark_cost_nonneg}; // [T3b-5 step 3c-ii, 3c (C)]
@@ -47,7 +47,7 @@ pub fn cleanup<S: Snapshot>(
     protect_rollback: bool,
 ) -> (r: MvccResult<Option<ReleasedLock>>)
     requires
-        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4c] the widened view
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4c] the widened view
         // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
         pending_lock(old(txn).modifies@, key) is None,
         old(txn).start_ts == old(reader).start_ts,
@@ -115,7 +115,7 @@ pub fn cleanup<S: Snapshot>(
                     .into());
                 }
             }
-            proof { assert(v.lock.dom().contains(kb)); } // [T4c] a prewrite or a pessimistic lock (`view_ok_p`)
+            proof { assert(v.lock.dom().contains(kb)); } // [T4c] a prewrite or a pessimistic lock (`view_ok`)
             proof { assert(cu_own(v, kb, start_ts)); }
             proof { assert(!marks(v, kb, t)); } // [T3b-5 step 3c-ii] the key's lock is the transaction's own: nothing to mark
             let r = rollback_lock( // [port, T1c, T3] bound, for the proof

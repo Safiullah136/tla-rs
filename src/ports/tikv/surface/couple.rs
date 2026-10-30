@@ -15,7 +15,6 @@ use crate::ports::tikv::surface::codec::{kid, kof, with_ts, ts_of, user_of, is_e
     WRITE_BYTES_OVERHEAD, key_hash};
 use vstd::iset::ISet;
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, is_newest_data, is_data, no_data_below, newest_writer, TTL_BOUND, fence_target, key_same, lock_marks_ok, rb_marked, lemma_lock_marks_of_key_same, lemma_lock_marks_fresh};
-use crate::ports::tikv::surface::views::view_ok_p; // [T4b]
 use crate::ports::tikv::surface::codec::{pess_lock_bytes, pess_record, axiom_pess_lock_bytes}; // [T4b]
 use crate::ports::tikv::txn_types::PessimisticLock; // [T4b]
 use crate::protocol::TiKV::ghost_log::acquired_fut_local; // [T4b]
@@ -178,6 +177,23 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     // [T3b-4 step 2b-3] the abort authority is of aborted transactions (`authority_sound`); a minimum is a lock's (`wf`)
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> s.aborted.contains(t)
     &&& forall|k: int| #[trigger] s.mins.dom().contains(k) ==> s.locks.dom().contains(k)
+    // [T4c] a pessimistic lock is a pessimistic transaction's (`store_ok`)
+    &&& forall|k: int| #[trigger] s.pess.dom().contains(k) ==> s.locks.dom().contains(k) && cfg.pessimistic.contains(s.locks[k])
+}
+
+/// [T4c, staged until the hosts take pessimistic transactions] Under a configuration without pessimistic transactions (the
+/// ports' `single`), the lock on a hosted key is not a pessimistic one (`store_facts`, the Couple).
+pub proof fn lemma_no_pess_lock(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>)
+    requires couple(cfg, i, v, s), store_facts(cfg, i, s), is_encoded(kb), mine(cfg, i, kid(kb)), cfg.pessimistic == Set::<int>::empty(),
+    ensures lock_at(v, kb) is Some ==> !is_pess_lock(lock_at(v, kb).unwrap()),
+{
+    let k = kid(kb);
+    assert(kof(k) == kb);
+    if lock_at(v, kb) is Some && is_pess_lock(lock_at(v, kb).unwrap()) {
+        assert(lock_at(v, kof(k)) is Some);
+        assert(s.pess.dom().contains(k));
+        assert(cfg.pessimistic.contains(s.locks[k]));
+    }
 }
 
 /// [T3b-5 step 3c-ii] The Couple reads nothing of a lock's rollback marks: the view with the key's lock record rewritten
@@ -1075,9 +1091,11 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
         let l2 = lock_of(v_.lock[q]);
         &&& l2 is Some
-        &&& l2.unwrap().lock_type != LockType::Shared && l2.unwrap().lock_type != LockType::Pessimistic
+        &&& l2.unwrap().lock_type != LockType::Shared
+        &&& (l2.unwrap().lock_type == LockType::Pessimistic ==>
+            !l2.unwrap().use_async_commit && l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0) // [T4c] the widened view
+        &&& (l2.unwrap().lock_type != LockType::Pessimistic ==> l2.unwrap().for_update_ts.0 == 0 || l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0)
         &&& !l2.unwrap().use_one_pc
-        &&& l2.unwrap().for_update_ts.0 == 0
         &&& lock_marks_ok(v_, q) // [T3b-5]
         &&& l2.unwrap().last_change == LastChange::Unknown
         &&& l2.unwrap().generation == 0
@@ -1272,9 +1290,11 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
         let l2 = lock_of(v_.lock[q]);
         &&& l2 is Some
-        &&& l2.unwrap().lock_type != LockType::Shared && l2.unwrap().lock_type != LockType::Pessimistic
+        &&& l2.unwrap().lock_type != LockType::Shared
+        &&& (l2.unwrap().lock_type == LockType::Pessimistic ==>
+            !l2.unwrap().use_async_commit && l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0) // [T4c] the widened view
+        &&& (l2.unwrap().lock_type != LockType::Pessimistic ==> l2.unwrap().for_update_ts.0 == 0 || l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0)
         &&& !l2.unwrap().use_one_pc
-        &&& l2.unwrap().for_update_ts.0 == 0
         &&& lock_marks_ok(v_, q) // [T3b-5]
         &&& l2.unwrap().last_change == LastChange::Unknown
         &&& l2.unwrap().generation == 0
@@ -1451,12 +1471,12 @@ pub open spec fn acquire_pending(cfg: TCfg, s: Proj, t: int, k: int) -> bool {
 /// [T4b] The certificate of an acquire on `kb` (`acquire_step`'s entry, the record at `pl.for_update_ts`): the local
 /// guard of `AcquirePessimistic{t, k, f}` holds of the projection, the lock entry carries the Couple to the action's
 /// effect (a fresh lock's minimum is the start's floor; a re-lock raises `pess` and the conflict point to the new
-/// `for_update_ts`), and the view stays well formed (the widened `view_ok_p`).
+/// `for_update_ts`), and the view stays well formed (the widened `view_ok`).
 #[verifier::rlimit(40)]
 pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, start_ts: TimeStamp, fut: TimeStamp,
     allow_lock_with_conflict: bool, pl: PessimisticLock)
     requires
-        view_ok_p(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, start_ts.0 as int),
         // the client contract: a pessimistic transaction's request, on a key it may lock, at a `for_update_ts` at or
         // above its start; the lock on the primary names it; a TSO start; a bounded TTL
@@ -1474,7 +1494,7 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
             acquire_label(kid(kb), start_ts.0 as int, pl.for_update_ts.0 as int)),
         couple(cfg, i, acquire_view(v, kb, pl), local_apply(cfg, s, acquire_ev(),
             Action::AcquirePessimistic { txn: start_ts.0 as int, key: kid(kb), fut: pl.for_update_ts.0 as int })),
-        view_ok_p(acquire_view(v, kb, pl)),
+        view_ok(acquire_view(v, kb, pl)),
 {
     let k = kid(kb);
     let t = start_ts.0 as int;
@@ -1647,7 +1667,7 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
             lemma_lock_marks_of_key_same(v, v_, q);
         }
     }
-    assert(view_ok_p(v_));
+    assert(view_ok(v_));
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1668,7 +1688,7 @@ pub open spec fn pess_rollback_label(k: int, t: int) -> TLabel {
 /// action's effect, and the view stays well formed.
 pub proof fn lemma_pess_rollback_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, start_ts: TimeStamp)
     requires
-        view_ok_p(v), couple(cfg, i, v, s),
+        view_ok(v), couple(cfg, i, v, s),
         is_encoded(kb), mine(cfg, i, kid(kb)),
         lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()), lock_at(v, kb).unwrap().ts == start_ts,
     ensures
@@ -1676,7 +1696,7 @@ pub proof fn lemma_pess_rollback_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, k
             pess_rollback_label(kid(kb), start_ts.0 as int)),
         couple(cfg, i, pess_rollback_view(v, kb),
             local_apply(cfg, s, no_ev(), Action::PessimisticRollback { txn: start_ts.0 as int, key: kid(kb) })),
-        view_ok_p(pess_rollback_view(v, kb)),
+        view_ok(pess_rollback_view(v, kb)),
 {
     let k = kid(kb);
     let t = start_ts.0 as int;
@@ -1786,7 +1806,7 @@ pub proof fn lemma_pess_rollback_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, k
         assert(key_same(v, v_, q));
         lemma_lock_marks_of_key_same(v, v_, q);
     }
-    assert(view_ok_p(v_));
+    assert(view_ok(v_));
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1799,7 +1819,7 @@ pub open spec fn prewrite_pess_label(k: int, t: int) -> TLabel {
 }
 
 /// [T4c-5b] A pessimistic transaction's prewrite record the widened view admits: classic, at a `for_update_ts` at or
-/// above its start (`view_ok_p`'s lock clause).
+/// above its start (`view_ok`'s lock clause).
 pub open spec fn lock_record_pess_ok(l: Lock) -> bool {
     &&& l.lock_type != LockType::Shared && l.lock_type != LockType::Pessimistic
     &&& !l.use_async_commit && !l.use_one_pc && l.for_update_ts.0 >= l.ts.0
@@ -1815,9 +1835,9 @@ pub open spec fn lock_record_pess_ok(l: Lock) -> bool {
 pub open spec fn conv_pushed(cfg: TCfg, l: Lock) -> bool { lock_floor(l) > cfg.c[l.ts.0 as int].initial_floor }
 
 /// [T4c-5b] The widened view stays well formed when a prewrite record of a pessimistic transaction lands on `kb`.
-pub proof fn lemma_view_ok_p_record(v: MvccView, kb: Seq<u8>, b: Seq<u8>, l: Lock)
-    requires view_ok_p(v), is_encoded(kb), lock_of(b) == Some(l), lock_record_pess_ok(l),
-    ensures view_ok_p(prewrite_view(v, kb, b)),
+pub proof fn lemma_view_ok_record(v: MvccView, kb: Seq<u8>, b: Seq<u8>, l: Lock)
+    requires view_ok(v), is_encoded(kb), lock_of(b) == Some(l), lock_record_pess_ok(l),
+    ensures view_ok(prewrite_view(v, kb, b)),
 {
     let v_ = prewrite_view(v, kb, b);
     assert(v_.write == v.write);
@@ -1962,7 +1982,7 @@ pub proof fn lemma_couple_pess_record(cfg: TCfg, i: int, v: MvccView, s: Proj, s
 /// `PushMin{t, lock_floor(l)}` (pessimistic.md §4, the T4b decision).
 pub proof fn lemma_conversion_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>)
     requires
-        view_ok_p(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int), cfg.c[l.ts.0 as int].keys.contains(kid(kb)),
         lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()), lock_at(v, kb).unwrap().ts == l.ts,
         lock_of(b) == Some(l), lock_record_pess_ok(l),
@@ -1982,7 +2002,7 @@ pub proof fn lemma_conversion_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: 
         &&& !conv_pushed(cfg, l) ==> couple(cfg, i, prewrite_view(v, kb, b), s1)
         &&& conv_pushed(cfg, l) ==> local_cert(cfg, i, s1, s2, crate::ports::tikv::surface::abort::push_label(t, lock_floor(l)))
             && couple(cfg, i, prewrite_view(v, kb, b), s2)
-        &&& view_ok_p(prewrite_view(v, kb, b))
+        &&& view_ok(prewrite_view(v, kb, b))
     }),
 {
     let t = l.ts.0 as int;
@@ -2006,7 +2026,7 @@ pub proof fn lemma_conversion_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: 
     }
     // the lock on the primary is not an aborted transaction's (the Couple's)
     if k == cfg.c[t].primary { assert(primary_home(cfg, t) == i); assert(!s.aborted.contains(t)); }
-    lemma_view_ok_p_record(v, kb, b, l);
+    lemma_view_ok_record(v, kb, b, l);
     if !conv_pushed(cfg, l) {
         assert(s.locks.insert(k, t) =~= s.locks);
         assert(s.lock_min.insert(k, lock_floor(l)) =~= s.lock_min);
@@ -2038,7 +2058,7 @@ pub proof fn lemma_conversion_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: 
 /// the record's minimum the transaction's floor (the request's, the client contract).
 pub proof fn lemma_amend_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>)
     requires
-        view_ok_p(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
         is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int), cfg.c[l.ts.0 as int].keys.contains(kid(kb)),
         cfg.c[l.ts.0 as int].lockable.contains(kid(kb)), cfg.pessimistic.contains(l.ts.0 as int),
         lock_at(v, kb) is None,
@@ -2055,7 +2075,7 @@ pub proof fn lemma_amend_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         &&& local_cert(cfg, i, s, s1, acquire_label(k, t, t))
         &&& local_cert(cfg, i, s1, s2, prewrite_pess_label(k, t))
         &&& couple(cfg, i, prewrite_view(v, kb, b), s2)
-        &&& view_ok_p(prewrite_view(v, kb, b))
+        &&& view_ok(prewrite_view(v, kb, b))
     }),
 {
     let t = l.ts.0 as int;
@@ -2111,7 +2131,7 @@ pub proof fn lemma_amend_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
     assert forall|p: (int, int)| p.1 != k implies (#[trigger] s2.cp.dom().contains(p) == s.cp.dom().contains(p))
         && (s.cp.dom().contains(p) ==> s2.cp[p] == s.cp[p]) by {}
     lemma_couple_pess_record(cfg, i, v, s, s2, kb, l, b);
-    lemma_view_ok_p_record(v, kb, b, l);
+    lemma_view_ok_record(v, kb, b, l);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2206,6 +2226,10 @@ pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     }
     // [T3b-4 step 2b-3] a minimum is a lock's (`store_ok`)
     assert forall|k: int| #[trigger] s.mins.dom().contains(k) implies s.locks.dom().contains(k) by {
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
+    }
+    // [T4c] a pessimistic lock is a pessimistic transaction's (`store_ok`)
+    assert forall|k: int| #[trigger] s.pess.dom().contains(k) implies s.locks.dom().contains(k) && cfg.pessimistic.contains(s.locks[k]) by {
         assert(crate::protocol::TiKV::compose::store_ok(cfg, s, i));
     }
 }

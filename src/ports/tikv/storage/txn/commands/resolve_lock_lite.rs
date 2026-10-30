@@ -169,7 +169,12 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLockLite {
                     assert(commit_outcome(v, self.resolve_keys@[idx as int].0@, self.start_ts, self.commit_ts, txn_before, txn, released));
                     assert forall|j: int| idx + 1 <= j < self.resolve_keys@.len() implies untouched(txn.modifies@, #[trigger] self.resolve_keys@[j].0@) by {
                         if released is Some {
-                            lemma_commit_keeps_untouched(txn_before.modifies@, txn.modifies@, self.resolve_keys@[idx as int].0@, self.commit_ts.0 as int, self.resolve_keys@[j].0@);
+                            if crate::ports::tikv::surface::couple::is_pess_lock(crate::ports::tikv::surface::views::lock_at(v, self.resolve_keys@[idx as int].0@).unwrap()) {
+                                // [T4c] a stale pessimistic lock: the unlock alone
+                                crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(txn_before, txn, self.resolve_keys@[idx as int].0@, self.resolve_keys@[j].0@);
+                            } else {
+                                lemma_commit_keeps_untouched(txn_before.modifies@, txn.modifies@, self.resolve_keys@[idx as int].0@, self.commit_ts.0 as int, self.resolve_keys@[j].0@);
+                            }
                         }
                     }
                 } else {

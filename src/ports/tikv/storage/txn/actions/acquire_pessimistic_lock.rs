@@ -7,7 +7,7 @@
 
 use vstd::prelude::*; // [port, T4b]
 use crate::ports::tikv::surface::codec::is_encoded; // [port, T4b]
-use crate::ports::tikv::surface::views::{MvccView, view_ok_p, lock_at, write_at, has_version, rolls_back}; // [port, T4b]
+use crate::ports::tikv::surface::views::{MvccView, view_ok, lock_at, write_at, has_version, rolls_back}; // [port, T4b]
 use crate::ports::tikv::surface::host_types::features_enabled; // [port, T4b-3c]
 pub use crate::ports::tikv::surface::couple::acquire_facts; // [port, T4b-3c] the specification moved to the surface (the certificate reads it)
 use crate::ports::tikv::storage::mvcc::reader::rwf; // [port, T4b]
@@ -98,7 +98,7 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
     is_shared_lock_req: bool,
 ) -> (r: MvccResult<(PessimisticLockKeyResult, OldValue)>)
     requires
-        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4b-3c] the widened view
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4b-3c] the widened view
         old(txn).start_ts == old(reader).start_ts,
         !is_shared_lock_req, // [T4b] shared locks are outside the gate
         for_update_ts.0 >= old(reader).start_ts.0, // [T4b-3c] the client contract: a request's `for_update_ts` is at or above its start
@@ -446,7 +446,7 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
     lock: Lock,
 ) -> (r: MvccResult<(PessimisticLockKeyResult, OldValue)>)
     requires
-        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4b-3c] the widened view
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@), // [T4b-3c] the widened view
         old(txn).start_ts == old(reader).start_ts,
         lock_at(old(reader).reader.snapshot.mvcc_view(), key.0@) == Some(lock), // [T4b] the lock the acquire found
         for_update_ts.0 >= old(reader).start_ts.0, // [T4b-3c] the client contract (as the acquire's)
@@ -482,10 +482,10 @@ fn handle_existing_exclusive_lock<S: Snapshot>(
     };
 
     if need_load_value || need_check_existence || should_not_exist {
-        proof { assert(for_update_ts.0 >= reader.start_ts.0); } // [port, T4b-3c] the request's, or the lock's (`view_ok_p`): nothing between it and the start to read past
+        proof { assert(for_update_ts.0 >= reader.start_ts.0); } // [port, T4b-3c] the request's, or the lock's (`view_ok`): nothing between it and the start to read past
         let write = reader.get_write_with_commit_ts(&key, for_update_ts)?;
         if let Some((write, commit_ts)) = write {
-            proof { crate::ports::tikv::surface::codec::axiom_with_ts(key.0@, commit_ts.0 as int); } // [port, T4b-3c] the found version's position (`view_ok_p`)
+            proof { crate::ports::tikv::surface::codec::axiom_with_ts(key.0@, commit_ts.0 as int); } // [port, T4b-3c] the found version's position (`view_ok`)
             // [port, T4b, T3] `check_data_constraint(..).or_else(|e| { .. })?` as a `match` (a closure's result is opaque)
             match check_data_constraint(reader, should_not_exist, &write, commit_ts, &key) {
                 Ok(()) => {},

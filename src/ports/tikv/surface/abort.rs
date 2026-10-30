@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{with_ts, write_of, short_len, enc_key, WRITE_BYTES_OVERHEAD, is_encoded, ts_of, axiom_with_ts};
-use crate::ports::tikv::surface::views::{key_same, view_ok_p}; // [T4c] the widened view for the helpers the actions call
+use crate::ports::tikv::surface::views::{key_same};
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, write_matches, TTL_BOUND, fence_target, lock_marks_ok, lemma_lock_marks_of_key_same, lemma_lock_marks_classic, classic_lock};
 use crate::ports::tikv::surface::couple::{installs, rolls_back, plain_rollback, lock_txn, lock_floor, is_data_lock, is_data_write, couple, store_facts, mine,
     fresh_start, fresh_at, apply_modify, view_after, untouched, concerns, lemma_untouched, commit_outcome, commit_bytes, commit_label, commit_view,
@@ -98,7 +98,7 @@ pub open spec fn overlapped_ok(v: MvccView, kb: Seq<u8>, t: int, ow: crate::port
 /// [T3b-5 step 3c-i] The overlapped write is another transaction's commit record, below `t` (`view_ok`: a commit
 /// record sits above its start timestamp; it is no rollback record, `t` not being rolled back).
 pub proof fn lemma_overlapped_below(v: MvccView, kb: Seq<u8>, t: int, ow: crate::ports::tikv::storage::mvcc::reader::OverlappedWrite)
-    requires view_ok_p(v), is_encoded(kb), overlapped_ok(v, kb, t, ow), !rolls_back(v, kb, t),
+    requires view_ok(v), is_encoded(kb), overlapped_ok(v, kb, t, ow), !rolls_back(v, kb, t),
     ensures ow.write.write_type != WriteType::Rollback, ow.write.start_ts.0 < t, short_len(ow.write.short_value) <= 255,
 {
     let p = with_ts(kb, t);
@@ -441,7 +441,7 @@ pub open spec fn determined_status(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp
 
 /// A rollback record sits at its own timestamp (`view_ok`).
 pub proof fn lemma_rollback_own_ts(v: MvccView, kb: Seq<u8>, c: int)
-    requires view_ok_p(v), is_encoded(kb), has_version(v, kb, c), write_at(v, kb, c).unwrap().write_type == WriteType::Rollback,
+    requires view_ok(v), is_encoded(kb), has_version(v, kb, c), write_at(v, kb, c).unwrap().write_type == WriteType::Rollback,
     ensures write_at(v, kb, c).unwrap().start_ts.0 as int == c,
 {
     let p = with_ts(kb, c);
@@ -453,7 +453,7 @@ pub proof fn lemma_rollback_own_ts(v: MvccView, kb: Seq<u8>, c: int)
 /// The transaction's single record, a rollback: the transaction is rolled back on the key, at its own timestamp.
 pub proof fn lemma_single_rollback(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, commit_ts: TimeStamp, write: Write)
     requires
-        view_ok_p(v), is_encoded(kb),
+        view_ok(v), is_encoded(kb),
         has_version(v, kb, commit_ts.0 as int), write_matches(write, write_at(v, kb, commit_ts.0 as int).unwrap()),
         write.start_ts == start_ts, write.write_type == WriteType::Rollback,
     ensures rolls_back(v, kb, start_ts.0 as int), commit_ts == start_ts,
@@ -463,7 +463,7 @@ pub proof fn lemma_single_rollback(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp
 
 /// No record of `t` on the key: in particular no rollback of `t`.
 pub proof fn lemma_no_record_not_rolled_back(v: MvccView, kb: Seq<u8>, t: int)
-    requires view_ok_p(v), is_encoded(kb), no_record(v, kb, t),
+    requires view_ok(v), is_encoded(kb), no_record(v, kb, t),
     ensures !rolls_back(v, kb, t),
 {
     if rolls_back(v, kb, t) { lemma_rollback_own_ts(v, kb, t); }
@@ -1848,6 +1848,7 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         csl_chain(v, keys, start_ts, states, sts, done),
         csl_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
+        cfg.pessimistic == Set::<int>::empty(), // [T4c, staged until H-3] no pessimistic transaction (the ports' `single`)
         0 <= j <= done,
     ensures
         log_inv(cfg, i, csl_log(cfg, log, v, keys, start_ts, states, j)),
@@ -1905,6 +1906,7 @@ pub proof fn lemma_csl_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvc
             assert forall|j2: int| j <= j2 < keys.len() implies untouched(new.modifies@, #[trigger] keys[j2].0@) by {}
         } else {
             assert(st is RolledBack);
+            crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, i, vv, replay(l), kb); // [T4c, staged] no own pessimistic lock
             assert(!(rolls_back(vv, kb, t) && new == old));
             assert(fence_outcome(vv, kb, start_ts, old, new));
             assert(!(lock_at(vv, kb) is Some && lock_txn(lock_at(vv, kb).unwrap()) == t)) by {
@@ -2427,9 +2429,11 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
         let l3 = lock_of(v_.lock[q]);
         &&& l3 is Some
-        &&& l3.unwrap().lock_type != LockType::Shared && l3.unwrap().lock_type != LockType::Pessimistic
+        &&& l3.unwrap().lock_type != LockType::Shared
+        &&& (l3.unwrap().lock_type == LockType::Pessimistic ==>
+            !l3.unwrap().use_async_commit && l3.unwrap().for_update_ts.0 >= l3.unwrap().ts.0) // [T4c] the widened view
+        &&& (l3.unwrap().lock_type != LockType::Pessimistic ==> l3.unwrap().for_update_ts.0 == 0 || l3.unwrap().for_update_ts.0 >= l3.unwrap().ts.0)
         &&& !l3.unwrap().use_one_pc
-        &&& l3.unwrap().for_update_ts.0 == 0
         &&& lock_marks_ok(v_, q) // [T3b-5]
         &&& l3.unwrap().last_change == LastChange::Unknown
         &&& l3.unwrap().generation == 0
@@ -2461,6 +2465,67 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
 
 
 /// A key's lock is consistent with its records (`store_facts`: a locker has no record installed on its key).
+/// [T4c] The check's store fact at the transaction's lock on its primary: the lock names the key (the Couple's clause on a
+/// transaction's primary).
+pub proof fn lemma_pess_primary_named(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, t: TimeStamp)
+    requires couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, t.0 as int), kid(kb) == cfg.c[t.0 as int].primary,
+    ensures lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == t ==>
+        crate::ports::tikv::surface::codec::enc_key(lock_at(v, kb).unwrap().primary@) == kb,
+{
+    let k = kid(kb);
+    assert(kof(k) == kb);
+    if lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == t {
+        assert(lock_at(v, kof(k)) is Some);
+        assert(s.locks.dom().contains(k));
+        assert(s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
+    }
+}
+
+/// [T4c] `check_secondary_locks`' store fact: the transaction's own pessimistic lock on a key carries no record of it
+/// there (no commit record: `store_facts`; no rollback: the Couple).
+pub proof fn lemma_csl_pess_clean_of(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, start_ts: TimeStamp)
+    requires view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s), is_encoded(kb), mine(cfg, i, kid(kb)),
+    ensures crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_pess_clean(v, kb, start_ts),
+{
+    let k = kid(kb);
+    let t = start_ts.0 as int;
+    assert(kof(k) == kb);
+    if lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().lock_type == LockType::Pessimistic {
+        assert(lock_at(v, kof(k)) is Some);
+        assert(s.locks.dom().contains(k));
+        assert(s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()) && s.locks[k] == t);
+        assert(s.pess.dom().contains(k));
+        assert(!rolls_back(v, kb, t));
+        assert(!s.installed.dom().contains((t, k)));
+        assert forall|c: int| #[trigger] has_version(v, kb, c) implies write_at(v, kb, c).unwrap().start_ts.0 as int != t by {
+            if write_at(v, kb, c).unwrap().start_ts.0 as int == t {
+                if write_at(v, kb, c).unwrap().write_type == WriteType::Rollback {
+                    lemma_rollback_own_ts(v, kb, c);
+                    assert(rolls_back(v, kb, t));
+                } else {
+                    assert(installs(v, kof(k), t, c));
+                }
+            }
+        }
+    }
+}
+
+/// [T4c] `csl_pess_clean` reads the key alone.
+pub proof fn lemma_csl_pess_clean_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp)
+    requires crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_pess_clean(v, kb, start_ts), key_same(v, v2, kb),
+    ensures crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_pess_clean(v2, kb, start_ts),
+{
+    let t = start_ts.0 as int;
+    assert(lock_at(v2, kb) == lock_at(v, kb));
+    if lock_at(v2, kb) is Some && lock_at(v2, kb).unwrap().ts == start_ts && lock_at(v2, kb).unwrap().lock_type == LockType::Pessimistic {
+        assert(no_record(v, kb, t));
+        assert(rolls_back(v2, kb, t) == rolls_back(v, kb, t));
+        assert forall|c: int| #[trigger] has_version(v2, kb, c) implies write_at(v2, kb, c).unwrap().start_ts.0 as int != t by {
+            assert(has_version(v, kb, c));
+        }
+    }
+}
+
 pub proof fn lemma_lock_consistent_of(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>)
     requires view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s), is_encoded(kb), mine(cfg, i, kid(kb)),
     ensures lock_consistent(v, kb),
@@ -3452,6 +3517,7 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
 pub proof fn lemma_check_batch_view(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp,
     rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
     requires view_ok(v), is_encoded(kb), check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), old.modifies@.len() == 0,
+        lock_at(v, kb) is Some ==> !crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, kb).unwrap()), // [T4c, staged until H-3]
     ensures view_after(v, new.modifies@) == ck_view(v, kb, lock_ts, caller_start_ts, old, new, r, ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r)),
 {
     assert(view_after(v, old.modifies@) == v);
@@ -3972,6 +4038,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
             decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int),
+        cfg.pessimistic == Set::<int>::empty(), // [T4c, staged until H-3] no pessimistic transaction (the ports' `single`)
         0 <= j <= done,
     ensures
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
@@ -4036,6 +4103,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 let label = commit_label(cfg, s, k, tt, c);
                 lemma_marked_of_fresh(cfg, i, vv, s, kb, c); // [T3b-5 step 3b]
                 assert(decided_commit(s, tt, c)); // [T3b-4 step 2b] the frame at the previous stage
+                crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, i, vv, s, kb); // [T4c, staged] a prewrite lock
                 lemma_commit_cert(cfg, i, vv, s, kb, lock, t, c, b);
                 lemma_action_seg(cfg, i, l, label);
                 let l2 = action_seg(cfg, l, label);

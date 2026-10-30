@@ -10,7 +10,7 @@ use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::{is_encoded, write_of, lock_of, with_ts, axiom_with_ts, axiom_write_bytes_len, short_len, WRITE_BYTES_OVERHEAD};
 use crate::ports::tikv::storage::kv::cf_size;
 use crate::ports::tikv::shims::engine_traits::CF_WRITE;
-use crate::ports::tikv::surface::views::{rb_marked, view_ok_p, lock_at, write_matches};
+use crate::ports::tikv::surface::views::{rb_marked, view_ok, lock_at, write_matches};
 use crate::ports::tikv::surface::couple::{installs, commit_outcome, commit_fits, commit_batch, commit_bytes, commit_record, write_type_of_lock, per_key_cost};
 use crate::ports::tikv::storage::mvcc::reader::{rwf, load_lock_result, commit_record_result};
 use crate::ports::tikv::storage::mvcc::txn::{pending_lock, buffer_frame, appended_put, appended_del};
@@ -36,7 +36,7 @@ fn handle_lock_not_found<S: Snapshot>(
     key: Key,
     commit_ts: TimeStamp,
 ) -> (r: MvccResult<Option<ReleasedLock>>)
-    requires rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+    requires rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot,
         reader.start_ts == old(reader).start_ts,
@@ -81,7 +81,7 @@ pub fn commit<S: Snapshot>(
     commit_ts: TimeStamp,
 ) -> (r: MvccResult<Option<ReleasedLock>>)
     requires
-        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         // the command's keys are distinct: nothing of this key is pending in the batch (`gate.md`)
         pending_lock(old(txn).modifies@, key) is None,
         // the command built both from its `lock_ts`, and checked `commit_ts > lock_ts`

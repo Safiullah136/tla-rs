@@ -58,6 +58,14 @@ pub open spec fn store_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sch
     single(cfg) && composed(cfg, run_logs(log, env), sched) // [T3b-4 step 2] the decisions are in
 }
 
+/// [T4c, staged until H-3] The ports' configuration has no pessimistic transaction (`single`).
+pub proof fn lemma_single_no_pess(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>)
+    requires store_composed(cfg, log, env, sched),
+    ensures cfg.pessimistic == Set::<int>::empty(),
+{
+    reveal(store_composed);
+}
+
 /// The run's composed state.
 pub open spec fn run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>) -> DState {
     final_state(cfg, run_logs(log, env), sched)
@@ -1170,6 +1178,8 @@ pub proof fn lemma_csl_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
             assert(csl_sched(sched, v, keys, start_ts, states, j) == sc);
         } else {
             assert(st is RolledBack);
+            assert(is_encoded(kb) && mine(cfg, 0, k));
+            crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, 0, vv, replay(l), kb); // [T4c, staged] no own pessimistic lock (`single`)
             assert(fence_outcome(vv, kb, start_ts, old, new));
             assert(is_encoded(kb) && mine(cfg, 0, k) && cfg.c[t].keys.contains(k) && k != cfg.c[t].primary);
             assert(!(lock_at(vv, kb) is Some && lock_txn(lock_at(vv, kb).unwrap()) == t)) by {

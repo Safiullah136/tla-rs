@@ -359,7 +359,12 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for ResolveLock {
                 assert forall|j: int| idx + 1 <= j < kl.len() implies untouched(txn.modifies@, #[trigger] rl_key(kl, j)) by {
                     if commit_ts.0 != 0 {
                         if released is Some {
-                            lemma_commit_keeps_untouched(txn_before.modifies@, txn.modifies@, ck.0@, commit_ts.0 as int, rl_key(kl, j));
+                            if crate::ports::tikv::surface::couple::is_pess_lock(crate::ports::tikv::surface::views::lock_at(v, ck.0@).unwrap()) {
+                                // [T4c] a stale pessimistic lock: the unlock alone
+                                crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(txn_before, txn, ck.0@, rl_key(kl, j));
+                            } else {
+                                lemma_commit_keeps_untouched(txn_before.modifies@, txn.modifies@, ck.0@, commit_ts.0 as int, rl_key(kl, j));
+                            }
                         }
                     } else {
                         lemma_cleanup_keeps_untouched(v, ck.0@, current_lock.ts, false, txn_before, txn, released, rl_key(kl, j));

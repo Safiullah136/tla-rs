@@ -7,7 +7,7 @@
 
 use vstd::prelude::*;
 use crate::ports::tikv::surface::codec::is_encoded;
-use crate::ports::tikv::surface::views::view_ok_p; // [T4c] the widened view
+use crate::ports::tikv::surface::views::view_ok; // [T4c] the widened view
 use crate::ports::tikv::surface::couple::installs;
 use crate::ports::tikv::storage::mvcc::reader::{rwf, commit_record_result};
 use crate::ports::tikv::storage::kv::Snapshot;
@@ -100,7 +100,7 @@ pub fn check_committed_record_on_err(
     TimeStamp,
 )>)
     requires
-        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
+        rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         prewrite_result is Err, // the callers' errors
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,

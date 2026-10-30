@@ -109,6 +109,10 @@ pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_
     // [T3b-4 step 2b-3] the transaction's own async lock stutters, unless the client forces the classic path after its
     // fallback (host-contract.md); [T3b-5 step 3c-ii] another transaction's async lock at the key is marked (no premise)
     &&& force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(v, key.0@)
+    // [T4c] the transaction's lock on the key names it as its primary (the Couple: the lock on a transaction's primary
+    // names it; the request's key is the transaction's primary)
+    &&& lock_at(v, key.0@) is Some && lock_at(v, key.0@).unwrap().ts == lock_ts
+        ==> crate::ports::tikv::surface::codec::enc_key(lock_at(v, key.0@).unwrap().primary@) == key.0@
 }
 
 /// [port, T1c, T9-call] `cm.update_max_ts(new_max_ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))?`:
