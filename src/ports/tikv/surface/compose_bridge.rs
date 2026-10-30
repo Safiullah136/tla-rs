@@ -456,7 +456,15 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
         lemma_commit_log_composed(cfg, log, env, sched, v, keys, start_ts, cts, states, outs, j - 1);
         let l = commit_log(cfg, log, keys, t, c, outs, j - 1);
         let sc = commit_sched(sched, outs, j - 1);
-        if outs[j - 1] is Some {
+        if outs[j - 1] is Some && outs[j - 1].unwrap().commit_ts.0 == 0 {
+            // [T4c] a stale pessimistic lock's rollback: no evidence
+            let kb = keys[j - 1].0@;
+            let label = crate::ports::tikv::surface::couple::pess_rollback_label(kid(kb), t);
+            lemma_commit_segments(cfg, 0, log, v, keys, start_ts, cts, states, outs, j - 1);
+            lemma_commit_segments(cfg, 0, log, v, keys, start_ts, cts, states, outs, j);
+            assert(commit_log(cfg, log, keys, t, c, outs, j) == action_seg(cfg, l, label));
+            lemma_store_segment(cfg, l, env, sc, label);
+        } else if outs[j - 1] is Some {
             let kb = keys[j - 1].0@;
             let label = commit_label(cfg, replay(l), kid(kb), t, c);
             lemma_commit_segments(cfg, 0, log, v, keys, start_ts, cts, states, outs, j - 1);
@@ -861,7 +869,13 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         assert(replay(l).decided == replay(log).decided); // [T3b-4 step 2b]
         assert(resolve_evidence_at(cfg, log, env, key_locks, statuses, j - 1)); // [T2-3d] the per-lock clause, named
         if cts.0 != 0 {
-            if r is Some {
+            if r is Some && r.unwrap().commit_ts.0 == 0 {
+                // [T4c] a stale pessimistic lock's rollback: no evidence
+                lemma_resolve_chain_segments(cfg, 0, log, v, key_locks, statuses, states, outs, done, j);
+                let label = crate::ports::tikv::surface::couple::pess_rollback_label(k, tt);
+                assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == action_seg(cfg, l, label));
+                lemma_store_segment(cfg, l, env, sc, label);
+            } else if r is Some {
                 lemma_resolve_chain_segments(cfg, 0, log, v, key_locks, statuses, states, outs, done, j);
                 let label = commit_label(cfg, replay(l), k, tt, cts.0 as int);
                 assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == action_seg(cfg, l, label));
@@ -943,6 +957,12 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
         let label = push_label(t, lock_floor(r.0->Uncommitted_lock));
         assert(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, 1) == action_seg(cfg, log, label));
         lemma_ev_push(cfg, log, env, sched, t, lock_floor(r.0->Uncommitted_lock));
+        lemma_store_segment(cfg, log, env, sched, label);
+    } else if crate::ports::tikv::surface::abort::ck_pess_unlock(v, kb, lock_ts, r) && j >= 1 {
+        // [T4c] the stale pessimistic primary's rollback: no evidence
+        lemma_check_segments(cfg, 0, log, v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r, 1);
+        let label = crate::ports::tikv::surface::couple::pess_rollback_label(k, t);
+        assert(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, 1) == action_seg(cfg, log, label));
         lemma_store_segment(cfg, log, env, sched, label);
     }
 }
@@ -1157,6 +1177,7 @@ pub proof fn lemma_csl_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
 {
     let t = start_ts.0 as int;
     lemma_env_cert(cfg, log, env, sched);
+    lemma_csl_chain_segments(cfg, 0, log, v, keys, start_ts, states, sts, done, j); // [T4c] the chain's own facts at `j`
     if j > 0 {
         lemma_csl_chain_composed(cfg, log, env, sched, v, keys, start_ts, states, sts, done, j - 1);
         lemma_csl_chain_segments(cfg, 0, log, v, keys, start_ts, states, sts, done, j - 1);
@@ -1176,10 +1197,45 @@ pub proof fn lemma_csl_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
             assert(stg == 0);
             assert(csl_log(cfg, log, v, keys, start_ts, states, j) == l);
             assert(csl_sched(sched, v, keys, start_ts, states, j) == sc);
+        } else if crate::ports::tikv::surface::abort::csl_pess(vv, kb, start_ts) {
+            // [T4c] the transaction's own pessimistic lock: its pessimistic rollback (no evidence), then the fence at the
+            // unlocked view
+            assert(st is RolledBack);
+            let s = replay(l);
+            let mid = crate::ports::tikv::surface::abort::csl_mid(vv, kb, start_ts, old, new);
+            assert(crate::ports::tikv::storage::mvcc::appended_del(old, mid, crate::ports::tikv::shims::engine_traits::CF_LOCK, kb)
+                && fence_outcome(vv, kb, start_ts, mid, new));
+            assert(is_encoded(kb) && mine(cfg, 0, k) && cfg.c[t].keys.contains(k) && k != cfg.c[t].primary);
+            crate::ports::tikv::surface::codec::axiom_kid(kb);
+            assert(kof(k) == kb);
+            // the Couple at the running view, step by step
+            assert(mine(cfg, 0, k));
+            assert(lock_at(vv, kof(k)) is Some);
+            assert(s.locks.dom().contains(k));
+            assert(s.locks[k] == lock_txn(lock_at(vv, kof(k)).unwrap()));
+            assert(lock_txn(lock_at(vv, kb).unwrap()) == t);
+            assert(crate::ports::tikv::surface::couple::is_pess_lock(lock_at(vv, kof(k)).unwrap()));
+            assert(s.pess.dom().contains(k));
+            assert(!crate::ports::tikv::surface::couple::has_min(cfg, k, lock_at(vv, kof(k)).unwrap()));
+            assert(!s.mins.dom().contains(k));
+            let label = crate::ports::tikv::surface::couple::pess_rollback_label(k, t);
+            crate::ports::tikv::surface::couple::lemma_pess_rollback_cert(cfg, 0, vv, s, kb, start_ts);
+            lemma_action_seg(cfg, 0, l, label);
+            let l1 = action_seg(cfg, l, label);
+            crate::ports::tikv::surface::couple::lemma_pess_rollback_keeps_facts(cfg, 0, s, k, t);
+            lemma_store_segment(cfg, l, env, sc, label);
+            let vu = crate::ports::tikv::surface::couple::pess_rollback_view(vv, kb);
+            crate::ports::tikv::surface::abort::lemma_fence_outcome_unlocked(vv, kb, start_ts, mid, new);
+            assert(lock_at(vu, kb) is None);
+            let f = crate::ports::tikv::surface::abort::fence_stages(vu, kb, start_ts, mid, new);
+            assert(stg == 1 + f);
+            lemma_fence_log_composed(cfg, l1, env, sc.push(0), vu, kb, start_ts, mid, new, f);
+            assert(csl_log(cfg, log, v, keys, start_ts, states, j) == fence_log(cfg, l1, vu, kb, start_ts, mid, new, f));
+            assert(cleanup_sched(sc.push(0), f) == cleanup_sched(sc, stg));
+            assert(csl_sched(sched, v, keys, start_ts, states, j) == cleanup_sched(sc, stg));
         } else {
             assert(st is RolledBack);
             assert(is_encoded(kb) && mine(cfg, 0, k));
-            crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, 0, vv, replay(l), kb); // [T4c, staged] no own pessimistic lock (`single`)
             assert(fence_outcome(vv, kb, start_ts, old, new));
             assert(is_encoded(kb) && mine(cfg, 0, k) && cfg.c[t].keys.contains(k) && k != cfg.c[t].primary);
             assert(!(lock_at(vv, kb) is Some && lock_txn(lock_at(vv, kb).unwrap()) == t)) by {

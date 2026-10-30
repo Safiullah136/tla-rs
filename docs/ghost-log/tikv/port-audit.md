@@ -1873,3 +1873,29 @@ What the switch needed:
   `store_composed` (`lemma_single_no_pess`). H-3 lifts `single`'s clause and wires those branches.
 - two brittle Couple instantiations split into steps (`lemma_prewrite_segments_async_base`, `lemma_effect_certify`).
 Verification: the two module groups 610/0 and 800/0.
+
+### 4.92 [T4c-H3a–d] The hosts' pessimistic branches wired: resolve, check, commit, check_secondary_locks (2026-10-30)
+
+Port code unchanged. The four commands whose certificate builds a log over a lock-kind-agnostic action now pick each
+key's label by the lock the action met, and their segment lemmas lose the staged `cfg.pessimistic` premise of §4.91:
+- **H-3a, the resolve**: a stale pessimistic lock of the transaction, removed with no record (the released lock's
+  `commit_ts` is 0), is `PessimisticRollback` (`resolve_log`, `lemma_resolve_chain_segments`,
+  `lemma_resolve_chain_composed`); `lemma_pess_rollback_keeps_facts`: the store's facts survive it.
+- **H-3b, the check over the transaction's pessimistic primary**: the unlock of a stale one (a lock-with-conflict over
+  a decided transaction, or the resolving client's request) is `PessimisticRollback` (`ck_pess_unlock`); the push of a
+  live one is a stutter that rewrites the record's minimum (`ck_pess_push`; `lemma_pess_push_couple`: the Couple does
+  not couple a pessimistic record's minimum, the T4b decision); the expired one's rollback was already wired.
+- **H-3c, the commit**: the transaction's stale pessimistic lock at a key it commits, removed with no record, is
+  `PessimisticRollback` (`commit_log`, `lemma_commit_segments`, `lemma_commit_log_composed`). The segment lemma's
+  "the primary is committed" clause now reads a released lock with a commit timestamp. The one driver that reads it
+  (`drive_run`: the prewrite, then the primary's commit) still takes the primary's lock as a prewrite lock from
+  `single` (`lemma_no_pess_lock`) until H-3e, where `pess_wf` at a ticketed transaction gives it.
+- **H-3d, `check_secondary_locks` over the transaction's own pessimistic lock**: `PessimisticRollback`, then the fence
+  and its collapse, read at the unlocked view (`csl_pess`, `csl_mid`; `lemma_fence_outcome_unlocked`: the fence reads
+  the records, and the lock only for another transaction's marks). The chain's frame on the locks and the minima is
+  now `mins_shrink` (a pessimistic rollback removes a lock), which is all the concurrent host's `log_frame` reads.
+
+Still staged on `single`: the drivers' and the concurrent host's `lemma_single_no_pess` calls (now needed only by
+`drive_run`), and the bridge's two uses of the clause (`run_wf`'s lock order, which under pessimistic locks bounds an
+installed version by the locker's conflict point; the async fallback's witness, a prewrite lock). H-3e lifts them.
+Verification: the two module groups 610/0 and 803/0.

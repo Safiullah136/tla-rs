@@ -977,6 +977,9 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             assert(replay(log1).commits.dom().contains(tt));
             assert(false);
         }
+        // [T4c, staged until H-3e] the primary's lock is a prewrite lock: its commit, not a pessimistic rollback
+        crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, i, v1, replay(log1), cpk[0].0@);
+        assert(oC[0].unwrap().commit_ts == cts);
         assert(replay(log2).commits.dom().contains(tt) && replay(log2).commits[tt] == cts.0 as int);
     }
     let WriteResult { to_be_write: batch_cp, .. } = wcp;
@@ -1492,7 +1495,6 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     proof {
         lemma_env_cert(cfg, h0, env0, sch0);
         lemma_check_segments(cfg, 0, h0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
-        crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, 0, v0, replay(h0), kb); // [T4c, staged until H-3]
         lemma_check_batch_view(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
         lemma_check_log_composed(cfg, h0, env0, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
         assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));

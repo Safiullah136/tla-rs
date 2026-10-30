@@ -528,8 +528,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
             assert(view_after(vn, wr.to_be_write.modifies@) == rb_run_view(vn, sR, done));
             lemma_csl_chain_held(vn, ks, ts, sR, tR, dom, done);
             if ks.len() == 0 { assert(done == 0); assert(log1 == h); }
-            assert(replay(log1).mins == replay(h).mins && replay(log1).locks == replay(h).locks); // [T3b-4 step 2b-3] the fences touch no lock
-            lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
+            lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2] [T4c] the fences touch no lock; a pessimistic rollback removes one
             assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
             (log1, sch1)
@@ -608,7 +607,6 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_env_cert(cfg, h, env, sch);
                         assert(lock_at(vn, kb) == lock_at(v0, kb)); // the key the same
                         lemma_check_segments(cfg, 0, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
-                        crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, 0, vn, replay(h), kb); // [T4c, staged until H-3]
                         lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
                         lemma_check_log_composed(cfg, h, env, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
                         assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));

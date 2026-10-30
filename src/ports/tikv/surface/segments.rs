@@ -278,7 +278,12 @@ pub open spec fn commit_log(cfg: TCfg, log: Seq<Entry>, keys: Seq<Key>, t: int, 
 {
     if j <= 0 { log } else {
         let l = commit_log(cfg, log, keys, t, cts, outs, j - 1);
-        if outs[j - 1] is Some { action_seg(cfg, l, commit_label(cfg, replay(l), kid(keys[j - 1].0@), t, cts)) } else { l }
+        if outs[j - 1] is Some {
+            // [T4c] a stale pessimistic lock of the transaction, removed with no record: its pessimistic rollback
+            if outs[j - 1].unwrap().commit_ts.0 == 0 {
+                action_seg(cfg, l, crate::ports::tikv::surface::couple::pess_rollback_label(kid(keys[j - 1].0@), t))
+            } else { action_seg(cfg, l, commit_label(cfg, replay(l), kid(keys[j - 1].0@), t, cts)) }
+        } else { l }
     }
 }
 
@@ -298,7 +303,6 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j2].0@), cts.0 as int),
         start_ts.0 < cts.0,
         decided_commit(replay(log), start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b] a decided transaction: decided and committed at `cts`
-        cfg.pessimistic == Set::<int>::empty(), // [T4c, staged until H-3] no pessimistic transaction (the ports' `single`)
         0 <= j <= keys.len(),
     ensures
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
@@ -331,10 +335,10 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         forall|t2: int| t2 != start_ts.0 as int ==>
             (#[trigger] replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits.dom().contains(t2)
                 == replay(log).commits.dom().contains(t2)),
-        (exists|j2: int| 0 <= j2 < j && outs[j2] is Some && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
+        (exists|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
             replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits.dom().contains(start_ts.0 as int)
             && replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits[start_ts.0 as int] == cts.0 as int,
-        !(exists|j2: int| 0 <= j2 < j && outs[j2] is Some && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
+        !(exists|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
             replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits == replay(log).commits,
     decreases j,
 {
@@ -363,65 +367,110 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                 assert(untouched(old, kb));
                 lemma_untouched(v, old, kb);
                 assert(lock_at(vj, kb) == Some(lock));
-                crate::ports::tikv::surface::couple::lemma_no_pess_lock(cfg, i, vj, s, kb); // [T4c, staged] a prewrite lock
-                let b = commit_bytes(old, new);
-                assert(fresh_at(s, k, c));
-                lemma_marked_of_fresh(cfg, i, vj, s, kb, c); // [T3b-5 step 3b]
-                assert(decided_commit(s, t, c)); // [T3b-4 step 2b] the frame at the previous key (`decided` kept; `commits[t]` at `c` once committed)
-                assert(kof(k) == kb);
-                assert(lock_at(vj, kof(k)) == Some(lock));
-                assert(s.locks.dom().contains(k));
-                assert(lock_txn(lock) == t);
-                assert(s.locks[k] == t);
-                lemma_commit_cert(cfg, i, vj, s, kb, lock, start_ts, c, b);
-                let label = commit_label(cfg, s, k, t, c);
-                let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t));
-                assert(local_cert(cfg, i, s, s_, label));
-                lemma_action_seg(cfg, i, l, label);
-                let l2 = action_seg(cfg, l, label);
-                assert(commit_log(cfg, log, keys, t, c, outs, j) == l2);
-                assert(replay(l2) == s_);
-                assert(s_.locks == s.locks.remove(k) && s_.mins == s.mins.remove(k)); // [T3b-4 step 2b-3] the minima frame
-                assert(crate::ports::tikv::surface::couple::mins_shrink(s, s_));
-                crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
-                lemma_commit_batch_view(v, old, new, kb, c);
-                assert(view_after(v, new) == commit_view(vj, kb, c, b));
-                assert(k == cfg.c[t].primary && !s.decided.dom().contains(t) ==> !s.commits.dom().contains(t)) by { // [T3b-4 step 2b] the Couple
-                    if k == cfg.c[t].primary { assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == i); assert(!s.installed.dom().contains((t, k))); }
-                }
-                lemma_commit_keeps_facts(cfg, i, s, k, t, c);
-                assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
-                    assert(keys[j2].0@ != kb);
-                    lemma_kid_distinct(keys[j2].0@, kb);
-                    assert(fresh_at(s, kid(keys[j2].0@), c));
-                }
-                assert forall|j2: int| j <= j2 < keys.len() implies untouched(new, #[trigger] keys[j2].0@) by {
-                    assert(keys[j2].0@ != kb);
-                    lemma_commit_keeps_untouched(old, new, kb, c, keys[j2].0@);
-                }
-                assert forall|k2: int, c2: int| outside(keys, k2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
-                    assert(k2 != k);
-                    assert(fresh_at(s, k2, c2));
-                }
-                assert forall|k2: int, t2: int| outside(keys, k2) && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
-                    assert(k2 != k);
-                    assert(fresh_start(s, k2, t2));
-                }
-                assert forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
-                    assert(fresh_at(s, k2, c2));
-                }
-                assert forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
-                    assert(fresh_start(s, k2, t2));
-                }
-                assert(s_.commit_auth == s.commit_auth);
-            assert(s_.abort_auth == s.abort_auth);
-                assert(s_.aborted == s.aborted);
-                if k == cfg.c[t].primary {
-                    assert(s_.commits == s.commits.insert(t, c));
-                    assert(kid(keys[j - 1].0@) == cfg.c[t].primary && outs[j - 1] is Some);
+                if crate::ports::tikv::surface::couple::is_pess_lock(lock) {
+                    // [T4c] the transaction's stale pessimistic lock, removed with no record: its pessimistic rollback
+                    assert(kof(k) == kb);
+                    assert(rel.commit_ts.0 == 0);
+                    let label = crate::ports::tikv::surface::couple::pess_rollback_label(k, t);
+                    crate::ports::tikv::surface::couple::lemma_pess_rollback_cert(cfg, i, vj, s, kb, start_ts);
+                    let s_ = local_apply(cfg, s, crate::protocol::TiKV::ghost_log::no_ev(), Action::PessimisticRollback { txn: t, key: k });
+                    lemma_action_seg(cfg, i, l, label);
+                    let l2 = action_seg(cfg, l, label);
+                    assert(commit_log(cfg, log, keys, t, c, outs, j) == l2);
+                    assert(replay(l2) == s_);
+                    // the view after: the unlock alone
+                    assert(new == old.push(new.last()));
+                    assert(new.drop_last() == old);
+                    crate::ports::tikv::surface::abort::lemma_apply_unlock(vj, new.last(), kb);
+                    assert(view_after(v, new) == crate::ports::tikv::surface::couple::pess_rollback_view(vj, kb));
+                    assert(s.locks.dom().contains(k) && s.locks[k] == t && s.pess.dom().contains(k));
+                    crate::ports::tikv::surface::couple::lemma_pess_rollback_keeps_facts(cfg, i, s, k, t);
+                    assert(s_.decided == s.decided && s_.commits == s.commits && s_.installed == s.installed && s_.mins == s.mins.remove(k));
+                    assert(crate::ports::tikv::surface::couple::mins_shrink(s, s_));
+                    crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
+                    assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
+                        assert(keys[j2].0@ != kb);
+                        lemma_kid_distinct(keys[j2].0@, kb);
+                        assert(fresh_at(s, kid(keys[j2].0@), c));
+                    }
+                    assert forall|j2: int| j <= j2 < keys.len() implies untouched(new, #[trigger] keys[j2].0@) by {
+                        assert(keys[j2].0@ != kb);
+                        crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(states[j - 1], states[j], kb, keys[j2].0@);
+                    }
+                    assert forall|k2: int, c2: int| outside(keys, k2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
+                        assert(fresh_at(s, k2, c2));
+                    }
+                    assert forall|k2: int, t2: int| outside(keys, k2) && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
+                        assert(fresh_start(s, k2, t2));
+                    }
+                    assert forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
+                        assert(fresh_at(s, k2, c2));
+                    }
+                    assert forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
+                        assert(fresh_start(s, k2, t2));
+                    }
+                    assert(s_.commit_auth == s.commit_auth && s_.abort_auth == s.abort_auth && s_.aborted == s.aborted && s_.fence == s.fence);
+                    assert forall|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[t].primary implies j2 < j - 1 by {}
                 } else {
-                    assert(s_.commits == s.commits);
-                    assert forall|j2: int| 0 <= j2 < j && outs[j2] is Some && kid((#[trigger] keys[j2]).0@) == cfg.c[t].primary implies j2 < j - 1 by {}
+                    let b = commit_bytes(old, new);
+                    assert(fresh_at(s, k, c));
+                    lemma_marked_of_fresh(cfg, i, vj, s, kb, c); // [T3b-5 step 3b]
+                    assert(decided_commit(s, t, c)); // [T3b-4 step 2b] the frame at the previous key (`decided` kept; `commits[t]` at `c` once committed)
+                    assert(kof(k) == kb);
+                    assert(lock_at(vj, kof(k)) == Some(lock));
+                    assert(s.locks.dom().contains(k));
+                    assert(lock_txn(lock) == t);
+                    assert(s.locks[k] == t);
+                    lemma_commit_cert(cfg, i, vj, s, kb, lock, start_ts, c, b);
+                    let label = commit_label(cfg, s, k, t, c);
+                    let s_ = local_apply(cfg, s, commit_ev(c), commit_action(cfg, s, k, t));
+                    assert(local_cert(cfg, i, s, s_, label));
+                    lemma_action_seg(cfg, i, l, label);
+                    let l2 = action_seg(cfg, l, label);
+                    assert(commit_log(cfg, log, keys, t, c, outs, j) == l2);
+                    assert(replay(l2) == s_);
+                    assert(s_.locks == s.locks.remove(k) && s_.mins == s.mins.remove(k)); // [T3b-4 step 2b-3] the minima frame
+                    assert(crate::ports::tikv::surface::couple::mins_shrink(s, s_));
+                    crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
+                    lemma_commit_batch_view(v, old, new, kb, c);
+                    assert(view_after(v, new) == commit_view(vj, kb, c, b));
+                    assert(k == cfg.c[t].primary && !s.decided.dom().contains(t) ==> !s.commits.dom().contains(t)) by { // [T3b-4 step 2b] the Couple
+                        if k == cfg.c[t].primary { assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == i); assert(!s.installed.dom().contains((t, k))); }
+                    }
+                    lemma_commit_keeps_facts(cfg, i, s, k, t, c);
+                    assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
+                        assert(keys[j2].0@ != kb);
+                        lemma_kid_distinct(keys[j2].0@, kb);
+                        assert(fresh_at(s, kid(keys[j2].0@), c));
+                    }
+                    assert forall|j2: int| j <= j2 < keys.len() implies untouched(new, #[trigger] keys[j2].0@) by {
+                        assert(keys[j2].0@ != kb);
+                        lemma_commit_keeps_untouched(old, new, kb, c, keys[j2].0@);
+                    }
+                    assert forall|k2: int, c2: int| outside(keys, k2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
+                        assert(k2 != k);
+                        assert(fresh_at(s, k2, c2));
+                    }
+                    assert forall|k2: int, t2: int| outside(keys, k2) && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
+                        assert(k2 != k);
+                        assert(fresh_start(s, k2, t2));
+                    }
+                    assert forall|k2: int, c2: int| c2 != c && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(s_, k2, c2) by {
+                        assert(fresh_at(s, k2, c2));
+                    }
+                    assert forall|k2: int, t2: int| t2 != c && #[trigger] fresh_start(replay(log), k2, t2) implies fresh_start(s_, k2, t2) by {
+                        assert(fresh_start(s, k2, t2));
+                    }
+                    assert(s_.commit_auth == s.commit_auth);
+                assert(s_.abort_auth == s.abort_auth);
+                    assert(s_.aborted == s.aborted);
+                    if k == cfg.c[t].primary {
+                        assert(s_.commits == s.commits.insert(t, c));
+                        assert(kid(keys[j - 1].0@) == cfg.c[t].primary && outs[j - 1] is Some && outs[j - 1].unwrap().commit_ts.0 != 0);
+                    } else {
+                        assert(s_.commits == s.commits);
+                        assert forall|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[t].primary implies j2 < j - 1 by {}
+                    }
                 }
             },
             None => {
@@ -970,7 +1019,9 @@ pub proof fn lemma_commit_log_extends(cfg: TCfg, log: Seq<Entry>, keys: Seq<Key>
         lemma_commit_log_extends(cfg, log, keys, t, cts, outs, j - 1);
         let l = commit_log(cfg, log, keys, t, cts, outs, j - 1);
         if outs[j - 1] is Some {
-            let label = commit_label(cfg, replay(l), kid(keys[j - 1].0@), t, cts);
+            let label = if outs[j - 1].unwrap().commit_ts.0 == 0 { // [T4c]
+                crate::ports::tikv::surface::couple::pess_rollback_label(kid(keys[j - 1].0@), t)
+            } else { commit_label(cfg, replay(l), kid(keys[j - 1].0@), t, cts) };
             lemma_action_seg_extends(cfg, l, label);
             lemma_extends_trans(log, l, action_seg(cfg, l, label));
         }

@@ -1682,6 +1682,152 @@ pub open spec fn pess_rollback_label(k: int, t: int) -> TLabel {
     TLabel { action: Action::PessimisticRollback { txn: t, key: k }, ev: no_ev() }
 }
 
+/// [T4c] The push of a pessimistic record (the check's, a stutter: the T4b decision): the record's minimum alone
+/// rewritten, the same projection represented and the view well formed.
+pub proof fn lemma_pess_push_couple(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l2: Lock, b: Seq<u8>)
+    requires
+        view_ok(v), couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)),
+        lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()),
+        l2 == (Lock { min_commit_ts: l2.min_commit_ts, ..lock_at(v, kb).unwrap() }), lock_of(b) == Some(l2),
+    ensures
+        couple(cfg, i, crate::ports::tikv::surface::abort::push_view(v, kb, b), s),
+        view_ok(crate::ports::tikv::surface::abort::push_view(v, kb, b)),
+{
+    let k = kid(kb);
+    let v_ = crate::ports::tikv::surface::abort::push_view(v, kb, b);
+    let lock = lock_at(v, kb).unwrap();
+    assert(kof(k) == kb);
+    assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
+    // --- the view after: the lock on `kb` is `l2` (a pessimistic one, the minimum aside), the others as they were; the
+    // records untouched
+    assert(lock_at(v_, kb) == Some(l2));
+    assert forall|k2: int| k2 != k implies lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
+    assert(v_.write == v.write);
+    assert forall|kb2: Seq<u8>, c: int| #[trigger] write_at(v_, kb2, c) == write_at(v, kb2, c) by {}
+    assert forall|kb2: Seq<u8>, c: int| #[trigger] has_version(v_, kb2, c) == has_version(v, kb2, c) by {}
+    assert forall|kb2: Seq<u8>, t2: int, c: int| #[trigger] installs(v_, kb2, t2, c) == installs(v, kb2, t2, c) by {}
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] rolls_back(v_, kb2, t2) == rolls_back(v, kb2, t2) by {}
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] plain_rollback(v_, kb2, t2) == plain_rollback(v, kb2, t2) by {}
+    assert(is_pess_lock(l2) && lock_txn(l2) == lock_txn(lock) && l2.for_update_ts == lock.for_update_ts);
+    assert(!has_min(cfg, k, lock) && !has_min(cfg, k, l2));
+
+    // ---- the Couple, clause by clause ----
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.locks.dom().contains(k2) implies
+        s.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
+        && s.lock_min.dom().contains(k2)
+        && (!is_pess_lock(lock_at(v_, kof(k2)).unwrap()) ==> s.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap())) by {
+        if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); }
+    }
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s.pess.dom().contains(k2) <==>
+        (lock_at(v_, kof(k2)) is Some && is_pess_lock(lock_at(v_, kof(k2)).unwrap()))) by {
+        if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); }
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.pess.dom().contains(k2) implies
+        s.pess[k2] == lock_at(v_, kof(k2)).unwrap().for_update_ts.0
+        && s.cp.dom().contains((s.locks[k2], k2)) && s.cp[(s.locks[k2], k2)] == s.pess[k2]
+        && tx_known(cfg, s.locks[k2]) && s.lock_min[k2] == cfg.c[s.locks[k2]].initial_floor by {
+        if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); }
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.pess.dom().contains(k2) implies !rolls_back(v_, kof(k2), s.locks[k2]) by {}
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] s.mins.dom().contains(k2) <==>
+        (lock_at(v_, kof(k2)) is Some && has_min(cfg, k2, lock_at(v_, kof(k2)).unwrap()))) by {
+        if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); }
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.mins.dom().contains(k2) implies s.mins[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {
+        if k2 == k { assert(lock_at(v, kof(k2)) == Some(lock)); }
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
+        (#[trigger] s.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {
+        if s.installed.dom().contains((t2, k2)) {
+            let c3 = choose|c3: int| #[trigger] installs(v, kof(k2), t2, c3);
+            assert(installs(v_, kof(k2), t2, c3));
+        } else if exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) {
+            let c3 = choose|c3: int| #[trigger] installs(v_, kof(k2), t2, c3);
+            assert(installs(v, kof(k2), t2, c3));
+        }
+    }
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        s.installed.dom().contains((t2, k2)) && s.installed[(t2, k2)] == c2 by { assert(installs(v, kof(k2), t2, c2)); }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {}
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] s.fence.contains((t2, k2)) ==>
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {}
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
+        s.rollback.contains((t2, k2)) || s.fence.contains((t2, k2)) by {}
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
+        #[trigger] s.aborted.contains(t2) by { assert(rolls_back(v, kof(cfg.c[t2].primary), t2)); }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s.aborted.contains(t2) implies
+        rolls_back(v_, kof(cfg.c[t2].primary), t2) || exists|c2: int| #[trigger] has_version(v_, kof(cfg.c[t2].primary), c2) && c2 > t2 by {
+        let p2 = kof(cfg.c[t2].primary);
+        if !rolls_back(v, p2, t2) {
+            let c3 = choose|c3: int| #[trigger] has_version(v, p2, c3) && c3 > t2;
+            assert(has_version(v_, p2, c3));
+        }
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.locks.dom().contains(k2) && tx_known(cfg, s.locks[k2])
+        && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies
+        (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s.locks[k2]].data_keys.contains(k2)) by {
+        if k2 == k { assert(lock_at(v_, kof(k2)) == Some(l2)); }
+    }
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by { assert(installs(v, kof(k2), t2, c2)); }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s.locks.dom().contains(k2) && tx_known(cfg, s.locks[k2]) && k2 == cfg.c[s.locks[k2]].primary implies
+        crate::ports::tikv::surface::codec::enc_key(lock_at(v_, kof(k2)).unwrap().primary@) == kof(k2) by {
+        if k2 == k { assert(lock_at(v, kof(k2)) == Some(lock)); assert(lock_at(v_, kof(k2)) == Some(l2)); }
+    }
+    assert(couple(cfg, i, v_, s));
+
+    // ---- the view stays well formed: the new record's fields are the old one's, but the minimum ----
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
+        let l3 = lock_of(v_.lock[q]);
+        &&& l3 is Some
+        &&& l3.unwrap().lock_type != LockType::Shared
+        &&& (l3.unwrap().lock_type == LockType::Pessimistic ==>
+            !l3.unwrap().use_async_commit && l3.unwrap().for_update_ts.0 >= l3.unwrap().ts.0)
+        &&& (l3.unwrap().lock_type != LockType::Pessimistic ==> l3.unwrap().for_update_ts.0 == 0 || l3.unwrap().for_update_ts.0 >= l3.unwrap().ts.0)
+        &&& !l3.unwrap().use_one_pc
+        &&& lock_marks_ok(v_, q)
+        &&& l3.unwrap().last_change == LastChange::Unknown
+        &&& l3.unwrap().generation == 0
+        &&& short_len(l3.unwrap().short_value) <= 255
+        &&& l3.unwrap().ts.0 > 0
+        &&& l3.unwrap().ttl < TTL_BOUND
+        &&& (l3.unwrap().use_async_commit ==> l3.unwrap().min_commit_ts.0 > l3.unwrap().ts.0)
+    } by {
+        if q == kb {
+            assert(v_.lock[kb] == b); assert(v.lock.dom().contains(kb));
+            // a pessimistic record carries no marks (it is not an async-commit one: `view_ok`), and the pushed record
+            // keeps the lock's lists
+            assert(lock_marks_ok(v, kb));
+            assert(lock_of(v.lock[kb]) == Some(lock));
+            assert(lock.rollback_ts@.len() == 0 && lock.secondaries@.len() == 0);
+            assert(lock_of(v_.lock[kb]) == Some(l2));
+            crate::ports::tikv::surface::views::lemma_lock_marks_classic(v_, kb);
+        } else {
+            assert(v.lock.dom().contains(q));
+            assert(key_same(v, v_, q));
+            lemma_lock_marks_of_key_same(v, v_, q);
+        }
+    }
+    assert(view_ok(v_));
+}
+
+/// [T4c] A pessimistic rollback keeps the store's facts: a lock gone, with no minimum (a decision holds a minimum the
+/// pessimistic lock does not), nothing installed, rolled back or decided.
+pub proof fn lemma_pess_rollback_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int)
+    requires store_facts(cfg, i, s), s.locks.dom().contains(k), s.locks[k] == t, s.pess.dom().contains(k), !s.mins.dom().contains(k),
+    ensures store_facts(cfg, i, local_apply(cfg, s, no_ev(), Action::PessimisticRollback { txn: t, key: k })),
+{
+    let s_ = local_apply(cfg, s, no_ev(), Action::PessimisticRollback { txn: t, key: k });
+    assert(s_ == (Proj { locks: s.locks.remove(k), lock_min: s.lock_min.remove(k), mins: s.mins.remove(k), pess: s.pess.remove(k), ..s }));
+    assert(s_.mins =~= s.mins);
+    assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+        || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
+        assert(s.decided.dom().contains(t2));
+        if !s.installed.dom().contains((t2, cfg.c[t2].primary)) { assert(s.mins.dom().contains(cfg.c[t2].primary)); }
+    }
+}
+
 /// [T4b] The certificate of a pessimistic rollback on `kb` (the transaction's own pessimistic lock, at a
 /// `for_update_ts` at most the request's, deleted with no record): the local guard of `PessimisticRollback{t, k}`
 /// holds of the projection, the unlock carries the Couple to the
