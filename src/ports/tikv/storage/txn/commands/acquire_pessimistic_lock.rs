@@ -6,6 +6,15 @@
 // Copyright 2020 TiKV Project Authors. Licensed under Apache-2.0.
 
 // #[PerformanceCriticalPath]
+use vstd::prelude::*; // [port, T4c-H3f]
+use crate::ports::tikv::surface::views::{MvccView, view_ok};
+use crate::ports::tikv::surface::codec::is_encoded;
+use crate::ports::tikv::storage::mvcc::reader::rwf;
+use crate::ports::tikv::storage::mvcc::Result as MvccResult;
+use crate::ports::tikv::storage::txn::actions::acquire_pessimistic_lock::acquire_step;
+use crate::ports::tikv::storage::txn::commands::ContextFacts;
+use crate::ports::tikv::txn_types::{OldValue, SharedLocks};
+use crate::ports::tikv::shims::kvproto::kvrpcpb::{Context, LockInfo};
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
 use crate::ports::tikv::shims::resource_metering::record_network_out_bytes;
 use crate::ports::tikv::storage::kv::Modify;
@@ -83,13 +92,149 @@ impl CommandExt for AcquirePessimisticLock {
     gen_lock!(keys: multiple(|x| &x.0));
 }
 
+verus! { // [port, T4c-H3f] the acquire command, with its certificate (`surface/couple.rs`: `AcquirePessimistic`)
+
+/// [T4c-H3f] The `j`-th key's acquire, named for the induction: `acquire_step` at the snapshot's view (the action reads
+/// the snapshot, not the buffer).
+pub open spec fn acq_at(v: MvccView, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    fut: TimeStamp, min_commit_ts: TimeStamp, allow: bool, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(PessimisticLockKeyResult, OldValue)>>, j: int) -> bool
+{
+    acquire_step(v, keys[j].0.0@, start_ts, primary, ttl, fut, min_commit_ts, allow, states[j], states[j + 1], outs[j])
+}
+
+/// [T4c-H3f] The chain over every key, in order, from an empty buffer.
+pub open spec fn acq_chain(v: MvccView, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    fut: TimeStamp, min_commit_ts: TimeStamp, allow: bool, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(PessimisticLockKeyResult, OldValue)>>) -> bool
+{
+    &&& states.len() == keys.len() + 1 && outs.len() == keys.len()
+    &&& states[0].len() == 0
+    &&& forall|j: int| 0 <= j < keys.len() ==> #[trigger] acq_at(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j)
+}
+
+/// [T4c-H3f] The gate on an acquire request: the widened view; the request's `for_update_ts` at or above its start (the
+/// client contract, as the action's); encoded, distinct keys; no shared lock requested (shared locks are outside the gate).
+pub open spec fn acq_gate(keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, fut: TimeStamp, v: MvccView) -> bool {
+    &&& view_ok(v) && fut.0 >= start_ts.0
+    &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded((#[trigger] keys[j]).0.0@) && !keys[j].2
+    &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> (#[trigger] keys[j]).0.0@ != (#[trigger] keys[j2]).0.0@
+}
+
+/// [port, T4c-H3f, T9-call] The multi-key `allow_lock_with_conflict` refusal, forwarded (`box_err!`: the verifier has no
+/// `format!`).
+#[verifier::external_body]
+fn multi_key_conflict_error() -> Error {
+    Error::from(ErrorInner::Other(box_err!(
+        "multiple keys in a single request with allowed_lock_with_conflict set is not allowed"
+    )))
+}
+
+/// [port, T4c-H3f, T9-call] `OldValues::default()` (a `HashMap`'s), forwarded.
+#[verifier::external_body]
+fn old_values_default() -> OldValues {
+    OldValues::default()
+}
+
+/// [port, T4c-H3f, T9-call] The waiter's record of the `KeyIsLocked` arm (`PessimisticLockParameters`,
+/// `WriteResultLockInfo::new`), forwarded: the lock-wait queues are the gate's shim.
+#[verifier::external_body]
+fn waiter_lock_info(pb_ctx: &Context, primary: &Vec<u8>, start_ts: TimeStamp, lock_ttl: u64, for_update_ts: TimeStamp,
+    wait_timeout: Option<WaitTimeout>, return_values: bool, min_commit_ts: TimeStamp, check_existence: bool,
+    is_first_lock: bool, lock_only_if_exists: bool, allow_lock_with_conflict: bool, lock_info: LockInfo, k: Key,
+    should_not_exist: bool, is_shared_lock: bool) -> WriteResultLockInfo
+{
+    let request_parameters = PessimisticLockParameters {
+        pb_ctx: pb_ctx.clone(),
+        primary: primary.clone(),
+        start_ts,
+        lock_ttl,
+        for_update_ts,
+        wait_timeout,
+        return_values,
+        min_commit_ts,
+        check_existence,
+        is_first_lock,
+        lock_only_if_exists,
+        allow_lock_with_conflict,
+    };
+    WriteResultLockInfo::new(lock_info, request_parameters, k, should_not_exist, is_shared_lock)
+}
+
+/// [port, T4c-H3f, T9-call] `res.0.clear(); res.push(PessimisticLockKeyResult::Waiting);` (the reply list is opaque to
+/// the verifier), forwarded.
+#[verifier::external_body]
+fn results_waiting(res: &mut PessimisticLockResults) {
+    res.0.clear();
+    res.push(PessimisticLockKeyResult::Waiting);
+}
+
+/// [port, T4c-H3f, T9-call] The shared-lock arm's body (`NotInShrinkMode`), forwarded whole, the same steps in the same
+/// order: dead under the gate (the action's error is never that variant), kept for fidelity.
+#[verifier::external_body]
+fn shrink_arm(txn: &mut MvccTxn, k: Key, mut shared_locks: SharedLocks, old_values: &mut OldValues,
+    res: &mut PessimisticLockResults) -> Result<Option<LockInfo>>
+{
+    let locked_raw_key = k.to_raw()?;
+    shared_locks.set_shrink_only();
+    txn.clear();
+    txn.put_shared_locks(k, &shared_locks, false);
+    old_values.clear();
+    res.0.clear();
+    Ok(Some(shared_locks.into_lock_info(locked_raw_key)))
+}
+
+/// [port, T4c-H3f, T9-call] The reply when a lock was met and the request does not wait (`drain(..)`,
+/// `as_mut().unwrap()`), forwarded.
+#[verifier::external_body]
+fn no_wait_reply(res: &mut StorageResult<PessimisticLockResults>, encountered_locks: &mut Vec<WriteResultLockInfo>,
+    allow_lock_with_conflict: bool)
+{
+    let lock_info = encountered_locks.drain(..).next().unwrap().lock_info_pb;
+    let err = StorageError::from(Error::from(MvccError::from(
+        MvccErrorInner::KeyIsLocked(lock_info),
+    )));
+    if allow_lock_with_conflict {
+        res.as_mut().unwrap().0[0] = PessimisticLockKeyResult::Failed(err.into())
+    } else {
+        *res = Err(err)
+    }
+}
+
+/// [port, T4c-H3f, T9-call] `record_network_out_bytes(res.as_ref().map_or(0, |v| v.estimate_resp_size()))`, forwarded
+/// (a metric).
+#[verifier::external_body]
+fn record_reply_size(res: &StorageResult<PessimisticLockResults>) {
+    record_network_out_bytes(res.as_ref().map_or(0, |v| v.estimate_resp_size()));
+}
+
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for AcquirePessimisticLock {
-    fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> Result<WriteResult> {
+    open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool {
+        acq_gate(self.keys@, self.start_ts, self.for_update_ts, snapshot.mvcc_view())
+    }
+
+    /// The certificate: the batch is empty (a lock met: the buffer cleared, the request waits or fails) or the chain of
+    /// every key's acquire; the reply the keys' results; no status learnt.
+    open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool {
+        r is Ok ==> {
+            let wr = r.unwrap();
+            &&& wr.to_be_write.modifies@.len() == 0
+                || exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(PessimisticLockKeyResult, OldValue)>>|
+                    #[trigger] acq_chain(snapshot.mvcc_view(), self.keys@, self.start_ts, self.primary@, self.lock_ttl,
+                        self.for_update_ts, self.min_commit_ts, self.allow_lock_with_conflict, states, outs)
+                    && wr.to_be_write.modifies@ == states.last()
+            &&& wr.pr is PessimisticLockRes
+            &&& wr.known_txn_status@.len() == 0
+        }
+    }
+
+    fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>) {
+        let ghost v = snapshot.mvcc_view();
+        let ghost ks = self.keys@;
+        let ghost primary = self.primary@;
         if self.allow_lock_with_conflict && self.keys.len() > 1 {
             // Currently multiple keys with `allow_lock_with_conflict` set is not supported.
-            return Err(Error::from(ErrorInner::Other(box_err!(
-                "multiple keys in a single request with allowed_lock_with_conflict set is not allowed"
-            ))));
+            return Err(multi_key_conflict_error()); // [port, T4c-H3f, T9-call] see `multi_key_conflict_error`
         }
 
         let (start_ts, ctx, keys) = (self.start_ts, self.ctx, self.keys);
@@ -104,11 +249,39 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for AcquirePessimisticLock 
         let mut encountered_locks = vec![];
         let mut updated_shared_lock_info = None;
         let need_old_value = context.extra_op == ExtraOp::ReadOldValue;
-        let mut old_values = OldValues::default();
-        for (k, should_not_exist, is_shared_lock) in keys {
-            match acquire_pessimistic_lock(
+        let mut old_values = old_values_default(); // [port, T4c-H3f, T9-call] `OldValues::default()`
+        // [port, T4c-H3f, T3] `for (k, should_not_exist, is_shared_lock) in keys { .. }` as an index loop over the keys
+        // (the verifier's loops carry invariants; each entry's fields read out of the vector, the key cloned); the reader
+        // reached as a field (`&mut reader.reader`: the `DerefMut` coercion made explicit, T9-call)
+        let ghost mut states: Seq<Seq<Modify>> = seq![txn.modifies@];
+        let ghost mut outs: Seq<MvccResult<(PessimisticLockKeyResult, OldValue)>> = Seq::empty();
+        let ghost mut cleared = false;
+        let mut idx: usize = 0;
+        while idx < keys.len()
+            invariant_except_break
+                idx <= keys@.len(), keys@ == ks, !cleared,
+                states.len() == idx + 1, outs.len() == idx, states.last() == txn.modifies@,
+                forall|j: int| 0 <= j < idx ==> #[trigger] acq_at(v, ks, start_ts, primary, self.lock_ttl, self.for_update_ts,
+                    self.min_commit_ts, self.allow_lock_with_conflict, states, outs, j),
+            invariant
+                acq_gate(ks, start_ts, self.for_update_ts, v), self.start_ts == start_ts, self.primary@ == primary,
+                rwf(reader.reader.reader), reader.reader.reader.snapshot.mvcc_view() == v, reader.reader.start_ts == start_ts,
+                txn.start_ts == start_ts, txn.locks_for_1pc@.len() == 0, states[0].len() == 0,
+                updated_shared_lock_info is None,
+            ensures
+                cleared ==> txn.modifies@.len() == 0,
+                !cleared ==> idx == keys@.len() && states.len() == idx + 1 && outs.len() == idx && states.last() == txn.modifies@
+                    && forall|j: int| 0 <= j < idx ==> #[trigger] acq_at(v, ks, start_ts, primary, self.lock_ttl, self.for_update_ts,
+                        self.min_commit_ts, self.allow_lock_with_conflict, states, outs, j),
+            decreases keys@.len() - idx,
+        {
+            let k = keys[idx].0.clone();
+            let should_not_exist = keys[idx].1;
+            let is_shared_lock = keys[idx].2;
+            let ghost before = txn.modifies@;
+            let r = acquire_pessimistic_lock(
                 &mut txn,
-                &mut reader,
+                &mut reader.reader,
                 k.clone(),
                 &self.primary,
                 should_not_exist,
@@ -121,56 +294,51 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for AcquirePessimisticLock 
                 self.lock_only_if_exists,
                 self.allow_lock_with_conflict,
                 is_shared_lock,
-            ) {
+            );
+            proof {
+                let ghost prev_s = states;
+                let ghost prev_o = outs;
+                outs = outs.push(r);
+                states = states.push(txn.modifies@);
+                assert(acq_at(v, ks, start_ts, primary, self.lock_ttl, self.for_update_ts, self.min_commit_ts,
+                    self.allow_lock_with_conflict, states, outs, idx as int));
+                assert forall|j: int| 0 <= j < idx implies #[trigger] acq_at(v, ks, start_ts, primary, self.lock_ttl,
+                    self.for_update_ts, self.min_commit_ts, self.allow_lock_with_conflict, states, outs, j) by {
+                    assert(acq_at(v, ks, start_ts, primary, self.lock_ttl, self.for_update_ts, self.min_commit_ts,
+                        self.allow_lock_with_conflict, prev_s, prev_o, j));
+                    assert(states[j] == prev_s[j] && states[j + 1] == prev_s[j + 1] && outs[j] == prev_o[j]);
+                }
+            }
+            match r {
                 Ok((key_res, old_value)) => {
                     res.push(key_res);
                     // MutationType is unknown in AcquirePessimisticLock stage.
                     insert_old_value_if_resolved(&mut old_values, k, txn.start_ts, old_value, None);
                 }
                 Err(MvccError(box MvccErrorInner::KeyIsLocked(lock_info))) => {
-                    let request_parameters = PessimisticLockParameters {
-                        pb_ctx: ctx.clone(),
-                        primary: self.primary.clone(),
-                        start_ts,
-                        lock_ttl: self.lock_ttl,
-                        for_update_ts: self.for_update_ts,
-                        wait_timeout: self.wait_timeout,
-                        return_values: self.return_values,
-                        min_commit_ts: self.min_commit_ts,
-                        check_existence: self.check_existence,
-                        is_first_lock: self.is_first_lock,
-                        lock_only_if_exists: self.lock_only_if_exists,
-                        allow_lock_with_conflict: self.allow_lock_with_conflict,
-                    };
-                    let lock_info = WriteResultLockInfo::new(
-                        lock_info,
-                        request_parameters,
-                        k,
-                        should_not_exist,
-                        is_shared_lock,
-                    );
+                    // [port, T4c-H3f, T9-call] the request's parameters and the waiter's record built by a forwarded
+                    // helper (`waiter_lock_info`)
+                    let lock_info = waiter_lock_info(&ctx, &self.primary, start_ts, self.lock_ttl, self.for_update_ts,
+                        self.wait_timeout, self.return_values, self.min_commit_ts, self.check_existence, self.is_first_lock,
+                        self.lock_only_if_exists, self.allow_lock_with_conflict, lock_info, k, should_not_exist,
+                        is_shared_lock);
                     encountered_locks.push(lock_info);
                     // Do not lock previously succeeded keys.
                     txn.clear();
-                    res.0.clear();
-                    res.push(PessimisticLockKeyResult::Waiting);
+                    results_waiting(&mut res); // [port, T4c-H3f, T9-call] `res.0.clear(); res.push(Waiting);`
+                    proof { cleared = true; }
                     break;
                 }
-                Err(MvccError(box MvccErrorInner::NotInShrinkMode(mut shared_locks))) => {
-                    // Clear previous mutations, mark `shared_locks` as shrink-only and write it
-                    // back.
-                    let locked_raw_key = k.to_raw()?;
-                    shared_locks.set_shrink_only();
-                    txn.clear();
-                    txn.put_shared_locks(k, &shared_locks, false);
-                    old_values.clear();
-                    res.0.clear();
-
-                    updated_shared_lock_info = Some(shared_locks.into_lock_info(locked_raw_key));
+                Err(MvccError(box MvccErrorInner::NotInShrinkMode(shared_locks))) => {
+                    // [T4c-H3f] dead: the action's error is never the shared-lock refusal (`not_shrink`)
+                    proof { assert(false); }
+                    // [port, T4c-H3f, T9-call] the arm's body forwarded whole (`shrink_arm`)
+                    updated_shared_lock_info = shrink_arm(&mut txn, k, shared_locks, &mut old_values, &mut res)?;
                     break;
                 }
                 Err(e) => return Err(Error::from(e)),
             }
+            idx += 1;
         }
 
         let new_acquired_locks = txn.take_new_locks();
@@ -185,15 +353,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for AcquirePessimisticLock 
             // requests. For resumable requests (allow_lock_with_conflict ==
             // true), key errors are considered key by key instead of for the
             // whole request.
-            let lock_info = encountered_locks.drain(..).next().unwrap().lock_info_pb;
-            let err = StorageError::from(Error::from(MvccError::from(
-                MvccErrorInner::KeyIsLocked(lock_info),
-            )));
-            if self.allow_lock_with_conflict {
-                res.as_mut().unwrap().0[0] = PessimisticLockKeyResult::Failed(err.into())
-            } else {
-                res = Err(err)
-            }
+            no_wait_reply(&mut res, &mut encountered_locks, self.allow_lock_with_conflict); // [port, T4c-H3f, T9-call]
         }
         // Return KeyIsLocked when xlock encounters slock and tries to convert it to
         // shrink-only.
@@ -205,10 +365,16 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for AcquirePessimisticLock 
 
         let rows = if res.is_ok() { total_keys } else { 0 };
 
-        record_network_out_bytes(res.as_ref().map_or(0, |v| v.estimate_resp_size()));
+        record_reply_size(&res); // [port, T4c-H3f, T9-call] see `record_reply_size`
         let pr = ProcessResult::PessimisticLockRes { res };
 
         let to_be_write = make_write_data(modifies, old_values);
+        proof {
+            if !cleared {
+                assert(acq_chain(v, ks, start_ts, primary, self.lock_ttl, self.for_update_ts, self.min_commit_ts,
+                    self.allow_lock_with_conflict, states, outs));
+            }
+        }
 
         Ok(WriteResult {
             ctx,
@@ -225,7 +391,9 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for AcquirePessimisticLock 
     }
 }
 
-pub(super) fn make_write_data(modifies: Vec<Modify>, old_values: OldValues) -> WriteData {
+pub(super) fn make_write_data(modifies: Vec<Modify>, old_values: OldValues) -> (r: WriteData)
+    ensures r.modifies@ == modifies@,
+{
     if !modifies.is_empty() {
         let extra = TxnExtra {
             old_values,
@@ -238,6 +406,8 @@ pub(super) fn make_write_data(modifies: Vec<Modify>, old_values: OldValues) -> W
         WriteData::default()
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

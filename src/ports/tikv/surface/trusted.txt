@@ -143,6 +143,9 @@ surface/host_types.rs:ExMvccInfo                           external_type  the de
 surface/host_types.rs:ExPessimisticLockResults             external_type  pessimistic results (outside the gate; a process-result variant)
 surface/host_types.rs:ExPessimisticLockKeyResult           external_type  [T4b] the acquire's per-key reply (the client's; no decision reads it)
 surface/host_types.rs:new_success                          assume_spec    [T4b] builds the acquire's per-key reply
+surface/host_types.rs:with_capacity                        assume_spec    [T4c-H3f] builds the acquire command's reply list (no decision reads it)
+surface/host_types.rs:push                                 assume_spec    [T4c-H3f] appends to the acquire command's reply list (no decision reads it)
+surface/host_types.rs:default                              assume_spec    [T4c-H3f] the derived `Default` of `WriteData`: no entry (`make_write_data`'s empty branch)
 surface/host_types.rs:ExRegionEpoch                        external_type  the region epoch (protobuf, host)
 surface/host_types.rs:get_version                          assume_spec    the epoch's version (host fact)
 surface/host_types.rs:ExCodecError                         external_type  the codec's error (host)
@@ -227,6 +230,13 @@ storage/txn/actions/acquire_pessimistic_lock.rs:update_max_ts_acquire  external_
 storage/txn/actions/acquire_pessimistic_lock.rs:primary_to_vec  external_body  [T4b] `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
 storage/txn/actions/acquire_pessimistic_lock.rs:primary_box  external_body  [T4b] `primary.into()`: the primary's bytes boxed (vstd has no `From<&[u8]> for Box<[u8]>` spec)
 storage/txn/actions/acquire_pessimistic_lock.rs:last_change_ts_enabled  external_body  [T4b] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1)
+storage/txn/commands/acquire_pessimistic_lock.rs:multi_key_conflict_error  external_body  [T4c-H3f] the multi-key `allow_lock_with_conflict` refusal (`box_err!`: no `format!` in the verifier); an error reply
+storage/txn/commands/acquire_pessimistic_lock.rs:old_values_default  external_body  [T4c-H3f] `OldValues::default()` (a `HashMap`'s); the old values are not read by the certificate
+storage/txn/commands/acquire_pessimistic_lock.rs:waiter_lock_info  external_body  [T4c-H3f] the waiter's record of the `KeyIsLocked` arm (`PessimisticLockParameters`, `WriteResultLockInfo::new`): the lock-wait queues are the gate's shim
+storage/txn/commands/acquire_pessimistic_lock.rs:results_waiting  external_body  [T4c-H3f] `res.0.clear(); res.push(Waiting)`: the reply list, opaque to the verifier, no decision reads it
+storage/txn/commands/acquire_pessimistic_lock.rs:shrink_arm  external_body  [T4c-H3f] the `NotInShrinkMode` arm's body, forwarded whole: dead under the gate (proved: the action's error is never that variant)
+storage/txn/commands/acquire_pessimistic_lock.rs:no_wait_reply  external_body  [T4c-H3f] the reply when a lock was met and the request does not wait (`drain(..)`, `as_mut().unwrap()`): the reply alone
+storage/txn/commands/acquire_pessimistic_lock.rs:record_reply_size  external_body  [T4c-H3f] the reply-size metric (`record_network_out_bytes`)
 storage/txn/actions/prewrite.rs:update_max_ts_prewrite     external_body  `cm.update_max_ts(ts, || format!(..))`: `max_ts` bumped, never read for a decision under the gate; the closure is the diagnostic label (no `format!` in the verifier)
 storage/txn/actions/prewrite.rs:primary_to_vec             external_body  `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
 storage/txn/actions/prewrite.rs:last_change_ts_enabled     external_body  `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1); the feature constant lives outside `verus!`

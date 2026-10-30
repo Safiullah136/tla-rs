@@ -100,6 +100,16 @@ pub struct ExPessimisticLockResults(crate::ports::tikv::storage::PessimisticLock
 #[verifier::external_body]
 pub struct ExPessimisticLockKeyResult(crate::ports::tikv::storage::types::PessimisticLockKeyResult);
 
+// [T4c-H3f] the acquire command's reply list: built and pushed to (no decision reads it)
+pub assume_specification[ crate::ports::tikv::storage::PessimisticLockResults::with_capacity ](capacity: usize)
+    -> crate::ports::tikv::storage::PessimisticLockResults;
+pub assume_specification[ crate::ports::tikv::storage::PessimisticLockResults::push ](
+    r: &mut crate::ports::tikv::storage::PessimisticLockResults, key_res: crate::ports::tikv::storage::types::PessimisticLockKeyResult);
+// [T4c-H3f] the derived `Default` of the write data (`make_write_data`'s empty branch): no entry
+pub assume_specification[ <crate::ports::tikv::storage::kv::WriteData as core::default::Default>::default ]()
+    -> (r: crate::ports::tikv::storage::kv::WriteData)
+    ensures r.modifies@.len() == 0;
+
 pub assume_specification[ crate::ports::tikv::storage::types::PessimisticLockKeyResult::new_success ](
     need_value: bool, need_check_existence: bool, locked_with_conflict_ts: Option<crate::ports::tikv::txn_types::TimeStamp>,
     value: Option<crate::ports::tikv::txn_types::Value>) -> crate::ports::tikv::storage::types::PessimisticLockKeyResult;

@@ -1977,3 +1977,25 @@ What. `mvcc::not_shrink(e)` (the error is not `NotInShrinkMode`), and:
   branch, which `load_lock_result` excludes under the widened view).
 Trusted manifest: 317 items (three admits added; six reasons extended).
 Verification: the two module groups 618/0 and 816/0.
+
+### 4.96 [T4c-H3f-2b] The acquire command verified (2026-10-30)
+
+Port changes, `storage/txn/commands/acquire_pessimistic_lock.rs` (logic unchanged):
+- The `WriteCommand` impl moved into a `verus!` block (it was compiled, not verified), with `make_write_data`
+  (`r.modifies@ == modifies@`).
+- [port, T4c-H3f, T3] `for (k, should_not_exist, is_shared_lock) in keys { .. }` as an index loop (the entry's fields
+  read out, the key cloned); the action's call hoisted into a `let` (its result recorded for the chain); the reader as
+  `&mut reader.reader` (T9-call).
+- [port, T4c-H3f, T9-call] forwarded helpers (`external_body`, each in the manifest): `multi_key_conflict_error`
+  (`box_err!`), `old_values_default`, `waiter_lock_info` (`PessimisticLockParameters` and `WriteResultLockInfo::new` of
+  the `KeyIsLocked` arm), `results_waiting` (`res.0.clear(); res.push(Waiting)`: the reply list is opaque), `shrink_arm`
+  (the `NotInShrinkMode` arm's body, whole), `no_wait_reply` (`drain(..)`, `as_mut().unwrap()`), `record_reply_size`
+  (the metric). Assumed specifications without a postcondition: `PessimisticLockResults::{with_capacity, push}`; the
+  derived `WriteData::default`: no entry.
+
+The gate (`acq_gate`): the widened view; the request's `for_update_ts` at or above its start (the action's client
+contract); encoded, distinct keys; no shared lock requested. The certificate: the batch is empty (a lock met: the buffer
+cleared, the request waits or fails) or the chain of every key's `acquire_step` at the snapshot's view (`acq_chain`,
+`acq_at`); the reply `PessimisticLockRes`; no status learnt. The shared-lock arm is proved dead (§4.95's `not_shrink` on
+the action's error). A negative control (an `assert(false)` before the result) fails as it should. Manifest 327.
+Verification: the two module groups 621/0 and 819/0 (the command module joins the second).
