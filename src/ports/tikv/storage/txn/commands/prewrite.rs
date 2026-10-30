@@ -544,37 +544,6 @@ impl PrewritePessimistic {
         )
     }
 
-    fn into_prewriter(self) -> Result<Prewriter<Pessimistic>> {
-        let mut mutations: Vec<PessimisticMutation> =
-            self.mutations.into_iter().map(Into::into).collect();
-        for item in self.for_update_ts_constraints {
-            let index = item.index as usize;
-            if index >= mutations.len() {
-                return Err(ErrorInner::Other(box_err!("prewrite request invalid: for_update_ts constraint set for index {} while {} mutations were given", index, mutations.len())).into());
-            }
-            mutations[index].expected_for_update_ts = Some(item.expected_for_update_ts.into());
-        }
-        Ok(Prewriter {
-            kind: Pessimistic {
-                for_update_ts: self.for_update_ts,
-            },
-            start_ts: self.start_ts,
-            txn_size: self.txn_size,
-            primary: self.primary,
-            mutations,
-
-            try_one_pc: self.try_one_pc,
-            secondary_keys: self.secondary_keys,
-            lock_ttl: self.lock_ttl,
-            min_commit_ts: self.min_commit_ts,
-            max_commit_ts: self.max_commit_ts,
-
-            assertion_level: self.assertion_level,
-
-            ctx: self.ctx,
-            old_values: OldValues::default(),
-        })
-    }
 }
 
 impl CommandExt for PrewritePessimistic {
@@ -607,10 +576,82 @@ impl CommandExt for PrewritePessimistic {
 }
 
 verus! {
+/// [T4c-H3g] The prewriter a pessimistic request becomes when it carries no `for_update_ts` constraint (`into_prewriter`:
+/// each mutation with its action and no expectation; the other fields as they are).
+pub open spec fn matches_p(c: PrewritePessimistic, pw: Prewriter<Pessimistic>) -> bool {
+    &&& pw.kind == (Pessimistic { for_update_ts: c.for_update_ts })
+    &&& pw.mutations@.len() == c.mutations@.len()
+    &&& forall|j: int| 0 <= j < c.mutations@.len() ==> #[trigger] pw.mutations@[j] == (PessimisticMutation {
+            mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: None })
+    &&& pw.start_ts == c.start_ts && pw.txn_size == c.txn_size && pw.primary == c.primary && pw.try_one_pc == c.try_one_pc
+    &&& pw.secondary_keys == c.secondary_keys && pw.lock_ttl == c.lock_ttl && pw.min_commit_ts == c.min_commit_ts
+    &&& pw.max_commit_ts == c.max_commit_ts && pw.assertion_level == c.assertion_level && pw.ctx == c.ctx
+}
+
+impl PrewritePessimistic {
+    // [port, T4c-H3g, T9-syntax] moved out of the `impl PrewritePessimistic` above into this `verus!` block and forwarded
+    // (`external_body`: the iterator's `map(Into::into).collect()` and `box_err!` have no specification); the body is the
+    // original
+    #[verifier::external_body]
+    fn into_prewriter(self) -> (r: Result<Prewriter<Pessimistic>>)
+        ensures self.for_update_ts_constraints@.len() == 0 ==> r is Ok && matches_p(self, r.unwrap()),
+    {
+        let mut mutations: Vec<PessimisticMutation> =
+            self.mutations.into_iter().map(Into::into).collect();
+        for item in self.for_update_ts_constraints {
+            let index = item.index as usize;
+            if index >= mutations.len() {
+                return Err(ErrorInner::Other(box_err!("prewrite request invalid: for_update_ts constraint set for index {} while {} mutations were given", index, mutations.len())).into());
+            }
+            mutations[index].expected_for_update_ts = Some(item.expected_for_update_ts.into());
+        }
+        Ok(Prewriter {
+            kind: Pessimistic {
+                for_update_ts: self.for_update_ts,
+            },
+            start_ts: self.start_ts,
+            txn_size: self.txn_size,
+            primary: self.primary,
+            mutations,
+
+            try_one_pc: self.try_one_pc,
+            secondary_keys: self.secondary_keys,
+            lock_ttl: self.lock_ttl,
+            min_commit_ts: self.min_commit_ts,
+            max_commit_ts: self.max_commit_ts,
+
+            assertion_level: self.assertion_level,
+
+            ctx: self.ctx,
+            old_values: OldValues::default(),
+        })
+    }
+}
+
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for PrewritePessimistic {
-    #[verifier::external_body] // [port, T-slice] pessimistic: outside the gate (`gate` is `false`, nothing is claimed)
+    /// [T4c-H3g] The gate: no `for_update_ts` constraint (the first cut), and the prewriter's gate of the prewriter the
+    /// request becomes (a pessimistic transaction's two-phase request: `kind_ok`).
+    open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool {
+        &&& self.for_update_ts_constraints@.len() == 0
+        &&& forall|pw: Prewriter<Pessimistic>| #[trigger] matches_p(*self, pw) ==> prewriter_gate(pw, snapshot.mvcc_view(), ctx)
+    }
+
+    /// [T4c-H3g] The certificate: the prewriter's, of the prewriter the request became.
+    open spec fn cert(&self, snapshot: S, r: Result<WriteResult>) -> bool {
+        exists|pw: Prewriter<Pessimistic>| #[trigger] matches_p(*self, pw) && prewriter_cert(pw, snapshot.mvcc_view(), r)
+    }
+
     fn process_write(self, snapshot: S, context: WriteContext<'_, L>) -> (r: Result<WriteResult>) {
-        self.into_prewriter()?.process_write(snapshot, context)
+        let ghost v = snapshot.mvcc_view();
+        let ghost p0 = self;
+        // [port, T4c-H3g, T3] `self.into_prewriter()?.process_write(snapshot, context)` with the prewriter bound to a `let`
+        // (the proof reads it)
+        let pw = self.into_prewriter()?;
+        let ghost pw0 = pw;
+        proof { assert(matches_p(p0, pw0)); assert(prewriter_gate(pw, v, context.facts())); }
+        let r = pw.process_write(snapshot, context);
+        proof { assert(matches_p(p0, pw0) && prewriter_cert(pw0, v, r)); }
+        r
     }
 }
 } // verus!
@@ -696,7 +737,7 @@ pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, c
     &&& view_ok(v)
     &&& p.start_ts.0 > 0 && p.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
     &&& p.lock_ttl < TTL_BOUND // [T1c] the lock's TTL bounded (`gate.md` G7)
-    &&& p.kind.optimistic() && !p.kind.skips()
+    &&& kind_ok(p) && !p.kind.skips() // [T4c-H3g] an optimistic request, or a pessimistic transaction's two-phase one
     &&& p.assertion_level == AssertionLevel::Off // [T3b-2] secondaries admitted (async commit); [1PC-2] 1PC admitted
     // [1PC-2] a one-phase request carries no secondaries (the gate's shape: TiDB sends either) and at least one mutation
     // (`one_pc_commit`'s `assert_ne!`: the maximum of the minima is a timestamp)
@@ -710,10 +751,6 @@ pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, c
         && !(p.mutations@[j].spec_mutation() is SharedLock)
     &&& forall|j: int, j2: int| 0 <= j < j2 < p.mutations@.len() ==>
         (#[trigger] p.mutations@[j]).spec_mutation().spec_key().0@ != (#[trigger] p.mutations@[j2]).spec_mutation().spec_key().0@
-    // the optimistic request's mutations carry no pessimistic action or expectation
-    &&& forall|j: int| 0 <= j < p.mutations@.len() ==>
-        (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
-        && p.mutations@[j].spec_expected_for_update_ts() is None
     // the byte counter has room, in whichever order the mutations are processed (the forward scan sorts them)
     &&& forall|ms: Seq<K::Mutation>| #[trigger] ms.to_multiset() == p.mutations@.to_multiset() ==>
         prewrite_keys_cost(muts::<K>(ms), p.primary@, p.secondary_keys) <= usize::MAX
@@ -729,6 +766,51 @@ pub open spec fn prewrite_chain(v: MvccView, ms: Seq<Mutation>, start_ts: TimeSt
     // each step a prewrite that went through, or an error the command swallowed with nothing written (a stutter)
     &&& forall|j: int| 0 <= j < ms.len() ==>
         ((#[trigger] outs[j]) is Ok && prewrite_step(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, None, states[j], states[j + 1], outs[j]))
+        || (outs[j] is Err && states[j + 1] == states[j])
+}
+
+/// [T4c-H3g] The request's kind as a step reads it: none for an optimistic request, the `for_update_ts` of a pessimistic
+/// transaction's.
+pub open spec fn pfut_of<K: PrewriteKind>(k: K) -> Option<TimeStamp> {
+    if k.optimistic() { None } else { Some(k.pess_fut()) }
+}
+
+/// [T4c-H3g] A step of the prewrite by the request's kind: the optimistic step, or a pessimistic transaction's two-phase
+/// one (`prewrite_step_pess`) at its `for_update_ts`.
+pub open spec fn prewrite_step_k(pfut: Option<TimeStamp>, v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>,
+    ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sec: Option<Seq<Seq<u8>>>, old: Seq<Modify>, new: Seq<Modify>,
+    r: MvccResult<(TimeStamp, OldValue)>) -> bool
+{
+    match pfut {
+        None => prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, old, new, r),
+        Some(f) => crate::ports::tikv::storage::txn::actions::prewrite::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size,
+            min_commit_ts, txn_source, f, old, new, r),
+    }
+}
+
+/// [T4c-H3g] The request's kind and its mutations' actions: an optimistic request (no pessimistic action, no expected
+/// `for_update_ts`), or a pessimistic transaction's two-phase one (every mutation `DoPessimisticCheck`, no secondaries, no
+/// one-phase, the `for_update_ts` at or above the start).
+pub open spec fn kind_ok<K: PrewriteKind>(p: Prewriter<K>) -> bool {
+    ||| (p.kind.optimistic()
+        && forall|j: int| 0 <= j < p.mutations@.len() ==>
+            (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
+            && p.mutations@[j].spec_expected_for_update_ts() is None)
+    ||| (!p.kind.optimistic() && p.secondary_keys is None && !p.try_one_pc && p.kind.pess_fut().0 >= p.start_ts.0
+        && forall|j: int| 0 <= j < p.mutations@.len() ==>
+            (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::DoPessimisticCheck)
+}
+
+/// [T4c-H3g] The chain of a pessimistic transaction's two-phase prewrite (as `prewrite_chain`, each step
+/// `prewrite_step_pess` at the request's `for_update_ts`).
+pub open spec fn prewrite_chain_pess(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool
+{
+    &&& states.len() == ms.len() + 1 && outs.len() == ms.len()
+    &&& states[0].len() == 0
+    &&& forall|j: int| 0 <= j < ms.len() ==>
+        ((#[trigger] outs[j]) is Ok && crate::ports::tikv::storage::txn::actions::prewrite::prewrite_step_pess(v, ms[j].spec_key().0@, ms[j],
+            start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states[j], states[j + 1], outs[j]))
         || (outs[j] is Err && states[j + 1] == states[j])
 }
 
@@ -1007,8 +1089,15 @@ pub open spec fn prewriter_cert<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, r
         let wr = r.unwrap();
         &&& {
             ||| wr.to_be_write.modifies@.len() == 0
-            ||| (p.secondary_keys is None && !p.try_one_pc && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+            ||| (p.kind.optimistic() && p.secondary_keys is None && !p.try_one_pc && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                 #[trigger] prewrite_chain(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, states, outs)
+                && ms.to_multiset() == p.mutations@.to_multiset()
+                && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
+                && wr.to_be_write.modifies@ == states.last())
+            // [T4c-H3g] a pessimistic transaction's two-phase request: the pessimistic chain
+            ||| (!p.kind.optimistic() && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                #[trigger] prewrite_chain_pess(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source,
+                    p.kind.pess_fut(), states, outs)
                 && ms.to_multiset() == p.mutations@.to_multiset()
                 && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
                 && wr.to_be_write.modifies@ == states.last())
@@ -1045,6 +1134,22 @@ pub proof fn lemma_lock_batch_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>
     start_ts: TimeStamp, ttl: u64, value: Option<Value>, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, other: Seq<u8>)
     requires
         lock_batch(old, new, kb, lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source),
+        untouched(old, other), other != kb,
+    ensures untouched(new, other),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies !concerns(#[trigger] new[j], other) by {
+        if j < n { assert(new[j] == old[j]); }
+    }
+}
+
+/// [T4c-H3g] As `lemma_lock_batch_keeps_untouched`, for a pessimistic transaction's record (`lock_batch_p`).
+pub proof fn lemma_lock_batch_p_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, value: Option<Value>, txn_size: u64, txn_source: u64, other: Seq<u8>)
+    requires
+        crate::ports::tikv::storage::txn::actions::prewrite::lock_batch_p(old, new, kb, lock_type, primary, start_ts, value, txn_size, txn_source),
         untouched(old, other), other != kb,
     ensures untouched(new, other),
 {
@@ -1226,10 +1331,21 @@ impl<K: PrewriteKind> Prewriter<K> {
             let perm = choose|perm: Seq<int>| #[trigger] permuted(p0.mutations@, this.mutations@, perm);
             let ms = this.mutations@;
             assert forall|j: int| 0 <= j < ms.len() implies is_encoded((#[trigger] ms[j]).spec_mutation().spec_key().0@)
-                && !(ms[j].spec_mutation() is SharedLock)
-                && ms[j].spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
-                && ms[j].spec_expected_for_update_ts() is None by {
+                && !(ms[j].spec_mutation() is SharedLock) by {
                 assert(ms[j] == p0.mutations@[perm[j]]);
+            }
+            // [T4c-H3g] the request's kind and its mutations' actions, carried across the reordering
+            assert(kind_ok(this)) by {
+                if p0.kind.optimistic() {
+                    assert forall|j: int| 0 <= j < ms.len() implies (#[trigger] ms[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
+                        && ms[j].spec_expected_for_update_ts() is None by {
+                        assert(ms[j] == p0.mutations@[perm[j]]);
+                    }
+                } else {
+                    assert forall|j: int| 0 <= j < ms.len() implies (#[trigger] ms[j]).spec_action() == PrewriteRequestPessimisticAction::DoPessimisticCheck by {
+                        assert(ms[j] == p0.mutations@[perm[j]]);
+                    }
+                }
             }
             assert forall|j: int, j2: int| 0 <= j < j2 < ms.len() implies
                 (#[trigger] ms[j]).spec_mutation().spec_key().0@ != (#[trigger] ms[j2]).spec_mutation().spec_key().0@ by {
@@ -1311,7 +1427,18 @@ impl<K: PrewriteKind> Prewriter<K> {
                     && ms1.to_multiset() == p0.mutations@.to_multiset()
                     && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm)));
             } else if locks1.len() == 0 && txn1.modifies@.len() > 0 {
-                if p0.secondary_keys is None {
+                if !p0.kind.optimistic() {
+                    // [T4c-H3g] a pessimistic transaction's two-phase request: the pessimistic chain's witnesses
+                    let (states, outs) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                        #[trigger] prewrite_chain_pess(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts,
+                            p0.ctx.txn_source, p0.kind.pess_fut(), states, outs)
+                        && txn1.modifies@ == states.last();
+                    assert(prewrite_chain_pess(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts,
+                            p0.ctx.txn_source, p0.kind.pess_fut(), states, outs)
+                        && ms1.to_multiset() == p0.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm))
+                        && wr.to_be_write.modifies@ == states.last());
+                } else if p0.secondary_keys is None {
                     let (states, outs) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                         #[trigger] prewrite_chain(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs)
                         && txn1.modifies@ == states.last();
@@ -1376,7 +1503,7 @@ impl<K: PrewriteKind> Prewriter<K> {
     ) -> (r: Result<(Vec<std::result::Result<(), StorageError>>, TimeStamp)>)
         requires
             rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()),
-            old(self).kind.optimistic(), old(self).start_ts.0 > 0, old(self).start_ts.0 < u64::MAX, // [T3b-2] secondaries admitted; [1PC-2] 1PC admitted
+            kind_ok(*old(self)), old(self).start_ts.0 > 0, old(self).start_ts.0 < u64::MAX, // [T3b-2] secondaries admitted; [1PC-2] 1PC admitted; [T4c-H3g] the kinds
             old(self).try_one_pc ==> old(self).secondary_keys is None && old(self).mutations@.len() > 0, // [1PC-2] the gate's shape
             old(self).try_one_pc ==> prewrite_keys_cost_1pc(muts::<K>(old(self).mutations@), old(self).primary@) <= usize::MAX, // [1PC-2]
             old(self).assertion_level == AssertionLevel::Off, extra_op == ExtraOp::Noop, !features_enabled(),
@@ -1384,9 +1511,6 @@ impl<K: PrewriteKind> Prewriter<K> {
                 && !(old(self).mutations@[j].spec_mutation() is SharedLock),
             forall|j: int, j2: int| 0 <= j < j2 < old(self).mutations@.len() ==>
                 (#[trigger] old(self).mutations@[j]).spec_mutation().spec_key().0@ != (#[trigger] old(self).mutations@[j2]).spec_mutation().spec_key().0@,
-            forall|j: int| 0 <= j < old(self).mutations@.len() ==>
-                (#[trigger] old(self).mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
-                && old(self).mutations@[j].spec_expected_for_update_ts() is None,
             prewrite_keys_cost(muts::<K>(old(self).mutations@), old(self).primary@, old(self).secondary_keys) <= usize::MAX,
             // the constraint check is skipped only over keys with no version (`can_skip_constraint_check`)
             old(self).kind.skips() ==> no_versions(old(reader).reader.snapshot.mvcc_view(), keys_of_m::<K::Mutation>(old(self).mutations@)),
@@ -1422,9 +1546,15 @@ impl<K: PrewriteKind> Prewriter<K> {
                 // pending, the commit timestamp positive
                 ||| (old(self).try_one_pc && r.unwrap().0@.len() == 0 && txn.modifies@.len() == 0 && txn.locks_for_1pc@.len() == 0
                     && r.unwrap().1.0 > 0)
-                ||| (!old(self).try_one_pc && old(self).secondary_keys is None && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                ||| (old(self).kind.optimistic() && !old(self).try_one_pc && old(self).secondary_keys is None && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
                         old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source, states, outs)
+                    && txn.modifies@ == states.last())
+                // [T4c-H3g] a pessimistic transaction's two-phase request: the pessimistic chain
+                ||| (!old(self).kind.optimistic() && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                    #[trigger] prewrite_chain_pess(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
+                        old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source,
+                        old(self).kind.pess_fut(), states, outs)
                     && txn.modifies@ == states.last())
                 // [T3b-2] an async request: the async chain, the fallback step, the reported minimum, the guards; the
                 // secondaries kept exactly when no fallback happened
@@ -1504,7 +1634,8 @@ impl<K: PrewriteKind> Prewriter<K> {
                 // or set the assertion failure that returns after the loop) [1PC-3c: after the fallback too, but for a later
                 // `CommitTsTooLarge`, which the action's contract does not exclude under two-phase commit]
                 onepc && assertion_failure is None && locks@.len() == 0 ==> forall|j: int| 0 <= j < it.index() && j != fb ==> (#[trigger] outs[j]) is Ok || too_large(outs[j]),
-                props.start_ts == p0.start_ts, props.kind == TransactionKind::Optimistic(p0.kind.skips()),
+                props.start_ts == p0.start_ts,
+                props.kind == (if p0.kind.optimistic() { TransactionKind::Optimistic(p0.kind.skips()) } else { TransactionKind::Pessimistic(p0.kind.pess_fut()) }), // [T4c-H3g]
                 // [T3b-2] the commit kind follows the secondaries (async until a fallback, two-phase after); [1PC-2] one-phase until a fallback
                 props.commit_kind == (if self.secondary_keys is Some { CommitKind::Async(p0.max_commit_ts) } else if self.try_one_pc { CommitKind::OnePc(p0.max_commit_ts) } else { CommitKind::TwoPc }),
                 !props.need_old_value, props.assertion_level == AssertionLevel::Off,
@@ -1526,14 +1657,11 @@ impl<K: PrewriteKind> Prewriter<K> {
                 // [1PC-2] a one-phase step reports above the start while one-phase (what the maximum rests on)
                 onepc ==> forall|j: int| 0 <= j < fb ==> (#[trigger] outs[j]) is Ok ==> outs[j].unwrap().0.0 as int > p0.start_ts.0 as int,
                 sk0 is None && !onepc ==> txn.guards@.len() == 0,
-                p0.kind.optimistic(), p0.start_ts.0 > 0, p0.start_ts.0 < u64::MAX,
+                kind_ok(p0), p0.start_ts.0 > 0, p0.start_ts.0 < u64::MAX, // [T4c-H3g]
                 forall|j: int| 0 <= j < total.len() ==> is_encoded((#[trigger] total[j]).spec_mutation().spec_key().0@)
                     && !(total[j].spec_mutation() is SharedLock),
                 forall|j: int, j2: int| 0 <= j < j2 < total.len() ==>
                     (#[trigger] total[j]).spec_mutation().spec_key().0@ != (#[trigger] total[j2]).spec_mutation().spec_key().0@,
-                forall|j: int| 0 <= j < total.len() ==>
-                    (#[trigger] total[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
-                    && total[j].spec_expected_for_update_ts() is None,
                 prewrite_keys_cost(all, p0.primary@, p0.secondary_keys) <= usize::MAX, all == muts::<K>(total),
                 p0.kind.skips() ==> no_versions(v, keys_of_m::<K::Mutation>(total)),
                 0 <= it.index() <= total.len(),
@@ -1543,8 +1671,8 @@ impl<K: PrewriteKind> Prewriter<K> {
                     && (forall|j: int| it.index() <= j < total.len() ==> untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@)),
                 locks@.len() == 0 && !onepc ==>
                     (forall|j: int| 0 <= j < it.index() ==>
-                        prewrite_step(v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
-                            sec_at(sk0, p0.primary@, all, (if fallen { fb } else { total.len() as int }), j), states[j], states[j + 1], #[trigger] outs[j])),
+                        prewrite_step_k(pfut_of(p0.kind), v, all[j].spec_key().0@, all[j], p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                            sec_at(sk0, p0.primary@, all, (if fallen { fb } else { total.len() as int }), j), states[j], states[j + 1], #[trigger] outs[j])), // [T4c-H3g] by the kind
                 // [1PC-2] the one-phase chain over the steps so far
                 locks@.len() == 0 && onepc ==>
                     prewrite_chain_1pc_to(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs, it.index()),
@@ -1678,7 +1806,11 @@ impl<K: PrewriteKind> Prewriter<K> {
                     let own = lock_at(v, key.0@) is Some && lock_at(v, key.0@).unwrap().ts == props.start_ts;
                     assert forall|j: int| idx + 1 <= j < total.len() implies untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@) by {
                         let other = total[j].spec_mutation().spec_key().0@;
-                        if txn.modifies@ != txn_before.modifies@ {
+                        if txn.modifies@ != txn_before.modifies@ && !p0.kind.optimistic() {
+                            // [T4c-H3g] a pessimistic transaction's record (the conversion's or the amend's) concerns `key` only
+                            lemma_lock_batch_p_keeps_untouched(txn_before.modifies@, txn.modifies@, key.0@, lock_type_of(m).unwrap(), props.primary@,
+                                props.start_ts, m.spec_value(), props.txn_size, props.txn_source, other);
+                        } else if txn.modifies@ != txn_before.modifies@ {
                             assert(!(own || m is CheckNotExists));
                             if props.commit_kind is OnePc && prewrite_result is Ok {
                                 // [1PC-2] the one-phase step's long value
@@ -1979,7 +2111,13 @@ impl<K: PrewriteKind> Prewriter<K> {
                 let ghost fbf = if fallen { fb } else { total.len() as int };
                 if sk0 is None {
                     assert forall|j: int| 0 <= j < all.len() implies sec_at(sk0, p0.primary@, all, fbf, j) is None by {}
-                    assert(prewrite_chain(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs));
+                    if p0.kind.optimistic() {
+                        assert(prewrite_chain(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, states, outs));
+                    } else {
+                        // [T4c-H3g] a pessimistic transaction's two-phase request: the pessimistic chain
+                        assert(prewrite_chain_pess(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                            p0.kind.pess_fut(), states, outs));
+                    }
                 } else {
                     // [T3b-2] the async chain with its fallback step, the reported minimum, the guards
                     assert(prewrite_chain_async(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, sk0, fbf, states, outs));
@@ -2110,11 +2248,13 @@ pub trait PrewriteKind {
     /// The optimistic kind, and (for it) whether the constraint check is skipped.
     spec fn optimistic(&self) -> bool;
     spec fn skips(&self) -> bool;
+    /// [T4c-H3g] The pessimistic kind's `for_update_ts`.
+    spec fn pess_fut(&self) -> TimeStamp;
 
     fn txn_kind(&self) -> (r: TransactionKind)
         ensures
             self.optimistic() ==> r == TransactionKind::Optimistic(self.skips()),
-            !self.optimistic() ==> r is Pessimistic;
+            !self.optimistic() ==> r == TransactionKind::Pessimistic(self.pess_fut());
 
     // [port, T-slice, T9-syntax] the mutations as `&mut Vec<_>` (upstream `&mut [_]`: the verifier has no slice
     // coercion); the callers pass the vector. The `impl Snapshot` / `impl LockManager` arguments as named type
@@ -2131,6 +2271,7 @@ pub trait PrewriteKind {
             _mutations@.to_multiset() == old(_mutations)@.to_multiset(),
             exists|perm: Seq<int>| #[trigger] permuted(old(_mutations)@, _mutations@, perm),
             self.optimistic() == old(self).optimistic(),
+            self.pess_fut() == old(self).pess_fut(), // [T4c-H3g]
             // (stated field by field: a spec method on the `impl LockManager` context crashes the verifier)
             _context.extra_op == old(_context).extra_op, _context.async_apply_prewrite == old(_context).async_apply_prewrite,
             // the skip flag is set only over keys with no version at all (the hypotheses the caller has are inside the
@@ -2153,6 +2294,7 @@ impl PrewriteKind for Optimistic {
     type Mutation = Mutation;
     open spec fn optimistic(&self) -> bool { true }
     open spec fn skips(&self) -> bool { self.skip_constraint_check }
+    open spec fn pess_fut(&self) -> TimeStamp { TimeStamp(0) }
     fn txn_kind(&self) -> (r: TransactionKind) {
         TransactionKind::Optimistic(self.skip_constraint_check)
     }
@@ -2204,6 +2346,7 @@ impl PrewriteKind for Pessimistic {
     type Mutation = PessimisticMutation;
     open spec fn optimistic(&self) -> bool { false }
     open spec fn skips(&self) -> bool { false }
+    open spec fn pess_fut(&self) -> TimeStamp { self.for_update_ts }
     fn txn_kind(&self) -> (r: TransactionKind) {
         TransactionKind::Pessimistic(self.for_update_ts)
     }

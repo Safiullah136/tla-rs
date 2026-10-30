@@ -2022,3 +2022,27 @@ The concurrent host does not take the acquire yet: P-1 is not stable under anoth
 saying that an effect changes the records and the status of its own transactions alone (the live commands are
 transaction-disjoint); that frame is the next step.
 Verification: the two module groups 621/0 and 827/0.
+
+### 4.98 [T4c-H3g] The pessimistic prewrite command verified (2026-10-30)
+
+Port changes, `storage/txn/commands/prewrite.rs` (logic unchanged):
+- [port, T4c-H3g, T9-syntax] `PrewritePessimistic::into_prewriter` moved into a `verus!` block and forwarded
+  (`external_body`: the iterator's `map(Into::into).collect()` and `box_err!` have no specification); specified for a
+  request without `for_update_ts` constraints: it succeeds with a prewriter that matches the request (`matches_p`: each
+  mutation with its action and no expectation, the other fields as they are). The manifest's `process_write` entry
+  (the old `external_body`, `gate` false) is replaced by this one: 327 items.
+- [port, T4c-H3g, T3] `PrewritePessimistic::process_write`'s `self.into_prewriter()?.process_write(..)` with the
+  prewriter bound to a `let`.
+
+The generic prewriter (`Prewriter<K>`, the 600-line loop) now verifies for both kinds. Its gate's kind clause is
+`kind_ok`: an optimistic request (no pessimistic action, no expected `for_update_ts`), or a pessimistic transaction's
+two-phase one (every mutation `DoPessimisticCheck`, no secondaries, no one-phase, the `for_update_ts` at or above the
+start); `!skips` stays apart (the forward scan may set it). The kind trait gains `pess_fut` (`txn_kind` is
+`Pessimistic(pess_fut)`, kept across the scan). The loop's chain clause reads a step by the kind (`prewrite_step_k`: the
+optimistic step, or the action's `prewrite_step_pess` at the request's `for_update_ts`); the pessimistic step's record
+concerns its key alone (`lemma_lock_batch_p_keeps_untouched`; it may rewrite the transaction's own lock). The certificate
+gains the pessimistic chain (`prewrite_chain_pess`); the optimistic two-phase disjunct now names the kind.
+`PrewritePessimistic`'s gate: no `for_update_ts` constraint, and the prewriter's gate of every matching prewriter; its
+certificate: a matching prewriter's. A negative control (an `assert(false)` after the prewriter's run) fails as it
+should.
+Verification: the two module groups 623/0 and 829/0.

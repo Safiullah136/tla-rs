@@ -274,7 +274,7 @@ surface/host_types.rs:ExFeature                            external_type  a clus
 # -- T-slice, the prewrite command (2026-10-20) --
 storage/mvcc/reader/scanner.rs:has_data_in_range           external_body  whether CF_WRITE holds a key in `[left, right)`: a seek on a bounded cursor; contract: `false` means no key of the range (the cursor contract would prove it; the engine may report `true` early)
 storage/txn/commands/prewrite.rs:old_values_default        external_body  `OldValues::default()`: an empty map (a `HashMap` behind a type alias)
-storage/txn/commands/prewrite.rs:process_write             external_body  `PrewritePessimistic::process_write`: pessimistic, outside the gate (its `gate` is `false`: nothing is claimed)
+storage/txn/commands/prewrite.rs:into_prewriter            external_body  [T4c-H3g] `PrewritePessimistic::into_prewriter`: the mutations mapped into pessimistic ones (`map(Into::into).collect()`), the `for_update_ts` constraints attached (`box_err!` on a bad index); specified for a request without constraints (`matches_p`)
 storage/txn/commands/prewrite.rs:snapshot_clone            external_body  `snapshot.clone()`: a snapshot's clone reads the same state (host contract C3)
 storage/txn/commands/prewrite.rs:sort_mutations_by_key     external_body  `mutations.sort_by(|a, b| a.key().cmp(b.key()))`: the same mutations, sorted by key (`Key`'s `Ord` is the engine's byte order)
 storage/txn/commands/prewrite.rs:status_cache_committed    external_body  `txn_status_cache.get_committed_no_promote(..)`: read on the pessimistic path only (outside the gate)
