@@ -231,6 +231,9 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   `effects.rs` `lemma_cmd_gate` for `csl_pess_clean`); and `pess_facts` joins the hosts' store invariant
   (`store_inv`), kept by every effect. Two async-prewrite segment lemmas need the optimistic duplicate's lock stated
   as a prewrite lock (`prewrite_step`: an optimistic prewrite fails on a pessimistic lock).
+  Done 2026-10-30 as H1 (no composition facts beyond `store_facts`) and H2 (one view, the hosts' pessimistic branches
+  staged on `single`; gate-ts86). Remaining as H-3: `single` without its pessimistic clause, the staged branches wired,
+  the three pessimistic commands in the hosts, harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
