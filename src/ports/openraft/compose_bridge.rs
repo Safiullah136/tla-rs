@@ -191,4 +191,27 @@ pub proof fn theorem_openraft_read_output(logs: Seq<Seq<Entry>>, n: int, cfg0: S
     assert(e.snap <= e.index);
 }
 
+/// [A18-5] The read-output theorem for every run: in a run that meets the per-packet contracts
+/// (`ghost_log_run::run_ok`), a read the openraft leader answers names a read the cluster completed; the
+/// schedule is the run theorem's, and the read is in the model's ready reads at its end.
+pub proof fn theorem_run_openraft_read_output(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, stamp: Seq<Seq<int>>, i: int, k0: int, ctx: int, index: int) -> (sched: Seq<int>)
+    requires
+        certs_ok(logs, n, cfg0),
+        crate::protocol::ghost_log_run::run_ok::<crate::protocol::RaftOR::ghost_log::RaftOrP>(
+            crate::protocol::RaftOR::ghost_log_compose::raft_cfg(n, cfg0), logs, stamp),
+        0 <= i < n,
+        0 <= k0 < crate::protocol::RaftOR::ghost_log_compose::nsegs(logs[i]),
+        local_read_seg(logs[i], k0, ctx, index),
+    ensures
+        sched_ok(logs, n, cfg0, sched),
+        causal(logs, n, cfg0, sched),
+        exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, sched.len() as int).ready_reads.contains(e)
+            && e.ctx == ctx && e.index == index && e.snap <= e.index,
+{
+    let sched = crate::protocol::RaftOR::ghost_log_compose::theorem_run_safety(logs, n, cfg0, stamp);
+    assert(count(sched, i, sched.len() as int) == crate::protocol::RaftOR::ghost_log_compose::nsegs(logs[i]));
+    theorem_openraft_read_output(logs, n, cfg0, sched, sched.len() as int, i, k0, ctx, index);
+    sched
+}
+
 } // verus!

@@ -247,6 +247,23 @@ per group); the pair lemmas may fail where openraft reads the flushed cursor rat
 the accept) and plan B (in-flight send tokens) are both subsumed: the action stays atomic in the spec and
 closes at the flush, and the reply's `Send` is recorded when the host sends it.
 
+### 0.3 A18-5: the run theorem (2026-10-30, branch `run-theorem`)
+
+The composition's schedule-level premises (`sched_ok`, `causal`) are derived by the library's run theorem
+(`src/protocol/ghost_log_run.rs`, `../raftrs/roadmap.md` §3 A18): `RaftOrP: RunProtocol`,
+`RaftOR/ghost_log_compose.rs::theorem_run_safety` and `compose_bridge.rs::theorem_run_openraft_read_output`
+ask only that each node runs one segment at a time (C1) and that every message a segment consumed was
+emitted to that node by a closed segment that began earlier (C2).
+
+C2 is where openraft's IOMatch lands. A message the host sends is raw-recorded by the time it leaves
+(`coupling.md`'s IOMatch row): the refusals, the vote request and the leader's streams at the step, and
+the follower's held replies at the flush that releases their ticket, after the settle has closed the
+covered prefix (`theorem_respond_release`). So the segment that records a sent message is closed when
+the message leaves. The known exception is F-O1 (finding row 3): a stream paused between its leader
+check and its commit read sends a commit no recorded `Send` carries, so for that message C2 fails at
+the port, which is what the finding row excludes. Crash and restart are as in §2.1 (S8). RaftOR compose
+and the openraft bridge: 34 items, 0 errors.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**

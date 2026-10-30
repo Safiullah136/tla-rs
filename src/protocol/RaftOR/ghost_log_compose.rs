@@ -42,6 +42,8 @@ use crate::protocol::RaftOR::refinement_proof::invariants::RaftSafetyInvariant;
 use crate::protocol::RaftOR::refinement_proof::induction::lemma_invariant_holds_throughout_behavior;
 use crate::protocol::ghost_log_compose as gc; // [A14 T6] the library's composition skeleton
 use crate::protocol::ghost_log_compose::ComposeProtocol;
+use crate::protocol::ghost_log_run as gr;
+use crate::protocol::ghost_log_run::RunProtocol;
 pub use crate::protocol::ghost_log_compose::{count, lemma_count_nonneg, lemma_count_scheduled};
 
 
@@ -971,6 +973,56 @@ pub proof fn theorem_compose_safety(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int
     let b = behavior_of(logs, n, cfg0, sched);
     lemma_invariant_holds_throughout_behavior(b, k);
     assert(b[k] == ds_at(logs, n, cfg0, sched, k));
+}
+
+// ---------------------------------------------------------------
+// [A18-5] RaftOR as an instance of the run theorem
+// ---------------------------------------------------------------
+
+impl RunProtocol for RaftOrP {
+    type Pkt = LRaftPacket;
+
+    open spec fn consumed(cfg: RaftCfg, i: int, log: Seq<Entry>, k: int) -> Option<LRaftPacket> {
+        if seg_recv(log, k) is Some { Option::Some(seg_pkt(log, k, i)) } else { Option::<LRaftPacket>::None }
+    }
+    open spec fn emits(cfg: RaftCfg, j: int, log: Seq<Entry>, k: int, p: LRaftPacket) -> bool {
+        seg_pkts(j, cfg.n, log, k).contains(p)
+    }
+    open spec fn in_net(cfg: RaftCfg, ds: RaftDistributedState, p: LRaftPacket) -> bool {
+        ds.network.contains(p)
+    }
+    open spec fn node_scope(cfg: RaftCfg, i: int, log: Seq<Entry>) -> bool { true }
+
+    proof fn lemma_emits_in_net(cfg: RaftCfg, ds: RaftDistributedState, j: int, log: Seq<Entry>, k: int, p: LRaftPacket) {
+    }
+
+    proof fn lemma_in_net_kept(cfg: RaftCfg, ds: RaftDistributedState, j: int, log: Seq<Entry>, k: int, p: LRaftPacket) {
+    }
+
+    proof fn lemma_admits(cfg: RaftCfg, ds: RaftDistributedState, i: int, log: Seq<Entry>, k: int) {
+    }
+}
+
+/// [A18-5] Cluster safety for every run: certified logs of a run in which every server runs one segment
+/// at a time and every packet a segment consumed was emitted to its server by a segment that began
+/// earlier (`ghost_log_run::run_ok`) have a schedule that runs every closed segment once, and the
+/// distributed safety invariant holds after every step of it.
+pub proof fn theorem_run_safety(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, stamp: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        certs_ok(logs, n, cfg0),
+        gr::run_ok::<RaftOrP>(raft_cfg(n, cfg0), logs, stamp),
+    ensures
+        sched_ok(logs, n, cfg0, sched),
+        causal(logs, n, cfg0, sched),
+        forall|i: int| 0 <= i < n ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(logs[i]),
+        forall|k: int| 0 <= k <= sched.len() ==> RaftSafetyInvariant(#[trigger] ds_at(logs, n, cfg0, sched, k)),
+{
+    lemma_certs_ok(logs, n, cfg0);
+    let sched = gr::theorem_run::<RaftOrP>(raft_cfg(n, cfg0), logs, stamp);
+    assert forall|k: int| 0 <= k <= sched.len() implies RaftSafetyInvariant(#[trigger] ds_at(logs, n, cfg0, sched, k)) by {
+        theorem_compose_safety(logs, n, cfg0, sched, k);
+    }
+    sched
 }
 
 } // verus!
