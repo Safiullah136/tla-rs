@@ -237,7 +237,6 @@ storage/txn/actions/prewrite.rs:assertion_failed_error     external_body  builds
 storage/txn/actions/prewrite.rs:clone_secondaries          external_body  [T3b-2] `secondary_keys.to_owned()`: a copy of the secondaries (vstd has no `to_owned` spec)
 storage/txn/actions/prewrite.rs:clone_lock                 external_body  [T3b-2] `lock.clone()` (the derived clone has no specification): the same lock
 storage/txn/actions/prewrite.rs:commit_ts_too_large        external_body  [T3b-2] `ErrorInner::CommitTsTooLarge { .. }` through the closure's `?`: an error of that kind
-storage/txn/actions/prewrite.rs:amend_pessimistic_lock     external_body  pessimistic: outside the gate (signature level; the reader's shape kept)
 storage/txn/actions/check_txn_status.rs:unexpected_txn_record  external_body  the original's `panic!` arm of `rollback_lock` (`requires false`: shown unreachable by `lock_consistent`) (T1c)
 storage/txn/actions/check_txn_status.rs:rollback_shared_lock  external_body  shared locks: outside the gate (signature level) (T1c)
 storage/txn/mod.rs:from_mvcc                               external_body  `Error::from_mvcc`: the mvcc error wrapped (named on the dead shared-lock arm of `CheckTxnStatus`) (T1c)

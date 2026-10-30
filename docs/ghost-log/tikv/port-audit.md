@@ -1790,3 +1790,25 @@ transaction's) or one at or above its start (a pessimistic transaction's convers
 the request's and the lock's). Every action under the widened view verifies unchanged (none reads a prewrite record's
 `for_update_ts` beyond the released lock's flag, which the outcomes do not state); `lemma_acquire_cert`'s restatement
 of the clause follows. The two module groups 609/0 and 793/0.
+
+### 4.88 [T4c-5b-2] The pessimistic transaction's prewrite (the action) (2026-10-30)
+
+- `actions/prewrite.rs`, the gate: a pessimistic transaction's two-phase prewrite of a key it checks
+  (`DoPessimisticCheck`), at a `for_update_ts` at or above its start (the client contract), is admitted; its async and
+  one-phase prewrites and the unchecked keys (`SkipPessimisticCheck`) stay outside.
+- `prewrite_outcome` dispatches a pessimistic transaction to `prewrite_step_pess`: its own prewrite lock — a duplicate,
+  nothing written; its own pessimistic lock — converted, the record (`lock_batch_p`, `lock_shape_pfree`) at the larger
+  minimum and at one of the request's and the lock's TTL and `for_update_ts`; no lock — amended (`amend_facts`: every
+  version below the start), the record at the request's. An error writes nothing.
+- `check_lock`: the pessimistic transaction's branch (the `expected_for_update_ts` check, the TTL and the minimum
+  raised to the lock's, `LockStatus::Pessimistic`). Port change `[port, T4c-5b, T9-call]`: the minimum's
+  `std::cmp::max` is `ts_max` (the trusted `cmp::max` specification says "one of the two"; the certificate needs the
+  larger). The TTL's and the `for_update_ts`'s stay `std::cmp::max`: either value serves.
+- `amend_pessimistic_lock` is verified (was `external_body`; manifest 314): every version below the start. Port change
+  `[port, T4c-5b, T3]`: `write.map(|(w, ts)| (ts, w))` as a `match`.
+- `write_lock` admits the pessimistic record (amended: a new lock; converted: over the pessimistic one, not new) and
+  states its fields; `from_mutation` states that a pessimistic transaction's `CheckNotExists` fails;
+  `skip_constraint_check` that a checked pessimistic key skips the newer-version check.
+- The prewrite action 21/0. The command (`Prewriter<Pessimistic>`), the certificates (the conversion as
+  `PrewritePessimistic`, a pushed primary's then `PushMin`; the amend as `AcquirePessimistic` at the start then
+  `PrewritePessimistic`) and the hosts come next.

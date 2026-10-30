@@ -51,18 +51,22 @@ verus! { // [port, T-slice] the prewrite of one mutation, with its certificate (
 broadcast use axiom_with_ts, axiom_lock_bytes_len;
 
 /// [T-slice] The gate on a prewrite call (`gate.md` G1, G3): an optimistic two-phase transaction without old values
-/// or assertions; no shared lock; the host's feature switch off (H1).
+/// or assertions; no shared lock; the host's feature switch off (H1). [T4c-5b] Or a pessimistic transaction's
+/// two-phase prewrite of a key it checks (`DoPessimisticCheck`), at a `for_update_ts` at or above its start (the client
+/// contract); its async and one-phase prewrites and the unchecked keys (`SkipPessimisticCheck`) stay outside.
 pub open spec fn prewrite_gate(props: TransactionProperties<'_>, m: Mutation, secondary_keys: Option<Vec<Vec<u8>>>,
     action: PrewriteRequestPessimisticAction, expected_for_update_ts: Option<TimeStamp>, generation: u64) -> bool
 {
-    &&& props.kind is Optimistic && !props.need_old_value
+    &&& !props.need_old_value
     &&& props.assertion_level == AssertionLevel::Off
     // [T3b-2] classic (no secondaries, two-phase) or async commit (secondaries, `CommitKind::Async`); [1PC-1] or one-phase
     // commit (no secondaries, `CommitKind::OnePc`)
     &&& ((secondary_keys is None && props.commit_kind is TwoPc) || (secondary_keys is Some && props.commit_kind is Async)
         || (secondary_keys is None && props.commit_kind is OnePc))
-    &&& action == PrewriteRequestPessimisticAction::SkipPessimisticCheck
-    &&& expected_for_update_ts is None && generation == 0
+    &&& ((props.kind is Optimistic && action == PrewriteRequestPessimisticAction::SkipPessimisticCheck && expected_for_update_ts is None)
+        || (props.kind is Pessimistic && action == PrewriteRequestPessimisticAction::DoPessimisticCheck // [T4c-5b]
+            && secondary_keys is None && props.commit_kind is TwoPc && props.kind->Pessimistic_0.0 >= props.start_ts.0))
+    &&& generation == 0
     &&& !(m is SharedLock)
     &&& props.start_ts.0 > 0 && props.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
     &&& !features_enabled()
@@ -136,6 +140,82 @@ pub open spec fn lock_batch(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, loc
     &&& new[lk] is Put && new[lk]->Put_0@ == CF_LOCK@ && new[lk]->Put_1.0@ == kb
     &&& lock_of(new[lk]->Put_2@) is Some
     &&& lock_shape(lock_of(new[lk]->Put_2@).unwrap(), lock_type, primary, start_ts, ttl, value, txn_size, min_commit_ts, txn_source)
+}
+
+/// [T4c-5b] A pessimistic transaction's prewrite record: `lock_shape`'s clauses but the TTL, the minimum and the
+/// `for_update_ts`, which the conversion takes from the request and the lock it converts (stated by the caller).
+pub open spec fn lock_shape_pfree(l: Lock, lock_type: LockType, primary: Seq<u8>, start_ts: TimeStamp, value: Option<Value>,
+    txn_size: u64, txn_source: u64) -> bool
+{
+    &&& l.lock_type == lock_type && l.primary@ == primary && l.ts == start_ts
+    &&& (l.short_value is Some <==> (value is Some && !long_value(value)))
+    &&& (l.short_value is Some ==> l.short_value.unwrap()@ == value.unwrap()@)
+    &&& l.txn_size == txn_size
+    &&& !l.use_async_commit && !l.use_one_pc && l.secondaries@.len() == 0 && l.rollback_ts@.len() == 0
+    &&& l.last_change == LastChange::Unknown && l.txn_source == txn_source && l.generation == 0
+}
+
+/// [T4c-5b] The index of the lock entry a prewrite batch ends with (after the long value, if any).
+pub open spec fn lock_idx(old: Seq<Modify>, value: Option<Value>) -> int {
+    if long_value(value) { old.len() + 1int } else { old.len() as int }
+}
+
+/// [T4c-5b] The lock record a pessimistic prewrite's batch carries.
+pub open spec fn batch_lock(old: Seq<Modify>, new: Seq<Modify>, value: Option<Value>) -> Lock {
+    lock_of(new[lock_idx(old, value)]->Put_2@).unwrap()
+}
+
+/// [T4c-5b] The batch gained a pessimistic prewrite's entries for `kb`: as `lock_batch`, the record of `lock_shape_pfree`.
+pub open spec fn lock_batch_p(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, value: Option<Value>, txn_size: u64, txn_source: u64) -> bool
+{
+    let n = old.len() as int;
+    let lk = lock_idx(old, value);
+    &&& new.len() == lk + 1
+    &&& (if long_value(value) {
+            &&& new == old.push(new[n]).push(new[n + 1])
+            &&& new[n] is Put && new[n]->Put_0@ == CF_DEFAULT@ && new[n]->Put_1.0@ == with_ts(kb, start_ts.0 as int)
+            &&& new[n]->Put_2@ == value.unwrap()@
+        } else {
+            new == old.push(new[n])
+        })
+    &&& new[lk] is Put && new[lk]->Put_0@ == CF_LOCK@ && new[lk]->Put_1.0@ == kb
+    &&& lock_of(new[lk]->Put_2@) is Some
+    &&& lock_shape_pfree(lock_of(new[lk]->Put_2@).unwrap(), lock_type, primary, start_ts, value, txn_size, txn_source)
+}
+
+/// [T4c-5b] What the amend found (`amend_pessimistic_lock`): every version of the key below the start.
+pub open spec fn amend_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
+    forall|c: int| #[trigger] has_version(v, kb, c) ==> c < start_ts.0
+}
+
+/// [T4c-5b] What a pessimistic transaction's prewrite of `kb` reports (`DoPessimisticCheck`, two-phase): its own prewrite
+/// lock there — a duplicate, nothing written; its own pessimistic lock — converted: the record at the larger TTL,
+/// minimum and `for_update_ts` of the request's and the lock's (one of the two for the TTL and the `for_update_ts`, the
+/// larger for the minimum); no lock — amended (every version below the start), the record at the request's. An error
+/// writes nothing.
+pub open spec fn prewrite_step_pess(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, old: Seq<Modify>, new: Seq<Modify>,
+    r: Result<(TimeStamp, OldValue)>) -> bool
+{
+    let l0 = lock_at(v, kb).unwrap();
+    let own = lock_at(v, kb) is Some && l0.ts == start_ts;
+    let rec = batch_lock(old, new, m.spec_value());
+    &&& (r is Ok ==> {
+        if own && l0.lock_type != LockType::Pessimistic {
+            &&& new == old
+            &&& r.unwrap().0 == (if l0.use_async_commit { l0.min_commit_ts } else { TimeStamp(0) })
+        } else {
+            &&& r.unwrap().0.0 == 0 && !(m is CheckNotExists)
+            &&& (!own ==> lock_at(v, kb) is None && amend_facts(v, kb, start_ts))
+            &&& lock_batch_p(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, txn_source)
+            &&& (own ==> (rec.ttl == ttl || rec.ttl == l0.ttl)
+                && rec.min_commit_ts.0 == (if min_commit_ts.0 >= l0.min_commit_ts.0 { min_commit_ts.0 } else { l0.min_commit_ts.0 })
+                && (rec.for_update_ts == fut || rec.for_update_ts == l0.for_update_ts))
+            &&& (!own ==> rec.ttl == ttl && rec.min_commit_ts == min_commit_ts && rec.for_update_ts == fut)
+        }
+    })
+    &&& (r is Err ==> new == old)
 }
 
 /// [T3b-2] An async-commit lock record: `lock_shape` with the flag, the secondaries and the computed minimum.
@@ -282,7 +362,11 @@ pub open spec fn prewrite_step(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: 
 pub open spec fn prewrite_outcome(v: MvccView, kb: Seq<u8>, props: TransactionProperties<'_>, m: Mutation, sk: Option<Vec<Vec<u8>>>,
     old: MvccTxn, new: MvccTxn, r: Result<(TimeStamp, OldValue)>) -> bool
 {
-    if props.commit_kind is OnePc {
+    if props.kind is Pessimistic {
+        // [T4c-5b] a pessimistic transaction's two-phase prewrite
+        prewrite_step_pess(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source,
+            props.kind->Pessimistic_0, old.modifies@, new.modifies@, r)
+    } else if props.commit_kind is OnePc {
         // [1PC-1] the one-phase step: the lock pending, the batch's long value
         prewrite_step_1pc(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source,
             old.modifies@, new.modifies@, old.locks_for_1pc@, new.locks_for_1pc@, r)
@@ -672,7 +756,7 @@ pub fn prewrite_with_generation<S: Snapshot>(
 
     let is_new_lock = !matches!(pessimistic_action, DoPessimisticCheck) || lock_amended;
     proof {
-        assert(lock_at(v, kb) is None);
+        if txn_props.kind is Optimistic { assert(lock_at(v, kb) is None); } // [T4c-5b] a pessimistic one may convert its lock
         assert(mutation.key.0@ == kb);
         assert(mutation.value == m0.spec_value());
         assert(mutation.lock_type == lock_type_of(m0));
@@ -683,7 +767,11 @@ pub fn prewrite_with_generation<S: Snapshot>(
         mutation.write_lock(lock_status, txn, is_new_lock, generation, shared_locks);
     proof {
         assert(mutation.secondary_keys == secondary_keys);
-        if txn_props.commit_kind is OnePc {
+        if txn_props.kind is Pessimistic {
+            // [T4c-5b] the pessimistic record: converted (the lock's) or amended (the request's)
+            assert(lock_batch_p(old(txn).modifies@, txn.modifies@, kb, lock_type_of(m0).unwrap(), txn_props.primary@, txn_props.start_ts,
+                m0.spec_value(), txn_props.txn_size, txn_props.txn_source));
+        } else if txn_props.commit_kind is OnePc {
             // [1PC-1] the one-phase step: pending with its guard, or the fallback's classic record with the error
             if final_min_commit_ts is Ok {
                 assert(value_batch(old(txn).modifies@, txn.modifies@, kb, txn_props.start_ts, m0.spec_value()));
@@ -828,6 +916,7 @@ impl<'a> PrewriteMutation<'a> {
     ) -> (r: Result<PrewriteMutation<'a>>)
         ensures
             txn_props.kind is Optimistic ==> r is Ok,
+            r is Ok && txn_props.kind is Pessimistic ==> !(mutation is CheckNotExists), // [T4c-5b] "cannot handle checkNotExists in pessimistic prewrite"
             r is Ok ==> {
                 let pm = r.unwrap();
                 &&& pm.key == mutation.spec_key() && pm.value == mutation.spec_value() && pm.mutation_type == mutation.spec_type()
@@ -895,15 +984,22 @@ impl<'a> PrewriteMutation<'a> {
         generation_to_write: u64,
     ) -> (r: Result<LockStatus>)
         requires
-            self.txn_props.kind is Optimistic, generation_to_write == 0,
-            pessimistic_action == PrewriteRequestPessimisticAction::SkipPessimisticCheck,
+            generation_to_write == 0,
+            (self.txn_props.kind is Optimistic && pessimistic_action == PrewriteRequestPessimisticAction::SkipPessimisticCheck)
+                || (self.txn_props.kind is Pessimistic && pessimistic_action == PrewriteRequestPessimisticAction::DoPessimisticCheck), // [T4c-5b]
         ensures
-            *self == (PrewriteMutation { last_change: self.last_change, ..*old(self) }),
-            r is Ok ==> lock.ts == self.txn_props.start_ts && r.unwrap() is Locked,
-            // [T4c] an optimistic prewrite meeting its transaction's pessimistic lock fails (`LockTypeNotMatch`)
-            r is Ok ==> lock.lock_type != LockType::Pessimistic,
-            // [T3b-2 C2] a duplicate reports the record's minimum when it is an async-commit one, 0 otherwise
-            r is Ok ==> r.unwrap()->Locked_0 == (if lock.use_async_commit { lock.min_commit_ts } else { TimeStamp(0) }),
+            *self == (PrewriteMutation { last_change: self.last_change, lock_ttl: self.lock_ttl, min_commit_ts: self.min_commit_ts, ..*old(self) }),
+            r is Ok ==> lock.ts == self.txn_props.start_ts,
+            // a prewrite lock: a duplicate, which reports the record's minimum when it is an async-commit one, 0 otherwise
+            r is Ok && lock.lock_type != LockType::Pessimistic ==> r.unwrap() is Locked
+                && r.unwrap()->Locked_0 == (if lock.use_async_commit { lock.min_commit_ts } else { TimeStamp(0) })
+                && self.lock_ttl == old(self).lock_ttl && self.min_commit_ts == old(self).min_commit_ts,
+            // [T4c] the transaction's pessimistic lock: an optimistic prewrite fails (`LockTypeNotMatch`); [T4c-5b] a pessimistic
+            // one converts it, at the larger TTL (one of the two) and the larger minimum
+            r is Ok && lock.lock_type == LockType::Pessimistic ==> self.txn_props.kind is Pessimistic
+                && r.unwrap() == LockStatus::Pessimistic(lock.for_update_ts)
+                && (self.lock_ttl == old(self).lock_ttl || self.lock_ttl == lock.ttl)
+                && self.min_commit_ts.0 == (if old(self).min_commit_ts.0 >= lock.min_commit_ts.0 { old(self).min_commit_ts.0 } else { lock.min_commit_ts.0 }),
     {
         if lock.ts != self.txn_props.start_ts {
             // Abort on lock belonging to other transaction if
@@ -991,7 +1087,7 @@ impl<'a> PrewriteMutation<'a> {
             // The lock is pessimistic and owned by this txn, go through to overwrite it.
             // The ttl and min_commit_ts of the lock may have been pushed forward.
             self.lock_ttl = std::cmp::max(self.lock_ttl, lock.ttl);
-            self.min_commit_ts = std::cmp::max(self.min_commit_ts, lock.min_commit_ts);
+            self.min_commit_ts = ts_max(self.min_commit_ts, lock.min_commit_ts); // [port, T4c-5b, T9-call] `std::cmp::max(..)` (see `ts_max`: the certificate needs the larger)
 
             return Ok(LockStatus::Pessimistic(lock.for_update_ts));
         }
@@ -1172,23 +1268,36 @@ impl<'a> PrewriteMutation<'a> {
     ) -> (r: Result<TimeStamp>)
         requires
             self.lock_type is Some, self.lock_type.unwrap() != LockType::Shared,
-            self.txn_props.kind is Optimistic,
+            // an optimistic transaction's new lock, or [T4c-5b] a pessimistic one's two-phase record (amended or converted)
+            (self.txn_props.kind is Optimistic && is_new_lock && lock_status is None)
+                || (self.txn_props.kind is Pessimistic && *self.secondary_keys is None && self.txn_props.commit_kind is TwoPc
+                    && (lock_status is None || lock_status is Pessimistic)),
             // [T3b-2] classic or async commit (the gate); [1PC-1] or one-phase commit
             (*self.secondary_keys is None && self.txn_props.commit_kind is TwoPc)
                 || (*self.secondary_keys is Some && self.txn_props.commit_kind is Async)
                 || (*self.secondary_keys is None && self.txn_props.commit_kind is OnePc),
             self.txn_props.start_ts.0 < u64::MAX, self.min_commit_ts.0 <= u64::MAX,
-            shared_locks is None, generation == 0, is_new_lock, lock_status is None,
+            shared_locks is None, generation == 0,
             !features_enabled(), is_encoded(self.key.0@),
             old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value, sec_bytes_opt(*self.secondary_keys)) <= usize::MAX,
         ensures
             buffer_frame_g(*old(txn), *txn),
             txn.write_size <= old(txn).write_size + lock_cost(self.key.0@, self.txn_props.primary@, self.value, sec_bytes_opt(*self.secondary_keys)),
             // the classic record: `Ok(0)`, the request's minimum, no guard (every error path a dead arm)
-            *self.secondary_keys is None && self.txn_props.commit_kind is TwoPc ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
+            *self.secondary_keys is None && self.txn_props.commit_kind is TwoPc && self.txn_props.kind is Optimistic ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
                 && lock_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
                     self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
                     self.min_commit_ts, self.txn_props.txn_source),
+            // [T4c-5b] a pessimistic transaction's record: at the mutation's TTL and minimum, at the request's `for_update_ts`
+            // or (a conversion) the lock's
+            self.txn_props.kind is Pessimistic ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
+                && lock_batch_p(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+                    self.txn_props.primary@, self.txn_props.start_ts, self.value, self.txn_props.txn_size, self.txn_props.txn_source)
+                && batch_lock(old(txn).modifies@, txn.modifies@, self.value).ttl == self.lock_ttl
+                && batch_lock(old(txn).modifies@, txn.modifies@, self.value).min_commit_ts == self.min_commit_ts
+                && (batch_lock(old(txn).modifies@, txn.modifies@, self.value).for_update_ts == self.txn_props.kind->Pessimistic_0
+                    || (lock_status is Pessimistic && batch_lock(old(txn).modifies@, txn.modifies@, self.value).for_update_ts == lock_status->Pessimistic_0))
+                && (lock_status is None ==> batch_lock(old(txn).modifies@, txn.modifies@, self.value).for_update_ts == self.txn_props.kind->Pessimistic_0),
             !(self.txn_props.commit_kind is OnePc) ==> txn.locks_for_1pc == old(txn).locks_for_1pc,
             self.txn_props.commit_kind is OnePc && r is Ok ==> txn.write_size <= old(txn).write_size + value_cost(self.key.0@, self.value), // [1PC-2]
             // [1PC-1] one-phase commit: the lock pending with the computed minimum, its guard pushed with it published, the
@@ -1507,7 +1616,9 @@ impl<'a> PrewriteMutation<'a> {
     }
 
     fn skip_constraint_check(&self) -> (r: bool)
-        ensures self.txn_props.kind is Optimistic ==> r == self.txn_props.kind->Optimistic_0,
+        ensures
+            self.txn_props.kind is Optimistic ==> r == self.txn_props.kind->Optimistic_0,
+            self.txn_props.kind is Pessimistic && self.pessimistic_action == PrewriteRequestPessimisticAction::DoPessimisticCheck ==> r, // [T4c-5b]
     {
         match &self.txn_props.kind {
             TransactionKind::Optimistic(s) => *s,
@@ -1645,15 +1756,21 @@ fn commit_ts_too_large(start_ts: TimeStamp, min_commit_ts: TimeStamp, max_commit
 // TiKV may fails to write pessimistic locks due to pipelined process.
 // If the data is not changed after acquiring the lock, we can still prewrite
 // the key.
-#[verifier::external_body] // [port, T-slice] pessimistic: outside the gate (signature level)
-fn amend_pessimistic_lock<S: Snapshot>(
+fn amend_pessimistic_lock<S: Snapshot>( // [port, T4c-5b] in the gate (was `external_body`, T-slice)
     mutation: &mut PrewriteMutation<'_>,
     reader: &mut SnapshotReader<S>,
 ) -> (r: Result<()>)
+    requires
+        rwf(old(reader).reader), view_ok_p(old(reader).reader.snapshot.mvcc_view()), is_encoded(old(mutation).key.0@),
     ensures
         rwf(old(reader).reader) ==> rwf(reader.reader),
         reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
+        *mutation == (PrewriteMutation { last_change: mutation.last_change, ..*old(mutation) }),
+        // [T4c-5b] every version of the key below the start
+        r is Ok ==> amend_facts(old(reader).reader.snapshot.mvcc_view(), old(mutation).key.0@, old(reader).start_ts),
 {
+    let ghost v = reader.reader.snapshot.mvcc_view();
+    let ghost kb = mutation.key.0@;
     let write = reader.seek_write(&mutation.key, TimeStamp::max())?;
     if let Some((commit_ts, write)) = write.as_ref() {
         // The invariants of pessimistic locks are:
@@ -1685,9 +1802,15 @@ fn amend_pessimistic_lock<S: Snapshot>(
             }
             .into());
         }
+        proof { // [port, T4c-5b] every version at or below the newest, which is below the start
+            assert forall|c: int| #[trigger] has_version(v, kb, c) implies c < reader.start_ts.0 by { axiom_with_ts(kb, c); }
+        }
         mutation.last_change =
             next_last_change_info(&mutation.key, write, reader.start_ts, reader, *commit_ts)?;
     } else {
+        proof { // [port, T4c-5b] no version at all
+            assert forall|c: int| #[trigger] has_version(v, kb, c) implies c < reader.start_ts.0 by { axiom_with_ts(kb, c); }
+        }
         mutation.last_change = LastChange::NotExist;
     }
     // Used pipelined pessimistic lock acquiring in this txn but failed
@@ -1698,7 +1821,8 @@ fn amend_pessimistic_lock<S: Snapshot>(
         .inc();
 
     // Check assertion after amending.
-    mutation.check_assertion(reader, &write.map(|(w, ts)| (ts, w)), true)?;
+    // [port, T4c-5b, T3] `write.map(|(w, ts)| (ts, w))` as a match (a closure's result is opaque to the verifier)
+    mutation.check_assertion(reader, &match write { Some((c, w)) => Some((w, c)), None => None }, true)?;
 
     Ok(())
 }
