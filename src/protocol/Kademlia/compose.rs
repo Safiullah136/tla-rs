@@ -1,16 +1,19 @@
 //! [K4] Composition (docs/ghost-log/libp2p/roadmap.md K4): N certified ghost logs, interleaved by a schedule under
-//! which the global clock never goes back and every consumed packet had been sent (and, with `Config::delta`, is
-//! consumed in time), form a behavior of the distributed model (`dist.rs`). The distributed theorems of the spec
+//! which every consumed packet had been sent (and, with `Config::delta`, is consumed in time), form a behavior of
+//! the distributed model (`dist.rs`). The distributed theorems of the spec
 //! (`lifetime.rs`, `binding.rs`, `lookup.rs`, `global.rs`) then hold of the nodes the logs certify: for the port,
 //! of N `Behaviour`s whose `inv` holds at every entry point boundary (`inv` contains `log_inv` and `fully_closed`).
 //!
 //! [A14 T6] The segments, the schedule, the fold of segments into distributed states and its invariant are the
 //! library's (`protocol::ghost_log_compose`), over the node logs, which are the core's records
 //! (`ghost_log.rs`); this module is Kademlia's instance (`impl ComposeProtocol for KadNodeP`): the model's state,
-//! one segment as a clock step followed by a node step, the environment premise (clock monotone, the consumed packet
-//! in the network, in time), and the lemma that a certified segment is such a pair of steps. The fine-grained
-//! behavior the spec's distributed theorems consume (`behavior_of`, `steps_of`: two model steps per schedule entry)
-//! is built on the library's fold and segment facts. The names the port uses are kept.
+//! one segment as one node step at the node's own clock reading, the environment premise (the consumed packet in the
+//! network, in time), and the lemma that a certified segment is such a step. The behavior the spec's distributed
+//! theorems consume (`behavior_of`, `steps_of`: one model step per schedule entry) is built on the library's fold
+//! and segment facts. The names the port uses are kept.
+//!
+//! [A18-4] The model has no global clock, so the schedule needs no relation between the nodes' clocks; the run
+//! theorem (`theorem_run`, the library's) builds it from a run whose packets meet the per-packet contracts.
 use vstd::prelude::*;
 use super::types::*;
 use super::node::*;
@@ -18,6 +21,8 @@ use super::dist::*;
 use super::ghost_log::*;
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
+use crate::protocol::ghost_log_run as gr;
+use crate::protocol::ghost_log_run::RunProtocol;
 use crate::protocol::ghost_log_core::replay_from;
 pub use crate::protocol::ghost_log_compose::count;
 
@@ -77,29 +82,24 @@ impl ComposeProtocol for KadNodeP {
     open spec fn init_of(c: Config, i: int) -> Node { init_node(i as nat) }
     open spec fn node_of(ds: DState, i: int) -> Node { ds.nodes[i] }
     open spec fn dinit(c: Config) -> DState { ds_init(c) }
-    /// Node `i` runs segment `k`: the clock moves to the segment's reading, the node to its state after the
-    /// segment, the network gains its packets.
+    /// Node `i` runs segment `k`: the node moves to its state after the segment, the network gains its packets.
     open spec fn dstep(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) -> DState {
-        let label = gc::seg_label::<KadNodeP>(log, k);
         DState {
-            now: label.now,
             nodes: ds.nodes.update(i, gc::seg_post_from::<KadNodeP>(init_node(i as nat), log, k)),
             net: ds.net + gc::seg_sent::<KadNodeP>(log, k).to_set(),
         }
     }
-    /// Two steps of the model: a clock tick, then one node's step.
+    /// One node's step.
     open spec fn dnext(c: Config, ds: DState, ds_: DState) -> bool {
-        exists|t: nat, p: nat, step: Step, recv: Option<Packet>, sent: Set<Packet>|
-            next(c, ds, DState { now: t, ..ds }, DStep::Tick { t })
-            && #[trigger] next(c, DState { now: t, ..ds }, ds_, DStep::Node { p, step, recv, sent })
+        exists|p: nat, now: nat, step: Step, recv: Option<Packet>, sent: Set<Packet>|
+            #[trigger] next(c, ds, ds_, DStep::Node { p, now, step, recv, sent })
     }
     open spec fn dinv(c: Config, ds: DState) -> bool { ds.nodes.len() == c.n }
-    /// What the environment guarantees before the segment runs: the clock has not passed the segment's
-    /// reading, and the packet it consumes, if any, is in the network, in time.
+    /// What the environment guarantees before the segment runs: the packet it consumes, if any, is in the network,
+    /// in time.
     open spec fn admits(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) -> bool {
         let label = gc::seg_label::<KadNodeP>(log, k);
-        &&& ds.now <= label.now
-        &&& match label.recv { Some(pkt) => ds.net.contains(pkt) && timely(c, label.now, pkt), None => true }
+        match label.recv { Some(pkt) => ds.net.contains(pkt) && timely(c, label.now, pkt), None => true }
     }
 
     proof fn lemma_init(c: Config) {
@@ -113,11 +113,9 @@ impl ComposeProtocol for KadNodeP {
         let pre = gc::seg_pre_from::<KadNodeP>(init_node(i as nat), log, k);
         let post = gc::seg_post_from::<KadNodeP>(init_node(i as nat), log, k);
         let sent = gc::seg_sent::<KadNodeP>(log, k).to_set();
-        let mid = DState { now: label.now, ..ds };
         let ds_ = Self::dstep(c, ds, i, log, k);
         assert(node_step(c, label.now, pre, post, label.recv, sent, label.step));
-        assert(next(c, ds, mid, DStep::Tick { t: label.now }));
-        assert(next(c, mid, ds_, DStep::Node { p: i as nat, step: label.step, recv: label.recv, sent }));
+        assert(next(c, ds, ds_, DStep::Node { p: i as nat, now: label.now, step: label.step, recv: label.recv, sent }));
         assert forall|j: int| 0 <= j < c.n && j != i implies #[trigger] ds_.nodes[j] == ds.nodes[j] by {}
     }
 }
@@ -138,15 +136,14 @@ pub open spec fn now_at(logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> nat {
     seg_now(logs[sched[k]], count(sched, sched[k], k))
 }
 
-/// Every entry names a node with a segment left to run, and the clock readings never go back.
+/// Every entry names a node with a segment left to run.
 pub open spec fn sched_ok(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>) -> bool {
-    &&& forall|k: int| 0 <= k < sched.len() ==> 0 <= #[trigger] sched[k] < c.n
-            && count(sched, sched[k], k) < nsegs(logs[sched[k]])
-    &&& forall|k: int| 0 < k < sched.len() ==> now_at(logs, sched, k - 1) <= #[trigger] now_at(logs, sched, k)
+    forall|k: int| 0 <= k < sched.len() ==> 0 <= #[trigger] sched[k] < c.n
+        && count(sched, sched[k], k) < nsegs(logs[sched[k]])
 }
 
 pub open spec fn ds_init(c: Config) -> DState {
-    DState { now: 0, nodes: Seq::new(c.n, |i: int| init_node(i as nat)), net: Set::empty() }
+    DState { nodes: Seq::new(c.n, |i: int| init_node(i as nat)), net: Set::empty() }
 }
 
 /// The distributed state after the first `k` schedule entries (the library's fold).
@@ -162,22 +159,18 @@ pub open spec fn causal(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>) -> bo
     }
 }
 
-/// Each schedule entry is two steps of the model: the clock moves to the segment's reading, then the node runs it.
+/// Each schedule entry is one step of the model: the node runs its segment at its own reading.
 pub open spec fn behavior_of(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>) -> Seq<DState> {
-    Seq::new((2 * sched.len() + 1) as nat, |m: int|
-        if m % 2 == 0 { ds_at(c, logs, sched, m / 2) }
-        else { DState { now: now_at(logs, sched, m / 2), ..ds_at(c, logs, sched, m / 2) } })
+    Seq::new((sched.len() + 1) as nat, |m: int| ds_at(c, logs, sched, m))
 }
 
 pub open spec fn steps_of(logs: Seq<Seq<Entry>>, sched: Seq<int>) -> Seq<DStep> {
-    Seq::new((2 * sched.len()) as nat, |m: int|
-        if m % 2 == 0 { DStep::Tick { t: now_at(logs, sched, m / 2) } }
-        else {
-            let k = m / 2;
-            let i = sched[k];
-            let j = count(sched, i, k);
-            DStep::Node { p: i as nat, step: seg_step(logs[i], j), recv: seg_recv(logs[i], j), sent: seg_sent(logs[i], j) }
-        })
+    Seq::new(sched.len(), |k: int| {
+        let i = sched[k];
+        let j = count(sched, i, k);
+        DStep::Node { p: i as nat, now: seg_now(logs[i], j), step: seg_step(logs[i], j), recv: seg_recv(logs[i], j),
+            sent: seg_sent(logs[i], j) }
+    })
 }
 
 pub proof fn lemma_count_bounds(sched: Seq<int>, i: int, k: int)
@@ -213,19 +206,6 @@ pub proof fn lemma_sched_ok(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
     }
 }
 
-/// What the fold keeps of the clock: after `k` entries it reads the `k - 1`-th segment's reading (0 at the start).
-pub proof fn lemma_now_at(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
-    requires logs.len() == c.n, sched_ok(c, logs, sched), 0 <= k <= sched.len(),
-    ensures
-        k > 0 ==> ds_at(c, logs, sched, k).now == now_at(logs, sched, k - 1),
-        k == 0 ==> ds_at(c, logs, sched, k).now == 0,
-{
-    if k > 0 {
-        let i = sched[k - 1];
-        assert(0 <= sched[k - 1] < c.n && count(sched, sched[k - 1], k - 1) < nsegs(logs[sched[k - 1]]));
-    }
-}
-
 /// The port's schedule and causality premises are the library's `causal` (one premise per segment, over the fold).
 pub proof fn lemma_causal(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
     requires logs.len() == c.n, sched_ok(c, logs, sched), causal(c, logs, sched),
@@ -237,9 +217,6 @@ pub proof fn lemma_causal(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
         let j = count(sched, i, k);
         assert(0 <= sched[k] < c.n && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
         let ds = ds_at(c, logs, sched, k);
-        lemma_now_at(c, logs, sched, k);
-        if k > 0 { assert(now_at(logs, sched, k - 1) <= now_at(logs, sched, k)); }
-        assert(ds.now <= seg_now(logs[i], j));
         match seg_recv(logs[i], j) {
             Some(pkt) => { assert(ds.net.contains(pkt) && timely(c, now_at(logs, sched, k), pkt)); },
             None => {},
@@ -252,8 +229,6 @@ pub open spec fn ds_props(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: 
     let d = ds_at(c, logs, sched, k);
     &&& d.nodes.len() == c.n
     &&& forall|i: int| 0 <= i < c.n ==> #[trigger] d.nodes[i] == seg_pre(i as nat, logs[i], count(sched, i, k))
-    &&& k > 0 ==> d.now == now_at(logs, sched, k - 1)
-    &&& k == 0 ==> d.now == 0
 }
 
 pub proof fn lemma_ds_props(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
@@ -264,7 +239,6 @@ pub proof fn lemma_ds_props(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k
     lemma_sched_ok(c, logs, sched);
     lemma_causal(c, logs, sched);
     gc::lemma_ds_at_props::<KadNodeP>(c, logs, sched, k);
-    lemma_now_at(c, logs, sched, k);
     let d = ds_at(c, logs, sched, k);
     assert forall|i: int| 0 <= i < c.n implies #[trigger] d.nodes[i] == seg_pre(i as nat, logs[i], count(sched, i, k)) by {
         assert(KadNodeP::node_of(d, i) == d.nodes[i]);
@@ -272,32 +246,14 @@ pub proof fn lemma_ds_props(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The fine-grained behavior: two model steps per schedule entry
+// The behavior: one model step per schedule entry
 // ---------------------------------------------------------------------------------------------------
-
-/// The clock step of schedule entry `k`.
-#[verifier::spinoff_prover]
-proof fn lemma_tick_next(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
-    requires certs_ok(c, logs), sched_ok(c, logs, sched), causal(c, logs, sched), 0 <= k < sched.len(),
-    ensures next(c, behavior_of(c, logs, sched)[2 * k], behavior_of(c, logs, sched)[2 * k + 1], steps_of(logs, sched)[2 * k]),
-{
-    let b = behavior_of(c, logs, sched);
-    let st = steps_of(logs, sched);
-    lemma_ds_props(c, logs, sched, k);
-    let d = ds_at(c, logs, sched, k);
-    assert((2 * k) / 2 == k && (2 * k) % 2 == 0);
-    assert((2 * k + 1) / 2 == k && (2 * k + 1) % 2 == 1);
-    assert(b[2 * k] == d);
-    assert(b[2 * k + 1] == (DState { now: now_at(logs, sched, k), ..d }));
-    assert(st[2 * k] == (DStep::Tick { t: now_at(logs, sched, k) }));
-    if k > 0 { assert(now_at(logs, sched, k - 1) <= now_at(logs, sched, k)); }
-}
 
 /// The node step of schedule entry `k`.
 #[verifier::spinoff_prover]
 proof fn lemma_node_next(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int)
     requires certs_ok(c, logs), sched_ok(c, logs, sched), causal(c, logs, sched), 0 <= k < sched.len(),
-    ensures next(c, behavior_of(c, logs, sched)[2 * k + 1], behavior_of(c, logs, sched)[2 * k + 2], steps_of(logs, sched)[2 * k + 1]),
+    ensures next(c, behavior_of(c, logs, sched)[k], behavior_of(c, logs, sched)[k + 1], steps_of(logs, sched)[k]),
 {
     let b = behavior_of(c, logs, sched);
     let st = steps_of(logs, sched);
@@ -307,11 +263,10 @@ proof fn lemma_node_next(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: i
     let i = sched[k];
     let j = count(sched, i, k);
     lemma_count_bounds(sched, i, k);
-    assert((2 * k + 1) / 2 == k && (2 * k + 1) % 2 == 1);
-    assert((2 * k + 2) / 2 == k + 1 && (2 * k + 2) % 2 == 0);
-    assert(b[2 * k + 1] == (DState { now: now_at(logs, sched, k), ..d }));
-    assert(b[2 * k + 2] == ds_at(c, logs, sched, k + 1));
-    assert(st[2 * k + 1] == (DStep::Node { p: i as nat, step: seg_step(logs[i], j), recv: seg_recv(logs[i], j), sent: seg_sent(logs[i], j) }));
+    assert(b[k] == d);
+    assert(b[k + 1] == ds_at(c, logs, sched, k + 1));
+    assert(st[k] == (DStep::Node { p: i as nat, now: seg_now(logs[i], j), step: seg_step(logs[i], j),
+        recv: seg_recv(logs[i], j), sent: seg_sent(logs[i], j) }));
     assert(0 <= sched[k] < c.n && count(sched, sched[k], k) < nsegs(logs[sched[k]]));
     assert(log_inv(c, i as nat, logs[i]) && fully_closed(logs[i]));
     lemma_seg(c, i as nat, logs[i], j);
@@ -320,11 +275,10 @@ proof fn lemma_node_next(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: i
     assert(ds_at(c, logs, sched, k + 1) == KadNodeP::dstep(c, d, i, logs[i], j));
     assert(ds_at(c, logs, sched, k + 1).nodes == d.nodes.update(i, seg_post(i as nat, logs[i], j)));
     assert(ds_at(c, logs, sched, k + 1).net == d.net + seg_sent(logs[i], j));
-    assert(ds_at(c, logs, sched, k + 1).now == seg_now(logs[i], j));
 }
 
-/// THE COMPOSITION THEOREM: N certified ghost logs, interleaved by a schedule whose clock never goes back and under
-/// which every consumed packet had been sent in time, form a behavior of the distributed Kademlia model.
+/// THE COMPOSITION THEOREM: N certified ghost logs, interleaved by a schedule under which every consumed packet had
+/// been sent, in time, form a behavior of the distributed Kademlia model.
 #[verifier::spinoff_prover]
 pub proof fn theorem_compose(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
     requires certs_ok(c, logs), sched_ok(c, logs, sched), causal(c, logs, sched),
@@ -338,19 +292,11 @@ pub proof fn theorem_compose(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
         assert forall|i: int| 0 <= i < c.n implies #[trigger] b[0].nodes[i] == init_node(i as nat) by {}
     }
     assert forall|m: int| 0 <= m < st.len() implies #[trigger] next(c, b[m], b[m + 1], st[m]) by {
-        let k = m / 2;
-        assert(m == 2 * k || m == 2 * k + 1) by (nonlinear_arith) requires k == m / 2, 0 <= m;
-        assert(0 <= k < sched.len()) by (nonlinear_arith) requires k == m / 2, 0 <= m < 2 * sched.len();
-        if m == 2 * k {
-            lemma_tick_next(c, logs, sched, k);
-        } else {
-            lemma_node_next(c, logs, sched, k);
-        }
+        lemma_node_next(c, logs, sched, m);
     }
 }
 
-/// The library's theorem, at Kademlia: the coarse behavior (one `dnext`, a tick followed by a node step, per
-/// schedule entry).
+/// The library's theorem, at Kademlia: one `dnext` per schedule entry.
 pub proof fn theorem_compose_coarse(c: Config, logs: Seq<Seq<Entry>>, sched: Seq<int>)
     requires certs_ok(c, logs), sched_ok(c, logs, sched), causal(c, logs, sched),
     ensures
@@ -397,9 +343,9 @@ pub proof fn theorem_compose_response_binding(c: Config, logs: Seq<Seq<Entry>>, 
 {
     theorem_compose(c, logs, sched);
     let b = behavior_of(c, logs, sched);
-    assert(b[2 * k] == ds_at(c, logs, sched, k));
+    assert(b[k] == ds_at(c, logs, sched, k));
     lemma_ds_props(c, logs, sched, k);
-    super::binding::theorem_response_binding(c, b, steps_of(logs, sched), 2 * k, n, j);
+    super::binding::theorem_response_binding(c, b, steps_of(logs, sched), k, n, j);
 }
 
 /// Finite lifetimes stay finite, of the composed nodes: no store holds an originated record without a deadline, and
@@ -415,8 +361,74 @@ pub proof fn theorem_compose_finite(c: Config, logs: Seq<Seq<Entry>>, sched: Seq
 {
     theorem_compose(c, logs, sched);
     let b = behavior_of(c, logs, sched);
-    assert(b[2 * k] == ds_at(c, logs, sched, k));
-    super::lifetime::theorem_finite_stays_finite(c, b, steps_of(logs, sched), 2 * k);
+    assert(b[k] == ds_at(c, logs, sched, k));
+    super::lifetime::theorem_finite_stays_finite(c, b, steps_of(logs, sched), k);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [A18-4] The run theorem's instance
+// ---------------------------------------------------------------------------------------------------
+
+/// Every packet the node consumed was consumed in time (C4: the receiver's reading at the receipt is at most the
+/// sender's reading at the sending plus `delta`; nothing when `delta` is absent).
+pub open spec fn timely_log(c: Config, log: Seq<Entry>) -> bool {
+    forall|k: int| 0 <= k < nsegs(log) ==> match #[trigger] seg_recv(log, k) {
+        Some(pkt) => timely(c, seg_now(log, k), pkt),
+        None => true,
+    }
+}
+
+impl RunProtocol for KadNodeP {
+    type Pkt = Packet;
+
+    open spec fn consumed(c: Config, i: int, log: Seq<Entry>, k: int) -> Option<Packet> {
+        gc::seg_label::<KadNodeP>(log, k).recv
+    }
+    open spec fn emits(c: Config, j: int, log: Seq<Entry>, k: int, p: Packet) -> bool {
+        gc::seg_sent::<KadNodeP>(log, k).to_set().contains(p)
+    }
+    open spec fn in_net(c: Config, ds: DState, p: Packet) -> bool { ds.net.contains(p) }
+    open spec fn node_scope(c: Config, i: int, log: Seq<Entry>) -> bool { timely_log(c, log) }
+
+    proof fn lemma_emits_in_net(c: Config, ds: DState, j: int, log: Seq<Entry>, k: int, p: Packet) {
+    }
+
+    proof fn lemma_in_net_kept(c: Config, ds: DState, j: int, log: Seq<Entry>, k: int, p: Packet) {
+    }
+
+    proof fn lemma_admits(c: Config, ds: DState, i: int, log: Seq<Entry>, k: int) {
+        assert(match seg_recv(log, k) { Some(pkt) => timely(c, seg_now(log, k), pkt), None => true });
+    }
+}
+
+/// [A18-4] THE RUN THEOREM AT KADEMLIA: N certified logs of a run in which every node runs one segment at a time,
+/// every packet a segment consumed was emitted to its node by a segment that began earlier, and every packet was
+/// consumed in time (`ghost_log_run::run_ok` with `timely_log` as the scope) have a schedule that runs every closed
+/// segment once and forms a behavior of the distributed model; the spec's distributed theorems hold of it.
+pub proof fn theorem_run(c: Config, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires certs_ok(c, logs), gr::run_ok::<KadNodeP>(c, logs, stamp),
+    ensures
+        sched_ok(c, logs, sched),
+        causal(c, logs, sched),
+        forall|i: int| 0 <= i < c.n ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(logs[i]),
+        is_behavior(c, behavior_of(c, logs, sched), steps_of(logs, sched)),
+{
+    lemma_certs_ok(c, logs);
+    let sched = gr::theorem_run::<KadNodeP>(c, logs, stamp);
+    assert forall|k: int| 0 <= k < sched.len() implies
+        0 <= #[trigger] sched[k] < c.n && count(sched, sched[k], k) < nsegs(logs[sched[k]]) by {
+        assert(0 <= sched[k] < c.n as int && count(sched, sched[k], k) < gc::nsegs::<KadNodeP>(logs[sched[k]]));
+    }
+    assert(sched_ok(c, logs, sched));
+    assert forall|k: int| 0 <= k < sched.len() implies match #[trigger] seg_recv(logs[sched[k]], count(sched, sched[k], k)) {
+        Some(pkt) => ds_at(c, logs, sched, k).net.contains(pkt) && timely(c, now_at(logs, sched, k), pkt),
+        None => true,
+    } by {
+        assert(KadNodeP::admits(c, gc::ds_at::<KadNodeP>(c, logs, sched, k), sched[k], logs[sched[k]], count(sched, sched[k], k)));
+    }
+    assert(causal(c, logs, sched));
+    theorem_compose(c, logs, sched);
+    sched
 }
 
 } // verus!

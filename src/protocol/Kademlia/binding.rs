@@ -652,10 +652,9 @@ pub proof fn lemma_binding_next(c: Config, s: DState, s2: DState, ds: DStep)
     ensures binding_inv(c, s2),
 {
     match ds {
-        DStep::Tick { t } => {},
-        DStep::Node { p, step, recv, sent } => {
+        DStep::Node { p, now, step, recv, sent } => {
             let n = s.nodes[p as int];
-            lemma_node_binding(c, s.now, n, s2.nodes[p as int], recv, sent, step, s.net);
+            lemma_node_binding(c, now, n, s2.nodes[p as int], recv, sent, step, s.net);
             assert forall|i: int| 0 <= i < s2.nodes.len() implies {
                 &&& (#[trigger] s2.nodes[i]).id == i
                 &&& node_struct_ok(s2.nodes[i])
@@ -787,7 +786,7 @@ pub proof fn theorem_provider_intent(c: Config, s: DState, s2: DState, ds: DStep
         }
     }),
 {
-    if let DStep::Node { p, step, recv, sent } = ds {
+    if let DStep::Node { p, now, step, recv, sent } = ds {
         assert(sent.contains(pkt));
         assert(s.nodes[p as int].id == p);
         match step {

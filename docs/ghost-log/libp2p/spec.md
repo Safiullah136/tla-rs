@@ -12,7 +12,7 @@
 |---|---|
 | `types.rs` | identities, the uninterpreted `bucket_of` (shared prefix length) and `dist` (XOR distance), deadlines (`Option<nat>`, `None` = never expires), records with the ghost fields `origin` and `hops`, wire records with a relative `ttl`, packets with the stream identity `rpc` and the ghost `sent_at`, requests, queries, outputs; `decode`, `encodes`, `quorum_ok`, `request_matches` |
 | `node.rs` | one node: the state, `init_node`, the 30 actions of `Step`, the step relation `node_step` |
-| `dist.rs` | N nodes, the global clock, the grow-only network, `next` (a tick, or one node's step that consumes a packet already sent and, under `Config::delta`, within `delta` of its sending), `is_behavior` |
+| `dist.rs` | N nodes, the grow-only network, `next` (one node's step at its own clock reading, which consumes a packet already sent and, under `Config::delta`, within `delta` of its sending as the receiver's reading against the sender's), `is_behavior`. No global clock since A18-4 (2026-10-30) |
 | `lifetime.rs` | the lifetime invariant and `theorem_finite_stays_finite`, `theorem_bounded_lifetime` |
 | `binding.rs` | the structure of requests and queries, evidence in the network, and `theorem_response_binding`, `theorem_put_quorum`, `theorem_provider_intent` |
 | `routing.rs` | buckets, the routing actions, `closest_reply`, and `theorem_table_placement`, `theorem_connected_retained`, `theorem_demotion_local` |

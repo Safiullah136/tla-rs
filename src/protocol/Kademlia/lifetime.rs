@@ -320,10 +320,9 @@ pub proof fn lemma_life_next(c: Config, s: DState, s2: DState, ds: DStep)
     ensures life_inv(c, s2),
 {
     match ds {
-        DStep::Tick { t } => {},
-        DStep::Node { p, step, recv, sent } => {
+        DStep::Node { p, now, step, recv, sent } => {
             if let Some(pkt) = recv { assert(s.net.contains(pkt)); }
-            lemma_node_life(c, s.now, s.nodes[p as int], s2.nodes[p as int], recv, sent, step);
+            lemma_node_life(c, now, s.nodes[p as int], s2.nodes[p as int], recv, sent, step);
             assert forall|i: int| 0 <= i < s2.nodes.len() implies node_life_ok(c, #[trigger] s2.nodes[i]) by {
                 if i != p { assert(s2.nodes[i] == s.nodes[i]); }
             }

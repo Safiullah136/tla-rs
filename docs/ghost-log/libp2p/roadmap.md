@@ -134,6 +134,16 @@ not turned up a defect in the survey or in the bug-link runs. What stands:
 | K7 | Widening: disjoint paths, bootstrap, caching, client/server mode, provider address retention | **Closed 2026-10-08** after bootstrap, disjoint paths and the caching check (client/server mode and provider address retention not done, §0.1): K7-1 bootstrap done 2026-10-08 (coupling.md §15): the spec's `Continue` (lookup facts per step), the status counter (`boot_ok`), `bootstrap()`, both arms and automatic bootstrap verified; KG22 lifted; KAD-02 caught (failure-log #36, KG37) and witnessed without `finish` (`BOOTSTRAP_TIMEOUT`). K7-2 disjoint paths (2026-10-08, coupling.md §16): the spec's paths (`Split`, `SendPathRequest`, `Join`, `TimeoutPath`, `FinishPath`, `ReportPaths`) with `theorem_disjoint_paths`; the disjoint iterator verified against them (every method, `next` included); KAD-10 caught at the iterator (failure-log #37, KG38, a code violation by the user's ruling); the behaviour coupled with disjoint paths (a lookup's paths in its view, each path's steps logged, `ReportPaths` at the end), KG18 lifted. Caching (checked 2026-10-08): nothing to widen. At the pin, `Caching::Enabled` only collects the closest peers that answered a GET without a record (`cache_candidates`, in the verified `GetRecordRes` arm, for either setting: `Config::wf` does not constrain it) and reports them when the query finishes; the write-back is the application's `put_record_to`, a verified PUT to chosen destinations. Open: client/server mode (`set_mode` is outside the verified API, KG34; the automatic switch on external addresses is verified; refusing inbound requests in client mode is the handler's, KG20) and provider address retention (KAD-04 case C, pending: the announced addresses are the node's choice since failure-log #25) |
 | K8 | Evaluation: the fork inside a real user, interoperability with go-libp2p-kad-dht, the bug link | **Done 2026-10-08** (`port-audit.md` §7): K8-1 the fork on the public IPFS DHT (rust-libp2p's `ipfs-kad` example, 10/10 as upstream); K8-2 interoperability with go-libp2p-kad-dht v0.42.2 (records, providers, lookups both ways; same as upstream in 12/12; observation I-1: providers without an external address are dropped by Go); K8-3 the bug link: on the public IPFS DHT, KAD-18's condition about 225 times per 10 minutes, KAD-16's constantly, KAD-02's 10–31 times, KAD-01's never |
 
+**A18-4 (2026-10-30, branch `run-theorem`).** The distributed model has no global clock: a node's step
+carries its own reading, a packet its sender's (`dist.rs`). The composition's schedule-level premises
+(`sched_ok` with the clocks in order, `causal`) are derived from per-packet contracts by the library's run
+theorem: `compose.rs::theorem_run` and the port's `Behaviour::theorem_port_run` ask only that each node
+runs one call at a time, that every packet a segment consumed was emitted to that node by a segment that
+began earlier, and (with Δ) `timely_log`. The binding, lookup, routing and global theorems no longer
+rest on any relation between the nodes' clocks; only the lifetime bound with Δ compares two clocks, through
+`timely`, a property of each packet. Kademlia protocol modules 101 items, the port's `behaviour` 218, 0
+errors.
+
 ## 2. What the first cut established, and why the spec is redone
 
 **What it established.** The ghost-log machinery works on this code: write logs, segments that close
@@ -176,8 +186,9 @@ This section is the design; what K0a built from it, and where it fixed what the 
 `spec.md`.
 
 
-One node is an abstract state machine; the distributed model holds N of them, a global clock and a
-grow-only set of packets, as for Raft. The spec describes what the protocol allows, not how
+One node is an abstract state machine; the distributed model holds N of them and a grow-only set of
+packets, as for Raft (a global clock until A18-4, 2026-10-30: since then each node's step carries its
+own reading). The spec describes what the protocol allows, not how
 libp2p-kad schedules it: no α, no stalled mode, no snapshot jobs, no vectors.
 
 | State (per node) | Meaning |
@@ -215,7 +226,7 @@ travels on the request's stream. `sent_at` is ghost.
 | | `ReportPut(q)` | success is reported **only if the distinct accepted echoes reach the quorum over the distinct targets**, failure only if they do not | spec, value retrieval ("Q responses from distinct nodes") |
 | Routing (K0b) | `Insert`, `Update`, `Remove`, `ApplyPending` | the bucket rules of paper §2.4 and the survey's R1–R4 | paper §2.4, `survey.md` §3 |
 | Lookup (K0b) | contact, reply, timeout, finish | a lookup finishes normally only when every known peer closer than the k-th answered one has answered, failed or timed out | paper §2.3, spec, peer routing |
-| Time | `Tick(t)` | the global clock advances | |
+| Time | `Tick(t)` | the global clock advances (removed in A18-4: a node's step carries its own reading) | |
 
 Declared widenings, each safe and each a choice to be checked in the blind review: a receiver may
 shorten any deadline (local policy); a node may echo a PUT without storing it; a node may reject
@@ -290,13 +301,13 @@ maintenance jobs, record filtering as a nondeterministic application choice.
 |---|---|---|---|
 | KG1 | trusted | `PeerId` and record keys enter the spec through SHA-256; distinct identities have distinct keys | hash injectivity is assumed, as the first cut does |
 | KG2 | transport contract | a request stream carries at most one response, and the response reaches the request that opened the stream; the `Swarm` authenticates the source; [K3-4b] the swarm never refuses a dial whose condition is `Always`, the behaviour dialing with the default condition: since A17 (2026-10-18) the premise `dial_premise` / `swarm_premise` of `on_swarm_event_k3` (`surface/scope.rs`), the host's promise about the event it hands in; it was an unconditional axiom (`axiom_dial_condition(error)` for every `error`), false as stated; [K3-5] a response event answers a request this node issued to its source for the query and phase its token names, with the body the arm reads (`transport::response_pkt`): since A17b (2026-10-18) the premise `response_premise` of the four `*Res` arms of `event_premise`, stated of the node's view at the entry; it was `axiom_response(v, ..)`, an admitted lemma over every node `v`, false at a node with nothing issued | the handler's substream bookkeeping and libp2p's security layer are mechanisms under a written contract |
-| KG3 | trusted | `Instant` is monotonic and every node reads the global clock of the model; a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, added on branch `libp2p-kad-fixes` for KAD-05) | clock skew is outside the spec |
+| KG3 | trusted | `Instant` is monotonic (since A18-4 the model has no global clock: each node reads its own); a second is a positive number of ticks (`view::axiom_ticks_per_sec_pos`, added on branch `libp2p-kad-fixes` for KAD-05) | clock skew is outside the spec |
 | KG4 | environment | record filtering, `Validator`-style selection, the application's own PUTs and removals | nondeterministic choices of the spec |
 | KG5 | trusted | `RecordStore` implementations other than `MemoryStore` | a trait contract, as raft-rs's `Storage`. [K3-2b] `MemoryStore` is proved against it (its methods verified, its views defined), except for what std's collections do under `ProviderRecord`'s class-only `Eq`/`Hash` (`pset`, three forwards) and that a `HashSet` iterator yields its records |
 | KG6 | not a constraint | the `Swarm`'s polling order, the handler's async I/O, the job and query scheduling | scheduling, unmarked |
 | KG7 | trusted | the protobuf codec, except the record TTL conversion | a mechanism |
 | KG8 | spec widening | resource limits (records, providers, queries, streams) | the spec allows rejection |
-| KG9 | premise | the bounded-lifetime theorem needs delivery within Δ | stated on the theorem, not on the node |
+| KG9 | premise | the bounded-lifetime theorem needs delivery within Δ | stated on the theorem, not on the node; since A18-4 a per-packet contract of the run (`timely_log`): the receiver's reading at the receipt is at most the sender's reading at the sending plus Δ, which bounds the delay plus the receiver's clock lead |
 | KG11 | scope (K3) | the behaviour starts from an empty store owned by the local node (`with_config` requires it); a store persisted across restarts is outside the gate | a precondition of `with_config` |
 | KG12 | code violates (K3), **fixed on branch `libp2p-kad-fixes` (2026-10-08)** | `start_providing` reports success although the store may drop the node's own provider record (KAD-07, failure-log #2) | the fix refuses the local node's own record with `Error::MaxProvidersPerKey` when the key's list is full; `record::store::axiom_own_record_room` is deleted (`fixes.md` §4) |
 | KG13 | code violates (K3), **fixed on branch `libp2p-kad-fixes` (2026-10-08)** | with `record_ttl = None`, `record_received` stored a received finite deadline as "never expires" (KAD-06, failure-log #4) | the fix keeps the received deadline when no local TTL caps it; the gate (`record_ttl is Some`, `Config::kg13`) is deleted (`fixes.md` §4) |

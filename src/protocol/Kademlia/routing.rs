@@ -260,8 +260,8 @@ pub proof fn lemma_routing_next(c: Config, s: DState, s2: DState, ds: DStep)
     requires routing_inv(c, s), next(c, s, s2, ds),
     ensures routing_inv(c, s2),
 {
-    if let DStep::Node { p, step, recv, sent } = ds {
-        lemma_node_routing(c, s.now, s.nodes[p as int], s2.nodes[p as int], recv, sent, step);
+    if let DStep::Node { p, now, step, recv, sent } = ds {
+        lemma_node_routing(c, now, s.nodes[p as int], s2.nodes[p as int], recv, sent, step);
         assert forall|i: int| 0 <= i < s2.nodes.len() implies routing_ok(c, #[trigger] s2.nodes[i]) by {
             if i != p { assert(s2.nodes[i] == s.nodes[i]); }
         }

@@ -496,10 +496,10 @@ pub proof fn lemma_paths_next(c: Config, s: DState, s2: DState, ds: DStep)
     ensures paths_inv(c, s2),
 {
     lemma_lookup_next(c, s, s2, ds);
-    if let DStep::Node { p, step, recv, sent } = ds {
+    if let DStep::Node { p, now, step, recv, sent } = ds {
         assert(node_struct_ok(s.nodes[p as int]));
         assert(node_lookup_ok(c, s.nodes[p as int]));
-        lemma_node_paths(c, s.now, s.nodes[p as int], s2.nodes[p as int], recv, sent, step);
+        lemma_node_paths(c, now, s.nodes[p as int], s2.nodes[p as int], recv, sent, step);
         assert forall|i: int| 0 <= i < s2.nodes.len() implies node_paths_ok(#[trigger] s2.nodes[i]) by {
             if i != p { assert(s2.nodes[i] == s.nodes[i]); }
         }

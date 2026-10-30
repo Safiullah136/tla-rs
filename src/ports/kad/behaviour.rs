@@ -268,9 +268,9 @@ impl<TStore: RecordStore> Behaviour<TStore> {
 
     /// [K4] THE PORT'S COMPOSITION: N behaviours (the unmodified rust-libp2p Kademlia code, ported), each with its
     /// invariant (which every verified entry point keeps), the identities the model's index space (KG1: the nodes'
-    /// ranks are 0..N), one configuration, run under a schedule whose clock never goes back and under which every
-    /// consumed packet had been sent in time: their ghost logs form a behavior of the distributed Kademlia model, so
-    /// the spec's distributed theorems (`protocol::Kademlia::compose`) hold of them.
+    /// ranks are 0..N), one configuration, run under a schedule under which every consumed packet had been sent in
+    /// time: their ghost logs form a behavior of the distributed Kademlia model, so the spec's distributed theorems
+    /// (`protocol::Kademlia::compose`) hold of them.
     pub proof fn theorem_port_compose(c: spec::Config, bs: Seq<Self>, sched: Seq<int>)
         requires
             bs.len() == c.n,
@@ -288,6 +288,32 @@ impl<TStore: RecordStore> Behaviour<TStore> {
             assert(bs[i].inv());
         }
         crate::protocol::Kademlia::compose::theorem_compose(c, logs, sched);
+    }
+
+    /// [A18-4] THE PORT'S RUN THEOREM: the same N behaviours, in a run that meets the per-packet contracts of
+    /// `ghost_log_run::run_ok` (each node runs one call at a time; every packet a segment consumed was emitted to
+    /// that node by a segment that began earlier; with `delta`, consumed in time, `timely_log`), have a schedule
+    /// that runs every closed segment once and forms a behavior of the distributed model. No premise over the
+    /// whole schedule and no relation between the nodes' clocks is left.
+    pub proof fn theorem_port_run(c: spec::Config, bs: Seq<Self>, stamp: Seq<Seq<int>>) -> (sched: Seq<int>)
+        requires
+            bs.len() == c.n,
+            forall|i: int| 0 <= i < c.n ==> (#[trigger] bs[i]).inv() && bs[i].gid() == i as nat && bs[i].cfg_of() == c,
+            crate::protocol::ghost_log_run::run_ok::<crate::protocol::Kademlia::ghost_log::KadNodeP>(c,
+                bs.map_values(|b: Self| b.log_of()), stamp),
+        ensures ({
+            let logs = bs.map_values(|b: Self| b.log_of());
+            &&& forall|i: int| 0 <= i < c.n ==> #[trigger] crate::protocol::Kademlia::compose::count(sched, i, sched.len() as int)
+                    == crate::protocol::Kademlia::compose::nsegs(logs[i])
+            &&& crate::protocol::Kademlia::dist::is_behavior(c, crate::protocol::Kademlia::compose::behavior_of(c, logs, sched),
+                    crate::protocol::Kademlia::compose::steps_of(logs, sched))
+        }),
+    {
+        let logs = bs.map_values(|b: Self| b.log_of());
+        assert forall|i: int| 0 <= i < c.n implies gl::log_inv(c, i as nat, #[trigger] logs[i]) && gl::fully_closed(logs[i]) by {
+            assert(bs[i].inv());
+        }
+        crate::protocol::Kademlia::compose::theorem_run(c, logs, stamp)
     }
 
 }
