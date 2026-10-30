@@ -123,7 +123,8 @@ the replay of its own log up to `count`, and all packet endpoints are in range) 
    configurations since A9-2). A node outside the initial set is not (`coupling.md` §5.3, B34).
 3. **The schedule is a global order of segments**: `sched` is some linearization of all nodes' closes.
    Within a node, segments follow log order; across nodes the order is arbitrary. The causality
-   assumption is the only constraint on this order.
+   assumption is the only constraint on this order. *Since A18-3 (2026-10-30, §7) assumptions 1 and 3
+   are derived from per-packet contracts by the library's run theorem.*
 4. The existing trusted base inside each node is unchanged (`coupling.md` §7: storage trait, FFI;
    `Raft::new` until A11-2 verified its body).
 
@@ -175,4 +176,20 @@ emitted `Send`), so assumption 1 of §3 (`causal`) holds for the spliced logs ex
 crashes. What the composition adds to the trust boundary is the two host contracts a restart needs: the
 store holds what the certificate's replayed state says (B46, the hard state and the entries checked in
 exec against each other), and the stored configuration and applied index agree with it (B47).
+
+## 7. The run theorem (A18-3, 2026-10-30)
+
+Assumptions 1 and 3 of §3 were stated over a whole schedule. `theorem_run_safety`
+(`src/protocol/Raft/ghost_log_compose.rs`) replaces them by the library's run theorem
+(`src/protocol/ghost_log_run.rs`): certified logs of a run in which every server runs one segment at a
+time (C1) and every packet a segment consumed was emitted to its server by a segment that began earlier
+(C2) have a schedule that runs every closed segment once, with `sched_ok` and `causal`, and
+`RaftSafetyInvariant` holds after every step of it. A segment's stamp is the real time at which the call
+that opened it began. `theorem_run_read_output` (`src/ports/raftrs/compose_bridge.rs`) is the read-output
+theorem for every run.
+
+raft-rs meets C2 at every point of a run, crashes included: a message leaves only after `ready()` has
+handed it out with its `Send` in a closed certificate, and the host persists the Ready before it sends
+(B23, B45; §6). A crash truncates the log to the persisted certificate, which still holds every `Send`
+whose message left. The incarnations of §6 are one node's spliced log, so C1 holds across a restart.
 

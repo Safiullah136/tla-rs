@@ -53,7 +53,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
 | A14 | A templated, local proof over one history: the ghost log as the node's only history (H); a protocol-independent library, a bridge, a generator and a Raft lemma library for the templated part (T); goals that name only what each function does (L) | **In progress**: H1, H2, H4, L1, T1–T2 done 2026-10-13 (the five cached spec fields read from the replay; ghost-field lint; `refines` opaque, spec definitions visible behind a protocol-level contract 68 → 6; `ghost_log_core.rs` with Raft as its instance; certificates as `Ready`/`Persisted` marks of the log, `durable`/`pending` gone; the field part generated from a schema); L3 stopped at a measured ceiling; measured 2026-10-14: M1-full behind a protocol-level contract 223 → 175, templated part inside raft-rs ≈2,290 lines (T3 pending), reasoning part unchanged; H3 done 2026-10-14 (the storage's `hist` gone: the view reads compacted positions from the replay; H holds in full, 5 ghost fields); left: T3–T5, L2–L3, the controlled change | Baseline: implementation-side refinement proof ≈6,400 lines, of which ≈2,000 templated, ≈950 representation, ≈2,500 reasoning about the code; 218 definitions behind a protocol-level contract (median); outside the log, five cached spec fields and the certificates' copies of log prefixes; §3 A14 |
 | A15 | raft-rs as an instance of the contract framework (`../theory/contract-framework.md`): one core for the framework's `Model`/`Segment`/`Close`/`LogInv` and A14's `LogProtocol`, with Raft and the toy service as its two instances; the port's proof unchanged | **Done 2026-10-14** (`9d6ebb49`; the docs step in the main checkout): the core carries the framework's `enabled`/`valid` and swap module; the toy service verifies on it (35 items, five negative controls rejected); the port is the other instance with no change | Audit in §3 A15: what maps directly, what the framework lacks (marks, composition), what Raft lacks (`Valid`, `Exchange`, `Tau`) |
-| A18 | The run theorem: the composition's fold-level premises (`sched_ok`, `causal`) derived from per-call contracts, for every case | **In progress since 2026-10-30**, branch `run-theorem` (§3 A18): A18-1 (library) and A18-2 (smoltcp) done | library 17 items; TCP compose 18, smoltcp socket 221, 0 errors |
+| A18 | The run theorem: the composition's fold-level premises (`sched_ok`, `causal`) derived from per-call contracts, for every case | **In progress since 2026-10-30**, branch `run-theorem` (§3 A18): A18-1 (library), A18-2 (smoltcp), A18-3 (raft-rs, Mako) done | library 17 items; TCP compose 18, smoltcp socket 221; Raft compose 26, raft-rs bridge 8; Mako 413; 0 errors |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -1756,7 +1756,16 @@ record leaves that packet unexplained. Each case states how its code meets this.
   both ways; `net_contract` is now derived). `dispatch_send` appends its segment right after `emit`
   returns `Ok` (on `Err` the log must stay as it was), so the call-boundary reading is the one that
   holds; a crash between the two lines is outside, as any crash is for smoltcp. TCP compose 18 items,
-  smoltcp socket 221 items, 0 errors, no trigger notes.
+  smoltcp socket 221 items, 0 errors, no trigger notes. Gate at `676d5ab0`: format, lint, rolling (7,172
+  verified, 0 errors, 0 trigger notes), test and drift pass (the test job raced on the fresh worktree's
+  DPOR checker build and passed when rerun alone).
+- *A18-3 done (2026-10-30).* `RaftP: RunProtocol` (the consumed packet is the trigger's, the emitted ones
+  are `seg_pkts`, the network is the model's set, no scope) and `theorem_run_safety`; raft-rs's
+  `theorem_run_read_output`; Mako's `theorem_mako_run_safety`, for which Mako's spec pin moved from
+  `1bb2f142` to `2915cec7` (`../mako/roadmap.md` §8: the Raft spec files unchanged, both patches apply).
+  C2 holds for raft-rs at every point of a run, crashes included, because a message leaves only after
+  its `Send` is in a persisted certificate (`composition.md` §7); Mako's shell sends a reply's messages
+  after the call returns. Raft compose 26, raft-rs bridge 8, Mako 413 verified, 0 errors.
 
 **End state.** Every case's distributed theorem holds for every run that meets C1–C2 (and C3–C4 where its
 statement uses time), with no premise over the whole fold. What is still trusted: C1, C2, C3, C4 where
