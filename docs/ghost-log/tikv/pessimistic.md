@@ -235,9 +235,10 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   staged on `single`; gate-ts86), and H-3a–d (the staged branches wired: the resolve's and the commit's stale lock as
   `PessimisticRollback`, the check's pessimistic primary, the fence over the transaction's own pessimistic lock;
   port-audit §4.92; gate-ts87), H-3e (`single` without its pessimistic clause, §4.93) and H-3f-1 (the pessimistic
-  rollback command verified and in both hosts, §4.94). Remaining: the acquire command (its shared-lock arm needs
-  error-provenance facts to be proven dead: a trusted-base decision), the pessimistic prewrite command in the hosts,
-  harness scenarios.
+  rollback command verified and in both hosts, §4.94), H-3f-2 (the acquire: its errors are never the shared-lock
+  refusal, three trusted conversion facts by decision, §4.95; the command verified, §4.96; in the sequential host with
+  the P-1 premise, §4.97). Remaining: the acquire in the concurrent host (a transaction frame on the effects), the
+  pessimistic prewrite command in the hosts, harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the

@@ -1999,3 +1999,26 @@ cleared, the request waits or fails) or the chain of every key's `acquire_step` 
 `acq_at`); the reply `PessimisticLockRes`; no status learnt. The shared-lock arm is proved dead (§4.95's `not_shrink` on
 the action's error). A negative control (an `assert(false)` before the result) fails as it should. Manifest 327.
 Verification: the two module groups 621/0 and 819/0 (the command module joins the second).
+
+### 4.97 [T4c-H3f-2c] The acquire in the sequential host (2026-10-30)
+
+Port code unchanged. The sequential host runs the acquire (`drive_acquire`): its readiness `acq_ready` is
+`acq_premises` at the run's history — a pessimistic transaction's request (`cfg.pessimistic`), on keys it may lock
+(`lockable`), hosted, encoded and distinct, none shared; a TSO start, a `for_update_ts` at or above it, a bounded TTL,
+the request's primary the transaction's, the feature switch off (H1) — and **P-1** at each key (`acquire_pending`: no
+record of the transaction on the key, its primary neither aborted nor committed). P-1 is the client's protocol (it
+acquires only while its transaction is pending); TiKV does not check it (findings T-3), so it stays a host premise
+(host-contract.md).
+
+The certificate is folded key by key (`acq_log`, `lemma_acq_segments`): each written lock's `acquire_step` facts are
+re-read at the running view (`lemma_acquire_facts_same`; the keys are distinct, so earlier entries leave the key alone),
+P-1 carries along the fold (an acquire writes the locks, their minima, the pessimistic marks and the conflict points
+alone, a frame stated as a `Proj` equality), `lemma_acquire_cert` certifies `AcquirePessimistic{t, k, f}` at the lock's
+`for_update_ts`, and `lemma_acquire_keeps_facts` keeps the store's facts (the fresh lock's guard: no record and no
+rollback of the transaction at the key). The composition (`lemma_acq_log_composed`) reads the evidence `begun`
+(`lemma_ev_acquire`, as a prewrite's). A lock met leaves the batch empty and the history as it was.
+
+The concurrent host does not take the acquire yet: P-1 is not stable under another command's effect without a frame
+saying that an effect changes the records and the status of its own transactions alone (the live commands are
+transaction-disjoint); that frame is the next step.
+Verification: the two module groups 621/0 and 827/0.

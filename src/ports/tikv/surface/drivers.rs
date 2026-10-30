@@ -174,6 +174,15 @@ pub open spec fn rollback_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Rollback)
     &&& rollback_keys_cost(c.keys@) <= usize::MAX
 }
 
+/// [T4c-H3f] The premises of an acquire the run must establish: `acq_premises` at the run's history (a pessimistic
+/// transaction's request, on keys it may lock, hosted, encoded, distinct; a TSO start, a bounded TTL, the request's primary
+/// the transaction's, the feature switch off; P-1, the client's protocol: it acquires only while its transaction is
+/// pending at the store, which TiKV does not check, findings T-3); no shared lock requested.
+pub open spec fn acq_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: crate::ports::tikv::storage::txn::commands::AcquirePessimisticLock) -> bool {
+    &&& crate::ports::tikv::surface::segments::acq_premises(cfg, i, log, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts)
+    &&& forall|j: int| 0 <= j < c.keys@.len() ==> !(#[trigger] c.keys@[j]).2
+}
+
 /// [T4c-H3f] The premises of a pessimistic rollback the run must establish: the keys form (no read phase), the keys hosted
 /// here, encoded and distinct, room in the byte counter. No evidence: the action reads the store's own fields.
 pub open spec fn pr_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn::commands::PessimisticRollback) -> bool {
@@ -1558,6 +1567,55 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     Ok(())
 }
 
+
+/// [T4c-H3f] An acquire runs on the store: its gate from the view and the request; a lock met leaves the batch empty;
+/// otherwise its chain is folded into the history key by key (an `AcquirePessimistic` per lock written).
+pub fn drive_acquire<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::AcquirePessimisticLock, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        acq_ready(old(e).cfg(), 0, old(e).log(), c),
+        begun(old(e).env(), c.start_ts.0 as int),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost ks = c.keys@;
+    let ghost ts = c.start_ts;
+    let ghost pr = c.primary@;
+    let ghost ttl = c.lock_ttl;
+    let ghost fut = c.for_update_ts;
+    let ghost mts = c.min_commit_ts;
+    let ghost allow = c.allow_lock_with_conflict;
+    proof { assert(crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_gate(ks, ts, fut, v0)); }
+    let snap = e.snapshot();
+    let rc = <crate::ports::tikv::storage::txn::commands::AcquirePessimisticLock as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost empty = wr.to_be_write.modifies@.len() == 0;
+    let ghost (sA, oA) = choose|states: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>,
+        outs: Seq<crate::ports::tikv::storage::mvcc::Result<(crate::ports::tikv::storage::PessimisticLockKeyResult, crate::ports::tikv::txn_types::OldValue)>>|
+        !empty ==> #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v0, ks, ts, pr, ttl, fut, mts, allow, states, outs) && wr.to_be_write.modifies@ == states.last();
+    let ghost nk = ks.len() as int;
+    let ghost log1 = if empty { h0 } else { crate::ports::tikv::surface::segments::acq_log(cfg, h0, ks, ts.0 as int, sA, nk) };
+    let ghost sch1 = if empty { sch0 } else { crate::ports::tikv::surface::segments::acq_sched(sch0, sA, nk) };
+    proof {
+        if empty {
+            lemma_extends_refl(h0);
+            assert(wr.to_be_write.modifies@ =~= Seq::<crate::ports::tikv::storage::kv::Modify>::empty());
+            assert(view_after(v0, wr.to_be_write.modifies@) == v0);
+        } else {
+            crate::ports::tikv::surface::segments::lemma_acq_segments(cfg, 0, h0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
+            crate::ports::tikv::surface::compose_bridge::lemma_acq_log_composed(cfg, h0, env0, sch0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
+            assert(sA.last() == sA[nk]);
+        }
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
 
 /// [T4c-H3f] A pessimistic rollback runs on the store: its gate from the view, its chain folded into the history key by key
 /// (a `PessimisticRollback` per lock it removed).

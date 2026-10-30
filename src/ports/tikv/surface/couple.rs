@@ -1469,6 +1469,57 @@ pub open spec fn acquire_pending(cfg: TCfg, s: Proj, t: int, k: int) -> bool {
     &&& (k == cfg.c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
 }
 
+/// [T4c-H3f] What an acquire established of its key holds at any view that agrees on the key.
+pub proof fn lemma_acquire_facts_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp, fut: TimeStamp,
+    allow_lock_with_conflict: bool, f: TimeStamp)
+    requires
+        acquire_facts(v, kb, start_ts, fut, allow_lock_with_conflict, f),
+        lock_at(v2, kb) == lock_at(v, kb),
+        forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c),
+        forall|c: int| #[trigger] write_at(v2, kb, c) == write_at(v, kb, c),
+    ensures acquire_facts(v2, kb, start_ts, fut, allow_lock_with_conflict, f),
+{
+    assert(rolls_back(v2, kb, start_ts.0 as int) == rolls_back(v, kb, start_ts.0 as int));
+}
+
+/// [T4c-H3f] An acquire keeps the store's facts: its guard (a fresh lock: no record of the transaction on the key, no
+/// rollback of it there) and a pessimistic transaction's lock.
+pub proof fn lemma_acquire_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int, f: int)
+    requires
+        store_facts(cfg, i, s), tx_known(cfg, t), cfg.pessimistic.contains(t),
+        local_guard(cfg, i, s, acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: f }),
+    ensures store_facts(cfg, i, local_apply(cfg, s, acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: f })),
+{
+    let s_ = local_apply(cfg, s, acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: f });
+    if s.locks.dom().contains(k) {
+        assert(s_.locks == s.locks && s_.mins == s.mins && s_.installed == s.installed && s_.rollback == s.rollback);
+        assert forall|k2: int| #[trigger] s_.pess.dom().contains(k2) implies s_.locks.dom().contains(k2) && cfg.pessimistic.contains(s_.locks[k2]) by {
+            if k2 != k { assert(s.pess.dom().contains(k2)); }
+        }
+    } else {
+        assert(s_.locks == s.locks.insert(k, t) && s_.mins == s.mins && s_.installed == s.installed && s_.rollback == s.rollback);
+        assert forall|k2: int| #[trigger] s_.locks.dom().contains(k2) implies
+            tx_known(cfg, s_.locks[k2]) && !s_.installed.dom().contains((s_.locks[k2], k2))
+            && (k2 == cfg.c[s_.locks[k2]].primary ==> !s_.rollback.contains((s_.locks[k2], k2))) by {
+            if k2 != k { assert(s.locks.dom().contains(k2)); }
+        }
+        assert forall|k2: int| #[trigger] s_.pess.dom().contains(k2) implies s_.locks.dom().contains(k2) && cfg.pessimistic.contains(s_.locks[k2]) by {
+            if k2 != k { assert(s.pess.dom().contains(k2)); }
+        }
+        assert forall|k2: int| #[trigger] s_.mins.dom().contains(k2) implies s_.locks.dom().contains(k2) by {
+            assert(s.mins.dom().contains(k2));
+        }
+        assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+            || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
+            assert(s.decided.dom().contains(t2));
+            if !s.installed.dom().contains((t2, cfg.c[t2].primary)) {
+                assert(s.locks.dom().contains(cfg.c[t2].primary));
+                assert(cfg.c[t2].primary != k);
+            }
+        }
+    }
+}
+
 /// [T4b] The certificate of an acquire on `kb` (`acquire_step`'s entry, the record at `pl.for_update_ts`): the local
 /// guard of `AcquirePessimistic{t, k, f}` holds of the projection, the lock entry carries the Couple to the action's
 /// effect (a fresh lock's minimum is the start's floor; a re-lock raises `pess` and the conflict point to the new

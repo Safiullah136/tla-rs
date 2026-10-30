@@ -537,6 +537,47 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
     }
 }
 
+/// [T4c-H3f] An acquire's evidence: the transaction begun (as a prewrite's).
+pub proof fn lemma_ev_acquire(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, k: int, t: int, f: int)
+    requires store_composed(cfg, log, env, sched), begun(env, t),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, sched)), crate::ports::tikv::surface::couple::acquire_label(k, t, f)),
+{
+    lemma_run_state(cfg, log, env, sched);
+}
+
+/// [T4c-H3f] An acquire's segments extend the run: each written lock's label admitted (the transaction begun).
+pub proof fn lemma_acq_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView,
+    keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, fut: TimeStamp, min_commit_ts: TimeStamp,
+    allow: bool, states: Seq<Seq<Modify>>,
+    outs: Seq<crate::ports::tikv::storage::mvcc::Result<(crate::ports::tikv::storage::PessimisticLockKeyResult, crate::ports::tikv::txn_types::OldValue)>>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs),
+        crate::ports::tikv::surface::segments::acq_premises(cfg, 0, log, keys, start_ts, primary, ttl, fut),
+        begun(env, start_ts.0 as int),
+        0 <= j <= keys.len(),
+    ensures
+        store_composed(cfg, crate::ports::tikv::surface::segments::acq_log(cfg, log, keys, start_ts.0 as int, states, j), env,
+            crate::ports::tikv::surface::segments::acq_sched(sched, states, j)),
+    decreases j,
+{
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_acq_log_composed(cfg, log, env, sched, v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j - 1);
+        crate::ports::tikv::surface::segments::lemma_acq_segments(cfg, 0, log, v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j);
+        let l = crate::ports::tikv::surface::segments::acq_log(cfg, log, keys, start_ts.0 as int, states, j - 1);
+        let sc = crate::ports::tikv::surface::segments::acq_sched(sched, states, j - 1);
+        if crate::ports::tikv::surface::segments::acq_writes(states, j - 1) {
+            let f = crate::ports::tikv::surface::segments::acq_lock(states, j - 1).for_update_ts.0 as int;
+            let label = crate::ports::tikv::surface::couple::acquire_label(kid(keys[j - 1].0.0@), start_ts.0 as int, f);
+            assert(crate::ports::tikv::surface::segments::acq_log(cfg, log, keys, start_ts.0 as int, states, j) == action_seg(cfg, l, label));
+            lemma_ev_acquire(cfg, l, env, sc, kid(keys[j - 1].0.0@), start_ts.0 as int, f);
+            lemma_store_segment(cfg, l, env, sc, label);
+        }
+    }
+}
+
 /// [T4c-H3f] A pessimistic rollback's segments extend the run: a `PessimisticRollback` carries no evidence.
 pub proof fn lemma_pr_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
     start_ts: TimeStamp, fut: TimeStamp, states: Seq<MvccTxn>, j: int)

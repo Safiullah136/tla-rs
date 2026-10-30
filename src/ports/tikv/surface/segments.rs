@@ -634,6 +634,141 @@ pub proof fn lemma_pr_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStam
     }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [T4c-H3f] The acquire command: its chain as segments
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4c-H3f] The acquire's premises on a request (`acq_ready`'s, as the fold reads them): a pessimistic transaction's
+/// request on keys it may lock, hosted here, encoded and distinct; a TSO start, a bounded TTL, the request's primary the
+/// transaction's, the feature switch off; and P-1 at each key, at the history `log`.
+pub open spec fn acq_premises(cfg: TCfg, i: int, log: Seq<Entry>, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, fut: TimeStamp) -> bool
+{
+    let t = start_ts.0 as int;
+    &&& tx_known(cfg, t) && cfg.pessimistic.contains(t) && start_ts.0 > 0 && fut.0 >= start_ts.0
+    &&& ttl < TTL_BOUND && !crate::ports::tikv::surface::host_types::features_enabled()
+    &&& kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[t].primary
+    &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded((#[trigger] keys[j]).0.0@) && mine(cfg, i, kid(keys[j].0.0@))
+        && cfg.c[t].lockable.contains(kid(keys[j].0.0@))
+        && crate::ports::tikv::surface::couple::acquire_pending(cfg, replay(log), t, kid(keys[j].0.0@))
+    &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> (#[trigger] keys[j]).0.0@ != (#[trigger] keys[j2]).0.0@
+}
+
+/// [T4c-H3f] The `j`-th key's acquire wrote its lock entry (the second disjunct of `acquire_step`).
+pub open spec fn acq_writes(states: Seq<Seq<Modify>>, j: int) -> bool { states[j + 1] != states[j] }
+
+/// [T4c-H3f] The lock the `j`-th key's acquire wrote.
+pub open spec fn acq_lock(states: Seq<Seq<Modify>>, j: int) -> crate::ports::tikv::txn_types::PessimisticLock {
+    states[j + 1].last()->PessimisticLock_1
+}
+
+/// [T4c-H3f] The log after the first `j` keys of an acquire: an `AcquirePessimistic` segment per lock written, at the
+/// `for_update_ts` it carries.
+pub open spec fn acq_log(cfg: TCfg, log: Seq<Entry>, keys: Seq<(Key, bool, bool)>, t: int, states: Seq<Seq<Modify>>, j: int) -> Seq<Entry>
+    decreases j,
+{
+    if j <= 0 { log } else {
+        let l = acq_log(cfg, log, keys, t, states, j - 1);
+        if acq_writes(states, j - 1) {
+            action_seg(cfg, l, crate::ports::tikv::surface::couple::acquire_label(kid(keys[j - 1].0.0@), t, acq_lock(states, j - 1).for_update_ts.0 as int))
+        } else { l }
+    }
+}
+
+pub open spec fn acq_sched(sched: Seq<int>, states: Seq<Seq<Modify>>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let sc = acq_sched(sched, states, j - 1);
+        if acq_writes(states, j - 1) { sc.push(0) } else { sc }
+    }
+}
+
+/// [T4c-H3f] The chain of an acquire, folded into the log key by key: each written lock is certified
+/// (`lemma_acquire_cert`, the action's facts re-read at the running view, P-1 from the request); the log stays certified
+/// and coupled to the view after the batch so far; the remaining keys are untouched; the step writes the locks, their
+/// minima, the pessimistic marks and the conflict points alone.
+pub proof fn lemma_acq_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, keys: Seq<(Key, bool, bool)>,
+    start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, fut: TimeStamp, min_commit_ts: TimeStamp, allow: bool,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(crate::ports::tikv::storage::PessimisticLockKeyResult, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs),
+        acq_premises(cfg, i, log, keys, start_ts, primary, ttl, fut),
+        0 <= j <= keys.len(),
+    ensures ({
+        let l = acq_log(cfg, log, keys, start_ts.0 as int, states, j);
+        &&& log_inv(cfg, i, l) && fully_closed(l) && extends(log, l)
+        &&& couple(cfg, i, view_after(v, states[j]), replay(l))
+        &&& view_ok(view_after(v, states[j]))
+        &&& store_facts(cfg, i, replay(l))
+        &&& forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j], #[trigger] keys[j2].0.0@)
+        &&& replay(l) == (Proj { locks: replay(l).locks, lock_min: replay(l).lock_min, pess: replay(l).pess, cp: replay(l).cp, ..replay(log) })
+    }),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    if j == 0 {
+        assert(view_after(v, states[0]) == v);
+        lemma_extends_refl(log);
+        assert forall|j2: int| 0 <= j2 < keys.len() implies untouched(states[0], #[trigger] keys[j2].0.0@) by {}
+    } else {
+        lemma_acq_segments(cfg, i, log, v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j - 1);
+        let l = acq_log(cfg, log, keys, t, states, j - 1);
+        let s = replay(l);
+        let old = states[j - 1];
+        let new = states[j];
+        let kb = keys[j - 1].0.0@;
+        let k = kid(kb);
+        let vj = view_after(v, old);
+        assert(crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_at(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j - 1));
+        assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].lockable.contains(k));
+        assert(untouched(old, kb));
+        lemma_untouched(v, old, kb);
+        if acq_writes(states, j - 1) {
+            let pl = acq_lock(states, j - 1);
+            let f = pl.for_update_ts.0 as int;
+            assert(new == old.push(new.last()));
+            assert(new.drop_last() == old);
+            crate::ports::tikv::surface::couple::lemma_acquire_facts_same(v, vj, kb, start_ts, fut, allow, pl.for_update_ts);
+            assert(kof(k) == kb);
+            // P-1 at the running history: the earlier acquires wrote no record, no status
+            assert(crate::ports::tikv::surface::couple::acquire_pending(cfg, replay(log), t, k));
+            assert(crate::ports::tikv::surface::couple::acquire_pending(cfg, s, t, k));
+            // the request's primary names the key when the key is the transaction's primary
+            assert(k == cfg.c[t].primary ==> crate::ports::tikv::surface::codec::enc_key(pl.primary@) == kb) by {
+                crate::ports::tikv::surface::codec::axiom_enc_dec(primary);
+                if k == cfg.c[t].primary {
+                    crate::ports::tikv::surface::codec::axiom_kid(kb);
+                    crate::ports::tikv::surface::codec::axiom_kid(crate::ports::tikv::surface::codec::enc_key(primary));
+                    assert(kb == crate::ports::tikv::surface::codec::enc_key(primary));
+                }
+            }
+            crate::ports::tikv::surface::couple::lemma_acquire_cert(cfg, i, vj, s, kb, start_ts, fut, allow, pl);
+            let label = crate::ports::tikv::surface::couple::acquire_label(k, t, f);
+            let s_ = local_apply(cfg, s, crate::ports::tikv::surface::couple::acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: f });
+            lemma_action_seg(cfg, i, l, label);
+            let l2 = action_seg(cfg, l, label);
+            assert(acq_log(cfg, log, keys, t, states, j) == l2);
+            assert(replay(l2) == s_);
+            crate::ports::tikv::surface::couple::lemma_acquire_keeps_facts(cfg, i, s, k, t, f);
+            lemma_action_seg_extends(cfg, l, label);
+            lemma_extends_trans(log, l, l2);
+            assert(view_after(v, new) == crate::ports::tikv::surface::couple::acquire_view(vj, kb, pl));
+            assert forall|j2: int| j <= j2 < keys.len() implies untouched(new, #[trigger] keys[j2].0.0@) by {
+                assert(keys[j2].0.0@ != kb);
+                assert forall|n: int| 0 <= n < new.len() implies !concerns(#[trigger] new[n], keys[j2].0.0@) by {
+                    if n < old.len() { assert(new[n] == old[n]); }
+                }
+            }
+        } else {
+            assert(new == old);
+            assert(acq_log(cfg, log, keys, t, states, j) == l);
+        }
+    }
+}
+
 /// The `j`-th conjunct of `commit_chain`, named for the induction.
 pub open spec fn commit_outcome_at(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp,
     states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> bool
