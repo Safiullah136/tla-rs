@@ -647,14 +647,73 @@ pub proof fn lemma_pr_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStam
 pub open spec fn acq_premises(cfg: TCfg, i: int, log: Seq<Entry>, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, fut: TimeStamp) -> bool
 {
+    &&& acq_static(cfg, i, keys, start_ts, primary, ttl, fut)
+    &&& acq_pending_keys(cfg, log, keys, start_ts.0 as int)
+}
+
+/// [T4c-H3j] The acquire's premises that read no history (the request's shape and the client contract).
+pub open spec fn acq_static(cfg: TCfg, i: int, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    fut: TimeStamp) -> bool
+{
     let t = start_ts.0 as int;
     &&& tx_known(cfg, t) && cfg.pessimistic.contains(t) && start_ts.0 > 0 && fut.0 >= start_ts.0
     &&& ttl < TTL_BOUND && !crate::ports::tikv::surface::host_types::features_enabled()
     &&& kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[t].primary
     &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded((#[trigger] keys[j]).0.0@) && mine(cfg, i, kid(keys[j].0.0@))
-        && cfg.c[t].lockable.contains(kid(keys[j].0.0@))
-        && crate::ports::tikv::surface::couple::acquire_pending(cfg, replay(log), t, kid(keys[j].0.0@))
+        && cfg.c[t].lockable.contains(kid(keys[j].0.0@)) && !keys[j].2
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> (#[trigger] keys[j]).0.0@ != (#[trigger] keys[j2]).0.0@
+}
+
+/// [T4c-H3j] P-1 at each key, at the history `log`.
+pub open spec fn acq_pending_keys(cfg: TCfg, log: Seq<Entry>, keys: Seq<(Key, bool, bool)>, t: int) -> bool {
+    forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::surface::couple::acquire_pending(cfg, replay(log), t, kid((#[trigger] keys[j]).0.0@))
+}
+
+/// [T4c-H3j] An acquire's chain reads each key alone: the same at a view agreeing on the keys.
+pub proof fn lemma_acq_chain_stable_same(v: MvccView, v2: MvccView, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, primary: Seq<u8>,
+    ttl: u64, fut: TimeStamp, min_commit_ts: TimeStamp, allow: bool, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(crate::ports::tikv::storage::PessimisticLockKeyResult, OldValue)>>)
+    requires
+        crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs),
+        forall|j: int| 0 <= j < keys.len() ==> key_same(v, v2, (#[trigger] keys[j]).0.0@),
+    ensures crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v2, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs),
+{
+    assert forall|j: int| 0 <= j < keys.len() implies #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_at(v2, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j) by {
+        assert(crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_at(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j));
+        let kb = keys[j].0.0@;
+        assert(key_same(v, v2, kb));
+        if states[j + 1] != states[j] {
+            let f = states[j + 1].last()->PessimisticLock_1.for_update_ts;
+            crate::ports::tikv::surface::couple::lemma_acquire_facts_same(v, v2, kb, start_ts, fut, allow, f);
+        }
+    }
+}
+
+/// [T4c-H3j] An acquire's batch holds entries of its keys alone.
+pub proof fn lemma_acq_chain_held(v: MvccView, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, fut: TimeStamp,
+    min_commit_ts: TimeStamp, allow: bool, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(crate::ports::tikv::storage::PessimisticLockKeyResult, OldValue)>>, dom: ISet<u64>, j: int)
+    requires
+        crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs),
+        forall|j2: int| 0 <= j2 < keys.len() ==> dom.contains(key_hash((#[trigger] keys[j2]).0.0@)),
+        0 <= j <= keys.len(),
+    ensures crate::ports::tikv::surface::couple::batch_held(states[j], dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].len() == 0);
+        assert forall|n: int| 0 <= n < states[0].len() implies held(#[trigger] states[0][n], dom) by {}
+    } else {
+        lemma_acq_chain_held(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, dom, j - 1);
+        assert(crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_at(v, keys, start_ts, primary, ttl, fut, min_commit_ts, allow, states, outs, j - 1));
+        if states[j] != states[j - 1] {
+            assert(states[j] == states[j - 1].push(states[j].last()));
+            assert forall|n: int| 0 <= n < states[j].len() implies held(#[trigger] states[j][n], dom) by {
+                if n < states[j - 1].len() { assert(states[j][n] == states[j - 1][n]); }
+                else { assert(states[j][n] == states[j].last()); assert(dom.contains(key_hash(keys[j - 1].0.0@))); }
+            }
+        }
+    }
 }
 
 /// [T4c-H3f] The `j`-th key's acquire wrote its lock entry (the second disjunct of `acquire_step`).
@@ -708,6 +767,8 @@ pub proof fn lemma_acq_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
         &&& store_facts(cfg, i, replay(l))
         &&& forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j], #[trigger] keys[j2].0.0@)
         &&& replay(l) == (Proj { locks: replay(l).locks, lock_min: replay(l).lock_min, pess: replay(l).pess, cp: replay(l).cp, ..replay(log) })
+        // [T4c-H3j] an existing lock keeps its owner (a fresh lock lands on a free key, a re-lock keeps the owner)
+        &&& forall|k2: int| #[trigger] replay(log).locks.dom().contains(k2) ==> replay(l).locks.dom().contains(k2) && replay(l).locks[k2] == replay(log).locks[k2]
     }),
     decreases j,
 {

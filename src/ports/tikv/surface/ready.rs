@@ -55,6 +55,8 @@ pub open spec fn cmd_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Com
         Command::Cleanup(c) => cleanup_ready(cfg, 0, log, c) && abort_evidence(cfg, log, env, c),
         Command::CheckSecondaryLocks(c) => csl_ready(cfg, 0, log, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, 0, c), // [T4c-H3f] no evidence
+        // [T4c-H3j] the acquire: its request contract and P-1 at the history, the transaction begun
+        Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::drivers::acq_ready(cfg, 0, log, c) && begun(env, c.start_ts.0 as int),
         Command::Rollback(c) => rollback_ready(cfg, 0, log, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_ready_log(cfg, 0, log, env, c),
         Command::ResolveLockLite(c) => lite_ready(cfg, 0, log, env, c),
@@ -72,6 +74,7 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
         Command::Cleanup(c) => seq![c.key],
         Command::CheckSecondaryLocks(c) => c.keys@, // [T3b-3]
         Command::PessimisticRollback(c) => c.keys@, // [T4c-H3f] (`gen_lock!(keys: multiple)`)
+        Command::AcquirePessimisticLock(c) => Seq::new(c.keys@.len(), |j: int| c.keys@[j].0), // [T4c-H3j] (`gen_lock!(keys: multiple(|x| &x.0))`)
         Command::Rollback(c) => c.keys@,
         Command::CheckTxnStatus(c) => seq![c.primary_key],
         Command::ResolveLockLite(c) => c.resolve_keys@,
@@ -181,6 +184,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
         Command::Cleanup(c) => t == c.start_ts.0 as int,
         Command::CheckSecondaryLocks(c) => t == c.start_ts.0 as int, // [T3b-3]
         Command::PessimisticRollback(c) => t == c.start_ts.0 as int, // [T4c-H3f]
+        Command::AcquirePessimisticLock(c) => t == c.start_ts.0 as int, // [T4c-H3j]
         Command::Rollback(c) => t == c.start_ts.0 as int,
         Command::CheckTxnStatus(c) => t == c.lock_ts.0 as int,
         Command::ResolveLockLite(c) => t == c.start_ts.0 as int,
@@ -457,6 +461,18 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
         },
         Command::CheckSecondaryLocks(c) => { // [T3b-3]
             assert(csl_ready(cfg, 0, log1, c));
+        },
+        // [T4c-H3j] P-1 kept: the effect acts for another transaction (the transaction frame, `txn_kept`)
+        Command::AcquirePessimisticLock(c) => {
+            let t = c.start_ts.0 as int;
+            assert(cmd_has_txn(x, t));
+            assert(!cmd_has_txn(e, t));
+            assert(txn_kept(s0, s1, t));
+            assert forall|j: int| 0 <= j < c.keys@.len() implies crate::ports::tikv::surface::couple::acquire_pending(cfg, s1, t, kid((#[trigger] c.keys@[j]).0.0@)) by {
+                assert(crate::ports::tikv::surface::couple::acquire_pending(cfg, s0, t, kid(c.keys@[j].0.0@)));
+            }
+            assert(crate::ports::tikv::surface::segments::acq_pending_keys(cfg, log1, c.keys@, t));
+            assert(crate::ports::tikv::surface::drivers::acq_ready(cfg, 0, log1, c));
         },
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;
@@ -757,6 +773,9 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
         Command::Cleanup(c) => cleanup_static(cfg, 0, c) && abort_evidence(cfg, log, env, c),
         Command::CheckSecondaryLocks(c) => csl_static(cfg, 0, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, 0, c), // [T4c-H3f] static: it reads no history
+        // [T4c-H3j] the acquire's static premises (P-1 is the readiness kept across the effects, `lemma_ready_kept`)
+        Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::segments::acq_static(cfg, 0, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts)
+            && begun(env, c.start_ts.0 as int),
         Command::Rollback(c) => rollback_static(cfg, 0, c) && abort_evidence_keys(cfg, log, env, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, 0, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, 0, log, env, c),

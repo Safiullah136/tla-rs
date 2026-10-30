@@ -1292,7 +1292,7 @@ pub proof fn ghost_exec_facts(tracked inv: &SchedInv, tracked slot_half: &GhostV
             &&& c.task is None && c.owned && c.cb_some && c.lock.wf()
             &&& c.lock.owned_count == c.lock.hashes().len() && c.toks.dom() == hash_set(c.lock.owned())
             &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), c.lock)
-            &&& cmd_stable(st_half@.cfg, st_half@.log, st_half@.env, t.spec_cmd())
+            &&& super::sched_store::fine_stable(st_half@.cfg, st_half@.log, st_half@.env, t.spec_cmd()) // [T4c-H3j]
         }),
         super::sched_store::st_run_ok(st_half@), st_half@.toks_id == inv.constant().tok_id,
     opens_invariants [ inv.namespace() ]
@@ -1322,7 +1322,7 @@ pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostV
     -> (tracked arr: GhostIPointsTo<nat, Command>)
     requires
         st_half.id() == inv.constant().st_id,
-        cmd_stable(st_half@.cfg, st_half@.log, st_half@.env, cmd),
+        super::sched_store::fine_stable(st_half@.cfg, st_half@.log, st_half@.env, cmd), // [T4c-H3j]
     ensures arr.id() == inv.constant().arr_id, arr.value() == cmd,
     opens_invariants [ inv.namespace() ]
 {

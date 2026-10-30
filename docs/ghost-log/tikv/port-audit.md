@@ -2091,7 +2091,7 @@ Verification: the two module groups 623/0 and 840/0.
 Port code unchanged. The concurrent host's effect frame (`log_frame`) gains the transaction frame: a transaction the
 effect does not act for (`!cmd_has_txn`) keeps its status and its records — no commit, no abort and no installed
 record of it appears (`txn_kept`). It is what keeps P-1 (`acquire_pending`) across the other live commands' effects (the
-live commands are transaction-disjoint), for the acquire's admission to the concurrent host.
+live commands are transaction-disjoint), for the acquire's admission to the scheduler's sequential host (`Host`, §4.102).
 
 Each effect arm discharges it from its segment lemmas' frames through `lemma_txn_kept_of`, explicitly (the effect
 lemma's context is large: two arms that first carried the facts implicitly lost them when others were added).
@@ -2107,3 +2107,30 @@ already; the segment lemmas of the others gained a per-transaction frame:
 - the one-phase write: `cinv_frame` (the commit stage) gains "the commits install `t`'s records alone", and
   `onepc_end_frame` the three frames (the prewrites leave the status and the records, the decision commits `t`).
 Verification: the two module groups 623/0 and 841/0.
+
+### 4.102 [T4c-H3j] The acquire in the scheduler's sequential host (2026-10-30)
+
+Port code unchanged. The scheduler's sequential host (`Host`: its steps one at a time, several commands in flight with
+their keys latched, the live commands acting for distinct transactions, `host_inv`) admits `AcquirePessimisticLock`:
+its readiness is the driver's (`acq_ready`: the request contract and P-1 at the history) with the transaction begun, its stable
+part the static premises (`acq_static`) and `begun`; its keys the requested ones; its gate and certificate the
+command's (`acq_gate`, the chain `acq_chain` or an empty batch); the dispatch calls the verified `process_write`.
+
+- P-1 survives the other live commands' effects through the transaction frame of §4.101 (`lemma_ready_kept`: the
+  effect acts for another transaction, so `txn_kept`), and reaches the certificate through `run_effect`, which gains
+  the premise "an acquire is ready at the current history" (`host_inv` gives it). No code check gives P-1
+  (findings T-3), so it cannot be derived from the snapshot like the freshness facts.
+- The certificate (`lemma_effect_certify`): an empty batch (a lock met, an error turned into a result) leaves the
+  history; otherwise the chain is re-read at the current view (`lemma_acq_chain_stable_same`: every key held), folded
+  (`lemma_acq_segments`), composed (`lemma_acq_log_composed`), and its writes are the held keys' (`lemma_acq_chain_held`;
+  `held` admits a pessimistic lock's CF_LOCK put). The frame: no commit, abort or record (`txn_kept`), the freshness
+  facts untouched, and `mins_shrink` — `lemma_acq_segments` now states that an existing lock keeps its owner (a fresh
+  lock lands on a free key, a re-lock is the owner's), and a minimum is a lock's (`store_facts`).
+- `acq_premises` is split into `acq_static` (what the stable readiness keeps) and `acq_pending_keys` (P-1).
+- The concurrent host (`CHost`) admits no acquire: its fine invariant keeps the stable part of readiness for any mix
+  of transactions in flight (a resolver's status check may roll the transaction back while its acquire waits), which
+  P-1 is not. `fine_stable` (the stable readiness and not an acquire) replaces `cmd_stable` in its store invariant
+  (`store_ok`), its arrival (`env_arrive`, `ghost_store_arrive`) and its execution facts (`ghost_exec_facts`,
+  `agree_c`). A host-contract row records it.
+Verification: `effects` 7/0, `ready` + `sched_store` + `sched_ghost` 55/0, `scheduler` 109/0, the three new segment
+lemmas 1/0 each; the two module groups 623/0 and 843/0.

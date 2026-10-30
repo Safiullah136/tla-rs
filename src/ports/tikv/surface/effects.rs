@@ -165,6 +165,7 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::Cleanup(c) => cleanup_gate(c.key, c.start_ts, v),
         Command::CheckSecondaryLocks(c) => csl_gate(c.keys@, c.start_ts, v), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_gate(c.keys@, v) && c.scan_key is None, // [T4c-H3f]
+        Command::AcquirePessimisticLock(c) => crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_gate(c.keys@, c.start_ts, c.for_update_ts, v), // [T4c-H3j]
         Command::Rollback(c) => rollback_gate(c.keys@, c.start_ts, v),
         Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, c.force_sync_commit, v),
         Command::ResolveLockLite(c) => lite_gate(c.resolve_keys@, c.start_ts, c.commit_ts, v),
@@ -224,6 +225,16 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
                 #[trigger] rollback_chain(v0, c.keys@, c.start_ts, states, outs) && wr.to_be_write.modifies@ == states.last().modifies@
             &&& wr.pr == ProcessResult::Res
             &&& wr.new_acquired_locks@.len() == 0
+        },
+        // [T4c-H3j] an empty batch (a lock met) or the chain of every key's acquire; no status learnt
+        Command::AcquirePessimisticLock(c) => {
+            &&& wr.to_be_write.modifies@.len() == 0
+                || exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(crate::ports::tikv::storage::PessimisticLockKeyResult, OldValue)>>|
+                    #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v0, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts, c.min_commit_ts,
+                        c.allow_lock_with_conflict, states, outs)
+                    && wr.to_be_write.modifies@ == states.last()
+            &&& wr.pr is PessimisticLockRes
+            &&& wr.known_txn_status@.len() == 0
         },
         // [T4c-H3f] the chain of the keys' pessimistic rollbacks; no status learnt
         Command::PessimisticRollback(c) => {
@@ -453,8 +464,12 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
         // the kinds the host does not admit (`cmd_gate` is false of them): unreachable
         Command::PrewritePessimistic(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::ResolveLockReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
-        // [T4b] the pessimistic commands: ported, not yet admitted by the host (T4c)
-        Command::AcquirePessimisticLock(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        // [T4b] the pessimistic commands; [T4c-H3f] [T4c-H3j] admitted (`CHost` admits no acquire, `fine_stable`)
+        Command::AcquirePessimisticLock(c) => { // [T4c-H3j]
+            let rc = <crate::ports::tikv::storage::txn::commands::AcquirePessimisticLock as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
         Command::PessimisticRollback(c) => { // [T4c-H3f]
             let rc = <crate::ports::tikv::storage::txn::commands::PessimisticRollback as WriteCommand<S, L>>::process_write(c, snap, ctx);
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
@@ -487,6 +502,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
         cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr)
             && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
+        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, cmd), // [T4c-H3j] P-1 at the history the effect extends
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -547,6 +563,58 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
             assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
             (log1, sch1)
+        },
+        Command::AcquirePessimisticLock(c) => { // [T4c-H3j]
+            let ks = c.keys@;
+            let ts = c.start_ts;
+            let pr = c.primary@;
+            let ttl = c.lock_ttl;
+            let fut = c.for_update_ts;
+            let mts = c.min_commit_ts;
+            let allow = c.allow_lock_with_conflict;
+            assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0.0@) && dom.contains(key_hash(ks[j].0.0@)) by {
+                assert(cmd_keys(cmdg)[j] == ks[j].0);
+            }
+            assert(cmd_ready(cfg, h, env, cmdg));
+            if wr.to_be_write.modifies@.len() == 0 {
+                assert(wr.to_be_write.modifies@ =~= Seq::<Modify>::empty());
+                assert(view_after(vn, wr.to_be_write.modifies@) == vn);
+                assert forall|n: int| 0 <= n < wr.to_be_write.modifies@.len() implies crate::ports::tikv::surface::couple::held(#[trigger] wr.to_be_write.modifies@[n], dom) by {}
+                assert(crate::ports::tikv::surface::couple::mins_shrink(replay(h), replay(h)));
+                lemma_mins_frame_of_shrink(replay(h), replay(h), cmdg);
+                lemma_txn_kept_of(replay(h), replay(h), cmdg);
+                assert(log_frame(replay(h), replay(h), cmdg));
+                (h, sch)
+            } else {
+                let (sA, oA) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(crate::ports::tikv::storage::PessimisticLockKeyResult, OldValue)>>|
+                    #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v0, ks, ts, pr, ttl, fut, mts, allow, states, outs)
+                    && wr.to_be_write.modifies@ == states.last();
+                let nk = ks.len() as int;
+                let log1 = crate::ports::tikv::surface::segments::acq_log(cfg, h, ks, ts.0 as int, sA, nk);
+                let sch1 = crate::ports::tikv::surface::segments::acq_sched(sch, sA, nk);
+                crate::ports::tikv::surface::segments::lemma_acq_chain_stable_same(v0, vn, ks, ts, pr, ttl, fut, mts, allow, sA, oA);
+                crate::ports::tikv::surface::segments::lemma_acq_segments(cfg, 0, h, vn, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
+                crate::ports::tikv::surface::compose_bridge::lemma_acq_log_composed(cfg, h, env, sch, vn, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
+                assert(sA.last() == sA[nk]);
+                crate::ports::tikv::surface::segments::lemma_acq_chain_held(vn, ks, ts, pr, ttl, fut, mts, allow, sA, oA, dom, nk);
+                // the frame: the locks, their minima, the pessimistic marks and the conflict points alone
+                let s0 = replay(h);
+                let s1 = replay(log1);
+                assert forall|k2: int, c2: int| !eff_ex_at(cmdg, c2) && #[trigger] fresh_at(s0, k2, c2) implies fresh_at(s1, k2, c2) by {}
+                assert forall|k2: int, t2: int| !eff_ex_start(cmdg, t2) && #[trigger] fresh_start(s0, k2, t2) implies fresh_start(s1, k2, t2) by {}
+                assert(crate::ports::tikv::surface::couple::mins_shrink(s0, s1)) by {
+                    assert forall|k2: int| #[trigger] s1.mins.dom().contains(k2) && s1.locks.dom().contains(k2) implies
+                        s0.mins.dom().contains(k2) && s0.locks.dom().contains(k2) && s1.locks[k2] == s0.locks[k2] by {
+                        assert(s0.mins.dom().contains(k2));
+                        assert(s0.locks.dom().contains(k2)); // a minimum is a lock's (`store_facts`)
+                    }
+                }
+                lemma_mins_frame_of_shrink(s0, s1, cmdg);
+                lemma_txn_kept_of(s0, s1, cmdg);
+                assert(log_frame(s0, s1, cmdg));
+                lemma_prims_kept(cfg, s0, s1, cmdg); // [1PC-4c]
+                (log1, sch1)
+            }
         },
         Command::PessimisticRollback(c) => { // [T4c-H3f]
             let ks = c.keys@;
@@ -1064,6 +1132,8 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
         keys_carried(cmd, snap.mvcc_view(), vn, dom),
         ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
+        // [T4c-H3j] an acquire's P-1 at the current history (`Host`'s readiness: no code check gives it, findings T-3)
+        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, cmd),
     ensures r is Ok ==> effect_ok(cfg, h, vn, env, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
 {
     let ghost v0 = snap.mvcc_view();

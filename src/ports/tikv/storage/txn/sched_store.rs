@@ -81,12 +81,22 @@ pub ghost struct StoreView {
     pub arr: IMap<nat, Command>,
 }
 
+/// [T4c-H3j] What the concurrent host (`CHost`) admits: the stable part of a command's readiness, and no acquire. An
+/// acquire's P-1 (`acquire_pending`: its transaction pending at the store) reads the history and is not kept here — two
+/// commands of one transaction may be in flight together (a resolver's status check rolling the transaction back), and
+/// TiKV's acquire checks neither clause (findings T-3). The sequential host (`Host`) keeps it: its live commands act
+/// for distinct transactions (`lemma_ready_kept`).
+pub open spec fn fine_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Command) -> bool {
+    &&& cmd_stable(cfg, log, env, cmd)
+    &&& !(cmd is AcquirePessimisticLock)
+}
+
 /// The store layer of the fine invariant: the run is a behaviour of the spec; the latches' tokens are the store's;
 /// every live command and every pending arrival has the stable part of its readiness at the store.
 pub open spec fn store_ok(tok_id: Loc, v: SchedView, sv: StoreView) -> bool {
     &&& st_run_ok(sv.st) && sv.st.toks_id == tok_id
-    &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> cmd_stable(sv.st.cfg, sv.st.log, sv.st.env, live_cmd(v, c).unwrap())
-    &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> cmd_stable(sv.st.cfg, sv.st.log, sv.st.env, sv.arr[a])
+    &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> fine_stable(sv.st.cfg, sv.st.log, sv.st.env, live_cmd(v, c).unwrap())
+    &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> fine_stable(sv.st.cfg, sv.st.log, sv.st.env, sv.arr[a])
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -121,7 +131,7 @@ pub proof fn lemma_store_ok_arrive(tok_id: Loc, v: SchedView, sv0: StoreView, sv
     requires
         store_ok(tok_id, v, sv0),
         !sv0.arr.dom().contains(a),
-        cmd_stable(sv0.st.cfg, sv0.st.log, sv0.st.env, cmd),
+        fine_stable(sv0.st.cfg, sv0.st.log, sv0.st.env, cmd), // [T4c-H3j]
         sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), st: sv0.st }),
     ensures store_ok(tok_id, v, sv1),
 {
@@ -317,6 +327,7 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>
             if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }
         }
         Command::CheckSecondaryLocks(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T3b-3]
+        Command::AcquirePessimisticLock(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T4c-H3j]
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;
             if begun(env0, t) { assert(begun(env1, t)); }

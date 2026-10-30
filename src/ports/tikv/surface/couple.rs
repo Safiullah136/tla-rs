@@ -348,6 +348,7 @@ pub open spec fn held(m: Modify, dom: ISet<u64>) -> bool {
     match m {
         Modify::Put(cf, k, _) => dom.contains(if cf@ == CF_LOCK@ { key_hash(k.0@) } else { key_hash(user_of(k.0@)) }),
         Modify::Delete(cf, k) => dom.contains(if cf@ == CF_LOCK@ { key_hash(k.0@) } else { key_hash(user_of(k.0@)) }),
+        Modify::PessimisticLock(k, _) => dom.contains(key_hash(k.0@)), // [T4c-H3j] a CF_LOCK put of the key (the engine's)
         _ => false,
     }
 }

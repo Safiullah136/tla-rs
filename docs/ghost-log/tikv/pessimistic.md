@@ -240,8 +240,8 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   the P-1 premise, §4.97). H-3g (the pessimistic prewrite command verified,
   §4.98; in the sequential host, §4.99). H-3h (the
   pessimistic ticket issue, §4.100). H-3i (the transaction frame on
-  the concurrent host's effects, §4.101). Remaining: the acquire and the pessimistic prewrite in the concurrent host,
-  harness scenarios.
+  the concurrent host's effects, §4.101). H-3j (the acquire in the scheduler's sequential host `Host`; the concurrent host
+  `CHost` admits none, §4.102). Remaining: the pessimistic prewrite in `Host`, harness scenarios.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the

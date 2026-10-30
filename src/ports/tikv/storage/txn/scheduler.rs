@@ -4864,7 +4864,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 &&& lock@.wf() && lock@.owned_count == lock@.hashes().len() && toks.dom() == hash_set(lock@.owned())
                 &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), lock@)
                 &&& forall|h: u64| toks.dom().contains(h) ==> #[trigger] toks[h] == slice_of(e.view(), h)
-                &&& cmd_stable(e.cfg(), e.log(), e.env(), t.spec_cmd())
+                &&& super::sched_store::fine_stable(e.cfg(), e.log(), e.env(), t.spec_cmd()) // [T4c-H3j] no acquire
             }),
             st_run_ok(st_half@), e.toks_id() == self.k().tok_id,
     {
@@ -5033,11 +5033,12 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
 
     /// A request is delivered: the stable part of its readiness holds at the store (its static premises and its
     /// evidence; the freshness is the effect's to check). Its arrival token out. [T2-4e] No premise about the other
-    /// commands' transactions: two commands of one transaction may be in flight together.
+    /// commands' transactions: two commands of one transaction may be in flight together. [T4c-H3j] No acquire (its P-1
+    /// is not kept here: `fine_stable`).
     pub(crate) fn env_arrive(&self, cell: &mut ECell<E>, Ghost(cmd): Ghost<Command>) -> (r: Tracked<GhostIPointsTo<nat, Command>>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
-            cmd_stable(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), cmd),
+            super::sched_store::fine_stable(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), cmd), // [T4c-H3j]
         ensures
             self.e.pred().inv(*cell), cell.e == old(cell).e, cell.st_half == old(cell).st_half,
             r@.id() == self.k().arr_id, r@.value() == cmd,
@@ -5415,6 +5416,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         crate::ports::tikv::surface::effects::premise_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); // [1PC-4c]
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
+                    assert(!(cmdg is AcquirePessimisticLock)); // [T4c-H3j] the concurrent host admits no acquire (`fine_stable`)
                     let p = lemma_effect_certify(cfg, h, vn, env0, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;
