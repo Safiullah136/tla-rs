@@ -11,7 +11,8 @@ use crate::protocol::Raft::ghost_log_compose::{cluster_c, node_cert};
 use crate::protocol::Raft::ghost_log::{Entry as GEntry, boundaries, group_trigger, replay};
 use crate::protocol::Raft::ghost_log_compose::{certs_ok, sched_ok, causal, ds_at, ds_step, ds_props, lemma_ds_at_props, count,
     seg_lo, seg_hi, seg_pre, seg_post, seg_trig, seg_recv, seg_pkt, seg_label, spontaneous, nsegs, theorem_compose_safety,
-    lemma_boundaries_adjacent, lemma_count_scheduled, lemma_ready_reads_monotone};
+    lemma_boundaries_adjacent, lemma_count_scheduled, lemma_ready_reads_monotone, theorem_run_safety, raft_cfg};
+use crate::protocol::Raft::ghost_log::RaftP;
 use crate::protocol::Raft::refinement_proof::state_machine::{RaftDistributedState, LReadyRead, ready_of, ready_read_of};
 use crate::protocol::Raft::refinement_proof::read_invariants::{ReadyReadsOk, ReadRespsOk, ReadsWellFormed, pending_read_ok, ReadInvariants};
 use crate::protocol::Raft::refinement_proof::log_invariants::LogInvariants;
@@ -194,6 +195,28 @@ pub proof fn theorem_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>,
     assert(ds_at(logs, n, cfg0, sched, k).ready_reads.contains(e));
     lemma_reads_at(logs, n, cfg0, sched, k);
     assert(e.snap <= e.index);
+}
+
+/// [A18-3] The read-output theorem for every run: in a run that meets the per-packet contracts
+/// (`ghost_log_run::run_ok`), a read answer node `i` hands out was committed anywhere when the read was
+/// requested. The schedule is the run theorem's, and the read is in the model's ready reads at its end.
+pub proof fn theorem_run_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>, stamp: Seq<Seq<int>>, i: int, k0: int, ctx: int, index: int) -> (sched: Seq<int>)
+    requires
+        certs_ok(logs, n, cfg0),
+        crate::protocol::ghost_log_run::run_ok::<RaftP>(raft_cfg(n, cfg0), logs, stamp),
+        0 <= i < n,
+        0 <= k0 < nsegs(logs[i]),
+        read_out_at(logs[i], k0, ctx, index),
+    ensures
+        sched_ok(logs, n, cfg0, sched),
+        causal(logs, n, cfg0, sched),
+        exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, sched.len() as int).ready_reads.contains(e)
+            && e.ctx == ctx && e.index == index && e.snap <= e.index,
+{
+    let sched = theorem_run_safety(logs, n, cfg0, stamp);
+    assert(count(sched, i, sched.len() as int) == nsegs(logs[i]));
+    theorem_read_output(logs, n, cfg0, sched, sched.len() as int, i, k0, ctx, index);
+    sched
 }
 
 } // verus!
