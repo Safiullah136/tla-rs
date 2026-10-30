@@ -23,6 +23,7 @@ pub mod ghost_log_local; // [A14 T1] a protocol's log-shape conditions (wf, rout
 pub mod ghost_log_node; // [A14 T1] the ghost operations over a node that keeps a log
 pub mod ghost_log_segs; // [A14 T1] the segment-list encoding (libp2p-kad's), and its flattening to the entry stream
 pub mod ghost_log_compose; // [A14 T6] the composition theorem for any protocol (Raft and Kademlia are its instances)
+pub mod ghost_log_run; // [A18-1] the run theorem: a run meeting the per-packet contracts has a schedule the composition accepts
 pub mod ghost_log_bind; // [B] the output binding: an emitted output is witnessed by a record of the log (kad's queue, Timely's sends projection)
 pub mod ghost_log_defer; // [X] deferred segments: an effect logged after the segments it preceded, when it commutes with them (kad's table maintenance)
 pub mod ghost_log_tickets; // [T] tickets: one action per Close over interleaved records (the single-action-close experiment, generic)
