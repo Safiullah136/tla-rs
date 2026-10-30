@@ -885,6 +885,52 @@ pub open spec fn pp_premises(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, 
             ==> lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) <= cfg.c[t].initial_floor)
 }
 
+/// [T4c-H3k] `pp_premises` but the floor at the view: what a pessimistic prewrite's readiness keeps (no view).
+pub open spec fn pp_static_m(cfg: TCfg, i: int, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    min_commit_ts: TimeStamp, fut: TimeStamp) -> bool
+{
+    let t = start_ts.0 as int;
+    &&& muts_hosted(cfg, i, ms, t) && tx_known(cfg, t) && cfg.pessimistic.contains(t)
+    &&& start_ts.0 > 0 && ttl < TTL_BOUND && fut.0 >= start_ts.0
+    &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
+    &&& kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[t].primary
+    &&& forall|j: int| 0 <= j < ms.len() ==> cfg.c[t].lockable.contains(kid((#[trigger] ms[j]).spec_key().0@))
+}
+
+/// [T4c-H3k] `pp_premises`' floor at the view, named by the request alone (its primary, its floor): the transaction's
+/// pessimistic lock at a secondary carries a floor at most the request's (the client contract, host-contract.md).
+pub open spec fn pp_floor(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, min_commit_ts: TimeStamp) -> bool {
+    forall|j: int| 0 <= j < ms.len() ==>
+        (lock_at(v, (#[trigger] ms[j]).spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, ms[j].spec_key().0@).unwrap())
+            && lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts && kid(ms[j].spec_key().0@) != kid(crate::ports::tikv::surface::codec::enc_key(primary))
+            ==> lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) <= floor_of(start_ts, min_commit_ts))
+}
+
+/// [T4c-H3k] The two parts make the driver's premises.
+pub proof fn lemma_pp_premises_of(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    min_commit_ts: TimeStamp, fut: TimeStamp)
+    requires pp_static_m(cfg, i, ms, start_ts, primary, ttl, min_commit_ts, fut), pp_floor(v, ms, start_ts, primary, min_commit_ts),
+    ensures pp_premises(cfg, i, v, ms, start_ts, primary, ttl, min_commit_ts, fut),
+{
+    let t = start_ts.0 as int;
+    assert forall|j: int| 0 <= j < ms.len() implies cfg.c[t].lockable.contains(kid((#[trigger] ms[j]).spec_key().0@))
+        && (lock_at(v, ms[j].spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, ms[j].spec_key().0@).unwrap())
+            && lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts && kid(ms[j].spec_key().0@) != cfg.c[t].primary
+            ==> lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) <= cfg.c[t].initial_floor) by {}
+}
+
+/// [T4c-H3k] The floor premise at a view agreeing on the keys (`key_same`: the latches).
+pub proof fn lemma_pp_floor_same(v: MvccView, v2: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, min_commit_ts: TimeStamp)
+    requires
+        pp_floor(v, ms, start_ts, primary, min_commit_ts),
+        forall|j: int| 0 <= j < ms.len() ==> key_same(v, v2, (#[trigger] ms[j]).spec_key().0@),
+    ensures pp_floor(v2, ms, start_ts, primary, min_commit_ts),
+{
+    assert forall|j: int| 0 <= j < ms.len() implies #[trigger] lock_at(v2, ms[j].spec_key().0@) == lock_at(v, ms[j].spec_key().0@) by {
+        assert(key_same(v, v2, ms[j].spec_key().0@));
+    }
+}
+
 /// [T4c-H3g] The premises hold of the mutations in the order processed (an index permutation of the request's).
 pub proof fn lemma_pp_premises_perm(cfg: TCfg, i: int, v: MvccView, ns: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>,
     ms: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>, perm: Seq<int>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
@@ -979,6 +1025,8 @@ pub proof fn lemma_pp_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         &&& forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@)
         &&& replay(l) == (Proj { locks: replay(l).locks, lock_min: replay(l).lock_min, pess: replay(l).pess, cp: replay(l).cp,
             pushed: replay(l).pushed, ..replay(log) })
+        // [T4c-H3k] an existing lock keeps its owner (a conversion keeps the lock, an amend locks a free key)
+        &&& forall|k2: int| #[trigger] replay(log).locks.dom().contains(k2) ==> replay(l).locks.dom().contains(k2) && replay(l).locks[k2] == replay(log).locks[k2]
         // the log after the step's first segment, certified too (the composition admits the two in turn)
         &&& j >= 1 && pp_writes(states, j - 1) ==> log_inv(cfg, i, pp_mid(cfg, log, v, ms, start_ts.0 as int, states, j - 1))
             && fully_closed(pp_mid(cfg, log, v, ms, start_ts.0 as int, states, j - 1))
@@ -1446,6 +1494,79 @@ pub proof fn lemma_prewrite_chain_held(v: MvccView, ms: Seq<Mutation>, start_ts:
             || (r is Err && states[j] == states[j - 1]));
         if prewrite_writes(v, kb, m, start_ts, r) {
             lemma_lock_batch_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source, dom);
+        } else {
+            assert(states[j] == states[j - 1]);
+        }
+    }
+}
+
+/// [T4c-H3k] A pessimistic prewrite chain reads its keys only (the lock, the versions): it holds at any view agreeing
+/// with the snapshot's on them (`key_same`: the latches on the keys).
+pub proof fn lemma_prewrite_chain_pess_stable_same(v: MvccView, v2: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
+    requires
+        crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states, outs),
+        forall|j: int| 0 <= j < ms.len() ==> key_same(v, v2, (#[trigger] ms[j]).spec_key().0@),
+    ensures crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v2, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states, outs),
+{
+    assert forall|j: int| 0 <= j < ms.len() implies
+        (((#[trigger] outs[j]) is Ok && crate::ports::tikv::storage::txn::prewrite_step_pess(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl,
+            txn_size, min_commit_ts, txn_source, fut, states[j], states[j + 1], outs[j]))
+        || (outs[j] is Err && states[j + 1] == states[j])) by {
+        let kb = ms[j].spec_key().0@;
+        assert(key_same(v, v2, kb));
+        if outs[j] is Ok {
+            assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
+                fut, states[j], states[j + 1], outs[j]));
+            assert(lock_at(v2, kb) == lock_at(v, kb));
+            assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c) by {}
+        }
+    }
+}
+
+/// [T4c-H3k] A pessimistic lock batch for `kb` adds entries of `kb` alone (as `lemma_lock_batch_held`).
+pub proof fn lemma_lock_batch_p_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, value: Option<Value>, txn_size: u64, txn_source: u64, dom: ISet<u64>)
+    requires
+        crate::ports::tikv::storage::txn::lock_batch_p(old, new, kb, lock_type, primary, start_ts, value, txn_size, txn_source),
+        batch_held(old, dom), dom.contains(key_hash(kb)),
+    ensures batch_held(new, dom),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies held(#[trigger] new[j], dom) by {
+        if j < n { assert(new[j] == old[j]); }
+        else if long_value(value) {
+            if j == n { assert(held(new[n], dom)); } else { assert(held(new[n + 1], dom)); }
+        } else { assert(held(new[n], dom)); }
+    }
+}
+
+/// [T4c-H3k] A pessimistic prewrite chain's batch writes its keys' hashes alone: held when the command holds its keys'
+/// tokens.
+pub proof fn lemma_prewrite_chain_pess_held(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, dom: ISet<u64>, j: int)
+    requires
+        crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states, outs),
+        forall|j2: int| 0 <= j2 < ms.len() ==> dom.contains(key_hash((#[trigger] ms[j2]).spec_key().0@)),
+        0 <= j <= ms.len(),
+    ensures batch_held(states[j], dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].len() == 0);
+    } else {
+        lemma_prewrite_chain_pess_held(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states, outs, dom, j - 1);
+        let m = ms[j - 1];
+        let kb = m.spec_key().0@;
+        let r = outs[j - 1];
+        assert((r is Ok && crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts,
+            txn_source, fut, states[j - 1], states[j], r)) || (r is Err && states[j] == states[j - 1]));
+        if r is Ok && !(lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().lock_type != LockType::Pessimistic) {
+            lemma_lock_batch_p_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, txn_source, dom);
         } else {
             assert(states[j] == states[j - 1]);
         }

@@ -81,6 +81,8 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
         Command::ResolveLock(c) => Seq::new(c.key_locks@.len(), |j: int| c.key_locks@[j].0),
         // [T2-4g] a prewrite's mutations' keys (`gen_lock!(mutations: multiple(|x| x.key()))`)
         Command::Prewrite(c) => Seq::new(c.mutations@.len(), |j: int| c.mutations@[j].spec_key()),
+        // [T4c-H3k] (`gen_lock!(mutations: multiple(|(x, _)| x.key()))`)
+        Command::PrewritePessimistic(c) => Seq::new(c.mutations@.len(), |j: int| c.mutations@[j].0.spec_key()),
         _ => Seq::empty(),
     }
 }
@@ -91,6 +93,9 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
         Command::CheckTxnStatus(c) => check_view_ok(c, v),
         // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
         Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
+        // [T4c-H3k] the pessimistic prewrite's floor premise: the transaction's pessimistic locks at its secondaries carry
+        // a floor at most the request's (a client contract, like the drivers' `pp_premises`)
+        Command::PrewritePessimistic(c) => crate::ports::tikv::surface::segments::pp_floor(v, pp_muts(c), c.start_ts, c.primary@, c.min_commit_ts),
         _ => true,
     }
     &&& cmd_classic(cmd, v)
@@ -190,6 +195,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
         Command::ResolveLockLite(c) => t == c.start_ts.0 as int,
         Command::ResolveLock(c) => exists|j: int| 0 <= j < c.key_locks@.len() && (#[trigger] rl_txn(c.key_locks@, j)).0 as int == t,
         Command::Prewrite(c) => t == c.start_ts.0 as int, // [T2-4g]
+        Command::PrewritePessimistic(c) => t == c.start_ts.0 as int, // [T4c-H3k]
         _ => false,
     }
 }
@@ -782,10 +788,43 @@ pub open spec fn cmd_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, cmd: Co
         // [T2-4g]; [1PC-4c] or a one-phase request, its transaction not given up on (the store decides it)
         Command::Prewrite(c) => (prewrite_static(cfg, 0, c) || (prewrite_static_1pc(cfg, 0, c) && !replay(env).cancelled.contains(c.start_ts.0 as int)))
             && begun(env, c.start_ts.0 as int),
+        // [T4c-H3k] a pessimistic prewrite: its static premises (it reads no history), the transaction begun
+        Command::PrewritePessimistic(c) => pp_ready(cfg, 0, c) && begun(env, c.start_ts.0 as int),
         Command::ResolveLock(c) => resolve_static(cfg, 0, log, env, c) && c.scan_key is None
             && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,
     }
+}
+
+/// [T4c-H3k] The mutations of a pessimistic prewrite request.
+pub open spec fn pp_muts(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic) -> Seq<Mutation> {
+    Seq::new(c.mutations@.len(), |j: int| c.mutations@[j].0)
+}
+
+/// [T4c-H3k] The write context's facts the hosts run with.
+pub open spec fn noop_facts() -> crate::ports::tikv::storage::txn::commands::ContextFacts {
+    crate::ports::tikv::storage::txn::commands::ContextFacts { extra_op: crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp::Noop, async_apply_prewrite: false }
+}
+
+/// [T4c-H3k] A pessimistic prewrite's readiness — it reads no history: no `for_update_ts` constraint; the drivers'
+/// premises but the floor at the view (`pp_static_m`; the floor is the snapshot's, `cmd_view_ok`); and of the prewriter
+/// the request becomes (`matches_p`), the gate at every well-formed view (the gate reads the view's `view_ok` alone).
+pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic) -> bool {
+    &&& c.for_update_ts_constraints@.len() == 0
+    &&& crate::ports::tikv::surface::segments::pp_static_m(cfg, i, pp_muts(c), c.start_ts, c.primary@, c.lock_ttl, c.min_commit_ts, c.for_update_ts)
+    &&& forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>, v: MvccView| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && crate::ports::tikv::surface::views::view_ok(v) ==>
+        #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v, noop_facts())
+}
+
+/// [T4c-H3k] The prewriter a pessimistic request becomes has the request's mutations.
+pub proof fn lemma_pp_muts(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>)
+    requires crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw),
+    ensures muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@) == pp_muts(c),
+{
+    assert forall|j: int| 0 <= j < c.mutations@.len() implies #[trigger] muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@)[j] == pp_muts(c)[j] by {
+        assert(pw.mutations@[j] == (crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation { mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: None }));
+    }
+    assert(muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@) =~= pp_muts(c));
 }
 
 /// The abort kinds' readiness from the stable part: [T3b-5] the freshness for the start timestamp is read off the view

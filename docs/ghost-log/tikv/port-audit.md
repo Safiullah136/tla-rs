@@ -2134,3 +2134,27 @@ command's (`acq_gate`, the chain `acq_chain` or an empty batch); the dispatch ca
   `agree_c`). A host-contract row records it.
 Verification: `effects` 7/0, `ready` + `sched_store` + `sched_ghost` 55/0, `scheduler` 109/0, the three new segment
 lemmas 1/0 each; the two module groups 623/0 and 843/0.
+
+### 4.103 [T4c-H3k] The pessimistic prewrite in the concurrent host (2026-10-30)
+
+Port code unchanged. The concurrent host (`CHost`, which runs the prewrites: the sequential host `Host` admits none,
+`cmd_ready` has no prewrite arm) admits `PrewritePessimistic`. Its readiness reads no history (`pp_ready`: no
+`for_update_ts` constraint; the drivers' premises but the floor, `pp_static_m`; and the gate of the prewriter the
+request becomes at every well-formed view, as the gate reads the view's `view_ok` alone), so it is all stable
+(`cmd_stable`, with `begun`) and fits the concurrent host's fine invariant. Its keys are the mutations' (`gen_lock!`),
+its transaction the start's, its gate the command's (no constraint; the prewriter's gate) and its certificate the
+command's (`matches_p` and `prewriter_cert`); the dispatch calls the verified `process_write`.
+
+- The floor premise (`pp_floor`, the view clause of `pp_premises` named by the request alone) is `cmd_view_ok`'s:
+  read at the snapshot (the concurrent host's listed assumption, host-contract §3.y), turned into the gate there
+  (`lemma_cmd_gate`), carried by `exec_ok` to the effect, and moved to the current view by the latches
+  (`lemma_pp_floor_same`); `lemma_effect_certify` takes the gate of a pessimistic prewrite as a premise.
+- The certificate (`lemma_effect_certify`): an empty batch leaves the history; otherwise the pessimistic chain over the
+  mutations in the order processed is re-read at the current view (`lemma_prewrite_chain_pess_stable_same`), its
+  premises assembled (`lemma_pp_premises_of`, `lemma_pp_premises_perm`), folded (`lemma_pp_segments`), composed
+  (`lemma_pp_log_composed`) and held (`lemma_prewrite_chain_pess_held`, `lemma_lock_batch_p_held`). The frame as the
+  acquire's: `lemma_pp_segments` now states that an existing lock keeps its owner (a conversion keeps the lock, an
+  amend locks a free key), so `mins_shrink`; no commit, abort or record (`txn_kept`).
+- A negative control (an `assert(false)` after the chain's folding in the new arm) fails as it should.
+Verification: `effects` 7/0, `ready` + `sched_store` + `scheduler` 135/0, the six new or changed segment lemmas 1/0
+each; the two module groups 623/0 and 849/0; the audit surface matches its index (825 items).

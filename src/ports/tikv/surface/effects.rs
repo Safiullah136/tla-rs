@@ -67,6 +67,7 @@ use crate::ports::tikv::surface::ready::{mins_frame, lemma_mins_frame_of_shrink,
 use crate::ports::tikv::surface::ready::lemma_txn_kept_of; // [T4c-H3i]
 use crate::protocol::TiKV::model::Read;
 use crate::ports::tikv::storage::txn::commands::ContextFacts;
+use crate::ports::tikv::storage::txn::commands::prewrite::PrewriteKind; // [T4c-H3k] the kind's spec methods
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
 use crate::ports::tikv::surface::segments::{prewrite_log, lemma_prewrite_segments, lemma_prewrite_log_extends, lemma_prewrite_chain_stable_same, lemma_prewrite_chain_held, lemma_muts_optimistic, lemma_muts_hosted_perm};
 use crate::ports::tikv::surface::compose_bridge::{prewrite_sched, lemma_prewrite_log_composed};
@@ -172,6 +173,12 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::ResolveLock(c) => resolve_gate(c.key_locks@, c.txn_status@, v),
         // [T2-4g] the prewrite's gate, with the write context's facts the hosts use (`ExtraOp::Noop`; the gate reads nothing else of them)
         Command::Prewrite(c) => prewriter_gate(c.spec_prewriter(arbitrary()), v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }),
+        // [T4c-H3k] the pessimistic prewrite's: no constraint, the gate of the prewriter it becomes; and its floor premise at
+        // the view (`cmd_view_ok`'s, carried to the effect)
+        Command::PrewritePessimistic(c) => c.for_update_ts_constraints@.len() == 0
+            && (forall|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
+                prewriter_gate(pw, v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }))
+            && crate::ports::tikv::surface::segments::pp_floor(v, crate::ports::tikv::surface::ready::pp_muts(c), c.start_ts, c.primary@, c.min_commit_ts),
         _ => false,
     }
 }
@@ -226,6 +233,8 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
             &&& wr.pr == ProcessResult::Res
             &&& wr.new_acquired_locks@.len() == 0
         },
+        // [T4c-H3k] the prewriter's certificate, of the prewriter the request became
+        Command::PrewritePessimistic(c) => exists|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && prewriter_cert(pw, v0, Ok(wr)),
         // [T4c-H3j] an empty batch (a lock met) or the chain of every key's acquire; no status learnt
         Command::AcquirePessimisticLock(c) => {
             &&& wr.to_be_write.modifies@.len() == 0
@@ -403,6 +412,13 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
             // [T2-4g] the request's shape is the stable part's; the view is well formed
             assert(cmd_gate(cmdg, v0));
         },
+        Command::PrewritePessimistic(c) => { // [T4c-H3k] the gate from the stable part at the well-formed view; the floor from `cmd_view_ok`
+            assert forall|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) implies
+                prewriter_gate(pw, v0, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }) by {
+                assert(prewriter_gate(pw, v0, crate::ports::tikv::surface::ready::noop_facts()));
+            }
+            assert(cmd_gate(cmdg, v0));
+        },
         _ => {},
     }
 }
@@ -461,8 +477,18 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
             rc
         },
+        Command::PrewritePessimistic(c) => { // [T4c-H3k]
+            proof {
+                // the gate reads the context's extra-op only
+                assert forall|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) implies prewriter_gate(pw, v0, ctx.facts()) by {
+                    crate::ports::tikv::storage::txn::commands::prewrite::lemma_prewriter_gate_ctx(pw, v0, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }, ctx.facts());
+                }
+            }
+            let rc = <PrewritePessimistic as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
         // the kinds the host does not admit (`cmd_gate` is false of them): unreachable
-        Command::PrewritePessimistic(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         Command::ResolveLockReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
         // [T4b] the pessimistic commands; [T4c-H3f] [T4c-H3j] admitted (`CHost` admits no acquire, `fine_stable`)
         Command::AcquirePessimisticLock(c) => { // [T4c-H3j]
@@ -503,6 +529,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
             && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
         cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, cmd), // [T4c-H3j] P-1 at the history the effect extends
+        cmd is PrewritePessimistic ==> cmd_gate(cmd, v0), // [T4c-H3k] the floor premise at the snapshot (the gate carries it)
     ensures effect_ok(cfg, h, vn, env, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -598,6 +625,80 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                 assert(sA.last() == sA[nk]);
                 crate::ports::tikv::surface::segments::lemma_acq_chain_held(vn, ks, ts, pr, ttl, fut, mts, allow, sA, oA, dom, nk);
                 // the frame: the locks, their minima, the pessimistic marks and the conflict points alone
+                let s0 = replay(h);
+                let s1 = replay(log1);
+                assert forall|k2: int, c2: int| !eff_ex_at(cmdg, c2) && #[trigger] fresh_at(s0, k2, c2) implies fresh_at(s1, k2, c2) by {}
+                assert forall|k2: int, t2: int| !eff_ex_start(cmdg, t2) && #[trigger] fresh_start(s0, k2, t2) implies fresh_start(s1, k2, t2) by {}
+                assert(crate::ports::tikv::surface::couple::mins_shrink(s0, s1)) by {
+                    assert forall|k2: int| #[trigger] s1.mins.dom().contains(k2) && s1.locks.dom().contains(k2) implies
+                        s0.mins.dom().contains(k2) && s0.locks.dom().contains(k2) && s1.locks[k2] == s0.locks[k2] by {
+                        assert(s0.mins.dom().contains(k2));
+                        assert(s0.locks.dom().contains(k2)); // a minimum is a lock's (`store_facts`)
+                    }
+                }
+                lemma_mins_frame_of_shrink(s0, s1, cmdg);
+                lemma_txn_kept_of(s0, s1, cmdg);
+                assert(log_frame(s0, s1, cmdg));
+                lemma_prims_kept(cfg, s0, s1, cmdg); // [1PC-4c]
+                (log1, sch1)
+            }
+        },
+        Command::PrewritePessimistic(c) => { // [T4c-H3k]
+            let cg = c;
+            let pw = choose|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(cg, pw) && prewriter_cert(pw, v0, Ok(wr));
+            crate::ports::tikv::surface::ready::lemma_pp_muts(cg, pw);
+            let ms0 = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@);
+            assert forall|j: int| 0 <= j < ms0.len() implies key_same(v0, vn, (#[trigger] ms0[j]).spec_key().0@) && dom.contains(key_hash(ms0[j].spec_key().0@)) by {
+                assert(cmd_keys(cmdg)[j] == cg.mutations@[j].0.spec_key());
+                assert(ms0[j] == crate::ports::tikv::surface::ready::pp_muts(cg)[j]);
+            }
+            if wr.to_be_write.modifies@.len() == 0 {
+                assert(wr.to_be_write.modifies@ =~= Seq::<Modify>::empty());
+                assert(view_after(vn, wr.to_be_write.modifies@) == vn);
+                assert forall|n: int| 0 <= n < wr.to_be_write.modifies@.len() implies crate::ports::tikv::surface::couple::held(#[trigger] wr.to_be_write.modifies@[n], dom) by {}
+                assert(crate::ports::tikv::surface::couple::mins_shrink(replay(h), replay(h)));
+                lemma_mins_frame_of_shrink(replay(h), replay(h), cmdg);
+                lemma_txn_kept_of(replay(h), replay(h), cmdg);
+                assert(log_frame(replay(h), replay(h), cmdg));
+                (h, sch)
+            } else {
+                // the pessimistic chain (the prewriter is a pessimistic two-phase one: no other disjunct applies)
+                assert(prewriter_gate(pw, v0, crate::ports::tikv::surface::ready::noop_facts()));
+                assert(!pw.kind.optimistic() && !pw.try_one_pc && pw.secondary_keys is None);
+                assert(pw.kind.pess_fut() == cg.for_update_ts);
+                let (ms, sP, oP) = choose|ms: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                    #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v0, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size,
+                        pw.min_commit_ts, pw.ctx.txn_source, pw.kind.pess_fut(), states, outs)
+                    && ms.to_multiset() == pw.mutations@.to_multiset()
+                    && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+                    && wr.to_be_write.modifies@ == states.last();
+                let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
+                let mts = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms);
+                let np = ms.len() as int;
+                let ts = cg.start_ts;
+                let pr = cg.primary@;
+                let ttl = cg.lock_ttl;
+                let mct = cg.min_commit_ts;
+                let fut = cg.for_update_ts;
+                let tsz = cg.txn_size;
+                let src = pw.ctx.txn_source;
+                // the floor at the snapshot (the gate), at the current view (the keys held); the premises in the order processed
+                crate::ports::tikv::surface::segments::lemma_pp_floor_same(v0, vn, ms0, ts, pr, mct);
+                crate::ports::tikv::surface::segments::lemma_pp_premises_of(cfg, 0, vn, ms0, ts, pr, ttl, mct, fut);
+                crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, vn, pw.mutations@, ms, perm, ts, pr, ttl, mct, fut);
+                // the chain at the current view, its keys held
+                assert forall|j: int| 0 <= j < mts.len() implies key_same(v0, vn, (#[trigger] mts[j]).spec_key().0@) && dom.contains(key_hash(mts[j].spec_key().0@)) by {
+                    assert(ms[j] == pw.mutations@[perm[j]]);
+                    assert(mts[j] == ms0[perm[j]]);
+                }
+                crate::ports::tikv::surface::segments::lemma_prewrite_chain_pess_stable_same(v0, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sP, oP);
+                let log1 = crate::ports::tikv::surface::segments::pp_log(cfg, h, vn, mts, ts.0 as int, sP, np);
+                let sch1 = crate::ports::tikv::surface::segments::pp_sched(sch, cfg, vn, mts, sP, np);
+                crate::ports::tikv::surface::segments::lemma_pp_segments(cfg, 0, h, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sP, oP, np);
+                crate::ports::tikv::surface::compose_bridge::lemma_pp_log_composed(cfg, h, env, sch, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sP, oP, np);
+                assert(sP.last() == sP[np]);
+                crate::ports::tikv::surface::segments::lemma_prewrite_chain_pess_held(vn, mts, ts, pr, ttl, tsz, mct, src, fut, sP, oP, dom, np);
+                // the frame: the locks, their minima, the pessimistic marks, the conflict points and the pushed floors alone
                 let s0 = replay(h);
                 let s1 = replay(log1);
                 assert forall|k2: int, c2: int| !eff_ex_at(cmdg, c2) && #[trigger] fresh_at(s0, k2, c2) implies fresh_at(s1, k2, c2) by {}

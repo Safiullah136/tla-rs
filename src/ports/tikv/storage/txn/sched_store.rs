@@ -328,6 +328,7 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, log: Seq<Entry>, env0: Seq<Entry>
         }
         Command::CheckSecondaryLocks(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T3b-3]
         Command::AcquirePessimisticLock(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T4c-H3j]
+        Command::PrewritePessimistic(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T4c-H3k]
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;
             if begun(env0, t) { assert(begun(env1, t)); }
