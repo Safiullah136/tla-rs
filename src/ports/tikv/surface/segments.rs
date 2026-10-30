@@ -769,6 +769,275 @@ pub proof fn lemma_acq_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
     }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [T4c-H3g] The pessimistic prewrite command: its chain as segments
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4c-H3g] A pessimistic prewrite's batch: the lock record put (after the long value, if any), the write CF untouched.
+pub proof fn lemma_lock_batch_p_view(v0: MvccView, old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, value: Option<Value>, txn_size: u64, txn_source: u64)
+    requires crate::ports::tikv::storage::txn::lock_batch_p(old, new, kb, lock_type, primary, start_ts, value, txn_size, txn_source),
+    ensures
+        view_after(v0, new).lock == view_after(v0, old).lock.insert(kb, new[new.len() - 1]->Put_2@),
+        view_after(v0, new).write == view_after(v0, old).write,
+{
+    let n = old.len() as int;
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert(CF_DEFAULT@ != CF_WRITE@);
+    assert(CF_WRITE@ != CF_LOCK@);
+    if long_value(value) {
+        let m1 = new[n];
+        let m2 = new[n + 1];
+        assert(new.drop_last() =~= old.push(m1));
+        assert(old.push(m1).drop_last() =~= old);
+        assert(new.last() == m2);
+        assert(old.push(m1).last() == m1);
+        assert(view_after(v0, new) == apply_modify(view_after(v0, old.push(m1)), m2));
+        assert(view_after(v0, old.push(m1)) == apply_modify(view_after(v0, old), m1));
+    } else {
+        let m1 = new[n];
+        assert(new.drop_last() =~= old);
+        assert(new.last() == m1);
+        assert(view_after(v0, new) == apply_modify(view_after(v0, old), m1));
+    }
+}
+
+/// [T4c-H3g] The pessimistic prewrite's premises (`pp_ready`'s, as the fold reads them): the optimistic prewrite's request
+/// contract (`muts_hosted`, the floor, the primary, a TSO start, a bounded TTL) for a pessimistic transaction, on keys it
+/// may lock, at a `for_update_ts` at or above its start; and, at the view, a pessimistic lock of the transaction at a
+/// secondary carries a floor no higher than the transaction's (the client takes `for_update_ts + 1` for both its acquires
+/// and its prewrite, and prewrites at its latest `for_update_ts`).
+pub open spec fn pp_premises(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    min_commit_ts: TimeStamp, fut: TimeStamp) -> bool
+{
+    let t = start_ts.0 as int;
+    &&& muts_hosted(cfg, i, ms, t) && tx_known(cfg, t) && cfg.pessimistic.contains(t)
+    &&& start_ts.0 > 0 && ttl < TTL_BOUND && fut.0 >= start_ts.0
+    &&& floor_of(start_ts, min_commit_ts) == cfg.c[t].initial_floor
+    &&& kid(crate::ports::tikv::surface::codec::enc_key(primary)) == cfg.c[t].primary
+    &&& forall|j: int| 0 <= j < ms.len() ==> cfg.c[t].lockable.contains(kid((#[trigger] ms[j]).spec_key().0@))
+        && (lock_at(v, ms[j].spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, ms[j].spec_key().0@).unwrap())
+            && lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts && kid(ms[j].spec_key().0@) != cfg.c[t].primary
+            ==> lock_floor(lock_at(v, ms[j].spec_key().0@).unwrap()) <= cfg.c[t].initial_floor)
+}
+
+/// [T4c-H3g] The premises hold of the mutations in the order processed (an index permutation of the request's).
+pub proof fn lemma_pp_premises_perm(cfg: TCfg, i: int, v: MvccView, ns: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>,
+    ms: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>, perm: Seq<int>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    min_commit_ts: TimeStamp, fut: TimeStamp)
+    requires
+        permuted(ns, ms, perm),
+        pp_premises(cfg, i, v, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ns), start_ts, primary, ttl, min_commit_ts, fut),
+    ensures pp_premises(cfg, i, v, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), start_ts, primary, ttl, min_commit_ts, fut),
+{
+    let a = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ns);
+    let b = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms);
+    assert(permuted(a, b, perm)) by {
+        assert forall|j: int| 0 <= j < b.len() implies #[trigger] b[j] == a[perm[j]] by { assert(ms[j] == ns[perm[j]]); }
+    }
+    lemma_muts_hosted_perm(cfg, i, a, b, perm, start_ts.0 as int);
+    assert forall|j: int| 0 <= j < b.len() implies cfg.c[start_ts.0 as int].lockable.contains(kid((#[trigger] b[j]).spec_key().0@))
+        && (lock_at(v, b[j].spec_key().0@) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, b[j].spec_key().0@).unwrap())
+            && lock_at(v, b[j].spec_key().0@).unwrap().ts == start_ts && kid(b[j].spec_key().0@) != cfg.c[start_ts.0 as int].primary
+            ==> lock_floor(lock_at(v, b[j].spec_key().0@).unwrap()) <= cfg.c[start_ts.0 as int].initial_floor) by {
+        assert(b[j] == a[perm[j]]);
+    }
+}
+
+/// [T4c-H3g] The `j`-th mutation wrote its record.
+pub open spec fn pp_writes(states: Seq<Seq<Modify>>, j: int) -> bool { states[j + 1] != states[j] }
+
+/// [T4c-H3g] The record the `j`-th mutation wrote (the batch's last entry).
+pub open spec fn pp_bytes(states: Seq<Seq<Modify>>, j: int) -> Seq<u8> { states[j + 1].last()->Put_2@ }
+
+/// [T4c-H3g] The log after the first `j` mutations of a pessimistic prewrite: per record written, over the transaction's
+/// pessimistic lock the conversion's `PrewritePessimistic` (then, on a pushed primary, `PushMin`), over a free key the
+/// amend's `AcquirePessimistic` at the start then `PrewritePessimistic`.
+pub open spec fn pp_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, t: int, states: Seq<Seq<Modify>>, j: int) -> Seq<Entry>
+    decreases j,
+{
+    if j <= 0 { log } else {
+        let l = pp_log(cfg, log, v, ms, t, states, j - 1);
+        let k = kid(ms[j - 1].spec_key().0@);
+        if pp_writes(states, j - 1) {
+            if lock_at(v, ms[j - 1].spec_key().0@) is Some {
+                let l1 = action_seg(cfg, l, crate::ports::tikv::surface::couple::prewrite_pess_label(k, t));
+                let lk = lock_of(pp_bytes(states, j - 1)).unwrap();
+                if crate::ports::tikv::surface::couple::conv_pushed(cfg, lk) { action_seg(cfg, l1, crate::ports::tikv::surface::abort::push_label(t, lock_floor(lk))) } else { l1 }
+            } else {
+                action_seg(cfg, action_seg(cfg, l, crate::ports::tikv::surface::couple::acquire_label(k, t, t)), crate::ports::tikv::surface::couple::prewrite_pess_label(k, t))
+            }
+        } else { l }
+    }
+}
+
+/// [T4c-H3g] The log after the first segment of the `j`-th mutation's record (the conversion's `PrewritePessimistic`, the
+/// amend's `AcquirePessimistic`): what the composition admits before the second.
+pub open spec fn pp_mid(cfg: TCfg, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, t: int, states: Seq<Seq<Modify>>, j: int) -> Seq<Entry> {
+    let l = pp_log(cfg, log, v, ms, t, states, j);
+    let k = kid(ms[j].spec_key().0@);
+    if lock_at(v, ms[j].spec_key().0@) is Some { action_seg(cfg, l, crate::ports::tikv::surface::couple::prewrite_pess_label(k, t)) }
+    else { action_seg(cfg, l, crate::ports::tikv::surface::couple::acquire_label(k, t, t)) }
+}
+
+pub open spec fn pp_sched(sched: Seq<int>, cfg: TCfg, v: MvccView, ms: Seq<Mutation>, states: Seq<Seq<Modify>>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 { sched } else {
+        let sc = pp_sched(sched, cfg, v, ms, states, j - 1);
+        if pp_writes(states, j - 1) {
+            if lock_at(v, ms[j - 1].spec_key().0@) is Some && !crate::ports::tikv::surface::couple::conv_pushed(cfg, lock_of(pp_bytes(states, j - 1)).unwrap()) { sc.push(0) }
+            else { sc.push(0).push(0) }
+        } else { sc }
+    }
+}
+
+/// [T4c-H3g] The chain of a pessimistic prewrite, folded into the log mutation by mutation: each record written certifies
+/// as the conversion (`lemma_conversion_cert`) or the amend (`lemma_amend_cert`) at the running view; the log stays
+/// certified and coupled to the view after the batch so far; the remaining keys are untouched; the step writes the locks,
+/// their minima, the pessimistic marks, the conflict points and the pushes alone.
+pub proof fn lemma_pp_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
+    primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp,
+    states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts,
+            txn_source, fut, states, outs),
+        pp_premises(cfg, i, v, ms, start_ts, primary, ttl, min_commit_ts, fut),
+        0 <= j <= ms.len(),
+    ensures ({
+        let l = pp_log(cfg, log, v, ms, start_ts.0 as int, states, j);
+        &&& log_inv(cfg, i, l) && fully_closed(l) && extends(log, l)
+        &&& couple(cfg, i, view_after(v, states[j]), replay(l))
+        &&& view_ok(view_after(v, states[j]))
+        &&& store_facts(cfg, i, replay(l))
+        &&& forall|j2: int| j <= j2 < ms.len() ==> untouched(states[j], (#[trigger] ms[j2]).spec_key().0@)
+        &&& replay(l) == (Proj { locks: replay(l).locks, lock_min: replay(l).lock_min, pess: replay(l).pess, cp: replay(l).cp,
+            pushed: replay(l).pushed, ..replay(log) })
+        // the log after the step's first segment, certified too (the composition admits the two in turn)
+        &&& j >= 1 && pp_writes(states, j - 1) ==> log_inv(cfg, i, pp_mid(cfg, log, v, ms, start_ts.0 as int, states, j - 1))
+            && fully_closed(pp_mid(cfg, log, v, ms, start_ts.0 as int, states, j - 1))
+    }),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    if j == 0 {
+        assert(view_after(v, states[0]) == v);
+        lemma_extends_refl(log);
+        assert forall|j2: int| 0 <= j2 < ms.len() implies untouched(states[0], (#[trigger] ms[j2]).spec_key().0@) by {}
+    } else {
+        lemma_pp_segments(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states, outs, j - 1);
+        let l = pp_log(cfg, log, v, ms, t, states, j - 1);
+        let s = replay(l);
+        let old = states[j - 1];
+        let new = states[j];
+        let m = ms[j - 1];
+        let kb = m.spec_key().0@;
+        let k = kid(kb);
+        let vj = view_after(v, old);
+        let r = outs[j - 1];
+        assert((r is Ok && crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new, r))
+            || (r is Err && new == old));
+        assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k) && cfg.c[t].lockable.contains(k));
+        assert(untouched(old, kb));
+        lemma_untouched(v, old, kb);
+        if pp_writes(states, j - 1) {
+            assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new, r));
+            let lt = lock_type_of(m).unwrap();
+            assert(crate::ports::tikv::storage::txn::lock_batch_p(old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source));
+            let b = pp_bytes(states, j - 1);
+            assert(new[new.len() - 1] == new.last());
+            let lk = lock_of(b).unwrap();
+            assert(lk == crate::ports::tikv::storage::txn::batch_lock(old, new, m.spec_value()));
+            // the record: a pessimistic transaction's prewrite record the widened view admits, of the mutation's kind, naming
+            // the request's primary
+            assert(lk.ts == start_ts && lk.primary@ == primary && lk.lock_type == lt);
+            assert(is_data_lock(lk) <==> cfg.c[t].data_keys.contains(k));
+            crate::ports::tikv::surface::codec::axiom_enc_dec(primary);
+            if k == cfg.c[t].primary {
+                crate::ports::tikv::surface::codec::axiom_kid(kb);
+                crate::ports::tikv::surface::codec::axiom_kid(crate::ports::tikv::surface::codec::enc_key(primary));
+                assert(kb == crate::ports::tikv::surface::codec::enc_key(primary));
+            }
+            lemma_lock_batch_p_view(v, old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source);
+            let pv = crate::ports::tikv::surface::couple::prewrite_view(vj, kb, b);
+            assert(view_after(v, new).lock == pv.lock);
+            assert(view_after(v, new).write == pv.write);
+            assert forall|j2: int| j <= j2 < ms.len() implies untouched(new, (#[trigger] ms[j2]).spec_key().0@) by {
+                assert(ms[j2].spec_key().0@ != kb);
+                crate::ports::tikv::storage::txn::commands::prewrite::lemma_lock_batch_p_keeps_untouched(old, new, kb, lt, primary, start_ts,
+                    m.spec_value(), txn_size, txn_source, ms[j2].spec_key().0@);
+            }
+            if lock_at(v, kb) is Some {
+                // the conversion of the transaction's own pessimistic lock
+                let l0 = lock_at(v, kb).unwrap();
+                assert(l0.ts == start_ts && l0.lock_type == LockType::Pessimistic);
+                assert(lock_at(vj, kb) == Some(l0));
+                assert(crate::ports::tikv::surface::couple::lock_record_pess_ok(lk));
+                assert(lock_floor(lk) >= cfg.c[t].initial_floor);
+                assert(k != cfg.c[t].primary ==> lock_floor(lk) == cfg.c[t].initial_floor);
+                crate::ports::tikv::surface::couple::lemma_conversion_cert(cfg, i, vj, s, kb, lk, b);
+                let label1 = crate::ports::tikv::surface::couple::prewrite_pess_label(k, t);
+                let s1 = local_apply(cfg, s, crate::protocol::TiKV::ghost_log::no_ev(), Action::PrewritePessimistic { txn: t, key: k });
+                lemma_action_seg(cfg, i, l, label1);
+                let l1 = action_seg(cfg, l, label1);
+                assert(replay(l1) == s1);
+                crate::ports::tikv::surface::couple::lemma_prewrite_pess_keeps_facts(cfg, i, s, k, t);
+                lemma_action_seg_extends(cfg, l, label1);
+                lemma_extends_trans(log, l, l1);
+                if crate::ports::tikv::surface::couple::conv_pushed(cfg, lk) {
+                    let label2 = crate::ports::tikv::surface::abort::push_label(t, lock_floor(lk));
+                    let s2 = local_apply(cfg, s1, label2.ev, Action::PushMin { txn: t, lower: lock_floor(lk) });
+                    lemma_action_seg(cfg, i, l1, label2);
+                    let l2 = action_seg(cfg, l1, label2);
+                    assert(pp_log(cfg, log, v, ms, t, states, j) == l2);
+                    assert(replay(l2) == s2);
+                    crate::ports::tikv::surface::couple::lemma_push_keeps_facts(cfg, i, s1, label2.ev, t, lock_floor(lk));
+                    lemma_action_seg_extends(cfg, l1, label2);
+                    lemma_extends_trans(log, l1, l2);
+                    lemma_couple_lock_write(cfg, i, pv, view_after(v, new), s2);
+                } else {
+                    assert(pp_log(cfg, log, v, ms, t, states, j) == l1);
+                    lemma_couple_lock_write(cfg, i, pv, view_after(v, new), s1);
+                }
+                lemma_view_ok_lock_write(pv, view_after(v, new));
+            } else {
+                // the amend over a free key: every version below the start
+                assert(lock_at(vj, kb) is None);
+                assert forall|c: int| #[trigger] has_version(vj, kb, c) implies c < lk.ts.0 by {
+                    assert(has_version(v, kb, c));
+                }
+                assert(crate::ports::tikv::surface::couple::lock_record_pess_ok(lk));
+                assert(lock_floor(lk) == cfg.c[t].initial_floor);
+                crate::ports::tikv::surface::couple::lemma_amend_cert(cfg, i, vj, s, kb, lk, b);
+                let label1 = crate::ports::tikv::surface::couple::acquire_label(k, t, t);
+                let s1 = local_apply(cfg, s, crate::ports::tikv::surface::couple::acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: t });
+                lemma_action_seg(cfg, i, l, label1);
+                let l1 = action_seg(cfg, l, label1);
+                assert(replay(l1) == s1);
+                crate::ports::tikv::surface::couple::lemma_acquire_keeps_facts(cfg, i, s, k, t, t);
+                lemma_action_seg_extends(cfg, l, label1);
+                let label2 = crate::ports::tikv::surface::couple::prewrite_pess_label(k, t);
+                let s2 = local_apply(cfg, s1, crate::protocol::TiKV::ghost_log::no_ev(), Action::PrewritePessimistic { txn: t, key: k });
+                lemma_action_seg(cfg, i, l1, label2);
+                let l2 = action_seg(cfg, l1, label2);
+                assert(pp_log(cfg, log, v, ms, t, states, j) == l2);
+                assert(replay(l2) == s2);
+                crate::ports::tikv::surface::couple::lemma_prewrite_pess_keeps_facts(cfg, i, s1, k, t);
+                lemma_action_seg_extends(cfg, l1, label2);
+                lemma_extends_trans(log, l, l1);
+                lemma_extends_trans(log, l1, l2);
+                lemma_couple_lock_write(cfg, i, pv, view_after(v, new), s2);
+                lemma_view_ok_lock_write(pv, view_after(v, new));
+            }
+        } else {
+            assert(new == old);
+            assert(pp_log(cfg, log, v, ms, t, states, j) == l);
+        }
+    }
+}
+
 /// The `j`-th conjunct of `commit_chain`, named for the induction.
 pub open spec fn commit_outcome_at(v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp,
     states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int) -> bool

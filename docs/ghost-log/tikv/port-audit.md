@@ -2046,3 +2046,29 @@ gains the pessimistic chain (`prewrite_chain_pess`); the optimistic two-phase di
 certificate: a matching prewriter's. A negative control (an `assert(false)` after the prewriter's run) fails as it
 should.
 Verification: the two module groups 623/0 and 829/0.
+
+### 4.99 [T4c-H3g-2] The pessimistic prewrite in the sequential host (2026-10-30)
+
+Port change: [port, T4c-H3g, T9-vis] `storage::txn` re-exports `prewrite_step_pess`, `lock_batch_p` and `batch_lock` (the
+pessimistic step's specifications, for the surface). Otherwise port code unchanged.
+
+The sequential host runs a pessimistic transaction's two-phase prewrite (`drive_prewrite_pess`): its premises are the
+command's gate and the fold's premises of the prewriter the request becomes (`matches_p`), the transaction begun. The
+fold's premises (`pp_premises`) are the optimistic prewrite's request contract (`muts_hosted`, the floor, the primary, a
+TSO start, a bounded TTL) for a pessimistic transaction, on keys it may lock, at a `for_update_ts` at or above its start;
+and one view premise: the transaction's pessimistic lock at a secondary carries a floor no higher than the transaction's.
+The client takes `for_update_ts + 1` for both its acquires and its prewrite, and prewrites at its latest
+`for_update_ts` (host-contract.md); TiKV keeps the larger of the request's and the lock's minimum, so a secondary's
+record would otherwise carry a minimum above the transaction's floor.
+
+The certificate is folded mutation by mutation (`pp_log`, `lemma_pp_segments`), each record written certifying as one
+of two things:
+- the conversion of the transaction's pessimistic lock (`lemma_conversion_cert`): `PrewritePessimistic`, then, on a
+  pushed primary, `PushMin`;
+- the amend over a free key (`lemma_amend_cert`: every version below the start): `AcquirePessimistic` at the start,
+  then `PrewritePessimistic`.
+Supporting lemmas: the view after the batch (`lemma_lock_batch_p_view`), the store's facts kept
+(`lemma_prewrite_pess_keeps_facts`, `lemma_push_keeps_facts`, `lemma_acquire_keeps_facts`), the premises across the
+certificate's permutation (`lemma_pp_premises_perm`). The composition (`lemma_pp_log_composed`) admits a step's two
+segments in turn (the fold exports the log after the first, `pp_mid`): the push and the acquire read `begun`.
+Verification: the two module groups 623/0 and 838/0.

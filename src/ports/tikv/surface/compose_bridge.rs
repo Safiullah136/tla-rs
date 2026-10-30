@@ -578,6 +578,59 @@ pub proof fn lemma_acq_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>,
     }
 }
 
+/// [T4c-H3g] A pessimistic prewrite's segments extend the run: the conversion's `PrewritePessimistic` carries no evidence,
+/// a pushed primary's `PushMin` and the amend's `AcquirePessimistic` the transaction begun.
+pub proof fn lemma_pp_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
+    start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp,
+    states: Seq<Seq<Modify>>, outs: Seq<crate::ports::tikv::storage::mvcc::Result<(TimeStamp, crate::ports::tikv::txn_types::OldValue)>>, j: int)
+    requires
+        store_composed(cfg, log, env, sched),
+        view_ok(v), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)),
+        crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts,
+            txn_source, fut, states, outs),
+        crate::ports::tikv::surface::segments::pp_premises(cfg, 0, v, ms, start_ts, primary, ttl, min_commit_ts, fut),
+        begun(env, start_ts.0 as int),
+        0 <= j <= ms.len(),
+    ensures
+        store_composed(cfg, crate::ports::tikv::surface::segments::pp_log(cfg, log, v, ms, start_ts.0 as int, states, j), env, crate::ports::tikv::surface::segments::pp_sched(sched, cfg, v, ms, states, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    lemma_env_cert(cfg, log, env, sched);
+    if j > 0 {
+        lemma_pp_log_composed(cfg, log, env, sched, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states, outs, j - 1);
+        crate::ports::tikv::surface::segments::lemma_pp_segments(cfg, 0, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states, outs, j);
+        let l = crate::ports::tikv::surface::segments::pp_log(cfg, log, v, ms, t, states, j - 1);
+        let sc = crate::ports::tikv::surface::segments::pp_sched(sched, cfg, v, ms, states, j - 1);
+        let k = kid(ms[j - 1].spec_key().0@);
+        if crate::ports::tikv::surface::segments::pp_writes(states, j - 1) {
+            let l1 = crate::ports::tikv::surface::segments::pp_mid(cfg, log, v, ms, t, states, j - 1);
+            if lock_at(v, ms[j - 1].spec_key().0@) is Some {
+                let label1 = crate::ports::tikv::surface::couple::prewrite_pess_label(k, t);
+                assert(l1 == action_seg(cfg, l, label1));
+                lemma_store_segment(cfg, l, env, sc, label1);
+                let lk = crate::ports::tikv::surface::codec::lock_of(crate::ports::tikv::surface::segments::pp_bytes(states, j - 1)).unwrap();
+                if crate::ports::tikv::surface::couple::conv_pushed(cfg, lk) {
+                    let label2 = crate::ports::tikv::surface::abort::push_label(t, lock_floor(lk));
+                    assert(crate::ports::tikv::surface::segments::pp_log(cfg, log, v, ms, t, states, j) == action_seg(cfg, l1, label2));
+                    lemma_ev_push(cfg, l1, env, sc.push(0), t, lock_floor(lk));
+                    lemma_store_segment(cfg, l1, env, sc.push(0), label2);
+                } else {
+                    assert(crate::ports::tikv::surface::segments::pp_log(cfg, log, v, ms, t, states, j) == l1);
+                }
+            } else {
+                let label1 = crate::ports::tikv::surface::couple::acquire_label(k, t, t);
+                assert(l1 == action_seg(cfg, l, label1));
+                lemma_ev_acquire(cfg, l, env, sc, k, t, t);
+                lemma_store_segment(cfg, l, env, sc, label1);
+                let label2 = crate::ports::tikv::surface::couple::prewrite_pess_label(k, t);
+                assert(crate::ports::tikv::surface::segments::pp_log(cfg, log, v, ms, t, states, j) == action_seg(cfg, l1, label2));
+                lemma_store_segment(cfg, l1, env, sc.push(0), label2);
+            }
+        }
+    }
+}
+
 /// [T4c-H3f] A pessimistic rollback's segments extend the run: a `PessimisticRollback` carries no evidence.
 pub proof fn lemma_pr_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
     start_ts: TimeStamp, fut: TimeStamp, states: Seq<MvccTxn>, j: int)

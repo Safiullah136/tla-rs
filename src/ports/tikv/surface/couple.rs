@@ -1469,6 +1469,28 @@ pub open spec fn acquire_pending(cfg: TCfg, s: Proj, t: int, k: int) -> bool {
     &&& (k == cfg.c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
 }
 
+/// [T4c-H3g] A pessimistic transaction's prewrite of a key (`PrewritePessimistic`: the pessimistic mark gone) keeps the
+/// store's facts.
+pub proof fn lemma_prewrite_pess_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int)
+    requires store_facts(cfg, i, s),
+    ensures store_facts(cfg, i, local_apply(cfg, s, no_ev(), Action::PrewritePessimistic { txn: t, key: k })),
+{
+    let s_ = local_apply(cfg, s, no_ev(), Action::PrewritePessimistic { txn: t, key: k });
+    assert(s_ == (Proj { pess: s.pess.remove(k), ..s }));
+    assert forall|k2: int| #[trigger] s_.pess.dom().contains(k2) implies s_.locks.dom().contains(k2) && cfg.pessimistic.contains(s_.locks[k2]) by {
+        assert(s.pess.dom().contains(k2));
+    }
+}
+
+/// [T4c-H3g] A push (`PushMin`: the transaction's floor and its primary's lock minimum) keeps the store's facts.
+pub proof fn lemma_push_keeps_facts(cfg: TCfg, i: int, s: Proj, ev: Ev, t: int, lower: int)
+    requires store_facts(cfg, i, s),
+    ensures store_facts(cfg, i, local_apply(cfg, s, ev, Action::PushMin { txn: t, lower })),
+{
+    let s_ = local_apply(cfg, s, ev, Action::PushMin { txn: t, lower });
+    assert(s_ == (Proj { pushed: s.pushed.insert(t, lower), lock_min: s.lock_min.insert(cfg.c[t].primary, lower), ..s }));
+}
+
 /// [T4c-H3f] What an acquire established of its key holds at any view that agrees on the key.
 pub proof fn lemma_acquire_facts_same(v: MvccView, v2: MvccView, kb: Seq<u8>, start_ts: TimeStamp, fut: TimeStamp,
     allow_lock_with_conflict: bool, f: TimeStamp)

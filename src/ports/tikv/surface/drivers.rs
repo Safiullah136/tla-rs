@@ -71,6 +71,7 @@ use crate::ports::tikv::surface::compose_bridge::{lemma_cleanup_log_composed, le
     resolve_evidence, lemma_resolve_chain_composed};
 use crate::ports::tikv::txn_types::LockType;
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewriter_gate, prewriter_cert, prewrite_chain, permuted, muts, Optimistic};
+use crate::ports::tikv::storage::txn::commands::prewrite::PrewriteKind; // [T4c-H3g]
 use crate::ports::tikv::storage::txn::Result;
 use crate::ports::tikv::storage::lock_manager::LockManager;
 use crate::ports::tikv::txn_types::{Key, Lock, Mutation, OldValue, TimeStamp, Value};
@@ -1610,6 +1611,70 @@ pub fn drive_acquire<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv
             crate::ports::tikv::surface::segments::lemma_acq_segments(cfg, 0, h0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
             crate::ports::tikv::surface::compose_bridge::lemma_acq_log_composed(cfg, h0, env0, sch0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
             assert(sA.last() == sA[nk]);
+        }
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    Ok(())
+}
+
+/// [T4c-H3g] A pessimistic transaction's two-phase prewrite runs on the store: its gate and the fold's premises of the
+/// prewriter it becomes (`matches_p`); a key locked by another transaction leaves the batch empty; otherwise its chain is
+/// folded into the history mutation by mutation (the conversion's or the amend's segments).
+pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic,
+    ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        c.for_update_ts_constraints@.len() == 0,
+        forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
+            crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, old(e).view(), ctx.facts())
+            && crate::ports::tikv::surface::segments::pp_premises(old(e).cfg(), 0, old(e).view(), muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@), c.start_ts, c.primary@,
+                c.lock_ttl, c.min_commit_ts, c.for_update_ts),
+        begun(old(e).env(), c.start_ts.0 as int),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost t = c.start_ts.0 as int;
+    let snap = e.snapshot();
+    let rc = <crate::ports::tikv::storage::txn::commands::PrewritePessimistic as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    let ghost pw = choose|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(cg, pw) && crate::ports::tikv::storage::txn::commands::prewrite::prewriter_cert(pw, v0, rcg);
+    let ghost empty = wr.to_be_write.modifies@.len() == 0;
+    let ghost (ms, sP, oP) = choose|ms: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>, states: Seq<Seq<crate::ports::tikv::storage::kv::Modify>>,
+        outs: Seq<crate::ports::tikv::storage::mvcc::Result<(TimeStamp, crate::ports::tikv::txn_types::OldValue)>>|
+        !empty ==> #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess(v0, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size,
+            pw.min_commit_ts, pw.ctx.txn_source, pw.kind.pess_fut(), states, outs)
+            && ms.to_multiset() == pw.mutations@.to_multiset()
+            && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+            && wr.to_be_write.modifies@ == states.last();
+    let ghost mts = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms);
+    let ghost np = ms.len() as int;
+    let ghost log1 = if empty { h0 } else { crate::ports::tikv::surface::segments::pp_log(cfg, h0, v0, mts, t, sP, np) };
+    let ghost sch1 = if empty { sch0 } else { crate::ports::tikv::surface::segments::pp_sched(sch0, cfg, v0, mts, sP, np) };
+    proof {
+        if empty {
+            lemma_extends_refl(h0);
+            assert(wr.to_be_write.modifies@ =~= Seq::<crate::ports::tikv::storage::kv::Modify>::empty());
+            assert(view_after(v0, wr.to_be_write.modifies@) == v0);
+        } else {
+            // the pessimistic chain (the prewriter is a pessimistic two-phase one: no other disjunct applies)
+            assert(crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v0, ctx.facts()));
+            assert(!pw.kind.optimistic() && !pw.try_one_pc && pw.secondary_keys is None);
+            let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
+            crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, v0, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
+            assert(pw.kind.pess_fut() == cg.for_update_ts);
+            crate::ports::tikv::surface::segments::lemma_pp_segments(cfg, 0, h0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source,
+                cg.for_update_ts, sP, oP, np);
+            crate::ports::tikv::surface::compose_bridge::lemma_pp_log_composed(cfg, h0, env0, sch0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl,
+                cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source, cg.for_update_ts, sP, oP, np);
+            assert(sP.last() == sP[np]);
         }
     }
     let WriteResult { to_be_write: batch, .. } = wr;
