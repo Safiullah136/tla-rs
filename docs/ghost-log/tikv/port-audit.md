@@ -1812,3 +1812,21 @@ of the clause follows. The two module groups 609/0 and 793/0.
 - The prewrite action 21/0. The command (`Prewriter<Pessimistic>`), the certificates (the conversion as
   `PrewritePessimistic`, a pushed primary's then `PushMin`; the amend as `AcquirePessimistic` at the start then
   `PrewritePessimistic`) and the hosts come next.
+
+### 4.89 [T4c-5b-3] The conversion's and the amend's certificates (2026-10-30)
+
+Port code unchanged. `surface/couple.rs`:
+- `lemma_conversion_cert`: the transaction's own pessimistic lock overwritten by its prewrite record is
+  `PrewritePessimistic{t, k}` when the record's minimum is the transaction's floor; on the primary whose pessimistic
+  record was pushed (the record's minimum above the floor: TiKV keeps the larger of the request's and the lock's), it
+  is `PrewritePessimistic` then `PushMin{t, lock_floor(l)}` — `t` pending there by the Couple (not aborted) and by
+  `store_facts` (nothing of it installed on the key; no decision, which holds a minimum the pessimistic lock does not).
+  The client contract it names: the record's minimum at least the floor, and above it only on the primary.
+- `lemma_amend_cert`: no lock and every version below the start (`amend_pessimistic_lock`) is
+  `AcquirePessimistic{t, k, t}` then `PrewritePessimistic{t, k}`. Every clause of the acquire's guard follows from the
+  amend's check (no record of `t` at or above the start; on the primary neither aborted nor committed): the amend
+  needs no P-1 premise.
+- Shared: `lemma_couple_pess_record` (the Couple after a prewrite record of `t` lands over its pessimistic lock or
+  over no lock), `lemma_view_ok_p_record`, `lock_record_pess_ok`, `prewrite_pess_label`, `conv_pushed`.
+
+The couple module verified (the conversion's certificate after its lock reading was split into steps).

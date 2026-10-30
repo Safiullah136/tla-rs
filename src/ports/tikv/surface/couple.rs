@@ -1810,6 +1810,331 @@ pub proof fn lemma_pess_rollback_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, k
 }
 
 // ---------------------------------------------------------------------------------------------------
+// [T4c-5b] A pessimistic transaction's prewrite of one key: the conversion's and the amend's certificates
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4c-5b] The label of a conversion (local: the transaction's own pessimistic lock).
+pub open spec fn prewrite_pess_label(k: int, t: int) -> TLabel {
+    TLabel { action: Action::PrewritePessimistic { txn: t, key: k }, ev: no_ev() }
+}
+
+/// [T4c-5b] A pessimistic transaction's prewrite record the widened view admits: classic, at a `for_update_ts` at or
+/// above its start (`view_ok_p`'s lock clause).
+pub open spec fn lock_record_pess_ok(l: Lock) -> bool {
+    &&& l.lock_type != LockType::Shared && l.lock_type != LockType::Pessimistic
+    &&& !l.use_async_commit && !l.use_one_pc && l.for_update_ts.0 >= l.ts.0
+    &&& l.rollback_ts@.len() == 0 && l.last_change == LastChange::Unknown && l.generation == 0
+    &&& short_len(l.short_value) <= 255
+    &&& l.ts.0 > 0
+    &&& l.ttl < TTL_BOUND
+    &&& l.secondaries@.len() == 0
+}
+
+/// [T4c-5b] The conversion of a pushed primary: the record's minimum above the transaction's floor (TiKV keeps the
+/// larger of the request's and the lock's).
+pub open spec fn conv_pushed(cfg: TCfg, l: Lock) -> bool { lock_floor(l) > cfg.c[l.ts.0 as int].initial_floor }
+
+/// [T4c-5b] The widened view stays well formed when a prewrite record of a pessimistic transaction lands on `kb`.
+pub proof fn lemma_view_ok_p_record(v: MvccView, kb: Seq<u8>, b: Seq<u8>, l: Lock)
+    requires view_ok_p(v), is_encoded(kb), lock_of(b) == Some(l), lock_record_pess_ok(l),
+    ensures view_ok_p(prewrite_view(v, kb, b)),
+{
+    let v_ = prewrite_view(v, kb, b);
+    assert(v_.write == v.write);
+    assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
+        let l2 = lock_of(v_.lock[q]);
+        &&& l2 is Some
+        &&& l2.unwrap().lock_type != LockType::Shared
+        &&& (l2.unwrap().lock_type == LockType::Pessimistic ==>
+            !l2.unwrap().use_async_commit && l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0)
+        &&& (l2.unwrap().lock_type != LockType::Pessimistic ==> l2.unwrap().for_update_ts.0 == 0 || l2.unwrap().for_update_ts.0 >= l2.unwrap().ts.0)
+        &&& !l2.unwrap().use_one_pc
+        &&& lock_marks_ok(v_, q)
+        &&& l2.unwrap().last_change == LastChange::Unknown
+        &&& l2.unwrap().generation == 0
+        &&& short_len(l2.unwrap().short_value) <= 255
+        &&& l2.unwrap().ts.0 > 0
+        &&& l2.unwrap().ttl < TTL_BOUND
+        &&& (l2.unwrap().use_async_commit ==> l2.unwrap().min_commit_ts.0 > l2.unwrap().ts.0)
+    } by {
+        if q == kb {
+            assert(v_.lock[kb] == b);
+            crate::ports::tikv::surface::views::lemma_lock_marks_classic(v_, kb);
+        } else {
+            assert(v.lock.dom().contains(q));
+            assert(key_same(v, v_, q));
+            lemma_lock_marks_of_key_same(v, v_, q);
+        }
+    }
+}
+
+/// [T4c-5b] The Couple after a prewrite record of `t` lands on `kb` over `t`'s pessimistic lock or over no lock: the
+/// projection `sf` holds `t`'s lock there at the record's floor, with no pessimistic mark and no minimum; the rest is
+/// `s`'s (the conflict point of `(t, k)` is not read at a prewrite record; the pushes not at all).
+pub proof fn lemma_couple_pess_record(cfg: TCfg, i: int, v: MvccView, s: Proj, sf: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>)
+    requires
+        couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int),
+        lock_at(v, kb) is None || (lock_at(v, kb).unwrap().ts == l.ts && is_pess_lock(lock_at(v, kb).unwrap())),
+        lock_of(b) == Some(l), !is_pess_lock(l), !has_min(cfg, kid(kb), l),
+        kid(kb) == cfg.c[l.ts.0 as int].primary ==>
+            crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb && !s.aborted.contains(l.ts.0 as int),
+        is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
+        sf.locks == s.locks.insert(kid(kb), l.ts.0 as int),
+        sf.lock_min == s.lock_min.insert(kid(kb), lock_floor(l)),
+        sf.pess == s.pess.remove(kid(kb)),
+        sf.mins == s.mins, !s.mins.dom().contains(kid(kb)),
+        forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] sf.cp.dom().contains(p) == s.cp.dom().contains(p))
+            && (s.cp.dom().contains(p) ==> sf.cp[p] == s.cp[p]),
+        sf.installed == s.installed, sf.rollback == s.rollback, sf.fence == s.fence,
+        sf.commits == s.commits, sf.aborted == s.aborted, sf.decided == s.decided,
+    ensures couple(cfg, i, prewrite_view(v, kb, b), sf),
+{
+    let k = kid(kb);
+    let t = l.ts.0 as int;
+    let v_ = prewrite_view(v, kb, b);
+    assert(kof(k) == kb);
+    assert forall|k2: int| kof(k2) == kb implies k2 == k by { assert(kid(kof(k2)) == k2); }
+    assert(hosted(cfg, k) && home_of(cfg, k) == i);
+    assert(lock_at(v_, kb) == Some(l));
+    assert forall|k2: int| k2 != k implies lock_at(v_, #[trigger] kof(k2)) == lock_at(v, kof(k2)) by { assert(kof(k2) != kb); }
+    assert(v_.write == v.write);
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] sf.locks.dom().contains(k2) <==> lock_at(v_, kof(k2)) is Some) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] sf.locks.dom().contains(k2) implies
+        sf.locks[k2] == lock_txn(lock_at(v_, kof(k2)).unwrap())
+        && sf.lock_min.dom().contains(k2)
+        && (!is_pess_lock(lock_at(v_, kof(k2)).unwrap()) ==> sf.lock_min[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap())) by {}
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] sf.pess.dom().contains(k2) <==>
+        (lock_at(v_, kof(k2)) is Some && is_pess_lock(lock_at(v_, kof(k2)).unwrap()))) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] sf.pess.dom().contains(k2) implies
+        sf.pess[k2] == lock_at(v_, kof(k2)).unwrap().for_update_ts.0
+        && sf.cp.dom().contains((sf.locks[k2], k2)) && sf.cp[(sf.locks[k2], k2)] == sf.pess[k2]
+        && tx_known(cfg, sf.locks[k2]) && sf.lock_min[k2] == cfg.c[sf.locks[k2]].initial_floor by {
+        assert(k2 != k);
+        assert(s.pess.dom().contains(k2));
+        assert(sf.cp.dom().contains((s.locks[k2], k2)) == s.cp.dom().contains((s.locks[k2], k2)));
+    }
+    assert forall|k2: int| mine(cfg, i, k2) implies (#[trigger] sf.mins.dom().contains(k2) <==>
+        (lock_at(v_, kof(k2)) is Some && has_min(cfg, k2, lock_at(v_, kof(k2)).unwrap()))) by {}
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] sf.mins.dom().contains(k2) implies
+        sf.mins[k2] == lock_floor(lock_at(v_, kof(k2)).unwrap()) by {}
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies
+        (#[trigger] sf.installed.dom().contains((t2, k2)) <==> exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2)) by {
+        assert forall|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) == installs(v, kof(k2), t2, c2) by {}
+        if s.installed.dom().contains((t2, k2)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k2), t2, c);
+            assert(installs(v_, kof(k2), t2, c));
+        } else if exists|c2: int| #[trigger] installs(v_, kof(k2), t2, c2) {
+            let c = choose|c: int| #[trigger] installs(v_, kof(k2), t2, c);
+            assert(installs(v, kof(k2), t2, c));
+        }
+    }
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        sf.installed.dom().contains((t2, k2)) && sf.installed[(t2, k2)] == c2 by {
+        assert(installs(v, kof(k2), t2, c2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] sf.rollback.contains((t2, k2)) ==> rolls_back(v_, kof(k2), t2)) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) implies (#[trigger] sf.fence.contains((t2, k2)) ==>
+        rolls_back(v_, kof(k2), t2) && !plain_rollback(v_, kof(k2), t2)) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+        assert(write_at(v_, kof(k2), t2) == write_at(v, kof(k2), t2));
+    }
+    assert forall|t2: int, k2: int| mine(cfg, i, k2) && #[trigger] rolls_back(v_, kof(k2), t2) implies
+        sf.rollback.contains((t2, k2)) || sf.fence.contains((t2, k2)) by {
+        assert(rolls_back(v_, kof(k2), t2) == rolls_back(v, kof(k2), t2));
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] sf.locks.dom().contains(k2) && tx_known(cfg, sf.locks[k2])
+        && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies
+        (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[sf.locks[k2]].data_keys.contains(k2)) by {}
+    assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
+        (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
+        assert(installs(v, kof(k2), t2, c2));
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && rolls_back(v_, kof(cfg.c[t2].primary), t2) implies
+        #[trigger] sf.aborted.contains(t2) by {
+        assert(rolls_back(v, kof(cfg.c[t2].primary), t2));
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] sf.aborted.contains(t2) implies
+        rolls_back(v_, kof(cfg.c[t2].primary), t2) || exists|c: int| #[trigger] has_version(v_, kof(cfg.c[t2].primary), c) && c > t2 by {
+        let p2 = kof(cfg.c[t2].primary);
+        assert(s.aborted.contains(t2));
+        if rolls_back(v, p2, t2) {
+            assert(rolls_back(v_, p2, t2));
+        } else {
+            let c = choose|c: int| #[trigger] has_version(v, p2, c) && c > t2;
+            assert(has_version(v_, p2, c));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] sf.locks.dom().contains(cfg.c[t2].primary)
+        && sf.locks[cfg.c[t2].primary] == t2 implies !sf.aborted.contains(t2) by {
+        if cfg.c[t2].primary == k { assert(t2 == t); } else { assert(s.locks.dom().contains(cfg.c[t2].primary)); }
+    }
+    assert forall|k2: int| mine(cfg, i, k2) && #[trigger] sf.locks.dom().contains(k2) && tx_known(cfg, sf.locks[k2]) && k2 == cfg.c[sf.locks[k2]].primary implies
+        crate::ports::tikv::surface::codec::enc_key(lock_at(v_, kof(k2)).unwrap().primary@) == kof(k2) by {
+        if k2 != k { assert(s.locks.dom().contains(k2)); }
+    }
+}
+
+/// [T4c-5b] The certificate of a conversion on `kb`: the transaction's own pessimistic lock overwritten by its prewrite
+/// record `l` is `PrewritePessimistic{t, k}`, the record's minimum the transaction's floor; on the primary whose
+/// pessimistic record was pushed (the record's minimum above the floor), `PrewritePessimistic` then
+/// `PushMin{t, lock_floor(l)}` (pessimistic.md §4, the T4b decision).
+pub proof fn lemma_conversion_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>)
+    requires
+        view_ok_p(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int), cfg.c[l.ts.0 as int].keys.contains(kid(kb)),
+        lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()), lock_at(v, kb).unwrap().ts == l.ts,
+        lock_of(b) == Some(l), lock_record_pess_ok(l),
+        kid(kb) == cfg.c[l.ts.0 as int].primary ==> crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb,
+        // the client contract: the request's minimum is the floor (TiKV keeps the larger of it and the lock's); the
+        // record's is above it only on the primary (a secondary's pessimistic record is not pushed)
+        lock_floor(l) >= cfg.c[l.ts.0 as int].initial_floor,
+        kid(kb) != cfg.c[l.ts.0 as int].primary ==> lock_floor(l) == cfg.c[l.ts.0 as int].initial_floor,
+        is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
+    ensures ({
+        let t = l.ts.0 as int;
+        let k = kid(kb);
+        let s1 = local_apply(cfg, s, no_ev(), Action::PrewritePessimistic { txn: t, key: k });
+        let s2 = local_apply(cfg, s1, crate::ports::tikv::surface::abort::push_label(t, lock_floor(l)).ev,
+            Action::PushMin { txn: t, lower: lock_floor(l) });
+        &&& local_cert(cfg, i, s, s1, prewrite_pess_label(k, t))
+        &&& !conv_pushed(cfg, l) ==> couple(cfg, i, prewrite_view(v, kb, b), s1)
+        &&& conv_pushed(cfg, l) ==> local_cert(cfg, i, s1, s2, crate::ports::tikv::surface::abort::push_label(t, lock_floor(l)))
+            && couple(cfg, i, prewrite_view(v, kb, b), s2)
+        &&& view_ok_p(prewrite_view(v, kb, b))
+    }),
+{
+    let t = l.ts.0 as int;
+    let k = kid(kb);
+    let l0 = lock_at(v, kb).unwrap();
+    let a = Action::PrewritePessimistic { txn: t, key: k };
+    let s1 = local_apply(cfg, s, no_ev(), a);
+    assert(kof(k) == kb);
+    assert(hosted(cfg, k) && home_of(cfg, k) == i && mine(cfg, i, k));
+    assert(lock_at(v, kof(k)) == Some(l0));
+    assert(s.locks.dom().contains(k));
+    assert(s.locks[k] == lock_txn(l0));
+    assert(lock_txn(l0) == t);
+    assert(s.pess.dom().contains(k));
+    assert(s.lock_min[k] == cfg.c[t].initial_floor);
+    assert(!s.mins.dom().contains(k)) by { assert(!has_min(cfg, k, l0)); }
+    assert(local_guard(cfg, i, s, no_ev(), a));
+    assert(s1 == (Proj { pess: s.pess.remove(k), ..s }));
+    assert(!raised_classic(cfg, k, l)) by {
+        if raised_classic(cfg, k, l) { assert(k != cfg.c[t].primary); }
+    }
+    // the lock on the primary is not an aborted transaction's (the Couple's)
+    if k == cfg.c[t].primary { assert(primary_home(cfg, t) == i); assert(!s.aborted.contains(t)); }
+    lemma_view_ok_p_record(v, kb, b, l);
+    if !conv_pushed(cfg, l) {
+        assert(s.locks.insert(k, t) =~= s.locks);
+        assert(s.lock_min.insert(k, lock_floor(l)) =~= s.lock_min);
+        lemma_couple_pess_record(cfg, i, v, s, s1, kb, l, b);
+    } else {
+        // the primary (a secondary's record is at the floor): `PushMin` to the record's floor, `t` pending (its lock on
+        // the primary: not aborted, the Couple's; not committed: nothing installed of it there, `store_facts`, and no
+        // decision, which holds a minimum the pessimistic lock does not)
+        assert(k == cfg.c[t].primary);
+        assert(primary_home(cfg, t) == i);
+        let lower = lock_floor(l);
+        let ev = crate::ports::tikv::surface::abort::push_label(t, lower).ev;
+        let a2 = Action::PushMin { txn: t, lower };
+        let s2 = local_apply(cfg, s1, ev, a2);
+        assert(!s.installed.dom().contains((t, k)));
+        assert(!s.decided.dom().contains(t)) by {
+            if s.decided.dom().contains(t) { assert(s.mins.dom().contains(cfg.c[t].primary)); }
+        }
+        assert(!s.commits.dom().contains(t));
+        assert(local_guard(cfg, i, s1, ev, a2));
+        assert(s2 == (Proj { pushed: s1.pushed.insert(t, lower), lock_min: s1.lock_min.insert(k, lower), ..s1 }));
+        assert(s.locks.insert(k, t) =~= s.locks);
+        lemma_couple_pess_record(cfg, i, v, s, s2, kb, l, b);
+    }
+}
+
+/// [T4c-5b] The certificate of an amend on `kb` (no lock, every version below the start: `amend_pessimistic_lock`):
+/// `AcquirePessimistic{t, k, t}` — the lock at the start, which the amend's check is — then `PrewritePessimistic{t, k}`;
+/// the record's minimum the transaction's floor (the request's, the client contract).
+pub proof fn lemma_amend_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>)
+    requires
+        view_ok_p(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int), cfg.c[l.ts.0 as int].keys.contains(kid(kb)),
+        cfg.c[l.ts.0 as int].lockable.contains(kid(kb)), cfg.pessimistic.contains(l.ts.0 as int),
+        lock_at(v, kb) is None,
+        forall|c: int| #[trigger] has_version(v, kb, c) ==> c < l.ts.0,
+        lock_of(b) == Some(l), lock_record_pess_ok(l),
+        kid(kb) == cfg.c[l.ts.0 as int].primary ==> crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb,
+        lock_floor(l) == cfg.c[l.ts.0 as int].initial_floor,
+        is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
+    ensures ({
+        let t = l.ts.0 as int;
+        let k = kid(kb);
+        let s1 = local_apply(cfg, s, acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: t });
+        let s2 = local_apply(cfg, s1, no_ev(), Action::PrewritePessimistic { txn: t, key: k });
+        &&& local_cert(cfg, i, s, s1, acquire_label(k, t, t))
+        &&& local_cert(cfg, i, s1, s2, prewrite_pess_label(k, t))
+        &&& couple(cfg, i, prewrite_view(v, kb, b), s2)
+        &&& view_ok_p(prewrite_view(v, kb, b))
+    }),
+{
+    let t = l.ts.0 as int;
+    let k = kid(kb);
+    let a1 = Action::AcquirePessimistic { txn: t, key: k, fut: t };
+    let s1 = local_apply(cfg, s, acquire_ev(), a1);
+    let a2 = Action::PrewritePessimistic { txn: t, key: k };
+    let s2 = local_apply(cfg, s1, no_ev(), a2);
+    assert(kof(k) == kb);
+    assert(hosted(cfg, k) && home_of(cfg, k) == i);
+    assert(!s.locks.dom().contains(k));
+    assert(!s.pess.dom().contains(k));
+    assert(!s.mins.dom().contains(k));
+    // --- the acquire's guard: every version below the start
+    assert(!s.installed.dom().contains((t, k))) by {
+        if s.installed.dom().contains((t, k)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k), t, c);
+            assert(v.write.dom().contains(crate::ports::tikv::surface::codec::with_ts(kb, c)));
+            assert(write_at(v, kb, c).unwrap().start_ts.0 < c);
+        }
+    }
+    assert(!s.rollback.contains((t, k))) by { if s.rollback.contains((t, k)) { assert(rolls_back(v, kb, t)); assert(has_version(v, kb, t)); } }
+    assert(!s.fence.contains((t, k))) by { if s.fence.contains((t, k)) { assert(rolls_back(v, kb, t)); assert(has_version(v, kb, t)); } }
+    if k == cfg.c[t].primary {
+        assert(primary_home(cfg, t) == i);
+        assert(!s.aborted.contains(t)) by {
+            if s.aborted.contains(t) {
+                assert(rolls_back(v, kb, t) || exists|c: int| #[trigger] has_version(v, kb, c) && c > t);
+                if rolls_back(v, kb, t) { assert(has_version(v, kb, t)); }
+                else { let c = choose|c: int| #[trigger] has_version(v, kb, c) && c > t; assert(c < t); }
+            }
+        }
+        assert(!s.commits.dom().contains(t)) by {
+            if s.commits.dom().contains(t) {
+                if s.decided.dom().contains(t) { assert(s.installed.dom().contains((t, k)) || s.locks.dom().contains(k)); }
+            }
+        }
+    }
+    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] <= acquired_fut_local(s, t, k, t) by {
+        let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
+        assert(s.installed[(u, k)] == c);
+        assert(has_version(v, kb, c));
+    }
+    assert(acquired_fut_local(s, t, k, t) == t);
+    assert(local_guard(cfg, i, s, acquire_ev(), a1));
+    assert(s1 == (Proj { locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, cfg.c[t].initial_floor),
+        pess: s.pess.insert(k, t), cp: s.cp.insert((t, k), t), ..s }));
+    // --- the conversion's guard
+    assert(local_guard(cfg, i, s1, no_ev(), a2));
+    assert(s2 == (Proj { pess: s1.pess.remove(k), ..s1 }));
+    assert(s2.pess =~= s.pess.remove(k));
+    assert(!raised_classic(cfg, k, l));
+    assert forall|p: (int, int)| p.1 != k implies (#[trigger] s2.cp.dom().contains(p) == s.cp.dom().contains(p))
+        && (s.cp.dom().contains(p) ==> s2.cp[p] == s.cp[p]) by {}
+    lemma_couple_pess_record(cfg, i, v, s, s2, kb, l, b);
+    lemma_view_ok_p_record(v, kb, b, l);
+}
+
+// ---------------------------------------------------------------------------------------------------
 // The spec-side obligations, discharged: the certificates' hypotheses hold of every reachable composed state
 // (acceptance point 1, `coupling.md` §5)
 // ---------------------------------------------------------------------------------------------------
