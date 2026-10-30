@@ -217,6 +217,20 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   commands' pessimistic branches wired to the certificates above; the resolve readiness's "no pessimistic lock" lifted;
   harness scenarios (acquire, convert, commit; a stale lock removed by commit / resolve; a pessimistic rollback; the
   check over a pessimistic primary; the fence over one).
+  A trial switch (2026-10-30, not committed: `view_ok` made the widened view everywhere, `view_ok_p` folded in) left
+  18 functions failing out of ~1,400. Four were restatements of the old lock clause in certificates (the prewrite's,
+  the async prewrite's, the push's, the one-phase fallback's: mechanical). Three were the commit and resolve commands'
+  "other keys untouched" proofs, which need the unlock-only case (`lemma_unlock_keeps_untouched`), and one the check
+  command's gate (the primary-name clause for a pessimistic lock). The rest are the host step proper: the ghost logs
+  a command's certificate builds (`commit_log`, `csl_log`, the check's and the resolve's) must pick each key's label
+  by the lock the action met — `PessimisticRollback` for a stale pessimistic lock at a commit or a resolve, the unlock
+  then the fence for the transaction's own pessimistic lock at `check_secondary_locks`, the unlock alone at the check —
+  which gives the log builders the view as an argument and reaches every stability and frame lemma over them
+  (`segments.rs` `lemma_commit_segments`, `abort.rs` `lemma_csl_chain_segments` / `lemma_check_batch_view` /
+  `lemma_resolve_chain_segments`, `compose_bridge.rs` `lemma_csl_chain_composed`, `drivers.rs` `drive_csl`,
+  `effects.rs` `lemma_cmd_gate` for `csl_pess_clean`); and `pess_facts` joins the hosts' store invariant
+  (`store_inv`), kept by every effect. Two async-prewrite segment lemmas need the optimistic duplicate's lock stated
+  as a prewrite lock (`prewrite_step`: an optimistic prewrite fails on a pessimistic lock).
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
