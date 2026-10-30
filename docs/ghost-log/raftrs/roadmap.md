@@ -1803,6 +1803,11 @@ record leaves that packet unexplained. Each case states how its code meets this.
   send-after-close obligation and how each case meets it), `../verification-guide.md` (use `theorem_run`
   rather than leaving `sched_ok`/`causal` as premises; the library table), `../README.md` §2's library
   table. The paper's `ValidSchedule` paragraph is the user's to reword; a proposal went with the report.
+- *A18-2b (2026-10-30).* smoltcp's `dispatch_send` records the emission before `emit` and takes the record
+  back on `Err` (`../smoltcp/port-audit.md` §5.20), which closes the one crash window C2 had; the socket
+  module verifies unchanged (221). `../theory/contract-framework.md` §5.4 gained the two halves of C2 (the
+  IOMatch proofs, the host contracts) and why C1 holds for logs whose order is not the calls' order
+  (OpenRaft's certified log in opening order, Kademlia's deferred maintenance).
 
 **End state.** Every case's distributed theorem holds for every run that meets C1–C2 (and C3–C4 where its
 statement uses time), with no premise over the whole fold. What is still trusted: C1, C2, C3, C4 where

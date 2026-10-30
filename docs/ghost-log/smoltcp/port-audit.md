@@ -581,6 +581,22 @@ crate-wide specifications of `ports/openraft/shims/verus_glue.rs`; `Duration` ga
 **Solver.** `lemma_data_sync` carries `#[verifier::spinoff_prover]`: the shared context grew with the wire
 record and the function tipped over the default rlimit; no rlimit changed.
 
+## 5.20 Ledger, A18-2b (2026-10-30): the emission recorded before it leaves
+
+`dispatch_send` appended the emission's segment after `emit` returned `Ok`, so a socket that crashed between
+the two had a segment on the wire with no record of it, and the run theorem's network contract (C2) failed at
+that point. The segment is now appended before `emit` is called, and taken back if `emit` fails:
+
+| Site | Change | Category |
+|---|---|---|
+| `dispatch_send`, `emit(cx, packet_meta, (ip_repr, repr))?` | spelled out as `match emit(..) { Ok(()) => {}, Err(e) => { <ghost>; return Err(e); } }`; `?` on a `Result<(), E>` in a function returning `Result<(), E>` converts `E` to itself, so the two are the same | T3 |
+| `dispatch_send`, the `log_push` of the `Emit` record | moved before `emit`; the `Err` arm restores the ghost log (`self.gh.log = Ghost(lb)`) | ghost only |
+
+At every point of a run the log now holds the record of every segment the socket has put on the wire. A
+record whose packet never left (the `Err` arm before its restore, or a crash between the append and `emit`)
+reads as a lost packet, which the network model allows. The socket module verifies unchanged: 221 items, 0
+errors.
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:

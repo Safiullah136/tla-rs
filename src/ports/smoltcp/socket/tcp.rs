@@ -6157,8 +6157,19 @@ impl<'a> Socket<'a> {
         let ghost r = self.emit_rec(seg, t); // [N3]
         let ghost w = wire_of(ip_repr, repr); // [N10-3] the packet, as the wire records it
         proof { s1.lemma_out_seg_w(ip_repr, repr); }
-        emit(cx, packet_meta, (ip_repr, repr))?;
-        log_push(&mut self.gh, Ghost(r)); // [N3] ⇒ Emit (the segment still borrows the transmit buffer)
+        let ghost lb = self.gh.log@; // [A18-2b] the log before the emission's record
+        proof { assert(lb == l0); }
+        // [N3, A18-2b] ⇒ Emit, recorded before the packet leaves, so that no point of the run has the packet
+        // out without its closed segment (the segment still borrows the transmit buffer)
+        log_push(&mut self.gh, Ghost(r));
+        match emit(cx, packet_meta, (ip_repr, repr)) { // [port, T3] `?` spelled out: the Err arm takes the record back
+            Ok(()) => {}
+            Err(e) => {
+                self.gh.log = Ghost(lb); // [A18-2b] nothing left the socket
+                proof { assert(*self == s1); }
+                return Err(e);
+            }
+        }
         proof { lemma_grows_push(l0, l0, Seq::<Rec>::empty(), r); } // [N10-3] the call's one record
 
         // We've sent something, whether useful data or a keep-alive packet, so rewind

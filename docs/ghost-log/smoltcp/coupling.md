@@ -667,7 +667,9 @@ The model change this needed: `dist.rs` has no global clock any more. The old mo
 clock to each segment's reading, so the schedule had to keep both sockets' readings in order, which two
 machines' clocks need not do. No S1–S3 clause compares the two endpoints' times.
 
-**The order inside `dispatch_send`.** `emit` runs first and the segment's records are appended after it
-returns `Ok`: on `Err` the log must stay as it was. The stamp is the call's start, before the emission, so
-C2 holds for logs taken at call boundaries. A socket that crashes between `emit` and the append leaves
-its last segment unexplained, which is outside the theorem, as every crash is for smoltcp.
+**The order inside `dispatch_send`.** Until A18-2b, `emit` ran first and the segment's records were
+appended after it returned `Ok`, so a socket that crashed between the two left a segment on the wire with
+no record. Since A18-2b (`port-audit.md` §5.20) the record is appended before `emit` and taken back on
+`Err` (ghost code, plus `?` spelled out as a `match`): at every point of a run the log holds the record of
+every segment on the wire, and a record whose packet never left reads as a lost packet. C2 holds at every
+point, not only at call boundaries.

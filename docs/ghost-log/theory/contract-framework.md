@@ -535,16 +535,30 @@ the stamps' schedule (`stamp_sched`, `lemma_stamp_sched`); Timely's progress que
 
 C2 asks one thing of the implementation: the segment that records a packet must be closed by the end of
 the call that sends it; a node that crashes between the send and the record leaves that packet
-unexplained. How each case meets it:
+unexplained. This has two halves. Inside the verified code, every case's IOMatch contracts prove that at
+every call boundary each message handed out is a recorded `Send` in a closed segment. Outside it, the host
+or transport sends only what was handed out, at the time its contract names; that is a host contract, of
+the same kind as the others. How each case meets it:
 
 | Case | Why a sent packet's segment is closed |
 |---|---|
 | raft-rs | messages leave after `ready()` hands them out in a closed certificate, and the host persists the Ready before it sends (B23, B45); a crash truncates the log to the persisted certificate, which still holds every sent message's `Send` |
 | Mako | the shell sends a reply's messages after the call that recorded them returns |
 | Kademlia | the `SendRequest` segment closes at the poll that builds the request; the handler encodes it later (KG20) |
-| OpenRaft | a sent message is raw-recorded when it leaves; a held reply after the settle that releases its ticket; F-O1's message is the known exception (finding row 3) |
-| smoltcp | `dispatch_send` appends the segment right after `emit` returns `Ok` (on `Err` the log must not change), within the same call; a crash between the two lines is outside |
+| OpenRaft | the Engine's commands run after its handler returns; a held reply leaves after the settle that releases its ticket; F-O1's message is the known exception (finding row 3) |
+| smoltcp | since A18-2b `dispatch_send` appends the segment before `emit` and takes it back on `Err`, so no point of a run has a packet on the wire without its closed segment (a record whose packet never left reads as a loss) |
 | Timely | progress updates under `fifo_ok`; the operators' and the parent's contracts (G5, G16, the capability pool) stay premises over the run's schedule |
+
+**Logs whose order is not the order of the calls.** Two cases write a segment's place in the log
+differently from the order the code ran in, and C1 still holds:
+- OpenRaft composes its certified log (`gcert`), in which an action whose records span several calls is
+  placed at its ticket, and tickets are issued in opening order (`ghost_log_tickets.rs`). The stamp is the
+  start of the call that opened the action, so the stamps follow the log. The certified log is not
+  append-only (a late `Close` inserts its group at its ticket's place), so logs taken at two points of a
+  run need not be prefixes of each other; the theorem holds of each.
+- Kademlia logs a deferred table-maintenance step at the next entry point that touches the table, after
+  segments the code ran later. Its stamp is the start of the call that logs it, so C1 holds, and the step
+  neither receives nor sends (one write of the table, `Kademlia/defer.rs::maint_seg`), so C2 is unaffected.
 
 What remains trusted after the run theorem is C1, C2, each case's scope and, for Timely, the interface
 contracts. These are statements about one call, one packet or one component boundary, not about a whole
