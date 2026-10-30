@@ -434,6 +434,8 @@ pub open spec fn cinv_frame(sd: Proj, s: Proj, t: int, c: int) -> bool {
     &&& s.aborted == sd.aborted && s.abort_auth == sd.abort_auth && s.rollback == sd.rollback && s.fence == sd.fence
     &&& s.reads == sd.reads
     &&& s.decided.dom().contains(t) && s.decided[t] == c && s.commits.dom().contains(t) && s.commits[t] == c
+    // [T4c-H3i] the commits install `t`'s records alone
+    &&& forall|p: (int, int)| #[trigger] s.installed.dom().contains(p) && p.0 != t ==> sd.installed.dom().contains(p)
 }
 
 /// The pending keys not yet committed are still locked by `t`.
@@ -646,6 +648,10 @@ pub open spec fn onepc_end_frame(cfg: TCfg, s0: Proj, s1: Proj, t: int, c: int) 
     &&& s1.commit_auth == s0.commit_auth.insert(t, c) && s1.decided == s0.decided.insert(t, c)
     &&& locks_frame(s0, s1, t)
     &&& !s1.locks.dom().contains(cfg.c[t].primary)
+    // [T4c-H3i] the transaction frame: a commit and records of `t` alone, no abort
+    &&& forall|t2: int| t2 != t && #[trigger] s1.commits.dom().contains(t2) ==> s0.commits.dom().contains(t2)
+    &&& s1.aborted == s0.aborted
+    &&& forall|p: (int, int)| p.0 != t && #[trigger] s1.installed.dom().contains(p) ==> s0.installed.dom().contains(p)
 }
 
 /// The store's segments, one per step.
@@ -874,6 +880,16 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     assert(locks_frame(s0, s1, t));
     assert(!s1.locks.dom().contains(cfg.c[t].primary)) by { assert(kid(pend[jp].0.0@) == cfg.c[t].primary); }
     assert(s1.commit_auth == s0.commit_auth.insert(t, c) && s1.decided == s0.decided.insert(t, c));
+    // [T4c-H3i] the transaction frame: the prewrites leave the status and the records, the decision commits `t`, the commits
+    // install `t`'s records
+    assert(pinv_frame(s0, s));
+    assert(sdp.installed == s.installed && sdp.aborted == s.aborted);
+    assert forall|t2: int| t2 != t && #[trigger] s1.commits.dom().contains(t2) implies s0.commits.dom().contains(t2) by {
+        assert(sdp.commits.dom().contains(t2));
+    }
+    assert forall|p: (int, int)| p.0 != t && #[trigger] s1.installed.dom().contains(p) implies s0.installed.dom().contains(p) by {
+        assert(sdp.installed.dom().contains(p));
+    }
     assert(onepc_end_frame(cfg, s0, s1, t, c));
 }
 

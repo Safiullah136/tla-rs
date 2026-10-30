@@ -330,6 +330,9 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).fence == replay(log).fence, // [T3b-3]
         crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))), // [T3b-4 step 2b-3]
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).aborted == replay(log).aborted,
+        // [T4c-H3i] a record appears for `start_ts` alone (the transaction frame)
+        forall|p: (int, int)| p.0 != start_ts.0 as int && #[trigger] replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).installed.dom().contains(p)
+            ==> replay(log).installed.dom().contains(p),
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).abort_auth == replay(log).abort_auth,
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         forall|t2: int| t2 != start_ts.0 as int ==>

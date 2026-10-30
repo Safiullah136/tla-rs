@@ -2085,3 +2085,25 @@ timestamp after its last acquire), read through the composition by `lemma_issue_
 and conflict points are the composed state's). The optimistic transaction's premise of §4.93 becomes this conditional.
 `drive_issue_commit` runs the issue alone in the sequential host, for either kind.
 Verification: the two module groups 623/0 and 840/0.
+
+### 4.101 [T4c-H3i] The transaction frame on the concurrent host's effects (2026-10-30)
+
+Port code unchanged. The concurrent host's effect frame (`log_frame`) gains the transaction frame: a transaction the
+effect does not act for (`!cmd_has_txn`) keeps its status and its records — no commit, no abort and no installed
+record of it appears (`txn_kept`). It is what keeps P-1 (`acquire_pending`) across the other live commands' effects (the
+live commands are transaction-disjoint), for the acquire's admission to the concurrent host.
+
+Each effect arm discharges it from its segment lemmas' frames through `lemma_txn_kept_of`, explicitly (the effect
+lemma's context is large: two arms that first carried the facts implicitly lost them when others were added).
+`check_secondary_locks`, the rollback, the classic and async prewrites and the pessimistic rollback carried them
+already; the segment lemmas of the others gained a per-transaction frame:
+- `lemma_commit_segments`: a record appears for the committing transaction alone (the commit, the lite resolve's
+  commit path);
+- `lemma_rollback_segments`, `lemma_cleanup_segments`, `lemma_rollback_chain_segments`: an abort appears for the rolled
+  back transaction alone (the cleanup, the lite resolve's rollback path);
+- `lemma_check_segments`: no commit, no record, an abort of the checked transaction alone;
+- `lemma_resolve_chain_segments`: a commit, an abort or a record appears for a resolved lock's transaction alone
+  (`rl_txn_among`; each step's frame `rl_step_kept`);
+- the one-phase write: `cinv_frame` (the commit stage) gains "the commits install `t`'s records alone", and
+  `onepc_end_frame` the three frames (the prewrites leave the status and the records, the decision commits `t`).
+Verification: the two module groups 623/0 and 841/0.

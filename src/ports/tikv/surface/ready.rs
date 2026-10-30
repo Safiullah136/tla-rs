@@ -267,6 +267,30 @@ pub open spec fn eff_ex_start(cmd: Command, x: int) -> bool {
     }
 }
 
+/// [T4c-H3i] A transaction's status and records as an effect leaves them: no commit, no abort and no installed record of `t`
+/// appears (what keeps P-1, `acquire_pending`, across the other transactions' effects).
+pub open spec fn txn_kept(s0: Proj, s1: Proj, t: int) -> bool {
+    &&& s1.commits.dom().contains(t) ==> s0.commits.dom().contains(t)
+    &&& s1.aborted.contains(t) ==> s0.aborted.contains(t)
+    &&& forall|k: int| #[trigger] s1.installed.dom().contains((t, k)) ==> s0.installed.dom().contains((t, k))
+}
+
+/// [T4c-H3i] The transaction frame from the effect's own frames: a commit, an abort or a record appears for the effect's
+/// transactions alone.
+pub proof fn lemma_txn_kept_of(s0: Proj, s1: Proj, e: Command)
+    requires
+        forall|t: int| #[trigger] s1.commits.dom().contains(t) && !cmd_has_txn(e, t) ==> s0.commits.dom().contains(t),
+        forall|t: int| #[trigger] s1.aborted.contains(t) && !cmd_has_txn(e, t) ==> s0.aborted.contains(t),
+        forall|p: (int, int)| #[trigger] s1.installed.dom().contains(p) && !cmd_has_txn(e, p.0) ==> s0.installed.dom().contains(p),
+    ensures forall|t: int| !(#[trigger] cmd_has_txn(e, t)) ==> txn_kept(s0, s1, t),
+{
+    assert forall|t: int| !(#[trigger] cmd_has_txn(e, t)) implies txn_kept(s0, s1, t) by {
+        assert forall|k: int| #[trigger] s1.installed.dom().contains((t, k)) implies s0.installed.dom().contains((t, k)) by {
+            assert(s1.installed.dom().contains((t, k)) && !cmd_has_txn(e, (t, k).0));
+        }
+    }
+}
+
 /// What an effect of `e` leaves of the log facts a readiness reads: every key's freshness at the timestamps it did
 /// not write, and the evidence fields (the segment lemmas' frame clauses, `segments.rs` / `abort.rs`).
 pub open spec fn log_frame(s0: Proj, s1: Proj, e: Command) -> bool {
@@ -282,6 +306,8 @@ pub open spec fn log_frame(s0: Proj, s1: Proj, e: Command) -> bool {
     // the resolver's fence evidence
     &&& forall|p: (int, int)| #[trigger] s0.fence.contains(p) ==> s1.fence.contains(p)
     &&& mins_frame(s0, s1, e)
+    // [T4c-H3i] the transactions the effect does not act for keep their status and records
+    &&& forall|t: int| !(#[trigger] cmd_has_txn(e, t)) ==> txn_kept(s0, s1, t)
 }
 
 /// [T3b-4 step 2b] A command whose commits are the TSO's tickets (the classic host's live commands): what the

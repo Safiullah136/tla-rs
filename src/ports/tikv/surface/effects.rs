@@ -64,6 +64,7 @@ use crate::ports::tikv::surface::codec::{kof, axiom_kid, is_encoded, lock_of};
 use crate::ports::tikv::shims::concurrency_manager::{lock_min, KeyHandleGuard};
 use crate::ports::tikv::storage::txn::{too_large, prewrite_step};
 use crate::ports::tikv::surface::ready::{mins_frame, lemma_mins_frame_of_shrink, cmd_has_txn, async_prewrite};
+use crate::ports::tikv::surface::ready::lemma_txn_kept_of; // [T4c-H3i]
 use crate::protocol::TiKV::model::Read;
 use crate::ports::tikv::storage::txn::commands::ContextFacts;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp;
@@ -516,6 +517,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(sB.last() == sB[n]);
                         lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
+                        lemma_txn_kept_of(replay(h), replay(log1), cmdg); // [T4c-H3i] the transaction frame
                         assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
@@ -592,6 +594,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(batch_held(o.modifies@, dom));
                         lemma_cleanup_outcome_held(vn, kb, ts, true, o, n, rel, dom);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
+                        lemma_txn_kept_of(replay(h), replay(log1), cmdg); // [T4c-H3i] the transaction frame
                         assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
@@ -651,6 +654,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         assert(batch_held(o.modifies@, dom));
                         lemma_check_outcome_held(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, dom);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
+                        lemma_txn_kept_of(replay(h), replay(log1), cmdg); // [T4c-H3i] the transaction frame
                         assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
@@ -685,6 +689,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             lemma_commit_chain_held(vn, ks, ts, cts, sC, oC, dom, nk);
                             if nk == 0 { assert(log1 == h); }
                             lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
+                            lemma_txn_kept_of(replay(h), replay(log1), cmdg); // [T4c-H3i] the transaction frame
                             assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                         
@@ -705,6 +710,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                             lemma_rollback_chain_held(vn, ks, ts, sR, oR, dom, nk);
                             if nk == 0 { assert(log1 == h); }
                             lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
+                            lemma_txn_kept_of(replay(h), replay(log1), cmdg); // [T4c-H3i] the transaction frame
                             assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                         
@@ -743,6 +749,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_resolve_chain_held(vn, kl, st, sR, oR, done, dom, done);
                         if done == 0 { assert(log1 == h); }
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
+                        lemma_txn_kept_of(replay(h), replay(log1), cmdg); // [T4c-H3i] the transaction frame
                         assert(log_frame(replay(h), replay(log1), cmdg));
                 lemma_prims_kept(cfg, replay(h), replay(log1), cmdg); // [1PC-4c]
                     
@@ -1018,6 +1025,7 @@ pub proof fn lemma_effect_certify_1pc(cfg: TCfg, h: Seq<Entry>, vn: MvccView, en
             assert(locks_frame(s0, s1, tt));
             assert(async_prewrite(cmdg) && cmd_has_txn(cmdg, tt));
         }
+        lemma_txn_kept_of(s0, s1, cmdg); // [T4c-H3i] the transaction frame
         assert(log_frame(s0, s1, cmdg));
         lemma_prims_kept(cfg, s0, s1, cmdg);
         (log1, sch1)

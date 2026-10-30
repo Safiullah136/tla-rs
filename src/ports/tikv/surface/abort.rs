@@ -3149,6 +3149,9 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         extends(log, rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)),
         // the evidence fields the composition reads are untouched; nothing is installed or committed
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).installed == replay(log).installed,
+        // [T4c-H3i] an abort appears for `start_ts` alone (the transaction frame)
+        forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).aborted.contains(t2)
+            ==> replay(log).aborted.contains(t2),
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
         mins_shrink(replay(log), replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j))), // [T3b-4 step 2b-3]
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commits == replay(log).commits,
@@ -3415,6 +3418,9 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         store_facts(cfg, i, replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j))),
         extends(log, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)),
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).installed == replay(log).installed,
+        // [T4c-H3i] an abort appears for `start_ts` alone (the transaction frame)
+        forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).aborted.contains(t2)
+            ==> replay(log).aborted.contains(t2),
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
         mins_shrink(replay(log), replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j))), // [T3b-4 step 2b-3]
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commits == replay(log).commits,
@@ -3606,6 +3612,11 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
         replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).fence == replay(log).fence, // [T3b-3]
         mins_shrink(replay(log), replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j))), // [T3b-4 step 2b-3]
+        // [T4c-H3i] the transaction frame: no commit, no record; an abort of `lock_ts` alone
+        replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).commits == replay(log).commits,
+        replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).installed == replay(log).installed,
+        forall|t2: int| t2 != lock_ts.0 as int && #[trigger] replay(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, j)).aborted.contains(t2)
+            ==> replay(log).aborted.contains(t2),
 {
     let t = lock_ts.0 as int;
     let k = kid(kb);
@@ -3932,6 +3943,9 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         extends(log, rollback_log(cfg, log, v, keys, start_ts, states, j)),
         forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).installed == replay(log).installed,
+        // [T4c-H3i] an abort appears for `start_ts` alone (the transaction frame)
+        forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).aborted.contains(t2)
+            ==> replay(log).aborted.contains(t2),
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
         mins_shrink(replay(log), replay(rollback_log(cfg, log, v, keys, start_ts, states, j))), // [T3b-4 step 2b-3]
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commits == replay(log).commits,
@@ -4188,6 +4202,18 @@ pub open spec fn resolve_sched(sched: Seq<int>, v: MvccView, key_locks: Seq<(Key
 /// replay the snapshot's view represents and the chain the command certified at that view, the log with the
 /// segments of the first `j` locks is certified, its replay is represented by the view after the batch so far, the
 /// store's facts hold of it, the remaining locks' keys are fresh for their actions and untouched by the batch.
+/// [T4c-H3i] `t` is the transaction of one of the first `j` resolved locks.
+pub open spec fn rl_txn_among(key_locks: Seq<(Key, Lock)>, j: int, t: int) -> bool {
+    exists|j2: int| 0 <= j2 < j && (#[trigger] rl_txn(key_locks, j2)).0 as int == t
+}
+
+/// [T4c-H3i] One resolved lock's step leaves the other transactions' status and records.
+pub open spec fn rl_step_kept(s0: Proj, s1: Proj, t: int) -> bool {
+    &&& forall|t2: int| t2 != t && #[trigger] s1.commits.dom().contains(t2) ==> s0.commits.dom().contains(t2)
+    &&& forall|t2: int| t2 != t && #[trigger] s1.aborted.contains(t2) ==> s0.aborted.contains(t2)
+    &&& forall|p: (int, int)| p.0 != t && #[trigger] s1.installed.dom().contains(p) ==> s0.installed.dom().contains(p)
+}
+
 pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, key_locks: Seq<(Key, Lock)>,
     statuses: Map<TimeStamp, TimeStamp>, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int, j: int)
     requires
@@ -4225,6 +4251,10 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
             fresh_at(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), k2, c2),
         forall|k2: int, t2: int| !rl_excluded_start(key_locks, statuses, j, t2) && #[trigger] fresh_start(replay(log), k2, t2) ==>
             fresh_start(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), k2, t2),
+        // [T4c-H3i] the transaction frame: a commit, an abort or a record appears for a resolved lock's transaction alone
+        forall|t2: int| !rl_txn_among(key_locks, j, t2) && #[trigger] replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).commits.dom().contains(t2) ==> replay(log).commits.dom().contains(t2),
+        forall|t2: int| !rl_txn_among(key_locks, j, t2) && #[trigger] replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).aborted.contains(t2) ==> replay(log).aborted.contains(t2),
+        forall|p: (int, int)| !rl_txn_among(key_locks, j, p.0) && #[trigger] replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).installed.dom().contains(p) ==> replay(log).installed.dom().contains(p),
     decreases j,
 {
     if j == 0 {
@@ -4304,6 +4334,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                     assert(rl_key(key_locks, j2) != kb);
                     lemma_kid_distinct(rl_key(key_locks, j2), kb);
                 }
+                assert(rl_step_kept(s, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), tt)); // [T4c-H3i]
             } else if r is Some {
                 assert(fresh_at(s, k, c));
                 let lock = lock_at(vv, kb).unwrap();
@@ -4365,9 +4396,11 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                     assert(rl_key(key_locks, j2) != kb);
                     lemma_kid_distinct(rl_key(key_locks, j2), kb);
                 }
+                assert(rl_step_kept(s, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), tt)); // [T4c-H3i] the commit's record and status are `tt`'s
             } else {
                 assert(new == old);
                 assert(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j) == l);
+                assert(rl_step_kept(s, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), tt)); // [T4c-H3i]
                 assert(rb_run_view(v, states, j) == vv);
                 assert forall|k2: int, c2: int| !rl_excluded_at(key_locks, statuses, j, c2) && #[trigger] fresh_at(replay(log), k2, c2) implies fresh_at(replay(l), k2, c2) by {
                     lemma_rl_excluded_mono(key_locks, statuses, j, c2);
@@ -4428,6 +4461,26 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 assert(!rl_excluded_start(key_locks, statuses, j - 1, t2));
                 assert(fresh_start(s, k2, t2));
             }
+            assert(rl_step_kept(s, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), tt)); // [T4c-H3i] the rollback's abort is `tt`'s
+        }
+        // [T4c-H3i] the transaction frame: this step's (`rl_step_kept`, `tt` among the resolved locks') and the earlier ones'
+        let sn = replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j));
+        assert(rl_txn(key_locks, j - 1).0 as int == tt);
+        assert forall|t2: int| !rl_txn_among(key_locks, j, t2) implies t2 != tt && !rl_txn_among(key_locks, j - 1, t2) by {
+            if t2 == tt { assert(rl_txn_among(key_locks, j, t2)); }
+            if rl_txn_among(key_locks, j - 1, t2) {
+                let j2 = choose|j2: int| 0 <= j2 < j - 1 && (#[trigger] rl_txn(key_locks, j2)).0 as int == t2;
+                assert(rl_txn_among(key_locks, j, t2));
+            }
+        }
+        assert forall|t2: int| !rl_txn_among(key_locks, j, t2) && #[trigger] sn.commits.dom().contains(t2) implies replay(log).commits.dom().contains(t2) by {
+            assert(s.commits.dom().contains(t2));
+        }
+        assert forall|t2: int| !rl_txn_among(key_locks, j, t2) && #[trigger] sn.aborted.contains(t2) implies replay(log).aborted.contains(t2) by {
+            assert(s.aborted.contains(t2));
+        }
+        assert forall|p: (int, int)| !rl_txn_among(key_locks, j, p.0) && #[trigger] sn.installed.dom().contains(p) implies replay(log).installed.dom().contains(p) by {
+            assert(s.installed.dom().contains(p));
         }
     }
 }
