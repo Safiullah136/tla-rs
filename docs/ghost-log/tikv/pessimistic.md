@@ -197,6 +197,26 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   resolve deleting a stale pessimistic lock, `PessimisticRollback`; cleanup / rollback / check over a pessimistic lock,
   `AbortPrimary` / `ResolveAbort`, the check's push a stutter; `check_secondary_locks`' fence over one, which widens
   `FenceSecondary`'s local guard), then the hosts and harness scenarios.
+  Done to the actions and certificates (2026-10-30, port-audit §4.83–§4.89), staged: every action reads the widened
+  view `view_ok_p` and proves its pessimistic paths, while the hosts keep the strict `view_ok`.
+  - T4c-1 commit: a stale pessimistic lock removed with no record (certified as `PessimisticRollback`).
+  - T4c-2 the abort side: `rollback_lock` / `cleanup` lock-kind agnostic; the pessimistic primary's check verified
+    (stale or resolving: the unlock alone; expired: the rollback; alive: the push, a stutter).
+  - T4c-3 `check_secondary_locks` over the transaction's pessimistic lock: the unlock, then the fence
+    (`PessimisticRollback` then `FenceSecondary` — the ghost-log `FenceSecondary` is not widened). The store fact it
+    reads: a pessimistic lock's transaction has no rollback nor fence on the key; for it the fresh acquire's local
+    guard now refuses after the transaction's rollback (TiKV's `PessimisticLockRolledBack`), a `store_ok` clause.
+  - T4c-4 the resolve: G1 lifted; TiKV's skip of a vanished pessimistic lock admitted.
+  - T4c-5a the optimistic prewrite under the widened view; T4c-5b the pessimistic transaction's two-phase prewrite
+    (`DoPessimisticCheck`): the conversion (`PrewritePessimistic`; a pushed primary's then `PushMin`) and the amend
+    (`AcquirePessimistic` at the start then `PrewritePessimistic`, with no P-1 premise: the amend's check is stronger).
+  Remaining, the host step: the hosts' invariant moved to `view_ok_p` with `pess_facts` kept by every effect (a frame
+  lemma for the effects that touch no pessimistic mark); the commands `AcquirePessimisticLock`,
+  `PessimisticRollback` and the pessimistic `Prewrite` (`Prewriter<Pessimistic>`) in the hosts (readiness, drivers,
+  effects, the request contracts: `fut >= start`, lockable keys, the P-1 premise at the acquire); the existing
+  commands' pessimistic branches wired to the certificates above; the resolve readiness's "no pessimistic lock" lifted;
+  harness scenarios (acquire, convert, commit; a stale lock removed by commit / resolve; a pessimistic rollback; the
+  check over a pessimistic primary; the fence over one).
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
