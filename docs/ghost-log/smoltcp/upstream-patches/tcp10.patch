@@ -1,0 +1,98 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..714384b 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -499,6 +499,9 @@ pub struct Socket<'a> {
+     assembler: Assembler,
+     rx_buffer: SocketBuffer<'a>,
+     rx_fin_received: bool,
++    /// Set when `close()` is called in SYN-RECEIVED: our SYN is not yet acknowledged, so the FIN
++    /// waits until it is (RFC 9293 §3.10.4) and the socket then moves to FIN-WAIT-1.
++    close_pending: bool,
+     tx_buffer: SocketBuffer<'a>,
+     /// Interval after which, if no inbound packets are received, the connection is aborted.
+     timeout: Option<Duration>,
+@@ -619,6 +622,7 @@ impl<'a> Socket<'a> {
+             tx_buffer,
+             rx_buffer,
+             rx_fin_received: false,
++            close_pending: false,
+             timeout: None,
+             keep_alive: None,
+             hop_limit: None,
+@@ -989,6 +993,7 @@ impl<'a> Socket<'a> {
+         self.tx_buffer.clear();
+         self.rx_buffer.clear();
+         self.rx_fin_received = false;
++        self.close_pending = false;
+         self.listen_endpoint = IpListenEndpoint::default();
+         self.tuple = None;
+         self.local_seq_no = TcpSeqNumber::default();
+@@ -1165,9 +1170,12 @@ impl<'a> Socket<'a> {
+             // In the SYN-SENT state the remote endpoint is not yet synchronized and, upon
+             // receiving an RST, will abort the connection.
+             State::SynSent => self.set_state(State::Closed),
+-            // In the SYN-RECEIVED, ESTABLISHED and CLOSE-WAIT states the transmit half
++            // In the SYN-RECEIVED state our SYN is not yet acknowledged: the FIN is queued
++            // until it is, and the socket then moves to FIN-WAIT-1 (RFC 9293 §3.10.4).
++            State::SynReceived => self.close_pending = true,
++            // In the ESTABLISHED and CLOSE-WAIT states the transmit half
+             // of the connection is open, and needs to be explicitly closed with a FIN.
+-            State::SynReceived | State::Established => self.set_state(State::FinWait1),
++            State::Established => self.set_state(State::FinWait1),
+             State::CloseWait => self.set_state(State::LastAck),
+             // In the FIN-WAIT-1, FIN-WAIT-2, CLOSING, LAST-ACK, TIME-WAIT and CLOSED states,
+             // the transmit half of the connection is already closed, and no further
+@@ -1961,7 +1969,10 @@ impl<'a> Socket<'a> {
+             // Here we need to additionally check `listen_endpoint`, because we want to make sure
+             // that SYN-RECEIVED was actually converted from the LISTEN state (another possible
+             // reason is TCP simultaneous open).
+-            (State::SynReceived, TcpControl::Rst) if self.listen_endpoint.port != 0 => {
++            // (A socket closed in SYN-RECEIVED does not go back to listening.)
++            (State::SynReceived, TcpControl::Rst)
++                if self.listen_endpoint.port != 0 && !self.close_pending =>
++            {
+                 tcp_trace!("received RST");
+                 self.tuple = None;
+                 self.set_state(State::Listen);
+@@ -2012,7 +2023,13 @@ impl<'a> Socket<'a> {
+ 
+             // ACK packets in the SYN-RECEIVED state change it to ESTABLISHED.
+             (State::SynReceived, TcpControl::None) => {
+-                self.set_state(State::Established);
++                if self.close_pending {
++                    // The SYN is acknowledged: the queued close takes effect.
++                    self.close_pending = false;
++                    self.set_state(State::FinWait1);
++                } else {
++                    self.set_state(State::Established);
++                }
+             }
+ 
+             // FIN packets in the SYN-RECEIVED state change it to CLOSE-WAIT.
+@@ -2021,7 +2038,13 @@ impl<'a> Socket<'a> {
+             (State::SynReceived, TcpControl::Fin) => {
+                 self.remote_seq_no += 1;
+                 self.rx_fin_received = true;
+-                self.set_state(State::CloseWait);
++                if self.close_pending {
++                    // Our close came first: as from FIN-WAIT-1, the peer's FIN leads to CLOSING.
++                    self.close_pending = false;
++                    self.set_state(State::Closing);
++                } else {
++                    self.set_state(State::CloseWait);
++                }
+             }
+ 
+             // SYN|ACK packets in the SYN-SENT state change it to ESTABLISHED.
+@@ -3917,7 +3940,9 @@ mod test {
+     fn test_syn_received_close() {
+         let mut s = socket_syn_received();
+         s.close();
+-        assert_eq!(s.state, State::FinWait1);
++        // The FIN waits until our SYN is acknowledged (RFC 9293 §3.10.4).
++        assert_eq!(s.state, State::SynReceived);
++        assert!(s.close_pending);
+     }
+ 
+     // =========================================================================================//

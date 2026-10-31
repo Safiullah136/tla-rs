@@ -1,0 +1,25 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..472d27a 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -1855,10 +1855,16 @@ impl<'a> Socket<'a> {
+ 
+                     self.local_rx_last_seq = Some(repr.seq_number);
+ 
+-                    (
+-                        &repr.payload[overlap_start - segment_start..overlap_end - segment_start],
+-                        overlap_start - window_start,
+-                    )
++                    // After the peer's FIN, the segment text is ignored (RFC 9293 §3.10.7.4,
++                    // seventh check); the segment's other fields are processed as before.
++                    if self.rx_fin_received {
++                        (&[][..], 0)
++                    } else {
++                        (
++                            &repr.payload[overlap_start - segment_start..overlap_end - segment_start],
++                            overlap_start - window_start,
++                        )
++                    }
+                 } else {
+                     // Out-of-window RSTs are silently dropped, per RFC 9293
+                     // (3.10.7.4) and RFC 5961 (3.2): no reply is sent, and the

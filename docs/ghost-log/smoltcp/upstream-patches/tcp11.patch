@@ -1,0 +1,17 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..61732fd 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -2718,7 +2718,11 @@ impl<'a> Socket<'a> {
+                 let effective_mss = local_mss.min(self.remote_mss).saturating_sub(options_len);
+ 
+                 let offset = if self.pending_fast_retransmit {
+-                    let size = effective_mss.min(self.tx_buffer.len());
++                    // A fast retransmission resends only what is in flight (RFC 5681 §3.2), never
++                    // data not sent before, which could lie past the peer's window.
++                    let size = effective_mss
++                        .min(self.tx_buffer.len())
++                        .min(self.flight_size());
+                     repr.seq_number = self.local_seq_no;
+                     repr.payload = self.tx_buffer.get_allocated(0, size);
+ 

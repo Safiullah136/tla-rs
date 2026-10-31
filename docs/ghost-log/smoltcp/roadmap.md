@@ -74,6 +74,7 @@ feature.
 | N7 | Widening the gate | not started |
 | N8 | Evaluation: the fork against real peers and a real user | not started |
 | N9 | `main` merged in; the rolling Verus | **done** (2026-10-29). The branch, until then local only, pushed to `origin/smoltcp`; `main` (917590c1: the shared ghost-log library, openraft, kad and the later lines) merged in, three conflicts in module lists and `.gitignore`. Verus 0.2026.10.18 (the release `main` gates on): `Option::copied` is vstd's now, `cmp::min` / `cmp::max` are the crate-wide specifications of `ports/openraft/shims/verus_glue.rs`, `Duration` gains a `PartialOrdSpecImpl` (vstd's `Ord::min` needs both order specifications); port and spec 481 items, 0 errors, as on verus-1004. The TiKV 2PC files this branch carried from `work/tikv-2pc` removed (user's decision; three of their proofs exceed the default rlimit on 1018; the line lives on its own branch). Whole-crate gate at 69e4f2b8: format, lint, test, rolling (7,120 verified, 0 errors, 0 trigger notes) and drift pass. This closes N2's open item on the rolling Verus |
+| N11 | The fixes, proved; reported upstream | **done** (2026-10-31, `fixes.md`). The witnesses re-run on upstream's new `main` (`24bda3b4`, `findings.md` §4): TCP-06 and TCP-12 are fixed there, TCP-05 and TCP-09 reported by others (#1227, #1228). The five still open (TCP-02, TCP-10, TCP-11, TCP-13, TCP-14) are fixed in the port with their premises removed: socket module 228 items, 0 errors, no trigger notes. Each fix, written against upstream `main`, passes upstream's 681 library tests and removes its witness's behaviour. Reported as smoltcp-rs/smoltcp #1231–#1235, issues only (no PRs) |
 | N10 | The shared library, and IOMatch in the contracts | **done** (2026-10-29, `coupling.md` §9). The endpoint log is the shared core's (`TcpP: LogProtocol + LocalInv`, a segment = `Tick` / whole-endpoint `Set` / `Send`? / `Close`); the composition is the library's (`TcpP: ComposeProtocol`, `theorem_compose` over its fold; the line's own fold retired). Every entry point in the gate states its records as I/O: `process` consumes `in_seg(repr)` (one record does) and sends exactly its reply; `dispatch` puts on the wire exactly its `Send` (through `emit`'s contract on `Context::wire`, NG-host made formal); the application calls receive and send nothing, `send_slice` / `recv_slice` record the application's bytes; the setters record nothing. 515 items, 0 errors, no `assume` |
 
 **Merged into `main`** on 2026-10-29 by fast-forward from `917590c1` (user's decision), at the state of
@@ -84,8 +85,9 @@ branch `smoltcp` is kept. Still open:
 - N0c (S4);
 - N7 and N8;
 - N5's historical re-injection;
-- an audit surface like the other cases';
-- the witness re-run on upstream's new `master` (`findings.md` §4).
+- an audit surface like the other cases'.
+
+The witness re-run on upstream's new `main` was done in N11.
 
 **A18-2 (2026-10-30, branch `run-theorem`).** The composition's schedule-level premise (`net_contract`)
 is derived from per-call and per-packet contracts by the library's run theorem; the two-endpoint model
