@@ -2576,3 +2576,30 @@ Port code unchanged. A new module `surface/onepc_pfb.rs` (`onepc_fb.rs`'s, for t
 Verification: onepc_pfb 18/0 (`lemma_pfb_fstep` split in two and its frame moved out: the step was flaky as one function,
 each conjunct proved alone); the two module groups 675/0 (with `onepc_pfb`) and 909/0, no trigger notes; the audit surface,
 the trusted manifest (329) and the harness trace (604 lines) unchanged. Nothing calls `lemma_onepc_pfb_write` yet (T4d-5e).
+
+### 4.121 [T4d-5e] A pessimistic transaction's one-phase prewrite in the hosts (2026-10-31)
+
+Port code unchanged. Both hosts' effects admit a pessimistic transaction's one-phase request:
+
+- `ready.rs`: `pp_ready` carries the one-phase client contracts instead of `!try_one_pc` (a one-phase transaction's request,
+  the whole transaction, no `CheckNotExists`: `prewrite_static_1pc`'s); `cmd_stable` adds "not cancelled" for it (the hosts'
+  events leave `cancelled`, `env_grows`); `async_prewrite`, `onepc_prewrite`, `eff_ex_at` / `eff_ex_start` cover it as they
+  cover the optimistic one-phase prewrite (its minima its own, its decision, its commit timestamp unnamed).
+- `surface/onepc_pess_host.rs` (`onepc_host.rs`'s): the chain at the effect's view (`lemma_prewrite_chain_1pc_pess_stable_same`),
+  its batch held (`lemma_prewrite_chain_1pc_pess_held`; the records and deletions, `lemma_records_held_p`); three T9-premises
+  (trusted manifest 329 -> 332, host-contract.md §3.u): the fallback's record (`premise_pess_1pc_fallback_wrote`), the
+  manager's fact at each reported minimum (`premise_pess_1pc_rb`), no rollback record at the commit timestamp on a converted
+  key (`premise_pess_1pc_fresh`, candidate P-4); and the effect `lemma_pp1_effect` (`lemma_effect_certify_1pc`'s): the
+  certificate's chain re-based onto the effect's view, P-3 from `pp_p3`, the premises through the permutation
+  (`lemma_pp1_perm` for the one-phase contracts), then `lemma_onepc_p_write` (the fence off the key guards) or
+  `lemma_onepc_pfb_write`, and the frames. `lemma_effect_certify_pp` branches to it on `try_one_pc`; `lemma_effect_certify`
+  and both hosts' effects carry and call the premises (`pp1_premises`).
+- The sequential driver `drive_prewrite_pess` keeps `!try_one_pc`: the one-phase request runs through the hosts' effects.
+- [T4d-6] Harness scenario AT: six pessimistic transactions' one-phase prewrites through `CHost` on three workers; the three
+  even ones commit by the store's decision (each converted lock deleted, one commit record above the `for_update_ts`), the
+  three odd ones, given a `max_commit_ts` below their minimum, fall back to two-phase records at the conversion's
+  `for_update_ts` (the trace is the same on six runs).
+Verification: onepc_pess_host + ready 24/0, effects + pess_async + drivers 74/0, scheduler + sched_store 123/0; the two module
+groups 681/0 (with `onepc_pess_host`) and 909/0, no trigger notes; the audit surface matches its index (879 items, 61 entry
+points, 33 host-trait methods); the trusted manifest 332 items; the harness trace 605 lines (the first 604 unchanged, AT
+added).

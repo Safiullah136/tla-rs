@@ -602,3 +602,4 @@ write [put write 7072310000000000faffffffffffffd506 => 50f855760a767072314031313
 read_snapshot key=7072310000000000fa ts=11006 (fenced)
 AR commit at the largest minimum 11001 then read pr1 above it -> read Some("vpr1@11000")
 AS pessimistic async prewrites through the concurrent host: 12 of 12 pessimistic records async with a minimum above the for_update_ts; every read that returned no value was below its primary's minimum -> true
+AT pessimistic one-phase prewrites through the concurrent host: 3 of 3 committed by the store (locks deleted, records above the for_update_ts); 3 of 3 fell back to two-phase records

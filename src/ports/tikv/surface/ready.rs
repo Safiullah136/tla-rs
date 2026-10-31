@@ -213,15 +213,17 @@ pub open spec fn txns_disjoint(a: Command, b: Command) -> bool {
 }
 
 /// [T3b-6c-2] An async-commit prewrite (its secondaries listed), [1PC-4c] or a one-phase one (the fallback's raised
-/// records), [T4d-4b] or a pessimistic async one: the effects that install new minima, their own transaction's.
+/// records), [T4d-4b] or a pessimistic async one, [T4d-5e] or a pessimistic one-phase one: the effects that install new
+/// minima, their own transaction's.
 pub open spec fn async_prewrite(cmd: Command) -> bool {
     ||| cmd is Prewrite && (cmd->Prewrite_0.secondary_keys is Some || cmd->Prewrite_0.try_one_pc)
-    ||| cmd is PrewritePessimistic && cmd->PrewritePessimistic_0.secondary_keys is Some
+    ||| cmd is PrewritePessimistic && (cmd->PrewritePessimistic_0.secondary_keys is Some || cmd->PrewritePessimistic_0.try_one_pc)
 }
 
-/// [1PC-4c] A one-phase prewrite.
+/// [1PC-4c] A one-phase prewrite ([T4d-5e] a pessimistic transaction's too).
 pub open spec fn onepc_prewrite(cmd: Command) -> bool {
-    cmd is Prewrite && cmd->Prewrite_0.try_one_pc
+    ||| cmd is Prewrite && cmd->Prewrite_0.try_one_pc
+    ||| cmd is PrewritePessimistic && cmd->PrewritePessimistic_0.try_one_pc
 }
 
 /// [1PC-4c] The one-phase invariant is kept by a step whose new minima are each its own transaction's
@@ -266,6 +268,7 @@ pub proof fn lemma_mins_frame_of_shrink(s0: Proj, s1: Proj, e: Command)
 pub open spec fn eff_ex_at(cmd: Command, x: int) -> bool {
     match cmd {
         Command::Prewrite(c) => c.try_one_pc, // [1PC-4c] a one-phase write commits at the maximum of the minima, unnamed
+        Command::PrewritePessimistic(c) => c.try_one_pc, // [T4d-5e]
         Command::Commit(c) => x == c.commit_ts.0 as int,
         Command::Cleanup(c) => x == c.start_ts.0 as int,
         Command::CheckSecondaryLocks(c) => c.keys@.len() > 0 && x == c.start_ts.0 as int, // [T3b-3] the fences at the start timestamp
@@ -279,6 +282,7 @@ pub open spec fn eff_ex_at(cmd: Command, x: int) -> bool {
 pub open spec fn eff_ex_start(cmd: Command, x: int) -> bool {
     match cmd {
         Command::Prewrite(c) => c.try_one_pc, // [1PC-4c]
+        Command::PrewritePessimistic(c) => c.try_one_pc, // [T4d-5e]
         Command::Commit(c) => x == c.commit_ts.0 as int,
         Command::ResolveLockLite(c) => c.resolve_keys@.len() > 0 && c.commit_ts.0 != 0 && x == c.commit_ts.0 as int,
         Command::ResolveLock(c) => rl_excluded_start(c.key_locks@, c.txn_status@, c.key_locks@.len() as int, x),
@@ -822,7 +826,8 @@ pub open spec fn cmd_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
         Command::Prewrite(c) => (prewrite_static(cfg, si, c) || (prewrite_static_1pc(cfg, si, c) && !replay(env).cancelled.contains(c.start_ts.0 as int)))
             && begun(env, c.start_ts.0 as int),
         // [T4c-H3k] a pessimistic prewrite: its static premises (it reads no history), the transaction begun
-        Command::PrewritePessimistic(c) => pp_ready(cfg, si, c) && begun(env, c.start_ts.0 as int),
+        Command::PrewritePessimistic(c) => pp_ready(cfg, si, c) && begun(env, c.start_ts.0 as int)
+            && (c.try_one_pc ==> !replay(env).cancelled.contains(c.start_ts.0 as int)), // [T4d-5e] (`prewrite_static_1pc`'s)
         Command::ResolveLock(c) => resolve_static(cfg, si, log, env, others, c) && c.scan_key is None
             && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,
@@ -840,7 +845,7 @@ pub open spec fn noop_facts() -> crate::ports::tikv::storage::txn::commands::Con
 }
 
 /// [T4c-H3k] A pessimistic prewrite's readiness — it reads no history: no `for_update_ts` constraint; [T4d-4b] an async
-/// request not a one-phase transaction's; the drivers'
+/// request not a one-phase transaction's; [T4d-5e] a one-phase request's client contracts; the drivers'
 /// premises (`pp_premises`: [T4c-H3l] no view clause, the secondaries' pessimistic floor is the Couple's); and of the
 /// prewriter the request becomes (`matches_p`), the gate at every well-formed view (the gate reads the view's `view_ok`
 /// alone).
@@ -849,7 +854,10 @@ pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn
     // [T4d-4b] an async request (its secondaries listed) is not a one-phase transaction's (the client contract, as
     // `prewrite_static`'s)
     &&& c.secondary_keys is Some ==> !cfg.one_pc.contains(c.start_ts.0 as int)
-    &&& !c.try_one_pc // [T4d-5b] the hosts run no one-phase request until T4d-5e
+    // [T4d-5e] a one-phase request: the one-phase client contracts (`prewrite_static_1pc`'s): a one-phase transaction's, the
+    // whole transaction in the request, no `CheckNotExists`
+    &&& c.try_one_pc ==> cfg.one_pc.contains(c.start_ts.0 as int) && onepc_req_cover(cfg, pp_muts(c), c.start_ts.0 as int)
+        && onepc_muts_ok(pp_muts(c))
     &&& crate::ports::tikv::surface::segments::pp_premises(cfg, i, pp_muts(c), c.start_ts, c.primary@, c.lock_ttl, c.min_commit_ts, c.for_update_ts)
     &&& forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>, v: MvccView| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && crate::ports::tikv::surface::views::view_ok(v) ==>
         #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v, noop_facts())

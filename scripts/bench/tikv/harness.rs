@@ -1455,6 +1455,62 @@ mod scenarios {
             h.release_write(cell);
             e.note(format!("AS pessimistic async prewrites through the concurrent host: {} of {} pessimistic records async with a minimum above the for_update_ts; every read that returned no value was below its primary's minimum -> {}", converted, 2 * n_txn, fenced));
         }
+        // AT. [T4d-5e] pessimistic one-phase prewrites through the concurrent host `CHost`: six transactions acquired their two
+        //     keys (a scene set directly); their one-phase prewrites run on three workers. The even ones commit (the store
+        //     decides): each key's pessimistic lock deleted, a commit record above the `for_update_ts`. The odd ones carry a
+        //     `max_commit_ts` below their minimum and fall back (`CommitTsTooLarge`): two-phase records at the conversion's
+        //     `for_update_ts`, nothing committed. Recorded: the counts of each.
+        {
+            let mut em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let (a, b) = (format!("pu{}", 2 * i), format!("pu{}", 2 * i + 1));
+                acquire_direct(&mut em, a.as_str(), &[a.as_str(), b.as_str()], 11300 + 10 * i as u64, 11300 + 10 * i as u64);
+            }
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            for i in 0..n_txn {
+                let (a, b) = (format!("pu{}", 2 * i), format!("pu{}", 2 * i + 1));
+                let st = 11300 + 10 * i as u64;
+                let mut c = prewrite_pess_cmd(&[a.as_str(), b.as_str()], st, st);
+                c.try_one_pc = true;
+                if i % 2 == 1 { c.max_commit_ts = TimeStamp::new(st); } // below any minimum: the fallback
+                deliver(Command::PrewritePessimistic(c), cb_pw());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let committed = (0..n_txn).filter(|i| i % 2 == 0).filter(|i| {
+                let st = 11300 + 10 * *i as u64;
+                [2 * i, 2 * i + 1].iter().all(|j| {
+                    let k = format!("pu{}", j);
+                    let cts = commit_ts_of(&cell.e, &k);
+                    cell.e.lock.get(&key(&k).0).is_none() && cts.len() == 1 && cts[0] > st
+                })
+            }).count();
+            let fell_back = (0..n_txn).filter(|i| i % 2 == 1).filter(|i| {
+                let st = 11300 + 10 * *i as u64;
+                [2 * i, 2 * i + 1].iter().all(|j| {
+                    let k = format!("pu{}", j);
+                    commit_ts_of(&cell.e, &k).is_empty() && match cell.e.lock.get(&key(&k).0).map(|b| Lock::parse(b)) {
+                        Some(Ok(l)) => l.lock_type == LockType::Put && l.ts.0 == st && l.for_update_ts.0 == st && !l.use_one_pc && !l.use_async_commit,
+                        _ => false,
+                    }
+                })
+            }).count();
+            h.release_write(cell);
+            e.note(format!("AT pessimistic one-phase prewrites through the concurrent host: {} of {} committed by the store (locks deleted, records above the for_update_ts); {} of {} fell back to two-phase records", committed, n_txn / 2, fell_back, n_txn / 2));
+        }
 
         e.trace
     }

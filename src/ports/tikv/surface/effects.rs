@@ -529,7 +529,8 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
         cmd is AcquirePessimisticLock ==> cmd_ready(cfg, si, h, env, others, cmd), // [T4c-H3j] P-1 at the history the effect extends
         // [T4d-4b] a pessimistic async prewrite: the store's fence for its key guards, the fallback's record, the fence over
         // the protected rollbacks, the client contract P-3
-        cmd is PrewritePessimistic ==> crate::ports::tikv::surface::pess_async::pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr),
+        cmd is PrewritePessimistic ==> crate::ports::tikv::surface::pess_async::pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr)
+            && crate::ports::tikv::surface::onepc_pess_host::pp1_premises(cmd->PrewritePessimistic_0, v0, wr), // [T4d-5e] a one-phase request's
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -1064,6 +1065,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
         onepc_prims_ok(cfg, replay(h)),
         cmd is PrewritePessimistic,
         crate::ports::tikv::surface::pess_async::pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr), // [T4d-4b]
+        crate::ports::tikv::surface::onepc_pess_host::pp1_premises(cmd->PrewritePessimistic_0, v0, wr), // [T4d-5e]
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -1085,6 +1087,9 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
             lemma_txn_kept_of(replay(h), replay(h), cmdg);
             assert(log_frame(replay(h), replay(h), cmdg));
             (h, sch)
+        } else if cg.try_one_pc {
+            // [T4d-5e] a one-phase request (`lemma_pp1_effect`)
+            crate::ports::tikv::surface::onepc_pess_host::lemma_pp1_effect(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
         } else if cg.secondary_keys is Some {
             // [T4d-4b] an async request (`lemma_pa_effect`)
             crate::ports::tikv::surface::pess_async::lemma_pa_effect(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
@@ -1310,6 +1315,9 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
                 if cmdg is PrewritePessimistic { // [T4d-4b] the premises; P-3 from `cmd_view_ok`
                     crate::ports::tikv::surface::pess_async::premise_pess_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wr);
                     crate::ports::tikv::surface::pess_async::premise_pess_async_rb(cmdg->PrewritePessimistic_0, v0, wr);
+                    crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wr); // [T4d-5e]
+                    crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_rb(cmdg->PrewritePessimistic_0, v0, wr);
+                    crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fresh(cmdg->PrewritePessimistic_0, v0, wr);
                 }
                 let p = lemma_effect_certify(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr);
                 log1 = p.0;
