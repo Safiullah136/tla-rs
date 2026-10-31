@@ -1,0 +1,62 @@
+--- a/openraft/src/engine/handler/following_handler/install_snapshot_test.rs
++++ b/openraft/src/engine/handler/following_handler/install_snapshot_test.rs
+@@ -526,3 +526,59 @@
+         snapshot: (),
+     });
+ }
++
++#[test]
++fn test_install_snapshot_beyond_higher_term_uncommitted_tail() -> anyhow::Result<()> {
++    // The follower committed through (4,1,9), then appended (5,1,10) from a leader at term 5 that was deposed before
++    // the entry reached a quorum. The cluster went on to commit term 4's entries through index 100 (a leader at term
++    // 6 that held them committed its own entry after them). A leader at term 7 that has purged its log sends a
++    // snapshot at (4,1,100): above the follower's commit, beyond its last index, below its last log id in log-id
++    // order.
++    let mut eng = {
++        let mut eng = Engine::<UTConfig>::testing_default(0);
++        eng.state.enable_validation(false); // Disable validation for incomplete state
++
++        eng.state.vote.update(
++            UTConfig::<()>::now(),
++            Duration::from_millis(500),
++            Vote::new_committed(7, 1),
++        );
++        eng.state.apply_progress_mut().accept(log_id(4, 1, 9));
++        eng.state.log_ids = LogIdList::new(None, vec![
++            //
++            log_id(2, 1, 4),
++            log_id(4, 1, 9),
++            log_id(5, 1, 10),
++        ]);
++
++        eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
++            last_log_id: Some(log_id(2, 1, 2)),
++            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
++        };
++
++        eng.state.server_state = eng.calc_server_state();
++
++        eng
++    };
++
++    let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
++        meta: SnapshotMetaOf::<UTConfig> {
++            last_log_id: Some(log_id(4, 1, 100)),
++            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
++        },
++        snapshot: (),
++    });
++
++    // The snapshot replaces the whole log, the uncommitted (5,1,10) included.
++    assert_eq!(
++        Some(Condition::Snapshot::<UTConfig> {
++            log_id: log_id(4, 1, 100)
++        }),
++        cond
++    );
++    assert!(eng.state.log_ids.key_log_ids().is_empty());
++    assert_eq!(Some(&log_id(4, 1, 100)), eng.state.log_ids.purged());
++    assert_eq!(Some(&log_id(4, 1, 100)), eng.state.local_committed());
++
++    Ok(())
++}

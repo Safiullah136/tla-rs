@@ -1,0 +1,309 @@
+# openraft: which trusted contracts does upstream violate? (2026-10-31)
+
+The openraft proof trusts facts it cannot prove. Each one enters the proof in one of three ways:
+- a `boundary_row` call (`external_body`, `ensures b`);
+- a `finding_row` or `check_host` call;
+- a precondition that the host must meet, i.e. a K row.
+
+Each one is a contract the verification forced us to write down. This audit asks which of them upstream openraft
+actually violates, at our pin and on current `main`. It also asks the reverse question: which upstream bugs fixed
+since June violate one of our contracts, and which violate none of them.
+
+The answer has four parts:
+- the four findings of this line (F-O1 to F-O4);
+- upstream bugs that others found, one of them in the Engine itself;
+- three rows that were false or too narrow although upstream behaves correctly;
+- one new upstream candidate, N1, a debug-build assertion.
+
+The audit also found that the docs overstated how much of the proof is discharged: 25 of the 27 O3 boundary rows
+are still trusted in the code (§3).
+
+## 1. Method
+
+**Scope.** Every trusted row:
+- boundary rows 1–27 (`port-audit.md` §10.2);
+- rows 28–60 and finding rows 1–4 (`coupling.md` §10);
+- host contracts K1–K13 (`roadmap.md` §3).
+
+**Versions.** The pin is 49488dd5 (2026-10-04). Current main is b49795b7 (2026-10-31).
+
+**What each row was checked for:**
+- whether it is still trusted, i.e. whether its call is live in `src/ports/openraft`;
+- what makes it true: host code, the protocol, or the configuration;
+- whether upstream code at both versions makes it true.
+
+**Two passes.** The forward pass reads upstream code and its issues/PRs row by row. The reverse pass collects
+upstream bug fixes in host code from 2026-06-01 to 2026-10-31 (124 issues, 142 fix PRs scanned, 32 host defects
+kept) and maps each to a row, or marks it uncovered.
+
+**How the work was done.** All of it was static reading by four parallel audits.
+- Items marked **checked** were re-read by hand against the code.
+- Items marked **derived** follow from a finding's run by reasoning and were not reproduced.
+- No upstream code was run except as noted in §6.1.
+
+**Verdicts:**
+- **holds**;
+- **violated**, with the issue, the PR or our finding;
+- **false, upstream correct**: the row states something false, but upstream behaves as intended;
+- **scope restriction**: a configuration or usage limit, not a code property;
+- **discharged**: proved in the code.
+
+## 2. Results at a glance
+
+| Category | Rows | Evidence |
+|---|---|---|
+| Violated by our findings | F-O1: B39, finding row 3, K60's premise. F-O2: finding rows 1–2, B38. F-O3: K49. F-O4: finding row 4 | #2245, #2167 (fixed, #2236), #2246, #2194 (fixed) |
+| Derived from our findings (not reproduced) | F-O1: rows 4, 25, 26, B37, B59 (the leader variant). F-O2: row 8. F-O4: row 5 (pin only) | §6.8 |
+| Violated by upstream bugs others found | K3's readability clause (#2116, #2247, #2248); K41 and rows 19, 20 (#2177, #2222); row 2 (d3e8d70e, an Engine bug); row 9 (#2169) | **checked** for row 2, row 9 and K41 |
+| False, upstream correct | B51, K54 clause 2 (both fixed in 351dd942); K13c (open) | §6.4–6.6, **checked** for B51 and K54 |
+| New upstream candidate | N1 (row 1), a debug-build assertion failure; N2 (row 3), a config underflow | §6.1, §6.7 |
+| Scope restrictions that documented usage leaves | K2 (several nodes call `initialize`), K9/K48 (LeaseRead), K1 (a new node id), K41 (a leader crashing with unflushed entries in flight), K10 on main (transfer to a learner) | §5 |
+| Holds | everything else, including the network-input rows. RaftCore validates none of the peers' messages; those rows hold because the peers are assumed honest | §4 |
+
+**Two kinds of gap.**
+- Rows 1, 2 and 9 sit inside the verified Engine. The proof verified those paths under a fact that is false on
+  reachable runs (rows 1, 9) or was false at the pin (row 2).
+- B51, K54 and K13c are false or too narrow while upstream is correct. They make the proof unsound (B51) or leave
+  common runs outside the theorem (K54, K13c).
+
+## 3. The O3 boundary rows: what the code still trusts
+
+`coupling.md` §3 said all 27 rows were discharged by O4, and the roadmap treated them as closed. In the code (2026-10-31):
+- Only rows 6 and 7 are proved (`following_handler/mod.rs`).
+- Rows 1–5, 8 and 10–27 are still `boundary_row` calls. Row 18 goes through `check_host`.
+- Row 9 is now finding row 5 (§6.3).
+
+Rows 31 and 34 (§4) are also still trusted, although the docs said they had been removed. Corrected in
+`coupling.md` §3 and §10.
+
+The coupling does argue several rows, e.g. rows 4, 21 and 25–27 from the follower's commit bound. But the handlers
+the calls sit in do not take `inv`. Removing a call means threading the fact into that handler's precondition from
+the carrier.
+
+| Row | Kind | Fact | Pin | Main | Evidence |
+|---|---|---|---|---|---|
+| 1 | B | a snapshot purge past the log's end lies above the last log id | **violated: N1** | **violated: N1** | §6.1, **checked** |
+| 2 | B | the policy purge target is at or above the scheduled one | **violated** | holds | Engine bug fixed by d3e8d70e (2026-10-18), **checked** |
+| 3 | B | the log holds an id at `purge_end - 1` | scope restriction | same | `purge_batch_size >= 1`; `validate` accepts 0 (N2) |
+| 4 | B | a membership entry from the leader lies above the effective one | derived from F-O1 | same | §6.8 |
+| 5 | B | the snapshot-conflict cut is at or above the purged prefix and the committed membership | derived from F-O4 | holds | §6.8 |
+| 6, 7 | B | snapshot io ≥ accepted io; snapshot ≥ apply and snapshot cursors | discharged | discharged | `following_handler/mod.rs` |
+| 8 | B | a snapshot membership with the committed id is the committed membership | derived from F-O2 | holds | §6.8 |
+| 9 | B | `append_membership` runs on a leader in its membership | **violated** | **violated** (asserts removed) | #2169, #2196; now finding row 5, **checked** |
+| 10 | B | the leader's new membership entry lies above the effective one | holds | holds | the entry goes at last + 1 |
+| 11, 22, 27 | S | progress updater keeps ids; clock reorder keeps ids; truncation keeps `wf` | holds | holds | structural |
+| 12, 21 | B | the commit rule (leader; follower) | holds | holds | `min` with the accepted id keeps the follower's commit in its own log even under F-O1 |
+| 13 | K | every progress target is a node of the effective membership | holds | holds (default `Membership`) | the membership type is pluggable on main |
+| 14, 15, 16 | B | `searching_end` ≤ next index; `next_send` non-empty; matching moves the right way | holds | holds | #2120's fix predates the pin |
+| 17 | K | a client batch holds at most one membership entry | holds | holds | callers build only `Payload::normal` |
+| 18 | K | the quorum-loss probe interval is non-zero | scope restriction | same | `Raft::new` never calls `Config::validate` |
+| 19, 20 | B | the log has an id at the purge index; the purge target is at or above the scheduled one | **violated** | holds | the #2177/#2222 restart state |
+| 23 | K | voters are nodes of the membership | holds | holds | |
+| 24 | B | a pre-vote winner is still a member | holds | holds | |
+| 25, 26 | B | a conflict lies above the purged prefix and the committed membership; the batch continues the truncated log | derived from F-O1 | same | §6.8 |
+
+## 4. Rows 28–60 and the finding rows
+
+| Row | Kind | Contract | Pin | Main | Evidence |
+|---|---|---|---|---|---|
+| K28 | K | a vote request leaves after the vote IO, which follows earlier log IO | holds | holds | write IO serialized, `save_vote` durable on return, commands run in order |
+| K29, K32, K36, K44, K47 | K | network inputs are well formed (vote and append requests and replies, `HigherVote`, snapshot requests) | holds | holds | RaftCore passes them unchecked; honest peers assumed. K36 contains K2 (scope restriction) |
+| B30, B33 | B | static voters; a batch holds no membership entry | discharged | discharged | |
+| B31 | B | an election winner holds a log | holds | holds | still trusted (`engine_impl.rs:1234`), contrary to the doc |
+| S34 / K34 | S/K | the matching updater; a success names a log id this leader sent | holds | holds | S34 is still trusted (`replication_handler/mod.rs:302`), contrary to the doc |
+| K35 | K | a flushed log io of this leader names an id of its log | holds | holds | |
+| B37 | B | request content at or below this node's commit is its log | violated (F-O2), derived (F-O1) | derived (F-O1) | §6.8 |
+| B38 | B | at the accepted io's vote, content up to the accepted id is its log | violated (F-O2) | holds | |
+| B39 | B | the request's commit lies in one log with the accepted id | violated (F-O1) | violated (F-O1) | #2245 |
+| B40 | B | request ids lie in one log with the cluster commit | open | open | settle by extending the F-O1 witness |
+| K41 | K | the restart rebuilds the certificate's state | **violated** (#2177, #2222) + scope restriction | holds within scope | §6.6, **checked** |
+| K42, K45 | K | the restart and `refresh_server_state` membership and vote | scope restriction | scope restriction | a restarting learner is outside |
+| K46 | K | a built snapshot lies at or below the commit | holds | holds | |
+| B47, B25, S43 | B/S | the snapshot lies in one log; the conflict point; the conflict updater | holds | holds | |
+| K48 | K | ReadIndex and a monotone clock | scope restriction (LeaseRead) | same | there is no default; the caller picks per read |
+| K49 | K | the credited time is the answered RPC's | violated (F-O3) | violated (F-O3) | #2246 |
+| K50, K52, K53, K57, K58 | K | read queue; commit channel; log reader; one leader state per request; heartbeat shape | holds | holds | main's new `.await` in `next_request` comes after the request is built |
+| B51 | B | a self quorum means a one-node universe | **false, upstream correct** | same | §6.4, fixed |
+| K54 | K | `get_membership`: the committed one is the earlier of the last two | **too narrow** | same | §6.5, fixed |
+| B55, B56 | B | the proposed membership is well formed; its quorums meet the active one's | holds (K1 aside) | holds for the default type | |
+| B59 | B | the leader's cluster commit lies within its local commit | derived (F-O1, leader variant) | same | |
+| K60 | K | the fixed stream reads the commit first | the premise is F-O1 | same | |
+| finding rows 1, 2 | | the restored leader's sent and committed entries are durable | violated (F-O2) | holds (#2236) | |
+| finding row 3 | | the stream commit is the stream leader's | violated (F-O1) | same | deleted on `openraft-fix` |
+| finding row 4 | | `change_membership` refines or has the barrier | violated (F-O4) | holds (#2194) | |
+
+## 5. Host contracts K1–K13
+
+| Row | Contract | Pin | Main | Note |
+|---|---|---|---|---|
+| K1 | a static universe | scope restriction | same | the O8 form covers any finite run; adding a node id outside the universe is outside |
+| K2 | exactly one node calls `initialize` | scope restriction | same | the docs allow several nodes with the same config |
+| K3a, K4 | a flush is reported only after durability | holds | holds | #2118, the one breach, was fixed before the pin (#2133) |
+| K3b | commands run in order, except postponement | holds | holds | |
+| K3c | entries in (applied, upto] stay readable until applied | **violated** (#2116) | **violated** (#2247, #2248) | closed by #2249 after b49795b7 |
+| K3s | a snapshot install is reported only once durable | open | open | the trait asks only that the snapshot be "saved" |
+| K5 | the replication stream (retired; now K53/57/58/60) | commit clause violated (F-O1) | same | |
+| K6 | a monotone clock | holds | holds | |
+| K7, K8 | `enable_leader_restore` on; `allow_log_reversion` off | scope restriction (defaults inside) | same | main replaced the direct resume (#2236) |
+| K9 | LeaseRead out of scope | scope restriction | same | LeaseRead is a supported policy |
+| K10 | a transfer-induced election checks voter status | holds in practice | the voter wording fails | a learner target campaigns on main |
+| K11 | SaveVote finishes before the next command | holds | holds | the executor enforces it given the storage contract; the old "nothing enforces it" note is corrected |
+| K12 | — | — | — | cited at `roadmap.md:127`, never defined |
+| K13a | the saved commit covers superseded configuration entries | discharged (S9) | | |
+| K13b | a resuming leader's saved commit is its own | violated (F-O2) | holds (#2236) | |
+| K13c | the rebuilt committed id lies in the durable log | **false, upstream by design** | same | §6.6 |
+
+## 6. The items in detail
+
+### 6.1 N1: a snapshot below a higher-term tail (row 1), new candidate
+
+`LogIdList::purge` (`engine/log_id_list.rs:283`, the same at the pin and on main) asserts, when a snapshot purge
+reaches past the log's end, that the snapshot's id is greater than the last log id:
+`debug_assert!(Some(upto) > self.last())`.
+
+Log ids compare by leader first. So a snapshot from a lower term that reaches a higher index than a higher-term
+tail is smaller, and the assertion fails. This state is ordinary Raft:
+1. A follower holds (4,1,9) committed and an uncommitted (5,1,10) from a leader deposed before it reached a quorum.
+2. A leader at term 6, which holds term 4's entries through N, commits them through its own entry.
+3. A later leader that has purged through (4,1,N) sends the follower a snapshot at (4,1,N), where N is past index
+   10 (and past `max_in_snapshot_log_to_keep`, 1000 by default, so the leader has no log to probe with).
+
+`FollowingHandler::install_full_snapshot` lets the install through:
+- its only guards are "snapshot > local committed" and "the index is greater than the committed index";
+- the follower has no entry at index N, so nothing is truncated.
+
+The purge then asserts (4,1,N) > (5,1,10), which is false. A debug build panics. A release build clears the log,
+which is the correct outcome.
+
+Upstream's tests cover only a snapshot from a higher term (`test_install_snapshot_advance_last_log_id`), and no
+issue reports this.
+
+**Status:** static reading, **checked**. The witness is an Engine unit test:
+- patch `scripts/bench/openraft/witness/upstream/n1_install_snapshot_test.patch`;
+- runner `run_n1.sh`, which runs it in a debug and a release build.
+
+It has not been run yet (2026-10-31).
+
+### 6.2 Row 2: an Engine bug the proof could not see
+
+Upstream commit d3e8d70e (2026-10-18, "never move a scheduled purge back", found by upstream's turmoil fuzzer)
+fixes `schedule_policy_based_purge`. It could schedule a purge point below the one already scheduled, which fails
+a debug assertion and moves the purge back in release.
+
+The bug is in the pinned Engine. The proof did not flag it, because row 2 trusts exactly the fact the bug breaks.
+
+### 6.3 Row 9: a leader outside its membership (#2169)
+
+`ReplicationHandler::append_membership` asserted, in debug builds, that the caller is a leader in its membership.
+A leader that the membership in force no longer contains still reaches it, e.g. by `change_membership` from a
+joint config.
+
+Upstream judged the behavior legitimate and removed the two assertions (#2196). Row 9 trusted the assertion's fact.
+It is now finding row 5, marked as not a trusted assumption (351dd942).
+
+### 6.4 B51: a self quorum is not a one-node universe
+
+The read path's fast case, `is_self_quorum` (the read clock's one voter is the leader), was trusted to mean that the
+universe is this node alone. After a membership change from {1,2,3} to {1}:
+- `rebuild_progresses` gives the clock the single voter 1;
+- the ghost universe is still {1,2,3}.
+
+So the row was false and the proof assumed a falsehood. The lemma's conclusion, that the leader's own
+acknowledgement is a quorum, stays true.
+
+Restated as `self_conf`: the active configuration is this node, and the outgoing one is empty or this node.
+`lemma_self_quorum` reads it (351dd942).
+
+It is still trusted, because no `VecProgress` invariant yet ties `voter_count` and the first entries to the quorum
+set's voters.
+
+### 6.5 K54: restarts after an applied membership change
+
+K54 required the restored committed membership to be the earlier of the last two. Upstream's `get_membership`
+returns the applied membership twice whenever no membership entry follows the applied index. That holds after any
+applied `add_learner` or `change_membership`, so every such restart fell outside the restart theorem.
+
+Widened (351dd942):
+- **Port:** `restart_mem_ok(commit)` admits both forms. `get_initial_state` re-applies the log to the commit before
+  `get_membership`, so the applied index is the commit.
+- **Spec:** the eager `LRestart` takes the same value (`restart_conf_committed`, S9 §4f).
+- **Proof:** `lemma_cc_restart` proves the new case from `ServerCommitPrefix`.
+
+### 6.6 K41 and K13c: the restart contract
+
+At the pin:
+- `get_initial_state` purged past an older snapshot (PR #2177, 0631ec4a).
+- It accepted a state machine behind the purged logs (#2222, 0c66f774).
+
+Both broke K41's "the rebuilt state lies in the durable log" (rows 19 and 20 with it). Both are fixed on main.
+
+K13c (derived, not reproduced) is a third window that K41 does not list.
+- A follower submits entries without flushing them, learns their commit, and applies them.
+- A state machine that persists in `apply()` keeps them; the crash loses the log tail.
+- The restarted node's commit then lies past its durable log.
+
+Upstream allows this by design: the entries are committed on a quorum (`log_pointers.md`). Our restart theorem
+excludes it.
+
+### 6.7 N2: `purge_batch_size = 0`
+
+`Config::validate` accepts 0. With nothing purged and a snapshot below `max_in_snapshot_log_to_keep`,
+`calc_purge_upto` computes `purge_end - 1` at 0. That is an underflow panic in debug builds and harmless in release.
+
+The port's `sub_sat` hides the difference. Minor; not reported.
+
+### 6.8 Derived cascades of our findings
+
+These follow from a finding's run and were not reproduced:
+- **F-O1, membership entry at index 9.** Make F-O1's applied entry X a membership entry. The follower then commits
+  it as its committed membership, and the term-3 leader's conflict at index 9 asks it to truncate below that. This
+  breaks rows 25, 26 and 4.
+- **F-O2 with membership entries.** It breaks row 8.
+- **F-O4's first-term `change_membership` with a whole-log-purged leader.** It breaks row 5 at the pin.
+
+## 7. The reverse pass: upstream host bugs, June–October 2026
+
+There are 32 host-code defects in the window.
+- **7 violate a recorded contract:**
+  - K3c, twice: #1761, #1780;
+  - K53, as it read then: #1795;
+  - K10: #1805;
+  - the membership-configuration row: #1949;
+  - K49's order clause: #2120's host half;
+  - K41: #2222.
+- **25 are uncovered, and outside the method:**
+  - 18 liveness or performance bugs, e.g. #2230's channel deadlock;
+  - 2 client-semantics bugs (#2095, #1825);
+  - 3 executor or storage-helper crash/stall bugs (#2170, #2177 part 2, #2188);
+  - 2 example-store bugs (#1999, #2183).
+- **No bug breaks safety while meeting every row.**
+
+Two rows hold only because of a fact we never wrote down:
+- **K53 asks more than openraft's reader contract.** The reader may leave out purged entries at the start of a
+  range. K53 quietly assumes that a stream never asks for a range at or below the store's purge point. #1795 broke
+  exactly that. Split it into "the store returns what it holds" and "the range starts above the purge point".
+- **The host writes Engine state between entry points.** These writes are `submit` on the log, apply and snapshot
+  cursors, and `disable_lease`, and no row lists them. The refinement is unaffected only because `inv` reads
+  neither the cursors nor the lease. #2170 shows the writes can break openraft's own `flushed ≤ submitted`. A K row
+  should name the fields the host may write.
+
+## 8. Changed, and left to do
+
+**Changed in 351dd942:**
+- B51 restated;
+- row 9 turned into finding row 5;
+- K54 widened, in the port, the spec and the proof;
+- the docs now say which rows are still trusted (`coupling.md` §3 and §10, `port-audit.md` §10.2, the K11 note).
+
+The touched modules verify (95 + 244 items, 0 errors, 0 trigger notes).
+
+**Left:**
+- **N1:** run the witness, then decide on reporting.
+- **The 25 trusted O3 rows:** discharge each by adding its fact to the handler's precondition and proving it at the
+  carrier from `inv`, as the coupling already argues for rows 4, 21 and 25–27.
+- **B51:** a `VecProgress` invariant would let the row be proved.
+- **K13c:** list it as a third lossy window, or widen `LRestart` to an applied prefix.
+- **K53:** the split above.
+- **A K row for the host's writes to Engine cursors.**
+- **K12:** define it, or fix the reference at `roadmap.md:127`.
+- **B40:** settle it with an extended F-O1 run.
