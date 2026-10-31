@@ -2704,7 +2704,7 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             batch_held(batch.modifies@, old(self).inner.ctx_of(cid).toks@@.dom()),
             extends(old(e).log(), log2@),
             store_inv(old(e).cfg(), old(e).id(), log2@, view_after(old(e).view(), batch.modifies@)),
-            store_composed(old(e).cfg(), log2@, old(e).env(), old(e).others(), sched2@),
+            store_composed(old(e).cfg(), old(e).id(), log2@, old(e).env(), old(e).others(), sched2@),
         ensures
             self.inner.sched_inv(),
             e.log() == log2@, e.view() == view_after(old(e).view(), batch.modifies@),
@@ -2936,7 +2936,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         &&& forall|i: int, i2: int| 0 <= i < self.inflight.entries@.len() && 0 <= i2 < self.inflight.entries@.len() && i != i2 ==>
             (#[trigger] self.inflight.entries@[i]).cid != (#[trigger] self.inflight.entries@[i2]).cid
         // every live command is ready at the current store with its evidence (`ready.rs`: the admitted kinds)
-        &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap())
+        &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.id(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap())
             && cmd_ticketed(self.e.env(), self.live(c).unwrap()) // [T3b-4 step 2b] the classic host: TSO-ticketed commits
         // the live commands act for distinct transactions
         &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
@@ -2972,7 +2972,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     pub(crate) fn arrive(&mut self, c: Command, cb: StorageCallback)
         requires
             old(self).host_inv(),
-            cmd_ready(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), old(self).e.others(), c), cmd_ticketed(old(self).e.env(), c), // [T3b-4 step 2b]
+            cmd_ready(old(self).e.cfg(), old(self).e.id(), old(self).e.log(), old(self).e.env(), old(self).e.others(), c), cmd_ticketed(old(self).e.env(), c), // [T3b-4 step 2b]
             forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> txns_disjoint(c, old(self).live(c2).unwrap()),
             old(self).sched.inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
         ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
@@ -3085,7 +3085,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
                     assert(self.snaps@.len() == self.inflight.entries@.len());
                     assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
-                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap()));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.id(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap()));
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
                         txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
@@ -3194,7 +3194,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
                     assert(self.snaps@.len() == self.inflight.entries@.len());
                     assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
-                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap()));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.id(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap()));
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
                         txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
@@ -3268,6 +3268,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let ghost fg = h0.inflight.entries@[idx as int];
         let ghost cmdg = cmd;
         let ghost cfg = self.e.cfg();
+        let ghost si = self.e.id(); // [MS-2]
         let ghost h = self.e.log();
         let ghost vn = self.e.view();
         let ghost env0 = self.e.env();
@@ -3278,8 +3279,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             assert(h0.executing(cid));
             assert(h0.inflight_idx(cid) == idx);
             assert(h0.live(cid) == Some(cmdg));
-            assert(cmd_ready(cfg, h, env0, oth, cmdg));
-            lemma_stable_of_ready(cfg, h, env0, oth, cmdg); // [T2-4e]
+            assert(cmd_ready(cfg, si, h, env0, oth, cmdg));
+            lemma_stable_of_ready(cfg, si, h, env0, oth, cmdg); // [T2-4e]
             // the entry is out: the others' indices shifted, their cids distinct from `cid`
             assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight.entries@[i] == (if i < idx { h0.inflight.entries@[i] } else { h0.inflight.entries@[i + 1] }) by {}
             assert(!self.executing(cid)) by {
@@ -3316,13 +3317,13 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 let ghost log1 = log1g@;
                 let ghost sch1 = sch1g@;
                 proof {
-                    assert(crate::ports::tikv::surface::effects::effect_ok(cfg, h, vn, env0, oth, sch0, toks_dom, cmdg, wr, log1, sch1));
+                    assert(crate::ports::tikv::surface::effects::effect_ok(cfg, si, h, vn, env0, oth, sch0, toks_dom, cmdg, wr, log1, sch1));
                     // the other live commands stay ready: they act for other transactions, so their keys' freshness at
                     // their own timestamps survives this effect's segments (`log_frame`), and the evidence fields are untouched
-                    lemma_run_wf(cfg, h, env0, oth, sch0);
+                    lemma_run_wf(cfg, si, h, env0, oth, sch0);
                     assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
-                        cmd_ready(cfg, log1, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
-                        lemma_ready_kept(cfg, h, log1, env0, oth, h0.live(c2).unwrap(), cmdg);
+                        cmd_ready(cfg, si, log1, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
+                        lemma_ready_kept(cfg, si, h, log1, env0, oth, h0.live(c2).unwrap(), cmdg);
                     }
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
@@ -3356,7 +3357,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             !h1.sched.inner.slotted(cid),
             TxnSchedulerInner::cmds_kept(h0.sched.inner, h1.sched.inner),
             TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
-            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.log(), h1.e.env(), h1.e.others(), h0.live(c2).unwrap())
+            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.id(), h1.e.log(), h1.e.env(), h1.e.others(), h0.live(c2).unwrap())
                 && cmd_ticketed(h1.e.env(), h0.live(c2).unwrap()), // [T3b-4 step 2b]
         ensures h1.host_inv(),
     {
@@ -4799,7 +4800,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 let toks = tok.value()->Taken_2.unwrap();
                 &&& r.1@.wf() && r.1@.owned_count == r.1@.hashes().len() && toks.dom() == hash_set(r.1@.owned())
                 &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), r.1@)
-                &&& cmd_stable(e.cfg(), e.log(), e.env(), e.others(), t.spec_cmd())
+                &&& cmd_stable(e.cfg(), e.id(), e.log(), e.env(), e.others(), t.spec_cmd())
             }),
             !r.0 ==> *tok == *old(tok),
             st_run_ok(st_half@),
@@ -4865,7 +4866,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 &&& lock@.wf() && lock@.owned_count == lock@.hashes().len() && toks.dom() == hash_set(lock@.owned())
                 &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), lock@)
                 &&& forall|h: u64| toks.dom().contains(h) ==> #[trigger] toks[h] == slice_of(e.view(), h)
-                &&& super::sched_store::fine_stable(e.cfg(), e.log(), e.env(), e.others(), t.spec_cmd()) // [T4c-H3j] no acquire
+                &&& super::sched_store::fine_stable(e.cfg(), e.id(), e.log(), e.env(), e.others(), t.spec_cmd()) // [T4c-H3j] no acquire
             }),
             st_run_ok(st_half@), e.toks_id() == self.k().tok_id,
     {
@@ -4903,8 +4904,8 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             old(st_half).id() == self.k().st_id, old(st_half)@ == st_of(old(e)),
             batch_held(batch.modifies@, old(tok).value()->Taken_2.unwrap().dom()),
             extends(old(e).log(), log1),
-            store_inv(old(e).cfg(), 0, log1, view_after(old(e).view(), batch.modifies@)),
-            store_composed(old(e).cfg(), log1, old(e).env(), old(e).others(), sch1),
+            store_inv(old(e).cfg(), old(e).id(), log1, view_after(old(e).view(), batch.modifies@)),
+            store_composed(old(e).cfg(), old(e).id(), log1, old(e).env(), old(e).others(), sch1),
             log_frame(replay(old(e).log()), replay(log1), old(tok).value()->Taken_0.spec_cmd()),
             crate::ports::tikv::surface::onepc::onepc_prims_ok(old(e).cfg(), replay(log1)), // [1PC-4c]
         ensures
@@ -5039,7 +5040,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     pub(crate) fn env_arrive(&self, cell: &mut ECell<E>, Ghost(cmd): Ghost<Command>) -> (r: Tracked<GhostIPointsTo<nat, Command>>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
-            super::sched_store::fine_stable(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), cmd), // [T4c-H3j]
+            super::sched_store::fine_stable(old(cell).e.cfg(), old(cell).e.id(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), cmd), // [T4c-H3j]
         ensures
             self.e.pred().inv(*cell), cell.e == old(cell).e, cell.st_half == old(cell).st_half,
             r@.id() == self.k().arr_id, r@.value() == cmd,
@@ -5066,7 +5067,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.begin(Ghost(t));
         proof {
-            lemma_env_begin(st0.cfg, st0.log, st0.env, st0.others, st0.sched, t);
+            lemma_env_begin(st0.cfg, st0.id, st0.log, st0.env, st0.others, st0.sched, t);
             assert(replay(cell.e.env()).initial_floor.dom() == replay(st0.env).initial_floor.dom().insert(t)); // [GC] `begun` says more now
             assert(env_grows(st0.env, cell.e.env()));
             ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
@@ -5088,7 +5089,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.snapshot_ts(Ghost(ts));
         proof {
-            lemma_env_snapshot(st0.cfg, st0.log, st0.env, st0.others, st0.sched, ts);
+            lemma_env_snapshot(st0.cfg, st0.id, st0.log, st0.env, st0.others, st0.sched, ts);
             assert(env_grows(st0.env, cell.e.env()));
             ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
         }
@@ -5102,7 +5103,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             begun(old(cell).e.env(), t), ts >= replay(old(cell).e.env()).initial_floor[t],
             !replay(old(cell).e.env()).tickets.dom().contains(t), !replay(old(cell).e.env()).cancelled.contains(t),
             // [MS-1b] the client's claims at the stores, by home (a host premise, host-contract.md; `Engine::issue_commit`)
-            crate::ports::tikv::surface::compose_bridge::issue_premises(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), t, ts),
+            crate::ports::tikv::surface::compose_bridge::issue_premises(old(cell).e.cfg(), old(cell).e.id(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), t, ts),
         ensures
             self.e.pred().inv(*cell),
             cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(),
@@ -5116,7 +5117,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.issue_commit(Ghost(t), Ghost(ts));
         proof {
-            lemma_env_issue_commit(st0.cfg, st0.log, st0.env, st0.others, st0.sched, t, ts);
+            lemma_env_issue_commit(st0.cfg, st0.id, st0.log, st0.env, st0.others, st0.sched, t, ts);
             assert forall|u: int| #[trigger] replay(st0.env).tickets.dom().contains(u) implies
                 replay(cell.e.env()).tickets.dom().contains(u) && replay(cell.e.env()).tickets[u] == replay(st0.env).tickets[u] by {
                 assert(ticketed(st0.env, u, replay(st0.env).tickets[u]));
@@ -5134,7 +5135,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     pub(crate) fn env_decide_async(&self, cell: &mut ECell<E>, Ghost(t): Ghost<int>, Ghost(ts): Ghost<int>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
-            crate::protocol::TiKV::compose::tx_known(old(cell).e.cfg(), t), crate::protocol::TiKV::ghost_log::primary_home(old(cell).e.cfg(), t) == 0,
+            crate::protocol::TiKV::compose::tx_known(old(cell).e.cfg(), t), crate::protocol::TiKV::ghost_log::primary_home(old(cell).e.cfg(), t) == old(cell).e.id(),
             begun(old(cell).e.env(), t),
             crate::ports::tikv::surface::couple::decided_at(replay(old(cell).e.log()), t, ts)
                 || decide_fresh(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), t, ts),
@@ -5162,7 +5163,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), u, c2) by {}
                 ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
             } else {
-                lemma_decide_composed(st0.cfg, st0.log, st0.env, st0.others, st0.sched, st0.view, t, ts);
+                lemma_decide_composed(st0.cfg, st0.id, st0.log, st0.env, st0.others, st0.sched, st0.view, t, ts);
                 // [T3b-4 step 2b] the evidence only grows: the authority gains `t` alone (none of an uncommitted
                 // transaction's), the decisions gain `t`
                 assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(st0.log, u, c2) implies
@@ -5190,7 +5191,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         -> (r: crate::ports::tikv::storage::txn::Result<E::Snap>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
-            crate::ports::tikv::surface::codec::is_encoded(key.0@), crate::ports::tikv::surface::couple::mine(old(cell).e.cfg(), 0, kid(key.0@)),
+            crate::ports::tikv::surface::codec::is_encoded(key.0@), crate::ports::tikv::surface::couple::mine(old(cell).e.cfg(), old(cell).e.id(), kid(key.0@)),
             ts.0 < 0xffff_ffff_ffff_ffffu64, // `u64::MAX` (this module's `u64` is the legacy module: the literal)
             crate::ports::tikv::surface::compose_bridge::snapshotted(old(cell).e.env(), ts.0 as int),
         ensures
@@ -5222,8 +5223,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof {
             // the read's segment keeps the store's invariant and the run composed; the store's half follows (the frames a
             // read keeps are the decision's and more: the read touches the recorded reads alone)
-            crate::ports::tikv::surface::store::lemma_read_log_inv(st0.cfg, 0, st0.log, st0.view, *key, ts, bypass0);
-            crate::ports::tikv::surface::compose_bridge::lemma_read_log_composed(st0.cfg, st0.log, st0.env, st0.others, st0.sched, st0.view, *key, ts, bypass0);
+            crate::ports::tikv::surface::store::lemma_read_log_inv(st0.cfg, st0.id, st0.log, st0.view, *key, ts, bypass0);
+            crate::ports::tikv::surface::compose_bridge::lemma_read_log_composed(st0.cfg, st0.id, st0.log, st0.env, st0.others, st0.sched, st0.view, *key, ts, bypass0);
             let l1 = cell.e.log();
             if crate::ports::tikv::surface::store::read_admitted(st0.view, *key, ts) {
                 let label = crate::ports::tikv::surface::couple::read_label(st0.view, key.0@, ts.0 as int);
@@ -5232,8 +5233,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 if crate::ports::tikv::surface::views::lock_at(st0.view, key.0@) is Some {
                     crate::ports::tikv::surface::store::lemma_lets_through_unbypassed(crate::ports::tikv::surface::views::lock_at(st0.view, key.0@).unwrap(), *key, ts, bypass0);
                 }
-                crate::ports::tikv::surface::couple::lemma_read_cert(st0.cfg, 0, st0.view, replay(st0.log), *key, ts, bypass0);
-                crate::protocol::TiKV::ghost_log::lemma_action_seg(st0.cfg, 0, st0.log, label);
+                crate::ports::tikv::surface::couple::lemma_read_cert(st0.cfg, st0.id, st0.view, replay(st0.log), *key, ts, bypass0);
+                crate::protocol::TiKV::ghost_log::lemma_action_seg(st0.cfg, st0.id, st0.log, label);
                 assert(replay(l1) == crate::protocol::TiKV::ghost_log::local_apply(st0.cfg, replay(st0.log), label.ev, label.action));
             } else {
                 assert(l1 == st0.log);
@@ -5315,6 +5316,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let ghost v = cell.e.view();
                 let (owned, Ghost(lock)) = self.sched.try_own_agree(cid, Tracked(&mut tok), &cell.e, Tracked(cell.st_half.borrow()));
                 let ghost cfg = cell.e.cfg();
+                let ghost si = cell.e.id(); // [MS-2]
                 let ghost h = cell.e.log();
                 let ghost env0 = cell.e.env();
                 let ghost oth = cell.e.others();
@@ -5339,7 +5341,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         assert(lock.hashes().contains(hh));
                     }
                     assert(keys_carried(cmd, v, v, toks0.dom()));
-                    lemma_cmd_gate(cfg, h, v, env0, oth, sch0, cmd, v, toks0.dom());
+                    lemma_cmd_gate(cfg, si, h, v, env0, oth, sch0, cmd, v, toks0.dom());
                 }
                 Some((InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v) }, snap, Tracked(tok)))
             }
@@ -5372,6 +5374,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let (cell, wh) = self.e.acquire_write();
                 let ECell { e: mut e, st_half: Tracked(mut st_half) } = cell;
                 let ghost cfg = e.cfg();
+                let ghost si = e.id(); // [MS-2]
                 let ghost h = e.log();
                 let ghost vn = e.view();
                 let ghost env0 = e.env();
@@ -5412,10 +5415,10 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
                     assert(!(cmdg is AcquirePessimisticLock)); // [T4c-H3j] the concurrent host admits no acquire (`fine_stable`)
-                    let p = lemma_effect_certify(cfg, h, vn, env0, oth, sch0, toks_dom, cmdg, v0, wrg);
+                    let p = lemma_effect_certify(cfg, si, h, vn, env0, oth, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;
-                    assert(effect_ok(cfg, h, vn, env0, oth, sch0, toks_dom, cmdg, wrg, log1, sch1));
+                    assert(effect_ok(cfg, si, h, vn, env0, oth, sch0, toks_dom, cmdg, wrg, log1, sch1));
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));

@@ -404,27 +404,36 @@ pub open spec fn onepc_cinv(cfg: TCfg, i: int, log: Seq<Entry>, x: MvccView, pen
 
 /// [1PC-4c] The keys not yet committed keep their locks and minima.
 pub open spec fn cinv_others(sd: Proj, s: Proj, pend: Seq<(Key, Lock, bool)>, n: int) -> bool {
-    forall|k: int| !kid_among(pend, n, k) ==> (#[trigger] s.locks.dom().contains(k) == sd.locks.dom().contains(k))
+    // (the trigger at the quantifier: inside the boolean `==` it is brittle, verus-gotchas)
+    forall|k: int| #![trigger s.locks.dom().contains(k)] !kid_among(pend, n, k) ==> (s.locks.dom().contains(k) == sd.locks.dom().contains(k))
         && (sd.locks.dom().contains(k) ==> s.locks[k] == sd.locks[k])
         && (s.mins.dom().contains(k) == sd.mins.dom().contains(k)) && (sd.mins.dom().contains(k) ==> s.mins[k] == sd.mins[k])
 }
 
 /// [T4b] `cinv_others` across one pending key's commit (its lock and minimum gone), in a small context: the commit step's
-/// context grew with the Couple's pessimistic clauses, and the solver stopped carrying the frame there.
-proof fn lemma_cinv_others_step(sd: Proj, s: Proj, s2: Proj, pend: Seq<(Key, Lock, bool)>, n: int, k: int)
-    requires cinv_others(sd, s, pend, n), 0 <= n < pend.len(), k == kid(pend[n].0.0@),
-        s2.locks == s.locks.remove(k), s2.mins == s.mins.remove(k),
+/// context grew with the Couple's pessimistic clauses, and the solver stopped carrying the frame there. [MS-2] Its own
+/// solver instance: the module's context made the final match flaky (every sub-assertion proved, the whole not).
+#[verifier::spinoff_prover]
+proof fn lemma_cinv_others_step(sd: Proj, s: Proj, s2: Proj, pend: Seq<(Key, Lock, bool)>, n: int, kp: int)
+    requires cinv_others(sd, s, pend, n), 0 <= n < pend.len(), kp == kid(pend[n].0.0@),
+        s2.locks == s.locks.remove(kp), s2.mins == s.mins.remove(kp),
     ensures cinv_others(sd, s2, pend, n + 1),
 {
-    assert forall|k2: int| #![trigger s2.locks.dom().contains(k2)] #![trigger s2.mins.dom().contains(k2)]
-        !kid_among(pend, n + 1, k2) implies (s2.locks.dom().contains(k2) == sd.locks.dom().contains(k2))
+    assert forall|k2: int| #![trigger s2.locks.dom().contains(k2)] !kid_among(pend, n + 1, k2) implies (s2.locks.dom().contains(k2) == sd.locks.dom().contains(k2))
         && (sd.locks.dom().contains(k2) ==> s2.locks[k2] == sd.locks[k2])
         && (s2.mins.dom().contains(k2) == sd.mins.dom().contains(k2)) && (sd.mins.dom().contains(k2) ==> s2.mins[k2] == sd.mins[k2]) by {
-        assert(k2 != k) by { if k2 == k { assert(kid_among(pend, n + 1, k2)); } }
+        assert(k2 != kp) by { if k2 == kp { assert(kid_among(pend, n + 1, k2)); } }
         assert(!kid_among(pend, n, k2)) by {
             if kid_among(pend, n, k2) { let j = choose|j: int| 0 <= j < n && kid((#[trigger] pend[j]).0.0@) == k2; assert(kid_among(pend, n + 1, k2)); }
         }
         assert(s.locks.dom().contains(k2) == sd.locks.dom().contains(k2));
+        assert(sd.locks.dom().contains(k2) ==> s.locks[k2] == sd.locks[k2]);
+        assert(s.mins.dom().contains(k2) == sd.mins.dom().contains(k2));
+        assert(sd.mins.dom().contains(k2) ==> s.mins[k2] == sd.mins[k2]);
+        assert(s2.locks.dom().contains(k2) == s.locks.dom().contains(k2));
+        assert(s2.mins.dom().contains(k2) == s.mins.dom().contains(k2));
+        assert(s.locks.dom().contains(k2) ==> s2.locks[k2] == s.locks[k2]);
+        assert(s.mins.dom().contains(k2) ==> s2.mins[k2] == s.mins[k2]);
     }
 }
 
@@ -670,54 +679,54 @@ pub open spec fn onepc_log(cfg: TCfg, log: Seq<Entry>, pend: Seq<(Key, Lock, boo
 }
 
 /// The prewrite segments compose: each `PrewriteAsync` without a fallback, the transaction begun.
-pub proof fn lemma_onepc_prewrites_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView,
+pub proof fn lemma_onepc_prewrites_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView,
     pend: Seq<(Key, Lock, bool)>, start_ts: TimeStamp, primary: Seq<u8>, n: int)
     requires
-        store_composed(cfg, log, env, others, sched), onepc_pre(cfg, 0, log, v, pend, start_ts, primary), begun(env, start_ts.0 as int),
+        store_composed(cfg, si, log, env, others, sched), onepc_pre(cfg, si, log, v, pend, start_ts, primary), begun(env, start_ts.0 as int),
         0 <= n <= pend.len(),
-    ensures store_composed(cfg, onepc_plog(cfg, log, pend, start_ts.0 as int, n), env, others, onepc_sched(sched, n)),
+    ensures store_composed(cfg, si, onepc_plog(cfg, log, pend, start_ts.0 as int, n), env, others, onepc_sched(sched, n)),
     decreases n,
 {
     let t = start_ts.0 as int;
     if n > 0 {
-        lemma_onepc_prewrites_composed(cfg, log, env, others, sched, v, pend, start_ts, primary, n - 1);
-        lemma_onepc_prewrites(cfg, 0, log, v, pend, start_ts, primary, n);
+        lemma_onepc_prewrites_composed(cfg, si, log, env, others, sched, v, pend, start_ts, primary, n - 1);
+        lemma_onepc_prewrites(cfg, si, log, v, pend, start_ts, primary, n);
         let l = onepc_plog(cfg, log, pend, t, n - 1);
         let sc = onepc_sched(sched, n - 1);
         let e = pend[n - 1];
-        lemma_ev_prewrite_async(cfg, l, env, others, sc, kid(e.0.0@), t, lock_floor(e.1), false, 0);
-        lemma_store_segment(cfg, l, env, others, sc, virt_label(e, t));
+        lemma_ev_prewrite_async(cfg, si, l, env, others, sc, kid(e.0.0@), t, lock_floor(e.1), false, 0);
+        lemma_store_segment(cfg, si, l, env, others, sc, virt_label(e, t));
     }
 }
 
 /// The commit segments compose: each `ResolveCommit` under the store's decision.
-pub proof fn lemma_onepc_commits_composed(cfg: TCfg, ld: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sd: Seq<int>, v: MvccView, x: MvccView,
+pub proof fn lemma_onepc_commits_composed(cfg: TCfg, si: int, ld: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sd: Seq<int>, v: MvccView, x: MvccView,
     pend: Seq<(Key, Lock, bool)>, recs: Seq<Seq<u8>>, start_ts: TimeStamp, primary: Seq<u8>, c: int, n: int)
     requires
-        store_composed(cfg, ld, env, others, sd), begun(env, start_ts.0 as int),
-        onepc_cpre(cfg, 0, v, x, pend, recs, start_ts, primary, c), tx_known(cfg, start_ts.0 as int),
-        onepc_cinv(cfg, 0, ld, x, pend, recs, start_ts.0 as int, c, 0),
+        store_composed(cfg, si, ld, env, others, sd), begun(env, start_ts.0 as int),
+        onepc_cpre(cfg, si, v, x, pend, recs, start_ts, primary, c), tx_known(cfg, start_ts.0 as int),
+        onepc_cinv(cfg, si, ld, x, pend, recs, start_ts.0 as int, c, 0),
         authorized(ld, start_ts.0 as int, c),
         0 <= n <= pend.len(),
-    ensures store_composed(cfg, onepc_clog(cfg, ld, pend, start_ts.0 as int, c, n), env, others, onepc_sched(sd, n)),
+    ensures store_composed(cfg, si, onepc_clog(cfg, ld, pend, start_ts.0 as int, c, n), env, others, onepc_sched(sd, n)),
     decreases n,
 {
     let t = start_ts.0 as int;
     if n > 0 {
-        lemma_onepc_commits_composed(cfg, ld, env, others, sd, v, x, pend, recs, start_ts, primary, c, n - 1);
-        lemma_onepc_commits(cfg, 0, ld, v, x, pend, recs, start_ts, primary, c, n - 1);
-        lemma_onepc_commits(cfg, 0, ld, v, x, pend, recs, start_ts, primary, c, n);
+        lemma_onepc_commits_composed(cfg, si, ld, env, others, sd, v, x, pend, recs, start_ts, primary, c, n - 1);
+        lemma_onepc_commits(cfg, si, ld, v, x, pend, recs, start_ts, primary, c, n - 1);
+        lemma_onepc_commits(cfg, si, ld, v, x, pend, recs, start_ts, primary, c, n);
         let l = onepc_clog(cfg, ld, pend, t, c, n - 1);
         let sc = onepc_sched(sd, n - 1);
         let k = kid(pend[n - 1].0.0@);
         assert(authorized(l, t, c));
-        lemma_run_wf(cfg, ld, env, others, sd); // [MS-1c] the authority is this store's: the primary is here
-        assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == 0);
-        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, l, env, others, t) == l);
-        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, l, env, others, t, c));
-        assert(commit_evidence_at(cfg, l, env, others, t, c));
-        lemma_ev_commit(cfg, l, env, others, sc, k, t, c);
-        lemma_store_segment(cfg, l, env, others, sc, commit_label(cfg, replay(l), k, t, c));
+        lemma_run_wf(cfg, si, ld, env, others, sd); // [MS-1c] the authority is this store's: the primary is here
+        assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == si);
+        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, si, l, env, others, t) == l);
+        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, si, l, env, others, t, c));
+        assert(commit_evidence_at(cfg, si, l, env, others, t, c));
+        lemma_ev_commit(cfg, si, l, env, others, sc, k, t, c);
+        lemma_store_segment(cfg, si, l, env, others, sc, commit_label(cfg, replay(l), k, t, c));
     }
 }
 
@@ -725,21 +734,21 @@ pub proof fn lemma_onepc_commits_composed(cfg: TCfg, ld: Seq<Entry>, env: Seq<En
 /// the store's decision at the maximum of the minima, the commits. Premises beyond the store-level ones: the client
 /// began the transaction and has not given up on it (the client contract: no cancellation while a one-phase request is
 /// in flight), the request carries all of its keys, `c` is the maximum.
-pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView,
+pub proof fn lemma_onepc_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView,
     pend: Seq<(Key, Lock, bool)>, recs: Seq<Seq<u8>>, start_ts: TimeStamp, primary: Seq<u8>, c: int)
     requires
-        store_composed(cfg, log, env, others, sched), onepc_pre(cfg, 0, log, v, pend, start_ts, primary),
+        store_composed(cfg, si, log, env, others, sched), onepc_pre(cfg, si, log, v, pend, start_ts, primary),
         begun(env, start_ts.0 as int), !replay(env).cancelled.contains(start_ts.0 as int),
         onepc_cover(cfg, v, pend, start_ts.0 as int), onepc_max(cfg, v, pend, start_ts.0 as int, c),
         recs_ok(pend, recs, start_ts, c), c <= u64::MAX,
-        forall|k: int| #[trigger] cfg.c[start_ts.0 as int].keys.contains(k) ==> mine(cfg, 0, k), // [MS-1b] a one-phase transaction's keys are all this store's (the request's)
+        forall|k: int| #[trigger] cfg.c[start_ts.0 as int].keys.contains(k) ==> mine(cfg, si, k), // [MS-1b] a one-phase transaction's keys are all this store's (the request's)
     ensures ({
         let t = start_ts.0 as int;
         let x = virt_view(v, pend, pend.len() as int);
         let l2 = onepc_log(cfg, log, pend, t, c);
-        &&& store_composed(cfg, l2, env, others, onepc_sched(onepc_sched(sched, pend.len() as int).push(0), pend.len() as int))
-        &&& store_inv(cfg, 0, l2, commit_virt_view(x, pend, recs, c, pend.len() as int))
-        &&& onepc_cinv(cfg, 0, onepc_dlog(cfg, log, pend, t, c), x, pend, recs, t, c, pend.len() as int)
+        &&& store_composed(cfg, si, l2, env, others, onepc_sched(onepc_sched(sched, pend.len() as int).push(0), pend.len() as int))
+        &&& store_inv(cfg, si, l2, commit_virt_view(x, pend, recs, c, pend.len() as int))
+        &&& onepc_cinv(cfg, si, onepc_dlog(cfg, log, pend, t, c), x, pend, recs, t, c, pend.len() as int)
         &&& onepc_end_frame(cfg, replay(log), replay(l2), t, c) // [1PC-4c]
     }),
 {
@@ -754,11 +763,11 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
     assert(!own_async_sec(cfg, v, kof(cfg.c[t].primary), t));
     let jp = choose|j: int| 0 <= j < len && kid((#[trigger] pend[j]).0.0@) == cfg.c[t].primary;
     let kbp = pend[jp].0.0@;
-    assert(pend_entry_ok(cfg, 0, v, pend[jp], start_ts, primary));
+    assert(pend_entry_ok(cfg, si, v, pend[jp], start_ts, primary));
     crate::ports::tikv::surface::codec::axiom_kid(kbp);
     assert(kof(cfg.c[t].primary) == kbp);
-    assert(primary_home(cfg, t) == 0);
-    lemma_run_wf(cfg, log, env, others, sched);
+    assert(primary_home(cfg, t) == si);
+    lemma_run_wf(cfg, si, log, env, others, sched);
     // not aborted: no rollback of `t` and no later version on its primary
     assert(!s0.aborted.contains(t)) by {
         if s0.aborted.contains(t) {
@@ -783,8 +792,8 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
     assert(!s0.decided.dom().contains(t));
     assert(!s0.commits.dom().contains(t));
     // the prewrites
-    lemma_onepc_prewrites(cfg, 0, log, v, pend, start_ts, primary, len);
-    lemma_onepc_prewrites_composed(cfg, log, env, others, sched, v, pend, start_ts, primary, len);
+    lemma_onepc_prewrites(cfg, si, log, v, pend, start_ts, primary, len);
+    lemma_onepc_prewrites_composed(cfg, si, log, env, others, sched, v, pend, start_ts, primary, len);
     let lp = onepc_plog(cfg, log, pend, t, len);
     let sp = onepc_sched(sched, len);
     let x = virt_view(v, pend, len);
@@ -797,11 +806,11 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
         && s.mins[k] == lock_floor(lock_at(v, kof(k)).unwrap()) by {
         if kid_among(pend, len, k) {
             let j = choose|j: int| 0 <= j < len && kid((#[trigger] pend[j]).0.0@) == k;
-            assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
+            assert(pend_entry_ok(cfg, si, v, pend[j], start_ts, primary));
             crate::ports::tikv::surface::codec::axiom_kid(pend[j].0.0@);
         }
         assert(cfg.home.dom().contains(k) && 0 <= cfg.home[k] < cfg.n);
-        assert(mine(cfg, 0, k));
+        assert(mine(cfg, si, k));
         let lk = lock_at(v, kof(k)).unwrap();
         assert(lock_at(v, kof(k)) is Some);
         assert(s0.locks.dom().contains(k));
@@ -809,7 +818,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
         assert(has_min(cfg, k, lk));
         assert(s0.mins.dom().contains(k));
         assert(s0.mins[k] == lock_floor(lk));
-        assert(onepc_pinv(cfg, 0, log, v, pend, t, len));
+        assert(onepc_pinv(cfg, si, log, v, pend, t, len));
         assert(pinv_others(s0, s, pend, len));
         assert(s.locks.dom().contains(k) == s0.locks.dom().contains(k));
         assert(s.locks[k] == s0.locks[k] && s.mins.dom().contains(k) && s.mins[k] == s0.mins[k]);
@@ -824,7 +833,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
     assert(exists|k: int| #[trigger] cfg.c[t].keys.contains(k) && s.mins[k] == c) by {
         if exists|j: int| 0 <= j < len && lock_floor((#[trigger] pend[j]).1) == c {
             let j = choose|j: int| 0 <= j < len && lock_floor((#[trigger] pend[j]).1) == c;
-            assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
+            assert(pend_entry_ok(cfg, si, v, pend[j], start_ts, primary));
             assert(cfg.c[t].keys.contains(kid(pend[j].0.0@)) && s.mins[kid(pend[j].0.0@)] == c);
         } else {
             let k = choose|k: int| #[trigger] cfg.c[t].keys.contains(k) && own_async_sec(cfg, v, kof(k), t) && lock_floor(lock_at(v, kof(k)).unwrap()) == c;
@@ -836,8 +845,8 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
         assert(lock_at(x, kof(cfg.c[t].primary)) == Some(virt_lock(pend[jp].1)));
         assert(lock_floor(virt_lock(pend[jp].1)) == lock_floor(pend[jp].1));
     }
-    assert(store_inv(cfg, 0, lp, x));
-    lemma_decide_composed(cfg, lp, env, others, sp, x, t, c);
+    assert(store_inv(cfg, si, lp, x));
+    lemma_decide_composed(cfg, si, lp, env, others, sp, x, t, c);
     // the commits
     let ld = onepc_dlog(cfg, log, pend, t, c);
     let sd = sp.push(0);
@@ -850,26 +859,26 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
     assert(cinv_lock_view(x, x, pend, 0));
     assert(cinv_write_view(x, x, pend, recs, c, 0));
     assert(cinv_others(sdp, sdp, pend, 0));
-    assert(onepc_cinv(cfg, 0, ld, x, pend, recs, t, c, 0));
+    assert(onepc_cinv(cfg, si, ld, x, pend, recs, t, c, 0));
     assert forall|j: int| 0 <= j < len implies (#[trigger] pend[j]).1.min_commit_ts.0 <= c by {
-        assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
+        assert(pend_entry_ok(cfg, si, v, pend[j], start_ts, primary));
         assert(lock_floor(pend[j].1) <= c);
     }
     assert(start_ts.0 < c) by {
         assert(lock_floor(pend[jp].1) <= c);
     }
-    assert(onepc_cpre(cfg, 0, v, x, pend, recs, start_ts, primary, c));
-    lemma_onepc_commits(cfg, 0, ld, v, x, pend, recs, start_ts, primary, c, len);
-    lemma_onepc_commits_composed(cfg, ld, env, others, sd, v, x, pend, recs, start_ts, primary, c, len);
+    assert(onepc_cpre(cfg, si, v, x, pend, recs, start_ts, primary, c));
+    lemma_onepc_commits(cfg, si, ld, v, x, pend, recs, start_ts, primary, c, len);
+    lemma_onepc_commits_composed(cfg, si, ld, env, others, sd, v, x, pend, recs, start_ts, primary, c, len);
     // [1PC-4c] the end frame: a pending key is unlocked at the end (the Couple at the final view), any other key's lock as
     // it was (the commits, the decision, the prewrites leave it)
     let l2 = onepc_log(cfg, log, pend, t, c);
     let s1 = replay(l2);
     let xn = commit_virt_view(x, pend, recs, c, len);
     assert(cinv_frame(sdp, s1, t, c) && cinv_others(sdp, s1, pend, len) && cinv_lock_view(x, xn, pend, len));
-    assert(couple(cfg, 0, xn, s1));
+    assert(couple(cfg, si, xn, s1));
     assert forall|j: int| 0 <= j < len implies !s1.locks.dom().contains(kid((#[trigger] pend[j]).0.0@)) by {
-        assert(pend_entry_ok(cfg, 0, v, pend[j], start_ts, primary));
+        assert(pend_entry_ok(cfg, si, v, pend[j], start_ts, primary));
         crate::ports::tikv::surface::codec::axiom_kid(pend[j].0.0@);
         assert(!xn.lock.dom().contains(pend[j].0.0@));
     }
@@ -1105,6 +1114,7 @@ pub open spec fn recs_view_ok(w0: MvccView, w: MvccView, new: Seq<Modify>, pend:
     &&& forall|j: int| 0 <= j < m ==> w.write.dom().contains(with_ts((#[trigger] pend[j]).0.0@, c)) && w.write[with_ts(pend[j].0.0@, c)] == new[n0 + j]->Put_2@
 }
 
+#[verifier::spinoff_prover] // [MS-2] flaky in the module's grown context (passes on its own)
 pub proof fn lemma_records_view(v: MvccView, old: Seq<Modify>, new: Seq<Modify>, pend: Seq<(Key, Lock, bool)>, start_ts: TimeStamp, c: int, m: int)
     requires records_of_pending(old, new, pend, start_ts, c), distinct_keys(pend), 0 <= m <= pend.len(),
     ensures recs_view_ok(view_after(v, old), view_after(v, new.take(old.len() + m)), new, pend, old.len() as int, c, m),
@@ -1317,12 +1327,12 @@ pub proof fn lemma_onepc_chain(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>
 /// transaction in the request, no `CheckNotExists`, no async record of its own at the primary — `prim_not_async`, the
 /// hosts' invariant — and the transaction begun and not cancelled), and the fence (every read the store recorded at a
 /// data key of the request is below that key's minimum: the concurrency manager's, as for the async prewrite).
-pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
+pub proof fn lemma_onepc_write(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
     start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fb: int,
     states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, batch: Seq<Modify>)
     requires
-        store_composed(cfg, log, env, others, sched), store_inv(cfg, 0, log, v),
-        onepc_chain_pre(cfg, 0, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
+        store_composed(cfg, si, log, env, others, sched), store_inv(cfg, si, log, v),
+        onepc_chain_pre(cfg, si, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
         fb >= ms.len(),
         records_of_pending(states.last(), batch, pends.last(), start_ts, fmax(outs, ms.len() as int)),
         ms.len() > 0, onepc_req_cover(cfg, ms, start_ts.0 as int),
@@ -1336,8 +1346,8 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, othe
         let pend = pends.last();
         let c = fmax(outs, ms.len() as int);
         let l2 = onepc_log(cfg, log, pend, t, c);
-        &&& store_composed(cfg, l2, env, others, onepc_sched(onepc_sched(sched, pend.len() as int).push(0), pend.len() as int))
-        &&& store_inv(cfg, 0, l2, view_after(v, batch))
+        &&& store_composed(cfg, si, l2, env, others, onepc_sched(onepc_sched(sched, pend.len() as int).push(0), pend.len() as int))
+        &&& store_inv(cfg, si, l2, view_after(v, batch))
         &&& onepc_end_frame(cfg, replay(log), replay(l2), t, c) // [1PC-4c]
     }),
 {
@@ -1347,22 +1357,22 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, othe
     let c = fmax(outs, ms.len() as int);
     let recs = Seq::new(pend.len(), |j: int| batch[states.last().len() + j]->Put_2@);
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)) by { reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c)); }
-    lemma_onepc_chain(cfg, 0, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, batch);
-    assert(onepc_pre(cfg, 0, log, v, pend, start_ts, primary));
+    lemma_onepc_chain(cfg, si, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, batch);
+    assert(onepc_pre(cfg, si, log, v, pend, start_ts, primary));
     // [MS-1b] every key of the transaction is a mutation's (`onepc_req_cover`), hosted here (`muts_hosted`)
-    assert forall|k: int| #[trigger] cfg.c[start_ts.0 as int].keys.contains(k) implies mine(cfg, 0, k) by {
+    assert forall|k: int| #[trigger] cfg.c[start_ts.0 as int].keys.contains(k) implies mine(cfg, si, k) by {
         let j = choose|j: int| 0 <= j < ms.len() && kid((#[trigger] ms[j]).spec_key().0@) == k;
-        assert(mine(cfg, 0, kid(ms[j].spec_key().0@)));
+        assert(mine(cfg, si, kid(ms[j].spec_key().0@)));
     }
-    lemma_onepc_composed(cfg, log, env, others, sched, v, pend, recs, start_ts, primary, c);
+    lemma_onepc_composed(cfg, si, log, env, others, sched, v, pend, recs, start_ts, primary, c);
     let x = virt_view(v, pend, len);
     let xn = commit_virt_view(x, pend, recs, c, len);
     let l2 = onepc_log(cfg, log, pend, t, c);
-    assert(onepc_cinv(cfg, 0, onepc_dlog(cfg, log, pend, t, c), x, pend, recs, t, c, len));
+    assert(onepc_cinv(cfg, si, onepc_dlog(cfg, log, pend, t, c), x, pend, recs, t, c, len));
     assert(cinv_lock_view(x, xn, pend, len) && cinv_write_view(x, xn, pend, recs, c, len));
     let vf = view_after(v, batch);
     assert(vf.lock == xn.lock && vf.write == xn.write);
-    lemma_couple_lock_write(cfg, 0, xn, vf, replay(l2));
+    lemma_couple_lock_write(cfg, si, xn, vf, replay(l2));
     lemma_view_ok_lock_write(xn, vf);
 }
 

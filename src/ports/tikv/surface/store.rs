@@ -157,7 +157,7 @@ pub trait Engine: Sized + Send + 'static {
             old(toks).id() == old(self).toks_id(), batch_held(batch.modifies@, old(toks)@.dom()),
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
-            store_composed(old(self).cfg(), log2@, old(self).env(), old(self).others(), sched2@),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
         ensures
             self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
             self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
@@ -196,7 +196,7 @@ pub trait Engine: Sized + Send + 'static {
         requires
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
-            store_composed(old(self).cfg(), log2@, old(self).env(), old(self).others(), sched2@),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
         ensures
             self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
             self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
@@ -208,7 +208,7 @@ pub trait Engine: Sized + Send + 'static {
         requires
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, old(self).view()),
-            store_composed(old(self).cfg(), log2@, old(self).env(), old(self).others(), sched2@),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
         ensures
             self.log() == log2@, self.view() == old(self).view(),
             self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
@@ -217,7 +217,7 @@ pub trait Engine: Sized + Send + 'static {
     /// The primary's reply to a commit (the status the client learns): `ObserveStatus{t}` appended to the history.
     fn observe(&mut self, t: Ghost<int>)
         requires
-            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == 0,
+            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == old(self).id(),
             begun(old(self).env(), t@),
         ensures
             self.log() == action_seg(old(self).cfg(), old(self).log(), observe_label(t@)), self.sched() == old(self).sched().push(0),
@@ -231,7 +231,7 @@ pub trait Engine: Sized + Send + 'static {
     /// [step 2b] Idempotent: already decided at `ts` (a second decider computed the same maximum), nothing is recorded.
     fn decide_async(&mut self, t: Ghost<int>, ts: Ghost<int>)
         requires
-            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == 0,
+            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == old(self).id(),
             begun(old(self).env(), t@),
             decided_at(replay(old(self).log()), t@, ts@) || decide_fresh(old(self).cfg(), old(self).log(), old(self).env(), t@, ts@),
         ensures
@@ -264,7 +264,7 @@ pub trait Engine: Sized + Send + 'static {
             !replay(old(self).env()).tickets.dom().contains(t@), !replay(old(self).env()).cancelled.contains(t@),
             // [MS-1b] the client's claims at the stores, by home (`issue_premises`: pending and unpushed at the primary's
             // store, every key locked by `t` at its home, no async lock, [T4c-H3h] a pessimistic transaction's conversion claim)
-            crate::ports::tikv::surface::compose_bridge::issue_premises(old(self).cfg(), old(self).log(), old(self).env(), old(self).others(), t@, ts@),
+            crate::ports::tikv::surface::compose_bridge::issue_premises(old(self).cfg(), old(self).id(), old(self).log(), old(self).env(), old(self).others(), t@, ts@),
         ensures
             // [T4c-H3h] the label by the transaction's kind (the classic one for an optimistic transaction)
             self.env() == action_seg(old(self).cfg(), old(self).env(),

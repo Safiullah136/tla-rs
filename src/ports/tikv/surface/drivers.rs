@@ -138,11 +138,11 @@ pub open spec fn cleanup_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Cleanup) -
 /// [T1c] The evidence a cleanup carries, held by the run: at the primary the transaction begun by the environment;
 /// elsewhere the decision against it (the primary's abort observed into the store's history, or the client's
 /// cancellation in the environment's).
-pub open spec fn abort_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: Cleanup) -> bool {
+pub open spec fn abort_evidence(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: Cleanup) -> bool {
     let t = c.start_ts.0 as int;
     let k = kid(c.key.0@);
     &&& k == cfg.c[t].primary ==> begun(env, t)
-    &&& k != cfg.c[t].primary ==> crate::ports::tikv::surface::compose_bridge::prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t)
+    &&& k != cfg.c[t].primary ==> crate::ports::tikv::surface::compose_bridge::prim_abort_auth(cfg, si, log, env, others, t) || replay(env).cancelled.contains(t)
 }
 
 /// [T1c] The premises of a check the run must establish: the request names the primary of a known transaction,
@@ -203,11 +203,11 @@ pub open spec fn lite_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>,
         &&& c.start_ts.0 < c.commit_ts.0
         &&& commit_keys_cost(c.resolve_keys@) <= usize::MAX
         &&& forall|j: int| 0 <= j < c.resolve_keys@.len() ==> fresh_at(replay(log), kid((#[trigger] c.resolve_keys@[j]).0@), cts)
-        &&& begun(env, t) && commit_evidence_at(cfg, log, env, others, t, cts) // [T3b-4 step 2b]
-        &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==> crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, log, env, others, t, cts)
+        &&& begun(env, t) && commit_evidence_at(cfg, i, log, env, others, t, cts) // [T3b-4 step 2b]
+        &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==> crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, i, log, env, others, t, cts)
     } else {
         &&& rollback_keys_cost(c.resolve_keys@) <= usize::MAX
-        &&& crate::ports::tikv::surface::compose_bridge::resolver_abort_evidence_keys(cfg, log, env, others, c.resolve_keys@, t) // [T3b-4 step 2b-3]
+        &&& crate::ports::tikv::surface::compose_bridge::resolver_abort_evidence_keys(cfg, i, log, env, others, c.resolve_keys@, t) // [T3b-4 step 2b-3]
     }
 }
 
@@ -219,7 +219,7 @@ pub open spec fn resolve_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entr
     &&& forall|j: int| 0 <= j < c.key_locks@.len() ==> (#[trigger] c.key_locks@[j]).1.lock_type != LockType::Pessimistic
     &&& rl_fresh(replay(log), c.key_locks@, c.txn_status@, 0)
     &&& resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) <= usize::MAX
-    &&& resolve_evidence(cfg, log, env, others, c.key_locks@, c.txn_status@, c.key_locks@.len() as int)
+    &&& resolve_evidence(cfg, i, log, env, others, c.key_locks@, c.txn_status@, c.key_locks@.len() as int)
 }
 
 /// Two requests on disjoint keys (what the latches of T2 will give).
@@ -230,29 +230,28 @@ pub open spec fn disjoint_keys(a: Seq<Key>, b: Seq<Key>) -> bool {
 /// The store's state the drivers keep: the single store of the configuration, its invariant, and its run composed
 /// with the environment's log under the schedule (the run is a behaviour of the spec: `theorem_run`).
 pub open spec fn run_ok<E: Engine>(e: &E) -> bool {
-    &&& e.id() == 0
-    &&& store_inv(e.cfg(), 0, e.log(), e.view())
-    &&& store_composed(e.cfg(), e.log(), e.env(), e.others(), e.sched())
+    &&& store_inv(e.cfg(), e.id(), e.log(), e.view()) // [MS-2] the store at its index (`store_composed`: `0 <= id < n`)
+    &&& store_composed(e.cfg(), e.id(), e.log(), e.env(), e.others(), e.sched())
 }
 
 /// The evidence a commit request carries, held by the run: the transaction begun and ticketed at the request's
 /// commit timestamp by the environment; for a secondary, the primary's reply in the store's history.
-pub open spec fn commit_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: Commit) -> bool {
-    &&& begun(env, c.lock_ts.0 as int) && commit_evidence_at(cfg, log, env, others, c.lock_ts.0 as int, c.commit_ts.0 as int) // [T3b-4 step 2b]
+pub open spec fn commit_evidence(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: Commit) -> bool {
+    &&& begun(env, c.lock_ts.0 as int) && commit_evidence_at(cfg, si, log, env, others, c.lock_ts.0 as int, c.commit_ts.0 as int) // [T3b-4 step 2b]
     &&& forall|j: int| 0 <= j < c.keys@.len() && kid((#[trigger] c.keys@[j]).0@) != cfg.c[c.lock_ts.0 as int].primary ==>
-        crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, log, env, others, c.lock_ts.0 as int, c.commit_ts.0 as int) // [MS-1c] the primary's store's authority
+        crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, si, log, env, others, c.lock_ts.0 as int, c.commit_ts.0 as int) // [MS-1c] the primary's store's authority
 }
 
 /// A composed run is a behaviour of the spec with the invariant at every state (the composition theorem applied).
 pub proof fn theorem_run<E: Engine>(e: &E)
     requires run_ok(e),
     ensures
-        behavior(e.cfg().c, spec_states(e.cfg(), run_logs(e.cfg(), e.log(), e.env(), e.others()), e.sched()), spec_actions(e.cfg(), run_logs(e.cfg(), e.log(), e.env(), e.others()), e.sched())),
-        forall|k: int| 0 <= k <= e.sched().len() ==> inv(e.cfg().c, #[trigger] spec_states(e.cfg(), run_logs(e.cfg(), e.log(), e.env(), e.others()), e.sched())[k]),
+        behavior(e.cfg().c, spec_states(e.cfg(), run_logs(e.cfg(), e.id(), e.log(), e.env(), e.others()), crate::ports::tikv::surface::compose_bridge::sched_idx(e.cfg(), e.id(), e.sched())), spec_actions(e.cfg(), run_logs(e.cfg(), e.id(), e.log(), e.env(), e.others()), crate::ports::tikv::surface::compose_bridge::sched_idx(e.cfg(), e.id(), e.sched()))),
+        forall|k: int| 0 <= k <= crate::ports::tikv::surface::compose_bridge::sched_idx(e.cfg(), e.id(), e.sched()).len() ==> inv(e.cfg().c, #[trigger] spec_states(e.cfg(), run_logs(e.cfg(), e.id(), e.log(), e.env(), e.others()), crate::ports::tikv::surface::compose_bridge::sched_idx(e.cfg(), e.id(), e.sched()))[k]),
 {
     reveal(store_composed);
     reveal(crate::protocol::TiKV::compose_ext::composed);
-    theorem_compose_tikv(e.cfg(), run_logs(e.cfg(), e.log(), e.env(), e.others()), e.sched());
+    theorem_compose_tikv(e.cfg(), run_logs(e.cfg(), e.id(), e.log(), e.env(), e.others()), crate::ports::tikv::surface::compose_bridge::sched_idx(e.cfg(), e.id(), e.sched()));
 }
 
 /// A ready commit passes the command's gate at any well-formed view.
@@ -301,13 +300,14 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
     -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        commit_ready(old(e).cfg(), 0, old(e).log(), a), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), a),
-        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), b),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), a), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), a),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), b),
         disjoint_keys(a.keys@, b.keys@),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -337,10 +337,10 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
-        lemma_commit_log_composed(cfg, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_composed(cfg, si, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         assert(sB.last() == sB[nb]);
     }
     let WriteResult { to_be_write: batch_b, .. } = wb;
@@ -368,10 +368,10 @@ pub fn drive_commit_commit<E: Engine, L: LockManager>(e: &mut E, a: Commit, b: C
             assert(fresh_at(replay(h0), kid(ak[j].0@), ag.commit_ts.0 as int));
         }
         assert(replay(log1).commit_auth == replay(h0).commit_auth);
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env0, oth, sch1, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b]
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log1, env0, oth, sch1, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, log1, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
-        lemma_commit_log_composed(cfg, log1, env0, oth, sch1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
+        lemma_commit_log_composed(cfg, si, log1, env0, oth, sch1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_extends_trans(h0, log1, log2);
         assert(sA.last() == sA[na]);
     }
@@ -390,8 +390,8 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        commit_ready(old(e).cfg(), 0, old(e).log(), a), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), a),
-        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), b),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), a), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), a),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), b),
         old(latches).wf(), old(latches).tok_id@ == old(e).toks_id(), cid_a != cid_b,
         forall|j: int| 0 <= j < a.keys@.len() ==> old(latches).owner(key_hash((#[trigger] a.keys@[j]).0@)) is None,
         forall|j: int| 0 <= j < b.keys@.len() ==> old(latches).owner(key_hash((#[trigger] b.keys@[j]).0@)) is None,
@@ -403,6 +403,7 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
         latches.wf(), latches.tok_id == old(latches).tok_id,
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -498,10 +499,10 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
-        lemma_commit_log_composed(cfg, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_composed(cfg, si, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         assert(sB.last() == sB[nb]);
         // b's batch writes b's hashes alone, which b holds
         assert forall|j: int| 0 <= j < bk.len() implies tb@.dom().contains(key_hash((#[trigger] bk[j]).0@)) by {
@@ -539,10 +540,10 @@ pub fn drive_commit_commit_latched<E: Engine, L: LockManager>(e: &mut E, latches
             assert(fresh_at(replay(h0), kid(ak[j].0@), ag.commit_ts.0 as int));
         }
         assert(replay(log1).commit_auth == replay(h0).commit_auth);
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env0, oth, sch1, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b]
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log1, env0, oth, sch1, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, log1, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
-        lemma_commit_log_composed(cfg, log1, env0, oth, sch1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
+        lemma_commit_log_composed(cfg, si, log1, env0, oth, sch1, v1, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_extends_trans(h0, log1, log2);
         assert(sA.last() == sA[na]);
         lemma_commit_chain_held(v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, ta@.dom(), na);
@@ -582,14 +583,15 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
     -> (r: Result<Option<Value>>)
     requires
         run_ok(old(e)),
-        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), b),
-        is_encoded(key.0@), mine(old(e).cfg(), 0, kid(key.0@)), ts.0 < u64::MAX,
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), b),
+        is_encoded(key.0@), mine(old(e).cfg(), old(e).id(), kid(key.0@)), ts.0 < u64::MAX,
         snapshotted(old(e).env(), ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
         r is Ok ==> read_admitted(e.view(), key, ts) && read_value_ok(e.view(), key.0@, ts.0 as int, false, r.unwrap()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -613,10 +615,10 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
-        lemma_commit_log_composed(cfg, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_composed(cfg, si, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         assert(sB.last() == sB[nb]);
     }
     let WriteResult { to_be_write: batch_b, .. } = wb;
@@ -641,7 +643,7 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
     let ghost bypass = builder.bypass_locks;
     proof {
         lemma_read_log_inv(cfg, i, log1, v1, key, ts, bypass);
-        lemma_read_log_composed(cfg, log1, env0, oth, sch1, v1, key, ts, bypass);
+        lemma_read_log_composed(cfg, si, log1, env0, oth, sch1, v1, key, ts, bypass);
         lemma_extends_trans(h0, log1, log_r);
     }
     let mut getter = builder.build()?;
@@ -662,13 +664,14 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
 pub fn drive_read<E: Engine>(e: &mut E, cm: &ConcurrencyManager, key: Key, ts: TimeStamp) -> (r: Result<Option<Value>>)
     requires
         run_ok(old(e)),
-        is_encoded(key.0@), mine(old(e).cfg(), 0, kid(key.0@)), ts.0 < u64::MAX,
+        is_encoded(key.0@), mine(old(e).cfg(), old(e).id(), kid(key.0@)), ts.0 < u64::MAX,
         snapshotted(old(e).env(), ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
         r is Ok ==> read_admitted(old(e).view(), key, ts) && read_value_ok(old(e).view(), key.0@, ts.0 as int, false, r.unwrap()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -693,7 +696,7 @@ pub fn drive_read<E: Engine>(e: &mut E, cm: &ConcurrencyManager, key: Key, ts: T
     let ghost bypass = builder.bypass_locks;
     proof {
         lemma_read_log_inv(cfg, i, h0, v0, key, ts, bypass);
-        lemma_read_log_composed(cfg, h0, env0, oth, sch0, v0, key, ts, bypass);
+        lemma_read_log_composed(cfg, si, h0, env0, oth, sch0, v0, key, ts, bypass);
     }
     let mut getter = builder.build()?;
     let val = getter.get(&key)?;
@@ -716,14 +719,15 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
     -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        commit_ready(old(e).cfg(), 0, old(e).log(), d), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), d),
-        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), b),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), d), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), d),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), b),
         disjoint_keys(d.keys@, b.keys@),
         forall|j: int| 0 <= j < d.keys@.len() ==> lock_at(old(e).view(), (#[trigger] d.keys@[j]).0@) is None,
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -751,10 +755,10 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
     let ghost log1 = commit_log(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
     let ghost sch1 = commit_sched(sch0, oD, nd);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, dg.lock_ts.0 as int, dg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, dg.lock_ts.0 as int, dg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         lemma_commit_log_extends(cfg, h0, dk, dg.lock_ts.0 as int, dg.commit_ts.0 as int, oD, nd);
-        lemma_commit_log_composed(cfg, h0, env0, oth, sch0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
+        lemma_commit_log_composed(cfg, si, h0, env0, oth, sch0, v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         lemma_commit_chain_unlocked(v0, dk, dg.lock_ts, dg.commit_ts, sD, oD, nd);
         assert(sD[nd].modifies@.len() == 0);
         assert(view_after(v0, sD[nd].modifies@) == v0);
@@ -778,10 +782,10 @@ pub fn drive_duplicate_in_flight<E: Engine, L: LockManager>(e: &mut E, d: Commit
             assert(fresh_at(replay(h0), kid(bk[j].0@), bg.commit_ts.0 as int));
         }
         assert(replay(log1).commit_auth == replay(h0).commit_auth);
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env0, oth, sch1, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b]
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log1, env0, oth, sch1, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, log1, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
-        lemma_commit_log_composed(cfg, log1, env0, oth, sch1, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_composed(cfg, si, log1, env0, oth, sch1, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_extends_trans(h0, log1, log2);
         assert(sB.last() == sB[nb]);
     }
@@ -824,8 +828,8 @@ fn locks_held<S: Snapshot>(snap: &S, keys: &Vec<Key>, t: TimeStamp) -> (r: bool)
 }
 
 /// The keys of transaction `t`, as the client holds them: encoded, hosted here, exactly the configuration's.
-pub open spec fn keys_of_txn(cfg: TCfg, tkeys: Seq<Key>, t: int) -> bool {
-    &&& forall|j: int| 0 <= j < tkeys.len() ==> is_encoded((#[trigger] tkeys[j]).0@) && mine(cfg, 0, kid(tkeys[j].0@))
+pub open spec fn keys_of_txn(cfg: TCfg, si: int, tkeys: Seq<Key>, t: int) -> bool {
+    &&& forall|j: int| 0 <= j < tkeys.len() ==> is_encoded((#[trigger] tkeys[j]).0@) && mine(cfg, si, kid(tkeys[j].0@))
     &&& forall|k: int| #[trigger] cfg.c[t].keys.contains(k) <==> exists|j: int| 0 <= j < tkeys.len() && kid((#[trigger] tkeys[j]).0@) == k
 }
 
@@ -842,26 +846,27 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         p.spec_prewriter(arbitrary()).secondary_keys is None, // [T3b-2] the classic driver: a classic request
         !p.spec_prewriter(arbitrary()).try_one_pc, // [1PC-2] two-phase (the one-phase request has its own driver)
         forall|k: int| !(#[trigger] replay(old(e).log()).mins.dom().contains(k)), // [T3b-2] no async lock in the classic run
-        prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
+        prewrite_ready(old(e).cfg(), old(e).id(), old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
-        keys_of_txn(old(e).cfg(), tkeys@, p.start_ts.0 as int),
-        crate::ports::tikv::surface::compose_bridge::txn_local(old(e).cfg(), old(e).others(), p.start_ts.0 as int), // [MS-1b] a transaction of this store's keys: no lock of it elsewhere
+        keys_of_txn(old(e).cfg(), old(e).id(), tkeys@, p.start_ts.0 as int),
+        crate::ports::tikv::surface::compose_bridge::txn_local(old(e).cfg(), old(e).id(), old(e).others(), p.start_ts.0 as int), // [MS-1b] a transaction of this store's keys: no lock of it elsewhere
         // the transaction's status: not yet decided, no ticket, no push
         !replay(old(e).log()).commits.dom().contains(p.start_ts.0 as int), !replay(old(e).log()).aborted.contains(p.start_ts.0 as int),
         !replay(old(e).log()).pushed.dom().contains(p.start_ts.0 as int),
         !replay(old(e).env()).tickets.dom().contains(p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
-        primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
+        primary_home(old(e).cfg(), p.start_ts.0 as int) == old(e).id(),
         // the commit timestamp the TSO will issue: above its clock and the transaction's floor
         cp.commit_ts.0 as int > replay(old(e).env()).clock, cp.commit_ts.0 as int >= replay(old(e).env()).initial_floor[p.start_ts.0 as int],
         // the two commit requests: the primary alone, then the secondaries, both of `t` at that timestamp
         cp.lock_ts == p.start_ts, cs.lock_ts == p.start_ts, cs.commit_ts == cp.commit_ts,
         cp.keys@.len() == 1, kid(cp.keys@[0].0@) == old(e).cfg().c[p.start_ts.0 as int].primary,
         forall|j: int| 0 <= j < cs.keys@.len() ==> kid((#[trigger] cs.keys@[j]).0@) != old(e).cfg().c[p.start_ts.0 as int].primary,
-        commit_ready(old(e).cfg(), 0, old(e).log(), cp), commit_ready(old(e).cfg(), 0, old(e).log(), cs),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), cp), commit_ready(old(e).cfg(), old(e).id(), old(e).log(), cs),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -918,7 +923,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             }
             lemma_prewrite_segments(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
             lemma_prewrite_log_extends(cfg, h0, v0, ms, t, oP, np);
-            lemma_prewrite_log_composed(cfg, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
+            lemma_prewrite_log_composed(cfg, si, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, sP, oP, np);
             assert(sP.last() == sP[np]);
         }
         let WriteResult { to_be_write: batch_p, .. } = wp;
@@ -946,7 +951,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             let kb = tkeys@[j].0@;
             assert(lock_at(v1, kb) is Some && lock_at(v1, kb).unwrap().ts == t);
             assert(kof(k) == kb);
-            assert(mine(cfg, 0, k));
+            assert(mine(cfg, si, k));
             assert(replay(log1).locks.dom().contains(k));
             assert(replay(log1).locks[k] == lock_txn(lock_at(v1, kof(k)).unwrap()));
         }
@@ -955,34 +960,35 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         // them; no lock of it at another store (`txn_local`); no async lock in the classic run (none before, none from the
         // classic prewrite)
         assert(replay(log1).mins == replay(h0).mins);
-        crate::ports::tikv::surface::compose_bridge::lemma_env_cert(cfg, log1, env0, oth, sch1); // `tcfg_ok`: the keys are hosted
+        crate::ports::tikv::surface::compose_bridge::lemma_env_cert(cfg, si, log1, env0, oth, sch1); // `tcfg_ok`: the keys are hosted
         assert(cfg.c[tt].keys.contains(cfg.c[tt].primary));
-        assert(mine(cfg, 0, cfg.c[tt].primary)) by {
+        assert(mine(cfg, si, cfg.c[tt].primary)) by {
             let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == cfg.c[tt].primary;
-            assert(mine(cfg, 0, kid(tkeys@[j].0@)));
+            assert(mine(cfg, si, kid(tkeys@[j].0@)));
         }
-        assert(primary_home(cfg, tt) == 0);
-        assert(crate::ports::tikv::surface::compose_bridge::prim_proj(cfg, log1, env0, oth, tt) == replay(log1));
-        assert forall|k: int| #[trigger] cfg.c[tt].keys.contains(k) implies crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k) == replay(log1) by {
+        assert(primary_home(cfg, tt) == si);
+        assert(crate::ports::tikv::surface::compose_bridge::prim_proj(cfg, si, log1, env0, oth, tt) == replay(log1));
+        assert forall|k: int| #[trigger] cfg.c[tt].keys.contains(k) implies crate::ports::tikv::surface::compose_bridge::home_proj(cfg, si, log1, env0, oth, k) == replay(log1) by {
             let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == k;
-            assert(mine(cfg, 0, kid(tkeys@[j].0@)));
+            assert(mine(cfg, si, kid(tkeys@[j].0@)));
         }
         assert forall|k: int| (cfg.c[tt].keys.contains(k) || cfg.c[tt].lockable.contains(k))
-            && #[trigger] crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k).locks.dom().contains(k)
-            && crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k).locks[k] == tt
-            implies !crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k).mins.dom().contains(k) by {
+            && #[trigger] crate::ports::tikv::surface::compose_bridge::home_proj(cfg, si, log1, env0, oth, k).locks.dom().contains(k)
+            && crate::ports::tikv::surface::compose_bridge::home_proj(cfg, si, log1, env0, oth, k).locks[k] == tt
+            implies !crate::ports::tikv::surface::compose_bridge::home_proj(cfg, si, log1, env0, oth, k).mins.dom().contains(k) by {
             let hm = crate::protocol::TiKV::ghost_log::home_of(cfg, k);
             assert(0 <= hm < cfg.n); // `tcfg_ok`: the keys and the lockable keys are hosted
-            if hm == 0 {
-                assert(crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k) == replay(log1));
+            if hm == si {
+                assert(crate::ports::tikv::surface::compose_bridge::home_proj(cfg, si, log1, env0, oth, k) == replay(log1));
                 assert(!replay(h0).mins.dom().contains(k));
             } else {
-                assert(crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k) == replay(oth[hm - 1]));
-                assert(replay(oth[hm - 1]).locks[k] != tt); // `txn_local`
+                let q = if hm < si { hm } else { hm - 1 }; // [MS-2] the other store's position in `others`
+                assert(crate::ports::tikv::surface::compose_bridge::home_proj(cfg, si, log1, env0, oth, k) == replay(oth[q]));
+                assert(replay(oth[q]).locks[k] != tt); // `txn_local`
             }
         }
-        assert(crate::ports::tikv::surface::compose_bridge::no_async_lock(cfg, log1, env0, oth, tt));
-        assert(crate::ports::tikv::surface::compose_bridge::issue_premises(cfg, log1, env0, oth, tt, cts.0 as int));
+        assert(crate::ports::tikv::surface::compose_bridge::no_async_lock(cfg, si, log1, env0, oth, tt));
+        assert(crate::ports::tikv::surface::compose_bridge::issue_premises(cfg, si, log1, env0, oth, tt, cts.0 as int));
     }
     e.issue_commit(Ghost(tt), Ghost(cts.0 as int));
     let ghost env1 = e.env();
@@ -993,7 +999,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         assert forall|k: int| replay(log1).locks.dom().contains(k) && replay(log1).locks[k] == tt implies !(#[trigger] replay(log1).mins.dom().contains(k)) by {
             assert(!replay(h0).mins.dom().contains(k));
         }
-        lemma_env_issue_commit(cfg, log1, env0, oth, sch1, tt, cts.0 as int);
+        lemma_env_issue_commit(cfg, si, log1, env0, oth, sch1, tt, cts.0 as int);
         assert(env1 == action_seg(cfg, env0, crate::ports::tikv::surface::compose_bridge::issue_label_c(cfg, tt, cts.0 as int)));
         assert(run_ok(e));
         assert(ticketed(env1, tt, cts.0 as int));
@@ -1004,8 +1010,8 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         assert forall|j: int| 0 <= j < cpk.len() implies fresh_at(replay(log1), kid((#[trigger] cpk[j]).0@), cts.0 as int) by {
             assert(fresh_at(replay(h0), kid(cpk[j].0@), cts.0 as int));
         }
-        assert(commit_ready(cfg, 0, log1, cpg));
-        lemma_commit_gate(cfg, 0, log1, cpg, v1);
+        assert(commit_ready(cfg, si, log1, cpg));
+        lemma_commit_gate(cfg, si, log1, cpg, v1);
     }
     let snap_cp = e.snapshot();
     let ghost scp = snap_cp;
@@ -1017,10 +1023,10 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost log2 = commit_log(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
     let ghost sch2 = commit_sched(sch1b, oC, 1);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1, env1, oth, sch1b, tt, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log1, env1, oth, sch1b, tt, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, log1, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
         lemma_commit_log_extends(cfg, log1, cpk, tt, cts.0 as int, oC, 1);
-        lemma_commit_log_composed(cfg, log1, env1, oth, sch1b, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
+        lemma_commit_log_composed(cfg, si, log1, env1, oth, sch1b, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
         lemma_extends_trans(h0, log1, log2);
         assert(sC.last() == sC[1]);
         // the primary's outcome is a write (the transaction is not committed, so no record of it is installed)
@@ -1045,12 +1051,12 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost log3 = e.log();
     let ghost sch3 = e.sched();
     proof {
-        lemma_observe_composed(cfg, log2, env1, oth, sch2, v2, tt);
+        lemma_observe_composed(cfg, si, log2, env1, oth, sch2, v2, tt);
         assert(log3 == action_seg(cfg, log2, observe_label(tt)));
         assert(run_ok(e));
         assert(authorized(log3, tt, cts.0 as int));
-        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, log3, env1, oth, tt) == log3); // [MS-1c] the primary is here
-        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, log3, env1, oth, tt, cts.0 as int));
+        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, si, log3, env1, oth, tt) == log3); // [MS-1c] the primary is here
+        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, si, log3, env1, oth, tt, cts.0 as int));
         crate::ports::tikv::surface::segments::lemma_action_seg_extends(cfg, log2, observe_label(tt));
         lemma_extends_trans(h0, log2, log3);
     }
@@ -1064,8 +1070,8 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             assert(fresh_at(replay(log2), k, cts.0 as int));
             assert(replay(log3).installed == replay(log2).installed && replay(log3).rollback == replay(log2).rollback);
         }
-        assert(commit_ready(cfg, 0, log3, csg));
-        lemma_commit_gate(cfg, 0, log3, csg, v2);
+        assert(commit_ready(cfg, si, log3, csg));
+        lemma_commit_gate(cfg, si, log3, csg, v2);
     }
     let snap_cs = e.snapshot();
     let ghost scs = snap_cs;
@@ -1078,10 +1084,10 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
     let ghost log4 = commit_log(cfg, log3, csk, tt, cts.0 as int, oS, ns);
     let ghost sch4 = commit_sched(sch3, oS, ns);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log3, env1, oth, sch3, tt, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log3, env1, oth, sch3, tt, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, log3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
         lemma_commit_log_extends(cfg, log3, csk, tt, cts.0 as int, oS, ns);
-        lemma_commit_log_composed(cfg, log3, env1, oth, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
+        lemma_commit_log_composed(cfg, si, log3, env1, oth, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
         lemma_extends_trans(h0, log3, log4);
         assert(sS.last() == sS[ns]);
     }
@@ -1175,8 +1181,8 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     ca: WriteContext<'_, L>, cb: WriteContext<'_, L>, cid_a: u64, cid_b: u64) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        commit_ready(old(e).cfg(), 0, old(e).log(), a), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), a),
-        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), b),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), a), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), a),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), b),
         a.commit_ts != b.commit_ts,
         old(latches).wf(), cid_a != cid_b,
         // the two commands' hashes are free and the commands are queued nowhere
@@ -1189,6 +1195,7 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
         latches.wf(),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -1256,10 +1263,10 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     let ghost log1 = commit_log(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
     let ghost sch1 = commit_sched(sch0, oA, na);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, ag.lock_ts.0 as int, ag.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         lemma_commit_log_extends(cfg, h0, ak, ag.lock_ts.0 as int, ag.commit_ts.0 as int, oA, na);
-        lemma_commit_log_composed(cfg, h0, env0, oth, sch0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
+        lemma_commit_log_composed(cfg, si, h0, env0, oth, sch0, v0, ak, ag.lock_ts, ag.commit_ts, sA, oA, na);
         assert(sA.last() == sA[na]);
     }
     let WriteResult { to_be_write: batch_a, .. } = wa;
@@ -1403,10 +1410,10 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
     let ghost sch2 = commit_sched(sch1b, oB, nb);
     proof {
         assert(replay(log1b).commit_auth == replay(h0).commit_auth);
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log1b, env0, oth, sch1b, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b]
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log1b, env0, oth, sch1b, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b]
         lemma_commit_segments(cfg, i, log1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, log1b, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
-        lemma_commit_log_composed(cfg, log1b, env0, oth, sch1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_composed(cfg, si, log1b, env0, oth, sch1b, v1, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_extends_trans(h0, log1b, log2);
         assert(sB.last() == sB[nb]);
     }
@@ -1423,13 +1430,14 @@ pub fn drive_latch_parked<E: Engine, L: LockManager>(e: &mut E, latches: &mut La
 pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        csl_ready(old(e).cfg(), 0, old(e).log(), c), begun(old(e).env(), c.start_ts.0 as int),
+        csl_ready(old(e).cfg(), old(e).id(), old(e).log(), c), begun(old(e).env(), c.start_ts.0 as int),
         // [T3b-5 step 3c-ii] room for the marks of the keys' async locks
         crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, old(e).view()) <= usize::MAX,
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1442,7 +1450,7 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
         // [T4c] the store fact at each key (the Couple and `store_facts`)
         assert forall|j: int| 0 <= j < ks.len() implies
             crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_pess_clean(v0, #[trigger] ks[j].0@, ts) by {
-            crate::ports::tikv::surface::abort::lemma_csl_pess_clean_of(cfg, 0, v0, replay(h0), ks[j].0@, ts);
+            crate::ports::tikv::surface::abort::lemma_csl_pess_clean_of(cfg, si, v0, replay(h0), ks[j].0@, ts);
         }
         assert(csl_gate(ks, ts, v0));
     }
@@ -1457,8 +1465,8 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
     let ghost log1 = csl_log(cfg, h0, v0, ks, ts, sR, done);
     let ghost sch1 = csl_sched(sch0, v0, ks, ts, sR, done);
     proof {
-        lemma_csl_chain_segments(cfg, 0, h0, v0, ks, ts, sR, tR, done, done);
-        lemma_csl_chain_composed(cfg, h0, env0, oth, sch0, v0, ks, ts, sR, tR, done, done);
+        lemma_csl_chain_segments(cfg, si, h0, v0, ks, ts, sR, tR, done, done);
+        lemma_csl_chain_composed(cfg, si, h0, env0, oth, sch0, v0, ks, ts, sR, tR, done, done);
         assert(sR.last() == sR[done]);
         assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, done));
     }
@@ -1472,12 +1480,13 @@ pub fn drive_csl<E: Engine, L: LockManager>(e: &mut E, c: CheckSecondaryLocks, c
 pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        cleanup_ready(old(e).cfg(), 0, old(e).log(), c), abort_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), c),
+        cleanup_ready(old(e).cfg(), old(e).id(), old(e).log(), c), abort_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), c),
         crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.key.0@), // [T3b-2] a classic lock (until T3b-4)
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1488,7 +1497,7 @@ pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: Writ
     let ghost ts = c.start_ts;
     proof {
         // the gate: the store's facts, in the view's terms
-        lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
+        lemma_lock_consistent_of(cfg, si, v0, replay(h0), kb);
         assert(cleanup_gate(cg.key, cg.start_ts, v0));
     }
     let snap = e.snapshot();
@@ -1502,9 +1511,9 @@ pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: Writ
     let ghost log1 = cleanup_log(cfg, h0, v0, kb, ts, true, o, n, st);
     let ghost sch1 = cleanup_sched(sch0, crate::ports::tikv::surface::abort::cu_segs(v0, kb, ts, true, o, n)); // [T3b-5 step 3c (C)] segments
     proof {
-        lemma_cleanup_segments(cfg, 0, h0, v0, kb, ts, true, o, n, rel, st);
+        lemma_cleanup_segments(cfg, si, h0, v0, kb, ts, true, o, n, rel, st);
         lemma_cleanup_batch_view(v0, kb, ts, true, o, n, rel);
-        lemma_cleanup_log_composed(cfg, h0, env0, oth, sch0, v0, kb, ts, true, o, n, rel, st);
+        lemma_cleanup_log_composed(cfg, si, h0, env0, oth, sch0, v0, kb, ts, true, o, n, rel, st);
         assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
     }
     let WriteResult { to_be_write: batch, .. } = wr;
@@ -1518,12 +1527,13 @@ pub fn drive_cleanup<E: Engine, L: LockManager>(e: &mut E, c: Cleanup, ctx: Writ
 pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        check_ready(old(e).cfg(), 0, old(e).log(), old(e).view(), old(e).env(), c),
+        check_ready(old(e).cfg(), old(e).id(), old(e).log(), old(e).view(), old(e).env(), c),
         c.force_sync_commit ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), c.primary_key.0@), // the fallback's premise
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1533,8 +1543,8 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     let ghost kb = c.primary_key.0@;
     let ghost ts = c.lock_ts;
     proof {
-        lemma_lock_consistent_of(cfg, 0, v0, replay(h0), kb);
-        crate::ports::tikv::surface::abort::lemma_pess_primary_named(cfg, 0, v0, replay(h0), kb, ts); // [T4c]
+        lemma_lock_consistent_of(cfg, si, v0, replay(h0), kb);
+        crate::ports::tikv::surface::abort::lemma_pess_primary_named(cfg, si, v0, replay(h0), kb, ts); // [T4c]
         assert(check_gate(cg.primary_key, cg.lock_ts, cg.resolving_pessimistic_lock, cg.force_sync_commit, v0));
     }
     let snap = e.snapshot();
@@ -1551,10 +1561,10 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     let ghost log1 = ck_log(cfg, h0, v0, kb, ts, cg.caller_start_ts, o, n, r0, stg);
     let ghost sch1 = cleanup_sched(sch0, stg);
     proof {
-        lemma_env_cert(cfg, h0, env0, oth, sch0);
-        lemma_check_segments(cfg, 0, h0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+        lemma_env_cert(cfg, si, h0, env0, oth, sch0);
+        lemma_check_segments(cfg, si, h0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
         lemma_check_batch_view(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
-        lemma_check_log_composed(cfg, h0, env0, oth, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+        lemma_check_log_composed(cfg, si, h0, env0, oth, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
         assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
     }
     let WriteResult { to_be_write: batch, .. } = wr;
@@ -1568,13 +1578,14 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
 pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        rollback_ready(old(e).cfg(), 0, old(e).log(), c),
+        rollback_ready(old(e).cfg(), old(e).id(), old(e).log(), c),
         forall|j: int| 0 <= j < c.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] c.keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
-        abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), c.keys@, c.start_ts.0 as int),
+        abort_evidence_keys(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), c.keys@, c.start_ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1586,7 +1597,7 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     proof {
         // the gate: the store's facts for each key, in the view's terms
         assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) by {
-            lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ks[j].0@);
+            lemma_lock_consistent_of(cfg, si, v0, replay(h0), ks[j].0@);
         }
         assert(rollback_gate(ks, ts, v0));
     }
@@ -1601,12 +1612,12 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
     let ghost sch1 = rollback_sched(sch0, v0, ks, ts, sR, nk);
     proof {
         // [T3b-4 step 2b-3] the chains' premises in the resolver's form
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, oth, sch0);
-        crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, h0, env0, oth, v0, ks, ts.0 as int);
-        crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h0, env0, oth, sch0, v0, ks, ts.0 as int);
-        lemma_rollback_chain_segments(cfg, 0, h0, v0, ks, ts, sR, oR, nk);
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h0, env0, oth, sch0);
+        crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, si, h0, env0, oth, v0, ks, ts.0 as int);
+        crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, si, h0, env0, oth, sch0, v0, ks, ts.0 as int);
+        lemma_rollback_chain_segments(cfg, si, h0, v0, ks, ts, sR, oR, nk);
         lemma_rollback_chain_view(v0, ks, ts, sR, oR);
-        lemma_rollback_chain_composed(cfg, h0, env0, oth, sch0, v0, ks, ts, sR, oR, nk);
+        lemma_rollback_chain_composed(cfg, si, h0, env0, oth, sch0, v0, ks, ts, sR, oR, nk);
         assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, nk));
     }
     let WriteResult { to_be_write: batch, .. } = wr;
@@ -1620,12 +1631,13 @@ pub fn drive_rollback<E: Engine, L: LockManager>(e: &mut E, c: Rollback, ctx: Wr
 pub fn drive_acquire<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::AcquirePessimisticLock, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        acq_ready(old(e).cfg(), 0, old(e).log(), c),
+        acq_ready(old(e).cfg(), old(e).id(), old(e).log(), c),
         begun(old(e).env(), c.start_ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1655,8 +1667,8 @@ pub fn drive_acquire<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv
             assert(wr.to_be_write.modifies@ =~= Seq::<crate::ports::tikv::storage::kv::Modify>::empty());
             assert(view_after(v0, wr.to_be_write.modifies@) == v0);
         } else {
-            crate::ports::tikv::surface::segments::lemma_acq_segments(cfg, 0, h0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
-            crate::ports::tikv::surface::compose_bridge::lemma_acq_log_composed(cfg, h0, env0, oth, sch0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
+            crate::ports::tikv::surface::segments::lemma_acq_segments(cfg, si, h0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
+            crate::ports::tikv::surface::compose_bridge::lemma_acq_log_composed(cfg, si, h0, env0, oth, sch0, v0, ks, ts, pr, ttl, fut, mts, allow, sA, oA, nk);
             assert(sA.last() == sA[nk]);
         }
     }
@@ -1674,19 +1686,20 @@ pub fn drive_issue_commit<E: Engine>(e: &mut E, Ghost(t): Ghost<int>, Ghost(ts):
         ts > replay(old(e).env()).clock, begun(old(e).env(), t), ts >= replay(old(e).env()).initial_floor[t],
         !replay(old(e).env()).tickets.dom().contains(t), !replay(old(e).env()).cancelled.contains(t),
         // [MS-1b] the client's claims at the stores, by home
-        crate::ports::tikv::surface::compose_bridge::issue_premises(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), t, ts),
+        crate::ports::tikv::surface::compose_bridge::issue_premises(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), t, ts),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.log() == old(e).log(), e.view() == old(e).view(),
         ticketed(e.env(), t, ts), begun(e.env(), t),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost env0 = e.env();
     let ghost oth = e.others();
     let ghost sch0 = e.sched();
     e.issue_commit(Ghost(t), Ghost(ts));
     proof {
-        lemma_env_issue_commit(cfg, h0, env0, oth, sch0, t, ts);
+        lemma_env_issue_commit(cfg, si, h0, env0, oth, sch0, t, ts);
         assert(run_ok(e));
     }
 }
@@ -1701,13 +1714,14 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
         c.for_update_ts_constraints@.len() == 0,
         forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
             crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, old(e).view(), ctx.facts())
-            && crate::ports::tikv::surface::segments::pp_premises(old(e).cfg(), 0, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@), c.start_ts, c.primary@,
+            && crate::ports::tikv::surface::segments::pp_premises(old(e).cfg(), old(e).id(), muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@), c.start_ts, c.primary@,
                 c.lock_ttl, c.min_commit_ts, c.for_update_ts),
         begun(old(e).env(), c.start_ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1742,11 +1756,11 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
             assert(crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v0, ctx.facts()));
             assert(!pw.kind.optimistic() && !pw.try_one_pc && pw.secondary_keys is None);
             let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
-            crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
+            crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, si, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
             assert(pw.kind.pess_fut() == cg.for_update_ts);
-            crate::ports::tikv::surface::segments::lemma_pp_segments(cfg, 0, h0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source,
+            crate::ports::tikv::surface::segments::lemma_pp_segments(cfg, si, h0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source,
                 cg.for_update_ts, sP, oP, np);
-            crate::ports::tikv::surface::compose_bridge::lemma_pp_log_composed(cfg, h0, env0, oth, sch0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl,
+            crate::ports::tikv::surface::compose_bridge::lemma_pp_log_composed(cfg, si, h0, env0, oth, sch0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl,
                 cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source, cg.for_update_ts, sP, oP, np);
             assert(sP.last() == sP[np]);
         }
@@ -1762,11 +1776,12 @@ pub fn drive_pess_rollback<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
     ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        pr_ready(old(e).cfg(), 0, c),
+        pr_ready(old(e).cfg(), old(e).id(), c),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1786,8 +1801,8 @@ pub fn drive_pess_rollback<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
     let ghost log1 = crate::ports::tikv::surface::segments::pr_log(cfg, h0, v0, ks, ts, fut, nk);
     let ghost sch1 = crate::ports::tikv::surface::segments::pr_sched(sch0, v0, ks, ts, fut, nk);
     proof {
-        crate::ports::tikv::surface::segments::lemma_pr_segments(cfg, 0, h0, v0, ks, ts, fut, sR, nk);
-        crate::ports::tikv::surface::compose_bridge::lemma_pr_log_composed(cfg, h0, env0, oth, sch0, v0, ks, ts, fut, sR, nk);
+        crate::ports::tikv::surface::segments::lemma_pr_segments(cfg, si, h0, v0, ks, ts, fut, sR, nk);
+        crate::ports::tikv::surface::compose_bridge::lemma_pr_log_composed(cfg, si, h0, env0, oth, sch0, v0, ks, ts, fut, sR, nk);
         assert(sR.last() == sR[nk]);
     }
     let WriteResult { to_be_write: batch, .. } = wr;
@@ -1800,11 +1815,12 @@ pub fn drive_pess_rollback<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
 pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLite, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        lite_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), old(e).others(), c),
+        lite_ready(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), c),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1818,7 +1834,7 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
     proof {
         if !committing {
             assert forall|j: int| 0 <= j < ks.len() implies lock_consistent(v0, #[trigger] ks[j].0@) by {
-                lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ks[j].0@);
+                lemma_lock_consistent_of(cfg, si, v0, replay(h0), ks[j].0@);
             }
             assert(crate::ports::tikv::storage::txn::commands::rollback::rollback_gate_resolver(ks, ts, v0)); // [T3b-4 step 2b-3]
         }
@@ -1835,10 +1851,10 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         let ghost log1 = commit_log(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
         let ghost sch1 = commit_sched(sch0, oC, nk);
         proof {
-            crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, ts.0 as int, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
-            lemma_commit_segments(cfg, 0, h0, v0, ks, ts, cts, sC, oC, nk);
+            crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, ts.0 as int, cts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+            lemma_commit_segments(cfg, si, h0, v0, ks, ts, cts, sC, oC, nk);
             lemma_commit_log_extends(cfg, h0, ks, ts.0 as int, cts.0 as int, oC, nk);
-            lemma_commit_log_composed(cfg, h0, env0, oth, sch0, v0, ks, ts, cts, sC, oC, nk);
+            lemma_commit_log_composed(cfg, si, h0, env0, oth, sch0, v0, ks, ts, cts, sC, oC, nk);
             assert(sC.last() == sC[nk]);
         }
         let WriteResult { to_be_write: batch, .. } = wr;
@@ -1850,12 +1866,12 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
         let ghost log1 = rollback_log(cfg, h0, v0, ks, ts, sR, nk);
         let ghost sch1 = rollback_sched(sch0, v0, ks, ts, sR, nk);
         proof {
-            crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, oth, sch0);
-            crate::ports::tikv::surface::compose_bridge::lemma_chain_premise_of_resolver(cfg, h0, env0, oth, ks, ts.0 as int); // [C-2]
-            crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h0, env0, oth, sch0, v0, ks, ts.0 as int);
-            lemma_rollback_chain_segments(cfg, 0, h0, v0, ks, ts, sR, oR, nk);
+            crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h0, env0, oth, sch0);
+            crate::ports::tikv::surface::compose_bridge::lemma_chain_premise_of_resolver(cfg, si, h0, env0, oth, ks, ts.0 as int); // [C-2]
+            crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, si, h0, env0, oth, sch0, v0, ks, ts.0 as int);
+            lemma_rollback_chain_segments(cfg, si, h0, v0, ks, ts, sR, oR, nk);
             lemma_rollback_chain_view(v0, ks, ts, sR, oR);
-            lemma_rollback_chain_composed(cfg, h0, env0, oth, sch0, v0, ks, ts, sR, oR, nk);
+            lemma_rollback_chain_composed(cfg, si, h0, env0, oth, sch0, v0, ks, ts, sR, oR, nk);
             assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, nk));
         }
         let WriteResult { to_be_write: batch, .. } = wr;
@@ -1870,11 +1886,12 @@ pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLi
 pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        resolve_ready(old(e).cfg(), 0, old(e).log(), old(e).env(), old(e).others(), c),
+        resolve_ready(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), c),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -1886,11 +1903,11 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     proof {
         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
             lock_consistent(v0, #[trigger] rl_key(kl, j)) by {
-            lemma_lock_consistent_of(cfg, 0, v0, replay(h0), rl_key(kl, j));
+            lemma_lock_consistent_of(cfg, si, v0, replay(h0), rl_key(kl, j));
         }
         // [T3b-2] the gate assembled lock by lock
-        assert(crate::ports::tikv::surface::abort::rl_hosted(cfg, 0, kl, st));
-        crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_of(cfg, 0, kl, st, v0);
+        assert(crate::ports::tikv::surface::abort::rl_hosted(cfg, si, kl, st));
+        crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_of(cfg, si, kl, st, v0);
         assert(resolve_gate(kl, st, v0));
     }
     let snap = e.snapshot();
@@ -1907,14 +1924,14 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status (`resolve_evidence_at`, `run_wf`)
         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies
             crate::ports::tikv::surface::couple::decided_commit(replay(h0), (#[trigger] rl_txn(kl, j)).0 as int, rl_cts(st, kl, j).0 as int) by {
-            assert(crate::ports::tikv::surface::compose_bridge::resolve_evidence_at(cfg, h0, env0, oth, kl, st, j));
-            crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int);
+            assert(crate::ports::tikv::surface::compose_bridge::resolve_evidence_at(cfg, si, h0, env0, oth, kl, st, j));
+            crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int);
         }
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, h0, env0, oth, sch0); // [T3b-4 step 2b-3]
-        crate::ports::tikv::surface::compose_bridge::lemma_resolve_locks_premises(cfg, h0, env0, oth, sch0, v0, kl, st);
-        lemma_resolve_chain_segments(cfg, 0, h0, v0, kl, st, sR, oR, done, done);
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h0, env0, oth, sch0); // [T3b-4 step 2b-3]
+        crate::ports::tikv::surface::compose_bridge::lemma_resolve_locks_premises(cfg, si, h0, env0, oth, sch0, v0, kl, st);
+        lemma_resolve_chain_segments(cfg, si, h0, v0, kl, st, sR, oR, done, done);
         lemma_resolve_chain_view(v0, kl, st, sR, oR, done);
-        lemma_resolve_chain_composed(cfg, h0, env0, oth, sch0, v0, kl, st, sR, oR, done, done);
+        lemma_resolve_chain_composed(cfg, si, h0, env0, oth, sch0, v0, kl, st, sR, oR, done, done);
         assert(view_after(v0, wr.to_be_write.modifies@) == rb_run_view(v0, sR, done));
     }
     let WriteResult { to_be_write: batch, .. } = wr;
@@ -1930,15 +1947,16 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        rollback_ready(old(e).cfg(), 0, old(e).log(), a),
+        rollback_ready(old(e).cfg(), old(e).id(), old(e).log(), a),
         forall|j: int| 0 <= j < a.keys@.len() ==> crate::ports::tikv::surface::views::classic_lock(old(e).view(), (#[trigger] a.keys@[j]).0@), // [T3b-2] classic locks (until T3b-4)
-        abort_evidence_keys(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), a.keys@, a.start_ts.0 as int),
-        commit_ready(old(e).cfg(), 0, old(e).log(), b), commit_evidence(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), b),
+        abort_evidence_keys(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), a.keys@, a.start_ts.0 as int),
+        commit_ready(old(e).cfg(), old(e).id(), old(e).log(), b), commit_evidence(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), b),
         disjoint_keys(a.keys@, b.keys@),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -1953,7 +1971,7 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     proof {
         lemma_commit_gate(cfg, i, h0, b, v0);
         assert forall|j: int| 0 <= j < ak.len() implies lock_consistent(v0, #[trigger] ak[j].0@) by {
-            lemma_lock_consistent_of(cfg, 0, v0, replay(h0), ak[j].0@);
+            lemma_lock_consistent_of(cfg, si, v0, replay(h0), ak[j].0@);
         }
         assert(rollback_gate(ak, ts, v0));
         lemma_extends_refl(h0);
@@ -1970,10 +1988,10 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
     let ghost log1 = commit_log(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
     let ghost sch1 = commit_sched(sch0, oB, nb);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, h0, env0, oth, sch0, bg.lock_ts.0 as int, bg.commit_ts.0 as int); // [T3b-4 step 2b] the evidence's decision, if any
         lemma_commit_segments(cfg, i, h0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         lemma_commit_log_extends(cfg, h0, bk, bg.lock_ts.0 as int, bg.commit_ts.0 as int, oB, nb);
-        lemma_commit_log_composed(cfg, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
+        lemma_commit_log_composed(cfg, si, h0, env0, oth, sch0, v0, bk, bg.lock_ts, bg.commit_ts, sB, oB, nb);
         assert(sB.last() == sB[nb]);
     }
     let WriteResult { to_be_write: batch_b, .. } = wb;
@@ -1997,15 +2015,15 @@ pub fn drive_rollback_commit<E: Engine, L: LockManager>(e: &mut E, a: Rollback, 
         assert(v1 == view_after(v0, delta));
         lemma_disjoint_outside(cfg, i, ak, bk, ts.0 as int, bg.lock_ts.0 as int);
         assert(replay(log1).abort_auth == replay(h0).abort_auth);
-        assert(abort_evidence_keys(cfg, log1, env0, oth, ak, ts.0 as int));
+        assert(abort_evidence_keys(cfg, si, log1, env0, oth, ak, ts.0 as int));
         assert forall|j: int| 0 <= j < ak.len() implies crate::ports::tikv::surface::views::classic_lock(v1, (#[trigger] ak[j]).0@) by { lemma_untouched(v0, delta, ak[j].0@); } // [T3b-2]
         // [T3b-4 step 2b-3] the chains' premises in the resolver's form
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, log1, env0, oth, sch1);
-        crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, log1, env0, oth, v1, ak, ts.0 as int);
-        crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, log1, env0, oth, sch1, v1, ak, ts.0 as int);
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, log1, env0, oth, sch1);
+        crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, si, log1, env0, oth, v1, ak, ts.0 as int);
+        crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, si, log1, env0, oth, sch1, v1, ak, ts.0 as int);
         lemma_rollback_chain_segments(cfg, i, log1, v1, ak, ts, sA, oA, na);
         lemma_rollback_chain_view(v1, ak, ts, sA, oA);
-        lemma_rollback_chain_composed(cfg, log1, env0, oth, sch1, v1, ak, ts, sA, oA, na);
+        lemma_rollback_chain_composed(cfg, si, log1, env0, oth, sch1, v1, ak, ts, sA, oA, na);
         lemma_extends_trans(h0, log1, log2);
         assert(view_after(v1, wa.to_be_write.modifies@) == rb_run_view(v1, sA, na));
     }
@@ -2074,13 +2092,14 @@ pub fn drive_prewrite_async<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, c
         run_ok(old(e)),
         prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
         p.spec_prewriter(arbitrary()).secondary_keys is Some,
-        prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
+        prewrite_ready(old(e).cfg(), old(e).id(), old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
-        primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
+        primary_home(old(e).cfg(), p.start_ts.0 as int) == old(e).id(),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -2153,7 +2172,7 @@ pub fn drive_prewrite_async<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, c
         }
         lemma_prewrite_segments_async(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
         lemma_prewrite_log_async_extends(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
-        lemma_prewrite_log_async_composed(cfg, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
+        lemma_prewrite_log_async_composed(cfg, si, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
         assert(sP.last() == sP[np]);
         assert(async_view(v0, ms, fb, sP, np) == view_after(v0, sP[np]));
     }
@@ -2173,13 +2192,14 @@ pub fn drive_prewrite_1pc<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_
         run_ok(old(e)),
         prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
         p.spec_prewriter(arbitrary()).try_one_pc,
-        prewrite_ready_1pc(old(e).cfg(), 0, p),
+        prewrite_ready_1pc(old(e).cfg(), old(e).id(), p),
         begun(old(e).env(), p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
         prim_not_async(old(e).cfg(), old(e).view(), p.start_ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
     let ghost env0 = e.env();
@@ -2222,18 +2242,18 @@ pub fn drive_prewrite_1pc<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_
         else { onepc_fb_sched(cfg, sch0, batch, tt) };
     proof {
         lemma_muts_optimistic(ms);
-        lemma_muts_hosted_perm(cfg, 0, pp.mutations@, ms, perm, tt);
+        lemma_muts_hosted_perm(cfg, si, pp.mutations@, ms, perm, tt);
         lemma_onepc_perm(cfg, pp.mutations@, ms, perm, tt);
         assert(ms.len() == pp.mutations@.len());
-        assert(onepc_chain_pre(cfg, 0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP));
+        assert(onepc_chain_pre(cfg, si, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP));
         if fb >= np {
             // the fence: each pending lock's key guard publishes it, and the store's recorded reads at a data key are below
             // its minimum (`fenced`)
             assert(pP.len() == np + 1 && pend == pP[np]);
-            lemma_onepc_chain_to(cfg, 0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP, np);
+            lemma_onepc_chain_to(cfg, si, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, fb, sP, pP, oP, np);
             assert forall|q: int, r: Read| 0 <= q < pend.len() && cfg.c[tt].data_keys.contains(kid(pend[q].0.0@))
                 && #[trigger] replay(h0).reads.contains(r) && r.key == kid((#[trigger] pend[q]).0.0@) implies lock_floor(pend[q].1) > r.ts by {
-                assert(pend_entry_ok(cfg, 0, v0, pend[q], t, pp.primary@));
+                assert(pend_entry_ok(cfg, si, v0, pend[q], t, pp.primary@));
                 let g = choose|g: int| 0 <= g < wp.lock_guards@.len() && (#[trigger] wp.lock_guards@[g]).key@ == pend[q].0.0@
                     && wp.lock_guards@[g].published@ == Some(pend[q].1);
                 assert(is_data_lock(pend[q].1));
@@ -2241,13 +2261,13 @@ pub fn drive_prewrite_1pc<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_
                 e.fenced(&gg);
                 assert(lock_min(pend[q].1) == lock_floor(pend[q].1));
             }
-            lemma_onepc_write(cfg, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
+            lemma_onepc_write(cfg, si, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
                 fb, sP, pP, oP, batch);
             lemma_onepc_log_extends(cfg, h0, pend, tt, c);
         } else {
             premise_1pc_fallback_wrote(pp, v0, wp);
             assert(prewrite_1pc_fallback_wrote(pp, v0, wp));
-            lemma_onepc_fb_write(cfg, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
+            lemma_onepc_fb_write(cfg, si, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
                 fb, sP, pP, oP);
             assert(sP.last() == batch);
             lemma_onepc_fb_log_extends(cfg, h0, batch, tt);
@@ -2266,6 +2286,7 @@ pub fn drive_prewrite_1pc<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_
 /// of the primary in between, no TSO ticket at all. Every step composed: the run is a behaviour of the spec
 /// (`theorem_run`). A fallback (`CommitTsTooLarge`: the reply's minimum is zero) ends the run before the write: the
 /// classic driver's line from there.
+#[verifier::rlimit(30)] // [MS-2] the store index in every readiness
 pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteContext<'_, L>, tkeys: Vec<Key>,
     cp: Commit, ccp: WriteContext<'_, L>, cs: Commit, ccs: WriteContext<'_, L>) -> (r: Result<()>)
     requires
@@ -2273,13 +2294,13 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         // the prewrite: an async request
         prewriter_gate(p.spec_prewriter(arbitrary()), old(e).view(), cp_.facts()),
         p.spec_prewriter(arbitrary()).secondary_keys is Some,
-        prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
+        prewrite_ready(old(e).cfg(), old(e).id(), old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
-        keys_of_txn(old(e).cfg(), tkeys@, p.start_ts.0 as int), tkeys@.len() > 0,
+        keys_of_txn(old(e).cfg(), old(e).id(), tkeys@, p.start_ts.0 as int), tkeys@.len() > 0,
         // the transaction's status: not yet committed, aborted, ticketed or cancelled
         !replay(old(e).log()).commits.dom().contains(p.start_ts.0 as int), !replay(old(e).log()).aborted.contains(p.start_ts.0 as int),
         !replay(old(e).env()).tickets.dom().contains(p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
-        primary_home(old(e).cfg(), p.start_ts.0 as int) == 0,
+        primary_home(old(e).cfg(), p.start_ts.0 as int) == old(e).id(),
         // a fresh run: no rollback or fence record at a key of `t` (the commits' freshness is then the lock order's)
         forall|c: int, k: int| #![trigger replay(old(e).log()).rollback.contains((c, k))] #![trigger replay(old(e).log()).fence.contains((c, k))]
             old(e).cfg().c[p.start_ts.0 as int].keys.contains(k) ==>
@@ -2288,12 +2309,13 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         cp.lock_ts == p.start_ts, cs.lock_ts == p.start_ts,
         cp.keys@.len() == 1, kid(cp.keys@[0].0@) == old(e).cfg().c[p.start_ts.0 as int].primary,
         forall|j: int| 0 <= j < cs.keys@.len() ==> kid((#[trigger] cs.keys@[j]).0@) != old(e).cfg().c[p.start_ts.0 as int].primary,
-        keys_hosted(old(e).cfg(), 0, cp.keys@, p.start_ts.0 as int), keys_hosted(old(e).cfg(), 0, cs.keys@, p.start_ts.0 as int),
+        keys_hosted(old(e).cfg(), old(e).id(), cp.keys@, p.start_ts.0 as int), keys_hosted(old(e).cfg(), old(e).id(), cs.keys@, p.start_ts.0 as int),
         commit_keys_cost(cp.keys@) <= usize::MAX, commit_keys_cost(cs.keys@) <= usize::MAX,
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), extends(old(e).log(), e.log()),
 {
     let ghost cfg = e.cfg();
+    let ghost si = e.id();
     let ghost i = e.id();
     let ghost h0 = e.log();
     let ghost v0 = e.view();
@@ -2370,7 +2392,7 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         }
         lemma_prewrite_segments_async(cfg, i, h0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
         lemma_prewrite_log_async_extends(cfg, h0, v0, ms, t, pp.primary@, pp.secondary_keys, fb, sP, oP, np);
-        lemma_prewrite_log_async_composed(cfg, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
+        lemma_prewrite_log_async_composed(cfg, si, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source, pp.secondary_keys, fb, sP, oP, np);
         assert(sP.last() == sP[np]);
         assert(async_view(v0, ms, fb, sP, np) == view_after(v0, sP[np]));
     }
@@ -2400,7 +2422,7 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
             let kb = tkeys@[j].0@;
             let l = lock_at(v1, kb).unwrap();
             assert(kof(k) == kb);
-            assert(mine(cfg, 0, k));
+            assert(mine(cfg, si, k));
             assert(replay(log1).locks.dom().contains(k));
             assert(replay(log1).locks[k] == lock_txn(l));
             assert(replay(log1).mins.dom().contains(k));
@@ -2425,7 +2447,7 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
             let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == pk;
             let kb = tkeys@[j].0@;
             assert(kof(pk) == kb);
-            assert(mine(cfg, 0, pk));
+            assert(mine(cfg, si, pk));
             assert(replay(log1).locks.dom().contains(pk));
         }
         assert(decide_fresh(cfg, log1, env0, tt, rr));
@@ -2438,15 +2460,15 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
     proof {
         assert(log2 == action_seg(cfg, log1, decide_label(tt, rr)));
         assert(sch2 == sch1.push(0));
-        lemma_decide_composed(cfg, log1, env0, oth, sch1, v1, tt, rr);
+        lemma_decide_composed(cfg, si, log1, env0, oth, sch1, v1, tt, rr);
         assert(run_ok(e));
         crate::ports::tikv::surface::segments::lemma_action_seg_extends(cfg, log1, decide_label(tt, rr));
         lemma_extends_trans(h0, log1, log2);
         assert(authorized(log2, tt, rr));
         assert(crate::ports::tikv::surface::couple::decided_at(replay(log2), tt, rr));
-        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, log2, env0, oth, tt) == log2); // [MS-1c] the primary is here
-        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, log2, env0, oth, tt, rr) && crate::ports::tikv::surface::compose_bridge::prim_decided_at(cfg, log2, env0, oth, tt, rr));
-        assert(commit_evidence_at(cfg, log2, env0, oth, tt, rr));
+        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, si, log2, env0, oth, tt) == log2); // [MS-1c] the primary is here
+        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, si, log2, env0, oth, tt, rr) && crate::ports::tikv::surface::compose_bridge::prim_decided_at(cfg, si, log2, env0, oth, tt, rr));
+        assert(commit_evidence_at(cfg, si, log2, env0, oth, tt, rr));
         assert(tt < rr); // the decision is above the start: the minima are (`view_ok`)
     }
     // ---- the commits at the decided timestamp: the primary, then the secondaries
@@ -2457,21 +2479,21 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
     let ghost cpg = cpm;
     let ghost csg = csm;
     proof {
-        lemma_run_wf(cfg, log2, env0, oth, sch2);
+        lemma_run_wf(cfg, si, log2, env0, oth, sch2);
         // the keys' freshness at the decision: no installed version at it (the lock order), no rollback or fence (the fresh run)
-        crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, log2, env0, oth, sch2); // [T4c]
+        crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, si, log2, env0, oth, sch2); // [T4c]
         assert forall|k: int| #[trigger] cfg.c[tt].keys.contains(k) implies fresh_at(replay(log2), k, rr) by {
             assert(replay(log2).locks.dom().contains(k) && replay(log2).locks[k] == tt);
             // [T4c] the lock order at the conflict point, below the decision
-            crate::ports::tikv::surface::ready::lemma_installed_below_commit(cfg, 0, log2, v1, env0, oth, k, tt, rr);
+            crate::ports::tikv::surface::ready::lemma_installed_below_commit(cfg, si, log2, v1, env0, oth, k, tt, rr);
             assert(replay(log2).rollback == replay(h0).rollback && replay(log2).fence == replay(h0).fence);
             assert(!replay(h0).rollback.contains((rr, k)) && !replay(h0).fence.contains((rr, k)));
         }
         assert forall|j: int| 0 <= j < cpk.len() implies fresh_at(replay(log2), kid((#[trigger] cpk[j]).0@), rr) by {
             assert(cfg.c[tt].keys.contains(kid(cpk[j].0@)));
         }
-        assert(commit_ready(cfg, 0, log2, cpg));
-        lemma_commit_gate(cfg, 0, log2, cpg, v1);
+        assert(commit_ready(cfg, si, log2, cpg));
+        lemma_commit_gate(cfg, si, log2, cpg, v1);
     }
     let snap_cp = e.snapshot();
     let rcp = <Commit as WriteCommand<E::Snap, L>>::process_write(cpm, snap_cp, ccp);
@@ -2482,10 +2504,10 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
     let ghost log3 = commit_log(cfg, log2, cpk, tt, rr, oC, 1);
     let ghost sch3 = commit_sched(sch2, oC, 1);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log2, env0, oth, sch2, tt, rr);
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log2, env0, oth, sch2, tt, rr);
         lemma_commit_segments(cfg, i, log2, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
         lemma_commit_log_extends(cfg, log2, cpk, tt, rr, oC, 1);
-        lemma_commit_log_composed(cfg, log2, env0, oth, sch2, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
+        lemma_commit_log_composed(cfg, si, log2, env0, oth, sch2, v1, cpk, cpg.lock_ts, cpg.commit_ts, sC, oC, 1);
         lemma_extends_trans(h0, log2, log3);
         assert(sC.last() == sC[1]);
     }
@@ -2505,11 +2527,11 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
             }
         }
         assert(authorized(log3, tt, rr));
-        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, log3, env0, oth, tt) == log3); // [MS-1c]
-        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, log3, env0, oth, tt, rr));
-        assert(commit_evidence_at(cfg, log3, env0, oth, tt, rr));
-        assert(commit_ready(cfg, 0, log3, csg));
-        lemma_commit_gate(cfg, 0, log3, csg, v2);
+        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, si, log3, env0, oth, tt) == log3); // [MS-1c]
+        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, si, log3, env0, oth, tt, rr));
+        assert(commit_evidence_at(cfg, si, log3, env0, oth, tt, rr));
+        assert(commit_ready(cfg, si, log3, csg));
+        lemma_commit_gate(cfg, si, log3, csg, v2);
     }
     let snap_cs = e.snapshot();
     let rcs = <Commit as WriteCommand<E::Snap, L>>::process_write(csm, snap_cs, ccs);
@@ -2521,10 +2543,10 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
     let ghost log4 = commit_log(cfg, log3, csk, tt, rr, oS, ns);
     let ghost sch4 = commit_sched(sch3, oS, ns);
     proof {
-        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, log3, env0, oth, sch3, tt, rr);
+        crate::ports::tikv::surface::compose_bridge::lemma_decided_commit_of_evidence(cfg, si, log3, env0, oth, sch3, tt, rr);
         lemma_commit_segments(cfg, i, log3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
         lemma_commit_log_extends(cfg, log3, csk, tt, rr, oS, ns);
-        lemma_commit_log_composed(cfg, log3, env0, oth, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
+        lemma_commit_log_composed(cfg, si, log3, env0, oth, sch3, v2, csk, csg.lock_ts, csg.commit_ts, sS, oS, ns);
         lemma_extends_trans(h0, log3, log4);
         assert(sS.last() == sS[ns]);
     }

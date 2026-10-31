@@ -2286,3 +2286,27 @@ With this the theorem's gap is closed in substance: a transaction with keys on s
 under the evidence the client carries between them. What remains is the form: the host store at index 0 (MS-2) and
 the other stores' steps between this store's (MS-3).
 
+### 4.109 [MS-2] The store at any index (2026-10-31)
+
+Port code unchanged. Until now the engine's store was index 0 of the run (`run_ok`: `e.id() == 0`). The index is now
+the engine's own (`Engine::id`, `si` in the proofs), any of `0..n-1`:
+
+- `run_logs(cfg, si, log, env, others)` lays the run out by store index: this store's log at `si`, the other stores'
+  in index order with `si` skipped (`store_log`), the environment's at `n`. `store_composed(cfg, si, ...)` requires
+  `0 <= si < n`.
+- A schedule entry, as the segment lemmas write it, is a position: 0 this store, 1..n-1 the others in order, `n` the
+  environment; the composed run reads its store indices (`pos_idx`, `sched_idx`). So the schedule builders
+  (`commit_sched`, `acq_sched`, `onepc_sched`, ...) are unchanged: they say "this store" without naming its index.
+- `si` is threaded through the 99 composed-run functions that took the other stores' logs and had no index of their
+  own (the bridge, the readiness, the evidence predicates, the effect certificates, the one-phase composition, the
+  scheduler's store state); the literal 0 in their bodies (`(cfg, 0, ...)`, `primary_home(..) == 0`,
+  `stores[0]`, `lock_min_ok(.., 0, ..)`, `home_of(..) == 0`) is `si`. The drivers bind `si = e.id()`, the scheduler
+  `si = (self.)e.id()` or `st.id`. `run_ok` and `st_run_ok` drop `id == 0`.
+- `txn_local` (a transaction with no lock at another store) is stated over `others` by position; MS-1c's temporary
+  premises `i == 0` are gone; the store-state lemmas and ghost hooks carry `id` unchanged as they carry `others`.
+- `keys_of_txn` takes the index. `lemma_store_composed_init` takes any index.
+- `lemma_cinv_others_step` (1PC-4c) runs in its own solver instance (`spinoff_prover`) and states `cinv_others` with a
+  quantifier-level trigger: in the module's grown context the final match was flaky (Verus's expansion proved every
+  sub-assertion); `drive_async_run` takes an rlimit of 30.
+Verification: the two module groups 623/0 and 855/0; the audit surface matches its index (840 items); the harness
+trace unchanged (594 lines).

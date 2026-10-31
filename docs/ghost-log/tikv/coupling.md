@@ -1373,6 +1373,8 @@ its home's log, a transaction's status from its primary home's, the environment'
 `run_wf` is restated with the local consequences of the global invariant (an installed record's commit timestamp is
 its transaction's ticket; the tickets injective), proved once from `inv` on the composed state.
 
+[MS-2] The index is the engine's own (`Engine::id`); the run is laid out by store index, and the segment lemmas' schedule entries are positions (0 this store) that the composed run maps to indices (`sched_idx`).
+
 Steps: MS-1a the threading (`others` through the bridge, the engine, the drivers and the hosts; `single` kept, so
 `others` is empty: no proof changes); MS-1b `single` lifted (`n` stores; `lemma_run_state`, `run_wf`, the evidence
 lemmas re-proved per key / per transaction); MS-1c the cross-store evidence predicates; MS-2 the store's index
