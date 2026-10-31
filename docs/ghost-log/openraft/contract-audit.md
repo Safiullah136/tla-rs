@@ -358,9 +358,18 @@ commit:
 `update_local_committed` asks for `commit_ok` only for a commit that moves. Whole crate 7,211 verified, 0 errors,
 0 trigger notes (verus-1018).
 
+**Row 2: proved, with upstream's fix ported.** Row 2 was false at the pin: the Engine bug d3e8d70e fixed on
+2026-10-18 (§6.2). The fix makes `schedule_policy_based_purge` update the target only when it lies above the
+scheduled one. Ported as `[fix, B row 2]`, it lets `update_purge_upto`'s precondition (the target never moves
+back) verify without the row.
+
+Negative control: with the pin's unconditional update and without the row, the verifier rejects that
+precondition. Had row 2 not been trusted, the proof would have flagged the bug. We checked this after the fact,
+knowing the bug from upstream.
+
 **Status of the 27 O3 rows (2026-10-31):**
-- **Proved:** 6, 7, 12, 19, 20, 21.
+- **Proved:** 2 (with the ported fix), 6, 7, 12, 19, 20, 21.
 - **Gone:** row 1 (F-O5's fix removed the assertion it served).
 - **Known false:** row 9 is finding row 5.
-- **Still trusted:** 2, 3, 4, 5, 8, 10, 11, 13–18, 22–27.
+- **Still trusted:** 3, 4, 5, 8, 10, 11, 13–18, 22–27.
 
