@@ -243,7 +243,7 @@ pub trait Engine: Sized + Send + 'static {
     fn begin(&mut self, t: Ghost<int>)
         requires old(self).cfg().c.dom().contains(t@), t@ > replay(old(self).env()).clock, t@ > replay(old(self).env()).safe_point, // [GC]
         ensures
-            self.env() == action_seg(old(self).cfg(), old(self).env(), begin_label(t@)), self.sched() == old(self).sched().push(1),
+            self.env() == action_seg(old(self).cfg(), old(self).env(), begin_label(t@)), self.sched() == old(self).sched().push(old(self).cfg().n),
             self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 
@@ -251,7 +251,7 @@ pub trait Engine: Sized + Send + 'static {
     fn snapshot_ts(&mut self, ts: Ghost<int>)
         requires ts@ > replay(old(self).env()).clock, ts@ > replay(old(self).env()).safe_point, // [GC] P-GC2
         ensures
-            self.env() == action_seg(old(self).cfg(), old(self).env(), snapshot_label(ts@)), self.sched() == old(self).sched().push(1),
+            self.env() == action_seg(old(self).cfg(), old(self).env(), snapshot_label(ts@)), self.sched() == old(self).sched().push(old(self).cfg().n),
             self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 
@@ -262,17 +262,13 @@ pub trait Engine: Sized + Send + 'static {
             old(self).cfg().c.dom().contains(t@), ts@ > replay(old(self).env()).clock,
             begun(old(self).env(), t@), ts@ >= replay(old(self).env()).initial_floor[t@],
             !replay(old(self).env()).tickets.dom().contains(t@), !replay(old(self).env()).cancelled.contains(t@),
-            !replay(old(self).log()).commits.dom().contains(t@), !replay(old(self).log()).aborted.contains(t@),
-            !replay(old(self).log()).pushed.dom().contains(t@),
-            forall|k: int| old(self).cfg().c[t@].keys.contains(k) ==>
-                replay(old(self).log()).locks.dom().contains(k) && #[trigger] replay(old(self).log()).locks[k] == t@,
-            // [T4c-H3h] a pessimistic transaction's conversion claim (the client's, after its prewrite replies)
-            old(self).cfg().pessimistic.contains(t@) ==>
-                crate::ports::tikv::surface::compose_bridge::pess_issue_ok(old(self).cfg(), old(self).log(), t@, ts@),
+            // [MS-1b] the client's claims at the stores, by home (`issue_premises`: pending and unpushed at the primary's
+            // store, every key locked by `t` at its home, no async lock, [T4c-H3h] a pessimistic transaction's conversion claim)
+            crate::ports::tikv::surface::compose_bridge::issue_premises(old(self).cfg(), old(self).log(), old(self).env(), old(self).others(), t@, ts@),
         ensures
             // [T4c-H3h] the label by the transaction's kind (the classic one for an optimistic transaction)
             self.env() == action_seg(old(self).cfg(), old(self).env(),
-                crate::ports::tikv::surface::compose_bridge::issue_label_c(old(self).cfg(), t@, ts@)), self.sched() == old(self).sched().push(1),
+                crate::ports::tikv::surface::compose_bridge::issue_label_c(old(self).cfg(), t@, ts@)), self.sched() == old(self).sched().push(old(self).cfg().n),
             self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 

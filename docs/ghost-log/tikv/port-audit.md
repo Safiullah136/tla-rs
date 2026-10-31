@@ -2223,3 +2223,30 @@ control had shown it); its acquire and pessimistic-prewrite arms are now their o
 Verification: the two module groups 623/0 and 850/0; the audit surface matches its index (827 items); the harness
 trace unchanged (594 lines).
 
+### 4.107 [MS-1b] The run of n stores: `single` lifted (2026-10-31)
+
+Port code unchanged. `store_composed` no longer asks for one store (`tcfg_ok(cfg)` and `others.len() == cfg.n - 1`
+in place of `single`); the environment node is index `cfg.n` throughout the bridge and the engine's hooks (the
+literal `1` gone). `lemma_run_state` is general: every store's projection is its log's replay (`node_log`), the
+global state's fields are theirs by home (`global_chars`, the partition, the spec's invariant), and this store's
+fields are the composed state's at its keys and at the transactions whose primary it hosts, with the converse (a
+fact of this store's is at its home, `store_ok`). `lemma_home_state` states the same for every home, in the terms of
+`home_proj` / `prim_proj` (the projection of a key's home, of a transaction's primary home).
+
+- `run_wf` carries the store's index and the locality facts; its installed clause is local now (a record's
+  transaction began and the record is above its start; the record's commit lives at the transaction's primary
+  store, which the lock-order proof reads through the partition). `run_wf_cp`'s conflict-point clauses hold for the
+  transactions whose primary is this store's.
+- The environment node's claims are stated by home: `issue_premises` (the transaction pending and unpushed at its
+  primary's store, every key of its locked by it at the key's home, no async lock of it at any key it may lock —
+  `no_async_lock`, over the keys it writes and its lockable keys, as `wf` places its locks — and, pessimistic, its
+  conversion claim `pess_issue_ok` at the homes). `Engine::issue_commit`, `CHost::env_issue_commit`,
+  `drive_issue_commit` and `lemma_env_issue_commit` take it; `lemma_env_cancel` likewise. `drive_run` discharges it
+  for a transaction of this store's keys with the premise `txn_local` (no other store holds a lock of it).
+- The evidence lemmas read the claims per transaction (the ticket: the environment's, a TSO ticket never a decided
+  transaction's by the partition; the authority: the primary's store's, which is this store for `authorized(log)`).
+Verification: the two module groups 623/0 and 851/0 (one lemma added); the audit surface matches its index (832 items); the
+harness trace unchanged (594 lines). What remains for the claim: MS-1c, the cross-store evidence (a secondary's
+commit authority and abort authority read off the primary's store, `others`), then the store's index (MS-2) and the
+other stores' steps (MS-3).
+

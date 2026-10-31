@@ -334,7 +334,7 @@ pub open spec fn cmd_ticketed(env: Seq<Entry>, cmd: Command) -> bool {
 /// `begun` now also says): the evidence of a rollback at a key (`abort_evidence_keys`' clause).
 proof fn lemma_abort_key_begun(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, k: int, t: int)
     requires
-        run_wf(log, env),
+        run_wf(cfg, 0, log, env),
         k == cfg.c[t].primary ==> begun(env, t),
         k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t), // [T3b-4 step 2b-3] or fenced
     ensures replay(env).initial_floor.dom().contains(t),
@@ -348,7 +348,7 @@ proof fn lemma_abort_key_begun(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, k: i
 /// timestamp `e` installs (the tickets are injective, and `e` acts for other transactions) and not a transaction `e`
 /// rolls back (a ticket is never a begun transaction's timestamp, and `e`'s transactions began).
 pub proof fn lemma_not_excluded_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, e: Command, t: int, cts: int)
-    requires run_wf(log, env), cmd_ready(cfg, log, env, e), cmd_ticketed(env, e), !cmd_has_txn(e, t), ticketed(env, t, cts), // [T3b-4 step 2b] `e`'s commits ticketed
+    requires run_wf(cfg, 0, log, env), cmd_ready(cfg, log, env, e), cmd_ticketed(env, e), !cmd_has_txn(e, t), ticketed(env, t, cts), // [T3b-4 step 2b] `e`'s commits ticketed
     ensures !eff_ex_at(e, cts),
 {
     let ev = replay(env);
@@ -412,7 +412,7 @@ pub proof fn lemma_not_excluded_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
 
 /// A begun transaction's timestamp is not a commit timestamp `e` installs.
 pub proof fn lemma_not_excluded_start(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, e: Command, t: int)
-    requires run_wf(log, env), cmd_ready(cfg, log, env, e), cmd_ticketed(env, e), replay(env).initial_floor.dom().contains(t), // [T3b-4 step 2b] [GC] began
+    requires run_wf(cfg, 0, log, env), cmd_ready(cfg, log, env, e), cmd_ticketed(env, e), replay(env).initial_floor.dom().contains(t), // [T3b-4 step 2b] [GC] began
     ensures !eff_ex_start(e, t),
 {
     let ev = replay(env);
@@ -438,7 +438,7 @@ pub proof fn lemma_not_excluded_start(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry
 /// untouched.
 pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, x: Command, e: Command)
     requires
-        run_wf(log0, env), cmd_ready(cfg, log0, env, x), cmd_ready(cfg, log0, env, e), txns_disjoint(x, e),
+        run_wf(cfg, 0, log0, env), cmd_ready(cfg, log0, env, x), cmd_ready(cfg, log0, env, e), txns_disjoint(x, e),
         cmd_ticketed(env, x), cmd_ticketed(env, e), // [T3b-4 step 2b] the classic host: both commands' commits are TSO tickets
         log_frame(replay(log0), replay(log1), e),
     ensures cmd_ready(cfg, log1, env, x),
@@ -562,7 +562,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env
 /// authority at a secondary).
 pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, k: int, t: int, c: int)
     requires
-        couple(cfg, i, v, replay(log)), run_wf(log, env), run_wf_cp(cfg, log, env),
+        couple(cfg, i, v, replay(log)), run_wf(cfg, i, log, env), run_wf_cp(cfg, i, log, env),
         mine(cfg, i, k), tx_known(cfg, t), cfg.c[t].keys.contains(k),
         replay(log).locks.dom().contains(k), replay(log).locks[k] == t, t < c,
         commit_evidence_at(log, env, t, c),
@@ -601,12 +601,12 @@ pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v:
 pub proof fn lemma_commit_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>,
     keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
     requires
-        couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(log, env),
+        couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(cfg, i, log, env),
         start_ts.0 < cts.0, // [T3b-4 step 2b] the order alone (a ticket's by `run_wf`, a decision's too; `commit_static`)
         commit_chain(v, keys, start_ts, cts, states, outs),
         keys_hosted(cfg, i, keys, start_ts.0 as int),
         // [T4c] the commit's evidence (a converted lock's conflict point is below the commit timestamp)
-        run_wf_cp(cfg, log, env), tx_known(cfg, start_ts.0 as int), commit_evidence_at(log, env, start_ts.0 as int, cts.0 as int),
+        run_wf_cp(cfg, i, log, env), tx_known(cfg, start_ts.0 as int), commit_evidence_at(log, env, start_ts.0 as int, cts.0 as int),
         forall|j: int| 0 <= j < keys.len() && kid((#[trigger] keys[j]).0@) != cfg.c[start_ts.0 as int].primary ==>
             authorized(log, start_ts.0 as int, cts.0 as int),
         forall|j: int| 0 <= j < keys.len() ==> !rolls_back(v, (#[trigger] keys[j]).0@, cts.0 as int), // [T3b-5] `cmd_overlap_free`
@@ -829,7 +829,7 @@ pub proof fn lemma_pp_muts(c: crate::ports::tikv::storage::txn::commands::Prewri
 /// (`cmd_overlap_free`: a free slot at the start timestamp) through the Couple.
 pub proof fn lemma_ready_of_stable(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, cmd: Command)
     requires
-        run_wf(log, env), cmd_stable(cfg, log, env, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks,
+        run_wf(cfg, 0, log, env), cmd_stable(cfg, log, env, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks,
     ensures cmd_ready(cfg, log, env, cmd),
 {
     // [T3b-5 step 3c-i] the abort kinds' readiness is their stable part: no freshness of the projection (the overlapped
@@ -850,8 +850,8 @@ pub proof fn lemma_stable_of_ready(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
 pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>,
     key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, done: int)
     requires
-        couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(log, env),
-        run_wf_cp(cfg, log, env), // [T4c]
+        couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(cfg, i, log, env),
+        run_wf_cp(cfg, i, log, env), // [T4c]
         resolve_chain(v, key_locks, statuses, states, outs, done), done == key_locks.len(),
         rl_hosted(cfg, i, key_locks, statuses),
         resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),

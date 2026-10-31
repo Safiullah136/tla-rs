@@ -845,6 +845,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         prewrite_ready(old(e).cfg(), 0, old(e).log(), p),
         begun(old(e).env(), p.start_ts.0 as int),
         keys_of_txn(old(e).cfg(), tkeys@, p.start_ts.0 as int),
+        crate::ports::tikv::surface::compose_bridge::txn_local(old(e).cfg(), old(e).others(), p.start_ts.0 as int), // [MS-1b] a transaction of this store's keys: no lock of it elsewhere
         // the transaction's status: not yet decided, no ticket, no push
         !replay(old(e).log()).commits.dom().contains(p.start_ts.0 as int), !replay(old(e).log()).aborted.contains(p.start_ts.0 as int),
         !replay(old(e).log()).pushed.dom().contains(p.start_ts.0 as int),
@@ -950,6 +951,38 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             assert(replay(log1).locks[k] == lock_txn(lock_at(v1, kof(k)).unwrap()));
         }
         assert(replay(env0).clock == replay(e.env()).clock);
+        // [MS-1b] the client's claims by home: the transaction's keys are all this store's (`keys_of_txn`), its primary among
+        // them; no lock of it at another store (`txn_local`); no async lock in the classic run (none before, none from the
+        // classic prewrite)
+        assert(replay(log1).mins == replay(h0).mins);
+        crate::ports::tikv::surface::compose_bridge::lemma_env_cert(cfg, log1, env0, oth, sch1); // `tcfg_ok`: the keys are hosted
+        assert(cfg.c[tt].keys.contains(cfg.c[tt].primary));
+        assert(mine(cfg, 0, cfg.c[tt].primary)) by {
+            let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == cfg.c[tt].primary;
+            assert(mine(cfg, 0, kid(tkeys@[j].0@)));
+        }
+        assert(primary_home(cfg, tt) == 0);
+        assert(crate::ports::tikv::surface::compose_bridge::prim_proj(cfg, log1, env0, oth, tt) == replay(log1));
+        assert forall|k: int| #[trigger] cfg.c[tt].keys.contains(k) implies crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k) == replay(log1) by {
+            let j = choose|j: int| 0 <= j < tkeys@.len() && kid((#[trigger] tkeys@[j]).0@) == k;
+            assert(mine(cfg, 0, kid(tkeys@[j].0@)));
+        }
+        assert forall|k: int| (cfg.c[tt].keys.contains(k) || cfg.c[tt].lockable.contains(k))
+            && #[trigger] crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k).locks.dom().contains(k)
+            && crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k).locks[k] == tt
+            implies !crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k).mins.dom().contains(k) by {
+            let hm = crate::protocol::TiKV::ghost_log::home_of(cfg, k);
+            assert(0 <= hm < cfg.n); // `tcfg_ok`: the keys and the lockable keys are hosted
+            if hm == 0 {
+                assert(crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k) == replay(log1));
+                assert(!replay(h0).mins.dom().contains(k));
+            } else {
+                assert(crate::ports::tikv::surface::compose_bridge::home_proj(cfg, log1, env0, oth, k) == replay(oth[hm - 1]));
+                assert(replay(oth[hm - 1]).locks[k] != tt); // `txn_local`
+            }
+        }
+        assert(crate::ports::tikv::surface::compose_bridge::no_async_lock(cfg, log1, env0, oth, tt));
+        assert(crate::ports::tikv::surface::compose_bridge::issue_premises(cfg, log1, env0, oth, tt, cts.0 as int));
     }
     e.issue_commit(Ghost(tt), Ghost(cts.0 as int));
     let ghost env1 = e.env();
@@ -1638,13 +1671,8 @@ pub fn drive_issue_commit<E: Engine>(e: &mut E, Ghost(t): Ghost<int>, Ghost(ts):
         run_ok(old(e)), old(e).cfg().c.dom().contains(t),
         ts > replay(old(e).env()).clock, begun(old(e).env(), t), ts >= replay(old(e).env()).initial_floor[t],
         !replay(old(e).env()).tickets.dom().contains(t), !replay(old(e).env()).cancelled.contains(t),
-        !replay(old(e).log()).commits.dom().contains(t), !replay(old(e).log()).aborted.contains(t),
-        !replay(old(e).log()).pushed.dom().contains(t),
-        old(e).cfg().pessimistic.contains(t) ==> crate::ports::tikv::surface::compose_bridge::pess_issue_ok(old(e).cfg(), old(e).log(), t, ts),
-        forall|k: int| #[trigger] old(e).cfg().c[t].keys.contains(k) ==>
-            replay(old(e).log()).locks.dom().contains(k) && replay(old(e).log()).locks[k] == t,
-        forall|k: int| replay(old(e).log()).locks.dom().contains(k) && replay(old(e).log()).locks[k] == t ==>
-            !(#[trigger] replay(old(e).log()).mins.dom().contains(k)),
+        // [MS-1b] the client's claims at the stores, by home
+        crate::ports::tikv::surface::compose_bridge::issue_premises(old(e).cfg(), old(e).log(), old(e).env(), old(e).others(), t, ts),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.log() == old(e).log(), e.view() == old(e).view(),
         ticketed(e.env(), t, ts), begun(e.env(), t),
@@ -1654,11 +1682,6 @@ pub fn drive_issue_commit<E: Engine>(e: &mut E, Ghost(t): Ghost<int>, Ghost(ts):
     let ghost env0 = e.env();
     let ghost oth = e.others();
     let ghost sch0 = e.sched();
-    proof {
-        assert forall|k: int| cfg.c[t].keys.contains(k) implies replay(h0).locks.dom().contains(k) && #[trigger] replay(h0).locks[k] == t by {
-            assert(cfg.c[t].keys.contains(k));
-        }
-    }
     e.issue_commit(Ghost(t), Ghost(ts));
     proof {
         lemma_env_issue_commit(cfg, h0, env0, oth, sch0, t, ts);

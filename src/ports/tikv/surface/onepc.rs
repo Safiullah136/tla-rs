@@ -728,6 +728,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
         begun(env, start_ts.0 as int), !replay(env).cancelled.contains(start_ts.0 as int),
         onepc_cover(cfg, v, pend, start_ts.0 as int), onepc_max(cfg, v, pend, start_ts.0 as int, c),
         recs_ok(pend, recs, start_ts, c), c <= u64::MAX,
+        forall|k: int| #[trigger] cfg.c[start_ts.0 as int].keys.contains(k) ==> mine(cfg, 0, k), // [MS-1b] a one-phase transaction's keys are all this store's (the request's)
     ensures ({
         let t = start_ts.0 as int;
         let x = virt_view(v, pend, pend.len() as int);
@@ -742,7 +743,7 @@ pub proof fn lemma_onepc_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, o
     let len = pend.len() as int;
     let s0 = replay(log);
     // the primary is a pending key: hosted here, unlocked and without a version above the start or a rollback of `t`
-    assert(cfg.c[t].keys.contains(cfg.c[t].primary) && crate::protocol::TiKV::ghost_log::tcfg_ok(cfg) && cfg.n == 1) by {
+    assert(cfg.c[t].keys.contains(cfg.c[t].primary) && crate::protocol::TiKV::ghost_log::tcfg_ok(cfg)) by { // [MS-1b] n stores
         reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c));
     }
     crate::ports::tikv::surface::codec::axiom_kof(cfg.c[t].primary);
@@ -1344,6 +1345,11 @@ pub proof fn lemma_onepc_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, othe
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)) by { reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c)); }
     lemma_onepc_chain(cfg, 0, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs, batch);
     assert(onepc_pre(cfg, 0, log, v, pend, start_ts, primary));
+    // [MS-1b] every key of the transaction is a mutation's (`onepc_req_cover`), hosted here (`muts_hosted`)
+    assert forall|k: int| #[trigger] cfg.c[start_ts.0 as int].keys.contains(k) implies mine(cfg, 0, k) by {
+        let j = choose|j: int| 0 <= j < ms.len() && kid((#[trigger] ms[j]).spec_key().0@) == k;
+        assert(mine(cfg, 0, kid(ms[j].spec_key().0@)));
+    }
     lemma_onepc_composed(cfg, log, env, others, sched, v, pend, recs, start_ts, primary, c);
     let x = virt_view(v, pend, len);
     let xn = commit_virt_view(x, pend, recs, c, len);

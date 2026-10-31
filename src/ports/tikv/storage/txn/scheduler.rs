@@ -5101,16 +5101,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             old(cell).e.cfg().c.dom().contains(t), ts > replay(old(cell).e.env()).clock,
             begun(old(cell).e.env(), t), ts >= replay(old(cell).e.env()).initial_floor[t],
             !replay(old(cell).e.env()).tickets.dom().contains(t), !replay(old(cell).e.env()).cancelled.contains(t),
-            !replay(old(cell).e.log()).commits.dom().contains(t), !replay(old(cell).e.log()).aborted.contains(t),
-            !replay(old(cell).e.log()).pushed.dom().contains(t),
-            old(cell).e.cfg().pessimistic.contains(t) ==> // [T4c-H3h] a pessimistic transaction's conversion claim (a host premise)
-                crate::ports::tikv::surface::compose_bridge::pess_issue_ok(old(cell).e.cfg(), old(cell).e.log(), t, ts),
-            // (the trigger on the key set: with it on `locks[k]` the engine's precondition is not matched, probed)
-            forall|k: int| #[trigger] old(cell).e.cfg().c[t].keys.contains(k) ==>
-                replay(old(cell).e.log()).locks.dom().contains(k) && replay(old(cell).e.log()).locks[k] == t,
-            // [T3b-2] the client asks the TSO only for a transaction without async locks (a host premise, host-contract.md)
-            forall|k: int| replay(old(cell).e.log()).locks.dom().contains(k) && replay(old(cell).e.log()).locks[k] == t ==>
-                !(#[trigger] replay(old(cell).e.log()).mins.dom().contains(k)),
+            // [MS-1b] the client's claims at the stores, by home (a host premise, host-contract.md; `Engine::issue_commit`)
+            crate::ports::tikv::surface::compose_bridge::issue_premises(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), t, ts),
         ensures
             self.e.pred().inv(*cell),
             cell.e.env() == action_seg(old(cell).e.cfg(), old(cell).e.env(),
