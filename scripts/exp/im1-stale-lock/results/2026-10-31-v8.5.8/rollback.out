@@ -1,0 +1,10 @@
+key "im1-1793472863484222542-k"  T.start_ts=470148150319906818 F1=470148150319906818
+1 lock k @F1: errors=[] region_error=<nil>
+1 MvccGetByKey: error="" lock=type:PessimisticLock start_ts:470148150319906818 primary:"im1-1793472863484222542-k" versions_to_last_change:1 
+1 ScanLock: k lock_version=470148150319906818 for_update_ts=470148150319906818 ttl=20000 type=PessimisticLock
+2 re-lock k + 16 keys @F2=470148150319906821: errors=[] region_error=<nil>
+2 MvccGetByKey: error="" lock=type:PessimisticLock start_ts:470148150319906818 primary:"im1-1793472863484222542-k" versions_to_last_change:1 
+2 ScanLock: k lock_version=470148150319906818 for_update_ts=470148150319906821 ttl=20000 type=PessimisticLock
+3 pessimistic rollback k @Fmid=470148150319906819 (F1 < Fmid < F2): errors=[] region_error=<nil>
+3 MvccGetByKey: error="" lock=<nil>
+3 ScanLock: no lock at k (error=<nil>)

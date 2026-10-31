@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-10-31 (T-4 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+Status as of 2026-10-31 (T-4, T-5 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
 `scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
@@ -284,3 +284,22 @@ TiKV-side closure is to compute the minimum from `for_update_ts_to_write`.
 client premise), with the TiKV side witnessed and no stock-TiDB path found that violates the premise. Other clients
 (client-java, client-rust, client-c) and other TiDB paths (a statement finishing with a key locked with conflict and no
 later `for_update_ts`) were not examined.
+
+## Finding T-5 — a re-lock that falls back to Raft leaves the older in-memory pessimistic lock in front: a pessimistic rollback deletes the newer lock, a heartbeat regresses it (found while replacing the rely RL1; witnessed; not found upstream)
+
+| | |
+|---|---|
+| status | **witnessed** on v8.5.8, 2026-10-31 (`scripts/exp/im1-stale-lock/`, `results/2026-10-31-v8.5.8/`), with a client that sends the requests directly. Found by reading TiKV's in-memory lock code against what the port's rely RL1 (the table holds nothing, `reader.rs` `load_in_memory_pessimistic_lock`) would have to become under the default configuration (pessimistic.md §5.8, IM-1). The table was not modeled (the user's decision, 2026-10-31): a contract-exposed finding at most; counting is the user's call. Not found upstream (the in-memory lock tracking issue tikv#11452 and its 14 PRs, RFC 0077, searches 2026-10-31). Not reported upstream (the user decides) |
+| effect | the transaction's own pessimistic lock is deleted by a `PessimisticRollback` whose `for_update_ts` is below the lock's (TiKV keeps such a lock), or its `for_update_ts` and TTL are regressed by its own `TxnHeartBeat` / a `CheckTxnStatus` (they write back the lock they read). No other transaction's state changes; prewrite's `DoPessimisticCheck` and the `for_update_ts` constraints turn the damage into a retry or an abort |
+| where | `src/storage/txn/scheduler.rs:1787`: a write marks a table entry deleted (and removes it at apply) only for `Put` / `Delete` on CF_LOCK; a re-lock's `Modify::PessimisticLock` (`actions/acquire_pessimistic_lock.rs:447-448`) is not matched. `src/storage/mvcc/reader/reader.rs:233-256`: `load_lock` reads the table first |
+| trigger | a key whose lock is in the table, re-locked by the same transaction at a larger `for_update_ts` while the table cannot take the batch: its memory limits (per peer 512 KiB by default; the witness lowers it to 1 KB), a leader transfer in progress (status `TransferringLeader`), or `pessimistic-txn.in-memory` switched off online (every remaining entry then shadows later re-locks) |
+
+**The witness.** `T` locks `k` at `F1` (into the table), then re-locks `k` at `F2` together with 16 new 200-byte keys: the
+batch exceeds the 1 KB table and goes through Raft, the stored lock becomes `F2`. A `PessimisticRollback` at `F1 < Fmid <
+F2` then removes `k`'s lock entirely; a `TxnHeartBeat` instead writes the lock back at `F1`. The control (the re-lock of
+`k` alone, which fits the table) keeps the lock at `F2` under the same rollback.
+
+**Classification.** Not a safety violation shown: the lock is the same transaction's throughout and prewrite's backstop
+holds. A defect in the table's coherence that the code's own comment rules out ("for write commands that are executed in
+serial, it should be impossible to read a deleted lock" covers the deleted flag; this entry is not even flagged). The fix
+is local: mark (or overwrite) the table entry for `Modify::PessimisticLock` as for `Put` / `Delete` on CF_LOCK.

@@ -386,3 +386,53 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   **Run 2026-10-31 (findings.md T-4):** the TiKV side reproduces (async and 1PC: commit at `C2 - 1`, the key's latest
   value stays B's); through stock TiDB (a statement woken by the conflicting commit, `UPDATE` and `SELECT ... FOR UPDATE`)
   the commit lands at `C2 + 2`: TiDB takes a fresh `for_update_ts` after the conflict and keeps the contract.
+
+### 5.8 In-memory pessimistic locks: the survey (2026-10-31)
+
+Read from v8.5.8 (`a1fdd6a`, raftstore v1; raftstore-v2 not read). `S` = `src/storage/txn/scheduler.rs`, `R` =
+`src/storage/mvcc/reader/reader.rs`, `X` = `components/raftstore/src/store/txn_ext.rs`, `F` = `.../store/fsm/peer.rs`,
+`P` = `.../store/peer.rs`.
+
+- **Write.** An `AcquirePessimisticLock` (or its resumed form) whose modifies are all `Modify::PessimisticLock` goes into
+  the leader's `PeerPessimisticLocks` table instead of Raft when the mode is `InMemory`, no shared lock is involved, the
+  table is `Normal` at the request's term and region version, and the batch fits both memory limits (per peer 512 KiB,
+  per instance 100 MiB; all-or-nothing) (S:1609-1615, 2058-2080; X:159-179). `insert` overwrites an existing entry and
+  clears its `deleted` flag (X:176-179). Otherwise the batch goes through Raft as a normal write (in `InMemory` mode not
+  pipelined, S:1963-1964). Latches are released after the in-memory insert, or after apply for any Raft write.
+- **Deletion marking.** A scheduler write whose modifies hold `Put(CF_LOCK, k)` or `Delete(CF_LOCK, k)` sets `k`'s entry
+  `deleted` at proposal and removes it in `on_applied` (term and version checked) (S:1774-1834). `Modify::PessimisticLock`
+  is not matched (S:1787). A rejected or epoch-failed write leaves the flag set.
+- **Read.** `load_lock` reads the live table first (deleted-flagged entries included), then CF_LOCK (R:233-256, 445-460);
+  every write command and `buffer_batch_get` use it. `scan_locks` merges table and storage with storage winning (R:376-403).
+  `ResolveLockReadPhase` and flashback read storage only. Point gets, scanners and the coprocessor never read the table
+  (pessimistic locks do not block reads).
+- **Lifecycle.** Step-down and flashback clear the table without writing anything (P:2466, 6080-6086; F:7274-7288). A
+  leader transfer proposes the non-deleted entries as `Put(CF_LOCK)` with no callback, then a TransferLeader command;
+  the entries stay in memory (F:3838-3977). Prepare-merge proposes all entries after a fence (P:4526-4615). Split moves
+  entries to the new regions' tables (F:4549-4556, X:248-265).
+- **The backstop.** Prewrite's `DoPessimisticCheck` and the `for_update_ts` constraints turn a lost or replaced lock into
+  an abort, so no lost lock becomes a wrong commit.
+
+Candidates (none is a safety violation; each loses or regresses a lock of the same transaction, or aborts it):
+- **IM-1 (D1) a re-lock through Raft leaves a stale same-transaction entry.** A key with an in-memory lock `L1` is re-locked
+  while the table is not writable (a leader transfer in progress, the memory limit hit by a batch containing the key,
+  in-memory mode switched off online); the new lock `L2` goes to CF_LOCK through Raft as `Modify::PessimisticLock`, which
+  the marking skips: `load_lock` keeps returning `L1`. Effects: a `PessimisticRollback` between the two `for_update_ts`
+  deletes the real lock `L2`; `TxnHeartBeat` / `CheckTxnStatus` write `L1`'s fields back to CF_LOCK; a smaller TTL lets
+  another transaction roll it back early; a prewrite expecting `L2`'s `for_update_ts` fails.
+  **Witnessed 2026-10-31 (findings.md T-5, `scripts/exp/im1-stale-lock/`):** with the per-peer limit at 1 KB, the
+  rollback at `F1 < Fmid < F2` removes the lock, the heartbeat writes it back at `F1`; the control keeps it at `F2`.
+- **IM-2 (D2) a stale `deleted` flag** after a rejected or epoch-failed write; the next transfer skips the lock (lost).
+  The comment at R:452-455 ("impossible to read a deleted lock" for serial writes) does not hold then (the value read is
+  right: the deleting write failed).
+- **IM-3 (D3) the transfer's lock proposal dropped silently** (a pending split or merge; an oversized command): every
+  in-memory lock lost at the transfer.
+- **IM-4 (D5) a same-term step-down (CheckQuorum)** clears the table at the same term, so an in-flight command reads an
+  empty table without `StaleCommand` (the term check at R:259-262 is meant to prevent this). Narrow.
+- Split peers that never become leader, and `result.is_some()` at split, drop moved locks; `scan_locks` and `load_lock`
+  disagree on precedence; async-apply prewrite with a dropped callback (off by default) — unclear, probably ruled out.
+
+Modeling note. The port keeps `process_write` and the async write path as host steps (`scheduler.rs` header; Verus does
+not enter `async fn`), and the table's decision and marking code live there. A model of the table in the port states
+what the host must do — the effective lock view (the table over CF_LOCK) after each write — and checking TiKV's host code
+against that contract exposes IM-1: a contract-exposed finding, not a verification finding.
