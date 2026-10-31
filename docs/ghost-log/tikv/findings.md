@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-10-31 (T-4, T-5 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+Status as of 2026-10-31 (T-4, T-5, T-6 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
 `scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
@@ -303,3 +303,26 @@ F2` then removes `k`'s lock entirely; a `TxnHeartBeat` instead writes the lock b
 holds. A defect in the table's coherence that the code's own comment rules out ("for write commands that are executed in
 serial, it should be impossible to read a deleted lock" covers the deleted flag; this entry is not even flagged). The fix
 is local: mark (or overwrite) the table entry for `Modify::PessimisticLock` as for `Put` / `Delete` on CF_LOCK.
+
+## Finding T-6 — a pessimistic one-phase commit replaces another transaction's rollback record at its commit timestamp: the rolled-back transaction can lock and commit again (verification finding; witnessed; not found upstream)
+
+| | |
+|---|---|
+| status | **witnessed** on v8.5.8, 2026-10-31 (`scripts/exp/p4-1pc-rollback/`, `results/2026-10-31-v8.5.8/`), with a client that sends the requests directly. Found at T4d-5c: the one-phase history's `ResolveCommit` on a converted key needs no record at the commit timestamp, which the port's code (inside the verified region) does not establish; the certificate takes it as a premise (`premise_pess_1pc_fresh`, host-contract.md §3.u) — an obligation the verifier could not discharge (candidate P-4, pessimistic.md §5.7). Not found upstream (searches 2026-10-31; related below). Not reported upstream (the user decides) |
+| effect | the rollback record TiKV writes for a rolled-back transaction `U` at `(k, U.start)` — "in case that a stale prewrite command is received after a cleanup command" — is overwritten by another transaction's one-phase commit record at the same timestamp, with no overlapped-rollback flag. A later prewrite of `U` at `k` then succeeds, a resolver finds `U` alive, and a commit of `U` succeeds: a transaction its client rolled back commits |
+| where | `src/storage/txn/commands/prewrite.rs:971-991` (`handle_1pc_locks`: `put_write` at the commit timestamp unchecked; its comment: "Transactions committed with 1PC should be impossible to overwrite rollback records"); `src/storage/txn/actions/prewrite.rs:192, :897-905` (a pessimistic prewrite with `DoPessimisticCheck` skips `check_for_newer_version`, which is what keeps an optimistic one-phase commit above every record of its keys) |
+| trigger | a pessimistic one-phase commit `T` of a key `k` it holds; another transaction `U` rolled back at `k` (a `BatchRollback` or cleanup with `T`'s lock in place inserts the record at `(k, U.start)`) before `T`'s prewrite; `T`'s commit timestamp `max_ts + 1` equal to `U.start` (TiKV's `max_ts` at `U.start - 1`: a read at that timestamp, a TSO value one below `U`'s) |
+
+**The witness.** `T` locks `k` at `S`; `U` (start `u`) is refused at `k` and rolls `k` back (a rollback record at `(k, u)`);
+a read at `u - 1` sets TiKV's `max_ts`; `T`'s one-phase prewrite commits at exactly `u`, and `k` then holds `T`'s commit
+record at `u` alone. `U`'s late prewrite of `k` succeeds, `CheckTxnStatus` reports `U` alive (`MinCommitTSPushed`), and
+`U`'s commit succeeds: `k` ends with `U`'s value. The control (the read at `u + 5`, `T` committing at `u + 6`) keeps the
+rollback record; the late prewrite is refused (`WriteConflict`), `U` stays rolled back and its commit is refused
+(`TxnLockNotFound`).
+
+**Classification.** A verification finding (the obligation inside the verified region). TiKV's design argument that a
+commit never overwrites a rollback record (tikv/sig-transaction#46, from the async-commit work) relies on checks the
+pessimistic one-phase path skips. Related, not the same: tikv/tikv#7364 (a collapsed rollback record lets a pessimistic
+transaction commit). Not shown: that stock TiDB / client-go send `U`'s late prewrite and commit (the experiment's client
+plays both), or how often `c = U.start` occurs under load. The fix is local: check the write at `(k, c)` in
+`handle_1pc_locks` (mark an overlapped rollback, as a two-phase commit does) or fall back when one is there.

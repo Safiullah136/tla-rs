@@ -1,0 +1,33 @@
+[2026/10/31 23:15:38.952 +00:00] [INFO] [pd_service_discovery.go:970] ["[pd] switch leader"] [new-leader=http://127.0.0.1:2379] [old-leader=]
+[2026/10/31 23:15:38.955 +00:00] [INFO] [pd_service_discovery.go:487] ["[pd] init cluster id"] [cluster-id=7702972241279843248]
+[2026/10/31 23:15:38.955 +00:00] [INFO] [client.go:456] ["[pd] changing service mode"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/10/31 23:15:38.957 +00:00] [INFO] [client.go:208] ["[tso] switch the tso leader serving url"] [new-url=http://127.0.0.1:2379]
+[2026/10/31 23:15:38.959 +00:00] [INFO] [watcher.go:56] ["[pd] start the deadline watcher"] [source=tso]
+[2026/10/31 23:15:38.959 +00:00] [INFO] [client.go:245] ["[tso] start tso connection contexts updater"]
+[2026/10/31 23:15:38.960 +00:00] [INFO] [client.go:462] ["[pd] service mode changed"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/10/31 23:15:38.959 +00:00] [INFO] [dispatcher.go:145] ["[tso] tso dispatcher created"]
+[2026/10/31 23:15:38.966 +00:00] [INFO] [client.go:765] ["[pd] start router client initializer"]
+[2026/10/31 23:15:38.967 +00:00] [INFO] [dispatcher.go:592] ["[tso] switching tso rpc concurrency"] [old=0] [new=1]
+[2026/10/31 23:15:38.980 +00:00] [INFO] [store_cache.go:567] ["change store resolve state"] [store=1] [addr=127.0.0.1:20160] [from=unresolved] [to=resolved] [liveness-state=reachable]
+key "p4-1793488538977464289-k"  T.start_ts=470152259556868098 F=470152259556868098
+1 T acquire k: errors=[] region_error=<nil>
+2 U.start_ts=470152259556868099 prewrite k: errors=[locked:<primary_lock:"p4-1793488538977464289-k" lock_version:470152259556868098 key:"p4-1793488538977464289-k" lock_ttl:20000 lock_type:PessimisticLock lock_for_update_ts:470152259556868098 min_commit_ts:470152259556868099 > ] region_error=<nil>
+2 U rollback k: error=<nil> region_error=<nil>
+2 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470152259556868098 primary:"p4-1793488538977464289-k" versions_to_last_change:1 
+  writes=[type:Rollback start_ts:470152259556868099 commit_ts:470152259556868099 ]
+3 read "p4-1793488538977464289-other" at 470152259556868098: not_found=true error=<nil>
+4 T one-phase prewrite k: errors=[] region_error=<nil> one_pc_commit_ts=470152259556868099
+   T's commit timestamp 470152259556868099 vs U's start 470152259556868099: EQUAL (the rollback record's position)
+4 mvcc: error=""
+  lock=<nil>
+  writes=[start_ts:470152259556868098 commit_ts:470152259556868099 short_value:"vT" ]
+5 U late prewrite k: errors=[] region_error=<nil>
+5 mvcc: error=""
+  lock=start_ts:470152259556868099 primary:"p4-1793488538977464289-k" short_value:"vU" 
+  writes=[start_ts:470152259556868098 commit_ts:470152259556868099 short_value:"vT" ]
+6 CheckTxnStatus(U at k): error=<nil> action=MinCommitTSPushed lock_ttl=3000 commit_version=0 lock_info=primary_lock:"p4-1793488538977464289-k" lock_version:470152259556868099 key:"p4-1793488538977464289-k" lock_ttl:3000 txn_size:1 min_commit_ts:470152259569975299 
+7 U commit k at 470152259569975300: error=<nil> region_error=<nil>
+7 mvcc: error=""
+  lock=<nil>
+  writes=[start_ts:470152259556868099 commit_ts:470152259569975300 short_value:"vU"  start_ts:470152259556868098 commit_ts:470152259556868099 short_value:"vT" ]

@@ -409,6 +409,9 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   commit). Reachability not established: `c` must equal the rolled-back transaction's start exactly (`c` is a computed
   `max_ts + 1`, a TSO value in principle); the consequence (the record that should refuse a stale prewrite of `u` at `k`
   is gone) not studied.
+  **Run 2026-10-31 (findings.md T-6, `scripts/exp/p4-1pc-rollback/`):** reproduced on v8.5.8 with `max_ts` set to
+  `u - 1` by one read: the one-phase commit lands at `u`, `U`'s rollback record is replaced, `U`'s late prewrite and then
+  its commit succeed; the control keeps the record and refuses both.
 
 ### 5.8 In-memory pessimistic locks: the survey (2026-10-31)
 
