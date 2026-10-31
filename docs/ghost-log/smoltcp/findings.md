@@ -16,6 +16,10 @@
 > The issue texts are in `reports/upstream-drafts/smoltcp/`. TCP-05 and TCP-09 were reported by others
 > (#1227, #1228); TCP-06 and TCP-12 are fixed on upstream `main`.
 >
+> **Fixed in the port, second batch (2026-10-31, `fixes.md` §4):** TCP-05 to TCP-09 and TCP-12, with their
+> premises removed and a patch against upstream `main` for each. Not reported. Of the code premises only P4's
+> (NG-tw) is left.
+>
 > **Contract audit (2026-10-31, §5).** Six contract-exposed findings, each witnessed on the pin and on
 > `master`: TCP-01 and TCP-03 (earlier candidates, now witnessed), TCP-15 (failure-log #4, reclassified),
 > and the new TCP-16, TCP-17 and TCP-18. Not reported upstream.

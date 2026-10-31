@@ -9,6 +9,9 @@
 >   NG row or an `axiom_*`.
 >
 > Witnesses are attached only afterwards (N5).
+>
+> The premises of the rows on code violations were later removed by fixes to the port (`fixes.md`): #2, #10,
+> #11, #13 and #14 in the first batch, #5 to #8, #12 and #15 in the second. #9 (P4, NG-tw) is left.
 
 | # | Phase | Site | Obligation | Verus | Classification | Resolution | Commit |
 |---|---|---|---|---|---|---|---|

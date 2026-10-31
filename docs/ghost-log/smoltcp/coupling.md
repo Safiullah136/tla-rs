@@ -707,10 +707,8 @@ contract; the row stays trusted and is true), **eliminated** (the contract is go
 | NG-net (MSL, under 2^31 octets apart, no forged segments), C2, one incarnation per socket | S1–S3, `theorem_port_run` | scope | the network assumptions of TCP itself; R1–R4 need none of them |
 | 64-bit `usize` (`global size_of usize == 8`) | the whole crate | scope | smoltcp's main targets are 32-bit; TCP-18 is the first 32-bit-only defect found, by a witness, outside the proof |
 
-**The premises on code violations** (not contracts on the outside, for completeness): `ng_syn_window` and
-`ng_synack_window` (TCP-05, open upstream as #1227; TCP-06; TCP-07), `ng_fin_edge` (TCP-08), `ng_fin_text`
-(TCP-09, open upstream as #1228), `ng_tw` (P4, a documented constant) and `ng_send` #12 (TCP-12). TCP-06 and
-TCP-12 are fixed on `master` (`336a1dd`; `bd424c8`, `bfe5f95`); removing their parts of `ng_syn_window` and
-`ng_send` means porting those commits and proving the invariant they establish (with keep-alive due, nothing in
-flight). That is a change of the port's code, not of a contract, and is not done here; TCP-05's part of
-`ng_syn_window` stays in any case.
+**The premises on code violations** (not contracts on the outside, for completeness): after the two batches of
+fixes (`fixes.md`), only `ng_tw` (P4, a documented constant) is left. `ng_syn_window`, `ng_synack_window`,
+`ng_fin_edge`, `ng_fin_text` and `ng_send` were removed by the fixes TCP-05 to TCP-09 and TCP-12; the window
+relation in `wf` was widened to what the fixed code keeps (RCV.NXT up to one past the right edge, one more after
+a FIN, read as an empty window by `process`).

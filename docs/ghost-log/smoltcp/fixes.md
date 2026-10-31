@@ -1,4 +1,4 @@
-# smoltcp: the fixes, proved (branch `smoltcp-fixes`)
+# smoltcp: the fixes, proved (branches `smoltcp-fixes`, `smoltcp-contracts`)
 
 > Started 2026-10-31 at the user's request: report the findings that are still open upstream, each with a fix
 > that removes the finding's premise and still passes verification. The branch starts from `main` `b8ebe113`.
@@ -7,8 +7,13 @@
 
 ## 0. Status (2026-10-31)
 
-Five findings are fixed and proved: TCP-02, TCP-10, TCP-11, TCP-13 and TCP-14. These are the five that are
-still open on upstream `master` (`24bda3b4`), as the witnesses re-run there show (`findings.md` §4).
+**Second batch (§4, branch `smoltcp-contracts`).** Six more findings are fixed and proved: TCP-05, TCP-06,
+TCP-07, TCP-08, TCP-09 and TCP-12. Their premises are gone: `ng_syn_window`, `ng_synack_window`, `ng_fin_edge`,
+`ng_fin_text` and the last part of `ng_send`. Of the code premises only NG-tw (P4) is left.
+
+**First batch (§1 to §3).** Five findings are fixed and proved: TCP-02, TCP-10, TCP-11, TCP-13 and TCP-14. These
+are the five that are still open on upstream `master` (`24bda3b4`), as the witnesses re-run there show
+(`findings.md` §4).
 
 For each fix:
 - the port's code changed;
@@ -111,3 +116,82 @@ The rest of the proof follows from that:
     FIN is acknowledged.
 - The repository gate at `e2c079df` passed (format, lint, test, rolling, mako, drift): 7,206 verified, 0 errors, 0 trigger
   notes; the three audit-surface indexes match; Mako 413 verified, 0 errors.
+
+## 4. Second batch: the code premises left after N11 (2026-10-31, branch `smoltcp-contracts`)
+
+The user asked to fix the findings whose premises were still in the theorem. These were not fixed in the
+first batch for reasons that do not bear on the port: TCP-05 and TCP-09 had been reported by someone else,
+TCP-06 and TCP-12 were fixed upstream after the pin, and TCP-07 and TCP-08 showed no consequence. As in the
+first batch, each fix changes the port's code on purpose.
+
+### 4.1 Record
+
+| Finding | Premise removed | What the code does now | Upstream patch |
+|---|---|---|---|
+| TCP-05 | `ng_synack_window` (`dispatch`), the #5 part of `ng_syn_window` (`process`) | A SYN's window is not scaled, but `remote_last_win` is read shifted. For a SYN, `dispatch` now records the scaled window the next segment advertises (`scaled_window()`), not the SYN's unscaled field | [tcp05.patch](upstream-patches/tcp05.patch) |
+| TCP-06 | the #6 part of `ng_syn_window` | The acceptability test reads a right edge before RCV.NXT as an empty window. `last_scaled_window` gives 0 there instead of underflowing (upstream `336a1dd` saturates the same value) | upstream `336a1dd`, and [tcp08.patch](upstream-patches/tcp08.patch) |
+| TCP-07 | the #7 part of `ng_syn_window` | An RST in SYN-RECEIVED that returns the socket to LISTEN also clears `remote_last_ack` and `remote_last_win` | [tcp07.patch](upstream-patches/tcp07.patch) |
+| TCP-08 | `ng_fin_edge` (`process`) | As TCP-06: a right edge before RCV.NXT (after a FIN taken at the edge of a zero window) is an empty window, so a segment 2^31 − 1 past RCV.NXT no longer passes the test. The FIN on a zero window is still taken, as upstream intends (PR #845) | [tcp08.patch](upstream-patches/tcp08.patch) |
+| TCP-09 | `ng_fin_text` (`process`, failure-log #15) | A FIN is disregarded when its text does not fit: the segment ends past the window, or the reassembler holds text (which then lies past the FIN). The text in the window is still taken | [tcp09.patch](upstream-patches/tcp09.patch) |
+| TCP-12 | `ng_send` #12, its last part (`dispatch`) | A keep-alive is SND.UNA − 1 (was SND.NXT − 1), so its garbage octet lies in acknowledged sequence space whatever is in flight. Linux does the same (`tcp_xmit_probe_skb`) | [tcp12.patch](upstream-patches/tcp12.patch) (upstream closed the witnessed paths differently, `bd424c8` and `bfe5f95`) |
+
+### 4.2 How the fixes were proved
+
+**The window relation (TCP-05 to TCP-08).** `rwin_ok` changes in two ways.
+- RCV.NXT may now pass the right edge by one, and by one more after a FIN. Before, it could pass it only by one
+  after a FIN. The two cases are the peer's SYN taken in SYN-SENT, whose edge is the peer's ISN plus the window
+  recorded for smoltcp's SYN (0 before that SYN left), and a FIN at the edge of a zero window.
+- A new clause: the window recorded, read with the shift, fits the receive buffer.
+
+`wf` gains two clauses: LISTEN has no ACK recorded (TCP-07), and SYN-SENT has received nothing.
+
+The code then needs the relation only where it holds:
+- `process_check_window` reads a negative window as empty (`win_end`), so only `lemma_overlap` is needed and
+  `lemma_overlap_neg` is unused.
+- `last_scaled_window` is called before a FIN only, and gives 0 when RCV.NXT is past the edge.
+- In `process_update_state`, the SYN-SENT branch's relation follows from `lemma_syn_rel` (RCV.NXT lies the
+  recorded window minus one before the edge) and `lemma_shl_win` (dropping the shift to 0 does not grow the
+  window). The LISTEN branch starts from no ACK.
+- `ack_reply` and `challenge_ack_reply` are not called in LISTEN. `process_payload` states that it takes text
+  only in the synchronized states, and `process_update_state` that a synchronized state stays synchronized.
+
+**TCP-09.** `eff_ctl`, the control flag `process_update_state` acts on, takes a fourth argument: whether the
+FIN's text fits (`fin_fits`).
+- `process_check_window` computes the flag where the window's edges are known and returns it.
+  `process_update_state` disregards the FIN without it.
+- `fin_fits` reads the socket's fields through `fin_fits_at`, which is opaque. Two sockets that agree on those
+  fields (the socket before and after `process_check_window`) then agree on the flag without unfolding it.
+- `lemma_fin_phase`, called only when the FIN is taken, gets from the flag what `ng_fin_text` used to assume.
+
+**TCP-12.** `built` records the keep-alive at SND.UNA − 1. In `lemma_emit_ok` the keep-alive's octet then ends at
+SND.UNA in every state, and `emit_ok` allows it as acknowledged sequence space. `ng_send` is empty and removed.
+
+**The solver.** The larger `wf` pushed two functions past their limits.
+- `process_update_remote` hides `rwin_ok` and gets it back from `lemma_rwin_frame`: the window relation reads
+  only fields that the function does not touch. It runs in its own solver at `rlimit(60)` (was 30).
+- `dispatch_send` hides `rwin_ok` as well. It gets the relation from `lemma_rwin_frame` before the segment is
+  sent and from `lemma_rwin_sent` after. It runs in its own solver at `rlimit(500)`; before the fixes it ran
+  at `rlimit(120)` and passed at 60.
+  - Measured: verified alone, it passes at 300 and fails at 240. In its own solver within the module run, it
+    fails at 300 and passes at 500. The version before the fixes passes alone at 120.
+  - Profiles of both versions show most of the work in one matching loop: vstd's blanket `From`/`Into` trait
+    axioms (about 230,000 instantiations of each) and the function's fuel axiom (about 500,000). The loop is the
+    same before and after the fixes; the fixes add arithmetic on top.
+  - No single change carries the increase. Reverting any one of the six parts above, alone, still fails at 120.
+  - Moving the code after `emit` into a function of its own was tried: it compiles, since the ghost segment
+    does not hold the borrow, but the part before `emit` alone still needs between 200 and 300.
+
+### 4.3 Checks
+
+- Verus 0.2026.10.18 (`verus-1018`): `--verify-module ports::smoltcp::socket::tcp`, 236 verified, 0 errors,
+  0 automatically chosen triggers.
+- Upstream `master` `24bda3b4`, cargo 1.98: `cargo test --lib` passes 681 tests with each patch applied alone, and
+  with the five patches applied together.
+- The witnesses, re-run on `master` with the five patches applied (debug and release builds):
+  - TCP-05, both witnesses: no panic.
+  - TCP-06: `poll_at` does not panic (this is upstream's fix, `336a1dd`).
+  - TCP-07: no panic.
+  - TCP-08: the FIN on a zero window is still taken (CLOSE-WAIT), as upstream intends.
+  - TCP-09: the FIN is not taken. The socket stays ESTABLISHED and acknowledges the 64 octets taken (ACK 65), so
+    the peer resends the rest and its FIN.
+  - TCP-12: the socket retransmits (upstream's own fix; the patch only hardens the keep-alive).
