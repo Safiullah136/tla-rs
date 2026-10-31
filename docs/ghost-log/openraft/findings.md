@@ -5,7 +5,8 @@ Status as of 2026-10-31 (F-O3 and F-O4 witnessed). Upstream reference: databendl
 for raft-rs (`../raftrs/findings.md`, first section): the verifier states what a step needs, and a place where the
 code cannot supply it is flagged; a witness on unmodified upstream then shows whether the failing case is reachable.
 
-Nothing here has been reported upstream. Each entry says how far it has got: **candidate** (the obligation is
+F-O1 and F-O3 were reported upstream on 2026-10-31 (#2245, #2246); F-O2 and F-O4 were fixed upstream by others. Each
+entry says how far it has got: **candidate** (the obligation is
 identified and the failing case is described, no witness yet), **witnessed** (a test on upstream reaches it),
 **not a defect** (the obligation failed because the spec or a contract was too strict).
 
@@ -279,6 +280,37 @@ is joint, or always.
   `membership_state/mod.rs:312-315`.
 
 In release builds neither has a lasting effect.
+
+## F-O5 (witnessed at the Engine level; found by the contract audit): a snapshot below a higher-term tail fails a debug assertion in `LogIdList::purge`
+
+**Status:** witnessed on upstream `main` b49795b7 (2026-10-31) with an Engine unit test
+(`scripts/bench/openraft/witness/upstream/run_n1.sh`, patch `n1_install_snapshot_test.patch`). The debug build
+panics at `engine/log_id_list.rs:283:13`, `assertion failed: Some(upto) > self.last()`. The release build passes:
+the snapshot replaces the whole log, as it should. The code is the same at the pin. Not reported; no upstream issue
+or PR matches (checked 2026-10-31).
+
+**How it was found.** The port routes this `debug_assert!` to a checked obligation. The verifier could not discharge
+it from the Engine's own state, so O3 trusted it as boundary row 1, a protocol fact: "a purge past the log's end
+lies above the last log id". The contract audit (`contract-audit.md` §6.1) asked whether the row is true and found
+that it is not. Like TiKV T-2, this is a contract-exposed finding: the premise was found false by checking it
+against the code, not by a failed proof.
+
+**The defect.** `LogIdList::purge` handles a snapshot that reaches past the log's last index by clearing the log.
+Before doing so, it asserts that the snapshot's log id is greater than the last log id. Log ids compare by leader
+first, so a snapshot from an older term that reaches a higher index than a newer-term tail is smaller. That state
+arises in ordinary Raft, as in Raft's Figure 8:
+1. A follower holds (4,1,9) committed and (5,1,10) from a leader deposed before the entry reached a quorum.
+2. A term-6 leader holding term 4's entries through N commits them.
+3. A later leader that has purged through (4,1,N) sends the follower a snapshot at (4,1,N), N > 10.
+
+`install_full_snapshot` admits the snapshot: it is above the follower's commit. There is no entry at index N to
+conflict with, so nothing is truncated. The purge then asserts (4,1,N) > (5,1,10).
+
+The unit test builds the follower's state directly. The run that reaches it is argued, not run end to end.
+
+**Impact.** In debug builds the follower's core panics. Release builds are unaffected. The assertion checks log-id
+order where the branch only needs index order (`upto_index >= self.last().next_index()` already holds). A fix is to
+compare indexes, or to drop the stale tail as a conflict before the purge.
 
 ## Not defects
 

@@ -13,7 +13,7 @@ The answer has four parts:
 - the four findings of this line (F-O1 to F-O4);
 - upstream bugs that others found, one of them in the Engine itself;
 - three rows that were false or too narrow although upstream behaves correctly;
-- one new upstream candidate, N1, a debug-build assertion.
+- one new upstream defect, N1 (F-O5), a debug-build assertion failure, witnessed by an Engine unit test.
 
 The audit also found that the docs overstated how much of the proof is discharged: 25 of the 27 O3 boundary rows
 are still trusted in the code (§3).
@@ -56,7 +56,7 @@ kept) and maps each to a row, or marks it uncovered.
 | Derived from our findings (not reproduced) | F-O1: rows 4, 25, 26, B37, B59 (the leader variant). F-O2: row 8. F-O4: row 5 (pin only) | §6.8 |
 | Violated by upstream bugs others found | K3's readability clause (#2116, #2247, #2248); K41 and rows 19, 20 (#2177, #2222); row 2 (d3e8d70e, an Engine bug); row 9 (#2169) | **checked** for row 2, row 9 and K41 |
 | False, upstream correct | B51, K54 clause 2 (both fixed in 351dd942); K13c (open) | §6.4–6.6, **checked** for B51 and K54 |
-| New upstream candidate | N1 (row 1), a debug-build assertion failure; N2 (row 3), a config underflow | §6.1, §6.7 |
+| New upstream defect | N1 = F-O5 (row 1), a debug-build assertion failure, witnessed by an Engine unit test; N2 (row 3), a config underflow, not run | §6.1, §6.7 |
 | Scope restrictions that documented usage leaves | K2 (several nodes call `initialize`), K9/K48 (LeaseRead), K1 (a new node id), K41 (a leader crashing with unflushed entries in flight), K10 on main (transfer to a learner) | §5 |
 | Holds | everything else, including the network-input rows. RaftCore validates none of the peers' messages; those rows hold because the peers are assumed honest | §4 |
 
@@ -155,7 +155,7 @@ the carrier.
 
 ## 6. The items in detail
 
-### 6.1 N1: a snapshot below a higher-term tail (row 1), new candidate
+### 6.1 N1 (F-O5): a snapshot below a higher-term tail (row 1)
 
 `LogIdList::purge` (`engine/log_id_list.rs:283`, the same at the pin and on main) asserts, when a snapshot purge
 reaches past the log's end, that the snapshot's id is greater than the last log id:
@@ -178,11 +178,13 @@ which is the correct outcome.
 Upstream's tests cover only a snapshot from a higher term (`test_install_snapshot_advance_last_log_id`), and no
 issue reports this.
 
-**Status:** static reading, **checked**. The witness is an Engine unit test:
+**Status:** witnessed (2026-10-31) by an Engine unit test on main b49795b7:
 - patch `scripts/bench/openraft/witness/upstream/n1_install_snapshot_test.patch`;
 - runner `run_n1.sh`, which runs it in a debug and a release build.
 
-It has not been run yet (2026-10-31).
+The debug build panics at `engine/log_id_list.rs:283:13` with `assertion failed: Some(upto) > self.last()`. The
+release build passes, with the log replaced by the snapshot. The test builds the follower's state directly; the run
+that reaches that state is argued above, not run end to end. Recorded as F-O5 in `findings.md`.
 
 ### 6.2 Row 2: an Engine bug the proof could not see
 
@@ -298,7 +300,7 @@ Two rows hold only because of a fact we never wrote down:
 The touched modules verify (95 + 244 items, 0 errors, 0 trigger notes).
 
 **Left:**
-- **N1:** run the witness, then decide on reporting.
+- **N1 (F-O5):** decide on reporting (witnessed; no upstream issue).
 - **The 25 trusted O3 rows:** discharge each by adding its fact to the handler's precondition and proving it at the
   carrier from `inv`, as the coupling already argues for rows 4, 21 and 25–27.
 - **B51:** a `VecProgress` invariant would let the row be proved.
