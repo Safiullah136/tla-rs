@@ -357,7 +357,18 @@ impl<'x> ReplicationHandler<'x>
         }
 
         // Advance the local apply ceiling regardless; it is a no-op when nothing changed.
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(12, state.commit_ok(granted)); }   // [O3, B row 12]
+        proof {   // [contract audit, B row 12, proved] a granted id that moves the commit is this log's, above the commit: it obeys the commit rule
+            if crate::ports::openraft::coupling::quorum::p_gt(granted, state.io_state.apply_progress.accepted) {
+                reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf);
+                broadcast use vstd::laws_cmp::group_laws_cmp;
+                crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+                let g = granted.unwrap();
+                if let Some(a0) = e0.state.io_state.apply_progress.accepted { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(g, a0); }
+                e0.lemma_commit_guard(g, e0.state.com_index());
+                assert(e0.state.log_ids.wf()) by { reveal(crate::ports::openraft::raft_state::RaftState::wf); }
+                crate::ports::openraft::coupling::fcommit::lemma_commit_ok_here(e0.state, g);
+            }
+        }
         state.update_local_committed(&granted);
         // [O4-3] (ghost) the commit: LAdvanceCommitIndex, then the streams' messages again (§2.7)
         let ghost adv = crate::ports::openraft::coupling::quorum::p_gt(granted, e0.state.io_state.apply_progress.accepted);

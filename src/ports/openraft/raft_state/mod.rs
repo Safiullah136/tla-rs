@@ -384,6 +384,9 @@ impl RaftState
     /// This method first updates the cluster committed log ID, then uses it to calculate and
     /// update the local committed log ID.
     pub(crate) fn update_committed(&mut self, cluster_committed: LogIOId)
+        requires   // [contract audit, B row 21] the new local commit obeys the commit rule (the carrier proves it)
+            crate::ports::openraft::coupling::quorum::p_gt(crate::ports::openraft::coupling::fcommit::local_commit_spec(crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed), old(self).io_state.log_progress.accepted), old(self).io_state.apply_progress.accepted)
+                ==> old(self).commit_ok(crate::ports::openraft::coupling::fcommit::local_commit_spec(crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed), old(self).io_state.log_progress.accepted)),
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).membership_state, self.membership_state), crate::ports::openraft::coupling::member::mem_commit_ok(old(self).membership_state, self.membership_state, self.io_state.apply_progress.accepted), // [O4-4] the cluster commit keeps the greater value; the local commit moves up to the computed one
             self.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed),
             self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted), old(self).io_state.apply_progress.accepted) { crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted) } else { old(self).io_state.apply_progress.accepted }),
@@ -402,7 +405,6 @@ impl RaftState
 
         let local_committed = self.io_state.calculate_local_committed();
 
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(21, self.commit_ok(local_committed)); }   // [O3, B row 21]
         self.update_local_committed(&local_committed);
     }
 
@@ -415,7 +417,7 @@ impl RaftState
     /// This method updates the committed log id only if the input is greater than the current
     /// value.
     pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>)
-        requires self.commit_ok(*committed),
+        requires crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) ==> old(self).commit_ok(*committed),   // [contract audit] only a commit that moves
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).membership_state, self.membership_state), crate::ports::openraft::coupling::member::mem_commit_ok(old(self).membership_state, self.membership_state, self.io_state.apply_progress.accepted), // [O4-3] the local committed id moves up to `committed`, if greater; the log and the vote stay
             self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) { *committed } else { old(self).io_state.apply_progress.accepted }),
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,

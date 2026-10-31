@@ -264,6 +264,10 @@ impl Engine {
         ensures
             LAdvanceCommitIndex(replay(self.state.glog()), LState { commit_index: g.index as int, conf_committed: cc, ..replay(self.state.glog()) },
                 self.state.gc(), g.index as int, Seq::<LRaftMessage>::empty()),
+            // [contract audit, B row 12] `g` is a log id of this log, at its shadow log term, above the commit
+            self.state.lid_in(g),
+            (g.index as int) > self.state.commit_view(),
+            (g.index as int) <= self.state.gs.log_g@.len() && self.state.gs.log_g@[g.index - 1].term == enc(self.state.universe(), g.leader_id.term, g.leader_id.node_id),
     {
         reveal(Engine::wf); reveal(Engine::leader_wf);
         broadcast use vstd::laws_cmp::group_laws_cmp;

@@ -339,7 +339,28 @@ The clauses hold on every entry point with two exceptions:
 7,206 verified, 0 errors, 0 trigger notes (verus-1018); the raft-rs, kad and timely audit surfaces match their
 indices.
 
-**Rows 12 and 21: not yet.** `commit_ok` compares the new commit with the effective membership's log id in log-id
-order. That needs the effective membership's log id to be this log's id at its index. `mem_ok` ties the membership
-to the log by index and content only, so the invariant is missing.
+**Rows 12 and 21: proved.** `commit_ok` compares the new commit with the effective membership's log id in log-id
+order, so it needs the membership's log id to be this log's. `mem_ok` tied the membership to the log by index and
+content only. A new invariant clause, `mem_ids_in`, closes the gap: the effective and committed memberships' log ids
+are held at their indices, at or below the purged index (a snapshot's), or at index 0. It is kept by:
+- the leader's append (`lemma_append_mem_ids`); `leader_append_entries` now states that the batch is at the
+  leader's own id;
+- the follower's accept (`lemma_acc_mem_ids`); the conflict is past the commit, so past the purged id;
+- the restart: K row 54 gains "the rebuilt memberships' ids are read from the log".
+
+With it, `lemma_commit_ok_here` derives `commit_ok` for a new commit that is a log id of this log at or above the
+commit:
+- **Row 21 (the follower):** `update_committed` now requires `commit_ok`, and the carrier proves it.
+  `lemma_learn_lc` is the pre-step half of `lemma_learn_facts`, factored out so the carrier can use it before the
+  call.
+- **Row 12 (the leader):** `lemma_commit_guard` now states what it already proved about the granted id.
+
+`update_local_committed` asks for `commit_ok` only for a commit that moves. Whole crate 7,211 verified, 0 errors,
+0 trigger notes (verus-1018).
+
+**Status of the 27 O3 rows (2026-10-31):**
+- **Proved:** 6, 7, 12, 19, 20, 21.
+- **Gone:** row 1 (F-O5's fix removed the assertion it served).
+- **Known false:** row 9 is finding row 5.
+- **Still trusted:** 2, 3, 4, 5, 8, 10, 11, 13–18, 22–27.
 

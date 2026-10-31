@@ -740,6 +740,15 @@ impl CoreProtocol
         let ghost pre_c = self.engine;   // [O4-4 (d)]
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(39, self.engine.commit_row_ok(req.vote, req.leader_commit)); }   // [O4-4 (d), B row 39] the request's commit lies in one log with the accepted id; so does a leader's cluster commit
         let committed = LogIOId::new(req.vote.to_committed(), req.leader_commit);
+        proof {   // [contract audit, B row 21, proved] a new local commit is this log's, at or above the commit: it obeys the commit rule
+            assert(Engine::learn_pre(pre_c, req.vote, req.leader_commit));
+            Engine::lemma_learn_lc(pre_c, req.vote, req.leader_commit);
+            let lc = crate::ports::openraft::coupling::fcommit::local_commit_spec(crate::ports::openraft::coupling::fcommit::cc_after(pre_c.state.io_state.cluster_committed.value, committed), pre_c.state.io_state.log_progress.accepted);
+            if crate::ports::openraft::coupling::quorum::p_gt(lc, pre_c.state.io_state.apply_progress.accepted) {
+                assert(pre_c.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
+                crate::ports::openraft::coupling::fcommit::lemma_commit_ok_here(pre_c.state, lc.unwrap());
+            }
+        }
         self.engine.state.update_committed(committed);
         self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)
         self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)

@@ -553,7 +553,7 @@ because its proof needs the log view or a construct Verus cannot follow here).
 | 9 | B | `ReplicationHandler::append_membership` | it is called by the leader (`server_state == Leader`, `is_leader`). **False** (2026-10-31): a leader the membership in force no longer contains reaches it (upstream #2169); now finding row 5 (`coupling.md` §10) |
 | 10 | B | `ReplicationHandler::append_membership` | the leader's new membership entry lies above the effective one |
 | 11 | S | `update_matching`, `update_conflicting` sites | the progress updater keeps the entry's id (the updater is a returned `&mut` handle, §10.1) |
-| 12 | B | `ReplicationHandler::try_commit_quorum_accepted` | the quorum-accepted id obeys the commit rule (`commit_ok`) |
+| 12 | B | `ReplicationHandler::try_commit_quorum_accepted` | the quorum-accepted id obeys the commit rule (`commit_ok`). **Proved** (2026-10-31, `fcommit::lemma_commit_ok_here` from `lemma_commit_guard`'s new ensures and `mem_ids_in`) |
 | 13 | K | `ReplicationHandler::rebuild_replication_streams` | every progress target is a node of the effective membership |
 | 14 | B | `ReplicationHandler::initiate_replication` | a progress entry's `searching_end` is at most the log's next index |
 | 15 | B | `ReplicationHandler::initiate_replication` | `next_send` hands out a non-empty inflight (the probe range is non-empty) |
@@ -562,7 +562,7 @@ because its proof needs the log view or a construct Verus cannot follow here).
 | 18 | K | `LeaderHandler::heartbeat_is_allowed` | the quorum-loss probe interval is non-zero (a host check, `debug_assert_host!`) |
 | 19 | B | `Engine::trigger_purge_log` | the log has an id at the purge index. **Proved** (2026-10-31, `purge::lemma_purge_index`) from `snap_in`'s new clauses: the scheduled target is a log id of this log, nothing is purged before one is scheduled, and the target is at most the snapshot (upstream's `RaftState::validate`) |
 | 20 | B | `Engine::trigger_purge_log` | the requested purge target is at or above the scheduled one. **Proved** with row 19 |
-| 21 | B | `RaftState::update_committed` | the cluster-committed id obeys the commit rule |
+| 21 | B | `RaftState::update_committed` | the cluster-committed id obeys the commit rule. **Proved** (2026-10-31): `update_committed` requires it, and the carrier proves it (`lemma_learn_lc`, `lemma_commit_ok_here`) |
 | 22 | S | `Leader::update_clock` | the clock progress keeps its ids when it reorders |
 | 23 | K | the carrier's election, `VoteHandler::update_internal_server_state` | a voter is a node of the membership (openraft's membership validation) |
 | 24 | B | `Engine::handle_pre_vote_resp` | a node that reaches a pre-vote quorum is a member |
