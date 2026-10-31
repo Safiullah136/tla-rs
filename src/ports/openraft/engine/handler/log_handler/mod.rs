@@ -73,7 +73,6 @@ impl<'x> LogHandler<'x>
 
         let upto = purge_upto.unwrap_glue().clone();
 
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(1, upto.index >= <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&st.log_ids.last_spec()) ==> match st.log_ids.last_spec() { None => true, Some(l) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&upto, &l) == Some(core::cmp::Ordering::Greater) }); }   // [O3, B row 1]
         let ghost st0 = *st;   // [O4-5]
         st.purge_log(&upto);
         proof {   // [O4-5] at or below the purged id nothing moves; above it the target is held (`snap_in`)

@@ -184,7 +184,8 @@ issue reports this.
 
 The debug build panics at `engine/log_id_list.rs:283:13` with `assertion failed: Some(upto) > self.last()`. The
 release build passes, with the log replaced by the snapshot. The test builds the follower's state directly; the run
-that reaches that state is argued above, not run end to end. Recorded as F-O5 in `findings.md`.
+that reaches that state is argued above, not run end to end. Recorded as F-O5 in `findings.md`. Fixed in the port by removing the assertion; row 1 is gone and the path verifies
+without it (`fixes.md`). Issue draft: `reports/upstream-drafts/openraft/03-snapshot-below-uncommitted-tail.md`.
 
 ### 6.2 Row 2: an Engine bug the proof could not see
 

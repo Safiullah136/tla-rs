@@ -542,7 +542,7 @@ because its proof needs the log view or a construct Verus cannot follow here).
 
 | Row | Kind | Site | Fact |
 |---|---|---|---|
-| 1 | B | `LogHandler::purge_log` | a purge target past the log's last index lies above the last id (the snapshot's id) |
+| 1 | B | `LogHandler::purge_log` | a purge target past the log's last index lies above the last id (the snapshot's id). **False** (F-O5); removed with the assertion it served on `openraft-fix` (2026-10-31) |
 | 2 | B | `LogHandler::schedule_policy_based_purge` | the policy's purge target is at or above the scheduled one |
 | 3 | B | `LogHandler::calc_purge_upto` | the log has an id at `purge_end - 1` |
 | 4 | B | `FollowingHandler::append_membership` | a membership entry from the leader lies above the effective one |
@@ -1041,4 +1041,5 @@ On this branch two sites are no longer upstream's code on purpose (`fixes.md`); 
 | contract: `leader_changed` ensures `!r ==> accepted_io.io_vote_parts().0 == self.leader_vote.leader_id`; `IOId::leader_id`, `LogIOId::leader_id` ensure their value | `replication/replication_context.rs`, `raft_state/io_state/{io_id,log_io_id}.rs` | the check's meaning, for the commit obligation |
 | new port files: `InflightAppend` (verbatim, monomorphized, `C::now()` through the glue, `Display` external) and `InflightAppendQueue` (struct `external_body`; `push` and `drain_acked` take the lock and call the verified `push_queue` and `drain_acked_queue`, with the host's ghost stream; `new`, `drain_conflicted` upstream's, `external_body`) | `replication/inflight_append.rs`, `replication/inflight_append_queue.rs` | F-O3; upstream patches `upstream/f_o3_fix.patch` (main), `f_o3_fix.patch` (pin) |
 | fix: `InflightAppend::answered` (false when pushed); `drain_acked` marks the oldest unanswered request answered and credits its time if the response acknowledges it, then drops the answered requests at the front that `matching` covers. Replaces the first fix (e1e00652, `last_end`), which was wrong (`fixes.md` §2) | `inflight_append.rs`, `drain_acked_queue` | F-O3 |
+| fix: the debug assertion `Some(upto) > self.last()` in the purge past the last index removed; the precondition that served it removed from `LogIdList::purge` and `RaftState::purge_log`, and boundary row 1's call from `LogHandler::purge_log` | `engine/log_id_list.rs`, `raft_state/mod.rs`, `engine/handler/log_handler/mod.rs` | F-O5; upstream patch `upstream/f_o5_fix.patch` |
 | T3: `q.iter_mut().find(\|req\| !req.answered)` as an index loop; the update in place as `remove` then `insert` (vstd has no `&mut` through `VecDeque` indexing); `while let` as `loop` + `match` | `drain_acked_queue` | Verus |

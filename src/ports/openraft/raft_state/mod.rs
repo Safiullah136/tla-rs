@@ -507,7 +507,6 @@ impl RaftState
     }
 
     pub(crate) fn purge_log(&mut self, upto: &LogIdOf)
-        requires upto.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.log_ids.last_spec()) ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).membership_state, self.membership_state), self.membership_state == old(self).membership_state, self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto,
             *self == (RaftState { log_ids: self.log_ids, ..*old(self) }),   // [O4-5] only the log ids
             (old(self).log_ids.wf() && old(self).log_ids.last_index_view() < u64::MAX) ==> (

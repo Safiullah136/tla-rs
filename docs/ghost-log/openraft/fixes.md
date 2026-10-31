@@ -8,12 +8,13 @@
 
 ## 0. Status (2026-10-31)
 
-Both findings are fixed in the port, and the verifier proves the property the finding broke:
+F-O1, F-O3 and F-O5 are fixed in the port, and the verifier proves the property the finding broke:
 
 | Finding | What was assumed or flagged before | Now |
 |---|---|---|
 | F-O1 (the stream's commit from a later term) | finding row 3: the commit a request carries is one the leader of the request's vote shares; false in F-O1's run | **proved**: finding row 3 deleted; `next_request` ensures `stream_commit_ok` from the reads in the fixed order (K row 60, a host fact about the order the core publishes in) |
 | F-O3 (an acknowledgement credited with a later request's sending time) | K row 49 (the credited time is that of the RPC the follower answered), false for a pipelined stream | **proved across calls**: `push_queue` and `drain_acked_queue` keep `queue_ok`, the queue's correspondence with the stream's sent requests and the responses received, and the k-th response credits the k-th request; K row 49 keeps only what the replication task and the transport do. The first fix (e1e00652) was wrong and is replaced (§2) |
+| F-O5 (a snapshot below a newer term's uncommitted tail fails a debug assertion) | boundary row 1: a purge past the log's last index lies above the last log id (a B row, trusted at `LogHandler::purge_log`); false in F-O5's state | **proved without it**: the assertion is removed, `LogIdList::purge` and `RaftState::purge_log` lose the precondition it needed, and row 1's call is deleted |
 
 Negative controls: with upstream's code at the same site and the same contract, the verifier rejects both (§3).
 Upstream checks on `main` 1aa68b0 with both patches: §4.
@@ -62,6 +63,18 @@ which performs them in that order.
 vote 1, the node leads again at vote 3 and publishes commit `T3-N0.13`, the stream then reads that commit. In the
 fixed order the commit read precedes the check; if it is `T3-N0.13`, vote 3's accepted io was published before it, so
 the check sees vote 3 and drops the request.
+
+### F-O5: drop the log-id assertion in `LogIdList::purge`
+
+**Code** (`engine/log_id_list.rs`; upstream patch `scripts/bench/openraft/witness/upstream/f_o5_fix.patch` for main
+b49795b7, with the witness test as a regression test). The branch that purges past the log's last index asserted
+that the purge target's log id is greater than the last log id. A snapshot from an older leader can replace a newer
+leader's uncommitted tail, and its log id is then the smaller one (`findings.md` F-O5). The branch condition already
+gives the index order that the purge needs, so the assertion is removed.
+
+**Proof.** `LogIdList::purge` and `RaftState::purge_log` had a precondition that only served this assertion, and
+`LogHandler::purge_log` met it with boundary row 1. All three go. The snapshot-install path verifies without them;
+the rest of that proof is unchanged.
 
 ### F-O3: credit the answered request
 
@@ -137,6 +150,7 @@ Run on the rolling Verus (0.2026.10.18), not committed:
 | `next_request` with the reads in upstream's order (`read_accepted`, the check, then `read_committed`) and finding row 3 removed | the `stream_commit_ok` assertion fails (`stream_protocol.rs`, "assertion failed") |
 | upstream's `drain_acked` body, as `drain_acked_queue_upstream`, against `drain_acked_queue`'s contract (`queue_ok` in and out, the result `sent[a]`'s time) | both postconditions fail |
 | the first fix's body (e1e00652), as `drain_acked_queue_prev_fix`, against the same contract | both postconditions fail |
+| `LogIdList::purge` with upstream's `debug_assert!(Some(upto) > self.last())` restored, without row 1's precondition | the assertion's check fails (`log_id_list.rs`, "precondition not satisfied") |
 
 ## 4. Checks on upstream `main` 1aa68b0 with both patches
 
@@ -147,12 +161,16 @@ Run on the rolling Verus (0.2026.10.18), not committed:
 | F-O3 witness (`upstream/run_upstream.sh f_o3`), fixed queue (the new patch, 2026-10-31) | 20/20 without the patch; with it, the ReadIndex read waits out its 5 s and fails with `QuorumNotEnough` (got: the leader alone) |
 | upstream `make verify` (format check, `clippy-basic` with `-D warnings`, `cargo test --lib`; nightly-2026-03-01, upstream's pinned toolchain), both current patches | pass; openraft's 671 library tests (the F-O3 patch replaces five unit tests with four) |
 | integration suites `replication`, `client_api`, `append_entries`, both current patches | pass: 21, 42 and 13 tests (1 ignored, as on main) |
+| F-O5 witness (`upstream/run_n1.sh`) on main b49795b7, without the patch | debug: panics at `log_id_list.rs:283:13`; release: passes |
+| F-O5 patch on main b49795b7: `make verify`, and the new test in a release build | **to run** |
 
 ## 5. Verification
 
 Modules touched (rolling Verus 0.2026.10.18): `shims::verus_glue`, `raft_state::io_state::{io_id, log_io_id}`,
 `replication::{replication_context, stream_protocol, inflight_append, inflight_append_queue}`, 0 errors, no trigger
-notes. The F-O3 redo: `replication::{inflight_append, inflight_append_queue}` 7 verified, 0 errors, no trigger notes. Whole crate: 7,210 verified, 0 errors, 0 trigger notes (rolling Verus 0.2026.10.18, `verus-1018`). Gate at e1e00652 (`scripts/ci_local.sh`, `VERUS_ROLLING=verus-1018`): format, lint and drift pass; test passes on
+notes. The F-O3 redo: `replication::{inflight_append, inflight_append_queue}` 7 verified, 0 errors, no trigger notes. F-O5:
+`engine::{log_id_list, engine_impl}`, `raft_state`, `engine::handler::{log_handler, following_handler}` 190 verified, 0
+errors, no trigger notes (default rlimit). Whole crate: 7,210 verified, 0 errors, 0 trigger notes (rolling Verus 0.2026.10.18, `verus-1018`). Gate at e1e00652 (`scripts/ci_local.sh`, `VERUS_ROLLING=verus-1018`): format, lint and drift pass; test passes on
 its third run. The first two failed in `test_phase_38_10_4_a_shadow_compare_cli_contract`, in the transpiler's own
 integration tests: two tests build the DPOR checker at once and race on its `target/debug/deps` (missing `.rmeta` /
 `.rlib`), the known race of O10-11. The branch changes no transpiler file. The rolling job's verification is the

@@ -309,8 +309,8 @@ conflict with, so nothing is truncated. The purge then asserts (4,1,N) > (5,1,10
 The unit test builds the follower's state directly. The run that reaches it is argued, not run end to end.
 
 **Impact.** In debug builds the follower's core panics. Release builds are unaffected. The assertion checks log-id
-order where the branch only needs index order (`upto_index >= self.last().next_index()` already holds). A fix is to
-compare indexes, or to drop the stale tail as a conflict before the purge.
+order where the branch only needs index order (`upto_index >= self.last().next_index()` already holds). The fix made in
+the port and proposed upstream removes the assertion (`fixes.md`; draft `reports/upstream-drafts/openraft/03-*.md`).
 
 ## Not defects
 
