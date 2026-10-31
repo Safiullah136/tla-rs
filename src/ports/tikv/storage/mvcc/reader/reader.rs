@@ -133,7 +133,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         ensures
             rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
             r is Ok ==> load_lock_result(self.reader.snapshot.mvcc_view(), key.0@, r.unwrap()),
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
     {
         self.reader.load_lock(key)
     }
@@ -153,7 +153,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         ensures // [T4b] a read: the reader's state as it was (no scan mode, so no cursor is opened; `rwf`)
             rwf(old(self).reader) ==> rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot,
             self.start_ts == old(self).start_ts,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f] a read's error (`Kv`, `Codec`, `DefaultNotFound`)
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR] a read's error (`Kv`, `Codec`, `DefaultNotFound`)
     {
         self.reader.get(key, ts, Some(self.start_ts))
     }
@@ -163,7 +163,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
             // [T3b-5] under the caller's guarantee (no data version between `ts` and the reader's `start_ts`, the limit)
             r is Ok && fence_clear(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, self.start_ts.0 as int) ==> match r.unwrap() {
                 Some(w) => exists|cts: int| #[trigger] is_newest_data(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, cts)
@@ -184,7 +184,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
             // [T3b-5] under the caller's guarantee (no data version between `ts` and the reader's `start_ts`, the limit)
             r is Ok && fence_clear(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, self.start_ts.0 as int) ==>
                 newest_put_result(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
@@ -198,7 +198,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         requires rwf(old(self).reader), view_ok(old(self).reader.snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
             r is Ok ==> seek_write_result(self.reader.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
     {
         self.reader.seek_write(key, ts)
@@ -210,7 +210,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         ensures // [T4b] a read: the reader's state as it was (no scan mode, so no cursor is opened; `rwf`)
             rwf(old(self).reader) ==> rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot,
             self.start_ts == old(self).start_ts,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f] a read's error (`Kv`, `DefaultNotFound`)
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR] a read's error (`Kv`, `DefaultNotFound`)
     {
         self.reader.load_data(key, write)
     }
@@ -227,7 +227,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         ensures // [T4b] a read: the reader's state as it was (no scan mode, so no cursor is opened; `rwf`)
             rwf(old(self).reader) ==> rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot,
             self.start_ts == old(self).start_ts,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f] a read's error (`Kv`, `Codec`, `DefaultNotFound`)
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR] a read's error (`Kv`, `Codec`, `DefaultNotFound`)
     {
         self.reader
             .get_old_value(key, ts, prev_write_loaded, prev_write)
@@ -365,7 +365,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
             rwf(*self), self.snapshot == old(self).snapshot, self.write_cursor == old(self).write_cursor,
             self.current_key == old(self).current_key,
             r is Ok ==> load_lock_result(self.snapshot.mvcc_view(), key.0@, r.unwrap()),
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
     {
         if let Some(pessimistic_lock) = self.load_in_memory_pessimistic_lock(key)? {
             return Ok(Some(Either::Left(pessimistic_lock)));
@@ -588,7 +588,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
     #[verifier::external_body]
     fn load_in_memory_pessimistic_lock(&self, key: &Key) -> (r: Result<Option<Lock>>)
         ensures r is Ok ==> r.unwrap() is None,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f] the term / epoch check's `Kv` error
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR] the term / epoch check's `Kv` error
     {
         if let Some(txn_ext) = self.snapshot.ext().get_txn_ext() {
             let locks = txn_ext.pessimistic_locks.read();
@@ -624,7 +624,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(*self), self.snapshot == old(self).snapshot,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
             r is Ok ==> seek_write_result(self.snapshot.mvcc_view(), key.0@, ts.0 as int, r.unwrap()),
     {
         let ghost v = self.snapshot.mvcc_view();
@@ -727,7 +727,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(*self), self.snapshot == old(self).snapshot,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
             // [T3b-5] under the caller's guarantee behind the limit (`fence_clear`)
             r is Ok && (gc_fence_limit is Some ==> fence_clear(self.snapshot.mvcc_view(), key.0@, ts.0 as int, gc_fence_limit.unwrap().0 as int)) ==> match r.unwrap() {
                 Some(w) => exists|cts: int| #[trigger] is_newest_data(self.snapshot.mvcc_view(), key.0@, ts.0 as int, cts)
@@ -755,7 +755,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         requires rwf(*old(self)), view_ok(old(self).snapshot.mvcc_view()), is_encoded(key.0@),
         ensures
             rwf(*self), self.snapshot == old(self).snapshot,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
             // [T3b-5] under the caller's guarantee behind the limit (`fence_clear`)
             r is Ok && (gc_fence_limit is Some ==> fence_clear(self.snapshot.mvcc_view(), key.0@, ts_arg.0 as int, gc_fence_limit.unwrap().0 as int)) ==>
                 newest_put_result(self.snapshot.mvcc_view(), key.0@, ts_arg.0 as int, r.unwrap()),
@@ -950,7 +950,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         requires rwf(*old(self)),
         ensures
             rwf(*self), self.snapshot == old(self).snapshot, self.current_key == old(self).current_key,
-            r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
             r is Ok ==> self.write_cursor is Some,
             old(self).write_cursor is Some ==> self.write_cursor == old(self).write_cursor,
     {

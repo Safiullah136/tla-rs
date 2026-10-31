@@ -5437,13 +5437,13 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     }
                     assert(crate::ports::tikv::surface::effects::guards_fenced(h, wrg.lock_guards@));
                     if cmdg is Prewrite {
-                        crate::ports::tikv::surface::effects::premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg);
-                        crate::ports::tikv::surface::effects::premise_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); // [1PC-4c]
+                        crate::ports::tikv::surface::effects::lemma_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg);
+                        crate::ports::tikv::surface::effects::lemma_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); // [1PC-4c]
                     }
                     if cmdg is PrewritePessimistic { // [T4d-4b] the premises; P-3 from `exec_ok`
-                        crate::ports::tikv::surface::pess_async::premise_pess_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wrg);
+                        crate::ports::tikv::surface::pess_async::lemma_pess_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wrg);
                         crate::ports::tikv::surface::pess_async::premise_pess_async_rb(cmdg->PrewritePessimistic_0, v0, wrg);
-                        crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wrg); // [T4d-5e]
+                        crate::ports::tikv::surface::onepc_pess_host::lemma_pess_1pc_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wrg); // [T4d-5e]
                         crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_rb(cmdg->PrewritePessimistic_0, v0, wrg);
                         crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fresh(cmdg->PrewritePessimistic_0, v0, wrg);
                     }

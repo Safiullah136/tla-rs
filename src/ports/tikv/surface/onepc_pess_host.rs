@@ -245,11 +245,29 @@ pub open spec fn pess_1pc_fallback_wrote(c: PrewritePessimistic, v: MvccView, wr
         && wr.to_be_write.modifies@ == states.last() && fb < ms.len() ==> onepc_fb_wrote(ms, fb, states, pends, outs)
 }
 
-/// [T9-premise, T4d-5e] As `premise_1pc_fallback_wrote`, for a pessimistic one-phase request (host-contract.md §3.u).
-#[verifier::external_body]
-pub proof fn premise_pess_1pc_fallback_wrote(c: PrewritePessimistic, v: MvccView, wr: WriteResult)
+/// [T4d-5e, F-WR] As `effects::lemma_1pc_fallback_wrote`, for a pessimistic one-phase request (host-contract.md §3.u; a
+/// T9-premise until F-WR).
+pub proof fn lemma_pess_1pc_fallback_wrote(c: PrewritePessimistic, v: MvccView, wr: WriteResult)
     ensures pess_1pc_fallback_wrote(c, v, wr),
 {
+    assert forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_1pc_pess(v, ms, c.start_ts, c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts, c.ctx.txn_source,
+            c.for_update_ts, fb, states, pends, outs)
+        && wr.to_be_write.modifies@ == states.last() && fb < ms.len() implies onepc_fb_wrote(ms, fb, states, pends, outs) by {
+        if too_large(outs[fb]) {
+            let mid = choose|mid: Seq<Modify>| #[trigger] prewrite_step_1pc_k(Some(c.for_update_ts), v, ms[fb].spec_key().0@, ms[fb], c.start_ts,
+                c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts, c.ctx.txn_source, states[fb], mid, pends[fb], pends[fb], outs[fb])
+                && classic_of_pending(mid, states[fb + 1], pends[fb]);
+            assert(prewrite_step_pess_1pc(v, ms[fb].spec_key().0@, ms[fb], c.start_ts, c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts,
+                c.ctx.txn_source, c.for_update_ts, states[fb], mid, pends[fb], pends[fb], outs[fb]));
+        }
+        assert forall|j: int| fb < j < ms.len() implies !too_large(#[trigger] outs[j]) by {
+            assert(prewrite_step_k(Some(c.for_update_ts), v, ms[j].spec_key().0@, ms[j], c.start_ts, c.primary@, c.lock_ttl, c.txn_size,
+                c.min_commit_ts, c.ctx.txn_source, None, states[j], states[j + 1], outs[j]));
+            assert(prewrite_step_pess(v, ms[j].spec_key().0@, ms[j], c.start_ts, c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts,
+                c.ctx.txn_source, c.for_update_ts, None, states[j], states[j + 1], outs[j]));
+        }
+    }
 }
 
 /// [T4d-5e] No protected rollback at or above each step's reported minimum at its key (the manager's fact, as

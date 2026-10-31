@@ -71,9 +71,9 @@ storage/kv/stats.rs:mut_cf_statistics                      external_body  the co
 # -- storage/mvcc/mod.rs --
 storage/mvcc/mod.rs:error_from                             uninterp       what a conversion into the MVCC `Error` yields (the subject of the axiom below)
 storage/mvcc/mod.rs:axiom_error_from_inner                 admit          converting an `ErrorInner` boxes it
-storage/mvcc/mod.rs:axiom_error_from_kv                 admit          [T4c-H3f] converting a kv error yields `Kv`, never `NotInShrinkMode` (the `From` impl)
-storage/mvcc/mod.rs:axiom_error_from_codec              admit          [T4c-H3f] converting a codec error yields `Codec`, never `NotInShrinkMode` (the `From` impl)
-storage/mvcc/mod.rs:axiom_error_from_txn_types          admit          [T4c-H3f] converting a txn_types error yields `Io` / `Codec` / its own variant, never `NotInShrinkMode` (the `From` impl)
+storage/mvcc/mod.rs:axiom_error_from_kv                 admit          [T4c-H3f] converting a kv error yields `Kv`, never `NotInShrinkMode` [F-WR] nor `CommitTsTooLarge` (the `From` impl)
+storage/mvcc/mod.rs:axiom_error_from_codec              admit          [T4c-H3f] converting a codec error yields `Codec`, never `NotInShrinkMode` [F-WR] nor `CommitTsTooLarge` (the `From` impl)
+storage/mvcc/mod.rs:axiom_error_from_txn_types          admit          [T4c-H3f] converting a txn_types error yields `Io` / `Codec` / its own variant, never `NotInShrinkMode` [F-WR] nor `CommitTsTooLarge` (the `From` impl)
 storage/mvcc/mod.rs:from                                   assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
 
 # -- storage/mvcc/reader/reader.rs --
@@ -225,7 +225,7 @@ txn_types/write.rs:protected_marker_vec                    external_body  the pr
 txn_types/write.rs:is_protected                            external_body  the marker compare (a closure over the constant): `protected_ref` (T1c)
 
 # -- T-slice, the prewrite action (2026-10-20) --
-storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm) [F-WR] nor `CommitTsTooLarge`
 storage/txn/actions/acquire_pessimistic_lock.rs:update_max_ts_acquire  external_body  [T4b] `cm.update_max_ts(for_update_ts, || format!(..))`: `max_ts` bumped to the lock's `for_update_ts`; the closure is the diagnostic label (no `format!` in the verifier); [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
 storage/txn/actions/acquire_pessimistic_lock.rs:primary_to_vec  external_body  [T4b] `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
 storage/txn/actions/acquire_pessimistic_lock.rs:primary_box  external_body  [T4b] `primary.into()`: the primary's bytes boxed (vstd has no `From<&[u8]> for Box<[u8]>` spec)
@@ -237,14 +237,14 @@ storage/txn/commands/acquire_pessimistic_lock.rs:results_waiting  external_body 
 storage/txn/commands/acquire_pessimistic_lock.rs:shrink_arm  external_body  [T4c-H3f] the `NotInShrinkMode` arm's body, forwarded whole: dead under the gate (proved: the action's error is never that variant)
 storage/txn/commands/acquire_pessimistic_lock.rs:no_wait_reply  external_body  [T4c-H3f] the reply when a lock was met and the request does not wait (`drain(..)`, `as_mut().unwrap()`): the reply alone
 storage/txn/commands/acquire_pessimistic_lock.rs:record_reply_size  external_body  [T4c-H3f] the reply-size metric (`record_network_out_bytes`)
-storage/txn/actions/prewrite.rs:update_max_ts_prewrite     external_body  `cm.update_max_ts(ts, || format!(..))`: `max_ts` bumped, never read for a decision under the gate; the closure is the diagnostic label (no `format!` in the verifier)
+storage/txn/actions/prewrite.rs:update_max_ts_prewrite     external_body  `cm.update_max_ts(ts, || format!(..))`: `max_ts` bumped, never read for a decision under the gate; the closure is the diagnostic label (no `format!` in the verifier); [F-WR] its error (`InvalidMaxTsUpdate`) is not `CommitTsTooLarge` or `NotInShrinkMode`
 storage/txn/actions/prewrite.rs:primary_to_vec             external_body  `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
 storage/txn/actions/prewrite.rs:last_change_ts_enabled     external_body  `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1); the feature constant lives outside `verus!`
-storage/txn/actions/prewrite.rs:box_error                  external_body  `box_err!(msg)` as an error (the macro formats the location)
-storage/txn/actions/prewrite.rs:other_error                external_body  `ErrorInner::Other(box_err!(msg)).into()` (shared-lock paths, outside the gate)
+storage/txn/actions/prewrite.rs:box_error                  external_body  `box_err!(msg)` as an error (the macro formats the location); [F-WR] contract: an `Other`, neither `CommitTsTooLarge` nor `NotInShrinkMode`
+storage/txn/actions/prewrite.rs:other_error                external_body  `ErrorInner::Other(box_err!(msg)).into()` (shared-lock paths, outside the gate); [F-WR] contract: an `Other`, neither `CommitTsTooLarge` nor `NotInShrinkMode`
 storage/txn/actions/prewrite.rs:other_error_generation     external_body  `ErrorInner::Other(box_err!(.., generation)).into()` (shared-lock paths, outside the gate)
-storage/txn/actions/prewrite.rs:lock_info                  external_body  builds the protobuf `LockInfo` for the `KeyIsLocked` reply (host type)
-storage/txn/actions/prewrite.rs:write_conflict_error       external_body  builds the `WriteConflict` error (the reply); contract: an `Err`
+storage/txn/actions/prewrite.rs:lock_info                  external_body  builds the protobuf `LockInfo` for the `KeyIsLocked` reply (host type); [F-WR] contract: its error (the key's decoding, `Codec`) is neither `CommitTsTooLarge` nor `NotInShrinkMode`
+storage/txn/actions/prewrite.rs:write_conflict_error       external_body  builds the `WriteConflict` error (the reply); contract: an `Err`, [F-WR] neither `CommitTsTooLarge` nor `NotInShrinkMode`
 storage/txn/actions/prewrite.rs:check_assertion            external_body  data assertions: outside the gate (`assertion_level = Off` returns at once; contract: with `Off`, `Ok((None, false))` and nothing changed)
 storage/txn/actions/prewrite.rs:assertion_failed_error     external_body  builds the `AssertionFailed` error (the reply); contract: an `Err`
 storage/txn/actions/prewrite.rs:clone_secondaries          external_body  [T3b-2] `secondary_keys.to_owned()`: a copy of the secondaries (vstd has no `to_owned` spec)
@@ -376,11 +376,7 @@ surface/host_types.rs:saturating_elapsed_secs               assume_spec    the c
 surface/host_types.rs:check                                 assume_spec    `Deadline::check`: a host clock decision (either outcome possible)
 surface/host_types.rs:from_ctx                              assume_spec    `TaskMetadata::from_ctx`: the pool's task label (shim)
 surface/host_types.rs:insert_committed                      assume_spec    `TxnStatusCache::insert_committed`: a committed status cached (a stable fact; the cache is opaque)
-surface/effects.rs:premise_fallback_wrote                   external_body  [T3b-6c-2] the fallback step of an async chain wrote its classic record (T9-premise: host-contract.md §3.u; `write_lock`'s postcondition, not carried through `prewrite`'s early error paths)
-surface/effects.rs:premise_1pc_fallback_wrote               external_body  [1PC-4b] the fallback step of a one-phase chain wrote its classic record and no later step reports CommitTsTooLarge (T9-premise: host-contract.md §3.u; as premise_fallback_wrote)
-surface/pess_async.rs:premise_pess_fallback_wrote           external_body  [T4d-4b] the fallback step of a pessimistic async chain wrote its two-phase record (T9-premise: host-contract.md §3.u; as premise_fallback_wrote)
 surface/pess_async.rs:premise_pess_async_rb                 external_body  [T4d-4b] no protected rollback at or above the minimum of each async record a pessimistic async chain wrote, those before a fallback too (T9-premise: host-contract.md §3.u, as Engine::rb_fenced; the user's decision of 2026-10-31)
-surface/onepc_pess_host.rs:premise_pess_1pc_fallback_wrote  external_body  [T4d-5e] the fallback step of a pessimistic one-phase chain wrote its two-phase record and no later step reports CommitTsTooLarge (T9-premise: host-contract.md §3.u; as premise_1pc_fallback_wrote)
 surface/onepc_pess_host.rs:premise_pess_1pc_rb              external_body  [T4d-5e] no protected rollback at or above each reported minimum of a pessimistic one-phase chain (T9-premise: host-contract.md §3.u, as premise_pess_async_rb)
 surface/onepc_pess_host.rs:premise_pess_1pc_fresh           external_body  [T4d-5e] no rollback record at the one-phase commit timestamp on a converted key (T9-premise: host-contract.md §3.u; candidate P-4, pessimistic.md §5.7)
 storage/txn/scheduler.rs:run_next                           assume         [T2-4c] the check's byte bound at its snapshot, [T4d-4b] a pessimistic request's P-3 (T9-premise: host-contract.md §3.y; the sequential host's `run_next` precondition, which no caller of the concurrent host can state of the shared view)

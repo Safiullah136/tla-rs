@@ -35,7 +35,7 @@ pub fn next_last_change_info<S: Snapshot>(
         rwf(old(original_reader).reader) ==> rwf(original_reader.reader),
         original_reader.reader.snapshot == old(original_reader).reader.snapshot,
         original_reader.start_ts == old(original_reader).start_ts,
-        r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f] the reads' errors (`Kv`, `Codec`)
+        r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR] the reads' errors (`Kv`, `Codec`)
 {
     match write.write_type {
         WriteType::Put | WriteType::Delete => Ok(LastChange::make_exist(commit_ts, 1)),

@@ -2603,3 +2603,26 @@ Verification: onepc_pess_host + ready 24/0, effects + pess_async + drivers 74/0,
 groups 681/0 (with `onepc_pess_host`) and 909/0, no trigger notes; the audit surface matches its index (879 items, 61 entry
 points, 33 host-trait methods); the trusted manifest 332 items; the harness trace 605 lines (the first 604 unchanged, AT
 added).
+
+### 4.122 [F-WR] The fallback-wrote premises discharged (2026-10-31)
+
+Port code unchanged: contracts only (named results and `ensures` clauses). The four T9-premises that a step reporting
+`CommitTsTooLarge` wrote its record, and that no step after a one-phase fallback reports it (host-contract.md §3.u), were
+trusted because the `prewrite` action's early error paths left their error kinds open. Now:
+
+- `storage/mvcc/mod.rs`: `ordinary_err(e)` (neither `NotInShrinkMode` nor `CommitTsTooLarge`); the three admitted
+  conversion facts (`axiom_error_from_kv` / `_codec` / `_txn_types`) state it instead of `not_shrink`.
+- The reader's thirteen error clauses, `check_data_constraint` and `next_last_change_info` state `ordinary_err`.
+- `actions/prewrite.rs`: the trusted helpers `update_max_ts_prewrite`, `box_error`, `other_error`, `lock_info`,
+  `write_conflict_error` ensure it of their error (each body builds one fixed kind); the verified `from_mutation`,
+  `check_lock`, `check_for_newer_version`, `amend_pessimistic_lock` prove it (`amend_pessimistic_lock` now requires the
+  gate's `assertion_level == Off`, so its closing `check_assertion` passes). The four step specs (`prewrite_step`,
+  `prewrite_step_1pc`, `prewrite_step_pess`, `prewrite_step_pess_1pc`) read in their `Err` clause
+  `(new == old && !too_large(r)) || (too_large(r) && <the record written>)`.
+- The premises become proof functions of the same statements, proved from the chains:
+  `lemma_fallback_wrote`, `lemma_1pc_fallback_wrote` (`surface/effects.rs`), `lemma_pess_fallback_wrote`
+  (`surface/pess_async.rs`), `lemma_pess_1pc_fallback_wrote` (`surface/onepc_pess_host.rs`); their callers (both hosts'
+  effects, `drivers.rs`, `scheduler.rs`) renamed. Trusted manifest 332 -> 328.
+Verification: `actions::prewrite` 21/0; `effects` + `pess_async` + `onepc_pess_host` 48/0; the 75 TiKV modules in two groups,
+737/0 (storage, shims, txn_types) and 497/0 (surface), no trigger notes; the audit surface regenerated (879 -> 871 items: the
+four premises and the five statements only they carried leave it, `ordinary_err` joins); the trusted manifest 328 items.

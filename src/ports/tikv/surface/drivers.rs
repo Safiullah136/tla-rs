@@ -81,7 +81,7 @@ use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_1pc, r
 use crate::ports::tikv::surface::onepc::{onepc_muts_ok, onepc_req_cover, prim_not_async, onepc_log, onepc_sched, onepc_chain_pre,
     pend_entry_ok, lemma_onepc_chain_to, lemma_onepc_write, lemma_onepc_log_extends, lemma_onepc_perm}; // [1PC-4b]
 use crate::ports::tikv::surface::onepc_fb::{onepc_fb_log, onepc_fb_sched, lemma_onepc_fb_write, lemma_onepc_fb_log_extends}; // [1PC-4b]
-use crate::ports::tikv::surface::effects::{prewrite_1pc_fallback_wrote, premise_1pc_fallback_wrote}; // [1PC-4b]
+use crate::ports::tikv::surface::effects::{prewrite_1pc_fallback_wrote, lemma_1pc_fallback_wrote}; // [1PC-4b]
 
 verus! {
 
@@ -2415,7 +2415,7 @@ pub fn drive_prewrite_1pc<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_
                 fb, sP, pP, oP, batch);
             lemma_onepc_log_extends(cfg, h0, pend, tt, c);
         } else {
-            premise_1pc_fallback_wrote(pp, v0, wp);
+            lemma_1pc_fallback_wrote(pp, v0, wp);
             assert(prewrite_1pc_fallback_wrote(pp, v0, wp));
             lemma_onepc_fb_write(cfg, si, h0, env0, oth, sch0, v0, ms, t, pp.primary@, pp.lock_ttl, pp.txn_size, pp.min_commit_ts, pp.ctx.txn_source,
                 fb, sP, pP, oP);

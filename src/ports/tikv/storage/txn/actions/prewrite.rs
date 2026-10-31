@@ -48,7 +48,7 @@ use crate::ports::tikv::storage::{
 
 verus! { // [port, T-slice] the prewrite of one mutation, with its certificate (`surface/couple.rs`)
 
-broadcast use axiom_with_ts, axiom_lock_bytes_len;
+broadcast use axiom_with_ts, axiom_lock_bytes_len, crate::ports::tikv::storage::mvcc::group_error_not_shrink; // [F-WR] the error kinds
 
 /// [T-slice] The gate on a prewrite call (`gate.md` G1, G3): an optimistic two-phase transaction without old values
 /// or assertions; no shared lock; the host's feature switch off (H1). [T4c-5b] Or a pessimistic transaction's
@@ -230,7 +230,7 @@ pub open spec fn amend_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> b
 /// larger for the minimum); no lock — amended (every version below the start), the record at the request's. An error
 /// writes nothing. [T4d-1] `sec`: the secondaries of an async-commit request (`None`: two-phase); the async record
 /// carries the computed minimum, above the start, the request's `for_update_ts` and the two-phase minimum; the fallback
-/// (`CommitTsTooLarge`) writes the two-phase record and reports the error.
+/// (`CommitTsTooLarge`) writes the two-phase record and reports the error. [F-WR] Any other error is not `CommitTsTooLarge`.
 pub open spec fn prewrite_step_pess(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sec: Option<Seq<Seq<u8>>>, old: Seq<Modify>, new: Seq<Modify>,
     r: Result<(TimeStamp, OldValue)>) -> bool
@@ -255,7 +255,7 @@ pub open spec fn prewrite_step_pess(v: MvccView, kb: Seq<u8>, m: Mutation, start
             &&& (!own ==> rec.ttl == ttl && rec.for_update_ts == fut)
         }
     })
-    &&& (r is Err ==> new == old
+    &&& (r is Err ==> (new == old && !too_large(r)) // [F-WR] an error that wrote nothing is not the fallback's
         || (sec is Some && too_large(r) && !(own && l0.lock_type != LockType::Pessimistic)
             && pess_rec_2pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new)))
 }
@@ -333,7 +333,7 @@ pub open spec fn prewrite_step_pess_1pc(v: MvccView, kb: Seq<u8>, m: Mutation, s
             &&& (!own ==> pl.ttl == ttl && pl.for_update_ts == fut)
         }
     })
-    &&& (r is Err ==> newp == oldp && (new == old
+    &&& (r is Err ==> newp == oldp && ((new == old && !too_large(r)) // [F-WR]
         || (too_large(r) && !(own && l0.lock_type != LockType::Pessimistic)
             && pess_rec_2pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new))))
 }
@@ -407,7 +407,7 @@ pub open spec fn prewrite_step_1pc(v: MvccView, kb: Seq<u8>, m: Mutation, start_
             &&& pending_1pc(oldp, newp, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source)
         }
     })
-    &&& (r is Err ==> newp == oldp && (new == old
+    &&& (r is Err ==> newp == oldp && ((new == old && !too_large(r)) // [F-WR]
         || ((*r->Err_0.0) is CommitTsTooLarge && !own && !(m is CheckNotExists) && prewrite_facts(v, kb, start_ts)
             && lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source))))
 }
@@ -452,7 +452,7 @@ pub open spec fn prewrite_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -
 /// [T3b-2] `sec`: the secondaries the prewrite carried (`None`: classic). A classic prewrite writes the record
 /// with the request's minimum and reports 0; an async one writes the async record with the computed minimum it
 /// reports (above the start, at least the request's); the fallback (`CommitTsTooLarge`) writes the classic record
-/// and reports the error. Any other error writes nothing.
+/// and reports the error. Any other error writes nothing and [F-WR] is not `CommitTsTooLarge`.
 pub open spec fn prewrite_step(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, sec: Option<Seq<Seq<u8>>>, old: Seq<Modify>, new: Seq<Modify>,
     r: Result<(TimeStamp, OldValue)>) -> bool
@@ -475,7 +475,7 @@ pub open spec fn prewrite_step(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: 
                 && lock_batch_async(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, r.unwrap().0, txn_source, sec.unwrap()))
         }
     })
-    &&& (r is Err ==> new == old
+    &&& (r is Err ==> (new == old && !too_large(r)) // [F-WR] an error that wrote nothing is not the fallback's
         || (sec is Some && (*r->Err_0.0) is CommitTsTooLarge && !own && !(m is CheckNotExists) && prewrite_facts(v, kb, start_ts)
             && lock_batch(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, ttl, m.spec_value(), txn_size, min_commit_ts, txn_source)))
 }
@@ -532,7 +532,8 @@ pub open spec fn prewrite_fits(txn: MvccTxn, kb: Seq<u8>, props: TransactionProp
 /// closure builds the diagnostic source label. Forwarded: the verifier has no `format!`.
 #[verifier::external_body]
 fn update_max_ts_prewrite(cm: &crate::ports::tikv::shims::concurrency_manager::ConcurrencyManager, ts: TimeStamp)
-    -> Result<()>
+    -> (r: Result<()>)
+    ensures r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [F-WR] the manager's `InvalidMaxTsUpdate`
 {
     cm.update_max_ts(ts, || format!("prewrite-{}", ts))?;
     Ok(())
@@ -558,13 +559,17 @@ fn last_change_ts_enabled() -> (r: bool)
 
 /// [port, T-slice, T9-call] `box_err!(msg)` as an `Error` (the macro formats the location; the verifier has no `format!`).
 #[verifier::external_body]
-fn box_error(msg: &'static str) -> Error {
+fn box_error(msg: &'static str) -> (r: Error)
+    ensures crate::ports::tikv::storage::mvcc::ordinary_err(r), // [F-WR] an `Other`
+{
     box_err!(msg)
 }
 
 /// [port, T-slice, T9-call] `ErrorInner::Other(box_err!(msg)).into()`.
 #[verifier::external_body]
-fn other_error(msg: &'static str) -> Error {
+fn other_error(msg: &'static str) -> (r: Error)
+    ensures crate::ports::tikv::storage::mvcc::ordinary_err(r), // [F-WR] an `Other`
+{
     ErrorInner::Other(box_err!(msg)).into()
 }
 
@@ -1066,6 +1071,7 @@ impl<'a> PrewriteMutation<'a> {
     ) -> (r: Result<PrewriteMutation<'a>>)
         ensures
             txn_props.kind is Optimistic ==> r is Ok,
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [F-WR]
             r is Ok && txn_props.kind is Pessimistic ==> !(mutation is CheckNotExists), // [T4c-5b] "cannot handle checkNotExists in pessimistic prewrite"
             r is Ok ==> {
                 let pm = r.unwrap();
@@ -1117,7 +1123,9 @@ impl<'a> PrewriteMutation<'a> {
     // them, but the isolation is guaranteed by pessimistic locks, so let TiDB
     // resolves these locks immediately.
     #[verifier::external_body] // [port, T-slice] builds the protobuf `LockInfo` for the error reply (host type)
-    fn lock_info(&self, lock: Lock) -> Result<LockInfo> {
+    fn lock_info(&self, lock: Lock) -> (r: Result<LockInfo>)
+        ensures r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [F-WR] the key's decoding error (`Codec`)
+    {
         let mut info = lock.into_lock_info(self.key.to_raw()?);
         if self.txn_props.is_pessimistic() {
             info.set_lock_ttl(0);
@@ -1140,6 +1148,7 @@ impl<'a> PrewriteMutation<'a> {
         ensures
             *self == (PrewriteMutation { last_change: self.last_change, lock_ttl: self.lock_ttl, min_commit_ts: self.min_commit_ts, ..*old(self) }),
             r is Ok ==> lock.ts == self.txn_props.start_ts,
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [F-WR]
             // a prewrite lock: a duplicate, which reports the record's minimum when it is an async-commit one, 0 otherwise
             r is Ok && lock.lock_type != LockType::Pessimistic ==> r.unwrap() is Locked
                 && r.unwrap()->Locked_0 == (if lock.use_async_commit { lock.min_commit_ts } else { TimeStamp(0) })
@@ -1282,6 +1291,7 @@ impl<'a> PrewriteMutation<'a> {
         ensures
             rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
             *self == (PrewriteMutation { last_change: self.last_change, ..*old(self) }),
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [F-WR]
             r is Ok ==> {
                 let v = reader.reader.snapshot.mvcc_view();
                 let kb = self.key.0@;
@@ -1693,7 +1703,7 @@ impl<'a> PrewriteMutation<'a> {
         commit_ts: TimeStamp,
         reason: kvrpcpb::WriteConflictReason,
     ) -> (r: Result<()>)
-        ensures r is Err,
+        ensures r is Err, crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [F-WR] a `WriteConflict` (or the key's decoding error)
     {
         Err(ErrorInner::WriteConflict {
             start_ts: self.txn_props.start_ts,
@@ -1975,10 +1985,12 @@ fn amend_pessimistic_lock<S: Snapshot>( // [port, T4c-5b] in the gate (was `exte
 ) -> (r: Result<()>)
     requires
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(old(mutation).key.0@),
+        old(mutation).txn_props.assertion_level == AssertionLevel::Off, // [F-WR] the gate's (`prewrite_gate`): the assertion passes
     ensures
         rwf(old(reader).reader) ==> rwf(reader.reader),
         reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
         *mutation == (PrewriteMutation { last_change: mutation.last_change, ..*old(mutation) }),
+        r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [F-WR]
         // [T4c-5b] every version of the key below the start
         r is Ok ==> amend_facts(old(reader).reader.snapshot.mvcc_view(), old(mutation).key.0@, old(reader).start_ts),
 {

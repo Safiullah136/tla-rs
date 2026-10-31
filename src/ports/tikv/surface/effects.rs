@@ -122,15 +122,21 @@ pub open spec fn prewrite_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, 
         && fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len()
 }
 
-/// [T9-premise, T3b-6c-2] The fallback wrote (host-contract.md §3.z). The port's `prewrite` action ensures of every
-/// error that nothing was written or that the fallback's classic record was (`prewrite_step`); its `write_lock` puts
-/// the record before returning `CommitTsTooLarge` (its postcondition says so), and no other path of the action yields
-/// that error — but the action's early error paths (the reader's, the codec's: nine `?` sites) leave their error
-/// kinds unconstrained, so the stronger clause is not carried through `prewrite`'s contract. Stated here, once.
-#[verifier::external_body]
-pub proof fn premise_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult)
+/// [T3b-6c-2, F-WR] The fallback wrote (host-contract.md §3.z; a T9-premise until F-WR). The port's `prewrite` action
+/// ensures of every error that nothing was written and the error is not `CommitTsTooLarge`, or that the fallback's
+/// classic record was (`prewrite_step`): `write_lock` puts the record before returning that error, and the early error
+/// paths (the reader's, the codec's, the manager's, the checks') carry their kinds (`ordinary_err`). So the step that
+/// reports it wrote.
+pub proof fn lemma_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult)
     ensures prewrite_fallback_wrote(p, v, wr),
 {
+    assert forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_async(v, ms, p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, p.secondary_keys, fb, states, outs)
+        && wr.to_be_write.modifies@ == states.last()
+        && fb < ms.len() && too_large(outs[fb]) implies states[fb + 1].len() > states[fb].len() by {
+        assert(prewrite_step(v, ms[fb].spec_key().0@, ms[fb], p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source,
+            crate::ports::tikv::storage::txn::commands::prewrite::sec_at(p.secondary_keys, p.primary@, ms, fb, fb), states[fb], states[fb + 1], outs[fb]));
+    }
 }
 
 /// [1PC-4b] The fallback step of a one-phase chain wrote its classic record, and no later step reports
@@ -141,13 +147,25 @@ pub open spec fn prewrite_1pc_fallback_wrote(p: Prewriter<Optimistic>, v: MvccVi
         && wr.to_be_write.modifies@ == states.last() && fb < ms.len() ==> onepc_fb_wrote(ms, fb, states, pends, outs)
 }
 
-/// [T9-premise, 1PC-4b] As `premise_fallback_wrote`, for a one-phase request (host-contract.md §3.u): `write_lock` puts
-/// the classic record before returning `CommitTsTooLarge`, and after the fallback (two-phase commit) it computes no
-/// minimum, so no later step reports that error; the action's contract leaves both open (its early error paths' kinds).
-#[verifier::external_body]
-pub proof fn premise_1pc_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult)
+/// [1PC-4b, F-WR] As `lemma_fallback_wrote`, for a one-phase request (host-contract.md §3.u; a T9-premise until F-WR):
+/// the fallback step's `CommitTsTooLarge` comes with its classic record, and a later (two-phase) step's error is never
+/// that error (`prewrite_step` without secondaries).
+pub proof fn lemma_1pc_fallback_wrote(p: Prewriter<Optimistic>, v: MvccView, wr: WriteResult)
     ensures prewrite_1pc_fallback_wrote(p, v, wr),
 {
+    assert forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_1pc(v, ms, p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, fb, states, pends, outs)
+        && wr.to_be_write.modifies@ == states.last() && fb < ms.len() implies onepc_fb_wrote(ms, fb, states, pends, outs) by {
+        if too_large(outs[fb]) {
+            let mid = choose|mid: Seq<Modify>| #[trigger] crate::ports::tikv::storage::txn::prewrite_step_1pc(v, ms[fb].spec_key().0@, ms[fb], p.start_ts, p.primary@, p.lock_ttl,
+                p.txn_size, p.min_commit_ts, p.ctx.txn_source, states[fb], mid, pends[fb], pends[fb], outs[fb])
+                && crate::ports::tikv::storage::txn::commands::prewrite::classic_of_pending(mid, states[fb + 1], pends[fb]);
+        }
+        assert forall|j: int| fb < j < ms.len() implies !too_large(#[trigger] outs[j]) by {
+            assert(prewrite_step(v, ms[j].spec_key().0@, ms[j], p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source,
+                None, states[j], states[j + 1], outs[j]));
+        }
+    }
 }
 
 /// [port, T2-3d, T9-call] a kind the host does not admit: unreachable (`cmd_ready` is false of it); the error value
@@ -1309,13 +1327,13 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
                 }
                 assert(guards_fenced(h, wr.lock_guards@));
                 if cmdg is Prewrite {
-                    premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr);
-                    premise_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr); // [1PC-4c]
+                    lemma_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr);
+                    lemma_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wr); // [1PC-4c]
                 }
                 if cmdg is PrewritePessimistic { // [T4d-4b] the premises; P-3 from `cmd_view_ok`
-                    crate::ports::tikv::surface::pess_async::premise_pess_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wr);
+                    crate::ports::tikv::surface::pess_async::lemma_pess_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wr);
                     crate::ports::tikv::surface::pess_async::premise_pess_async_rb(cmdg->PrewritePessimistic_0, v0, wr);
-                    crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wr); // [T4d-5e]
+                    crate::ports::tikv::surface::onepc_pess_host::lemma_pess_1pc_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wr); // [T4d-5e]
                     crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_rb(cmdg->PrewritePessimistic_0, v0, wr);
                     crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fresh(cmdg->PrewritePessimistic_0, v0, wr);
                 }

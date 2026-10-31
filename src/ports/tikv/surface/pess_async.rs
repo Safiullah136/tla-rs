@@ -1367,13 +1367,20 @@ pub open spec fn pess_fallback_wrote(c: crate::ports::tikv::storage::txn::comman
         && fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len()
 }
 
-/// [T9-premise, T4d-4b] The fallback wrote (host-contract.md §3.u), as `effects::premise_fallback_wrote`: the pessimistic
-/// branch of `write_lock` puts the two-phase record before returning `CommitTsTooLarge`; the action's early error paths
-/// leave their error kinds unconstrained.
-#[verifier::external_body]
-pub proof fn premise_pess_fallback_wrote(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView, wr: crate::ports::tikv::storage::txn::commands::WriteResult)
+/// [T4d-4b, F-WR] The fallback wrote (host-contract.md §3.u; a T9-premise until F-WR), as `effects::lemma_fallback_wrote`:
+/// the pessimistic branch of `write_lock` puts the two-phase record before returning `CommitTsTooLarge`, and an error that
+/// wrote nothing is not that error (`prewrite_step_pess`).
+pub proof fn lemma_pess_fallback_wrote(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView, wr: crate::ports::tikv::storage::txn::commands::WriteResult)
     ensures pess_fallback_wrote(c, v, wr),
 {
+    assert forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_pess_async(v, ms, c.start_ts, c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts, c.ctx.txn_source,
+            c.for_update_ts, c.secondary_keys, fb, states, outs)
+        && wr.to_be_write.modifies@ == states.last()
+        && fb < ms.len() && too_large(outs[fb]) implies states[fb + 1].len() > states[fb].len() by {
+        assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, ms[fb].spec_key().0@, ms[fb], c.start_ts, c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts,
+            c.ctx.txn_source, c.for_update_ts, sec_at(c.secondary_keys, c.primary@, ms, fb, fb), states[fb], states[fb + 1], outs[fb]));
+    }
 }
 
 /// [T4d-4b] No protected rollback at or above an async record's minimum, for every async record a pessimistic async chain

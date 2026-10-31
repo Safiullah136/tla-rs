@@ -37,7 +37,7 @@ pub(crate) fn check_data_constraint<S: Snapshot>(
         write_commit_ts.0 > 0, // a found version's position (`view_ok`)
     ensures
         rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
-        r is Err ==> crate::ports::tikv::storage::mvcc::not_shrink(r->Err_0), // [T4c-H3f]
+        r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR]
 {
     // Here we assume `write` is the latest version of the key. So it should not
     // contain a GC fence ts. Otherwise, it must be an already-deleted version.

@@ -299,19 +299,25 @@ pub broadcast proof fn axiom_error_from_inner(e: ErrorInner)
 /// shared-lock record), so the command's shared-lock arm is dead.
 pub open spec fn not_shrink(e: Error) -> bool { !((*e.0) is NotInShrinkMode) }
 
+/// [F-WR] An error of neither kind a caller dispatches on: not the shared-lock refusal (`not_shrink`) and not the async
+/// fallback's `CommitTsTooLarge` (which only `write_lock` raises, after it put the record). What a read, a codec, the
+/// concurrency manager and the prewrite's early checks return, so a prewrite's `CommitTsTooLarge` is always the fallback's.
+pub open spec fn ordinary_err(e: Error) -> bool { not_shrink(e) && !((*e.0) is CommitTsTooLarge) }
+
 /// [T4c-H3f] The conversions from the other crates' errors (the `From` impls below: `Kv`, `Codec`, a txn_types error's
-/// `Io` / `Codec` / own variant, the shim codec's `box_err!` `Other`) never yield the shared-lock refusal. One admitted
-/// fact per source type, as `axiom_error_from_inner` is for `ErrorInner` itself.
+/// `Io` / `Codec` / own variant, the shim codec's `box_err!` `Other`) never yield the shared-lock refusal; [F-WR] nor
+/// `CommitTsTooLarge` (`ordinary_err`). One admitted fact per source type, as `axiom_error_from_inner` is for `ErrorInner`
+/// itself.
 pub broadcast proof fn axiom_error_from_kv(e: crate::ports::tikv::storage::kv::Error)
-    ensures not_shrink(#[trigger] error_from::<crate::ports::tikv::storage::kv::Error>(e)),
+    ensures ordinary_err(#[trigger] error_from::<crate::ports::tikv::storage::kv::Error>(e)),
 { admit(); }
 
 pub broadcast proof fn axiom_error_from_codec(e: crate::ports::tikv::shims::tikv_util::codec::Error)
-    ensures not_shrink(#[trigger] error_from::<crate::ports::tikv::shims::tikv_util::codec::Error>(e)),
+    ensures ordinary_err(#[trigger] error_from::<crate::ports::tikv::shims::tikv_util::codec::Error>(e)),
 { admit(); }
 
 pub broadcast proof fn axiom_error_from_txn_types(e: crate::ports::tikv::txn_types::Error)
-    ensures not_shrink(#[trigger] error_from::<crate::ports::tikv::txn_types::Error>(e)),
+    ensures ordinary_err(#[trigger] error_from::<crate::ports::tikv::txn_types::Error>(e)),
 { admit(); }
 
 pub broadcast group group_error_not_shrink {

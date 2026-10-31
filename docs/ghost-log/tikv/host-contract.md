@@ -124,39 +124,48 @@ a commit record at it is TiKV's overlapped write, which the node-log guard admit
 pessimistic lock-wait queues are the gate's empty shim (`LockWaitQueues::new_for_port`), so the scheduler's finish
 asks nothing of a prewrite's new locks.
 
-### 3.u [T3b-6c-2] The async prewrite in the concurrent host: two premises
+### 3.u [T3b-6c-2] The async prewrite in the concurrent host: two premises (the first discharged, F-WR)
 
 **The fallback's record.** The port's `prewrite` action ensures of every error that nothing was written, or that
 the fallback's classic record was (`prewrite_step`'s `Err` clause). Its `write_lock` puts the classic record before
 returning `CommitTsTooLarge` (its postcondition: `too_large(r) ==> lock_batch(..)`), and no other path of the action
-yields that error; but the action's early error paths — `load_lock`, `check_lock`, `check_for_newer_version`, the
-codec's `to_raw`, `update_max_ts_prewrite`: nine `?` sites — leave their error kinds unconstrained, so the stronger
-clause (the fallback error only with the record written) is not carried through `prewrite`'s contract. The effect's
+yields that error. Until F-WR the action's early error paths — `load_lock`, `check_lock`, `check_for_newer_version`, the
+codec's `to_raw`, `update_max_ts_prewrite`: nine `?` sites — left their error kinds unconstrained, so the stronger
+clause (the fallback error only with the record written) was not carried through `prewrite`'s contract. The effect's
 async arm needs it of the chain's fallback step: the fallback's record is the witness the classic steps after it
-refer to (`fb_witness`). Stated once, `premise_fallback_wrote` (`surface/effects.rs`, a trusted proof function),
-called by both hosts' effects; witnessed at runtime by harness scenario AG (a request whose `max_commit_ts` is below
-its minimum falls back, and its lock lands classic). The discharge: `r is Err ==> !too_large(r)` on those paths
-(axioms on the foreign error conversions, `ensures` on the reader's functions), then the clause on `prewrite`.
-[1PC-4b] The one-phase request needs the same of its chain (`premise_1pc_fallback_wrote`, `onepc_fb_wrote`): the
+refer to (`fb_witness`). It was stated once as a trusted proof function, `premise_fallback_wrote`, called by both hosts'
+effects; witnessed at runtime by harness scenario AG (a request whose `max_commit_ts` is below its minimum falls back,
+and its lock lands classic).
+**[F-WR] Discharged, 2026-10-31.** `mvcc::ordinary_err(e)`: neither `NotInShrinkMode` nor `CommitTsTooLarge`. The three
+admitted conversion facts (`axiom_error_from_kv` / `_codec` / `_txn_types`, already there for `NotInShrinkMode`) now
+state `ordinary_err`, as do the reader's thirteen error clauses, `next_last_change_info`, the prewrite's trusted helpers
+(`update_max_ts_prewrite`, `box_error`, `other_error`, `lock_info`, `write_conflict_error`: each builds one fixed kind) and
+the verified checks (`from_mutation`, `check_lock`, `check_for_newer_version`, `amend_pessimistic_lock`). The four step
+specs' `Err` clause then reads `(new == old && !too_large(r)) || (too_large(r) && <the record written>)`, and the four
+statements follow from the chains alone: `lemma_fallback_wrote`, `lemma_1pc_fallback_wrote` (`surface/effects.rs`),
+`lemma_pess_fallback_wrote` (`surface/pess_async.rs`), `lemma_pess_1pc_fallback_wrote` (`surface/onepc_pess_host.rs`), proof
+functions with the premises' statements (trusted manifest 332 -> 328). The trust left is per conversion or helper, each a
+one-line body that builds a fixed error kind.
+[1PC-4b] The one-phase request needs the same of its chain (`lemma_1pc_fallback_wrote`, `onepc_fb_wrote`): the
 fallback step that reports `CommitTsTooLarge` wrote its classic record (the witness of the raised secondaries'
 `fallen_back` is the primary, whose record is then classic), and no step after it reports that error — after the
-fallback the request is two-phase and `write_lock` computes no minimum. The discharge is the async one's.
-[T4d-4b] A pessimistic transaction's async request needs the same of its chain (`premise_pess_fallback_wrote`,
+fallback the request is two-phase and `write_lock` computes no minimum.
+[T4d-4b] A pessimistic transaction's async request needs the same of its chain (`lemma_pess_fallback_wrote`,
 `pess_fallback_wrote`, `surface/pess_async.rs`): the pessimistic branch of `write_lock` puts the two-phase record before
 returning `CommitTsTooLarge`. It needs one more: the manager's fence over the protected rollbacks (the row of
 `Engine::rb_fenced` in §3's table) for every async record the chain wrote, those before a fallback included — the command
 drops their key guards on the fallback, so `rb_fenced`, read off a guard, does not reach them; the effect writes them all.
 Stated of every chain the certificate exhibits (`premise_pess_async_rb`, `pess_async_rb`); TiKV's argument is the
 guarded one's (the record's minimum is above the `max_ts` it read, a protected rollback's writer pushes `max_ts` first,
-the latches keep the key's records from the snapshot to the effect). Both hosts' effects call the two premises; the
+the latches keep the key's records from the snapshot to the effect). Both hosts' effects call the lemma and the premise; the
 sequential driver (`drive_prewrite_pess_async`) ends its run at a fallback instead, writing nothing.
 [T4d-5e] A pessimistic transaction's one-phase request needs three (`surface/onepc_pess_host.rs`): the fallback's record and
-no later `CommitTsTooLarge` (`premise_pess_1pc_fallback_wrote`, as `premise_1pc_fallback_wrote`); the manager's fact over the
+no later `CommitTsTooLarge` (`lemma_pess_1pc_fallback_wrote`, as `lemma_1pc_fallback_wrote`; a premise until F-WR); the manager's fact over the
 protected rollbacks at each step's reported minimum (`premise_pess_1pc_rb`, as `premise_pess_async_rb`); and no rollback
 record at the one-phase commit timestamp on a converted key (`premise_pess_1pc_fresh`). The last is TiKV's own claim — its
 comment on `handle_1pc_locks`: "Transactions committed with 1PC should be impossible to overwrite rollback records" — which
 the optimistic prewrite secures by its newer-version check and the pessimistic one skips for a key it holds (candidate P-4,
-pessimistic.md §5.7). Both hosts' effects call the three.
+pessimistic.md §5.7). Both hosts' effects call the three (the first a lemma since F-WR).
 
 **No live command of an async prewrite's transaction.** The resolvers' evidence for a rollback at a transaction's
 primary (`resolver_abort_evidence_keys`, `resolve_evidence_at`: `begun`, and a fence if the transaction's own async
