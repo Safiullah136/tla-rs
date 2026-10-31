@@ -4,7 +4,7 @@
 # later, entry-less request, so a ReadIndex read is answered without any acknowledgement of an RPC sent after it.
 # Copies the pinned tree to a scratch directory, gives the test router a pipelined `stream_append` (the gRPC example's
 # shape; f_o3_pipelined_router.patch, test-side only) and the test, runs the witness N times, then the same run on the
-# fixed `drain_acked` (f_o3_fix.patch: one response acknowledges one request), where the read must wait and time out.
+# fixed `drain_acked` (f_o3_fix.patch: a response answers the oldest unanswered request), where the read must wait and time out.
 # Usage: scripts/bench/openraft/witness/run_f_o3.sh [WORK_DIR] [N]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"

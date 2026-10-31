@@ -1,4 +1,4 @@
-# replication: a stream can pair an old term's entries with a later term's commit; the follower applies an overwritten entry
+# replication: a stale stream sends a later term's commit with old entries; a follower applies an overwritten entry
 
 `next_request` checks that the stream's leader is still current. It then reads `leader_commit` from
 `committed_rx`, which holds the node's latest commit from *any* term it led. If the worker is descheduled
@@ -368,24 +368,28 @@ The window is two adjacent reads with no `.await` between them. It opens only wh
 descheduled there for as long as two elections take, as can happen on a multi-threaded runtime under load. The test
 forces the pause and says nothing about how often this happens in production.
 
-The same request can also reach a node that leads at a term between the two and has not heard of the later one.
-That case is worse. The vote check refuses the request, but `update_committed` still raises the node's cluster
-commit to the carried value. `min(last, c)` in log-id order is then the node's own last log id, so the node
-commits its whole log, including entries that no quorum holds. We found this by reading the code and have not
-reproduced it.
+**Fix.** Read the commit before the leader check. The core publishes a new leader's accepted io before any
+commit of that leader, and a watch channel's value only grows.
+- `io_broadcast.accepted` is raised when the vote is saved
+  ([`run_save_vote`](https://github.com/databendlabs/openraft/blob/1aa68b016a90787a9675adfaaeb236af7d5b5760/openraft/src/core/raft_core.rs#L2480)) and before each append is submitted
+  ([`run_append_entries`](https://github.com/databendlabs/openraft/blob/1aa68b016a90787a9675adfaaeb236af7d5b5760/openraft/src/core/raft_core.rs#L2451)).
+- The engine emits `ReplicateCommitted` only for a log id of the current leader that a quorum has accepted
+  ([`try_commit_quorum_accepted`](https://github.com/databendlabs/openraft/blob/1aa68b016a90787a9675adfaaeb236af7d5b5760/openraft/src/engine/handler/replication_handler/mod.rs#L227-L250)). The leader appended that
+  entry, and so raised `accepted`, before replicating it.
+- The core then raises `io_broadcast.committed` ([`raft_core.rs`](https://github.com/databendlabs/openraft/blob/1aa68b016a90787a9675adfaaeb236af7d5b5760/openraft/src/core/raft_core.rs#L2773-L2774)). The stream reads
+  the two in [`next_request`](https://github.com/databendlabs/openraft/blob/1aa68b016a90787a9675adfaaeb236af7d5b5760/openraft/src/replication/stream_state.rs#L85-L98).
 
-**Fix (verified).** Read the commit before the leader check. The core publishes a new leader's accepted io
-before any commit of that leader, and a watch channel's value only grows. So if the commit read before the check
-was published by a later leader, the accepted io that the check reads is that leader's too. The check then fails
-and the request is dropped. A commit that an earlier leadership of this node published lies within the current
-leader's commit, as it does today.
+So if the commit read before the check was published by a later leader, the check reads that leader's accepted
+io, fails, and drops the request. A commit published by an earlier leadership of this node is still sent, as
+today, since the current leader's commit covers it.
 
-We made the same change in our Verus port of `next_request` and removed the assumption that had excluded this
-case. The verifier now proves that the commit a request carries is one the leader of the request's vote has
-shared. With the two reads in the current order, it cannot prove this. On main 1aa68b0 with the patch,
-`make verify` passes, with openraft's 672 library tests, and so do the `replication`, `client_api` and `append_entries` suites. With the
-patch on top of the pause, the paused request carries `T1-N0.8`, the commit read before the check, and F applies
-only up to 8.
+**Formally verified fix.** We implemented the repair in our Verus port, and Verus now proves that the
+commit a request carries is one the leader of the request's vote has shared. The proof takes the core's
+publishing order above, accepted io before commit, as a stated assumption about code outside the verified
+region. With the two reads in the current order, the verifier rejects the same property. The corresponding
+upstream patch passes `make verify`, which runs openraft's 672 library tests, and the `replication`,
+`client_api` and `append_entries` suites. It also eliminates the reproduced failure: on top of the pause, the
+request carries `T1-N0.8`, the commit read before the check, and F applies only up to 8.
 
 <details><summary>Patch against main 1aa68b0</summary>
 

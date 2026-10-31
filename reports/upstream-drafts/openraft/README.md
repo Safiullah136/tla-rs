@@ -7,8 +7,13 @@ copy the proof works against is `49488dd5` (2026-10-04).
 
 Both fixes are verified (branch `openraft-fix`, `docs/ghost-log/openraft/fixes.md`): each patch is the same change
 as the one made in the Verus port, where the verifier proves the property the finding broke and rejects upstream's
-code against the same contract. On `main` 1aa68b0 with both patches, upstream's `make verify` passes and so do the
-`replication`, `client_api` and `append_entries` integration suites.
+code against the same contract. F-O3's first fix (e1e00652) was wrong: it still dropped covered requests whose
+responses had not arrived (fixes.md §2). It is replaced by per-response attribution, proved across calls.
+
+To re-run before posting, on `main` 1aa68b0 with both current patches: upstream's `make verify`, the
+`replication`, `client_api` and `append_entries` integration suites, and the F-O3 witness with `F_O3_FIXED=1`
+(`scripts/bench/openraft/witness/upstream/run_upstream.sh f_o3 <src>`). All passed with the first F-O3 fix; with the
+current one only the `inflight_append` unit tests (9) have been run.
 
 | File | Finding | Priority |
 |---|---|---|

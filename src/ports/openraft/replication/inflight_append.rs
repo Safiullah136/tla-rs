@@ -25,17 +25,22 @@ pub(crate) struct InflightAppend
 
     /// The last log id included in this request.
     pub(crate) last_log_id: Option<LogIdOf>,
+
+    /// [fix, F-O3] Whether the response to this request has arrived. A stream returns one response per
+    /// request, in request order, so a response answers the oldest unanswered request.
+    pub(crate) answered: bool,
 }
 
 impl InflightAppend
 {
     pub(crate) fn new(prev_log_id: Option<LogIdOf>, last_log_id: Option<LogIdOf>) -> (r: Self)
-        ensures r.prev_log_id == prev_log_id, r.last_log_id == last_log_id,
+        ensures r.prev_log_id == prev_log_id, r.last_log_id == last_log_id, !r.answered,
     {
         Self {
             sending_time: crate::ports::openraft::shims::verus_glue::now(),   // [T11]
             prev_log_id,
             last_log_id,
+            answered: false,   // [fix, F-O3]
         }
     }
 }

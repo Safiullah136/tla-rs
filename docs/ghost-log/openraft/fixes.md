@@ -13,7 +13,7 @@ Both unreported findings are fixed in the port, and the verifier proves the prop
 | Finding | What was assumed or flagged before | Now |
 |---|---|---|
 | F-O1 (the stream's commit from a later term) | finding row 3: the commit a request carries is one the leader of the request's vote shares; false in F-O1's run | **proved**: finding row 3 deleted; `next_request` ensures `stream_commit_ok` from the reads in the fixed order (K row 60, a host fact about the order the core publishes in) |
-| F-O3 (an acknowledgement credited with a later request's sending time) | K row 49 (the credited time is that of the RPC the follower answered), false for a pipelined stream | **proved for the crediting**: `drain_acked_queue` is in the verified region with a functional contract, and `lemma_credits_answered` proves that under the transport's in-order answers the credited time is the answered request's; K row 49 keeps only what the replication task and the transport do |
+| F-O3 (an acknowledgement credited with a later request's sending time) | K row 49 (the credited time is that of the RPC the follower answered), false for a pipelined stream | **proved across calls**: `push_queue` and `drain_acked_queue` keep `queue_ok`, the queue's correspondence with the stream's sent requests and the responses received, and the k-th response credits the k-th request; K row 49 keeps only what the replication task and the transport do. The first fix (e1e00652) was wrong and is replaced (§2) |
 
 Negative controls: with upstream's code at the same site and the same contract, the verifier rejects both (§3).
 Upstream checks on `main` 1aa68b0 with both patches: §4.
@@ -65,36 +65,68 @@ the check sees vote 3 and drops the request.
 
 ### F-O3: credit the answered request
 
-**Code** (new port files `replication/inflight_append.rs`, `replication/inflight_append_queue.rs`; upstream patch
-`scripts/bench/openraft/witness/f_o3_fix.patch`). In `InflightAppendQueue::drain_acked`, a covered request whose
-`last_log_id` equals the previous covered request's does not replace the credited sending time: two added lines and
-one variable (`last_end`). Every request the answer covers is still removed. The answer to a request ending at
-`x`, with an entry-less request ending at `x` queued behind it (the request a commit advance sends), credits the
-first request's time, not the entry-less one's.
+**The first fix was wrong (review, 2026-10-31).** e1e00652 kept upstream's rule of dropping every request the
+acknowledgement covers, and only stopped a covered request that ends at the same log id as an earlier one from
+replacing the credited time. That still drops requests whose own responses have not arrived. Counterexample:
+1. R1 and R2 both end at 10, sent at t1 and t2.
+2. R1's response credits t1 and drops R2 as well.
+3. R3, also ending at 10, is sent at t3.
+4. R2's response then finds only R3 and credits t3.
 
-The ported queue: the struct (`Arc<Mutex<VecDeque<..>>>`) is host state (`external_body`); `drain_acked` takes the
-lock and calls `drain_acked_queue`, whose body is the fixed body of `drain_acked` (the `while let` written as a
-`loop` with a `match`, T3) and which is verified; `push` and `drain_conflicted` are upstream's, outside the region.
+The responses arrive in order, and the contract is still broken. The proof had the matching gap:
+`lemma_credits_answered` assumed that a response answers the queue's front. Once the fixed code dropped R2, it no
+longer maintained that relation across calls.
+
+**Code** (port files `replication/inflight_append.rs`, `replication/inflight_append_queue.rs`; upstream patches
+`scripts/bench/openraft/witness/upstream/f_o3_fix.patch` for main 1aa68b0, `witness/f_o3_fix.patch` for the pin, the
+same change without main's `is_empty`).
+- A request records whether its response has arrived (`InflightAppend::answered`, false when pushed).
+- `drain_acked` marks the oldest unanswered request answered. With one response per request, in request order, that
+  is the request the response answers.
+- It returns that request's sending time if the response acknowledges any of it, that is, covers it or reaches into
+  its range. This is upstream's condition.
+- It then drops the *answered* requests at the front that `matching` covers. A covered request whose response has
+  not arrived stays queued, so its own response is credited to it.
+- Upstream's partial-success rule is kept: an answered request that `matching` reaches into but does not cover stays
+  until its last log id is acknowledged.
+
+The ported queue:
+- The struct (`Arc<Mutex<VecDeque<..>>>`) is host state (`external_body`).
+- `push` and `drain_acked` take the lock and call `push_queue` and `drain_acked_queue`, which are verified.
+- `iter_mut().find(..)` is written as an index loop, and the update in place as `remove` then `insert` (T3: vstd has
+  no `&mut` through `VecDeque` indexing).
+- `drain_conflicted` is upstream's, outside the region; the stream ends after a conflict.
 
 **Proof.**
-- `drain_acked_queue` ensures the queue after the call is the input without its covered run (`acked_prefix`), and the
-  result is `credited(q, matching)`: the partially covered next request's time if the answer reaches into it, else
-  the time of the earliest covered request ending at the run's last log id (`earliest_end`), else none.
-- `lemma_credits_answered`: for a stream's queue (`consecutive`: ranges in sending order, non-reversed, each
-  starting where the previous ended) and an answer that is the front request's (a success carries its last log id,
-  a partial success a position strictly inside its range), `credited` is the front request's sending time.
-- K row 49 is narrowed to what is outside the region: the transport returns one answer per request, in request
-  order (`NetStreamAppend`'s documented contract; the sequential adapter trivially), the replication task pushes each
-  request when it sends it and passes `drain_acked`'s result as `HeartbeatProgress`'s time, the target is another
-  node of the universe, and the read context is that of the last read queued before the time. Under it the time is the
-  answered request's, by the lemma. Upstream's crediting broke the row in F-O3's run; the fixed one does not.
+- `queue_ok(q, sent, i0, a)`:
+  - `sent` is every request the stream has sent, in order, and `a` is the number of responses received;
+  - the queue is `sent[i0..]`;
+  - exactly the requests before `a` are marked answered, so no request whose response has not arrived has been
+    removed.
+- `lemma_queue_ok_empty`: a new stream's empty queue satisfies `queue_ok`.
+- `push_queue` keeps `queue_ok`, with the request appended to `sent`.
+- `drain_acked_queue`, for `a < sent.len()`: the result is `sent[a]`'s sending time when the response acknowledges
+  `sent[a]` (otherwise none), and `queue_ok` holds with `a + 1`. By induction over the stream's calls, the k-th
+  response credits the k-th request, never a later one.
+- K row 49 is narrowed to what is outside the region:
+  - The transport returns one response per request, in request order. `NetStreamAppend` says "the output stream must
+    return responses in the same order as the input requests"; `Raft::stream_append` answers each request through
+    its own oneshot, in order; the sequential adapter does so trivially.
+  - The replication task pushes each request when it sends it, calls `drain_acked` once per successful response, and
+    passes its result as `HeartbeatProgress`'s time. It calls `drain_conflicted` only on a conflict, after which the
+    stream ends.
+  - The target is another node of the universe, and the read context is that of the last read queued before the
+    time.
+  - The ghost stream (`sent`, `i0`, `a`) is the host's.
 
-**Why upstream's other unit tests keep passing.** Several of them model a cumulative answer (a response that covers
-requests whose own answers were coalesced: `test_drain_acked_partial`, `test_drain_acked_all`,
-`test_drain_acked_cumulative_partial`). The fixed rule still credits the latest request whose range the answer
-ends or lies in, as there; only requests that end at the *same* log id as an earlier covered one are not credited.
-The one upstream test that changes, `test_drain_acked_same_last_log_id`, is F-O3's situation: two requests ending at
-10, the answer at 10; upstream's test expected the later one's time.
+**Upstream's unit tests.** Five of them modelled cumulative acknowledgements: a response covering several requests,
+or two responses for one request. Neither the documented contract nor `Raft::stream_append` produces those. The five
+are `test_drain_acked_inside_request`, `test_drain_acked_cumulative_partial`, `test_drain_acked_same_last_log_id`,
+`test_drain_acked_partial` and `test_drain_acked_all`.
+- The patch replaces them with one-response-per-request scenarios: `test_drain_acked_partial_success`,
+  `test_drain_acked_one_response_per_request` and `test_drain_acked_same_last_log_id`.
+- It adds `test_drain_acked_same_last_log_id_across_responses`, the counterexample above.
+- The other two, `test_push_and_drain_acked_none_matching` and `test_drain_acked_with_none_log_id`, pass unchanged.
 
 ## 3. Negative controls
 
@@ -103,22 +135,24 @@ Run on the rolling Verus (0.2026.10.18), not committed:
 | Control | Result |
 |---|---|
 | `next_request` with the reads in upstream's order (`read_accepted`, the check, then `read_committed`) and finding row 3 removed | the `stream_commit_ok` assertion fails (`stream_protocol.rs`, "assertion failed") |
-| upstream's `drain_acked` body (credit every covered request in turn), as `drain_acked_queue_upstream`, against `requires consecutive(q), matching == q[0].last_log_id; ensures r == Some(q[0].sending_time)` | the postcondition fails at both exits |
+| upstream's `drain_acked` body, as `drain_acked_queue_upstream`, against `drain_acked_queue`'s contract (`queue_ok` in and out, the result `sent[a]`'s time) | both postconditions fail |
+| the first fix's body (e1e00652), as `drain_acked_queue_prev_fix`, against the same contract | both postconditions fail |
 
 ## 4. Checks on upstream `main` 1aa68b0 with both patches
 
 | Check | Result |
 |---|---|
 | F-O1 witness (`upstream/run_upstream.sh f_o1`), fixed stream | F applies only up to 8 (the run's control outcome), as on the pin |
-| F-O3 witness (`upstream/run_upstream.sh f_o3`), fixed queue (the refined patch; also on the pin, `run_f_o3.sh`) | the ReadIndex read waits out its 5 s and fails with `QuorumNotEnough` (got: the leader alone); without the patch 3/3 answered |
-| upstream `make verify` (format check, `clippy-basic` with `-D warnings`, `cargo test --lib`; nightly-2026-03-01, upstream's pinned toolchain) | pass; openraft's 672 library tests pass, `test_drain_acked_same_last_log_id` with the patch's new expectation |
-| integration suites `replication`, `client_api`, `append_entries` | pass: 21, 42 and 13 tests (1 ignored, as on main) |
+| F-O3 unit tests, the new patch (`cargo test -p openraft --lib inflight_append`, Rust 1.99.1) | 9 passed, including the counterexample |
+| F-O3 witness (`upstream/run_upstream.sh f_o3`), fixed queue | **to re-run with the new patch** (with the first fix, the read waited out its 5 s and failed with `QuorumNotEnough`) |
+| upstream `make verify` (format check, `clippy-basic` with `-D warnings`, `cargo test --lib`; nightly-2026-03-01, upstream's pinned toolchain) | passed with the first F-O3 fix; **to re-run with the new patch** |
+| integration suites `replication`, `client_api`, `append_entries` | passed with the first F-O3 fix (21, 42, 13 tests); **to re-run with the new patch** |
 
 ## 5. Verification
 
 Modules touched (rolling Verus 0.2026.10.18): `shims::verus_glue`, `raft_state::io_state::{io_id, log_io_id}`,
 `replication::{replication_context, stream_protocol, inflight_append, inflight_append_queue}`, 0 errors, no trigger
-notes. Whole crate: 7,210 verified, 0 errors, 0 trigger notes (rolling Verus 0.2026.10.18, `verus-1018`). Gate at e1e00652 (`scripts/ci_local.sh`, `VERUS_ROLLING=verus-1018`): format, lint and drift pass; test passes on
+notes. The F-O3 redo: `replication::{inflight_append, inflight_append_queue}` 7 verified, 0 errors, no trigger notes. Whole crate: 7,210 verified, 0 errors, 0 trigger notes (rolling Verus 0.2026.10.18, `verus-1018`). Gate at e1e00652 (`scripts/ci_local.sh`, `VERUS_ROLLING=verus-1018`): format, lint and drift pass; test passes on
 its third run. The first two failed in `test_phase_38_10_4_a_shadow_compare_cli_contract`, in the transpiler's own
 integration tests: two tests build the DPOR checker at once and race on its `target/debug/deps` (missing `.rmeta` /
 `.rlib`), the known race of O10-11. The branch changes no transpiler file. The rolling job's verification is the

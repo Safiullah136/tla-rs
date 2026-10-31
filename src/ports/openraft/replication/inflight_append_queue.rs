@@ -1,9 +1,10 @@
 //! Port of openraft `openraft/src/replication/inflight_append_queue.rs` (pinned: third_party/openraft.lock), brought
 //! into the tier by the F-O3 fix (branch `openraft-fix`). The queue itself (`Arc<Mutex<VecDeque<..>>>`) is host
-//! state; what is verified is the computation one answer performs on the queue, `drain_acked_queue`, which the
-//! `drain_acked` method applies under the lock. `drain_acked` is the fixed function (upstream credits the sending
-//! time of the last request the acknowledgement covers; here, only the answered front request's); `push` and
-//! `drain_conflicted` are upstream's.
+//! state; what is verified is what `push` and a response do to the queue, `push_queue` and `drain_acked_queue`, which
+//! the methods apply under the lock. `drain_acked` is the fixed function: a response answers the oldest unanswered
+//! request (one response per request, in request order) and credits that request's sending time; upstream credited
+//! the last request the acknowledgement covered, and dropped covered requests whose own responses had not arrived.
+//! `drain_conflicted` is upstream's.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -21,8 +22,9 @@ verus! {
 /// A queue tracking in-flight AppendEntries requests for measuring replication latency.
 ///
 /// When an AppendEntries request is sent, its metadata is pushed to this queue.
-/// When a response arrives with a matching log id, all requests up to and including
-/// that log id are drained. [fix, F-O3] The sending time returned is the answered request's, the front one.
+/// [fix, F-O3] A stream returns one response per request, in request order: a response answers the
+/// oldest unanswered request, whose sending time is returned for RTT calculation and the leader's
+/// quorum-acknowledgement clock. Answered requests are drained once the matching log id covers them.
 #[verifier::external_body]
 pub(crate) struct InflightAppendQueue
 {
@@ -38,200 +40,142 @@ impl Clone for InflightAppendQueue
     }
 }
 
-/// [fix, F-O3] How many requests from the front an acknowledgement of `matching` covers: the leading run whose
-/// `last_log_id` is at or below `matching`.
-pub(crate) open spec fn acked_prefix(q: Seq<InflightAppend>, matching: Option<LogIdOf>) -> int
-    decreases q.len(),
-{
-    if q.len() == 0 || !p_ge(matching, q[0].last_log_id) { 0int } else { 1 + acked_prefix(q.skip(1), matching) }
+/// [fix, F-O3] Two queue records describe the same request (the `answered` mark aside).
+pub(crate) open spec fn same_request(x: InflightAppend, y: InflightAppend) -> bool {
+    x.sending_time == y.sending_time && x.prev_log_id == y.prev_log_id && x.last_log_id == y.last_log_id
 }
 
-/// `acked_prefix` is the length of the covered run: every request before it is covered, the one at it (if any) is not.
-pub(crate) proof fn lemma_acked_prefix(q: Seq<InflightAppend>, matching: Option<LogIdOf>, k: int)
-    requires
-        0 <= k <= q.len(),
-        forall|i: int| 0 <= i < k ==> p_ge(matching, #[trigger] q[i].last_log_id),
-        k < q.len() ==> !p_ge(matching, q[k].last_log_id),
-    ensures acked_prefix(q, matching) == k,
-    decreases k,
+/// [fix, F-O3] The queue against its stream, across calls. `sent` is every request the stream has sent, in sending
+/// order, and `a` the number of responses received; the transport returns one response per request, in request order
+/// (`NetStreamAppend`), so the responses received answered `sent[0..a]` and the next one answers `sent[a]`. The queue
+/// holds the sent requests from `i0` on, and exactly those before `a` are marked answered: no request whose response
+/// has not arrived has been removed.
+pub(crate) open spec fn queue_ok(q: Seq<InflightAppend>, sent: Seq<InflightAppend>, i0: int, a: int) -> bool {
+    &&& 0 <= i0 <= a <= sent.len()
+    &&& q.len() == sent.len() - i0
+    &&& forall|j: int| 0 <= j < q.len() ==> same_request(#[trigger] q[j], sent[i0 + j]) && q[j].answered == (i0 + j < a)
+}
+
+/// [fix, F-O3] A successful response acknowledges some of request `r`: it covers it, or reaches into its range.
+pub(crate) open spec fn acknowledges(r: InflightAppend, matching: Option<LogIdOf>) -> bool {
+    p_ge(matching, r.last_log_id) || p_gt(matching, r.prev_log_id)
+}
+
+/// A new stream's queue is empty: nothing sent, nothing answered.
+pub(crate) proof fn lemma_queue_ok_empty()
+    ensures queue_ok(Seq::<InflightAppend>::empty(), Seq::<InflightAppend>::empty(), 0, 0),
 {
-    if k == 0 {
-    } else {
-        assert(p_ge(matching, q[0].last_log_id));
-        let q1 = q.skip(1);
-        assert forall|i: int| 0 <= i < k - 1 implies p_ge(matching, #[trigger] q1[i].last_log_id) by { assert(q1[i] == q[i + 1]); }
-        if k - 1 < q1.len() { assert(q1[k - 1] == q[k]); }
-        lemma_acked_prefix(q1, matching, k - 1);
+}
+
+/// [fix, F-O3] Sending a request appends it to the queue, unanswered. Keeps `queue_ok` with the request sent.
+pub(crate) fn push_queue(q: &mut VecDeque<InflightAppend>, req: InflightAppend,
+    Ghost(sent): Ghost<Seq<InflightAppend>>, Ghost(i0): Ghost<int>, Ghost(a): Ghost<int>)
+    requires queue_ok(old(q)@, sent, i0, a), !req.answered,
+    ensures queue_ok(q@, sent.push(req), i0, a),
+{
+    q.push_back(req);
+    proof {
+        let s2 = sent.push(req);
+        assert forall|j: int| 0 <= j < q@.len() implies same_request(#[trigger] q@[j], s2[i0 + j])
+            && q@[j].answered == (i0 + j < a) by {
+            if j < old(q)@.len() { assert(q@[j] == old(q)@[j]); assert(s2[i0 + j] == sent[i0 + j]); }
+            else { assert(q@[j] == req); assert(s2[i0 + j] == req); }
+        }
     }
 }
 
-/// [fix, F-O3] Among the first `n >= 1` requests, the earliest one whose `last_log_id` is the greatest so far: a later
-/// request ending at the same log id does not replace it.
-pub(crate) open spec fn earliest_end(q: Seq<InflightAppend>, n: int) -> int
-    decreases n,
-{
-    if n <= 1 { 0int } else {
-        let j = earliest_end(q, n - 1);
-        if p_gt(q[n - 1].last_log_id, q[j].last_log_id) { n - 1 } else { j }
-    }
-}
-
-/// [fix, F-O3] The sending time an acknowledgement of `matching` credits: a request the answer reaches into without
-/// covering (a partial success) is the answered one; otherwise the earliest covered request ending at the covered
-/// run's last log id.
-pub(crate) open spec fn credited(q: Seq<InflightAppend>, matching: Option<LogIdOf>) -> Option<InstantOf> {
-    let k = acked_prefix(q, matching);
-    if k < q.len() && p_gt(matching, q[k].prev_log_id) { Some(q[k].sending_time) }
-    else if k > 0 { Some(q[earliest_end(q, k)].sending_time) }
-    else { None }
-}
-
-/// [fix, F-O3] What one answer does to the queue, verified (the body of `drain_acked`, under its lock). The answer
-/// covers the leading run of requests whose range ends at or below `matching` (the follower holds their entries):
-/// those are dropped. The credited sending time is the answered request's: the earliest covered request that ends at
-/// the run's last log id, or the request the answer reaches into. A later request the run also covers and that ends
-/// at the same log id (an entry-less request sent after a commit) is dropped but not credited: the follower has not
-/// answered it. Upstream credited the last request popped, which let a ReadIndex read be answered by an answer to an
-/// RPC sent before the read (F-O3, findings.md).
-pub(crate) fn drain_acked_queue(q: &mut VecDeque<InflightAppend>, matching: &Option<LogIdOf>) -> (r: Option<InstantOf>)
+/// [fix, F-O3] What a successful response does to the queue, verified (the body of `drain_acked`, under its lock).
+/// The response answers request `a`, the oldest unanswered one: it is marked answered, and its sending time is
+/// credited when the response acknowledges any of it. Then the answered requests at the front that `matching` covers
+/// are dropped; a covered request whose own response has not arrived stays, so that its response is credited to it.
+/// Across calls `queue_ok` holds with one more response, so the k-th response credits the k-th request, never a later
+/// one. Upstream credited the last request the acknowledgement covered and dropped every covered request (F-O3,
+/// findings.md); the first fix (credit the earliest covered request ending at the run's end) still dropped covered
+/// requests not yet answered, so a later response could be credited to a request sent after its own.
+pub(crate) fn drain_acked_queue(q: &mut VecDeque<InflightAppend>, matching: &Option<LogIdOf>,
+    Ghost(sent): Ghost<Seq<InflightAppend>>, Ghost(i0): Ghost<int>, Ghost(a): Ghost<int>) -> (r: Option<InstantOf>)
+    requires queue_ok(old(q)@, sent, i0, a),
     ensures
-        q@ == old(q)@.skip(acked_prefix(old(q)@, *matching)),
-        r == credited(old(q)@, *matching),
+        a < sent.len() ==> r == (if acknowledges(sent[a], *matching) { Some(sent[a].sending_time) } else { None }),
+        a < sent.len() ==> queue_ok(q@, sent, i0 + (old(q)@.len() - q@.len()), a + 1),
+        a == sent.len() ==> r is None && queue_ok(q@, sent, i0 + (old(q)@.len() - q@.len()), a),
 {
     proof { crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id(); }
     let ghost q0 = q@;
     let n = q.len();
-    let mut last: Option<InstantOf> = None;
-    let mut last_end: Option<LogIdOf> = None;
-    let mut k: usize = 0;
+    // [port, T3] `q.iter_mut().find(|req| !req.answered)` as an index loop: the answered requests are a prefix
+    let mut i: usize = 0;
+    while i < n && q[i].answered
+        invariant
+            q@ == q0, q0 == old(q)@, n == q0.len(), 0 <= i <= n, queue_ok(q0, sent, i0, a),
+            forall|j: int| 0 <= j < i ==> (#[trigger] q0[j]).answered,
+        decreases n - i,
+    {
+        i = i + 1;
+    }
+    proof {
+        if a < sent.len() {
+            // the oldest unanswered request is at `a - i0`: every request before it is answered, it is not
+            let k = a - i0;
+            assert(0 <= k < q0.len());
+            assert(!q0[k].answered);
+            if (i as int) > k { assert(q0[k].answered); }
+            if (i as int) < k { assert(q0[i as int].answered); }
+            assert(i as int == k);
+        } else {
+            // every request in the queue is answered
+            if i < n { assert(q0[i as int].answered); }
+            assert(i == n);
+        }
+    }
+    // [port, T3] the update in place through `remove` and `insert` (same queue as upstream's `&mut` through `find`)
+    let answered = if i < n {
+        let mut req = match q.remove(i) { Some(req) => req, None => { return None; } };
+        req.answered = true;
+        let acknowledged = *matching >= req.last_log_id || *matching > req.prev_log_id;
+        let t = req.sending_time;
+        q.insert(i, req);
+        if acknowledged { Some(t) } else { None }
+    } else {
+        None
+    };
+    let ghost q1 = q@;
+    let ghost a1: int = if a < sent.len() { a + 1 } else { a };
+    proof {
+        assert(q1.len() == q0.len());
+        assert forall|j: int| 0 <= j < q1.len() implies same_request(#[trigger] q1[j], sent[i0 + j])
+            && q1[j].answered == (i0 + j < a1) by {
+            if i < n && j == i as int { assert(same_request(q0[j], sent[i0 + j])); } else { assert(q1[j] == q0[j]); }
+        }
+        assert(queue_ok(q1, sent, i0, a1));
+    }
+    // drop the answered requests at the front that `matching` covers
     loop
         invariant
-            q0 == old(q)@, k <= n, n == q0.len(),
+            queue_ok(q@, sent, i0 + (q1.len() - q@.len()), a1), q@.len() <= q1.len(), q1.len() == old(q)@.len(),
             <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
-            q@ == q0.skip(k as int),
-            forall|i: int| 0 <= i < k ==> p_ge(*matching, #[trigger] q0[i].last_log_id),
-            k == 0 ==> last is None,
-            k > 0 ==> last == Some(q0[earliest_end(q0, k as int)].sending_time) && last_end == q0[earliest_end(q0, k as int)].last_log_id,
-        decreases n - k,
+        decreases q@.len(),
     {
-        let (covered, partial) = match q.front() {
-            Some(first) => (*matching >= first.last_log_id, *matching > first.prev_log_id),
-            None => {
-                proof { lemma_acked_prefix(q0, *matching, k as int); }
-                return last;
-            }
+        let drop = match q.front() {
+            Some(first) => first.answered && *matching >= first.last_log_id,
+            None => false,
         };
-        proof { assert(q@[0] == q0[k as int]); }
-        if !covered {
-            proof { lemma_acked_prefix(q0, *matching, k as int); }
-            if partial {
-                // the answer reaches into this request: it is the answered one
-                let first_time = match q.front() { Some(first) => first.sending_time, None => { return last; } };
-                return Some(first_time);
-            }
-            return last;
+        if !drop {
+            break;
         }
-        // A later request ending at the same log id (an entry-less request after a commit) is covered by this
-        // answer but was not answered by it: keep the earlier sending time.
-        let (end, time) = match q.front() { Some(first) => (first.last_log_id, first.sending_time), None => { return last; } };
-        if last.is_none() || end > last_end {
-            last = Some(time);
-            last_end = end;
-        }
+        let ghost qb = q@;
+        let ghost ib = i0 + (q1.len() - q@.len());
         q.pop_front();
-        k = k + 1;
-        proof { assert(q@ =~= q0.skip(k as int)); }
-    }
-}
-
-/// [fix, F-O3] A stream's in-flight queue: its requests in sending order, each range non-reversed and starting where
-/// the previous one ended (`get_log_id_range` builds `[prev, last]` from the payload's `prev`, which `update_sent`
-/// advances to the sent `last`).
-pub(crate) open spec fn consecutive(q: Seq<InflightAppend>) -> bool {
-    &&& forall|i: int| 0 <= i < q.len() ==> p_ge(#[trigger] q[i].last_log_id, q[i].prev_log_id)
-    &&& forall|i: int| 0 < i < q.len() ==> #[trigger] q[i].prev_log_id == q[i - 1].last_log_id
-}
-
-/// In a stream's queue every request ends at or after the front's end.
-pub(crate) proof fn lemma_ends_grow(q: Seq<InflightAppend>, i: int)
-    requires
-        crate::ports::openraft::shims::verus_glue::total_order::<Option<LogIdOf>>(),
-        consecutive(q), 0 <= i < q.len(),
-    ensures p_ge(q[i].last_log_id, q[0].last_log_id),
-    decreases i,
-{
-    crate::ports::openraft::coupling::quorum::lemma_order(q[i].last_log_id, q[i].last_log_id, q[i].last_log_id);
-    if i > 0 {
-        lemma_ends_grow(q, i - 1);
-        assert(p_ge(q[i].last_log_id, q[i].prev_log_id));
-        crate::ports::openraft::coupling::quorum::lemma_order(q[i].last_log_id, q[i - 1].last_log_id, q[0].last_log_id);
-    }
-}
-
-/// [fix, F-O3] Under the stream's transport contract, one answer per request in request order (`NetStreamAppend`), an
-/// answer is the front request's: a success carries its last log id, a partial success a position inside its range.
-/// For such an answer the credited time is the front request's sending time, never a later request's.
-pub(crate) proof fn lemma_credits_answered(q: Seq<InflightAppend>, matching: Option<LogIdOf>)
-    requires
-        q.len() > 0,
-        consecutive(q),
-        matching == q[0].last_log_id || (p_gt(matching, q[0].prev_log_id) && !p_ge(matching, q[0].last_log_id)),
-    ensures credited(q, matching) == Some(q[0].sending_time),
-{
-    crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
-    crate::ports::openraft::coupling::quorum::lemma_order(matching, matching, matching);
-    let k = acked_prefix(q, matching);
-    lemma_acked_prefix_bounds(q, matching);
-    if matching == q[0].last_log_id {
-        // every covered request ends at or below the front's end, so none ends strictly after it
-        lemma_earliest_end_front(q, matching, k);
-        if k < q.len() {
-            // the request after the run starts where the run's last request ended, at the front's end: not inside
-            assert(k > 0);
-            lemma_ends_grow(q, k - 1);
-            assert(q[k].prev_log_id == q[k - 1].last_log_id);
-            crate::ports::openraft::coupling::quorum::lemma_order(matching, q[k - 1].last_log_id, q[k - 1].last_log_id);
-            assert(!p_gt(matching, q[k].prev_log_id));
+        proof {
+            assert(qb[0].answered);
+            assert(ib < a1);
+            assert forall|j: int| 0 <= j < q@.len() implies same_request(#[trigger] q@[j], sent[ib + 1 + j])
+                && q@[j].answered == (ib + 1 + j < a1) by {
+                assert(q@[j] == qb[j + 1]);
+            }
         }
-    } else {
-        assert(k == 0);
     }
-}
-
-/// The covered run lies inside the queue, and each request in it ends at or below `matching`.
-pub(crate) proof fn lemma_acked_prefix_bounds(q: Seq<InflightAppend>, matching: Option<LogIdOf>)
-    ensures
-        0 <= acked_prefix(q, matching) <= q.len(),
-        forall|i: int| 0 <= i < acked_prefix(q, matching) ==> p_ge(matching, #[trigger] q[i].last_log_id),
-        acked_prefix(q, matching) < q.len() ==> !p_ge(matching, q[acked_prefix(q, matching)].last_log_id),
-    decreases q.len(),
-{
-    if q.len() > 0 && p_ge(matching, q[0].last_log_id) {
-        let q1 = q.skip(1);
-        lemma_acked_prefix_bounds(q1, matching);
-        assert forall|i: int| 0 <= i < acked_prefix(q, matching) implies p_ge(matching, #[trigger] q[i].last_log_id) by {
-            if i > 0 { assert(q[i] == q1[i - 1]); }
-        }
-        if acked_prefix(q, matching) < q.len() { assert(q[acked_prefix(q, matching)] == q1[acked_prefix(q1, matching)]); }
-    }
-}
-
-/// When every covered request ends at or below the front's end, the earliest request ending at the run's end is the
-/// front.
-pub(crate) proof fn lemma_earliest_end_front(q: Seq<InflightAppend>, matching: Option<LogIdOf>, n: int)
-    requires
-        crate::ports::openraft::shims::verus_glue::total_order::<Option<LogIdOf>>(),
-        q.len() > 0, matching == q[0].last_log_id,
-        0 <= n <= q.len(),
-        forall|i: int| 0 <= i < n ==> p_ge(matching, #[trigger] q[i].last_log_id),
-    ensures n > 0 ==> earliest_end(q, n) == 0,
-    decreases n,
-{
-    if n > 1 {
-        lemma_earliest_end_front(q, matching, n - 1);
-        crate::ports::openraft::coupling::quorum::lemma_order(q[n - 1].last_log_id, q[0].last_log_id, q[0].last_log_id);
-        assert(p_ge(matching, q[n - 1].last_log_id));
-    }
+    answered
 }
 
 impl InflightAppendQueue
@@ -244,12 +188,13 @@ impl InflightAppendQueue
         }
     }
 
-    /// Host: records a new in-flight AppendEntries request (upstream's).
+    /// Records a new in-flight AppendEntries request. The computation is `push_queue`, verified; this method only
+    /// takes the lock (the ghost stream is the host's, K row 49).
     #[verifier::external_body]
     pub(crate) fn push(&self, prev_log_id: Option<LogIdOf>, last_log_id: Option<LogIdOf>) {
         let mut q = self.queue.lock().unwrap();
         let inflight = InflightAppend::new(prev_log_id, last_log_id);
-        q.push_back(inflight)
+        push_queue(&mut q, inflight, Ghost(vstd::pervasive::arbitrary()), Ghost(0), Ghost(0))
     }
 
     /// Host: removes stale requests through the first request at or containing a conflict point and returns that
@@ -281,13 +226,14 @@ impl InflightAppendQueue
         None
     }
 
-    /// [fix, F-O3] Removes all requests with `last_log_id <= matching` and returns the sending time of the answered
-    /// request, the front one, if the acknowledgement reaches into its range. The computation is `drain_acked_queue`,
-    /// verified; this method only takes the lock.
+    /// [fix, F-O3] Handles a successful response: it answers the oldest unanswered request, whose sending time is
+    /// returned if the response acknowledges any of it; then removes the answered requests with
+    /// `last_log_id <= matching`. The computation is `drain_acked_queue`, verified; this method only takes the lock
+    /// (the ghost stream is the host's, K row 49).
     #[verifier::external_body]
     pub(crate) fn drain_acked(&self, matching: &Option<LogIdOf>) -> Option<InstantOf> {
         let mut q = self.queue.lock().unwrap();
-        drain_acked_queue(&mut q, matching)
+        drain_acked_queue(&mut q, matching, Ghost(vstd::pervasive::arbitrary()), Ghost(0), Ghost(0))
     }
 }
 

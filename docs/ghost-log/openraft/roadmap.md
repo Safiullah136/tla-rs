@@ -38,7 +38,7 @@ The last whole-crate rolling run has 4,040 items verified.
 |---|---|
 | F-O2 | Witnessed on the pinned upstream (20/20), flagged first by the verifier. A restored leader reuses a lost entry's log id, and the state machines diverge |
 | F-O1 | Witnessed on the pinned upstream (20/20, one pause in the window), flagged first by the verifier (finding row 3). A replication stream can pair an old term's entries with a newer term's commit; a follower applies an overwritten entry. Fix checked (commit read before the leader check) |
-| F-O3 | Witnessed on the pinned upstream (20/20, 2026-10-31; over a pipelined stream): an acknowledgement credited with a later, entry-less request's sending time; a ReadIndex read answered with no RPC sent after it acknowledged. Fix checked (one answer acknowledges one request) |
+| F-O3 | Witnessed on the pinned upstream (20/20, 2026-10-31; over a pipelined stream): an acknowledgement credited with a later, entry-less request's sending time; a ReadIndex read answered with no RPC sent after it acknowledged. Fix: a response answers the oldest unanswered request, proved across calls (the first fix, e1e00652, was wrong; `fixes.md` §2) |
 | F-O4 | Witnessed on the pinned upstream (20/20, 2026-10-31), flagged first by the verifier (finding row 4). From a committed joint parent, `change_membership` in a later term proposes a child that does not intersect the earlier term's child, without the own-term barrier; one index is committed with two entries, two memberships are in force. Fix checked (the barrier `append_membership` takes) |
 
 The findings are reported upstream only when the line is done (user's rule); the decisions below are open.
@@ -93,7 +93,9 @@ defects. Upstream, checked 2026-10-31: F-O2 was reported by others on 2026-10-17
 still on `main` 1aa68b0 (both re-witnessed there, 20/20); their issue drafts are in
 `reports/upstream-drafts/openraft/`. Posting them is the user's decision. **Branch `openraft-fix` (2026-10-31):** both
 fixes made in the port and verified (finding row 3 deleted; the F-O3 crediting proved; negative controls reject
-upstream's code), checked on upstream `main` with upstream's `make verify` (`fixes.md`).
+upstream's code), checked on upstream `main` with upstream's `make verify` (`fixes.md`). The first F-O3 fix was wrong
+(it still dropped covered requests whose responses had not arrived) and is replaced by per-response attribution,
+proved across calls; its upstream `make verify`, suites and witness control are to be re-run.
 
 The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
 code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be

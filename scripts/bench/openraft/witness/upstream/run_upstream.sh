@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Re-run the F-O1 or F-O3 witness on a checkout of upstream openraft `main` (the test fixtures changed after the pin,
-# so these are the same tests written against main's fixtures). The library patches are the pinned ones.
+# so these are the same tests written against main's fixtures). The library patches are the pinned ones, except
+# F-O3's fix: main added `is_empty`, whose doc the fix changes (upstream/f_o3_fix.patch).
 # Usage: scripts/bench/openraft/witness/upstream/run_upstream.sh f_o1|f_o3 UPSTREAM_SRC [WORK_DIR] [N]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../../../.." && pwd)"
@@ -45,7 +46,7 @@ f_o3)
         [ "$i" = 1 ] && grep -E 'F-O3|panicked|error(\[|:)|test result' <<<"$out"
     done
     echo "F-O3 witness on upstream: $pass/$N runs answered the read on a credited later sending time"
-    patch -p1 < "$HERE/f_o3_fix.patch"
+    patch -p1 < "$HERE/upstream/f_o3_fix.patch"
     F_O3_FIXED=1 t "$W" | grep -E 'F-O3|test result'
     ;;
 esac

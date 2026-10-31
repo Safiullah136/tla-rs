@@ -1,4 +1,4 @@
-# replication: over a pipelined stream, `drain_acked` credits an acknowledgement with a later request's sending time; a ReadIndex read is answered without any acknowledgement of an RPC sent after it
+# replication: on a pipelined stream, `drain_acked` credits a request the follower did not answer
 
 With a pipelined `stream_append`, `drain_acked(matching)` pops every queued request whose `last_log_id <=
 matching`, and returns the sending time of the *last* one it popped. One case is an entry-less request queued
@@ -256,83 +256,289 @@ leader concludes it from an answer to an RPC sent before the read. In between, a
 elected and may have committed, so the read can return a stale value. The test shows the contract broken at the
 leader. It does not stage the leader change that would make a stale value visible.
 
-**Fix (verified).** A covered request that ends at the same log id as the previous covered request must not
-replace the credited sending time. The patch adds two lines and one variable to `drain_acked`, and every covered
-request is still removed. The answer to R1 then credits R1's time, not the time of the entry-less R2 queued behind
-it. The cumulative cases in the existing unit tests keep their results. An answer that covers requests ending at
-different log ids still credits the latest of them, and a partial answer still credits the request it reaches
-into. One test changes, `test_drain_acked_same_last_log_id`. It is this issue's situation: two requests end at 10,
-the answer is at 10, and the test expected the later request's time.
+**Fix.** A stream returns one response per request, in request order: `NetStreamAppend` requires it, and
+`Raft::stream_append` answers each request in turn. A response therefore answers the oldest request whose response
+has not arrived, and only that request's sending time shows that the follower has heard from this leader since. The
+patch records in each `InflightAppend` whether its response has arrived. `drain_acked` marks the oldest unanswered
+request answered and returns its sending time if the response acknowledges any of it (covers it, or reaches into
+its range, as today). It then removes the answered requests at the front that `matching` covers. A covered request
+whose response has not arrived stays queued, so its own response is credited to it and not to a request sent
+later. `is_empty`, which the no-progress backoff in `run_stream_session` reads, now also counts such requests.
 
-We made the same change in our Verus port, where the body of `drain_acked` is now verified against a functional
-specification. Take a stream's queue, with requests in sending order and each range starting where the previous
-one ended, and an answer to the front request. The verifier proves that the credited time is then the front
-request's sending time. Under the `NetStreamAppend` contract of one answer per request, in order, that is the
-answered request. Against the same specification, the verifier rejects the current body. On main 1aa68b0 with the
-patch, `make verify` passes, with openraft's 672 library tests, and so do the `replication`, `client_api` and `append_entries` suites. With
-the patch, the read above waits out its 5 s and fails with `QuorumNotEnough`. This is the right answer while no
-RPC sent after the read has been acknowledged.
+Five unit tests modelled cumulative acknowledgements: one response covering several requests, or two responses to
+one request. The contract excludes both. The patch replaces them with one-response-per-request scenarios and adds
+`test_drain_acked_same_last_log_id_across_responses`:
+1. R1 and R2 both end at 10, and R1's response arrives.
+2. R3, also ending at 10, is sent.
+3. R2's response must then credit R2's time, not R3's.
+
+A fix that changes only which covered request is credited, and still removes them all, fails this test.
+
+**Formally verified fix.** We implemented the repair in our Verus port and verified `push` and `drain_acked`
+against a specification over the whole stream. The specification relates the queue to the requests the stream has
+sent, in order, and to the number of responses received so far. Verus proves that both calls preserve this
+relation. It also proves that the k-th call to `drain_acked` returns the k-th request's sending time if the
+response acknowledges that request, and nothing otherwise. With one response per request, in request order, the
+k-th response answers the k-th request, so a response is never credited with the time of a later request.
+
+Against the same specification, the verifier rejects the current body. The proof assumes the response order and
+the replication task's calls: one `push` per request sent, one `drain_acked` per successful response, and a new
+queue per stream session. These come from `NetStreamAppend`'s documentation and `replication/mod.rs`. The patch
+passes the `inflight_append` unit tests (9, including the one above).
+
+[TO RE-RUN with this patch before posting: `make verify`, the `replication`, `client_api` and `append_entries`
+suites, and the reproduction test with `F_O3_FIXED=1`.]
 
 <details><summary>Patch against main 1aa68b0</summary>
 
 ```diff
+diff --git a/openraft/src/replication/inflight_append.rs b/openraft/src/replication/inflight_append.rs
+index 34183700..2609a1f7 100644
+--- a/openraft/src/replication/inflight_append.rs
++++ b/openraft/src/replication/inflight_append.rs
+@@ -24,6 +24,10 @@ where C: RaftTypeConfig
+ 
+     /// The last log id included in this request.
+     pub(crate) last_log_id: Option<LogIdOf<C>>,
++
++    /// Whether the response to this request has arrived. A stream returns one response per
++    /// request, in request order, so a response answers the oldest unanswered request.
++    pub(crate) answered: bool,
+ }
+ 
+ impl<C> fmt::Display for InflightAppend<C>
+@@ -48,6 +52,7 @@ where C: RaftTypeConfig
+             sending_time: C::now(),
+             prev_log_id,
+             last_log_id,
++            answered: false,
+         }
+     }
+ }
 diff --git a/openraft/src/replication/inflight_append_queue.rs b/openraft/src/replication/inflight_append_queue.rs
-index 33c90a6..83ee3cc 100644
+index 33c90a61..7d87d4af 100644
 --- a/openraft/src/replication/inflight_append_queue.rs
 +++ b/openraft/src/replication/inflight_append_queue.rs
-@@ -13,8 +13,8 @@ use crate::type_config::alias::LogIdOf;
+@@ -12,9 +12,10 @@ use crate::type_config::alias::LogIdOf;
+ /// A queue tracking in-flight AppendEntries requests for measuring replication latency.
  ///
  /// When an AppendEntries request is sent, its metadata is pushed to this queue.
- /// When a response arrives with a matching log id, all requests up to and including
+-/// When a response arrives with a matching log id, all requests up to and including
 -/// that log id are drained. The sending time of the last fully or partially acknowledged
 -/// request is returned for RTT calculation.
-+/// that log id are drained. The sending time of the request the response answers is
-+/// returned for RTT calculation and the leader's quorum-acknowledgement clock.
++/// A stream returns one response per request, in request order: a response answers the
++/// oldest unanswered request, whose sending time is returned for RTT calculation and the
++/// leader's quorum-acknowledgement clock. Answered requests are drained once the matching
++/// log id covers them.
  #[derive(Clone)]
  pub(crate) struct InflightAppendQueue<C>
  where C: RaftTypeConfig
-@@ -88,9 +88,17 @@ where C: RaftTypeConfig
+@@ -71,13 +72,13 @@ where C: RaftTypeConfig
+         None
+     }
+ 
+-    /// Removes all requests with `last_log_id <= matching` and returns
+-    /// the sending time of the last fully or partially acknowledged request.
++    /// Handles a successful response: it answers the oldest unanswered request, whose sending
++    /// time is returned if the response acknowledges any of it. Then removes the answered
++    /// requests with `last_log_id <= matching`.
+     ///
+-    /// A request with `prev_log_id < matching < last_log_id` contributes its sending time
+-    /// but remains queued until its last log id is acknowledged.
+-    ///
+-    /// Returns `None` if no request is fully or partially acknowledged.
++    /// A request that `matching` covers but whose own response has not arrived stays queued,
++    /// so that its response is attributed to it. An answered request with
++    /// `prev_log_id < matching < last_log_id` stays queued until its last log id is acknowledged.
+     pub(crate) fn drain_acked(&self, matching: &Option<LogIdOf<C>>) -> Option<InstantOf<C>> {
+         let mut q = self.queue.lock().unwrap();
+ 
+@@ -87,24 +88,24 @@ where C: RaftTypeConfig
+             q.as_slices()
          );
  
-         let mut last = None;
-+        let mut last_end = None;
+-        let mut last = None;
++        let answered = q.iter_mut().find(|req| !req.answered).and_then(|req| {
++            req.answered = true;
++            let acknowledged = matching >= &req.last_log_id || matching > &req.prev_log_id;
++            acknowledged.then_some(req.sending_time)
++        });
++
          while let Some(first) = q.front() {
-             if matching >= &first.last_log_id {
+-            if matching >= &first.last_log_id {
 -                last = Some(first.sending_time)
-+                // A later request ending at the same log id, such as the entry-less request sent
-+                // when the commit advances, is covered by this response but was not answered by
-+                // it. Crediting its later sending time would let a ReadIndex read issued between
-+                // the two sends be answered without an acknowledgement of any RPC sent after it.
-+                if last.is_none() || first.last_log_id > last_end {
-+                    last = Some(first.sending_time);
-+                    last_end = first.last_log_id.clone();
-+                }
++            if first.answered && matching >= &first.last_log_id {
++                q.pop_front();
              } else {
-                 if matching > &first.prev_log_id {
-                     last = Some(first.sending_time);
-@@ -216,15 +224,16 @@ mod tests {
-         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 10)));
-         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 20)));
+-                if matching > &first.prev_log_id {
+-                    last = Some(first.sending_time);
+-                }
+                 break;
+             }
+-
+-            q.pop_front();
+         }
  
+-        last
++        answered
+     }
+ 
+-    /// Returns `true` if every recorded request is fully acknowledged.
++    /// Returns `true` if every recorded request is answered and fully acknowledged.
+     pub(crate) fn is_empty(&self) -> bool {
+         let q = self.queue.lock().unwrap();
+         q.is_empty()
+@@ -173,40 +174,48 @@ mod tests {
+         assert_eq!(q.queue.lock().unwrap().len(), 2);
+     }
+ 
++    /// Gives the queued requests distinct sending times, one second apart, and returns them.
++    fn spread_sending_times(q: &InflightAppendQueue<UTConfig>) -> Vec<InstantOf<UTConfig>> {
++        let mut queue = q.queue.lock().unwrap();
++        let base = queue[0].sending_time;
++        let mut times = Vec::new();
++        for (i, req) in queue.iter_mut().enumerate() {
++            req.sending_time = base + std::time::Duration::from_secs(i as u64);
++            times.push(req.sending_time);
++        }
++        times
++    }
++
+     #[test]
+-    fn test_drain_acked_inside_request() {
++    fn test_drain_acked_partial_success() {
+         let q = InflightAppendQueue::<UTConfig>::new();
+         q.push(Some(log_id(1, 1, 0)), Some(log_id(1, 1, 10)));
+         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 20)));
++        let t = spread_sending_times(&q);
+ 
+-        let expected_time = q.queue.lock().unwrap()[0].sending_time;
+-
+-        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 5))), Some(expected_time));
++        // The first response answers the first request inside its range: it stays queued.
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 5))), Some(t[0]));
+         assert_eq!(q.queue.lock().unwrap().len(), 2);
+ 
+-        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(expected_time));
+-        assert_eq!(q.queue.lock().unwrap().len(), 1);
+-        assert_eq!(q.queue.lock().unwrap()[0].last_log_id, Some(log_id(1, 1, 20)));
+-        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), None);
++        // The second response answers the second request and covers both.
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 20))), Some(t[1]));
++        assert_eq!(q.queue.lock().unwrap().len(), 0);
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 20))), None);
+     }
+ 
+     #[test]
+-    fn test_drain_acked_cumulative_partial() {
++    fn test_drain_acked_one_response_per_request() {
+         let q = InflightAppendQueue::<UTConfig>::new();
+-        q.push(Some(log_id(1, 1, 0)), Some(log_id(1, 1, 10)));
+-        q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 20)));
+-
 -        let expected_time = {
-+        let first_time = {
-             let mut queue = q.queue.lock().unwrap();
+-            let mut queue = q.queue.lock().unwrap();
 -            let expected_time = queue[0].sending_time + std::time::Duration::from_secs(1);
 -            queue[1].sending_time = expected_time;
 -            expected_time
-+            let later_time = queue[0].sending_time + std::time::Duration::from_secs(1);
-+            queue[1].sending_time = later_time;
-+            queue[0].sending_time
-         };
+-        };
++        q.push(None, Some(log_id(1, 1, 5)));
++        q.push(Some(log_id(1, 1, 5)), Some(log_id(1, 1, 10)));
++        q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 15)));
++        let t = spread_sending_times(&q);
+ 
+-        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 15))), Some(expected_time));
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 5))), Some(t[0]));
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(t[1]));
+         let deque = q.queue.lock().unwrap();
+         assert_eq!(deque.len(), 1);
+-        assert_eq!(deque[0].last_log_id, Some(log_id(1, 1, 20)));
++        assert_eq!(deque[0].last_log_id, Some(log_id(1, 1, 15)));
+     }
+ 
+     #[test]
+@@ -215,58 +224,40 @@ mod tests {
+         q.push(None, Some(log_id(1, 1, 10)));
+         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 10)));
+         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 20)));
++        let t = spread_sending_times(&q);
+ 
+-        let expected_time = {
+-            let mut queue = q.queue.lock().unwrap();
+-            let expected_time = queue[0].sending_time + std::time::Duration::from_secs(1);
+-            queue[1].sending_time = expected_time;
+-            expected_time
+-        };
++        // The response to the first request also covers the entry-less second one, which has
++        // not been answered: the first request's time is credited, and the second stays queued.
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(t[0]));
++        assert_eq!(q.queue.lock().unwrap().len(), 2);
  
 -        // Both requests ending at 10 are removed; the request ending at 20 remains.
 -        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(expected_time));
-+        // Both requests ending at 10 are removed; the request ending at 20 remains. The response
-+        // answers the first of them: the later one, ending at the same log id, is not credited.
-+        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(first_time));
++        // Its own response credits its own time.
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(t[1]));
          assert_eq!(q.queue.lock().unwrap().len(), 1);
          assert_eq!(q.queue.lock().unwrap()[0].last_log_id, Some(log_id(1, 1, 20)));
      }
+ 
+     #[test]
+-    fn test_drain_acked_partial() {
++    fn test_drain_acked_same_last_log_id_across_responses() {
++        // Two entry-less requests ending at 10 are answered in turn while a third, also ending at
++        // 10, is sent between the two responses: each response credits the request it answers.
+         let q = InflightAppendQueue::<UTConfig>::new();
+-        q.push(None, Some(log_id(1, 1, 5)));
+-        q.push(Some(log_id(1, 1, 5)), Some(log_id(1, 1, 10)));
+-        q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 15)));
+-
+-        // Read the expected sending_time before calling drain_acked
+-        let expected_time = q.queue.lock().unwrap()[1].sending_time;
+-
+-        // matching=10 should ack entries with last_log_id <= 10
+-        let result = q.drain_acked(&Some(log_id(1, 1, 10)));
+-
+-        // Should return the sending_time of entry with log_id=10
+-        assert_eq!(result, Some(expected_time));
+-
+-        // Two entries removed (5 and 10), one remains (15)
+-        let deque = q.queue.lock().unwrap();
+-        assert_eq!(deque.len(), 1);
+-        assert_eq!(deque[0].last_log_id, Some(log_id(1, 1, 15)));
+-    }
+-
+-    #[test]
+-    fn test_drain_acked_all() {
+-        let q = InflightAppendQueue::<UTConfig>::new();
+-        q.push(None, Some(log_id(1, 1, 5)));
+-        q.push(Some(log_id(1, 1, 5)), Some(log_id(1, 1, 10)));
+-
+-        // Read the expected sending_time before calling drain_acked
+-        let expected_time = q.queue.lock().unwrap()[1].sending_time;
++        q.push(None, Some(log_id(1, 1, 10)));
++        q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 10)));
++        let t = spread_sending_times(&q);
+ 
+-        // matching=20 is greater than all entries
+-        let result = q.drain_acked(&Some(log_id(1, 1, 20)));
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(t[0]));
+ 
+-        // Should return the sending_time of the last entry (log_id=10)
+-        assert_eq!(result, Some(expected_time));
++        q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 10)));
++        let t2 = {
++            let mut queue = q.queue.lock().unwrap();
++            let last = queue.len() - 1;
++            queue[last].sending_time = t[1] + std::time::Duration::from_secs(1);
++            queue[last].sending_time
++        };
+ 
+-        // All entries should be removed
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(t[1]));
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(t2));
+         assert_eq!(q.queue.lock().unwrap().len(), 0);
+     }
+ 
 ```
 
 </details>

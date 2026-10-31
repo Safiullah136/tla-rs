@@ -166,14 +166,13 @@ held (the router's post-hooks). F1's answer commits `x`, and the commit sends F2
 at t2 ≈ t1 + 300 ms. A ReadIndex read (`LinearizerOption::new(Some(ZERO), false)`, 5 s wait) issued at tr ≈ t1 + 100 ms
 needs a quorum acknowledgement of an RPC sent after tr. When F2's answer to R1 arrives, `drain_acked` pops R1 and R2
 and credits F2 with t2 > tr: the read is answered at ≈ t1 + 1.2 s, while the only RPC sent to F2 after the read, R2,
-is still unanswered (20/20). Control: with `f_o3_fix.patch` (every request `matching` covers is still popped, but
-a covered request ending at the same log id as the previous covered one does not replace the credited time; the
-unit test `test_drain_acked_same_last_log_id`, which encoded the old crediting, is adjusted), the read waits out its 5 s and fails with `QuorumNotEnough` (got: the
-leader alone), as it should while no RPC sent after it is acknowledged. **Re-checked on upstream `main` 1aa68b0
+is still unanswered (20/20). Control: with the first fix (e1e00652, below), the read waited out its 5 s and failed
+with `QuorumNotEnough` (got: the leader alone), as it should while no RPC sent after it is acknowledged; the control
+with the current fix (`f_o3_fix.patch`, per-response attribution) is still to be re-run. **Re-checked on upstream `main` 1aa68b0
 (2026-10-31): 20/20, fix as on the pin** (`scripts/bench/openraft/witness/upstream/run_upstream.sh f_o3`; the test
 and the pipelined-router patch against main's reworked fixtures; `drain_acked` is unchanged on main). Not reported
 upstream (no issue matches, checked 2026-10-31; #2160 "order same-time acks by heartbeat round" is adjacent but
-does not touch it); the issue draft is `reports/upstream-drafts/openraft/02-*.md`. **Fix verified** (branch `openraft-fix`, `fixes.md`): the fixed crediting is in the verified region and proved to credit the answered request under the transport's in-order answers; upstream's crediting fails the same contract. The fix was refined on 2026-10-31 from "credit only the front request" to "do not let a covered request ending at the same log id replace the credited time", which keeps upstream's cumulative-answer unit tests and changes only the one that encodes F-O3. What the witness shows is the read contract broken at the leader; the stale value it
+does not touch it); the issue draft is `reports/upstream-drafts/openraft/02-*.md`. **Fix verified** (branch `openraft-fix`, `fixes.md`): the fixed crediting is in the verified region and proved to credit the answered request under the transport's in-order answers; upstream's crediting fails the same contract. The first fix (e1e00652: "do not let a covered request ending at the same log id replace the credited time") was wrong: it still dropped covered requests whose responses had not arrived, so a later response could be credited to a request sent after its own (review, 2026-10-31; `fixes.md` §2). It is replaced by per-response attribution: a response answers the oldest unanswered request, and only answered requests are dropped; proved across calls (`queue_ok`). What the witness shows is the read contract broken at the leader; the stale value it
 admits needs, in addition, a leader change inside F2's answer delay, which the run does not stage.
 
 Found while preparing the read path's coupling (O4-7, S7). A linearizable read waits until a quorum has
