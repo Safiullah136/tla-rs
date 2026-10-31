@@ -1,14 +1,14 @@
 # openraft: the fixes, verified (branch `openraft-fix`)
 
 > Started 2026-10-31 at the user's request, after the upstream check of the four findings (`findings.md`): F-O2 was
-> reported by others (#2167) and fixed (#2236), F-O4 was fixed (#2194); F-O1 and F-O3 are unreported and still on
-> upstream `main` 1aa68b0. The branch starts from `openraft` at 1d07b738. On this branch the port is no longer
+> reported by others (#2167) and fixed (#2236), F-O4 was fixed (#2194); F-O1 and F-O3 were unreported and still on
+> upstream `main` 1aa68b0 (reported afterwards with these fixes, #2245 and #2246). The branch starts from `openraft` at 1d07b738. On this branch the port is no longer
 > upstream's code at the two fixed sites: each fix changes the code on purpose, and the same change is the patch the
 > issue proposes.
 
 ## 0. Status (2026-10-31)
 
-Both unreported findings are fixed in the port, and the verifier proves the property the finding broke:
+Both findings are fixed in the port, and the verifier proves the property the finding broke:
 
 | Finding | What was assumed or flagged before | Now |
 |---|---|---|

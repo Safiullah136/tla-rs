@@ -1,6 +1,8 @@
 # openraft issue drafts (2026-10-31)
 
-Drafts for databendlabs/openraft. Nothing has been posted. Each draft corresponds to one of our findings
+Drafts for databendlabs/openraft, posted on 2026-10-31 as written: 01 as
+[#2245](https://github.com/databendlabs/openraft/issues/2245), 02 as
+[#2246](https://github.com/databendlabs/openraft/issues/2246). Each draft corresponds to one of our findings
 (`docs/ghost-log/openraft/findings.md`), was re-checked on upstream `main` 1aa68b0 (2026-10-31) with the test
 adapted to main's test fixtures (`scripts/bench/openraft/witness/upstream/`), and carries that test. The pinned
 copy the proof works against is `49488dd5` (2026-10-04).

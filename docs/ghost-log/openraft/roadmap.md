@@ -61,8 +61,8 @@ The findings are reported upstream only when the line is done (user's rule); the
   - the fork's 4–8% end-to-end deltas, not attributed;
   - the lifted request builder in the fork (TO5 is synchronous).
 - **Decisions for the user:**
-  - whether to post the issue drafts for F-O1 and F-O3 (`reports/upstream-drafts/openraft/`, re-checked on
-    upstream `main` 1aa68b0, 20/20 each). F-O2 was reported by others (#2167) and fixed (#2236), F-O4 was fixed
+  - done 2026-10-31: F-O1 and F-O3 posted as #2245 and #2246 (`reports/upstream-drafts/openraft/`, re-checked on
+    upstream `main` 1aa68b0, 20/20 each, with the verified fixes). F-O2 was reported by others (#2167) and fixed (#2236), F-O4 was fixed
     (#2194) before our witness: nothing to report for those two (`findings.md`, 2026-10-31);
   - when `main` takes the `membership_induction` rolling fix (34745c6b; `main`'s Raft spec has the same
     regression);
@@ -89,9 +89,9 @@ the snapshot-cursor row. F-O3 and F-O4 were witnessed on 2026-10-31 (`findings.m
 the gRPC example's shape); F-O4's run has F, a holder of the term-1 child, lead at term 3 instead of the cut-off A
 (a leader never campaigns), which is what the 2026-10-29 attempt lacked. All four findings are now witnessed
 defects. Upstream, checked 2026-10-31: F-O2 was reported by others on 2026-10-17 (#2167) and fixed on 2026-10-30
-(#2236); F-O4 was fixed on 2026-10-20 (#2194, the barrier on `change_membership`); F-O1 and F-O3 are unreported and
-still on `main` 1aa68b0 (both re-witnessed there, 20/20); their issue drafts are in
-`reports/upstream-drafts/openraft/`. Posting them is the user's decision. **Branch `openraft-fix` (2026-10-31):** both
+(#2236); F-O4 was fixed on 2026-10-20 (#2194, the barrier on `change_membership`); F-O1 and F-O3 were still on
+`main` 1aa68b0 (both re-witnessed there, 20/20) and were reported on 2026-10-31 as #2245 and #2246 (texts in
+`reports/upstream-drafts/openraft/`). **Branch `openraft-fix` (2026-10-31):** both
 fixes made in the port and verified (finding row 3 deleted; the F-O3 crediting proved; negative controls reject
 upstream's code), checked on upstream `main` with upstream's `make verify` (`fixes.md`). The first F-O3 fix was wrong
 (it still dropped covered requests whose responses had not arrived) and is replaced by per-response attribution,
