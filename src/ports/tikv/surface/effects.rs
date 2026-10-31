@@ -294,7 +294,7 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
 pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, cmd: Command, v0: MvccView, dom: ISet<u64>)
     requires
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, others, sch),
-        cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, v0), view_ok(v0),
+        cmd_stable(cfg, h, env, others, cmd), cmd_view_ok(cmd, v0), view_ok(v0),
         keys_carried(cmd, v0, vn, dom),
     ensures cmd_gate(cmd, v0),
 {
@@ -302,7 +302,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
     lemma_extends_refl(h);
     lemma_run_wf(cfg, h, env, others, sch);
     lemma_overlap_free_same(cmdg, v0, vn); // [T3b-5] the premise carried to the current view (the keys are held)
-    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus || cmdg is CheckSecondaryLocks { lemma_ready_of_stable(cfg, h, env, vn, cmdg); }
+    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus || cmdg is CheckSecondaryLocks { lemma_ready_of_stable(cfg, h, env, others, vn, cmdg); }
     match cmd {
         Command::Commit(c) => {
             let cg = c;
@@ -396,7 +396,7 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: Seq<Ent
                 }
                 assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 == 0 implies
                     lock_consistent(v0, #[trigger] rl_key(kl, j)) by {
-                    assert(resolve_evidence_at(cfg, h, env, kl, st, j));
+                    assert(resolve_evidence_at(cfg, h, env, others, kl, st, j));
                     lemma_lock_consistent_of(cfg, 0, vn, replay(h), rl_key(kl, j));
                     assert(key_same(vn, v0, rl_key(kl, j)));
                     lemma_lock_consistent_same(vn, v0, rl_key(kl, j));
@@ -517,7 +517,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, others, sch),
-        cmd_stable(cfg, h, env, cmd), view_ok(v0),
+        cmd_stable(cfg, h, env, others, cmd), view_ok(v0),
         keys_carried(cmd, v0, vn, dom),
         effect_cert(cmd, v0, wr),
         cmd_classic(cmd, v0), // [T3b-2] the abort side's classic-lock premise (until T3b-4)
@@ -526,14 +526,14 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
         cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr)
             && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
-        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, cmd), // [T4c-H3j] P-1 at the history the effect extends
+        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, others, cmd), // [T4c-H3j] P-1 at the history the effect extends
     ensures effect_ok(cfg, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
     lemma_extends_refl(h);
     lemma_run_wf(cfg, h, env, others, sch);
     lemma_overlap_free_same(cmdg, v0, vn); // [T3b-5] the premise carried to the current view (the keys are held)
-    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, vn, cmdg); }
+    if cmdg is Cleanup || cmdg is Rollback || cmdg is CheckTxnStatus { lemma_ready_of_stable(cfg, h, env, others, vn, cmdg); }
     match cmd {
         Command::Commit(c) => {
             let cg = c;
@@ -549,7 +549,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
                         crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, h, env, others, sch); // [T4c]
-                        lemma_commit_fresh_from_view(cfg, 0, h, vn, env, keys, cg.lock_ts, cg.commit_ts, sB, oB);
+                        lemma_commit_fresh_from_view(cfg, 0, h, vn, env, others, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         lemma_decided_commit_of_evidence(cfg, h, env, others, sch, cg.lock_ts.0 as int, cg.commit_ts.0 as int); // [T3b-4 step 2b]
                         lemma_commit_segments(cfg, 0, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
@@ -661,8 +661,8 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                                             lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
                         assert forall|j: int| 0 <= j < ks.len() implies crate::ports::tikv::surface::views::classic_lock(vn, (#[trigger] ks[j]).0@) by { assert(key_same(v0, vn, ks[j].0@)); assert(lock_at(vn, ks[j].0@) == lock_at(v0, ks[j].0@)); } // [T3b-2]
                         // [T3b-4 step 2b-3] the chains' premises in the resolver's form
-                        crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, h, env, vn, ks, ts.0 as int);
-                        crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h, env, vn, ks, ts.0 as int);
+                        crate::ports::tikv::surface::compose_bridge::lemma_resolver_evidence_of_client(cfg, h, env, others, vn, ks, ts.0 as int);
+                        crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h, env, others, sch, vn, ks, ts.0 as int);
                         lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
                         lemma_rollback_chain_view(vn, ks, ts, sR, oR);
                         lemma_rollback_chain_composed(cfg, h, env, others, sch, vn, ks, ts, sR, oR, nk);
@@ -726,7 +726,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                                 assert(cmd_overlap_free(cmdg, vn));
                             } // [T3b-5]
                             crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, h, env, others, sch); // [T4c]
-                            lemma_commit_fresh_from_view(cfg, 0, h, vn, env, ks, ts, cts, sC, oC); // [T2-4e]
+                            lemma_commit_fresh_from_view(cfg, 0, h, vn, env, others, ks, ts, cts, sC, oC); // [T2-4e]
                             lemma_decided_commit_of_evidence(cfg, h, env, others, sch, ts.0 as int, cts.0 as int); // [T3b-4 step 2b]
                             lemma_commit_segments(cfg, 0, h, vn, ks, ts, cts, sC, oC, nk);
                             lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
@@ -747,8 +747,8 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                         let log1 = rollback_log(cfg, h, vn, ks, ts, sR, nk);
                         let sch1 = rollback_sched(sch, vn, ks, ts, sR, nk);
                                                     lemma_rollback_chain_stable_same(v0, vn, ks, ts, sR, oR);
-                            crate::ports::tikv::surface::compose_bridge::lemma_chain_premise_of_resolver(cfg, h, env, ks, ts.0 as int); // [C-2]
-                            crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h, env, vn, ks, ts.0 as int);
+                            crate::ports::tikv::surface::compose_bridge::lemma_chain_premise_of_resolver(cfg, h, env, others, ks, ts.0 as int); // [C-2]
+                            crate::ports::tikv::surface::compose_bridge::lemma_rollback_keys_premises(cfg, h, env, others, sch, vn, ks, ts.0 as int);
                             lemma_rollback_chain_segments(cfg, 0, h, vn, ks, ts, sR, oR, nk);
                             lemma_rollback_chain_view(vn, ks, ts, sR, oR);
                             lemma_rollback_chain_composed(cfg, h, env, others, sch, vn, ks, ts, sR, oR, nk);
@@ -780,14 +780,14 @@ pub proof fn lemma_effect_certify(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env: S
                                             assert(done == kl.len());
                         lemma_resolve_chain_stable_same(v0, vn, kl, st, sR, oR, done);
                         crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, h, env, others, sch); // [T4c]
-                        lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, kl, st, sR, oR, done); // [T2-4e]
+                        lemma_resolve_fresh_from_view(cfg, 0, h, vn, env, others, kl, st, sR, oR, done); // [T2-4e]
                         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status (`resolve_evidence_at`, `run_wf`)
                         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies
                             crate::ports::tikv::surface::couple::decided_commit(replay(h), (#[trigger] rl_txn(kl, j)).0 as int, rl_cts(st, kl, j).0 as int) by {
-                            assert(resolve_evidence_at(cfg, h, env, kl, st, j));
+                            assert(resolve_evidence_at(cfg, h, env, others, kl, st, j));
                             lemma_decided_commit_of_evidence(cfg, h, env, others, sch, rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int);
                         }
-                        crate::ports::tikv::surface::compose_bridge::lemma_resolve_locks_premises(cfg, h, env, vn, kl, st); // [T3b-4 step 2b-3]
+                        crate::ports::tikv::surface::compose_bridge::lemma_resolve_locks_premises(cfg, h, env, others, sch, vn, kl, st); // [T3b-4 step 2b-3]
                         lemma_resolve_chain_segments(cfg, 0, h, vn, kl, st, sR, oR, done, done);
                         lemma_resolve_chain_view(vn, kl, st, sR, oR, done);
                         lemma_resolve_chain_composed(cfg, h, env, others, sch, vn, kl, st, sR, oR, done, done);
@@ -985,11 +985,11 @@ pub proof fn lemma_effect_certify_acq(cfg: TCfg, h: Seq<Entry>, vn: MvccView, en
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, others, sch),
-        cmd_stable(cfg, h, env, cmd), view_ok(v0),
+        cmd_stable(cfg, h, env, others, cmd), view_ok(v0),
         keys_carried(cmd, v0, vn, dom),
         effect_cert(cmd, v0, wr),
         onepc_prims_ok(cfg, replay(h)),
-        cmd is AcquirePessimisticLock, cmd_ready(cfg, h, env, cmd),
+        cmd is AcquirePessimisticLock, cmd_ready(cfg, h, env, others, cmd),
     ensures effect_ok(cfg, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -1004,7 +1004,7 @@ pub proof fn lemma_effect_certify_acq(cfg: TCfg, h: Seq<Entry>, vn: MvccView, en
         assert forall|j: int| 0 <= j < ks.len() implies key_same(v0, vn, (#[trigger] ks[j]).0.0@) && dom.contains(key_hash(ks[j].0.0@)) by {
             assert(cmd_keys(cmdg)[j] == ks[j].0);
         }
-        assert(cmd_ready(cfg, h, env, cmdg));
+        assert(cmd_ready(cfg, h, env, others, cmdg));
         if wr.to_be_write.modifies@.len() == 0 {
             assert(wr.to_be_write.modifies@ =~= Seq::<Modify>::empty());
             assert(view_after(vn, wr.to_be_write.modifies@) == vn);
@@ -1055,7 +1055,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, others, sch),
-        cmd_stable(cfg, h, env, cmd), view_ok(v0),
+        cmd_stable(cfg, h, env, others, cmd), view_ok(v0),
         keys_carried(cmd, v0, vn, dom),
         effect_cert(cmd, v0, wr),
         onepc_prims_ok(cfg, replay(h)),
@@ -1103,7 +1103,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, h: Seq<Entry>, vn: MvccView, env
             let tsz = cg.txn_size;
             let src = pw.ctx.txn_source;
             // the premises in the order processed ([T4c-H3l] the secondaries' pessimistic floor is the Couple's)
-            assert(cmd_stable(cfg, h, env, cmdg));
+            assert(cmd_stable(cfg, h, env, others, cmdg));
             crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, 0, pw.mutations@, ms, perm, ts, pr, ttl, mct, fut);
             // the chain at the current view, its keys held
             assert forall|j: int| 0 <= j < mts.len() implies key_same(v0, vn, (#[trigger] mts[j]).spec_key().0@) && dom.contains(key_hash(mts[j].spec_key().0@)) by {
@@ -1147,7 +1147,7 @@ pub proof fn lemma_effect_certify_1pc(cfg: TCfg, h: Seq<Entry>, vn: MvccView, en
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, others, sch),
-        cmd_stable(cfg, h, env, cmd), view_ok(v0),
+        cmd_stable(cfg, h, env, others, cmd), view_ok(v0),
         keys_carried(cmd, v0, vn, dom),
         effect_cert(cmd, v0, wr),
         cmd is Prewrite && cmd->Prewrite_0.try_one_pc, wr.to_be_write.modifies@.len() > 0,
@@ -1266,12 +1266,12 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
         e.log() == h, // [T3b-6c-2] the engine whose history `h` is: an async prewrite's fence is read off it
         store_inv(cfg, 0, h, vn), store_composed(cfg, h, env, others, sch),
         // [T2-4e] the stable part of readiness alone: the freshness is derived here, from the view the code checks
-        cmd_stable(cfg, h, env, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
+        cmd_stable(cfg, h, env, others, cmd), cmd_view_ok(cmd, snap.mvcc_view()), view_ok(snap.mvcc_view()),
         keys_carried(cmd, snap.mvcc_view(), vn, dom),
         ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
         // [T4c-H3j] an acquire's P-1 at the current history (`Host`'s readiness: no code check gives it, findings T-3)
-        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, cmd),
+        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, h, env, others, cmd),
     ensures r is Ok ==> effect_ok(cfg, h, vn, env, others, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
 {
     let ghost v0 = snap.mvcc_view();

@@ -54,14 +54,19 @@ pub open spec fn run_logs(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: S
 
 /// [MS-1b] The log of node `j` of the run, as this store sees it (`run_logs`'s entry).
 pub open spec fn node_log(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, j: int) -> Seq<Entry> {
-    if j == 0 { log } else if j == cfg.n { env } else { others[j - 1] }
+    if j == cfg.n { env } else { store_log(cfg, log, others, j) }
+}
+/// [MS-1c] The log of store `j` (this store at 0, the others after): what the cross-store evidence reads; the
+/// environment's log plays no part, so the evidence is kept syntactically across the environment's events.
+pub open spec fn store_log(cfg: TCfg, log: Seq<Entry>, others: Seq<Seq<Entry>>, j: int) -> Seq<Entry> {
+    if j == 0 { log } else { others[j - 1] }
 }
 /// [MS-1b] The projection of the store hosting key `k`, and of the store hosting `t`'s primary.
 pub open spec fn home_proj(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, k: int) -> Proj {
-    replay(node_log(cfg, log, env, others, home_of(cfg, k)))
+    replay(store_log(cfg, log, others, home_of(cfg, k)))
 }
 pub open spec fn prim_proj(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int) -> Proj {
-    replay(node_log(cfg, log, env, others, primary_home(cfg, t)))
+    replay(store_log(cfg, log, others, primary_home(cfg, t)))
 }
 
 /// [MS-1b] The client's claims at the TSO's issue of `t`'s commit timestamp, at the stores: `t` pending and unpushed at
@@ -82,6 +87,62 @@ pub open spec fn no_async_lock(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, othe
     forall|k: int| (cfg.c[t].keys.contains(k) || cfg.c[t].lockable.contains(k))
         && #[trigger] home_proj(cfg, log, env, others, k).locks.dom().contains(k) && home_proj(cfg, log, env, others, k).locks[k] == t
         ==> !home_proj(cfg, log, env, others, k).mins.dom().contains(k)
+}
+
+/// [MS-1c] The cross-store evidence, read off the primary's store (the client's knowledge of the primary's reply:
+/// `ObserveStatus`, the resolver's status check): the commit authority, the abort authority, the decision; and a fence
+/// of `t` at any store (`check_secondary_locks`' record at a secondary, wherever it lives).
+pub open spec fn prim_log(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int) -> Seq<Entry> {
+    store_log(cfg, log, others, primary_home(cfg, t))
+}
+pub open spec fn prim_authorized(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int, cts: int) -> bool {
+    authorized(prim_log(cfg, log, env, others, t), t, cts)
+}
+pub open spec fn prim_abort_auth(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int) -> bool {
+    replay(prim_log(cfg, log, env, others, t)).abort_auth.contains(t)
+}
+pub open spec fn prim_decided_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int, cts: int) -> bool {
+    decided_at(replay(prim_log(cfg, log, env, others, t)), t, cts)
+}
+pub open spec fn fenced_any(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int) -> bool {
+    exists|j: int| 0 <= j < cfg.n && fenced_at(#[trigger] store_log(cfg, log, others, j), t)
+}
+
+/// [MS-1c] The cross-store evidence is kept across a step of this store that keeps its abort authority and grows its
+/// commit authority and its decisions: the primary's store is this one (the frame) or another (untouched).
+pub proof fn lemma_prim_evidence_kept(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int, cts: int)
+    requires
+        forall|u: int, c: int| #[trigger] authorized(log0, u, c) ==> authorized(log1, u, c),
+        replay(log1).abort_auth == replay(log0).abort_auth,
+        forall|u: int, c: int| #[trigger] decided_at(replay(log0), u, c) ==> decided_at(replay(log1), u, c),
+    ensures
+        prim_authorized(cfg, log0, env, others, t, cts) ==> prim_authorized(cfg, log1, env, others, t, cts),
+        prim_abort_auth(cfg, log1, env, others, t) == prim_abort_auth(cfg, log0, env, others, t),
+        prim_decided_at(cfg, log0, env, others, t, cts) ==> prim_decided_at(cfg, log1, env, others, t, cts),
+        commit_evidence_at(cfg, log0, env, others, t, cts) ==> commit_evidence_at(cfg, log1, env, others, t, cts),
+{
+    if primary_home(cfg, t) == 0 {
+        assert(prim_log(cfg, log0, env, others, t) == log0 && prim_log(cfg, log1, env, others, t) == log1);
+    } else {
+        assert(prim_log(cfg, log0, env, others, t) == prim_log(cfg, log1, env, others, t));
+    }
+}
+
+/// [MS-1c] A fence at any store stays across a step of this store under which its fences only grow.
+pub proof fn lemma_fenced_any_grows(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int)
+    requires forall|p: (int, int)| #[trigger] replay(log0).fence.contains(p) ==> replay(log1).fence.contains(p),
+    ensures fenced_any(cfg, log0, env, others, t) ==> fenced_any(cfg, log1, env, others, t),
+{
+    if fenced_any(cfg, log0, env, others, t) {
+        let j = choose|j: int| 0 <= j < cfg.n && fenced_at(#[trigger] store_log(cfg, log0, others, j), t);
+        if j == 0 {
+            let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2));
+            assert(replay(log1).fence.contains((t, k2)));
+            assert(fenced_at(store_log(cfg, log1, others, 0), t));
+        } else {
+            assert(store_log(cfg, log1, others, j) == store_log(cfg, log0, others, j));
+        }
+    }
 }
 
 /// [MS-1b] The other stores hold no lock of `t`: a transaction whose keys are all this store's (the drivers' runs).
@@ -105,9 +166,10 @@ pub open spec fn run_state(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: 
 /// [T2-3d] The spec's well-formedness at the run's state, read back in the logs' terms (`lemma_final_inv`,
 /// `lemma_run_state`): the tickets are injective and never a begun transaction's timestamp; a commit's timestamp is
 /// the transaction's ticket. What keeps one command's freshness facts out of another's effect.
-pub open spec fn run_wf(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>) -> bool {
+pub open spec fn run_wf(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>) -> bool {
     let s = replay(log);
     let e = replay(env);
+    &&& tcfg_ok(cfg) && others.len() == cfg.n - 1 // [MS-1c] the configuration (a known transaction's primary is hosted)
     &&& forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.tickets.dom().contains(u) && t != u ==> e.tickets[t] != e.tickets[u]
     &&& forall|t: int, u: int| #![auto] e.tickets.dom().contains(t) && e.initial_floor.dom().contains(u) ==> e.tickets[t] != u
     // [T3b-4 step 2] a commit is the transaction's ticket: the environment's, or its own decision
@@ -153,6 +215,11 @@ pub open spec fn run_wf(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>) -> 
     &&& forall|t: int| #[trigger] s.abort_auth.contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.decided.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
     &&& forall|t: int| #[trigger] s.pushed.dom().contains(t) ==> tx_known(cfg, t) && primary_home(cfg, t) == i
+    // [MS-1c] at every store: an abort authority's and a fence's transaction began (the cross-store evidence)
+    &&& forall|j: int, t: int| 0 <= j < cfg.n && #[trigger] replay(store_log(cfg, log, others, j)).abort_auth.contains(t) ==> e.initial_floor.dom().contains(t)
+    &&& forall|j: int, p: (int, int)| 0 <= j < cfg.n && #[trigger] replay(store_log(cfg, log, others, j)).fence.contains(p) ==> e.initial_floor.dom().contains(p.0)
+    // [MS-1c] a decision at a transaction's primary store is above its start (`wf`: a ticket is)
+    &&& forall|t: int| tx_known(cfg, t) && #[trigger] prim_proj(cfg, log, env, others, t).decided.dom().contains(t) ==> t < prim_proj(cfg, log, env, others, t).decided[t]
 }
 
 /// [T4c] The conflict point of `t` at `k` in a store's projection (the spec's `cpt`): a pessimistic acquire's
@@ -164,7 +231,7 @@ pub open spec fn proj_cpt(s: Proj, t: int, k: int) -> int {
 /// [T4c] The conflict points against the commit timestamps (`pess_wf`: an unaborted transaction's conflict point on a key
 /// of its own is below its ticket — the TSO's, or its decision), and the commit authority's transaction not aborted
 /// (`authority_sound`, `wf`): what bounds an installed version below a converted lock's commit.
-pub open spec fn run_wf_cp(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>) -> bool {
+pub open spec fn run_wf_cp(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>) -> bool {
     let s = replay(log);
     let e = replay(env);
     &&& forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), e.tickets.dom().contains(t)]
@@ -174,11 +241,19 @@ pub open spec fn run_wf_cp(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>) 
         s.decided.dom().contains(t) && !s.aborted.contains(t) && tx_known(cfg, t) && primary_home(cfg, t) == i && cfg.c[t].keys.contains(k)
         && s.cp.dom().contains((t, k)) ==> s.cp[(t, k)] < s.decided[t]
     &&& forall|t: int| #[trigger] s.commit_auth.dom().contains(t) && tx_known(cfg, t) ==> !s.aborted.contains(t)
+    // [MS-1c] for a transaction whose primary is at another store: the same, its status read at its primary's store
+    &&& forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), e.tickets.dom().contains(t)]
+        e.tickets.dom().contains(t) && tx_known(cfg, t) && !prim_proj(cfg, log, env, others, t).aborted.contains(t) && cfg.c[t].keys.contains(k)
+        && s.cp.dom().contains((t, k)) ==> s.cp[(t, k)] < e.tickets[t]
+    &&& forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), prim_proj(cfg, log, env, others, t).decided.dom().contains(t)]
+        tx_known(cfg, t) && prim_proj(cfg, log, env, others, t).decided.dom().contains(t) && !prim_proj(cfg, log, env, others, t).aborted.contains(t)
+        && cfg.c[t].keys.contains(k) && s.cp.dom().contains((t, k)) ==> s.cp[(t, k)] < prim_proj(cfg, log, env, others, t).decided[t]
+    &&& forall|t: int| tx_known(cfg, t) && #[trigger] prim_proj(cfg, log, env, others, t).commit_auth.dom().contains(t) ==> !prim_proj(cfg, log, env, others, t).aborted.contains(t)
 }
 
 pub proof fn lemma_run_wf_cp(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>)
     requires store_composed(cfg, log, env, others, sched),
-    ensures run_wf_cp(cfg, 0, log, env),
+    ensures run_wf_cp(cfg, 0, log, env, others),
 {
     reveal(store_composed);
     let logs = run_logs(cfg, log, env, others);
@@ -219,11 +294,38 @@ pub proof fn lemma_run_wf_cp(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others
         assert(g.commits.dom().contains(t));
         assert(!g.aborted.contains(t));
     }
+    // [MS-1c] the cross-store forms, through the homes
+    lemma_home_state(cfg, log, env, others, sched);
+    assert forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), e.tickets.dom().contains(t)]
+        e.tickets.dom().contains(t) && tx_known(cfg, t) && !prim_proj(cfg, log, env, others, t).aborted.contains(t) && cfg.c[t].keys.contains(k)
+        && s.cp.dom().contains((t, k)) implies s.cp[(t, k)] < e.tickets[t] by {
+        assert(mine(cfg, 0, k)); // `store_ok`: a conflict point is on a hosted key
+        assert(g.cp.dom().contains((t, k)) && g.cp[(t, k)] == s.cp[(t, k)]);
+        assert(!g.aborted.contains(t));
+        assert(ds.env.tickets.dom().contains(t));
+        assert(!crate::protocol::TiKV::compose::gdecided(cfg, ds).dom().contains(t));
+        assert(g.tickets.dom().contains(t) && g.tickets[t] == e.tickets[t]);
+    }
+    assert forall|t: int, k: int| #![trigger s.cp.dom().contains((t, k)), prim_proj(cfg, log, env, others, t).decided.dom().contains(t)]
+        tx_known(cfg, t) && prim_proj(cfg, log, env, others, t).decided.dom().contains(t) && !prim_proj(cfg, log, env, others, t).aborted.contains(t)
+        && cfg.c[t].keys.contains(k) && s.cp.dom().contains((t, k)) implies s.cp[(t, k)] < prim_proj(cfg, log, env, others, t).decided[t] by {
+        assert(mine(cfg, 0, k));
+        assert(g.cp.dom().contains((t, k)) && g.cp[(t, k)] == s.cp[(t, k)]);
+        assert(!g.aborted.contains(t));
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds).dom().contains(t));
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds)[t] == prim_proj(cfg, log, env, others, t).decided[t]);
+        assert(g.tickets.dom().contains(t) && g.tickets[t] == prim_proj(cfg, log, env, others, t).decided[t]);
+    }
+    assert forall|t: int| tx_known(cfg, t) && #[trigger] prim_proj(cfg, log, env, others, t).commit_auth.dom().contains(t) implies !prim_proj(cfg, log, env, others, t).aborted.contains(t) by {
+        assert(g.commit_auth.dom().contains(t));
+        assert(g.commits.dom().contains(t));
+        assert(!g.aborted.contains(t));
+    }
 }
 
 pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>)
     requires store_composed(cfg, log, env, others, sched),
-    ensures run_wf(cfg, 0, log, env),
+    ensures run_wf(cfg, 0, log, env, others),
 {
     reveal(store_composed);
     let logs = run_logs(cfg, log, env, others);
@@ -321,6 +423,28 @@ pub proof fn lemma_run_wf(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: S
         assert(g.fence.contains(p));
         assert(!g.commits.dom().contains(p.0));
         if s.commits.dom().contains(p.0) { assert(primary_home(cfg, p.0) == 0); assert(g.commits.dom().contains(p.0)); }
+    }
+    // [MS-1c] at every store
+    lemma_home_state(cfg, log, env, others, sched);
+    assert forall|j: int, t: int| 0 <= j < cfg.n && #[trigger] replay(store_log(cfg, log, others, j)).abort_auth.contains(t) implies e.initial_floor.dom().contains(t) by {
+        assert(node_log(cfg, log, env, others, j) == store_log(cfg, log, others, j));
+        assert(ds.stores[j].abort_auth.contains(t));
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[j], j));
+        assert(g.abort_auth.contains(t));
+        assert(g.aborted.contains(t));
+        assert(g.lower.dom().contains(t));
+    }
+    assert forall|j: int, p: (int, int)| 0 <= j < cfg.n && #[trigger] replay(store_log(cfg, log, others, j)).fence.contains(p) implies e.initial_floor.dom().contains(p.0) by {
+        assert(node_log(cfg, log, env, others, j) == store_log(cfg, log, others, j));
+        assert(ds.stores[j].fence.contains(p));
+        assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[j], j));
+        assert(g.fence.contains(p));
+        assert(g.lower.dom().contains(p.0));
+    }
+    assert forall|t: int| tx_known(cfg, t) && #[trigger] prim_proj(cfg, log, env, others, t).decided.dom().contains(t) implies t < prim_proj(cfg, log, env, others, t).decided[t] by {
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds).dom().contains(t));
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds)[t] == prim_proj(cfg, log, env, others, t).decided[t]);
+        assert(g.tickets.dom().contains(t) && g.tickets[t] == prim_proj(cfg, log, env, others, t).decided[t]);
     }
 }
 
@@ -542,8 +666,8 @@ pub proof fn lemma_env_cert(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others:
 pub proof fn lemma_ev_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, k: int, t: int, cts: int)
     requires
         store_composed(cfg, log, env, others, sched), tx_known(cfg, t),
-        begun(env, t), commit_evidence_at(log, env, t, cts),
-        k != cfg.c[t].primary ==> authorized(log, t, cts),
+        begun(env, t), commit_evidence_at(cfg, log, env, others, t, cts),
+        k != cfg.c[t].primary ==> prim_authorized(cfg, log, env, others, t, cts), // [MS-1c] the primary's store's authority
     ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, others, sched)), commit_label(cfg, replay(log), k, t, cts)),
 {
     lemma_run_state(cfg, log, env, others, sched);
@@ -553,49 +677,54 @@ pub proof fn lemma_ev_commit(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others
     let ds = run_state(cfg, log, env, others, sched);
     let g = global(cfg, ds);
     let s = replay(log);
+    lemma_home_state(cfg, log, env, others, sched);
+    let pp = prim_proj(cfg, log, env, others, t);
+    let ph = primary_home(cfg, t);
+    assert(0 <= ph < cfg.n && ds.stores[ph] == pp);
     if ticketed(env, t, cts) {
         assert(ds.env.tickets.dom().contains(t));
         assert(!crate::protocol::TiKV::compose::gdecided(cfg, ds).dom().contains(t));
         assert(g.tickets.dom().contains(t) && g.tickets[t] == cts);
     } else {
-        assert(decided_at(s, t, cts) && authorized(log, t, cts));
-        assert(primary_home(cfg, t) == 0);
-        assert(s.decided.dom().contains(t) && ds.stores[0] == s && 0 <= primary_home(cfg, t) < cfg.n);
-        assert(ds.stores[primary_home(cfg, t)].decided.dom().contains(t));
+        assert(prim_decided_at(cfg, log, env, others, t, cts) && prim_authorized(cfg, log, env, others, t, cts));
+        assert(pp.decided.dom().contains(t) && pp.decided[t] == cts);
         assert(crate::protocol::TiKV::compose::gdecided(cfg, ds).dom().contains(t));
-        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds)[t] == ds.stores[primary_home(cfg, t)].decided[t]);
+        assert(crate::protocol::TiKV::compose::gdecided(cfg, ds)[t] == pp.decided[t]);
         assert(g.tickets.dom().contains(t) && g.tickets[t] == cts);
     }
-    if authorized(log, t, cts) {
-        assert(primary_home(cfg, t) == 0);
-        assert(s.commit_auth.dom().contains(t) && ds.stores[0] == s && 0 <= primary_home(cfg, t) < cfg.n);
-        assert(ds.stores[primary_home(cfg, t)].commit_auth.dom().contains(t));
+    if prim_authorized(cfg, log, env, others, t, cts) {
+        assert(pp.commit_auth.dom().contains(t) && pp.commit_auth[t] == cts);
         assert(g.commit_auth.dom().contains(t));
-        assert(g.commit_auth[t] == ds.stores[primary_home(cfg, t)].commit_auth[t]);
-        assert(g.commit_auth[t] == cts);
+        assert(g.commit_auth[t] == pp.commit_auth[t]);
     }
     if replay(log).decided.dom().contains(t) {
-        // [T3b-4 step 2b] decided: no ticket of the environment's, so the evidence is the decision with its authority;
-        // the action is `ResolveCommit` at every key, checked against `commit_auth`
+        // [T3b-4 step 2b] decided: no ticket of the environment's (`run_wf`), so the evidence is the decision with its
+        // authority; the action is `ResolveCommit` at every key, checked against `commit_auth`
         assert(!ticketed(env, t, cts));
-        assert(authorized(log, t, cts));
     }
 }
 
 /// [T3b-4 step 2b] The evidence a commit at `cts` carries: the TSO's ticket, or the primary's decision with its own
 /// authority (`decide_async` records both). A plain disjunction: monotone in both logs, so it survives every effect
 /// and the decision itself; `run_wf` tells the arms apart (a ticketed transaction is never decided).
-pub open spec fn commit_evidence_at(log: Seq<Entry>, env: Seq<Entry>, t: int, cts: int) -> bool {
-    ticketed(env, t, cts) || (decided_at(replay(log), t, cts) && authorized(log, t, cts))
+pub open spec fn commit_evidence_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, t: int, cts: int) -> bool {
+    ticketed(env, t, cts) || (prim_decided_at(cfg, log, env, others, t, cts) && prim_authorized(cfg, log, env, others, t, cts)) // [MS-1c] at the primary's store
 }
 
 /// [T3b-4 step 2b] What the certificate needs of the evidence: a ticketed transaction is not decided, a decided one is
 /// committed at its decision (`run_wf`).
 pub proof fn lemma_decided_commit_of_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, t: int, cts: int)
-    requires store_composed(cfg, log, env, others, sched), commit_evidence_at(log, env, t, cts),
+    requires store_composed(cfg, log, env, others, sched), commit_evidence_at(cfg, log, env, others, t, cts),
     ensures decided_commit(replay(log), t, cts),
 {
     lemma_run_wf(cfg, log, env, others, sched);
+    let s = replay(log);
+    if s.decided.dom().contains(t) {
+        assert(primary_home(cfg, t) == 0); // `run_wf`: a decision is this store's only at its primary
+        assert(prim_log(cfg, log, env, others, t) == log);
+        if ticketed(env, t, cts) { assert(!s.decided.dom().contains(t)); } // `run_wf`: a TSO ticket is never a decided transaction's
+        else { assert(decided_at(s, t, cts)); }
+    }
 }
 
 pub proof fn lemma_ev_prewrite(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, k: int, t: int)
@@ -613,16 +742,36 @@ pub proof fn lemma_ev_abort(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others:
         // [T3b-4 step 2b-3] at the primary: begun, and under the fence if the transaction's own async lock stands there;
         // elsewhere the decision against it, or the fence
         // [C-2] or the store's abort authority (the resolver's: `CheckTxnStatus` wrote or found the rollback record)
-        kid(kb) == cfg.c[t].primary ==> begun(env, t) && (crate::ports::tikv::surface::abort::async_own(v, kb, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)),
-        kid(kb) != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t),
+        // [MS-1c] the authority at the primary's store, a fence at any store
+        kid(kb) == cfg.c[t].primary ==> begun(env, t) && (crate::ports::tikv::surface::abort::async_own(v, kb, t) ==> fenced_any(cfg, log, env, others, t) || replay(log).abort_auth.contains(t)),
+        kid(kb) != cfg.c[t].primary ==> prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t) || fenced_any(cfg, log, env, others, t),
     ensures ev_ok(cfg, global(cfg, run_state(cfg, log, env, others, sched)), abort_label(cfg, kid(kb), t, abort_ev(cfg, log, v, kb, t))),
 {
     lemma_run_state(cfg, log, env, others, sched);
-    if replay(log).abort_auth.contains(t) { assert(global(cfg, run_state(cfg, log, env, others, sched)).abort_auth.contains(t)); } // [C-2]
-    if fenced_at(log, t) {
-        let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2));
-        assert(global(cfg, run_state(cfg, log, env, others, sched)).fence.contains((t, k2)));
-    }
+    lemma_home_state(cfg, log, env, others, sched);
+    let ds = run_state(cfg, log, env, others, sched);
+    let g = global(cfg, ds);
+    if replay(log).abort_auth.contains(t) { assert(g.abort_auth.contains(t)); } // [C-2]
+    if prim_abort_auth(cfg, log, env, others, t) { assert(prim_proj(cfg, log, env, others, t).abort_auth.contains(t)); assert(g.abort_auth.contains(t)); }
+    if fenced_any(cfg, log, env, others, t) { lemma_fenced_any_global(cfg, log, env, others, sched, t); }
+}
+
+/// [MS-1c] A fence of `t` at any store is the composed state's.
+pub proof fn lemma_fenced_any_global(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, t: int)
+    requires store_composed(cfg, log, env, others, sched), fenced_any(cfg, log, env, others, t),
+    ensures crate::protocol::TiKV::model::fenced(cfg.c, global(cfg, run_state(cfg, log, env, others, sched)), t),
+{
+    lemma_run_state(cfg, log, env, others, sched);
+    lemma_home_state(cfg, log, env, others, sched);
+    let ds = run_state(cfg, log, env, others, sched);
+    let g = global(cfg, ds);
+    let j = choose|j: int| 0 <= j < cfg.n && fenced_at(#[trigger] store_log(cfg, log, others, j), t);
+    let k2 = choose|k2: int| #[trigger] replay(store_log(cfg, log, others, j)).fence.contains((t, k2));
+    assert(node_log(cfg, log, env, others, j) == store_log(cfg, log, others, j));
+    assert(ds.stores[j].fence.contains((t, k2)));
+    assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[j], j));
+    assert(crate::protocol::TiKV::compose::hosted(cfg, k2) && home_of(cfg, k2) == j);
+    assert(g.fence.contains((t, k2)));
 }
 
 pub proof fn lemma_ev_read(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, kb: Seq<u8>, ts: int)
@@ -670,9 +819,9 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entr
         // [T2-4e] the committed keys' freshness (as `lemma_commit_segments`)
         forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid((#[trigger] keys[j2]).0@), cts.0 as int),
         start_ts.0 < cts.0,
-        begun(env, start_ts.0 as int), commit_evidence_at(log, env, start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b]
+        begun(env, start_ts.0 as int), commit_evidence_at(cfg, log, env, others, start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b]
         forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) != cfg.c[start_ts.0 as int].primary ==>
-            authorized(log, start_ts.0 as int, cts.0 as int),
+            prim_authorized(cfg, log, env, others, start_ts.0 as int, cts.0 as int), // [MS-1c]
         0 <= j <= keys.len(),
     ensures
         store_composed(cfg, commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j), env, others, commit_sched(sched, outs, j)),
@@ -843,9 +992,9 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int)
-            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int) || replay(log).abort_auth.contains(start_ts.0 as int)), // [T3b-4 step 2b-3] [C-2] or the authority
+            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_any(cfg, log, env, others, start_ts.0 as int) || replay(log).abort_auth.contains(start_ts.0 as int)), // [T3b-4 step 2b-3] [C-2] or the authority
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
-            replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_at(log, start_ts.0 as int),
+            prim_abort_auth(cfg, log, env, others, start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_any(cfg, log, env, others, start_ts.0 as int), // [MS-1c]
         0 <= j <= rb_stages(v, kb, start_ts, collapse_own, collapse_missing, old, new),
     ensures store_composed(cfg, rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j), env,
         others,
@@ -858,7 +1007,7 @@ pub proof fn lemma_rollback_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<En
     // [T3b-4 step 2b-3] the transaction's own async lock at its primary: fenced or authorized (the evidence), hence not decided
     if k == cfg.c[t].primary && crate::ports::tikv::surface::abort::async_own(v, kb, t) {
         lemma_run_wf(cfg, log, env, others, sched);
-        if fenced_at(log, t) { lemma_no_decided_of_fence(cfg, log, env, t); } else { lemma_no_decided_of_auth(cfg, log, env, t); } // [C-2]
+        if fenced_any(cfg, log, env, others, t) { lemma_no_decided_of_fence(cfg, log, env, others, sched, t); } else { lemma_no_decided_of_auth(cfg, log, env, others, sched, t); } // [C-2]
     }
     let norec = crate::ports::tikv::surface::abort::rb_norec(v, kb, start_ts, collapse_missing); // [T3b-5 step 3c (C)]
     let own = crate::ports::tikv::surface::abort::cu_own(v, kb, start_ts);
@@ -921,9 +1070,9 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
         is_encoded(kb), mine(cfg, 0, kid(kb)), tx_known(cfg, start_ts.0 as int), cfg.c[start_ts.0 as int].keys.contains(kid(kb)),
         start_ts.0 > 0,
         kid(kb) == cfg.c[start_ts.0 as int].primary ==> begun(env, start_ts.0 as int)
-            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_at(log, start_ts.0 as int) || replay(log).abort_auth.contains(start_ts.0 as int)), // [T3b-4 step 2b-3] [C-2]
+            && (crate::ports::tikv::surface::abort::async_own(v, kb, start_ts.0 as int) ==> fenced_any(cfg, log, env, others, start_ts.0 as int) || replay(log).abort_auth.contains(start_ts.0 as int)), // [T3b-4 step 2b-3] [C-2]
         kid(kb) != cfg.c[start_ts.0 as int].primary ==>
-            replay(log).abort_auth.contains(start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_at(log, start_ts.0 as int),
+            prim_abort_auth(cfg, log, env, others, start_ts.0 as int) || replay(env).cancelled.contains(start_ts.0 as int) || fenced_any(cfg, log, env, others, start_ts.0 as int), // [MS-1c]
         0 <= j <= cu_stages(v, kb, start_ts, protect, old, new),
     ensures store_composed(cfg, cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j), env,
         others,
@@ -934,11 +1083,11 @@ pub proof fn lemma_cleanup_log_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Ent
 
 /// [T1c] The evidence a rollback command's keys carry, held by the run: at the primary the transaction begun; at a
 /// secondary the decision against it (the primary's abort observed, or the client's cancellation).
-pub open spec fn abort_evidence_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int) -> bool {
+pub open spec fn abort_evidence_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, keys: Seq<Key>, t: int) -> bool {
     forall|j: int| 0 <= j < keys.len() ==> {
         let k = kid((#[trigger] keys[j]).0@);
         &&& (k == cfg.c[t].primary ==> begun(env, t))
-        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t))
+        &&& (k != cfg.c[t].primary ==> prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t))
     }
 }
 
@@ -952,7 +1101,7 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
         rollback_chain(v, keys, start_ts, states, outs),
         keys_hosted(cfg, 0, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int), start_ts.0 > 0,
         // [T3b-4 step 2b-3] the chain's premise per key (the client's evidence implies it over classic locks, the resolver's always)
-        abort_chain_premise_keys(cfg, log, env, keys, start_ts.0 as int),
+        abort_chain_premise_keys(cfg, log, env, others, keys, start_ts.0 as int),
         0 <= j <= keys.len(),
     ensures store_composed(cfg, rollback_log(cfg, log, v, keys, start_ts, states, j), env, others, rollback_sched(sched, v, keys, start_ts, states, j)),
     decreases j,
@@ -960,7 +1109,7 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
     let t = start_ts.0 as int;
     lemma_env_cert(cfg, log, env, others, sched);
     lemma_run_wf(cfg, log, env, others, sched); // [T3b-4 step 2b-3]
-    lemma_rollback_keys_premises(cfg, log, env, v, keys, t);
+    lemma_rollback_keys_premises(cfg, log, env, others, sched, v, keys, t);
     if j > 0 {
         lemma_rollback_chain_composed(cfg, log, env, others, sched, v, keys, start_ts, states, outs, j - 1);
         lemma_rollback_chain_segments(cfg, 0, log, v, keys, start_ts, states, outs, j - 1);
@@ -991,16 +1140,10 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
             assert(async_own_proj(log, k, t));
-            assert(fenced_at(log, t) || replay(log).abort_auth.contains(t)); // [C-2]
-            if fenced_at(log, t) {
-                let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2));
-                assert(replay(l).fence.contains((t, k2)));
-            }
+            assert(fenced_any(cfg, log, env, others, t) || replay(log).abort_auth.contains(t)); // [C-2]
         }
-        if k != cfg.c[t].primary && fenced_at(log, t) {
-            let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((t, k2));
-            assert(replay(l).fence.contains((t, k2)));
-        }
+        lemma_fenced_any_grows(cfg, log, l, env, others, t); // [MS-1c] a fence at any store stays; the authorities and decisions as they were
+        lemma_prim_evidence_kept(cfg, log, l, env, others, t, 0);
         lemma_cleanup_log_composed(cfg, l, env, others, sc, vv, kb, start_ts, false, old, new, r, st);
         assert(rollback_log(cfg, log, v, keys, start_ts, states, j) == cleanup_log(cfg, l, vv, kb, start_ts, false, old, new, st));
         assert(rollback_sched(sched, v, keys, start_ts, states, j) == cleanup_sched(sc, crate::ports::tikv::surface::abort::cu_segs(vv, kb, start_ts, false, old, new))); // [T3b-5 step 3c (C)]
@@ -1009,50 +1152,66 @@ pub proof fn lemma_rollback_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<
 
 /// [T1c] The evidence a resolve's locks carry, held by the run: for a commit, the transaction begun and ticketed at
 /// the status's timestamp, a secondary's commit authorized by the primary's reply; for a rollback, the rollback's.
-pub open spec fn resolve_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int) -> bool {
-    forall|j: int| 0 <= j < done ==> #[trigger] resolve_evidence_at(cfg, log, env, key_locks, statuses, j)
+pub open spec fn resolve_evidence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int) -> bool {
+    forall|j: int| 0 <= j < done ==> #[trigger] resolve_evidence_at(cfg, log, env, others, key_locks, statuses, j)
 }
 /// The evidence of lock `j`'s resolution ([T2-3d] named, so that it can be carried per lock).
-pub open spec fn resolve_evidence_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int) -> bool {
+pub open spec fn resolve_evidence_at(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, j: int) -> bool {
     let k = kid(rl_key(key_locks, j));
     let t = rl_txn(key_locks, j).0 as int;
     let cts = rl_cts(statuses, key_locks, j).0 as int;
     if cts != 0 {
-        &&& begun(env, t) && commit_evidence_at(log, env, t, cts) // [T3b-4 step 2b]
-        &&& (k != cfg.c[t].primary ==> authorized(log, t, cts))
+        &&& begun(env, t) && commit_evidence_at(cfg, log, env, others, t, cts) // [T3b-4 step 2b]
+        &&& (k != cfg.c[t].primary ==> prim_authorized(cfg, log, env, others, t, cts))
     } else {
         // [T3b-4 step 2b-3] [C-2] at the primary: begun, and the store's abort authority or a fence (the resolver's rollback
         // follows `CheckTxnStatus`, which wrote or found the record, or `CheckSecondaryLocks`, which fenced — never bare
         // `begun`: evidence that survives the transaction's own late async prewrite); elsewhere the decision against it, or the fence
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (replay(log).abort_auth.contains(t) || fenced_at(log, t)))
-        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (prim_abort_auth(cfg, log, env, others, t) || fenced_any(cfg, log, env, others, t)))
+        &&& (k != cfg.c[t].primary ==> prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t) || fenced_any(cfg, log, env, others, t))
     }
 }
 
 /// [C-2] An abort-authorized transaction is neither committed nor decided (`run_wf`: the authority is of an aborted
 /// transaction, which never commits; a decision is a commit).
-pub proof fn lemma_no_decided_of_auth(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, t: int)
-    requires run_wf(cfg, 0, log, env), replay(log).abort_auth.contains(t),
+pub proof fn lemma_no_decided_of_auth(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, t: int)
+    requires store_composed(cfg, log, env, others, sched), tx_known(cfg, t), prim_abort_auth(cfg, log, env, others, t),
     ensures !replay(log).commits.dom().contains(t), !replay(log).decided.dom().contains(t),
 {
+    lemma_run_state(cfg, log, env, others, sched);
+    lemma_home_state(cfg, log, env, others, sched);
+    let ds = run_state(cfg, log, env, others, sched);
+    let g = global(cfg, ds);
+    assert(prim_proj(cfg, log, env, others, t).abort_auth.contains(t));
+    assert(g.abort_auth.contains(t)); // the primary's store's
+    assert(g.aborted.contains(t)); // `authority_sound`
+    assert(!g.commits.dom().contains(t)); // `wf`
+    if replay(log).commits.dom().contains(t) { assert(primary_home(cfg, t) == 0); assert(g.commits.dom().contains(t)); }
+    if replay(log).decided.dom().contains(t) { assert(replay(log).commits.dom().contains(t)); } // `store_ok`
 }
 
 /// [T3b-4 step 2b-3] A fenced transaction is neither committed nor decided: a fence says it never commits (`run_wf`), and
 /// a decision is a commit.
-pub proof fn lemma_no_decided_of_fence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, t: int)
-    requires run_wf(cfg, 0, log, env), fenced_at(log, t),
+pub proof fn lemma_no_decided_of_fence(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, t: int)
+    requires store_composed(cfg, log, env, others, sched), tx_known(cfg, t), fenced_any(cfg, log, env, others, t),
     ensures !replay(log).commits.dom().contains(t), !replay(log).decided.dom().contains(t),
 {
-    let k = choose|k: int| #[trigger] replay(log).fence.contains((t, k));
-    assert(!replay(log).commits.dom().contains(t));
+    lemma_run_state(cfg, log, env, others, sched);
+    lemma_fenced_any_global(cfg, log, env, others, sched, t);
+    let ds = run_state(cfg, log, env, others, sched);
+    let g = global(cfg, ds);
+    let k = choose|k: int| #[trigger] g.fence.contains((t, k));
+    assert(!g.commits.dom().contains(t)); // `wf`: a fenced transaction never commits
+    if replay(log).commits.dom().contains(t) { assert(primary_home(cfg, t) == 0); assert(g.commits.dom().contains(t)); }
+    if replay(log).decided.dom().contains(t) { assert(replay(log).commits.dom().contains(t)); }
 }
 
 /// [T3b-4 step 2b-3] The resolver's rollback chain premise: a fenced transaction is not decided (its own async lock at the
 /// primary, read through the Couple).
-pub proof fn lemma_rollback_keys_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, keys: Seq<Key>, t: int)
+pub proof fn lemma_rollback_keys_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, keys: Seq<Key>, t: int)
     requires
-        run_wf(cfg, 0, log, env), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)), keys_hosted(cfg, 0, keys, t),
-        abort_chain_premise_keys(cfg, log, env, keys, t),
+        store_composed(cfg, log, env, others, sched), tx_known(cfg, t), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)), keys_hosted(cfg, 0, keys, t),
+        abort_chain_premise_keys(cfg, log, env, others, keys, t),
     ensures forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) == cfg.c[t].primary && crate::ports::tikv::surface::abort::async_own(v, keys[j2].0@, t) ==>
         !replay(log).decided.dom().contains(t),
 {
@@ -1068,7 +1227,7 @@ pub proof fn lemma_rollback_keys_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<E
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
         assert(async_own_proj(log, k, t));
-        if fenced_at(log, t) { lemma_no_decided_of_fence(cfg, log, env, t); } else { lemma_no_decided_of_auth(cfg, log, env, t); } // [C-2]
+        if fenced_any(cfg, log, env, others, t) { lemma_no_decided_of_fence(cfg, log, env, others, sched, t); } else { lemma_no_decided_of_auth(cfg, log, env, others, sched, t); } // [C-2]
     }
 }
 
@@ -1076,38 +1235,38 @@ pub proof fn lemma_rollback_keys_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<E
 /// stands there — fenced or abort-authorized; elsewhere the decision against it or the fence. The client's evidence
 /// gives it over classic locks (`lemma_resolver_evidence_of_client`), the resolver's evidence always
 /// (`lemma_chain_premise_of_resolver`).
-pub open spec fn abort_chain_premise_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int) -> bool {
+pub open spec fn abort_chain_premise_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, keys: Seq<Key>, t: int) -> bool {
     forall|j: int| 0 <= j < keys.len() ==> {
         let k = kid((#[trigger] keys[j]).0@);
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)))
-        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_any(cfg, log, env, others, t) || prim_abort_auth(cfg, log, env, others, t)))
+        &&& (k != cfg.c[t].primary ==> prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t) || fenced_any(cfg, log, env, others, t))
     }
 }
 
 /// [C-2] The resolver's evidence implies the chain's premise.
-pub proof fn lemma_chain_premise_of_resolver(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int)
-    requires resolver_abort_evidence_keys(cfg, log, env, keys, t),
-    ensures abort_chain_premise_keys(cfg, log, env, keys, t),
+pub proof fn lemma_chain_premise_of_resolver(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, keys: Seq<Key>, t: int)
+    requires resolver_abort_evidence_keys(cfg, log, env, others, keys, t),
+    ensures abort_chain_premise_keys(cfg, log, env, others, keys, t),
 {
     assert forall|j: int| 0 <= j < keys.len() implies ({
         let k = kid((#[trigger] keys[j]).0@);
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)))
-        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_any(cfg, log, env, others, t) || prim_abort_auth(cfg, log, env, others, t)))
+        &&& (k != cfg.c[t].primary ==> prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t) || fenced_any(cfg, log, env, others, t))
     }) by {}
 }
 
 /// [T3b-4 step 2b-3] The client's rollback evidence over classic locks gives the chain's premise (no async lock of its own).
-pub proof fn lemma_resolver_evidence_of_client(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, keys: Seq<Key>, t: int)
+pub proof fn lemma_resolver_evidence_of_client(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, v: MvccView, keys: Seq<Key>, t: int)
     requires
         couple(cfg, 0, v, replay(log)), keys_hosted(cfg, 0, keys, t),
-        abort_evidence_keys(cfg, log, env, keys, t),
+        abort_evidence_keys(cfg, log, env, others, keys, t),
         forall|j2: int| 0 <= j2 < keys.len() ==> crate::ports::tikv::surface::views::classic_lock(v, (#[trigger] keys[j2]).0@),
-    ensures abort_chain_premise_keys(cfg, log, env, keys, t),
+    ensures abort_chain_premise_keys(cfg, log, env, others, keys, t),
 {
     assert forall|j: int| 0 <= j < keys.len() implies ({
         let k = kid((#[trigger] keys[j]).0@);
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_at(log, t) || replay(log).abort_auth.contains(t)))
-        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (async_own_proj(log, k, t) ==> fenced_any(cfg, log, env, others, t) || prim_abort_auth(cfg, log, env, others, t)))
+        &&& (k != cfg.c[t].primary ==> prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t) || fenced_any(cfg, log, env, others, t))
     }) by {
         let kb = keys[j].0@;
         let k = kid(kb);
@@ -1126,10 +1285,10 @@ pub proof fn lemma_resolver_evidence_of_client(cfg: TCfg, log: Seq<Entry>, env: 
 }
 
 /// [T3b-4 step 2b-3] The resolver's chain premise per lock: a fenced transaction is not decided.
-pub proof fn lemma_resolve_locks_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>)
+pub proof fn lemma_resolve_locks_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>)
     requires
-        run_wf(cfg, 0, log, env), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)), rl_hosted(cfg, 0, key_locks, statuses),
-        resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
+        store_composed(cfg, log, env, others, sched), couple(cfg, 0, v, replay(log)), store_facts(cfg, 0, replay(log)), rl_hosted(cfg, 0, key_locks, statuses),
+        resolve_evidence(cfg, log, env, others, key_locks, statuses, key_locks.len() as int),
     ensures forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 && kid(#[trigger] rl_key(key_locks, j2)) == cfg.c[rl_txn(key_locks, j2).0 as int].primary
         && crate::ports::tikv::surface::abort::async_own(v, rl_key(key_locks, j2), rl_txn(key_locks, j2).0 as int) ==> !replay(log).decided.dom().contains(rl_txn(key_locks, j2).0 as int),
 {
@@ -1138,7 +1297,7 @@ pub proof fn lemma_resolve_locks_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         let kb = rl_key(key_locks, j2);
         let k = kid(kb);
         let t = rl_txn(key_locks, j2).0 as int;
-        assert(resolve_evidence_at(cfg, log, env, key_locks, statuses, j2));
+        assert(resolve_evidence_at(cfg, log, env, others, key_locks, statuses, j2));
         crate::ports::tikv::surface::codec::axiom_kid(kb);
         assert(crate::ports::tikv::surface::codec::kof(k) == kb);
         assert(is_encoded(kb) && mine(cfg, 0, k));
@@ -1147,40 +1306,39 @@ pub proof fn lemma_resolve_locks_premises(cfg: TCfg, log: Seq<Entry>, env: Seq<E
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
         assert(async_own_proj(log, k, t));
-        if fenced_at(log, t) { lemma_no_decided_of_fence(cfg, log, env, t); } else { lemma_no_decided_of_auth(cfg, log, env, t); } // [C-2]
+        if fenced_any(cfg, log, env, others, t) { lemma_no_decided_of_fence(cfg, log, env, others, sched, t); } else { lemma_no_decided_of_auth(cfg, log, env, others, sched, t); } // [C-2]
     }
 }
 
 /// [T3b-4 step 2b-3] The resolver's rollback evidence per key (`ResolveLockLite` without a commit timestamp): as the
 /// client's `abort_evidence_keys`, with the fence admitted — [C-2] and at the primary the store's abort authority or the
 /// fence, never bare `begun` (the arrival evidence that survives the transaction's own late async prewrite).
-pub open spec fn resolver_abort_evidence_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, keys: Seq<Key>, t: int) -> bool {
+pub open spec fn resolver_abort_evidence_keys(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, keys: Seq<Key>, t: int) -> bool {
     forall|j: int| 0 <= j < keys.len() ==> {
         let k = kid((#[trigger] keys[j]).0@);
-        &&& (k == cfg.c[t].primary ==> begun(env, t) && (replay(log).abort_auth.contains(t) || fenced_at(log, t)))
-        &&& (k != cfg.c[t].primary ==> replay(log).abort_auth.contains(t) || replay(env).cancelled.contains(t) || fenced_at(log, t))
+        &&& (k == cfg.c[t].primary ==> begun(env, t) && (prim_abort_auth(cfg, log, env, others, t) || fenced_any(cfg, log, env, others, t)))
+        &&& (k != cfg.c[t].primary ==> prim_abort_auth(cfg, log, env, others, t) || replay(env).cancelled.contains(t) || fenced_any(cfg, log, env, others, t))
     }
 }
 
 /// [T2-3d] The evidence of a resolve reads the evidence fields alone: the same at a history with the same fields.
-pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int)
+pub proof fn lemma_resolve_evidence_frame(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, done: int)
     requires
-        resolve_evidence(cfg, log0, env, key_locks, statuses, done),
+        resolve_evidence(cfg, log0, env, others, key_locks, statuses, done),
         replay(log1).commit_auth == replay(log0).commit_auth, replay(log1).abort_auth == replay(log0).abort_auth,
         replay(log1).decided == replay(log0).decided, // [T3b-4 step 2b]
         // [T3b-4 step 2b-3] the fences grow ([C-2] the primary's evidence is the authority or the fence: no clause on the locks)
         forall|p: (int, int)| #[trigger] replay(log0).fence.contains(p) ==> replay(log1).fence.contains(p),
-    ensures resolve_evidence(cfg, log1, env, key_locks, statuses, done),
+    ensures resolve_evidence(cfg, log1, env, others, key_locks, statuses, done),
 {
-    assert forall|j: int| 0 <= j < done implies #[trigger] resolve_evidence_at(cfg, log1, env, key_locks, statuses, j) by {
-        assert(resolve_evidence_at(cfg, log0, env, key_locks, statuses, j));
+    assert forall|j: int| 0 <= j < done implies #[trigger] resolve_evidence_at(cfg, log1, env, others, key_locks, statuses, j) by {
+        assert(resolve_evidence_at(cfg, log0, env, others, key_locks, statuses, j));
         let t = rl_txn(key_locks, j).0 as int;
         let cts = rl_cts(statuses, key_locks, j).0 as int;
         let k = kid(rl_key(key_locks, j));
-        assert(authorized(log1, t, cts) == authorized(log0, t, cts));
-        assert(decided_at(replay(log1), t, cts) == decided_at(replay(log0), t, cts));
-        // [T3b-4 step 2b-3] the fence evidence is kept: a fence stays
-        if fenced_at(log0, t) { let k2 = choose|k2: int| #[trigger] replay(log0).fence.contains((t, k2)); assert(replay(log1).fence.contains((t, k2))); }
+        // [MS-1c] the evidence at the primary's store is kept (the authorities and the decisions as they were), a fence stays
+        lemma_prim_evidence_kept(cfg, log0, log1, env, others, t, cts);
+        lemma_fenced_any_grows(cfg, log0, log1, env, others, t);
     }
 }
 
@@ -1196,14 +1354,14 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e]
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
             decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int), // [T3b-4 step 2b]
-        resolve_evidence(cfg, log, env, key_locks, statuses, key_locks.len() as int),
+        resolve_evidence(cfg, log, env, others, key_locks, statuses, key_locks.len() as int),
         0 <= j <= done,
     ensures store_composed(cfg, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j), env, others, resolve_sched(sched, v, key_locks, statuses, states, outs, j)),
     decreases j,
 {
     lemma_env_cert(cfg, log, env, others, sched);
     lemma_run_wf(cfg, log, env, others, sched); // [T3b-4 step 2b-3]
-    lemma_resolve_locks_premises(cfg, log, env, v, key_locks, statuses);
+    lemma_resolve_locks_premises(cfg, log, env, others, sched, v, key_locks, statuses);
     if j > 0 {
         lemma_resolve_chain_composed(cfg, log, env, others, sched, v, key_locks, statuses, states, outs, done, j - 1);
         lemma_resolve_chain_segments(cfg, 0, log, v, key_locks, statuses, states, outs, done, j - 1);
@@ -1223,7 +1381,7 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
         assert(untouched(old.modifies@, kb));
         assert(replay(l).commit_auth == replay(log).commit_auth && replay(l).abort_auth == replay(log).abort_auth);
         assert(replay(l).decided == replay(log).decided); // [T3b-4 step 2b]
-        assert(resolve_evidence_at(cfg, log, env, key_locks, statuses, j - 1)); // [T2-3d] the per-lock clause, named
+        assert(resolve_evidence_at(cfg, log, env, others, key_locks, statuses, j - 1)); // [T2-3d] the per-lock clause, named
         if cts.0 != 0 {
             if r is Some && r.unwrap().commit_ts.0 == 0 {
                 // [T4c] a stale pessimistic lock's rollback: no evidence
@@ -1254,16 +1412,10 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
                 assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
                 assert(replay(log).mins.dom().contains(k));
                 assert(async_own_proj(log, k, tt));
-                assert(fenced_at(log, tt) || replay(log).abort_auth.contains(tt)); // [C-2]
-                if fenced_at(log, tt) {
-                    let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((tt, k2));
-                    assert(replay(l).fence.contains((tt, k2)));
-                }
+                assert(fenced_any(cfg, log, env, others, tt) || replay(log).abort_auth.contains(tt)); // [C-2]
             }
-            if k != cfg.c[tt].primary && fenced_at(log, tt) {
-                let k2 = choose|k2: int| #[trigger] replay(log).fence.contains((tt, k2));
-                assert(replay(l).fence.contains((tt, k2)));
-            }
+            lemma_fenced_any_grows(cfg, log, l, env, others, tt); // [MS-1c] a fence at any store stays; the authorities and decisions as they were
+            lemma_prim_evidence_kept(cfg, log, l, env, others, tt, 0);
             lemma_cleanup_log_composed(cfg, l, env, others, sc, vv, kb, t, false, old, new, r, st);
         }
     }
@@ -1993,7 +2145,13 @@ pub proof fn lemma_decide_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, 
     // the evidence, at the composed state
     lemma_run_state(cfg, log, env, others, sched);
     let g = global(cfg, run_state(cfg, log, env, others, sched));
-    assert forall|k: int| #![auto] cfg.c[t].keys.contains(k) implies owns(g, t, k) && g.mins.dom().contains(k) by {}
+    assert forall|k: int| #![auto] cfg.c[t].keys.contains(k) implies owns(g, t, k) && g.mins.dom().contains(k) && g.mins[k] == replay(log).mins[k] by {
+        // [MS-1b] the key is this store's (its lock is here), so the composed fields are this store's
+        assert(replay(log).locks.dom().contains(k) && replay(log).mins.dom().contains(k));
+        assert(mine(cfg, 0, k));
+        assert(g.locks.dom().contains(k) && g.locks[k] == replay(log).locks[k]);
+        assert(g.mins.dom().contains(k) && g.mins[k] == replay(log).mins[k]);
+    }
     assert(all_locked(cfg.c, g, t));
     assert(all_mins(cfg.c, g, t));
     assert(crate::protocol::TiKV::model::max_min(cfg.c, g, t, ts)) by {

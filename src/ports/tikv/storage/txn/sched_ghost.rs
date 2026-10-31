@@ -1209,6 +1209,7 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         old(st_half).id() == inv.constant().st_id,
         c1 == (CtxView { toks: c1.toks, ..old(slot_half)@[cid] }), c1.toks.dom() == old(slot_half)@[cid].toks.dom(),
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
+        st1.others == old(st_half)@.others, // [MS-1c] this store's effect leaves the other stores' logs
         old(tok).value()->Taken_0.has_cmd(),
         log_frame(replay(old(st_half)@.log), replay(st1.log), old(tok).value()->Taken_0.spec_cmd()),
     ensures
@@ -1292,7 +1293,7 @@ pub proof fn ghost_exec_facts(tracked inv: &SchedInv, tracked slot_half: &GhostV
             &&& c.task is None && c.owned && c.cb_some && c.lock.wf()
             &&& c.lock.owned_count == c.lock.hashes().len() && c.toks.dom() == hash_set(c.lock.owned())
             &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), c.lock)
-            &&& super::sched_store::fine_stable(st_half@.cfg, st_half@.log, st_half@.env, t.spec_cmd()) // [T4c-H3j]
+            &&& super::sched_store::fine_stable(st_half@.cfg, st_half@.log, st_half@.env, st_half@.others, t.spec_cmd()) // [T4c-H3j]
         }),
         super::sched_store::st_run_ok(st_half@), st_half@.toks_id == inv.constant().tok_id,
     opens_invariants [ inv.namespace() ]
@@ -1322,7 +1323,7 @@ pub proof fn ghost_store_arrive(tracked inv: &SchedInv, tracked st_half: &GhostV
     -> (tracked arr: GhostIPointsTo<nat, Command>)
     requires
         st_half.id() == inv.constant().st_id,
-        super::sched_store::fine_stable(st_half@.cfg, st_half@.log, st_half@.env, cmd), // [T4c-H3j]
+        super::sched_store::fine_stable(st_half@.cfg, st_half@.log, st_half@.env, st_half@.others, cmd), // [T4c-H3j]
     ensures arr.id() == inv.constant().arr_id, arr.value() == cmd,
     opens_invariants [ inv.namespace() ]
 {
@@ -1352,6 +1353,7 @@ pub proof fn ghost_store_env(tracked inv: &SchedInv, tracked st_half: &mut Ghost
     requires
         old(st_half).id() == inv.constant().st_id,
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.log == old(st_half)@.log, st1.toks_id == old(st_half)@.toks_id,
+        st1.others == old(st_half)@.others, // [MS-1c]
         env_grows(old(st_half)@.env, st1.env),
     ensures st_half.id() == old(st_half).id(), st_half@ == st1,
     opens_invariants [ inv.namespace() ]
@@ -1374,6 +1376,7 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
     requires
         old(st_half).id() == inv.constant().st_id,
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
+        st1.others == old(st_half)@.others, // [MS-1c]
         replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(old(st_half)@.log, t, c) ==> crate::ports::tikv::surface::compose_bridge::authorized(st1.log, t, c),
         forall|t: int, c: int| #[trigger] crate::ports::tikv::surface::couple::decided_at(replay(old(st_half)@.log), t, c) ==> crate::ports::tikv::surface::couple::decided_at(replay(st1.log), t, c),

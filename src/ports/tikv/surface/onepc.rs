@@ -711,7 +711,11 @@ pub proof fn lemma_onepc_commits_composed(cfg: TCfg, ld: Seq<Entry>, env: Seq<En
         let sc = onepc_sched(sd, n - 1);
         let k = kid(pend[n - 1].0.0@);
         assert(authorized(l, t, c));
-        assert(commit_evidence_at(l, env, t, c));
+        lemma_run_wf(cfg, ld, env, others, sd); // [MS-1c] the authority is this store's: the primary is here
+        assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == 0);
+        assert(crate::ports::tikv::surface::compose_bridge::prim_log(cfg, l, env, others, t) == l);
+        assert(crate::ports::tikv::surface::compose_bridge::prim_authorized(cfg, l, env, others, t, c));
+        assert(commit_evidence_at(cfg, l, env, others, t, c));
         lemma_ev_commit(cfg, l, env, others, sc, k, t, c);
         lemma_store_segment(cfg, l, env, others, sc, commit_label(cfg, replay(l), k, t, c));
     }

@@ -2936,7 +2936,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         &&& forall|i: int, i2: int| 0 <= i < self.inflight.entries@.len() && 0 <= i2 < self.inflight.entries@.len() && i != i2 ==>
             (#[trigger] self.inflight.entries@[i]).cid != (#[trigger] self.inflight.entries@[i2]).cid
         // every live command is ready at the current store with its evidence (`ready.rs`: the admitted kinds)
-        &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap())
+        &&& forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap())
             && cmd_ticketed(self.e.env(), self.live(c).unwrap()) // [T3b-4 step 2b] the classic host: TSO-ticketed commits
         // the live commands act for distinct transactions
         &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
@@ -2972,7 +2972,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     pub(crate) fn arrive(&mut self, c: Command, cb: StorageCallback)
         requires
             old(self).host_inv(),
-            cmd_ready(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), c), cmd_ticketed(old(self).e.env(), c), // [T3b-4 step 2b]
+            cmd_ready(old(self).e.cfg(), old(self).e.log(), old(self).e.env(), old(self).e.others(), c), cmd_ticketed(old(self).e.env(), c), // [T3b-4 step 2b]
             forall|c2: u64| (#[trigger] old(self).live(c2)) is Some ==> txns_disjoint(c, old(self).live(c2).unwrap()),
             old(self).sched.inner.id_alloc + 2 < 0xFFFF_FFFF_FFFF_FFFFu64,
         ensures self.host_inv(), self.e == old(self).e, self.inflight.entries@ == old(self).inflight.entries@, self.snaps@ == old(self).snaps@,
@@ -3085,7 +3085,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
                     assert(self.snaps@.len() == self.inflight.entries@.len());
                     assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
-                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap()));
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
                         txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
@@ -3194,7 +3194,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     assert(self.sched.inner.id_alloc < 0xFFFF_FFFF_FFFF_FFFFu64);
                     assert(self.snaps@.len() == self.inflight.entries@.len());
                     assert(forall|i: int| 0 <= i < self.inflight.entries@.len() ==> #[trigger] self.inflight_ok(i));
-                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.live(c).unwrap()));
+                    assert(forall|c: u64| (#[trigger] self.live(c)) is Some ==> cmd_ready(self.e.cfg(), self.e.log(), self.e.env(), self.e.others(), self.live(c).unwrap()));
                     assert(forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
                         txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap()));
                     assert(self.host_inv());
@@ -3278,8 +3278,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             assert(h0.executing(cid));
             assert(h0.inflight_idx(cid) == idx);
             assert(h0.live(cid) == Some(cmdg));
-            assert(cmd_ready(cfg, h, env0, cmdg));
-            lemma_stable_of_ready(cfg, h, env0, cmdg); // [T2-4e]
+            assert(cmd_ready(cfg, h, env0, oth, cmdg));
+            lemma_stable_of_ready(cfg, h, env0, oth, cmdg); // [T2-4e]
             // the entry is out: the others' indices shifted, their cids distinct from `cid`
             assert forall|i: int| 0 <= i < self.inflight.entries@.len() implies #[trigger] self.inflight.entries@[i] == (if i < idx { h0.inflight.entries@[i] } else { h0.inflight.entries@[i + 1] }) by {}
             assert(!self.executing(cid)) by {
@@ -3321,8 +3321,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     // their own timestamps survives this effect's segments (`log_frame`), and the evidence fields are untouched
                     lemma_run_wf(cfg, h, env0, oth, sch0);
                     assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
-                        cmd_ready(cfg, log1, env0, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
-                        lemma_ready_kept(cfg, h, log1, env0, h0.live(c2).unwrap(), cmdg);
+                        cmd_ready(cfg, log1, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
+                        lemma_ready_kept(cfg, h, log1, env0, oth, h0.live(c2).unwrap(), cmdg);
                     }
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
@@ -3356,7 +3356,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             !h1.sched.inner.slotted(cid),
             TxnSchedulerInner::cmds_kept(h0.sched.inner, h1.sched.inner),
             TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
-            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.log(), h1.e.env(), h0.live(c2).unwrap())
+            forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.log(), h1.e.env(), h1.e.others(), h0.live(c2).unwrap())
                 && cmd_ticketed(h1.e.env(), h0.live(c2).unwrap()), // [T3b-4 step 2b]
         ensures h1.host_inv(),
     {
@@ -4799,7 +4799,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 let toks = tok.value()->Taken_2.unwrap();
                 &&& r.1@.wf() && r.1@.owned_count == r.1@.hashes().len() && toks.dom() == hash_set(r.1@.owned())
                 &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), r.1@)
-                &&& cmd_stable(e.cfg(), e.log(), e.env(), t.spec_cmd())
+                &&& cmd_stable(e.cfg(), e.log(), e.env(), e.others(), t.spec_cmd())
             }),
             !r.0 ==> *tok == *old(tok),
             st_run_ok(st_half@),
@@ -4865,7 +4865,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 &&& lock@.wf() && lock@.owned_count == lock@.hashes().len() && toks.dom() == hash_set(lock@.owned())
                 &&& t.spec_cid() == cid && t.has_cmd() && cmd_covers(t.spec_cmd(), lock@)
                 &&& forall|h: u64| toks.dom().contains(h) ==> #[trigger] toks[h] == slice_of(e.view(), h)
-                &&& super::sched_store::fine_stable(e.cfg(), e.log(), e.env(), t.spec_cmd()) // [T4c-H3j] no acquire
+                &&& super::sched_store::fine_stable(e.cfg(), e.log(), e.env(), e.others(), t.spec_cmd()) // [T4c-H3j] no acquire
             }),
             st_run_ok(st_half@), e.toks_id() == self.k().tok_id,
     {
@@ -5039,7 +5039,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     pub(crate) fn env_arrive(&self, cell: &mut ECell<E>, Ghost(cmd): Ghost<Command>) -> (r: Tracked<GhostIPointsTo<nat, Command>>)
         requires
             self.wf(), self.e.pred().inv(*old(cell)),
-            super::sched_store::fine_stable(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), cmd), // [T4c-H3j]
+            super::sched_store::fine_stable(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), cmd), // [T4c-H3j]
         ensures
             self.e.pred().inv(*cell), cell.e == old(cell).e, cell.st_half == old(cell).st_half,
             r@.id() == self.k().arr_id, r@.value() == cmd,

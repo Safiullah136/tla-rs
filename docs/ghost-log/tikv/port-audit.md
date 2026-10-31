@@ -2250,3 +2250,39 @@ harness trace unchanged (594 lines). What remains for the claim: MS-1c, the cros
 commit authority and abort authority read off the primary's store, `others`), then the store's index (MS-2) and the
 other stores' steps (MS-3).
 
+### 4.108 [MS-1c] The cross-store evidence (2026-10-31)
+
+Port code unchanged. The evidence a request carries about its transaction's status now reads the primary's store,
+wherever it is: `prim_authorized` (the commit authority, the primary's `ObserveStatus`), `prim_abort_auth` (the abort
+authority, the resolver's status check at the primary), `prim_decided_at` (the async decision), and `fenced_any` (a
+fence of the transaction at any store: `check_secondary_locks`' record at a secondary). `commit_evidence_at`,
+`commit_evidence`, `abort_evidence`, `abort_evidence_keys`, `resolver_abort_evidence_keys`, `resolve_evidence_at`,
+`lite_ready`, `resolve_ready`, `abort_chain_premise_keys` and the readiness (`cmd_ready`, `cmd_stable`,
+`fine_stable`) are stated in those terms, with the other stores' logs threaded through them and through the lemmas
+that keep them (`lemma_ready_kept`, `lemma_stable_kept`, `lemma_stable_decide`, `lemma_stable_env_grows`,
+`lemma_resolve_evidence_frame`).
+
+- The evidence lemmas read the claims through `lemma_home_state`: a commit's `ev.commit` is the primary's store's
+  authority, a rollback's `decided_against` the primary's abort authority, the environment's cancellation or a fence at
+  any store (`lemma_fenced_any_global`).
+- The chain premises that a fenced or abort-authorized transaction is not decided at this store
+  (`lemma_no_decided_of_auth`, `lemma_no_decided_of_fence`, `lemma_rollback_keys_premises`,
+  `lemma_resolve_locks_premises`) take the composed run in place of `run_wf`: the fact crosses stores (`wf`: a fenced
+  transaction never commits; `authority_sound`: an abort authority's transaction is aborted).
+- `run_wf` gains, for every store, that an abort authority's and a fence's transaction began (what
+  `lemma_abort_key_begun` needs of a secondary's evidence).
+- Stability: this store's effects leave the other stores' logs, so evidence read off them is kept outright; evidence
+  read off this store (the primary here) is kept as before through `log_frame`.
+- `run_wf` also states that a decision at a transaction's primary store is above its start, and `run_wf_cp` its
+  conflict-point clauses for a transaction whose status lives at another store (read through `prim_proj`).
+- `lemma_installed_below_commit`, `lemma_commit_fresh_from_view` and `lemma_resolve_fresh_from_view` take `i == 0`
+  until MS-2 (the store's index generalized).
+- The scheduler's store state keeps the other stores' logs across this store's steps: the ghost hooks
+  (`ghost_ctx_effect`, `ghost_store_env`, `ghost_store_decide`) and `lemma_store_ok_effect` / `_env` / `_decide` take
+  `others` unchanged, which the engine's contracts give.
+Verification: the two module groups 623/0 and 855/0; the audit surface matches its index (837 items); the harness
+trace unchanged (594 lines); the trusted manifest unchanged (327 items).
+With this the theorem's gap is closed in substance: a transaction with keys on several stores commits and resolves
+under the evidence the client carries between them. What remains is the form: the host store at index 0 (MS-2) and
+the other stores' steps between this store's (MS-3).
+
