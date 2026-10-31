@@ -36,4 +36,5 @@ pub mod onepc_host; // [1PC-4c] the one-phase chain for the concurrent host
 /// [T4d-3b] A pessimistic transaction's async prewrite chain as the node log's segments.
 pub mod pess_async;
 pub mod onepc_pess; // [T4d-5c] a pessimistic transaction's one-phase history
+pub mod onepc_pfb; // [T4d-5d] a pessimistic transaction's one-phase fallback
 

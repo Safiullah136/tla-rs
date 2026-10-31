@@ -272,7 +272,7 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
     record over the virtual view — the converted key's pessimistic lock replaced, the amended key's acquired first —
     `DecideAsync` at the store, `ResolveCommit` per key; the physical batch is the records plus the converted keys'
     `Delete`); T4d-5d the fallback's history (`onepc_fb.rs`'s analog: the pending locks as two-phase pessimistic
-    records); T4d-5e the hosts and the driver.
+    records; done: port-audit §4.120); T4d-5e the hosts and the driver.
   - T4d-6 harness scenarios; gate. Then the in-memory pessimistic locks (§5.6).
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the

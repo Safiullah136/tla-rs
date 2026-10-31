@@ -2550,3 +2550,29 @@ frame of one record, the layout without the records' contents, the view equality
 `onepc_pess`) and 909/0, no trigger notes; the audit surface, the trusted manifest (329) and the harness trace (604 lines)
 unchanged.
 Nothing calls `lemma_onepc_p_write` yet (T4d-5e, after the fallback's history T4d-5d).
+
+### 4.120 [T4d-5d] A pessimistic transaction's one-phase write that fell back: its history (2026-10-31)
+
+Port code unchanged. A new module `surface/onepc_pfb.rs` (`onepc_fb.rs`'s, for the pessimistic kind):
+
+- The batch's facts from the command's chain (`lemma_pfb_base`, `lemma_pfb_chain_to`; `pfb_chain_pre`: the chain's premises and
+  the Couple at the snapshot): long values and lock records on distinct keys of the request (`pfb_batch_ok`), each record a
+  two-phase pessimistic one (`pfb_lock_ok`: over the transaction's pessimistic lock or a free key with every version below the
+  start; a raised one — a secondary's above the initial floor, a pending lock's — above the lock's `for_update_ts` with no
+  protected rollback at or above its minimum); the fallback step's record and the later steps' (`lemma_pfb_rec_ok`: at the
+  initial floor at a secondary, the Couple's bound on a secondary's pessimistic lock) and the pending locks' records
+  (`classic_of_pending`); every key covered by a record or the transaction's own prewrite lock (`pfb_covered`).
+- The history: the primary first (`lemma_pfb_prim`): the conversion's `PrewritePessimistic` (and `PushMin` above the floor,
+  `lemma_pa_rec_lk`), or the amend's `AcquirePessimistic` and `PrewritePessimistic` at the initial floor and `PushMin`
+  (`lemma_push_segment`), or the transaction's own two-phase lock already there; then each other record
+  (`lemma_pfb_fstep_skip` / `_seg`): a two-phase record (`lemma_pa_rec_lk`, `pa_rec_log`), or a raised one as
+  `PrewritePessimisticAsync` with `fallen_back` on its async twin (`lemma_pa_virt_rec_fb`, the amend's `AcquirePessimistic`
+  first) and swapped in (`lemma_raised_swap_p`, the Couple reads a raised record as its twin), witnessed by the primary held
+  without a minimum and without the pessimistic mark (`prim_held_p`); the projection's frame in its own context
+  (`lemma_pfb_frame_step`).
+- The composition (`lemma_pfb_prim_composed`, `lemma_pfb_fold_composed`) and the write (`lemma_onepc_pfb_write`): the batch's
+  view is the history's end; no fence and no `!cancelled` (a fallback decides nothing), `onepc_fb_wrote` as for the optimistic
+  fallback.
+Verification: onepc_pfb 18/0 (`lemma_pfb_fstep` split in two and its frame moved out: the step was flaky as one function,
+each conjunct proved alone); the two module groups 675/0 (with `onepc_pfb`) and 909/0, no trigger notes; the audit surface,
+the trusted manifest (329) and the harness trace (604 lines) unchanged. Nothing calls `lemma_onepc_pfb_write` yet (T4d-5e).
