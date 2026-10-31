@@ -15,10 +15,10 @@ F-O3 patch replaces five unit tests with four), and so do the `replication`, `cl
 integration suites (21, 42, 13). The F-O3 witness reproduces 20/20 on main, and with the patch the read fails with
 `QuorumNotEnough` after its 5 s wait.
 
-| File | Finding | Priority |
+| File | Finding | What breaks |
 |---|---|---|
-| 01-stream-commit-from-later-term.md | F-O1 | high (State Machine Safety: a follower applies an overwritten entry) |
-| 02-ack-credited-with-later-sending-time.md | F-O3 | medium (a ReadIndex read answered without a quorum acknowledgement of any RPC sent after it; pipelined streams only) |
+| 01-stream-commit-from-later-term.md | F-O1 | State Machine Safety: a follower applies an overwritten entry |
+| 02-ack-credited-with-later-sending-time.md | F-O3 | the ReadIndex contract: a read is answered without a quorum acknowledgement of any RPC sent after it (pipelined streams only) |
 
 Not drafted:
 - F-O2 (a restored leader reuses a lost entry's log id): already reported upstream by @nremond as #2167
