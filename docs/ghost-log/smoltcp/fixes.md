@@ -195,3 +195,33 @@ SND.UNA in every state, and `emit_ok` allows it as acknowledged sequence space. 
   - TCP-09: the FIN is not taken. The socket stays ESTABLISHED and acknowledges the 64 octets taken (ACK 65), so
     the peer resends the rest and its FIN.
   - TCP-12: the socket retransmits (upstream's own fix; the patch only hardens the keep-alive).
+
+### 4.4 P4 (NG-tw): started, not finished
+
+P4 is the one code premise left: TIME-WAIT ends `CLOSE_DELAY` (10 s) after the timer starts, at the peer's
+FIN, while the spec's `Finish` waits 2·MSL after the last segment sent. It is a deliberate constant upstream.
+The work so far is in [p4-wip.diff](p4-wip.diff) (against `234a8903`; it is not applied).
+
+The fix:
+- **The code.** Every segment sent in TIME-WAIT restarts the close timer from the time it is sent: in
+  `dispatch_send` after `emit`, on the ACK `process_check_window` sends to an out-of-window segment, and in
+  `challenge_ack_reply` when the ACK is not rate-limited. Upstream restarts the timer before it decides
+  whether to reply. The fix restarts it only when a reply goes out, so a rate-limited challenge ACK no longer
+  extends TIME-WAIT.
+- **The spec's parameter.** `msl()` is 5 s, so that 2·MSL is `CLOSE_DELAY`.
+
+The proof:
+- `rel_conn` gains the timer clause: in TIME-WAIT, the close timer runs out no earlier than 2·MSL after
+  `both_done_at`.
+- `drop_frame` takes the time of the drop, and states that the timer restarts exactly when a reply goes out
+  in TIME-WAIT.
+- `process_update_state` states that the main path never starts in TIME-WAIT and enters it with the timer
+  started at `now`. `ap_pre` and `dp_pre` carry that fact to the data phase, and `ur_post` keeps a running
+  close timer as it is.
+
+Where it stands: the socket module verifies except `lemma_data_rel` and `lemma_data_sync`. The data phase must
+show that a TIME-WAIT entered by this segment has `both_done_at` equal to the segment's time. That needs
+`both_done_at` to have been empty before, that is, an invariant that it is set only once the peer's FIN is in
+and this endpoint's FIN is acknowledged. That invariant holds of the spec, since `mark_done` sets the field
+only then, and `Emit` only moves it. It is not proved yet: what is left is a lemma over the spec's steps, used
+in `lemma_data_rel`, `lemma_send_post` and `lemma_early`.
