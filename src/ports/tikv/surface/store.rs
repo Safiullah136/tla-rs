@@ -188,6 +188,15 @@ pub trait Engine: Sized + Send + 'static {
         requires g.published@ is Some, is_data_lock(g.published@.unwrap()),
         ensures forall|r: Read| #[trigger] replay(self.log()).reads.contains(r) && r.key == kid(g.key@) ==> r.ts < lock_min(g.published@.unwrap());
 
+    /// [T4d-4] The manager's fence over the protected rollbacks (a host contract as `fenced`; the user's decision of
+    /// 2026-10-31, to be proved through a ghost `max_ts` later): TiKV's writers of a protected rollback (`Cleanup`,
+    /// `CheckTxnStatus`, `CheckSecondaryLocks`) push `max_ts` to the rolled-back transaction first ("so that a commit never
+    /// overwrites a protected rollback"), and an async lock is published with a minimum above the `max_ts` it read: no
+    /// protected rollback at the guard's key stands at or above the published lock's minimum.
+    proof fn rb_fenced(&self, g: &KeyHandleGuard)
+        requires g.published@ is Some, g.published@.unwrap().use_async_commit,
+        ensures crate::ports::tikv::surface::couple::no_protected_rb_from(self.view(), g.key@, g.published@.unwrap().min_commit_ts.0 as int);
+
     /// The write-effect event: the batch is applied atomically and the certified history that explains it becomes
     /// the store's (the trusted append of roadmap §3.3, with the Couple as its obligation). [T2] Without tokens: the T1
     /// drivers' interface (the latches are the host's there); it closes the tokens' epoch (`toks_id` changes), so no

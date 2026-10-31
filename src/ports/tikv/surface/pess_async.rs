@@ -628,6 +628,41 @@ pub open spec fn pa_chain_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, m
     &&& fb < ms.len() ==> pa_fb_witness(replay(l2), kid(ms[fb].spec_key().0@), t)
 }
 
+/// [T4d-4] An async record written at step `j` (`pa_writes`): the batch's last entry is the lock the key guard published
+/// (`guards_of` reads `async_wrote`), with the step's minimum, the async flag and the mutation's kind; a lock met at the key
+/// is the transaction's own.
+pub proof fn lemma_pa_written_lock(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        prewrite_chain_pess_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
+        0 <= j < ms.len(), pa_writes(v, ms, start_ts, primary, sk, fb, outs, j),
+    ensures
+        crate::ports::tikv::storage::txn::commands::prewrite::async_wrote(states, outs, j),
+        lock_of(states[j + 1].last()->Put_2@) is Some,
+        lock_of(states[j + 1].last()->Put_2@).unwrap().min_commit_ts == outs[j].unwrap().0,
+        lock_of(states[j + 1].last()->Put_2@).unwrap().use_async_commit,
+        lock_of(states[j + 1].last()->Put_2@).unwrap().lock_type == lock_type_of(ms[j]).unwrap(),
+        lock_at(v, ms[j].spec_key().0@) is Some ==> lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts,
+{
+    let kb = ms[j].spec_key().0@;
+    let m = ms[j];
+    let sec = sec_at(sk, primary, ms, fb, j);
+    let old = states[j];
+    let new = states[j + 1];
+    assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut,
+        sec, old, new, outs[j]));
+    assert(sec is Some);
+    let lt = lock_type_of(m).unwrap();
+    assert(lock_batch_ap(old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source, sec.unwrap()));
+    lemma_ap_layout(old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source, sec.unwrap());
+    let lk = lock_idx(old, m.spec_value());
+    assert(new.len() == lk + 1);
+    assert(new.last() == new[lk]);
+    assert(lock_of(new.last()->Put_2@).unwrap() == batch_lock(old, new, m.spec_value()));
+    assert(outs[j].unwrap().0.0 > start_ts.0);
+}
+
 /// [T4d-3b] The per-key premises of step `j` from the request's (`pp_premises`), at a view agreeing with the snapshot at
 /// the key.
 pub proof fn lemma_pa_key_ok(cfg: TCfg, i: int, v: MvccView, vj: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,

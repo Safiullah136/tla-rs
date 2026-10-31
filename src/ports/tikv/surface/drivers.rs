@@ -1792,6 +1792,133 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
     Ok(())
 }
 
+/// [T4d-4] A pessimistic transaction's async-commit prewrite runs on the store (`drive_prewrite_async`'s run for a pessimistic
+/// request): its chain folded into the history (`lemma_pa_segments`) and composed (`lemma_pa_log_composed`); a fallback (the
+/// reply's minimum zero) ends the run before the write. Beyond the two-phase driver's premises: the transaction is not a
+/// one-phase one, and the client contract P-3 (findings.md T-4) — the request's `for_update_ts` is at least each of the
+/// transaction's own locks' on its keys. The manager's facts come through the key guards: the reads below each async
+/// minimum (`Engine::fenced`), no protected rollback at or above it (`Engine::rb_fenced`).
+pub fn drive_prewrite_pess_async<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, ctx: WriteContext<'_, L>) -> (r: Result<()>)
+    requires
+        run_ok(old(e)),
+        c.for_update_ts_constraints@.len() == 0,
+        c.secondary_keys is Some,
+        forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
+            prewriter_gate(pw, old(e).view(), ctx.facts())
+            && crate::ports::tikv::surface::segments::pp_premises(old(e).cfg(), old(e).id(), muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@), c.start_ts, c.primary@,
+                c.lock_ttl, c.min_commit_ts, c.for_update_ts),
+        begun(old(e).env(), c.start_ts.0 as int),
+        !old(e).cfg().one_pc.contains(c.start_ts.0 as int),
+        forall|j: int| 0 <= j < c.mutations@.len() && lock_at(old(e).view(), (#[trigger] c.mutations@[j]).0.spec_key().0@) is Some
+            && lock_at(old(e).view(), c.mutations@[j].0.spec_key().0@).unwrap().ts == c.start_ts ==>
+            lock_at(old(e).view(), c.mutations@[j].0.spec_key().0@).unwrap().for_update_ts.0 <= c.for_update_ts.0, // P-3
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost si = e.id();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost oth = e.others();
+    let ghost sch0 = e.sched();
+    let ghost cg = c;
+    let ghost t = c.start_ts.0 as int;
+    proof { lemma_extends_refl(h0); }
+    let snap = e.snapshot();
+    let rc = <crate::ports::tikv::storage::txn::commands::PrewritePessimistic as WriteCommand<E::Snap, L>>::process_write(c, snap, ctx);
+    let ghost rcg = rc;
+    let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
+    if wr.to_be_write.modifies.len() == 0 {
+        e.complete(Ghost(h0), Ghost(sch0));
+        return Ok(());
+    }
+    let ghost pw = choose|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(cg, pw) && prewriter_cert(pw, v0, rcg);
+    proof {
+        assert(prewriter_gate(pw, v0, ctx.facts()));
+        assert(pw.secondary_keys == cg.secondary_keys);
+        assert(!pw.kind.optimistic() && !pw.try_one_pc && pw.secondary_keys is Some);
+        assert(wr.to_be_write.modifies@.len() > 0);
+        assert(exists|ms: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+            #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess_async(v0, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size,
+                pw.min_commit_ts, pw.ctx.txn_source, pw.kind.pess_fut(), pw.secondary_keys, fb, states, outs)
+            && ms.to_multiset() == pw.mutations@.to_multiset()
+            && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+            && wr.to_be_write.modifies@ == states.last()
+            && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+            && guards_of(wr.lock_guards@, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), states, outs, fb));
+    }
+    let ghost (ms, sP, oP, fb) = choose|ms: Seq<crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewrite_chain_pess_async(v0, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size,
+            pw.min_commit_ts, pw.ctx.txn_source, pw.kind.pess_fut(), pw.secondary_keys, fb, states, outs)
+        && ms.to_multiset() == pw.mutations@.to_multiset()
+        && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+        && wr.to_be_write.modifies@ == states.last()
+        && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+        && guards_of(wr.lock_guards@, muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms), states, outs, fb);
+    // the reply: a fallback (the minimum zero) ends the run here
+    let fell_back = match &wr.pr { ProcessResult::PrewriteResult { result } => result.min_commit_ts.is_zero(), _ => true };
+    if fell_back {
+        e.complete(Ghost(h0), Ghost(sch0));
+        return Ok(());
+    }
+    let ghost mts = muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(ms);
+    let ghost np = ms.len() as int;
+    let ghost fut = cg.for_update_ts;
+    let ghost sk = pw.secondary_keys;
+    let ghost log1 = crate::ports::tikv::surface::pess_async::pa_log(cfg, h0, v0, mts, cg.start_ts, cg.primary@, sk, fb, sP, oP, np);
+    let ghost sch1 = crate::ports::tikv::surface::pess_async::pa_sched(sch0, cfg, v0, mts, cg.start_ts, cg.primary@, sk, fb, sP, oP, np);
+    proof {
+        assert(fb >= ms.len()); // no fallback: the reply's minimum is the maximum of the minima
+        assert(pw.kind.pess_fut() == cg.for_update_ts && pw.start_ts == cg.start_ts && pw.primary == cg.primary);
+        let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
+        crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, si, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
+        // P-3, through the permutation: a lock met at an async record's key is the transaction's own
+        assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] crate::ports::tikv::surface::pess_async::pa_writes(v0, mts, cg.start_ts, cg.primary@, sk, fb, oP, j2)
+            && lock_at(v0, mts[j2].spec_key().0@) is Some implies lock_at(v0, mts[j2].spec_key().0@).unwrap().for_update_ts.0 <= fut.0 by {
+            crate::ports::tikv::surface::pess_async::lemma_pa_written_lock(v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source, fut, sk, fb, sP, oP, j2);
+            let i2 = perm[j2];
+            assert(0 <= i2 < pw.mutations@.len() && ms[j2] == pw.mutations@[i2]);
+            assert(pw.mutations@[i2] == (crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation { mutation: cg.mutations@[i2].0, pessimistic_action: cg.mutations@[i2].1, expected_for_update_ts: None }));
+            assert(mts[j2] == cg.mutations@[i2].0);
+        }
+        // the manager's facts through the key guards (`guards_of`): no protected rollback at or above an async minimum
+        // (`rb_fenced`); the reads at a data key below it (`fenced`)
+        assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] crate::ports::tikv::surface::pess_async::pa_writes(v0, mts, cg.start_ts, cg.primary@, sk, fb, oP, j2) implies
+            crate::ports::tikv::surface::couple::no_protected_rb_from(v0, mts[j2].spec_key().0@, oP[j2].unwrap().0.0 as int) by {
+            crate::ports::tikv::surface::pess_async::lemma_pa_written_lock(v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source, fut, sk, fb, sP, oP, j2);
+            let kb = mts[j2].spec_key().0@;
+            let g = choose|g: int| 0 <= g < wr.lock_guards@.len() && (#[trigger] wr.lock_guards@[g]).key@ == kb
+                && wr.lock_guards@[g].published@ == lock_of(sP[j2 + 1].last()->Put_2@);
+            let ghost gg = wr.lock_guards@[g];
+            e.rb_fenced(&gg);
+        }
+        assert forall|j2: int, r: Read| 0 <= j2 < mts.len() && crate::ports::tikv::surface::pess_async::pa_writes(v0, mts, cg.start_ts, cg.primary@, sk, fb, oP, j2)
+            && cfg.c[t].data_keys.contains(kid(mts[j2].spec_key().0@))
+            && #[trigger] replay(h0).reads.contains(r) && r.key == kid((#[trigger] mts[j2]).spec_key().0@) implies oP[j2].unwrap().0.0 as int > r.ts by {
+            crate::ports::tikv::surface::pess_async::lemma_pa_written_lock(v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source, fut, sk, fb, sP, oP, j2);
+            let kb = mts[j2].spec_key().0@;
+            let g = choose|g: int| 0 <= g < wr.lock_guards@.len() && (#[trigger] wr.lock_guards@[g]).key@ == kb
+                && wr.lock_guards@[g].published@ == lock_of(sP[j2 + 1].last()->Put_2@);
+            let l = lock_of(sP[j2 + 1].last()->Put_2@).unwrap();
+            assert(crate::ports::tikv::surface::segments::is_data_mutation(mts[j2]));
+            assert(is_data_lock(l));
+            let ghost gg = wr.lock_guards@[g];
+            e.fenced(&gg);
+            assert(lock_min(l) == oP[j2].unwrap().0.0 as int);
+        }
+        crate::ports::tikv::surface::pess_async::lemma_pa_segments(cfg, si, h0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source, fut, sk, fb, sP, oP, np);
+        crate::ports::tikv::surface::pess_async::lemma_pa_log_composed(cfg, si, h0, env0, oth, sch0, v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts,
+            pw.ctx.txn_source, fut, sk, fb, sP, oP, np);
+        assert(sP.last() == sP[np]);
+        assert(async_view(v0, mts, fb, sP, np) == view_after(v0, sP[np]));
+    }
+    let WriteResult { to_be_write: batch, .. } = wr;
+    let _receipt = e.write(batch, Ghost(log1), Ghost(sch1));
+    proof { assert(run_ok(e)); }
+    Ok(())
+}
+
 /// [T4c-H3f] A pessimistic rollback runs on the store: its gate from the view, its chain folded into the history key by key
 /// (a `PessimisticRollback` per lock it removed).
 pub fn drive_pess_rollback<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::PessimisticRollback,

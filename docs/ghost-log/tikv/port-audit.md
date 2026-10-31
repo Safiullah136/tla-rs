@@ -2441,3 +2441,24 @@ Port code unchanged. In `surface/pess_async.rs`:
   brittle) failed there twice; the bridge is as committed.
 Verification: the module 23/0; the two module groups 627/0 and 894/0; the audit surface matches its index (852 items);
 the harness trace unchanged (595 lines).
+
+### 4.116 [T4d-4a] A pessimistic async prewrite runs on the store (2026-10-31)
+
+Port code unchanged. The sequential driver and a host contract:
+
+- `Engine::rb_fenced(g)` (host-trait method 33; host-contract.md): a published async lock's minimum is above every
+  protected rollback at its key (TiKV's writers of protected rollbacks push `max_ts` first). The user's decision
+  (2026-10-31): a host contract for now, as `Engine::fenced`; the harness's engine assumes it.
+- `lemma_pa_written_lock` (`pess_async.rs`): an async record written at a step is the lock its key guard published
+  (`guards_of`), with the step's minimum; a lock met at the key is the transaction's own.
+- `drive_prewrite_pess_async` (`drivers.rs`): `drive_prewrite_async`'s run for a pessimistic request — the
+  certificate's pessimistic async chain; a fallback ends the run before the write; otherwise `pa_pre` from the request
+  (`pp_premises` through the permutation, the transaction not one-phase, **P-3 as the driver's client contract**), the
+  manager's facts through the guards (`fenced`, `rb_fenced`), then `lemma_pa_segments` and `lemma_pa_log_composed`
+  before the write. The two-phase driver `drive_prewrite_pess` is unchanged.
+- Harness scenario AR: t=11000 holds pessimistic locks on pr1 (primary) and pr2; its async prewrite of pr1, pr2, pr3
+  converts the two and amends pr3: three async-commit records at `for_update_ts` 11000 with the minimum 11001, the
+  primary listing two secondaries; the commit at 11001 and a read of pr1 above it.
+Verification: pess_async 24/0, drivers 36/0; the two module groups 627/0 and 896/0; the audit surface matches its index
+(855 items, 61 entry points, 33 host-trait methods); the trusted manifest unchanged (327 items); the harness trace 603
+lines (the first 595 unchanged, AR added).

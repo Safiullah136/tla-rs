@@ -236,6 +236,8 @@ mod mem_engine {
         #[verifier::external_body]
         proof fn fenced(&self, g: &KeyHandleGuard) {}
         #[verifier::external_body]
+        proof fn rb_fenced(&self, g: &KeyHandleGuard) {} // [T4d-4] the manager's fence over the protected rollbacks, assumed
+        #[verifier::external_body]
         fn write(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) -> Ghost<Receipt> {
             let mut lines = Vec::new();
             for m in batch.modifies.into_iter() {
@@ -307,7 +309,7 @@ mod scenarios {
     use crate::ports::tikv::surface::drivers::{drive_run, drive_async_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
         drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read,
         drive_prewrite_1pc};
-    use crate::ports::tikv::surface::drivers::{drive_acquire, drive_prewrite_pess, drive_pess_rollback, drive_issue_commit, drive_other_step}; // [T4c-H4]
+    use crate::ports::tikv::surface::drivers::{drive_acquire, drive_prewrite_pess, drive_pess_rollback, drive_issue_commit, drive_other_step, drive_prewrite_pess_async}; // [T4c-H4]
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -1353,6 +1355,36 @@ mod scenarios {
             report("AQ store 1: commit qb@10900->10950 then read qb@10960", &mut e1, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
             e.note(format!("AQ two stores: store 0 qa commits {}, store 1 qb commits {}; store 0 saw [{}]; store 1 saw [{}]",
                 commit_ts_note(&e0, "qa"), commit_ts_note(&e1, "qb"), e0.trace.join(" | "), e1.trace.join(" | ")));
+        }
+        // AR. [T4d-4] a pessimistic transaction's async-commit prewrite on the store: t=11000 holds pessimistic locks on pr1
+        //     (its primary) and pr2; its prewrite of pr1, pr2, pr3 with async commit (the primary listing pr2, pr3) converts
+        //     the two locks and amends pr3 (no lock taken). Recorded: three async-commit records, each with a minimum above
+        //     the for_update_ts; then the commit at the largest minimum (the client's decision) and a read of pr1 above it.
+        {
+            fresh_cm_epoch();
+            acquire_direct(&mut e, "pr1", &["pr1", "pr2"], 11000, 11000);
+            let mut c = prewrite_pess_cmd(&["pr1", "pr2", "pr3"], 11000, 11000);
+            c.secondary_keys = Some(vec![b"pr2".to_vec(), b"pr3".to_vec()]);
+            let mut s1 = Statistics::default();
+            let r = drive_prewrite_pess_async(&mut e, c, ctx(&lm, &mut s1, &cache));
+            report("AR drive_prewrite_pess_async pr1,pr2 (converted), pr3 (amended) @11000 fut 11000", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut max_min = 0u64;
+            let mut notes = Vec::new();
+            for k in ["pr1", "pr2", "pr3"] {
+                match e.lock.get(&key(k).0).map(|b| Lock::parse(b)) {
+                    Some(Ok(l)) => {
+                        if l.min_commit_ts.0 > max_min { max_min = l.min_commit_ts.0; }
+                        notes.push(format!("{} {:?} fut={} min={} async={} secondaries={}", k, l.lock_type, l.for_update_ts.0, l.min_commit_ts.0,
+                            l.use_async_commit, l.secondaries.len()));
+                    }
+                    _ => notes.push(format!("{} no lock", k)),
+                }
+            }
+            e.note(format!("AR locks: {}", notes.join("; ")));
+            let mut s2 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["pr1", "pr2", "pr3"], 11000, max_min), ctx(&lm, &mut s2, &cache), &shared_cm(), key("pr1"), TimeStamp::new(max_min + 5));
+            report(&format!("AR commit at the largest minimum {} then read pr1 above it", max_min), &mut e,
+                r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
         }
 
         e.trace
