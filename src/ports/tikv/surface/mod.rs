@@ -33,4 +33,6 @@ pub mod effects;
 pub mod onepc;
 pub mod onepc_fb; // [1PC-3c] the one-phase fallback
 pub mod onepc_host; // [1PC-4c] the one-phase chain for the concurrent host
+/// [T4d-3b] A pessimistic transaction's async prewrite chain as the node log's segments.
+pub mod pess_async;
 

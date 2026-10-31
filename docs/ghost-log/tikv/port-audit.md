@@ -2403,3 +2403,23 @@ Port code unchanged. `couple.rs`:
   minimum is above `max_ts`: not a defect), automatic for the amend. `lemma_view_ok_async_record`.
 - `lemma_prewrite_pess_async_keeps_facts`; `lemma_couple_pess_record` generalized to an async record (its minimum set).
 Verification: the module 39/0.
+
+### 4.114 [T4d-3b] A pessimistic transaction's async prewrite chain as segments (2026-10-31)
+
+Port code unchanged but one visibility line: `storage/txn/mod.rs` re-exports `lock_batch_ap`, `pess_rec_2pc`, `pess_min`,
+`lock_idx`, `amend_facts` for the surface ([port, T4d-3b, T9-vis], as T4c-H3g's). A new surface module,
+`surface/pess_async.rs`, in the shape of `segments.rs`'s async chain:
+
+- `batch_layout`: what a pessimistic record's batch appends (a long value, then the lock); one set of view, commute,
+  "alone" and frame lemmas for both records (`lemma_p_layout`, `lemma_ap_layout`).
+- `lemma_pa_rec` (a two-phase record: the conversion, with `PushMin` on a pushed primary, or the amend) and
+  `lemma_pa_async_rec` (an async record: `PrewritePessimisticAsync`, after the amend's `AcquirePessimistic` over a free
+  key), each at a running log and view that agree with the snapshot at the key (`pa_key_ok`).
+- `pa_log` (the fallback step's two-phase record at the base, so that the async records before it carry `fallen_back`;
+  then a segment per record), `pa_pre` (the run's state, the chain, `pp_premises`, the transaction not one-phase, the
+  fallback's record, **the client contract P-3**, the manager's protected-rollback and read facts), `pa_chain_inv`, and
+  `lemma_pa_segments` by induction over the steps (`lemma_pa_base`, `lemma_pa_step_async`, `_classic`, `_none`,
+  `_cross`). The fallback's witness excludes the pessimistic mark (`pa_fb_witness`: the spec's `fallen_back` does).
+- `segments.rs`: `lemma_async_framed_mono/step/base/refl` and `lemma_secs_for_some` made public (reused).
+Verification: the module 19/0; the two module groups 627/0 and 890/0; the audit surface matches its index (852 items);
+the harness trace unchanged (595 lines).

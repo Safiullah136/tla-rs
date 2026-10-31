@@ -2134,7 +2134,7 @@ pub proof fn lemma_async_framed_at(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Muta
 }
 
 /// The frame of `j - 1` steps is a frame of `j` when the log is unchanged.
-proof fn lemma_async_framed_mono(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int)
+pub proof fn lemma_async_framed_mono(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int)
     requires j >= 1, async_framed(log, l2, ms, fb, j - 1),
     ensures async_framed(log, l2, ms, fb, j),
 {
@@ -2146,7 +2146,7 @@ proof fn lemma_async_framed_mono(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutati
 }
 
 /// The frame across the `j`-th step's record: the new log sets the step's key alone.
-proof fn lemma_async_framed_step(log: Seq<Entry>, l: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int, t: int, min: Option<int>)
+pub proof fn lemma_async_framed_step(log: Seq<Entry>, l: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, j: int, t: int, min: Option<int>)
     requires
         j >= 1, j - 1 < ms.len(), async_framed(log, l, ms, fb, j - 1),
         replay(l2).locks == replay(l).locks.insert(kid(ms[j - 1].spec_key().0@), t),
@@ -2163,7 +2163,7 @@ proof fn lemma_async_framed_step(log: Seq<Entry>, l: Seq<Entry>, l2: Seq<Entry>,
 }
 
 /// The frame at the base: the fallback step's key alone.
-proof fn lemma_async_framed_base(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, t: int)
+pub proof fn lemma_async_framed_base(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutation>, fb: int, t: int)
     requires
         0 <= fb < ms.len(),
         replay(l2).locks == replay(log).locks.insert(kid(ms[fb].spec_key().0@), t),
@@ -2177,7 +2177,7 @@ proof fn lemma_async_framed_base(log: Seq<Entry>, l2: Seq<Entry>, ms: Seq<Mutati
     }
 }
 
-proof fn lemma_async_framed_refl(log: Seq<Entry>, ms: Seq<Mutation>, fb: int)
+pub proof fn lemma_async_framed_refl(log: Seq<Entry>, ms: Seq<Mutation>, fb: int)
     ensures async_framed(log, log, ms, fb, 0),
 {
     assert forall|k2: int| !(exists|j2: int| 0 <= j2 < ms.len() && (j2 < 0 || j2 == fb) && kid((#[trigger] ms[j2]).spec_key().0@) == k2) implies
@@ -2716,7 +2716,7 @@ proof fn lemma_async_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
 }
 
 /// [T3b-2] An async request hands every step some secondaries (the list, or an empty one).
-proof fn lemma_secs_for_some(sk: Option<Vec<Vec<u8>>>, primary: Seq<u8>, m: Mutation)
+pub proof fn lemma_secs_for_some(sk: Option<Vec<Vec<u8>>>, primary: Seq<u8>, m: Mutation)
     requires sk is Some,
     ensures crate::ports::tikv::storage::txn::commands::prewrite::secs_for(sk, primary, m) is Some,
 {
