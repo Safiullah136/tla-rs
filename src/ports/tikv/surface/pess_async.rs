@@ -27,6 +27,9 @@ use crate::ports::tikv::storage::txn::too_large;
 use crate::ports::tikv::storage::txn::commands::prewrite::{prewrite_chain_pess_async, sec_at};
 use crate::ports::tikv::storage::mvcc::Result as MvccResult;
 use crate::ports::tikv::txn_types::OldValue;
+use crate::ports::tikv::surface::compose_bridge::{store_composed, run_state, home_proj, begun, lemma_run_state, lemma_home_state,
+    lemma_store_segment, lemma_ev_push, lemma_ev_acquire};
+use crate::protocol::TiKV::compose::{global, ev_ok};
 use crate::ports::tikv::storage::txn::{lock_batch_p, lock_batch_ap, batch_lock, pess_rec_2pc, lock_idx, long_value, lock_type_of};
 use crate::ports::tikv::storage::kv::Modify;
 use crate::ports::tikv::txn_types::{Mutation, LockType, TimeStamp, Value};
@@ -204,6 +207,26 @@ pub open spec fn pa_async_log(cfg: TCfg, l: Seq<Entry>, v: MvccView, kb: Seq<u8>
     else { action_seg(cfg, action_seg(cfg, l, acquire_label(k, t, t)), prewrite_pess_async_label(k, t, min, fb)) }
 }
 
+/// [T4d-3c] The log after a two-phase record's first segment (the conversion's `PrewritePessimistic`, the amend's
+/// `AcquirePessimistic`): what the composition admits before the second.
+pub open spec fn pa_rec_mid(cfg: TCfg, l: Seq<Entry>, v: MvccView, kb: Seq<u8>, t: int) -> Seq<Entry> {
+    let k = kid(kb);
+    if lock_at(v, kb) is Some { action_seg(cfg, l, prewrite_pess_label(k, t)) } else { action_seg(cfg, l, acquire_label(k, t, t)) }
+}
+
+/// [T4d-3c] The log after an async amend's first segment (`AcquirePessimistic`).
+pub open spec fn pa_async_mid(cfg: TCfg, l: Seq<Entry>, kb: Seq<u8>, t: int) -> Seq<Entry> {
+    action_seg(cfg, l, acquire_label(kid(kb), t, t))
+}
+
+/// [T4d-3c] The schedule after a record's segments: this store once per segment.
+pub open spec fn pa_rec_sched(sc: Seq<int>, cfg: TCfg, v: MvccView, kb: Seq<u8>, b: Seq<u8>) -> Seq<int> {
+    if lock_at(v, kb) is Some && !conv_pushed(cfg, lock_of(b).unwrap()) { sc.push(0) } else { sc.push(0).push(0) }
+}
+pub open spec fn pa_async_sched(sc: Seq<int>, v: MvccView, kb: Seq<u8>) -> Seq<int> {
+    if lock_at(v, kb) is Some { sc.push(0) } else { sc.push(0).push(0) }
+}
+
 /// [T4d-3b] What a record's segments leave of the projection: the key locked by the transaction, its pessimistic mark
 /// gone, the fields outside the key as they were but the transaction's floor.
 pub open spec fn pa_rec_frame(cfg: TCfg, s: Proj, s2: Proj, k: int, t: int) -> bool {
@@ -264,6 +287,7 @@ pub proof fn lemma_pa_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, vj: Mvc
         &&& pa_rec_frame(cfg, replay(l), replay(l2), kid(kb), t)
         &&& !replay(l2).mins.dom().contains(kid(kb)) && replay(l2).mins == replay(l).mins
         &&& batch_layout(old, new, kb, start_ts, m.spec_value())
+        &&& log_inv(cfg, i, pa_rec_mid(cfg, l, v, kb, t)) && fully_closed(pa_rec_mid(cfg, l, v, kb, t)) // [T4d-3c]
     }),
 {
     let t = start_ts.0 as int;
@@ -381,6 +405,9 @@ pub proof fn lemma_pa_async_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, v
         &&& replay(l2).mins == replay(l).mins.insert(kid(kb), min)
         &&& batch_layout(old, new, kb, start_ts, m.spec_value())
         &&& min > t
+        // [T4d-3c] the amend's first segment certified, and what it leaves of the projection
+        &&& lock_at(v, kb) is None ==> log_inv(cfg, i, pa_async_mid(cfg, l, kb, t)) && fully_closed(pa_async_mid(cfg, l, kb, t))
+            && replay(pa_async_mid(cfg, l, kb, t)) == local_apply(cfg, replay(l), acquire_ev(), Action::AcquirePessimistic { txn: t, key: kid(kb), fut: t })
     }),
 {
     let t = start_ts.0 as int;
@@ -512,6 +539,44 @@ pub open spec fn pa_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, ms: Seq<Mutatio
     }
 }
 
+/// [T4d-3c] The schedule after the chain's first `j` steps (`pa_log`'s segments, this store each).
+pub open spec fn pa_sched(sched: Seq<int>, cfg: TCfg, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> Seq<int>
+    decreases j,
+{
+    if j <= 0 {
+        if fb_writes(ms, fb, states, outs) { pa_rec_sched(sched, cfg, v, ms[fb].spec_key().0@, pa_bytes(states, fb)) } else { sched }
+    } else {
+        let sc = pa_sched(sched, cfg, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        if j - 1 == fb { sc }
+        else if pa_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) { pa_async_sched(sc, v, kb) }
+        else if pa_classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) { pa_rec_sched(sc, cfg, v, kb, pa_bytes(states, j - 1)) }
+        else { sc }
+    }
+}
+
+/// [T4d-3c] The mid logs the composition needs: of step `j - 1`'s record (an async amend, or a two-phase record), and of
+/// the base's.
+pub open spec fn pa_mids(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>,
+    sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int) -> bool
+{
+    let t = start_ts.0 as int;
+    &&& j == 0 && fb_writes(ms, fb, states, outs) ==>
+        log_inv(cfg, i, pa_rec_mid(cfg, log, v, ms[fb].spec_key().0@, t)) && fully_closed(pa_rec_mid(cfg, log, v, ms[fb].spec_key().0@, t))
+    &&& j >= 1 && j - 1 != fb && pa_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) && lock_at(v, ms[j - 1].spec_key().0@) is None ==> {
+        let l = pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        &&& log_inv(cfg, i, pa_async_mid(cfg, l, kb, t)) && fully_closed(pa_async_mid(cfg, l, kb, t))
+        &&& replay(pa_async_mid(cfg, l, kb, t)) == local_apply(cfg, replay(l), acquire_ev(), Action::AcquirePessimistic { txn: t, key: kid(kb), fut: t })
+    }
+    &&& j >= 1 && j - 1 != fb && pa_classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) ==> {
+        let l = pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        log_inv(cfg, i, pa_rec_mid(cfg, l, v, kb, t)) && fully_closed(pa_rec_mid(cfg, l, v, kb, t))
+    }
+}
+
 /// [T4d-3b] The chain's premises: the run's state, the chain, the request's contract (`pp_premises`), the fallback step's
 /// record, the client contract P-3 (findings.md T-4), and the manager's facts (the protected rollbacks below each async
 /// minimum; without a fallback, the reads too).
@@ -634,7 +699,7 @@ pub proof fn lemma_pa_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
     requires
         pa_pre(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
         0 <= j <= ms.len(),
-    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j), pa_mids(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
     decreases j,
 {
     if j == 0 {
@@ -664,7 +729,7 @@ proof fn lemma_pa_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms
         1 <= j <= ms.len(), j - 1 != fb,
         pa_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
         pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
-    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j), pa_mids(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
 {
     let t = start_ts.0 as int;
     let s0 = replay(log);
@@ -755,7 +820,7 @@ proof fn lemma_pa_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         1 <= j <= ms.len(), j - 1 != fb,
         pa_classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
         pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
-    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j), pa_mids(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
 {
     let t = start_ts.0 as int;
     let s0 = replay(log);
@@ -832,7 +897,7 @@ proof fn lemma_pa_step_none(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms:
         1 <= j <= ms.len(), j - 1 != fb,
         !pa_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) && !pa_classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1),
         pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
-    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j), pa_mids(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
 {
     let t = start_ts.0 as int;
     let s0 = replay(log);
@@ -886,7 +951,7 @@ proof fn lemma_pa_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms
         pa_pre(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
         1 <= j <= ms.len(), j - 1 == fb,
         pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1),
-    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
+    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j), pa_mids(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, j),
 {
     let t = start_ts.0 as int;
     let m = ms[fb];
@@ -930,7 +995,7 @@ proof fn lemma_pa_base(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
     requires
         pa_pre(cfg, i, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
-    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, 0),
+    ensures pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, 0), pa_mids(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, 0),
 {
     let t = start_ts.0 as int;
     let s = replay(log);
@@ -1022,5 +1087,137 @@ proof fn lemma_pa_base(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<
         lemma_extends_refl(log);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------
+// [T4d-3c] The chain composed with the run (kept out of `compose_bridge.rs`: its module context would grow with this
+// module's definitions, and a brittle lemma there broke)
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4d-3c] A pessimistic async prewrite's evidence: when the transaction fell back, the fallback's witness — a key of the
+/// transaction at this store, locked by it with neither a minimum nor the pessimistic mark — is the spec's `fallen_back`.
+pub proof fn lemma_ev_prewrite_pess_async(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>,
+    k: int, t: int, min: int, fb: bool, kw: int)
+    requires
+        store_composed(cfg, si, log, env, others, sched), tx_known(cfg, t),
+        fb ==> cfg.c[t].keys.contains(kw) && mine(cfg, si, kw) && pa_fb_witness(replay(log), kw, t),
+    ensures ev_ok(cfg, global(cfg, run_state(cfg, si, log, env, others, sched)), prewrite_pess_async_label(k, t, min, fb)),
+{
+    lemma_run_state(cfg, si, log, env, others, sched);
+    if fb {
+        lemma_home_state(cfg, si, log, env, others, sched);
+        let g = global(cfg, run_state(cfg, si, log, env, others, sched));
+        assert(home_proj(cfg, si, log, env, others, kw) == replay(log));
+        assert(g.locks.dom().contains(kw) && g.locks[kw] == t);
+        assert(!g.mins.dom().contains(kw));
+        assert(!g.pess.dom().contains(kw));
+        assert(crate::protocol::TiKV::model::owns(g, t, kw)); // the existential's witness
+        assert(crate::protocol::TiKV::model::fallen_back(cfg.c, g, t));
+    }
+}
+
+/// [T4d-3c] A two-phase record's segments of a pessimistic transaction extend the run (`lemma_pp_log_composed`'s step): the
+/// conversion's `PrewritePessimistic` carries no evidence, a pushed primary's `PushMin` and the amend's `AcquirePessimistic`
+/// the transaction begun.
+pub proof fn lemma_pa_rec_composed(cfg: TCfg, si: int, l: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sc: Seq<int>, v: MvccView,
+    kb: Seq<u8>, t: int, b: Seq<u8>)
+    requires
+        store_composed(cfg, si, l, env, others, sc), begun(env, t),
+        log_inv(cfg, si, pa_rec_mid(cfg, l, v, kb, t)) && fully_closed(pa_rec_mid(cfg, l, v, kb, t)),
+        log_inv(cfg, si, pa_rec_log(cfg, l, v, kb, t, b)) && fully_closed(pa_rec_log(cfg, l, v, kb, t, b)),
+    ensures store_composed(cfg, si, pa_rec_log(cfg, l, v, kb, t, b), env, others, pa_rec_sched(sc, cfg, v, kb, b)),
+{
+    let k = kid(kb);
+    let l1 = pa_rec_mid(cfg, l, v, kb, t);
+    if lock_at(v, kb) is Some {
+        let label1 = prewrite_pess_label(k, t);
+        assert(l1 == action_seg(cfg, l, label1));
+        lemma_store_segment(cfg, si, l, env, others, sc, label1);
+        let lk = crate::ports::tikv::surface::codec::lock_of(b).unwrap();
+        if conv_pushed(cfg, lk) {
+            let label2 = crate::ports::tikv::surface::abort::push_label(t, lock_floor(lk));
+            assert(pa_rec_log(cfg, l, v, kb, t, b) == action_seg(cfg, l1, label2));
+            lemma_ev_push(cfg, si, l1, env, others, sc.push(0), t, lock_floor(lk));
+            lemma_store_segment(cfg, si, l1, env, others, sc.push(0), label2);
+        } else {
+            assert(pa_rec_log(cfg, l, v, kb, t, b) == l1);
+        }
+    } else {
+        let label1 = acquire_label(k, t, t);
+        assert(l1 == action_seg(cfg, l, label1));
+        lemma_ev_acquire(cfg, si, l, env, others, sc, k, t, t);
+        lemma_store_segment(cfg, si, l, env, others, sc, label1);
+        let label2 = prewrite_pess_label(k, t);
+        assert(pa_rec_log(cfg, l, v, kb, t, b) == action_seg(cfg, l1, label2));
+        lemma_store_segment(cfg, si, l1, env, others, sc.push(0), label2);
+    }
+}
+
+/// [T4d-3c] The pessimistic async chain's segments extend the run (`lemma_prewrite_log_async_composed`'s shape): the
+/// base's two-phase record, then per step the async record's segments (the `fallen_back` evidence from the fallback's
+/// witness) or a two-phase record's.
+pub proof fn lemma_pa_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView,
+    ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64,
+    fut: TimeStamp, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j: int)
+    requires
+        store_composed(cfg, si, log, env, others, sched),
+        pa_pre(cfg, si, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
+        begun(env, start_ts.0 as int),
+        0 <= j <= ms.len(),
+    ensures
+        store_composed(cfg, si, pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j), env, others,
+            pa_sched(sched, cfg, v, ms, start_ts, primary, sk, fb, states, outs, j)),
+    decreases j,
+{
+    let t = start_ts.0 as int;
+    if j == 0 {
+        if fb_writes(ms, fb, states, outs) {
+            let kb = ms[fb].spec_key().0@;
+            lemma_pa_segments(cfg, si, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs, 0);
+            assert(pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, 0) == pa_rec_log(cfg, log, v, kb, t, pa_bytes(states, fb)));
+            lemma_pa_rec_composed(cfg, si, log, env, others, sched, v, kb, t, pa_bytes(states, fb));
+        }
+    } else {
+        lemma_pa_log_composed(cfg, si, log, env, others, sched, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs, j - 1);
+        lemma_pa_segments(cfg, si, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs, j - 1);
+        lemma_pa_segments(cfg, si, log, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs, j);
+        let l = pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let sc = pa_sched(sched, cfg, v, ms, start_ts, primary, sk, fb, states, outs, j - 1);
+        let kb = ms[j - 1].spec_key().0@;
+        let k = kid(kb);
+        if j - 1 == fb {
+        } else if pa_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            let fbf = fb < ms.len();
+            let min = outs[j - 1].unwrap().0.0 as int;
+            let label = prewrite_pess_async_label(k, t, min, fbf);
+            let kw = if fbf { kid(ms[fb].spec_key().0@) } else { 0 };
+            assert(crate::ports::tikv::surface::segments::muts_hosted(cfg, si, ms, t));
+            if fbf { assert(cfg.c[t].keys.contains(kw) && mine(cfg, si, kw) && pa_fb_witness(replay(l), kw, t)); }
+            if lock_at(v, kb) is Some {
+                assert(pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == action_seg(cfg, l, label));
+                lemma_ev_prewrite_pess_async(cfg, si, l, env, others, sc, k, t, min, fbf, kw);
+                lemma_store_segment(cfg, si, l, env, others, sc, label);
+            } else {
+                let label1 = acquire_label(k, t, t);
+                let l1 = pa_async_mid(cfg, l, kb, t);
+                assert(l1 == action_seg(cfg, l, label1));
+                lemma_ev_acquire(cfg, si, l, env, others, sc, k, t, t);
+                lemma_store_segment(cfg, si, l, env, others, sc, label1);
+                assert(pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == action_seg(cfg, l1, label));
+                if fbf {
+                    // the witness kept by the acquire of another key
+                    assert(ms[fb].spec_key().0@ != kb);
+                    crate::ports::tikv::surface::segments::lemma_kid_distinct(ms[fb].spec_key().0@, kb);
+                    assert(pa_fb_witness(replay(l1), kw, t));
+                }
+                lemma_ev_prewrite_pess_async(cfg, si, l1, env, others, sc.push(0), k, t, min, fbf, kw);
+                lemma_store_segment(cfg, si, l1, env, others, sc.push(0), label);
+            }
+        } else if pa_classic_writes(v, ms, start_ts, primary, sk, fb, outs, j - 1) {
+            assert(pa_log(cfg, log, v, ms, start_ts, primary, sk, fb, states, outs, j) == pa_rec_log(cfg, l, v, kb, t, pa_bytes(states, j - 1)));
+            lemma_pa_rec_composed(cfg, si, l, env, others, sc, v, kb, t, pa_bytes(states, j - 1));
+        }
+    }
+}
+
 
 } // verus!

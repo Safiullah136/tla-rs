@@ -2423,3 +2423,21 @@ Port code unchanged but one visibility line: `storage/txn/mod.rs` re-exports `lo
 - `segments.rs`: `lemma_async_framed_mono/step/base/refl` and `lemma_secs_for_some` made public (reused).
 Verification: the module 19/0; the two module groups 627/0 and 890/0; the audit surface matches its index (852 items);
 the harness trace unchanged (595 lines).
+
+### 4.115 [T4d-3c] The pessimistic async chain composed with the run (2026-10-31)
+
+Port code unchanged. In `surface/pess_async.rs`:
+
+- The record lemmas also certify the log after a two-step record's first segment (`pa_rec_mid`, `pa_async_mid`: the
+  amend's `AcquirePessimistic`, the conversion's `PrewritePessimistic` before a push), carried by the induction
+  (`pa_mids`); the schedule `pa_sched` (this store once per segment).
+- `lemma_ev_prewrite_pess_async`: a fallen-back transaction's witness at this store is the spec's `fallen_back` at the
+  composed state (through `lemma_home_state`: the key's lock, minimum and pessimistic mark are this store's).
+- `lemma_pa_rec_composed` (a two-phase record's segments: `PrewritePessimistic` with no evidence, `PushMin` and
+  `AcquirePessimistic` with the transaction begun) and `lemma_pa_log_composed` (the chain: the base, then each step;
+  an amend's witness carried across its `AcquirePessimistic` of another key).
+- Placement: the composition lemmas live in `pess_async.rs`, not `compose_bridge.rs`. Referencing this module from the
+  bridge grew the bridge module's solver context with this module's definitions, and `lemma_run_wf_cp` (unchanged,
+  brittle) failed there twice; the bridge is as committed.
+Verification: the module 23/0; the two module groups 627/0 and 894/0; the audit surface matches its index (852 items);
+the harness trace unchanged (595 lines).
