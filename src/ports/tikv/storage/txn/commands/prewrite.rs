@@ -789,14 +789,14 @@ pub open spec fn prewrite_step_k(pfut: Option<TimeStamp>, v: MvccView, kb: Seq<u
 }
 
 /// [T4c-H3g] The request's kind and its mutations' actions: an optimistic request (no pessimistic action, no expected
-/// `for_update_ts`), or a pessimistic transaction's two-phase one (every mutation `DoPessimisticCheck`, no secondaries, no
-/// one-phase, the `for_update_ts` at or above the start).
+/// `for_update_ts`), or a pessimistic transaction's two-phase or [T4d-2] async-commit one (every mutation
+/// `DoPessimisticCheck`, no one-phase, the `for_update_ts` at or above the start).
 pub open spec fn kind_ok<K: PrewriteKind>(p: Prewriter<K>) -> bool {
     ||| (p.kind.optimistic()
         && forall|j: int| 0 <= j < p.mutations@.len() ==>
             (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
             && p.mutations@[j].spec_expected_for_update_ts() is None)
-    ||| (!p.kind.optimistic() && p.secondary_keys is None && !p.try_one_pc && p.kind.pess_fut().0 >= p.start_ts.0
+    ||| (!p.kind.optimistic() && !p.try_one_pc && p.kind.pess_fut().0 >= p.start_ts.0
         && p.kind.pess_fut().0 < u64::MAX // [T4d-1] a TSO timestamp (the async minimum is its successor)
         && forall|j: int| 0 <= j < p.mutations@.len() ==>
             (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::DoPessimisticCheck)
@@ -883,6 +883,22 @@ pub open spec fn prewrite_chain_async(v: MvccView, ms: Seq<Mutation>, start_ts: 
     &&& forall|j: int| 0 <= j < ms.len() ==>
         prewrite_step(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
             sec_at(sk, primary, ms, fb, j), states[j], states[j + 1], #[trigger] outs[j])
+    &&& fb < ms.len() ==> (too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0))
+    &&& forall|j: int| 0 <= j < fb ==> !too_large(#[trigger] outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0)
+}
+
+/// [T4d-2] The chain of a pessimistic transaction's async request: `prewrite_chain_async` with each step
+/// `prewrite_step_pess` at the request's `for_update_ts` (its secondaries `sec_at`'s: the request's until the fallback).
+pub open spec fn prewrite_chain_pess_async(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool
+{
+    &&& states.len() == ms.len() + 1 && outs.len() == ms.len()
+    &&& states[0].len() == 0
+    &&& 0 <= fb <= ms.len()
+    &&& forall|j: int| 0 <= j < ms.len() ==>
+        crate::ports::tikv::storage::txn::actions::prewrite::prewrite_step_pess(v, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl,
+            txn_size, min_commit_ts, txn_source, fut, sec_at(sk, primary, ms, fb, j), states[j], states[j + 1], #[trigger] outs[j])
     &&& fb < ms.len() ==> (too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0))
     &&& forall|j: int| 0 <= j < fb ==> !too_large(#[trigger] outs[j]) && (outs[j] is Ok ==> outs[j].unwrap().0.0 != 0)
 }
@@ -1096,12 +1112,22 @@ pub open spec fn prewriter_cert<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, r
                 && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
                 && wr.to_be_write.modifies@ == states.last())
             // [T4c-H3g] a pessimistic transaction's two-phase request: the pessimistic chain
-            ||| (!p.kind.optimistic() && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+            ||| (!p.kind.optimistic() && p.secondary_keys is None && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                 #[trigger] prewrite_chain_pess(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source,
                     p.kind.pess_fut(), states, outs)
                 && ms.to_multiset() == p.mutations@.to_multiset()
                 && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
                 && wr.to_be_write.modifies@ == states.last())
+            // [T4d-2] a pessimistic transaction's async request: the pessimistic async chain with its fallback step, the reply's
+            // minimum, the key guards of the records
+            ||| (!p.kind.optimistic() && p.secondary_keys is Some && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                #[trigger] prewrite_chain_pess_async(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source,
+                    p.kind.pess_fut(), p.secondary_keys, fb, states, outs)
+                && ms.to_multiset() == p.mutations@.to_multiset()
+                && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
+                && wr.to_be_write.modifies@ == states.last()
+                && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+                && guards_of(wr.lock_guards@, muts::<K>(ms), states, outs, fb))
             // [1PC-2] a one-phase request: the 1PC chain with its fallback step; without a fallback the batch is the chain's
             // last state with the pending locks' commit records at the maximum of the minima (the reply's `one_pc_commit_ts`,
             // also the status the write makes known), the guards of the pending locks; after a fallback the chain's last
@@ -1117,7 +1143,7 @@ pub open spec fn prewriter_cert<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, r
                     && guards_of_1pc(wr.lock_guards@, pends.last(), false))
                 && (fb < ms.len() ==> wr.to_be_write.modifies@ == states.last()
                     && wr.pr->PrewriteResult_result.one_pc_commit_ts.0 == 0 && wr.lock_guards@.len() == 0))
-            ||| (p.secondary_keys is Some && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+            ||| (p.kind.optimistic() && p.secondary_keys is Some && exists|ms: Seq<K::Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
                 #[trigger] prewrite_chain_async(v, muts::<K>(ms), p.start_ts, p.primary@, p.lock_ttl, p.txn_size, p.min_commit_ts, p.ctx.txn_source, p.secondary_keys, fb, states, outs)
                 && ms.to_multiset() == p.mutations@.to_multiset()
                 && (exists|perm: Seq<int>| #[trigger] permuted(p.mutations@, ms, perm))
@@ -1151,6 +1177,22 @@ pub proof fn lemma_lock_batch_p_keeps_untouched(old: Seq<Modify>, new: Seq<Modif
     start_ts: TimeStamp, value: Option<Value>, txn_size: u64, txn_source: u64, other: Seq<u8>)
     requires
         crate::ports::tikv::storage::txn::actions::prewrite::lock_batch_p(old, new, kb, lock_type, primary, start_ts, value, txn_size, txn_source),
+        untouched(old, other), other != kb,
+    ensures untouched(new, other),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies !concerns(#[trigger] new[j], other) by {
+        if j < n { assert(new[j] == old[j]); }
+    }
+}
+
+/// [T4d-2] As `lemma_lock_batch_p_keeps_untouched`, for a pessimistic transaction's async record.
+pub proof fn lemma_lock_batch_ap_keeps_untouched(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, value: Option<Value>, txn_size: u64, txn_source: u64, secondaries: Seq<Seq<u8>>, other: Seq<u8>)
+    requires
+        crate::ports::tikv::storage::txn::actions::prewrite::lock_batch_ap(old, new, kb, lock_type, primary, start_ts, value, txn_size, txn_source, secondaries),
         untouched(old, other), other != kb,
     ensures untouched(new, other),
 {
@@ -1428,7 +1470,24 @@ impl<K: PrewriteKind> Prewriter<K> {
                     && ms1.to_multiset() == p0.mutations@.to_multiset()
                     && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm)));
             } else if locks1.len() == 0 && txn1.modifies@.len() > 0 {
-                if !p0.kind.optimistic() {
+                if !p0.kind.optimistic() && p0.secondary_keys is Some {
+                    // [T4d-2] a pessimistic transaction's async request: the pessimistic async chain's witnesses
+                    let (states, outs, fb) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                        #[trigger] prewrite_chain_pess_async(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts,
+                            p0.ctx.txn_source, p0.kind.pess_fut(), p0.secondary_keys, fb, states, outs)
+                        && txn1.modifies@ == states.last()
+                        && (this.secondary_keys is Some <==> fb >= p0.mutations@.len())
+                        && final_min_commit_ts.0 as int == (if fb < p0.mutations@.len() { 0 } else { fmax(outs, p0.mutations@.len() as int) })
+                        && guards_of(txn1.guards@, muts::<K>(ms1), states, outs, fb);
+                    assert(wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms1.len() { 0 } else { fmax(outs, ms1.len() as int) }));
+                    assert(prewrite_chain_pess_async(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts,
+                            p0.ctx.txn_source, p0.kind.pess_fut(), p0.secondary_keys, fb, states, outs)
+                        && ms1.to_multiset() == p0.mutations@.to_multiset()
+                        && (exists|perm: Seq<int>| #[trigger] permuted(p0.mutations@, ms1, perm))
+                        && wr.to_be_write.modifies@ == states.last()
+                        && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms1.len() { 0 } else { fmax(outs, ms1.len() as int) })
+                        && guards_of(wr.lock_guards@, muts::<K>(ms1), states, outs, fb));
+                } else if !p0.kind.optimistic() {
                     // [T4c-H3g] a pessimistic transaction's two-phase request: the pessimistic chain's witnesses
                     let (states, outs) = choose|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                         #[trigger] prewrite_chain_pess(v, muts::<K>(ms1), p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts,
@@ -1552,17 +1611,26 @@ impl<K: PrewriteKind> Prewriter<K> {
                         old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source, states, outs)
                     && txn.modifies@ == states.last())
                 // [T4c-H3g] a pessimistic transaction's two-phase request: the pessimistic chain
-                ||| (!old(self).kind.optimistic() && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
+                ||| (!old(self).kind.optimistic() && old(self).secondary_keys is None && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>|
                     #[trigger] prewrite_chain_pess(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
                         old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source,
                         old(self).kind.pess_fut(), states, outs)
                     && txn.modifies@ == states.last())
                 // [T3b-2] an async request: the async chain, the fallback step, the reported minimum, the guards; the
                 // secondaries kept exactly when no fallback happened
-                ||| (old(self).secondary_keys is Some && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                ||| (old(self).kind.optimistic() && old(self).secondary_keys is Some && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
                     #[trigger] prewrite_chain_async(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
                         old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source,
                         old(self).secondary_keys, fb, states, outs)
+                    && txn.modifies@ == states.last()
+                    && (self.secondary_keys is Some <==> fb >= old(self).mutations@.len())
+                    && r.unwrap().1.0 as int == (if fb < old(self).mutations@.len() { 0 } else { fmax(outs, old(self).mutations@.len() as int) })
+                    && guards_of(txn.guards@, muts::<K>(old(self).mutations@), states, outs, fb))
+                // [T4d-2] a pessimistic transaction's async request: the pessimistic async chain, as the async one
+                ||| (!old(self).kind.optimistic() && old(self).secondary_keys is Some && exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+                    #[trigger] prewrite_chain_pess_async(old(reader).reader.snapshot.mvcc_view(), muts::<K>(old(self).mutations@), old(self).start_ts,
+                        old(self).primary@, old(self).lock_ttl, old(self).txn_size, old(self).min_commit_ts, old(self).ctx.txn_source,
+                        old(self).kind.pess_fut(), old(self).secondary_keys, fb, states, outs)
                     && txn.modifies@ == states.last()
                     && (self.secondary_keys is Some <==> fb >= old(self).mutations@.len())
                     && r.unwrap().1.0 as int == (if fb < old(self).mutations@.len() { 0 } else { fmax(outs, old(self).mutations@.len() as int) })
@@ -1807,7 +1875,11 @@ impl<K: PrewriteKind> Prewriter<K> {
                     let own = lock_at(v, key.0@) is Some && lock_at(v, key.0@).unwrap().ts == props.start_ts;
                     assert forall|j: int| idx + 1 <= j < total.len() implies untouched(txn.modifies@, (#[trigger] total[j]).spec_mutation().spec_key().0@) by {
                         let other = total[j].spec_mutation().spec_key().0@;
-                        if txn.modifies@ != txn_before.modifies@ && !p0.kind.optimistic() {
+                        if txn.modifies@ != txn_before.modifies@ && !p0.kind.optimistic() && prewrite_result is Ok && sec_idx is Some {
+                            // [T4d-2] a pessimistic transaction's async record concerns `key` only
+                            lemma_lock_batch_ap_keeps_untouched(txn_before.modifies@, txn.modifies@, key.0@, lock_type_of(m).unwrap(), props.primary@,
+                                props.start_ts, m.spec_value(), props.txn_size, props.txn_source, sec_idx.unwrap(), other);
+                        } else if txn.modifies@ != txn_before.modifies@ && !p0.kind.optimistic() {
                             // [T4c-H3g] a pessimistic transaction's record (the conversion's or the amend's) concerns `key` only
                             lemma_lock_batch_p_keeps_untouched(txn_before.modifies@, txn.modifies@, key.0@, lock_type_of(m).unwrap(), props.primary@,
                                 props.start_ts, m.spec_value(), props.txn_size, props.txn_source, other);
@@ -2120,8 +2192,13 @@ impl<K: PrewriteKind> Prewriter<K> {
                             p0.kind.pess_fut(), states, outs));
                     }
                 } else {
-                    // [T3b-2] the async chain with its fallback step, the reported minimum, the guards
-                    assert(prewrite_chain_async(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, sk0, fbf, states, outs));
+                    // [T3b-2] the async chain with its fallback step, the reported minimum, the guards; [T4d-2] the pessimistic one
+                    if p0.kind.optimistic() {
+                        assert(prewrite_chain_async(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, sk0, fbf, states, outs));
+                    } else {
+                        assert(prewrite_chain_pess_async(v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source,
+                            p0.kind.pess_fut(), sk0, fbf, states, outs));
+                    }
                     assert(self.secondary_keys is Some <==> fbf >= all.len());
                     assert(fbf == fb);
                     assert(guards_of(txn.guards@, all, states, outs, fbf));

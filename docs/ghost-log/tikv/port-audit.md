@@ -2366,3 +2366,20 @@ Port code unchanged. The action (`actions/prewrite.rs`) admits a pessimistic tra
   `kind_ok`'s pessimistic arm gains the `for_update_ts` bound.
 Verification: the action 21/0, the command 49/0; the two module groups 626/0 and 866/0; the audit surface matches its
 index (851 items); the trusted manifest unchanged (327 items); the harness trace unchanged (595 lines).
+
+### 4.112 [T4d-2] A pessimistic transaction's async-commit prewrite: the command (2026-10-31)
+
+Port code unchanged. The command (`commands/prewrite.rs`) admits a pessimistic request with secondaries:
+
+- `kind_ok`'s pessimistic arm no longer requires "no secondaries" (one-phase stays excluded until T4d-5).
+- `prewrite_chain_pess_async`: `prewrite_chain_async`'s shape (the fallback step, the steps before it reporting a
+  minimum), each step `prewrite_step_pess` at the request's `for_update_ts` with `sec_at`'s secondaries. The command's
+  loop needed no new invariant: its steps were already stated by kind (`prewrite_step_k`), which now hands the
+  secondaries to the pessimistic step too.
+- The certificate (`prewriter_cert`) gains the disjunct for it, with the reply's minimum and the key guards; the
+  two-phase pessimistic disjunct and the optimistic async one name their kinds, so each request matches one. The
+  loop's frame (the other keys untouched) takes the async record (`lemma_lock_batch_ap_keeps_untouched`).
+- The hosts and drivers still run the two-phase request only: `pp_ready` and `drive_prewrite_pess` require no
+  secondaries until T4d-4.
+Verification: the command 50/0, the drivers 35/0; the two module groups 627/0 and 867/0; the audit surface matches its
+index (852 items); the trusted manifest unchanged (327 items); the harness trace unchanged (595 lines).

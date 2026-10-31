@@ -1732,6 +1732,7 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
     requires
         run_ok(old(e)),
         c.for_update_ts_constraints@.len() == 0,
+        c.secondary_keys is None, // [T4d-2] two-phase until T4d-4
         forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
             crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, old(e).view(), ctx.facts())
             && crate::ports::tikv::surface::segments::pp_premises(old(e).cfg(), old(e).id(), muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@), c.start_ts, c.primary@,
@@ -1774,6 +1775,7 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
         } else {
             // the pessimistic chain (the prewriter is a pessimistic two-phase one: no other disjunct applies)
             assert(crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v0, ctx.facts()));
+            assert(pw.secondary_keys == cg.secondary_keys); // [T4d-2] the two-phase request (`matches_p`)
             assert(!pw.kind.optimistic() && !pw.try_one_pc && pw.secondary_keys is None);
             let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
             crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, si, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
