@@ -2184,3 +2184,26 @@ the drivers, and on `CHost` `pp_floor` inside the assumed `cmd_view_ok` (§4.103
   alone again.
 Verification: the two module groups 623/0 and 848/0 (two lemmas deleted, `lemma_pess_floor` added); the audit surface
 matches its index (825 items).
+
+### 4.105 [T4c-H4] Harness scenarios for pessimistic transactions (2026-10-31)
+
+Port code unchanged. The regression harness (`scripts/bench/tikv/harness.rs`, the verified drivers and hosts on the
+in-memory engine; `expected.txt` 528 → 594 lines) gains seven scenarios, AJ–AP, the trace checked against TiKV's
+behaviour at the pin (pessimistic.md §5):
+- AJ, the normal path through the drivers: the acquires of a primary and a secondary (pessimistic records, minimum
+  `for_update_ts + 1`), the two-phase prewrite converting both (prewrite records, the minimum kept), the ticket, the
+  primary's commit then the secondary's, a read of each above the commit;
+- AK, the amend: a prewrite checking pessimistic locks never taken, over keys with no newer version, writes the
+  prewrite records (the spec's `AcquirePessimistic` at the start, then `PrewritePessimistic`);
+- AL, a re-lock (`for_update_ts` raised) and a pushed primary: a status check sets the pessimistic record's minimum to
+  `max(caller_start_ts + 1, current_ts)`, and the conversion keeps the larger of it and the request's;
+- AM, the conflicts: `WriteConflict` under a newer commit (nothing written), the lock above it, another transaction's
+  acquire answered with the lock (an empty batch);
+- AN, the pessimistic rollback: the records deleted, no rollback record;
+- AO, the sequential host `Host`: three transactions' acquires, a pessimistic rollback and an optimistic commit in
+  flight together, effects out of arrival order, an acquire parked behind a latch then refused by the lock it waited on;
+- AP, the concurrent host `CHost`: six transactions' pessimistic prewrites on three workers, reads racing them; recorded
+  interleaving-free: every pessimistic record converted with the request's minimum, no read returned a value.
+No deviation from TiKV's behaviour was found; the push's value (`current_ts` over `caller_start_ts + 1`) is the one
+place the first reading of the trace had to be corrected against the source. T4c's host step is complete.
+

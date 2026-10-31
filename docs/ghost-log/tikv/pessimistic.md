@@ -242,8 +242,8 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   pessimistic ticket issue, §4.100). H-3i (the transaction frame on
   the concurrent host's effects, §4.101). H-3j (the acquire in the scheduler's sequential host `Host`; the concurrent host
   `CHost` admits none, §4.102). H-3k (the pessimistic prewrite in `CHost`, which runs the prewrites, §4.103). H-3l (a
-  secondary's pessimistic floor in the Couple, from the acquire's request contract; no view premise left, §4.104).
-  Remaining: harness scenarios. No scheduler host runs a whole pessimistic transaction yet (`Host` runs no prewrite,
+  secondary's pessimistic floor in the Couple, from the acquire's request contract; no view premise left, §4.104). H4
+  (harness scenarios AJ–AP, §4.105). T4c complete. No scheduler host runs a whole pessimistic transaction yet (`Host` runs no prewrite,
   `CHost` no acquire); the drivers do.
 - **T4d** pessimistic one-phase commit.
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the

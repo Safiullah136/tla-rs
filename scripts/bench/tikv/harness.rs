@@ -280,6 +280,8 @@ mod scenarios {
     use std::time::Duration;
     use crate::mem_engine::{MemEngine, hex};
     use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult, CheckSecondaryLocks};
+    use crate::ports::tikv::storage::txn::commands::{AcquirePessimisticLock, PrewritePessimistic, PessimisticRollback}; // [T4c-H4] the pessimistic requests
+    use crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestPessimisticAction;
     use crate::ports::tikv::txn_types::{Lock, LockType};
     use crate::ports::tikv::shims::collections::HashMap;
     use crate::ports::tikv::storage::txn::{Latches, lock_for_keys};
@@ -297,6 +299,7 @@ mod scenarios {
     use crate::ports::tikv::surface::drivers::{drive_run, drive_async_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
         drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read,
         drive_prewrite_1pc};
+    use crate::ports::tikv::surface::drivers::{drive_acquire, drive_prewrite_pess, drive_pess_rollback, drive_issue_commit}; // [T4c-H4]
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -432,6 +435,50 @@ mod scenarios {
         let mut p = prewrite_cmd(keys, start_ts);
         p.try_one_pc = true;
         p
+    }
+
+    // [T4c-H4] a pessimistic transaction's requests, as client-go sends them: the acquire names the transaction's primary
+    // and takes `for_update_ts + 1` as its minimum (no value, no existence check, no waiting); the two-phase prewrite
+    // checks every key's pessimistic lock (`DoPessimisticCheck`) at the latest `for_update_ts`, minimum `for_update_ts + 1`;
+    // the pessimistic rollback names the keys and the `for_update_ts` the locks were taken at
+    fn acquire_cmd(primary: &str, keys: &[&str], start_ts: u64, fut: u64) -> AcquirePessimisticLock {
+        AcquirePessimisticLock { ctx: Context::default(), deadline: deadline(),
+            keys: keys.iter().map(|k| (key(k), false, false)).collect(), primary: primary.as_bytes().to_vec(),
+            start_ts: TimeStamp::new(start_ts), lock_ttl: 3000, is_first_lock: false, for_update_ts: TimeStamp::new(fut),
+            wait_timeout: None, return_values: false, min_commit_ts: TimeStamp::new(fut + 1), check_existence: false,
+            lock_only_if_exists: false, allow_lock_with_conflict: false }
+    }
+    fn prewrite_pess_cmd(keys: &[&str], start_ts: u64, fut: u64) -> PrewritePessimistic {
+        let mutations = keys.iter().map(|k| (Mutation::make_put(key(k), format!("v{}@{}", k, start_ts).into_bytes()), PrewriteRequestPessimisticAction::DoPessimisticCheck)).collect();
+        PrewritePessimistic { ctx: Context::default(), deadline: deadline(), mutations, primary: keys[0].as_bytes().to_vec(),
+            start_ts: TimeStamp::new(start_ts), lock_ttl: 3000, for_update_ts: TimeStamp::new(fut), txn_size: keys.len() as u64,
+            min_commit_ts: TimeStamp::new(fut + 1), max_commit_ts: TimeStamp::zero(), secondary_keys: None, try_one_pc: false,
+            assertion_level: AssertionLevel::Off, for_update_ts_constraints: Vec::new() }
+    }
+    fn pess_rollback_cmd(keys: &[&str], start_ts: u64, fut: u64) -> PessimisticRollback {
+        PessimisticRollback { ctx: Context::default(), deadline: deadline(), keys: keys.iter().map(|k| key(k)).collect(),
+            start_ts: TimeStamp::new(start_ts), for_update_ts: TimeStamp::new(fut), scan_key: None }
+    }
+    /// [T4c-H4] The lock record at `k`: its kind, transaction, `for_update_ts` and minimum (what the pessimistic steps change).
+    fn lock_note(e: &MemEngine, k: &str) -> String {
+        match e.lock.get(&key(k).0) {
+            Some(b) => match Lock::parse(b) {
+                Ok(l) => format!("{:?} ts={} fut={} min={}", l.lock_type, l.ts.0, l.for_update_ts.0, l.min_commit_ts.0),
+                Err(_) => "unparsable".to_string() },
+            None => "no lock".to_string(),
+        }
+    }
+    /// [T4c-H4] An acquire outside the drivers (to set a scene for the concurrent host's prewrites).
+    fn acquire_direct(e: &mut MemEngine, primary: &str, keys: &[&str], start_ts: u64, fut: u64) {
+        let lm = MockLockManager::new();
+        let mut stats = Statistics::default();
+        let cache = Arc::new(TxnStatusCache::new_for_test());
+        let snap = e.snapshot();
+        let r = <AcquirePessimisticLock as WriteCommand<_, MockLockManager>>::process_write(acquire_cmd(primary, keys, start_ts, fut), snap, ctx(&lm, &mut stats, &cache));
+        match r {
+            Ok(w) => { e.note(format!("acquire_direct {:?} @{} fut {} ok", keys, start_ts, fut)); e.write(w.to_be_write, Ghost::assume_new(), Ghost::assume_new()); },
+            Err(err) => e.note(format!("acquire_direct {:?} @{} err {}", keys, start_ts, err)),
+        }
     }
 
     fn lock_min_note(e: &MemEngine, k: &str) -> String {
@@ -1078,6 +1125,200 @@ mod scenarios {
             report("AH drive_prewrite_1pc zj1@9800 after the read", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
             let c4 = commit_ts_note(&e, "zj1");
             e.note(format!("AH zj1 commits {} (above the read at 9900)", c4));
+        }
+
+        // AJ. [T4c-H4] a pessimistic transaction end to end through the drivers. t=10000 acquires pa1 (its primary) and pa2
+        //     at for_update_ts 10000: two pessimistic lock records (minimum 10001); its two-phase prewrite converts both
+        //     into prewrite records (the minimum kept); the TSO issues its ticket; the primary commits at 10010, then the
+        //     secondary; a read of each above the commit sees the value.
+        {
+            fresh_cm_epoch();
+            let mut s1 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pa1", &["pa1"], 10000, 10000), ctx(&lm, &mut s1, &cache));
+            report("AJ drive_acquire pa1@10000 fut 10000", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pa1", &["pa2"], 10000, 10000), ctx(&lm, &mut s2, &cache));
+            report("AJ drive_acquire pa2@10000 fut 10000", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AJ pa1 lock: {}; pa2 lock: {}", lock_note(&e, "pa1"), lock_note(&e, "pa2")));
+            let mut s3 = Statistics::default();
+            let r = drive_prewrite_pess(&mut e, prewrite_pess_cmd(&["pa1", "pa2"], 10000, 10000), ctx(&lm, &mut s3, &cache));
+            report("AJ drive_prewrite_pess pa1,pa2@10000 fut 10000 (the conversion)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AJ pa1 lock: {}; pa2 lock: {}", lock_note(&e, "pa1"), lock_note(&e, "pa2")));
+            drive_issue_commit(&mut e, Ghost::assume_new(), Ghost::assume_new());
+            let cm = shared_cm();
+            let mut s4 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["pa1"], 10000, 10010), ctx(&lm, &mut s4, &cache), &cm, key("pa1"), TimeStamp::new(10020));
+            report("AJ commit pa1@10000->10010 then read pa1@10020", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s5 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["pa2"], 10000, 10010), ctx(&lm, &mut s5, &cache), &cm, key("pa2"), TimeStamp::new(10020));
+            report("AJ commit pa2@10000->10010 then read pa2@10020", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            e.note(format!("AJ pa1 lock: {}; pa1 commits {}; pa2 commits {}", lock_note(&e, "pa1"), commit_ts_note(&e, "pa1"), commit_ts_note(&e, "pa2")));
+        }
+        // AK. [T4c-H4] the amend: t=10100's prewrite checks pessimistic locks it never took on pb1, pb2 (a pipelined lock
+        //     lost, in TiKV's reading): with no newer version, each key is amended — the prewrite record written as if the
+        //     acquire had landed (the spec's `AcquirePessimistic` at the start then `PrewritePessimistic`).
+        {
+            fresh_cm_epoch();
+            let mut s1 = Statistics::default();
+            let r = drive_prewrite_pess(&mut e, prewrite_pess_cmd(&["pb1", "pb2"], 10100, 10100), ctx(&lm, &mut s1, &cache));
+            report("AK drive_prewrite_pess pb1,pb2@10100 with no pessimistic lock (the amend)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AK pb1 lock: {}; pb2 lock: {}", lock_note(&e, "pb1"), lock_note(&e, "pb2")));
+        }
+        // AL. [T4c-H4] a re-lock and a pushed primary. t=10200 acquires pc1 at 10200, then again at 10250 (a later statement:
+        //     the record's `for_update_ts` rises, the lock stays its own); a status check by a reader at 10300 (clock 10310)
+        //     pushes the pessimistic primary's minimum to `max(caller_start_ts + 1, current_ts)` = 10310 (a stutter for the
+        //     spec: the lock's floor is still the start's); the prewrite at 10250 converts it keeping the larger minimum
+        //     (10310 over the request's 10251).
+        {
+            fresh_cm_epoch();
+            let mut s1 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pc1", &["pc1"], 10200, 10200), ctx(&lm, &mut s1, &cache));
+            report("AL drive_acquire pc1@10200 fut 10200", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pc1", &["pc1"], 10200, 10250), ctx(&lm, &mut s2, &cache));
+            report("AL drive_acquire pc1@10200 fut 10250 (the re-lock)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AL pc1 lock: {}", lock_note(&e, "pc1")));
+            let mut s3 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd("pc1", 10200, 10300, 10310), ctx(&lm, &mut s3, &cache));
+            report("AL drive_check pc1@10200 caller 10300 (the push)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AL pc1 lock: {}", lock_note(&e, "pc1")));
+            let mut s4 = Statistics::default();
+            let r = drive_prewrite_pess(&mut e, prewrite_pess_cmd(&["pc1"], 10200, 10250), ctx(&lm, &mut s4, &cache));
+            report("AL drive_prewrite_pess pc1@10200 fut 10250 (the conversion of a pushed primary)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AL pc1 lock: {}", lock_note(&e, "pc1")));
+        }
+        // AM. [T4c-H4] the conflicts. pd1 committed at 10450 (t=10400). t=10420's acquire at for_update_ts 10420 meets the
+        //     newer commit: `WriteConflict`, nothing written; at 10460 it locks. t=10470's acquire then meets that lock:
+        //     the reply carries the lock (`KeyIsLocked`; no waiting under the gate), an empty batch.
+        {
+            fresh_cm_epoch();
+            prewrite_direct(&mut e, &["pd1"], 10400);
+            let cm = shared_cm();
+            let mut s0 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["pd1"], 10400, 10450), ctx(&lm, &mut s0, &cache), &cm, key("pd1"), TimeStamp::new(10455));
+            report("AM commit pd1@10400->10450 then read pd1@10455", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s1 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pd1", &["pd1"], 10420, 10420), ctx(&lm, &mut s1, &cache));
+            report("AM drive_acquire pd1@10420 fut 10420 (below the commit at 10450)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AM pd1 lock: {}", lock_note(&e, "pd1")));
+            let mut s2 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pd1", &["pd1"], 10420, 10460), ctx(&lm, &mut s2, &cache));
+            report("AM drive_acquire pd1@10420 fut 10460 (above the commit)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AM pd1 lock: {}", lock_note(&e, "pd1")));
+            let mut s3 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pd1", &["pd1"], 10470, 10470), ctx(&lm, &mut s3, &cache));
+            report("AM drive_acquire pd1@10470 fut 10470 (another transaction's lock)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AM pd1 lock: {}", lock_note(&e, "pd1")));
+        }
+        // AN. [T4c-H4] the pessimistic rollback: t=10500 acquires pe1, pe2 and gives them up: the two records deleted, no
+        //     rollback record written (the transaction may lock again).
+        {
+            fresh_cm_epoch();
+            let mut s1 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("pe1", &["pe1", "pe2"], 10500, 10500), ctx(&lm, &mut s1, &cache));
+            report("AN drive_acquire pe1,pe2@10500 fut 10500", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_pess_rollback(&mut e, pess_rollback_cmd(&["pe1", "pe2"], 10500, 10500), ctx(&lm, &mut s2, &cache));
+            report("AN drive_pess_rollback pe1,pe2@10500", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AN pe1 lock: {}; pe2 lock: {}; pe1 records {}", lock_note(&e, "pe1"), lock_note(&e, "pe2"), commit_ts_note(&e, "pe1")));
+        }
+        // AO. [T4c-H4] the pessimistic requests through the sequential host `Host`, one schedule: three transactions'
+        //     acquires (10600: pf1, pf2; 10610: pf3; 10620: pf2 — parked behind 10600's latch, then refused by its lock),
+        //     a pessimistic rollback of 10610 and a commit of an optimistic transaction (10630 on pg1) in flight together,
+        //     taking effect out of arrival order.
+        {
+            prewrite_direct(&mut e, &["pg1"], 10630);
+            let cb_pl = || StorageCallback::PessimisticLock(Box::new(|_r| {}));
+            let cb_bools = || StorageCallback::Booleans(Box::new(|_r| {}));
+            let cb_ts = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let mut host = Host::new(e, 16, MockLockManager::new(), ConcurrencyManager::new(TimeStamp::new(1)), cache.clone());
+            host.arrive(Command::AcquirePessimisticLock(acquire_cmd("pf1", &["pf1", "pf2"], 10600, 10600)), cb_pl());
+            host.arrive(Command::AcquirePessimisticLock(acquire_cmd("pf3", &["pf3"], 10610, 10610)), cb_pl());
+            host.arrive(Command::AcquirePessimisticLock(acquire_cmd("pf2", &["pf2"], 10620, 10620)), cb_pl());
+            host.arrive(Command::Commit(commit_cmd(&["pg1"], 10630, 10635)), cb_ts());
+            host.run_next(); host.run_next(); host.run_next(); host.run_next(); // 10620's acquire is parked behind pf2
+            host.e.note(format!("AO in flight: {}", host.inflight.entries.len()));
+            let mut s1 = Statistics::default();
+            host.effect(2, ctx(&lm, &mut s1, &cache)); // the commit
+            let mut s2 = Statistics::default();
+            host.effect(1, ctx(&lm, &mut s2, &cache)); // 10610's acquire
+            host.arrive(Command::PessimisticRollback(pess_rollback_cmd(&["pf3"], 10610, 10610)), cb_bools());
+            host.run_next();
+            let mut s3 = Statistics::default();
+            host.effect(1, ctx(&lm, &mut s3, &cache)); // the pessimistic rollback of 10610
+            let mut s4 = Statistics::default();
+            host.effect(0, ctx(&lm, &mut s4, &cache)); // 10600's acquire: releases pf1, pf2; 10620's acquire woken
+            host.run_next();
+            let mut s5 = Statistics::default();
+            host.effect(0, ctx(&lm, &mut s5, &cache)); // 10620's acquire: pf2 is 10600's
+            host.e.note(format!("AO in flight: {}", host.inflight.entries.len()));
+            let n1 = lock_note(&host.e, "pf1"); let n2 = lock_note(&host.e, "pf2"); let n3 = lock_note(&host.e, "pf3"); let n4 = lock_note(&host.e, "pg1"); let c4 = commit_ts_note(&host.e, "pg1");
+            host.e.note(format!("AO pf1 lock: {}; pf2 lock: {}; pf3 lock: {}; pg1 lock: {} commits {}", n1, n2, n3, n4, c4));
+            let Host { e: e2, .. } = host;
+            e = e2;
+            report("AO host schedule", &mut e, Ok("ok".to_string()));
+        }
+        // AP. [T4c-H4] pessimistic prewrites through the concurrent host `CHost`: six transactions acquired their two keys
+        //     (a scene set directly), their prewrites run on three workers while the main thread reads each primary above
+        //     its start. A read meeting the prewrite's lock is refused (`KeyIsLocked`), one before it goes through (no
+        //     version: `None`); which happens is interleaving-dependent. Recorded: every key's pessimistic record became
+        //     a prewrite record with the request's minimum (`for_update_ts + 1`), and no read returned a value.
+        {
+            let mut em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let (a, b) = (format!("ph{}", 2 * i), format!("ph{}", 2 * i + 1));
+                acquire_direct(&mut em, a.as_str(), &[a.as_str(), b.as_str()], 10700 + 10 * i as u64, 10700 + 10 * i as u64);
+            }
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            for i in 0..n_txn {
+                let (a, b) = (format!("ph{}", 2 * i), format!("ph{}", 2 * i + 1));
+                deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&[a.as_str(), b.as_str()], 10700 + 10 * i as u64, 10700 + 10 * i as u64)), cb_pw());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            let cm = shared_cm();
+            let read_at = |k: &str, ts: u64| -> Result<Option<Vec<u8>>, String> {
+                let kk = key(k);
+                let t = TimeStamp::new(ts);
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                host.env_snapshot_ts(&mut cell, Ghost::assume_new());
+                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                h.release_write(cell);
+                match s {
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Err(x) => Err(format!("{}", x)),
+                }
+            };
+            let mut reads: Vec<Result<Option<Vec<u8>>, String>> = Vec::new();
+            for i in 0..n_txn {
+                let k = format!("ph{}", 2 * i);
+                reads.push(read_at(&k, 10705 + 10 * i as u64));
+            }
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let converted = (0..2 * n_txn).filter(|i| {
+                let k = format!("ph{}", i);
+                let t = 10700 + 10 * (i / 2) as u64;
+                match cell.e.lock.get(&key(&k).0) {
+                    Some(b) => match Lock::parse(b) { Ok(l) => l.lock_type == LockType::Put && l.ts.0 == t && l.min_commit_ts.0 == t + 1 && l.for_update_ts.0 == t, Err(_) => false },
+                    None => false,
+                }
+            }).count();
+            let no_value = reads.iter().all(|r| match r { Ok(v) => v.is_none(), Err(_) => true });
+            h.release_write(cell);
+            e.note(format!("AP pessimistic prewrites through the concurrent host: {} of {} pessimistic records converted with the request's minimum; no read returned a value -> {}", converted, 2 * n_txn, no_value));
         }
 
         e.trace

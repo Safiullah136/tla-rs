@@ -526,3 +526,69 @@ AH drive_read zj1@9900 -> read None
 write [put write 7a6a310000000000faffffffffffffd952 => 50c84c7609767a6a314039383030]
 AH drive_prewrite_1pc zj1@9800 after the read -> ok
 AH zj1 commits [9901] (above the read at 9900)
+write [put lock 7061310000000000fa => 5306706131904eb817660000000000002710630000000000002711]
+AJ drive_acquire pa1@10000 fut 10000 -> ok
+write [put lock 7061320000000000fa => 5306706131904eb817660000000000002710630000000000002711]
+AJ drive_acquire pa2@10000 fut 10000 -> ok
+AJ pa1 lock: Pessimistic ts=10000 fut=10000 min=10001; pa2 lock: Pessimistic ts=10000 fut=10000 min=10001
+write [put lock 7061310000000000fa => 5006706131904eb817760a76706131403130303030660000000000002710740000000000000002630000000000002711; put lock 7061320000000000fa => 5006706131904eb817760a76706132403130303030660000000000002710740000000000000002630000000000002711]
+AJ drive_prewrite_pess pa1,pa2@10000 fut 10000 (the conversion) -> ok
+AJ pa1 lock: Put ts=10000 fut=10000 min=10001; pa2 lock: Put ts=10000 fut=10000 min=10001
+issue_commit
+write [put write 7061310000000000faffffffffffffd8e5 => 50904e760a76706131403130303030; del lock 7061310000000000fa]
+read_snapshot key=7061310000000000fa ts=10020 (fenced)
+AJ commit pa1@10000->10010 then read pa1@10020 -> read Some("vpa1@10000")
+write [put write 7061320000000000faffffffffffffd8e5 => 50904e760a76706132403130303030; del lock 7061320000000000fa]
+read_snapshot key=7061320000000000fa ts=10020 (fenced)
+AJ commit pa2@10000->10010 then read pa2@10020 -> read Some("vpa2@10000")
+AJ pa1 lock: no lock; pa1 commits [10010]; pa2 commits [10010]
+write [put lock 7062310000000000fa => 5006706231f44eb817760a76706231403130313030660000000000002774740000000000000002630000000000002775; put lock 7062320000000000fa => 5006706231f44eb817760a76706232403130313030660000000000002774740000000000000002630000000000002775]
+AK drive_prewrite_pess pb1,pb2@10100 with no pessimistic lock (the amend) -> ok
+AK pb1 lock: Put ts=10100 fut=10100 min=10101; pb2 lock: Put ts=10100 fut=10100 min=10101
+write [put lock 7063310000000000fa => 5306706331d84fb8176600000000000027d86300000000000027d9]
+AL drive_acquire pc1@10200 fut 10200 -> ok
+write [put lock 7063310000000000fa => 5306706331d84fb81766000000000000280a63000000000000280b]
+AL drive_acquire pc1@10200 fut 10250 (the re-lock) -> ok
+AL pc1 lock: Pessimistic ts=10200 fut=10250 min=10251
+write [put lock 7063310000000000fa => 5306706331d84fb81766000000000000280a630000000000002846]
+AL drive_check pc1@10200 caller 10300 (the push) -> ok
+AL pc1 lock: Pessimistic ts=10200 fut=10250 min=10310
+write [put lock 7063310000000000fa => 5006706331d84fb817760a7670633140313032303066000000000000280a740000000000000001630000000000002846]
+AL drive_prewrite_pess pc1@10200 fut 10250 (the conversion of a pushed primary) -> ok
+AL pc1 lock: Put ts=10200 fut=10250 min=10310
+prewrite_direct ["pd1"] @10400 ok rows=1
+write [put lock 7064310000000000fa => 5006706431a051b817760a767064314031303430307400000000000000016300000000000028a1]
+write [put write 7064310000000000faffffffffffffd72d => 50a051760a76706431403130343030; del lock 7064310000000000fa]
+read_snapshot key=7064310000000000fa ts=10455 (fenced)
+AM commit pd1@10400->10450 then read pd1@10455 -> read Some("vpd1@10400")
+AM drive_acquire pd1@10420 fut 10420 (below the commit at 10450) -> Err(write conflict, start_ts:10420, conflict_start_ts:10400, conflict_commit_ts:10450, key:706431, primary:706431, reason: PessimisticRetry)
+AM pd1 lock: no lock
+write [put lock 7064310000000000fa => 5306706431b451b8176600000000000028dc6300000000000028dd]
+AM drive_acquire pd1@10420 fut 10460 (above the commit) -> ok
+AM pd1 lock: Pessimistic ts=10420 fut=10460 min=10461
+write []
+AM drive_acquire pd1@10470 fut 10470 (another transaction's lock) -> ok
+AM pd1 lock: Pessimistic ts=10420 fut=10460 min=10461
+write [put lock 7065310000000000fa => 53067065318452b817660000000000002904630000000000002905; put lock 7065320000000000fa => 53067065318452b817660000000000002904630000000000002905]
+AN drive_acquire pe1,pe2@10500 fut 10500 -> ok
+write [del lock 7065310000000000fa; del lock 7065320000000000fa]
+AN drive_pess_rollback pe1,pe2@10500 -> ok
+AN pe1 lock: no lock; pe2 lock: no lock; pe1 records []
+prewrite_direct ["pg1"] @10630 ok rows=1
+write [put lock 7067310000000000fa => 50067067318653b817760a76706731403130363330740000000000000001630000000000002987]
+fresh_tokens
+AO in flight: 3
+write [put write 7067310000000000faffffffffffffd674 => 508653760a76706731403130363330; del lock 7067310000000000fa]
+(held)
+write [put lock 7066330000000000fa => 5306706633f252b817660000000000002972630000000000002973]
+(held)
+write [del lock 7066330000000000fa]
+(held)
+write [put lock 7066310000000000fa => 5306706631e852b817660000000000002968630000000000002969; put lock 7066320000000000fa => 5306706631e852b817660000000000002968630000000000002969]
+(held)
+write []
+(held)
+AO in flight: 0
+AO pf1 lock: Pessimistic ts=10600 fut=10600 min=10601; pf2 lock: Pessimistic ts=10600 fut=10600 min=10601; pf3 lock: no lock; pg1 lock: no lock commits [10635]
+AO host schedule -> ok
+AP pessimistic prewrites through the concurrent host: 12 of 12 pessimistic records converted with the request's minimum; no read returned a value -> true
