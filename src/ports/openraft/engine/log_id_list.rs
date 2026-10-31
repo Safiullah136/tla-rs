@@ -299,9 +299,9 @@ where CLID: RaftCommittedLeaderId
                     assert(pre.last_index_view() >= pre.purged.unwrap().index as int);
                 }
             }
-            // [fix, F-O5] upstream asserted `Some(upto) > self.last()` here. A snapshot from an older leader can reach
-            // past a newer leader's uncommitted tail, which it replaces; its log id is then the smaller one. The
-            // index order the purge needs is the branch's condition.
+            // [fix, F-O5] upstream asserted `Some(upto) > self.last()` here. A snapshot whose last included entry
+            // belongs to an older term can reach past uncommitted entries of a newer term, which it replaces; its log
+            // id is then the smaller one. The index order the purge needs is the branch's condition.
             self.purged = Some(upto.clone());
             self.key_log_ids.clear();
             return;

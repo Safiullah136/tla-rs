@@ -297,18 +297,28 @@ against the code, not by a failed proof.
 
 **The defect.** `LogIdList::purge` handles a snapshot that reaches past the log's last index by clearing the log.
 Before doing so, it asserts that the snapshot's log id is greater than the last log id. Log ids compare by leader
-first, so a snapshot from an older term that reaches a higher index than a newer-term tail is smaller. That state
-arises in ordinary Raft, as in Raft's Figure 8:
-1. A follower holds (4,1,9) committed and (5,1,10) from a leader deposed before the entry reached a quorum.
-2. A term-6 leader holding term 4's entries through N commits them.
-3. A later leader that has purged through (4,1,N) sends the follower a snapshot at (4,1,N), N > 10.
+first, so a snapshot whose last included entry belongs to an older term, and which reaches past an uncommitted
+entry of a newer term, is smaller. A run like Raft's Figure 8 reaches that state (five voters; this follower is
+node 0):
+1. Node 1 leads term 4. Entries through (4,1,9) commit; node 1 appends (4,1,10)..(4,1,2000) and replicates them to
+   node 3 only.
+2. Node 2 wins term 5 with the votes of 0, 2 and 4, appends (5,2,10), sends it to node 0 only, and is deposed.
+   Node 0 is then cut off.
+3. Node 3 wins term 6 with the votes of 1, 3 and 4 and commits term 4's entries with (6,3,2001).
+4. Node 4 receives them in chunks carrying the commit (6,3,2001). It commits the smaller of that and its last
+   entry, so it applies through (4,1,2000) and a snapshot is built there before it receives (6,3,2001).
+5. Node 4 leads term 7 and purges through index 1000 (the snapshot less `max_in_snapshot_log_to_keep`).
+6. Node 0 comes back, and node 4 sends it the snapshot, having no log to probe with.
 
-`install_full_snapshot` admits the snapshot: it is above the follower's commit. There is no entry at index N to
-conflict with, so nothing is truncated. The purge then asserts (4,1,N) > (5,1,10).
+`install_full_snapshot` admits the snapshot: it is above node 0's commit (4,1,9). There is no entry at index 2000
+to conflict with, so nothing is truncated. The purge then asserts (4,1,2000) > (5,2,10).
 
-The unit test builds the follower's state directly. The run that reaches it is argued, not run end to end.
+The unit test builds node 0's state directly. The run that reaches it is argued, not run end to end. It needs the
+older term's leader to have appended more than `max_in_snapshot_log_to_keep` entries past the stale index before
+losing leadership, so that a later leader purges past that index while its snapshot still ends among them.
 
-**Impact.** In debug builds the follower's core panics. Release builds are unaffected. The assertion checks log-id
+**Impact.** With debug assertions enabled, the follower's core panics. Without them we know of no effect: the purge
+clears the log, as intended. The assertion checks log-id
 order where the branch only needs index order (`upto_index >= self.last().next_index()` already holds). The fix made in
 the port and proposed upstream removes the assertion (`fixes.md`; draft `reports/upstream-drafts/openraft/03-*.md`).
 

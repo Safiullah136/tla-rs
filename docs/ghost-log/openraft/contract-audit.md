@@ -161,19 +161,22 @@ the carrier.
 reaches past the log's end, that the snapshot's id is greater than the last log id:
 `debug_assert!(Some(upto) > self.last())`.
 
-Log ids compare by leader first. So a snapshot from a lower term that reaches a higher index than a higher-term
-tail is smaller, and the assertion fails. This state is ordinary Raft:
-1. A follower holds (4,1,9) committed and an uncommitted (5,1,10) from a leader deposed before it reached a quorum.
-2. A leader at term 6, which holds term 4's entries through N, commits them through its own entry.
-3. A later leader that has purged through (4,1,N) sends the follower a snapshot at (4,1,N), where N is past index
-   10 (and past `max_in_snapshot_log_to_keep`, 1000 by default, so the leader has no log to probe with).
+Log ids compare by leader first. So a snapshot whose last included entry belongs to an older term, and which
+reaches past an uncommitted entry of a newer term, is smaller, and the assertion fails. A run like Raft's Figure 8
+reaches that state (`findings.md` F-O5 has the steps):
+- a follower holds (4,1,9) committed and an uncommitted (5,2,10) from a deposed term-5 leader;
+- term 4's entries through (4,1,2000) are committed later by a term-6 leader;
+- a term-7 leader whose snapshot ends at (4,1,2000), and which has purged past index 10, sends that snapshot.
+
+This needs the term-4 leader to have appended more than `max_in_snapshot_log_to_keep` (1000 by default) entries past
+index 10 before losing leadership.
 
 `FollowingHandler::install_full_snapshot` lets the install through:
 - its only guards are "snapshot > local committed" and "the index is greater than the committed index";
-- the follower has no entry at index N, so nothing is truncated.
+- the follower has no entry at index 2000, so nothing is truncated.
 
-The purge then asserts (4,1,N) > (5,1,10), which is false. A debug build panics. A release build clears the log,
-which is the correct outcome.
+The purge then asserts (4,1,2000) > (5,2,10), which is false. With debug assertions enabled the core panics. Without
+them, the purge clears the log, which is the correct outcome.
 
 Upstream's tests cover only a snapshot from a higher term (`test_install_snapshot_advance_last_log_id`), and no
 issue reports this.

@@ -21,7 +21,7 @@ integration suites (21, 42, 13). The F-O3 witness reproduces 20/20 on main, and 
 |---|---|---|
 | 01-stream-commit-from-later-term.md | F-O1 | State Machine Safety: a follower applies an overwritten entry |
 | 02-ack-credited-with-later-sending-time.md | F-O3 | the ReadIndex contract: a read is answered without a quorum acknowledgement of any RPC sent after it (pipelined streams only) |
-| 03-snapshot-below-uncommitted-tail.md | F-O5 | a debug-build panic in `LogIdList::purge` when a snapshot from an older term replaces a newer term's uncommitted entries (Engine; release builds unaffected). Not posted; with the patch, `make verify` passes (677 library tests) |
+| 03-snapshot-below-uncommitted-tail.md | F-O5 | a debug-build panic in `LogIdList::purge` when a snapshot from an older term replaces a newer term's uncommitted entries (Engine; release builds unaffected). Not posted; the revised test is to be re-run (without the patch, and `make verify` with it) |
 
 Not drafted:
 - F-O2 (a restored leader reuses a lost entry's log id): already reported upstream by @nremond as #2167
