@@ -162,7 +162,7 @@ Run on the rolling Verus (0.2026.10.18), not committed:
 | upstream `make verify` (format check, `clippy-basic` with `-D warnings`, `cargo test --lib`; nightly-2026-03-01, upstream's pinned toolchain), both current patches | pass; openraft's 671 library tests (the F-O3 patch replaces five unit tests with four) |
 | integration suites `replication`, `client_api`, `append_entries`, both current patches | pass: 21, 42 and 13 tests (1 ignored, as on main) |
 | F-O5 witness (`upstream/run_n1.sh`) on main b49795b7, without the patch | debug: panics at `log_id_list.rs:283:13`; release: passes |
-| F-O5 patch on main b49795b7: `make verify`, and the new test in a release build | **to run** |
+| F-O5 patch on main b49795b7: `make verify`, and the new test in a release build (2026-10-31) | pass: 677 library tests, the new one among them; the new test passes in release too |
 
 ## 5. Verification
 

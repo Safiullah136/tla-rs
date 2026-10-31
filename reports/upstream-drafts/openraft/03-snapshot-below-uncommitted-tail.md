@@ -128,9 +128,8 @@ test above as a regression test.
 **Formally verified fix.** We made the same change in our Verus port. Verus now proves the purge on this path
 without the assumption that the assertion needed: the purge no longer carries a precondition, and the trusted fact
 we had recorded for it is gone. The rest of the snapshot-install proof is unchanged. With the assertion restored,
-the verifier rejects `LogIdList::purge`.
-
-[TO RUN before posting: `make verify` with the patch, and the new test in a release build.]
+the verifier rejects `LogIdList::purge`. The corresponding upstream patch passes `make verify`, which runs
+openraft's 677 library tests, the new one among them, and the new test also passes in a release build.
 
 <details><summary>Patch against main b49795b7</summary>
 
