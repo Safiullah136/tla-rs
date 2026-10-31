@@ -335,8 +335,9 @@ The clauses hold on every entry point with two exceptions:
 `ghost_snap_stale` and `establish_leader` needed a one-line hint each to stay within the default rlimit, and
 `ghost_vote_req` one to stay within its `rlimit(200)`. The K row 54 widening (351dd942) put the spec lemma
 `lemma_lotl_same_leader` over its limit; it now hides `restart_conf_committed`, as it already hid
-`accepted_after_step_aside`. Whole crate: 7,206 items, of which 7,204 verified in one run and the two over their
-limit verify with the hints (verus-1018, 0 trigger notes).
+`accepted_after_step_aside`. Gate at 3576edc5 (2026-10-31): format, lint, test, mako and drift pass; the whole crate
+7,206 verified, 0 errors, 0 trigger notes (verus-1018); the raft-rs, kad and timely audit surfaces match their
+indices.
 
 **Rows 12 and 21: not yet.** `commit_ok` compares the new commit with the effective membership's log id in log-id
 order. That needs the effective membership's log id to be this log's id at its index. `mem_ok` ties the membership
