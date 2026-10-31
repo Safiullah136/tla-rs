@@ -1,0 +1,29 @@
+--- a/openraft/src/replication/inflight_append_queue.rs
++++ b/openraft/src/replication/inflight_append_queue.rs
+@@ -88,17 +88,17 @@
+         );
+ 
+         let mut last = None;
+-        while let Some(first) = q.front() {
++        if let Some(first) = q.front() {
+             if matching >= &first.last_log_id {
+-                last = Some(first.sending_time)
+-            } else {
+-                if matching > &first.prev_log_id {
+-                    last = Some(first.sending_time);
+-                }
+-                break;
++                // [F-O3 fix] One response acknowledges one request, the front one: the stream returns the
++                // responses in request order. A later request whose range also ends at or below `matching`
++                // (an entry-less request after a commit) is still waiting for its own response, and its
++                // sending time must not be credited yet.
++                last = Some(first.sending_time);
++                q.pop_front();
++            } else if matching > &first.prev_log_id {
++                last = Some(first.sending_time);
+             }
+-
+-            q.pop_front();
+         }
+ 
+         last

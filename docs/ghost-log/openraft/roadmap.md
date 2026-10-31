@@ -38,7 +38,8 @@ The last whole-crate rolling run has 4,040 items verified.
 |---|---|
 | F-O2 | Witnessed on the pinned upstream (20/20), flagged first by the verifier. A restored leader reuses a lost entry's log id, and the state machines diverge |
 | F-O1 | Witnessed on the pinned upstream (20/20, one pause in the window), flagged first by the verifier (finding row 3). A replication stream can pair an old term's entries with a newer term's commit; a follower applies an overwritten entry. Fix checked (commit read before the leader check) |
-| F-O3 | A candidate from reading the host, not witnessed: an acknowledgement credited with a later request's sending time |
+| F-O3 | Witnessed on the pinned upstream (20/20, 2026-10-31; over a pipelined stream): an acknowledgement credited with a later, entry-less request's sending time; a ReadIndex read answered with no RPC sent after it acknowledged. Fix checked (one answer acknowledges one request) |
+| F-O4 | Witnessed on the pinned upstream (20/20, 2026-10-31), flagged first by the verifier (finding row 4). From a committed joint parent, `change_membership` in a later term proposes a child that does not intersect the earlier term's child, without the own-term barrier; one index is committed with two entries, two memberships are in force. Fix checked (the barrier `append_membership` takes) |
 
 The findings are reported upstream only when the line is done (user's rule); the decisions below are open.
 
@@ -53,14 +54,14 @@ The findings are reported upstream only when the line is done (user's rule); the
 - **Done after the closing (2026-10-10):** O8 (membership by log; §1, `coupling.md` §2.13) and O9
   (`raft-rs spec ⊑ RaftOR`, `theorem_subsumption`; `../spec/openraft-spec.md` §3), which gives claim 1 below
   ("one abstract spec refined by two implementations") across the two specs: raft-rs refines Raft, and every
-  Raft behavior is a RaftOR behavior under the state map. Still out: O8-5 (F-O4's witness, only with the
-  user's agreement), K8 (log reversion).
+  Raft behavior is a RaftOR behavior under the state map. O8-5 (F-O4's witness) done 2026-10-31 with the
+  user's agreement. Still out: K8 (log reversion).
 - **Not done in O6:**
   - openraft's integration tests on the fork (option B);
   - the fork's 4–8% end-to-end deltas, not attributed;
   - the lifted request builder in the fork (TO5 is synchronous).
 - **Decisions for the user:**
-  - whether and how to report F-O2 (first check the released 0.9.x), F-O1 and F-O3;
+  - whether and how to report F-O2 (first check the released 0.9.x), F-O1, F-O3 and F-O4 (all four witnessed);
   - when `main` takes the `membership_induction` rolling fix (34745c6b; `main`'s Raft spec has the same
     regression);
 - **Toolchain.** Verus 0.2026.10.08 rejects the port's front end; the line uses verus-1004.
@@ -81,10 +82,11 @@ proof still rests on:
 
 Optional, none needed for the claims: the port-side fixes of F-O1 (read the commit before the leader check; the
 order of the two watch channels would become a host fact) and F-O2, each removing its finding rows; B row 51 and
-the snapshot-cursor row. F-O3 and F-O4 stay candidates: attempts to witness them (2026-10-29) did not get to a
-run. F-O3's mis-crediting in `drain_acked` is confirmed in the code (pipelined `stream_append` only); the stale
-read it could cause is not shown. F-O4's run as written does not reach its step 4 under the default
-configuration (the cut-off leader stays leader, and a restart restores it as leader).
+the snapshot-cursor row. F-O3 and F-O4 were witnessed on 2026-10-31 (`findings.md`; `scripts/bench/openraft/witness/run_f_o3.sh`,
+`run_f_o4.sh`, 20/20 each, both fixes checked by control runs). F-O3 needs a pipelined stream (the test router got
+the gRPC example's shape); F-O4's run has F, a holder of the term-1 child, lead at term 3 instead of the cut-off A
+(a leader never campaigns), which is what the 2026-10-29 attempt lacked. All four findings are now witnessed
+defects; reporting them upstream is the user's decision.
 
 The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
 code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be
@@ -709,7 +711,7 @@ The work splits over the code that changes the membership:
 | O8-2 | Safety proof | 3–4 weeks | `RaftSafetyInvariant` with configuration intersection verifies pinned and rolling, no trigger notes. **Done 2026-10-09**: one discipline per cluster (`conf_eager`), the eager transfer, election safety and reads (`../spec/openraft-spec.md` S9 §4b–4c); 674 items, pinned and rolling 0.2026.10.04, no trigger notes |
 | O8-3 | Port coupling | 2–3 weeks | Every entry point keeps `inv` with the gate lifted; the change-membership paths coupled; F-O4 flagged at a named finding row; row 30 and `static_ok` gone. **Done 2026-10-10** (O8-3a/a'/b/c/d, `coupling.md` §2.13): the gate's no-change clause and rows 30/33 gone; the follower's accept, the snapshot, the restart and the leader's batch recorded with configuration entries; S9 §4f (`conf_committed`); F-O4 = finding row 4 on `change_membership`'s path, proved on `append_membership`'s (`lemma_barrier`); V2 and the clock clause per progress entry (learners promoted keep theirs); 4296 items pinned, 0 trigger notes |
 | O8-4 | Composition and fidelity | 1 week | `theorem_openraft_safety` re-verified; the diff harness gains membership events (`change_membership`, `add_learner`, `append_membership`, joint and single-step) and stays byte-identical; the unit tests of the membership handlers rerun. **Done 2026-10-10**: the composition takes the initial configuration as a non-empty subset of the universe (`ghost_init`'s `cfg0`, `cluster_ok`), not every node; four membership mixes (14–17) in the harness, 288/288 identical with 6,825 membership requests (690 applied); openraft's membership-handler tests pass (402 ok, 7 by design) |
-| O8-5 | F-O4 | ≤ 1 week, with the user's agreement | An Engine-level or router witness of the four-step run on upstream (if not possible, the finding stays verifier-flagged, as F-O1) |
+| O8-5 | F-O4 | ≤ 1 week, with the user's agreement | **Done 2026-10-31**: a router witness of the four-step run on upstream, 20/20 (`findings.md` F-O4; the term-3 leader is a holder of the term-1 child, not the cut-off leader) |
 
 The total is 8–11 weeks; the core (O8-1 to O8-3) is 6–8 weeks. O9 follows O8 (1–2 weeks) and maps raft-rs's
 apply-time rule to `LActivateConf`.
