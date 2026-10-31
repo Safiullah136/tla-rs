@@ -10,10 +10,10 @@ as the one made in the Verus port, where the verifier proves the property the fi
 code against the same contract. F-O3's first fix (e1e00652) was wrong: it still dropped covered requests whose
 responses had not arrived (fixes.md §2). It is replaced by per-response attribution, proved across calls.
 
-To re-run before posting, on `main` 1aa68b0 with both current patches: upstream's `make verify`, the
-`replication`, `client_api` and `append_entries` integration suites, and the F-O3 witness with `F_O3_FIXED=1`
-(`scripts/bench/openraft/witness/upstream/run_upstream.sh f_o3 <src>`). All passed with the first F-O3 fix; with the
-current one only the `inflight_append` unit tests (9) have been run.
+On `main` 1aa68b0 with both current patches (2026-10-31): upstream's `make verify` passes (671 library tests; the
+F-O3 patch replaces five unit tests with four), and so do the `replication`, `client_api` and `append_entries`
+integration suites (21, 42, 13). The F-O3 witness reproduces 20/20 on main, and with the patch the read fails with
+`QuorumNotEnough` after its 5 s wait.
 
 | File | Finding | Priority |
 |---|---|---|

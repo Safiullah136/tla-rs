@@ -283,11 +283,12 @@ k-th response answers the k-th request, so a response is never credited with the
 
 Against the same specification, the verifier rejects the current body. The proof assumes the response order and
 the replication task's calls: one `push` per request sent, one `drain_acked` per successful response, and a new
-queue per stream session. These come from `NetStreamAppend`'s documentation and `replication/mod.rs`. The patch
-passes the `inflight_append` unit tests (9, including the one above).
+queue per stream session. These come from `NetStreamAppend`'s documentation and `replication/mod.rs`.
 
-[TO RE-RUN with this patch before posting: `make verify`, the `replication`, `client_api` and `append_entries`
-suites, and the reproduction test with `F_O3_FIXED=1`.]
+The corresponding upstream patch passes `make verify`, which runs openraft's 671 library tests (the patch replaces
+five tests with four), and the `replication`, `client_api` and `append_entries` suites. It also eliminates the
+reproduced failure: the read above waits out its 5 s and fails with `QuorumNotEnough`, the right answer while no
+RPC sent after it has been acknowledged.
 
 <details><summary>Patch against main 1aa68b0</summary>
 

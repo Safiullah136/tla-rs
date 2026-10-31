@@ -144,9 +144,9 @@ Run on the rolling Verus (0.2026.10.18), not committed:
 |---|---|
 | F-O1 witness (`upstream/run_upstream.sh f_o1`), fixed stream | F applies only up to 8 (the run's control outcome), as on the pin |
 | F-O3 unit tests, the new patch (`cargo test -p openraft --lib inflight_append`, Rust 1.99.1) | 9 passed, including the counterexample |
-| F-O3 witness (`upstream/run_upstream.sh f_o3`), fixed queue | **to re-run with the new patch** (with the first fix, the read waited out its 5 s and failed with `QuorumNotEnough`) |
-| upstream `make verify` (format check, `clippy-basic` with `-D warnings`, `cargo test --lib`; nightly-2026-03-01, upstream's pinned toolchain) | passed with the first F-O3 fix; **to re-run with the new patch** |
-| integration suites `replication`, `client_api`, `append_entries` | passed with the first F-O3 fix (21, 42, 13 tests); **to re-run with the new patch** |
+| F-O3 witness (`upstream/run_upstream.sh f_o3`), fixed queue (the new patch, 2026-10-31) | 20/20 without the patch; with it, the ReadIndex read waits out its 5 s and fails with `QuorumNotEnough` (got: the leader alone) |
+| upstream `make verify` (format check, `clippy-basic` with `-D warnings`, `cargo test --lib`; nightly-2026-03-01, upstream's pinned toolchain), both current patches | pass; openraft's 671 library tests (the F-O3 patch replaces five unit tests with four) |
+| integration suites `replication`, `client_api`, `append_entries`, both current patches | pass: 21, 42 and 13 tests (1 ignored, as on main) |
 
 ## 5. Verification
 

@@ -387,7 +387,7 @@ today, since the current leader's commit covers it.
 commit a request carries is one the leader of the request's vote has shared. The proof takes the core's
 publishing order above, accepted io before commit, as a stated assumption about code outside the verified
 region. With the two reads in the current order, the verifier rejects the same property. The corresponding
-upstream patch passes `make verify`, which runs openraft's 672 library tests, and the `replication`,
+upstream patch passes `make verify`, which runs all of openraft's library tests, and the `replication`,
 `client_api` and `append_entries` suites. It also eliminates the reproduced failure: on top of the pause, the
 request carries `T1-N0.8`, the commit read before the check, and F applies only up to 8.
 

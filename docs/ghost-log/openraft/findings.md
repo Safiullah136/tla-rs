@@ -167,8 +167,8 @@ at t2 ≈ t1 + 300 ms. A ReadIndex read (`LinearizerOption::new(Some(ZERO), fals
 needs a quorum acknowledgement of an RPC sent after tr. When F2's answer to R1 arrives, `drain_acked` pops R1 and R2
 and credits F2 with t2 > tr: the read is answered at ≈ t1 + 1.2 s, while the only RPC sent to F2 after the read, R2,
 is still unanswered (20/20). Control: with the first fix (e1e00652, below), the read waited out its 5 s and failed
-with `QuorumNotEnough` (got: the leader alone), as it should while no RPC sent after it is acknowledged; the control
-with the current fix (`f_o3_fix.patch`, per-response attribution) is still to be re-run. **Re-checked on upstream `main` 1aa68b0
+with `QuorumNotEnough` (got: the leader alone), as it should while no RPC sent after it is acknowledged; the current
+fix (per-response attribution) gives the same result on `main` 1aa68b0 (2026-10-31). **Re-checked on upstream `main` 1aa68b0
 (2026-10-31): 20/20, fix as on the pin** (`scripts/bench/openraft/witness/upstream/run_upstream.sh f_o3`; the test
 and the pipelined-router patch against main's reworked fixtures; `drain_acked` is unchanged on main). Not reported
 upstream (no issue matches, checked 2026-10-31; #2160 "order same-time acks by heartbeat round" is adjacent but

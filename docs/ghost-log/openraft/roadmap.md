@@ -95,7 +95,8 @@ still on `main` 1aa68b0 (both re-witnessed there, 20/20); their issue drafts are
 fixes made in the port and verified (finding row 3 deleted; the F-O3 crediting proved; negative controls reject
 upstream's code), checked on upstream `main` with upstream's `make verify` (`fixes.md`). The first F-O3 fix was wrong
 (it still dropped covered requests whose responses had not arrived) and is replaced by per-response attribution,
-proved across calls; its upstream `make verify`, suites and witness control are to be re-run.
+proved across calls; on upstream `main` it passes `make verify` (671 library tests) and the three suites, and the
+witness control fails the read as it should.
 
 The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
 code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be
