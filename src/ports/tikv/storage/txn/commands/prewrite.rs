@@ -2971,7 +2971,7 @@ fn handle_1pc_locks(txn: &mut MvccTxn, commit_ts: TimeStamp) -> (r: ReleasedLock
 }
 
 /// [T4d-5b] A prefix carries at most the flags of the whole.
-proof fn lemma_rm_count_prefix(pend: Seq<(Key, Lock, bool)>, j: int)
+pub proof fn lemma_rm_count_prefix(pend: Seq<(Key, Lock, bool)>, j: int)
     requires 0 <= j <= pend.len(),
     ensures rm_count(pend.take(j)) <= rm_count(pend),
     decreases pend.len() - j,
@@ -2985,7 +2985,7 @@ proof fn lemma_rm_count_prefix(pend: Seq<(Key, Lock, bool)>, j: int)
 }
 
 /// [T4d-5b] A lock's position (and its `Delete`, if flagged) lies within the records of the locks.
-proof fn lemma_pend_pos_below(pend: Seq<(Key, Lock, bool)>, i: int)
+pub proof fn lemma_pend_pos_below(pend: Seq<(Key, Lock, bool)>, i: int)
     requires 0 <= i < pend.len(),
     ensures pend_pos(pend, i) + (if pend[i].2 { 1int } else { 0int }) < pend.len() + rm_count(pend),
 {

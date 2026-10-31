@@ -414,7 +414,7 @@ pub open spec fn cinv_others(sd: Proj, s: Proj, pend: Seq<(Key, Lock, bool)>, n:
 /// context grew with the Couple's pessimistic clauses, and the solver stopped carrying the frame there. [MS-2] Its own
 /// solver instance: the module's context made the final match flaky (every sub-assertion proved, the whole not).
 #[verifier::spinoff_prover]
-proof fn lemma_cinv_others_step(sd: Proj, s: Proj, s2: Proj, pend: Seq<(Key, Lock, bool)>, n: int, kp: int)
+pub proof fn lemma_cinv_others_step(sd: Proj, s: Proj, s2: Proj, pend: Seq<(Key, Lock, bool)>, n: int, kp: int)
     requires cinv_others(sd, s, pend, n), 0 <= n < pend.len(), kp == kid(pend[n].0.0@),
         s2.locks == s.locks.remove(kp), s2.mins == s.mins.remove(kp),
     ensures cinv_others(sd, s2, pend, n + 1),

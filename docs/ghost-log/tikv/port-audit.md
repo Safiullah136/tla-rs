@@ -2518,3 +2518,35 @@ Verification: actions/prewrite 21/0, commands/prewrite 58/0 (`Prewriter::prewrit
 two fixes: a bound proved inside an `assert .. by` does not escape it; the loop's chain clause split into its conjuncts);
 the two module groups 635/0 and 909/0, no trigger notes; the audit surface matches its index (872 items, 61 entry points, 33
 host-trait methods); the trusted manifest unchanged (329 items); the harness trace unchanged (604 lines).
+
+### 4.119 [T4d-5c] A pessimistic transaction's one-phase write: its history (2026-10-31)
+
+Port code unchanged. A new module `surface/onepc_pess.rs` (`onepc.rs`'s, for the pessimistic kind):
+
+- The pending locks' facts at the snapshot (`pend_entry_ok_p`): the record's shape, async once virtual
+  (`lock_record_pess_async_ok(virt_lock(..))`); a flagged lock over the transaction's own pessimistic lock with the minimum
+  above its `for_update_ts` (P-3), an unflagged one over a free key with every version below the start (the amend); no
+  protected rollback at or above the minimum (the manager's fact).
+- The prewrite segments over `onepc::virt_view` (the pending lock in async shape over the converted key's pessimistic lock
+  or the free key): per pending key `pess_async::pa_async_log` — `PrewritePessimisticAsync`, after `AcquirePessimistic` for
+  an amend — certified by `lemma_pa_virt_rec` (`lemma_pa_async_rec` for a given record: `lemma_conversion_async_cert` /
+  `lemma_amend_async_cert`), folded (`lemma_onepc_p_prewrites`) and composed (`lemma_onepc_p_prewrites_composed`, the amend's
+  first segment through `lemma_onepc_p_mid`); the frame `lemma_pinv_others_step` in its own context.
+- The decision (`onepc::lemma_onepc_decide`'s through `lemma_decide_composed`) and the commits (`lemma_onepc_p_cstep`:
+  `onepc_cpre` with the pessimistic facts and "no version at `c` on a pending key"), composed (`lemma_onepc_p_composed`,
+  the end frame `onepc_end_frame`). The primary: not aborted, committed or decided — its pessimistic lock (the Couple) or a
+  free key with every version below the start.
+- From the command's chain (`lemma_onepc_p_chain_to`, `_chain_max`, `_chain`, `_write`): the pending locks with their facts
+  (`onepc_p_chain_pre`: `prewrite_chain_1pc_pess`, `pp_premises`, the one-phase client contracts, P-3 at the snapshot, the
+  manager's fact at each reported minimum); the view the batch leaves — the long values, the records, the converted keys'
+  `Delete`s — is the one the virtual history ends at (`lemma_records_view_p` over `recs_layout_p`, `lemma_onepc_p_view`).
+  "No version at `c`": an amended key's versions are below the start; a converted key's installed ones at or below its
+  lock's conflict point (`run_wf`'s lock order, the Couple's `cp`), below the minimum; a rollback record at `c` is
+  excluded by the premise of `lemma_onepc_p_write` (candidate P-4, pessimistic.md §5.7: TiKV writes the record unchecked).
+- Visibility only: `onepc::lemma_cinv_others_step`, `commands::prewrite::{lemma_rm_count_prefix, lemma_pend_pos_below}` made
+  `pub`; `storage::txn` re-exports `prewrite_step_pess_1pc`, `pending_1pc_p`, `lock_shape_1pc_p` ([T9-vis]).
+Verification: onepc_pess 22/0 (`lemma_records_view_p` and `lemma_onepc_p_chain` split for the rlimit: the view step, the
+frame of one record, the layout without the records' contents, the view equality); the two module groups 657/0 (with
+`onepc_pess`) and 909/0, no trigger notes; the audit surface, the trusted manifest (329) and the harness trace (604 lines)
+unchanged.
+Nothing calls `lemma_onepc_p_write` yet (T4d-5e, after the fallback's history T4d-5d).

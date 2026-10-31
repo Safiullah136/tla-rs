@@ -268,7 +268,7 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   - T4d-5 one-phase: the pending lock with the pessimistic flag (`put_locks_for_1pc(.., has_pessimistic_lock)`),
     `handle_1pc_locks` deleting the converted lock, `fallback_1pc_locks` (`is_new_lock = !flag`); the one-phase history
     over the virtual view with `PrewritePessimisticAsync` per converted key. Split (2026-10-31): T4d-5a the action, T4d-5b
-    the command (done: port-audit §4.118); T4d-5c the one-phase history (`onepc.rs`'s analog: per pending key the async
+    the command (done: port-audit §4.118); T4d-5c the one-phase history (done: port-audit §4.119; candidate P-4, §5.7) (`onepc.rs`'s analog: per pending key the async
     record over the virtual view — the converted key's pessimistic lock replaced, the amended key's acquired first —
     `DecideAsync` at the store, `ResolveCommit` per key; the physical batch is the records plus the converted keys'
     `Delete`); T4d-5d the fallback's history (`onepc_fb.rs`'s analog: the pending locks as two-phase pessimistic
@@ -392,6 +392,22 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   **Run 2026-10-31 (findings.md T-4):** the TiKV side reproduces (async and 1PC: commit at `C2 - 1`, the key's latest
   value stays B's); through stock TiDB (a statement woken by the conflicting commit, `UPDATE` and `SELECT ... FOR UPDATE`)
   the commit lands at `C2 + 2`: TiDB takes a fresh `for_update_ts` after the conflict and keeps the contract.
+- **P-4** A pessimistic one-phase commit writes its records at the commit timestamp `c` without looking at the key's
+  versions there (2026-10-31, found at T4d-5c: the one-phase history's `ResolveCommit` needs no version at `c` on each
+  key). An optimistic one-phase prewrite checks every newer version (`check_for_newer_version`: none above the start), so
+  nothing sits at `c > start`; a pessimistic prewrite with `DoPessimisticCheck` skips the check (`skip_constraint_check`
+  is true, `actions/prewrite.rs:192, :897-905`) and `handle_1pc_locks` puts the commit record at `(k, c)` unchecked
+  (`commands/prewrite.rs:971-991`, its comment: "Transactions committed with 1PC should be impossible to overwrite
+  rollback records"). Installed versions are below `c` (the lock order: every committed version of a pessimistically
+  locked key is at or below the lock's `for_update_ts`, below the minimum), but a rollback record of another transaction
+  `u` at `(k, u.start)` may stand above the start on the converted key (an optimistic `u` whose prewrite met the lock and
+  that rolled back its keys writes one there: `cleanup` with the lock missing inserts a rollback record, protected or not,
+  "in case that a stale prewrite command is received after a cleanup command", `check_txn_status.rs:287`); if
+  `u.start = c`, the commit record replaces it, and TiKV's two-phase commit would instead mark the overlap. The
+  certificate takes "no rollback record at `c` on a converted key" as a host premise (as `cmd_overlap_free` for a
+  commit). Reachability not established: `c` must equal the rolled-back transaction's start exactly (`c` is a computed
+  `max_ts + 1`, a TSO value in principle); the consequence (the record that should refuse a stale prewrite of `u` at `k`
+  is gone) not studied.
 
 ### 5.8 In-memory pessimistic locks: the survey (2026-10-31)
 
