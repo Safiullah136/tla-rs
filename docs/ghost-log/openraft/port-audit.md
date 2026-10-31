@@ -560,8 +560,8 @@ because its proof needs the log view or a construct Verus cannot follow here).
 | 16 | B | `update_at`, `reset_at` sites | the matching progress moves in the direction the vector's order expects |
 | 17 | K | `LeaderHandler::leader_append_entries` | a client batch holds at most one membership entry |
 | 18 | K | `LeaderHandler::heartbeat_is_allowed` | the quorum-loss probe interval is non-zero (a host check, `debug_assert_host!`) |
-| 19 | B | `Engine::trigger_purge_log` | the log has an id at the purge index |
-| 20 | B | `Engine::trigger_purge_log` | the requested purge target is at or above the scheduled one |
+| 19 | B | `Engine::trigger_purge_log` | the log has an id at the purge index. **Proved** (2026-10-31, `purge::lemma_purge_index`) from `snap_in`'s new clauses: the scheduled target is a log id of this log, nothing is purged before one is scheduled, and the target is at most the snapshot (upstream's `RaftState::validate`) |
+| 20 | B | `Engine::trigger_purge_log` | the requested purge target is at or above the scheduled one. **Proved** with row 19 |
 | 21 | B | `RaftState::update_committed` | the cluster-committed id obeys the commit rule |
 | 22 | S | `Leader::update_clock` | the clock progress keeps its ids when it reorders |
 | 23 | K | the carrier's election, `VoteHandler::update_internal_server_state` | a voter is a node of the membership (openraft's membership validation) |

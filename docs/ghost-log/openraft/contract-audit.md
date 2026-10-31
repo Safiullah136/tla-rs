@@ -313,3 +313,32 @@ The touched modules verify (95 + 244 items, 0 errors, 0 trigger notes).
 - **A K row for the host's writes to Engine cursors.**
 - **K12:** define it, or fix the reference at `roadmap.md:127`.
 - **B40:** settle it with an extended F-O1 run.
+
+## 9. Discharging the O3 rows (started 2026-10-31)
+
+The rows the coupling argues turned out to need invariants it never stated. Most of these invariants are upstream's
+own debug-time checks, `RaftState::validate`, which the port marks `external` and so never proved.
+
+**Rows 19 and 20: proved.** `snap_in` gains two clauses from `validate`:
+- the scheduled purge target is a log id of this log, and nothing is purged before a target is scheduled
+  (`last_purged_log_id <= purge_upto`);
+- the target is at most the snapshot (`purge_upto <= snapshot_last_log_id`).
+
+`purge::lemma_purge_index` proves both rows from them, and the two `boundary_row` calls are gone.
+
+The clauses hold on every entry point with two exceptions:
+- **K row 46** gains "a built snapshot is not behind the scheduled purge target". The state machine's applied state
+  never is; upstream #2222 broke this at the pin.
+- **The restart contract (K41)** asks the same of the rebuilt state. `get_initial_state` sets the target to the
+  last purged id.
+
+`ghost_snap_stale` and `establish_leader` needed a one-line hint each to stay within the default rlimit, and
+`ghost_vote_req` one to stay within its `rlimit(200)`. The K row 54 widening (351dd942) put the spec lemma
+`lemma_lotl_same_leader` over its limit; it now hides `restart_conf_committed`, as it already hid
+`accepted_after_step_aside`. Whole crate: 7,206 items, of which 7,204 verified in one run and the two over their
+limit verify with the hints (verus-1018, 0 trigger notes).
+
+**Rows 12 and 21: not yet.** `commit_ok` compares the new commit with the effective membership's log id in log-id
+order. That needs the effective membership's log id to be this log's id at its index. `mem_ok` ties the membership
+to the log by index and content only, so the invariant is missing.
+

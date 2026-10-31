@@ -769,6 +769,12 @@ impl RaftState {
     pub open spec fn snap_in(&self) -> bool {
         &&& match self.snapshot_meta.last_log_id { Some(x) => self.low_in(x), None => true }
         &&& match self.purge_upto { Some(x) => self.low_in(x), None => true }
+        // [contract audit, rows 19 and 20] the scheduled purge target is a log id of this log, and nothing is purged
+        // before a target is scheduled (upstream's `RaftState::validate`: `last_purged_log_id <= purge_upto`)
+        &&& match self.purge_upto { Some(x) => self.log_ids.at_view(x.index as int) == Some(x), None => self.log_ids.purged is None }
+        // and it is at most the snapshot (`purge_upto <= snapshot_last_log_id`; without a snapshot, at most the commit,
+        // which `low_in` states)
+        &&& match (self.purge_upto, self.snapshot_meta.last_log_id) { (Some(u), Some(x)) => u.index <= x.index, _ => true }
     }
 
     /// [O4-5] `x` is at most the commit and this log's id at its index, or at most the purged index.

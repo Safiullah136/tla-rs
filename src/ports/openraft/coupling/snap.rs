@@ -154,6 +154,7 @@ impl Engine {
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
             RaftState::lemma_tick_grows(old_self.state, self.state);   // [O10-13]
             Engine::lemma_resp_ok_step(pre, old_self, *self);
+            assert(self.state.snap_in() == pre.state.snap_in());   // the snapshot and purge targets are not ghost state
         }
     }
 }

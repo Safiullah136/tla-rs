@@ -1114,12 +1114,14 @@ impl Engine
 
         // Safe unwrap: `index` is ensured to be present in the above code.
         let log_id_opt = self.state.get_log_id(index);   // [O3, T3] the result named for the boundary row
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(19, log_id_opt is Some); }   // [O3, B row 19]
+        proof {   // [contract audit, B rows 19 and 20, proved] the scheduled target is held and at most the snapshot (`snap_in`)
+            reveal(RaftState::wf);
+            crate::ports::openraft::coupling::purge::lemma_purge_index(self.state, index as int);
+        }
         let log_id = log_id_opt.unwrap_glue();
 
         crate::ports::openraft::shims::tracing::info!("{}: purge_upto: {}", func_name!(), log_id);
 
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(20, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.state.purge_upto, &Some(log_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)); }   // [O3, B row 20]
         proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); reveal(RaftState::wf); }
         LogHandler::update_purge_upto(&mut self.config, &mut self.state, &mut self.output, log_id);
         proof { Engine::lemma_inv_snap_change(pre, *self); }   // [O4-5] the target is this log's id within the snapshot
@@ -1227,7 +1229,10 @@ impl Engine
         let established = EstablishHandler::establish(&mut self.config, &mut self.leader, candidate);
 
         // There may already be a Leader with higher vote
-        if !established { return }
+        if !established {
+            proof { assert(self.state.snap_in() == pre.state.snap_in()); }   // [contract audit] the state is untouched
+            return
+        }
 
         // [O4] (ghost) the election is won: LBecomeLeader
         proof { pre.lemma_tally_quorum(); }   // [O4-Q] the tally's quorum is the spec's majority

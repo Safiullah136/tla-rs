@@ -12,7 +12,15 @@ verus! {
 
 /// [O4-5, K row 46] A built snapshot's metadata: its last log id is a committed id of this log.
 pub open spec fn built_snap_ok(st: RaftState, meta: Option<crate::ports::openraft::type_config::alias::SnapshotMetaOf>) -> bool {
-    match meta { Some(m) => match m.last_log_id { Some(x) => st.low_in(x), None => true }, None => true }
+    match meta {
+        Some(m) => match m.last_log_id {
+            // [contract audit] and it is not behind the scheduled purge target: the state machine's applied state is
+            // never behind it (upstream #2222, fixed on main: a restart accepted a state machine behind the purged logs)
+            Some(x) => st.low_in(x) && match st.purge_upto { Some(u) => u.index <= x.index, None => true },
+            None => true,
+        },
+        None => true,
+    }
 }
 
 /// [O4-5] What the install's log-id reasoning starts from (the state's invariant parts, a well-formed snapshot id).
@@ -32,6 +40,55 @@ pub open spec fn install_ids(l0: LogIdList<CommittedLeaderIdOf>, l1: LogIdList<C
 /// The state with the purged log ids.
 pub open spec fn with_ids(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>) -> RaftState {
     RaftState { log_ids: l1, ..st }
+}
+
+/// [contract audit, B rows 19 and 20] A purge index at or above the scheduled target and at most the snapshot's is
+/// held, and its log id is at or above the target: the target is held, and at most the snapshot; the snapshot is held
+/// or purged (`snap_in`).
+pub proof fn lemma_purge_index(st: RaftState, i: int)
+    requires
+        st.log_ids.wf(),
+        st.log_ids_agree(), st.log_mono(), st.gate_log(), st.snap_in(),
+        st.snapshot_meta.last_log_id matches Some(x) && i <= x.index,
+        0 <= i,
+        match st.purge_upto { Some(u) => u.index <= i, None => true },
+    ensures
+        st.log_ids.at_view(i) is Some,
+        <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&st.purge_upto, &st.log_ids.at_view(i)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    let l = st.log_ids;
+    let x = st.snapshot_meta.last_log_id.unwrap();
+    lemma_at_view_beyond(l);
+    match st.purge_upto {
+        Some(u) => {
+            assert(l.at_view(u.index as int) == Some(u));
+            if i == u.index {
+                crate::ports::openraft::shims::verus_glue::lemma_log_id_order(u, u);
+            } else {
+                // the snapshot is held: purged at or below the target would put it below `i`
+                assert(l.at_view(x.index as int) == Some(x));
+                let li = l.at_view(i).unwrap();
+                let us = st.universe();
+                let g = st.gs.log_g@;
+                assert(li.index == i);
+                lemma_at_view_holds(l, i);
+                assert(g[i - 1].term == enc(us, li.leader_id.term, li.leader_id.node_id));   // well formed: held at a leader above term 0
+                if u.index == 0 {
+                    assert(log_id_wf(us, l.at_view(0)));
+                } else {
+                    lemma_at_view_holds(l, u.index as int);
+                    assert(g[u.index - 1].term == enc(us, u.leader_id.term, u.leader_id.node_id));
+                }
+                lemma_leader_below(st, li, u);
+                crate::ports::openraft::coupling::follow::lemma_lid_gt(us, li, u);
+            }
+        }
+        None => {
+            assert(l.purged is None);
+            assert(l.at_view(x.index as int) == Some(x));
+        }
+    }
 }
 
 /// A held id's leader is at most the target's when it lies below the target: the shadow log's terms do not decrease,
