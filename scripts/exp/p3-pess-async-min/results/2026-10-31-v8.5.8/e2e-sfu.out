@@ -1,0 +1,57 @@
+== settings (fair locking, async commit, 1PC, txn mode)
+1	1	1	pessimistic
+B holds row 1	0
+10
+A start_ts	470144529121411074
+== final rows
+1	10
+2	1
+== MVCC of row 1 (each write's start_ts and commit_ts)
+{
+ "key": "7480000000000000785F728000000000000001",
+ "region_id": 24,
+ "value": {
+  "info": {
+   "writes": [
+    {
+     "type": 2,
+     "start_ts": 470144529121411074,
+     "commit_ts": 470144529645961221
+    },
+    {
+     "start_ts": 470144528859267075,
+     "commit_ts": 470144529645961219,
+     "short_value": "gAABAAAAAgEACg=="
+    },
+    {
+     "start_ts": 470144528819945488,
+     "commit_ts": 470144528819945491,
+     "short_value": "gAABAAAAAgEAAA=="
+    }
+   ]
+  }
+ }
+}
+== MVCC of row 2 (each write's start_ts and commit_ts)
+{
+ "key": "7480000000000000785F728000000000000002",
+ "region_id": 24,
+ "value": {
+  "info": {
+   "writes": [
+    {
+     "start_ts": 470144529121411074,
+     "commit_ts": 470144529645961221,
+     "short_value": "gAABAAAAAgEAAQ=="
+    },
+    {
+     "start_ts": 470144528819945488,
+     "commit_ts": 470144528819945491,
+     "short_value": "gAABAAAAAgEAAA=="
+    }
+   ]
+  }
+ }
+}
+Read: A's start_ts above; B's commit on row 1 is C2. P-3 is shown when A's commit_ts (row 2, and row 1's Put or
+Lock record) is at or below C2 although A's last statement saw B's write.

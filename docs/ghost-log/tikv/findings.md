@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-10-30 (T-3 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+Status as of 2026-10-31 (T-4 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
 `scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
@@ -249,3 +249,38 @@ fixed in `CheckTxnStatus` / `CheckSecondaryLocks`. The path from it to a node cr
 `BatchRollback` / `Cleanup` / a rolling-back `ResolveLock`) is unguarded; with stock clients it needs a rollback a
 correct client does not send (a robustness issue, reachable by a misbehaving or malicious client).
 
+
+## Finding T-4 — a pessimistic async / one-phase commit is computed from the request's `for_update_ts`, not the converted lock's: a commit below the version the transaction locked (verification finding; TiKV side witnessed, stock TiDB keeps the contract in the tested flows)
+
+| | |
+|---|---|
+| status | **verification finding** (the certificate of T4d-3, 2026-10-31). **TiKV side witnessed** on v8.5.8, 2026-10-31 (`scripts/exp/p3-pess-async-min/`, `results/2026-10-31-v8.5.8/`), with a client that sends the prewrite at the transaction's old `for_update_ts`. **Stock TiDB keeps the contract** in the two flows tried end to end (a statement woken from a lock wait by the conflicting commit, as the transaction's last locking statement, `UPDATE` and `SELECT ... FOR UPDATE`): its commit lands above the conflicting one. Not found upstream (searches of the TiKV / TiDB / client-go trackers, 2026-10-31); related: tikv#14311 (a replayed force-lock request, closed by `expected_for_update_ts`), tikv#13298 (fair locking returns the actually locked timestamp to the client). Not reported upstream (the user decides); counting is the user's call |
+| effect | the transaction's commit timestamp is at or below `C2`, the commit it locked (and read) through `LockedWithConflict`: its version of the key is ordered below the version it read — the update is lost (the key's latest value stays the other transaction's) — or, at `C2` exactly, two write records collide at `(k, C2)` |
+| where | TiKV `src/storage/txn/actions/prewrite.rs` `write_lock`: the record carries `for_update_ts_to_write = max(request, lock)`, but `async_commit_timestamps(.., self.txn_props.for_update_ts(), ..)` takes the request's, so the minimum is `max(lock.min_commit_ts, max(max_ts, start, request for_update_ts) + 1)` (unchanged on master). Under `allow_lock_with_conflict` the acquire raises the lock to the conflicting commit `C2` but pushes `max_ts` to the request's `for_update_ts` only, and keeps the request's `min_commit_ts` (`acquire_pessimistic_lock.rs`) |
+| trigger | a pessimistic transaction, fair locking on, a key locked with conflict at `C2`, then an async-commit or one-phase prewrite whose `for_update_ts`, `min_commit_ts`, the lock's minimum and TiKV's `max_ts` are all below `C2`. The prewrite's expected `for_update_ts` constraint, when sent, is `C2` itself and passes |
+
+**The obligation that failed.** The spec's `PrewritePessimisticAsync` requires the minimum above the lock's conflict
+point (`pess[k]`), which the Couple ties to the lock record's `for_update_ts`. The conversion's certificate
+(`lemma_conversion_async_cert`, T4d-3a) proves every other clause from TiKV's prewrite (the start, the floor through the
+lock's minimum, the reads through the manager) and this one only under a premise: the request's `for_update_ts` is at
+least each converted lock's. TiKV writes the larger of the two into the record and computes the minimum from the
+smaller.
+
+**The witness** (`main.go`, `results/2026-10-31-v8.5.8/async.out`, `onepc.out`): B commits `k` at `C2`; A, its
+`for_update_ts` `F < C2`, force-locks `k` (`LockedWithConflict`, `locked_with_conflict_ts = C2`, value B's), then
+prewrites `k` at `F` with `ExpectedForUpdateTs = C2`: accepted, `min_commit_ts = C2 - 1` (async) and
+`one_pc_commit_ts = C2 - 1` (1PC). After A's commit the key holds A's version at `C2 - 1` under B's at `C2`, and a read
+returns B's value.
+
+**Stock TiDB** (`e2e.sh`, `e2e-update.out`, `e2e-sfu.out`): with fair locking, async commit and 1PC on (the defaults),
+A's last locking statement waits on B's lock, is woken by B's commit at `C2`, and A commits at `C2 + 2`; the `UPDATE`
+variant ends with the correct value (B's `+10`, then A's `+1`). This matches the client side read in client-go: a retry
+after `LockedWithConflict` fetches a fresh `for_update_ts`, and `filterAggressiveLockedKeys` refuses a retry whose
+`for_update_ts` is below a previous `LockedWithConflictTS`. The contract is the client's to keep, and stock TiDB keeps
+it on these paths; TiKV does not check it although it holds the lock's `for_update_ts` at the prewrite. The one-line
+TiKV-side closure is to compute the minimum from `for_update_ts_to_write`.
+
+**Classification.** A verification finding on TiKV's code (the obligation fails inside the verified region and leaves a
+client premise), with the TiKV side witnessed and no stock-TiDB path found that violates the premise. Other clients
+(client-java, client-rust, client-c) and other TiDB paths (a statement finishing with a key locked with conflict and no
+later `for_update_ts`) were not examined.

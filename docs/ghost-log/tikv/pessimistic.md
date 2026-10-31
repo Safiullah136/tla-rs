@@ -359,3 +359,30 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   `CheckSecondaryLocks`, not in the acquire); the unguarded rollback paths are what the experiment adds (findings.md
   T-3).
 - **P-2** `zip(pessimistic_actions)` drops mutations when the action list is shorter (`commands/mod.rs:188-194`).
+- **P-3** A pessimistic async-commit / one-phase prewrite computes its minimum from the *request's* `for_update_ts`, not
+  from the converted lock's (2026-10-31, found at T4d-1/T4d-3: the spec's `PrewritePessimisticAsync` needs the minimum
+  above `pess[k]`, which the Couple ties to the lock record's `for_update_ts`). In `write_lock` the record carries
+  `for_update_ts_to_write = max(request, lock)`, but `async_commit_timestamps(.., self.txn_props.for_update_ts(), ..)`
+  takes the request's: `min = max(lock.min_commit_ts, max(max_ts, start, request for_update_ts) + 1)` (v8.5.8
+  `actions/prewrite.rs:661-707, :939-941`; unchanged on master, read 2026-10-31). A lock's `for_update_ts` exceeds the
+  request's under fair locking: `allow_lock_with_conflict` raises it to the conflicting commit `C2`
+  (`acquire_pessimistic_lock.rs:171-183`) while `max_ts` is pushed to the request's `for_update_ts` only, and before the
+  raise (`:76-82`), and the lock keeps the request's `min_commit_ts` (`:292-300`). If none of the request's
+  `for_update_ts`, the request's minimum, the lock's minimum or `max_ts` reaches `C2`, the transaction's commit
+  timestamp is at most `C2`: its version of the key is ordered before (or collides with, at `C2`) the version it read
+  through the lock — a lost update, or two write records at `(k, C2)`.
+  Client side (client-go master, read 2026-10-31): the prewrite's `ForUpdateTs` is `committer.forUpdateTS`, the last
+  `LockKeys`' `ForUpdateTS` (`prewrite.go`); a key locked with conflict records `ActualLockForUpdateTS = C2` and is sent
+  as the prewrite's `ExpectedForUpdateTs`, so the constraint check passes; `committer.maxLockedWithConflictTS` is
+  recorded (`txn.go: DoneAggressiveLocking`) but never read (`2pc.go`), and `checkAsyncCommit` / `checkOnePC` do not
+  consult it. The client's minimum is `max(minCommitTSMgr, forUpdateTS + 1, startTS + 1)`. Open: whether TiDB commits
+  after a statement whose last attempt returned `LockedWithConflict` without a newer `forUpdateTS` (TiDB's
+  `adapter.go` counts statements "finished when some of the keys are locked with conflict in the last retry" as fair
+  locking taking effect, which suggests it does; its write-conflict branch takes a fresh PD timestamp precisely
+  because a conflict commit timestamp under async commit breaks linearizability). The certificate states the client
+  contract it needs: the request's `for_update_ts` is at least each converted lock's. A TiKV-side witness (the P-1
+  harness, `scripts/exp/p1-stale-lock/`: commit `k` at `C2`, force-lock `k` at `F < C2`, async-prewrite with
+  `for_update_ts = F` and `ExpectedForUpdateTs = C2`, commit at the reported minimum, read `k` above `C2`).
+  **Run 2026-10-31 (findings.md T-4):** the TiKV side reproduces (async and 1PC: commit at `C2 - 1`, the key's latest
+  value stays B's); through stock TiDB (a statement woken by the conflicting commit, `UPDATE` and `SELECT ... FOR UPDATE`)
+  the commit lands at `C2 + 2`: TiDB takes a fresh `for_update_ts` after the conflict and keeps the contract.

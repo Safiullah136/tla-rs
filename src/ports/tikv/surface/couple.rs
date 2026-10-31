@@ -2134,14 +2134,15 @@ pub proof fn lemma_couple_pess_record(cfg: TCfg, i: int, v: MvccView, s: Proj, s
     requires
         couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int),
         lock_at(v, kb) is None || (lock_at(v, kb).unwrap().ts == l.ts && is_pess_lock(lock_at(v, kb).unwrap())),
-        lock_of(b) == Some(l), !is_pess_lock(l), !has_min(cfg, kid(kb), l),
+        lock_of(b) == Some(l), !is_pess_lock(l),
         kid(kb) == cfg.c[l.ts.0 as int].primary ==>
             crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb && !s.aborted.contains(l.ts.0 as int),
         is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
         sf.locks == s.locks.insert(kid(kb), l.ts.0 as int),
         sf.lock_min == s.lock_min.insert(kid(kb), lock_floor(l)),
         sf.pess == s.pess.remove(kid(kb)),
-        sf.mins == s.mins, !s.mins.dom().contains(kid(kb)),
+        // [T4d-3a] a classic record leaves the minima, an async one (`has_min`) sets the key's
+        sf.mins == (if has_min(cfg, kid(kb), l) { s.mins.insert(kid(kb), lock_floor(l)) } else { s.mins }), !s.mins.dom().contains(kid(kb)),
         forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] sf.cp.dom().contains(p) == s.cp.dom().contains(p))
             && (s.cp.dom().contains(p) ==> sf.cp[p] == s.cp[p]),
         sf.installed == s.installed, sf.rollback == s.rollback, sf.fence == s.fence,
@@ -2391,6 +2392,221 @@ pub proof fn lemma_amend_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         && (s.cp.dom().contains(p) ==> s2.cp[p] == s.cp[p]) by {}
     lemma_couple_pess_record(cfg, i, v, s, s2, kb, l, b);
     lemma_view_ok_record(v, kb, b, l);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [T4d-3a] A pessimistic transaction's async prewrite of one key: the conversion's and the amend's certificates
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4d-3a] The evidence of a pessimistic transaction's async prewrite: `fb`, the transaction fell back (the fence waived).
+pub open spec fn prewrite_pess_async_ev(fb: bool) -> Ev { Ev { fallen_back: fb, ..no_ev() } }
+
+pub open spec fn prewrite_pess_async_label(k: int, t: int, min: int, fb: bool) -> TLabel {
+    TLabel { action: Action::PrewritePessimisticAsync { txn: t, key: k, min }, ev: prewrite_pess_async_ev(fb) }
+}
+
+/// [T4d-3a] A pessimistic transaction's async-commit prewrite record the view admits: `lock_record_pess_ok` with the
+/// async flag on (the secondaries free) and the minimum above the start (`view_ok`'s lock clause).
+pub open spec fn lock_record_pess_async_ok(l: Lock) -> bool {
+    &&& l.lock_type != LockType::Shared && l.lock_type != LockType::Pessimistic
+    &&& l.use_async_commit && !l.use_one_pc && l.for_update_ts.0 >= l.ts.0
+    &&& l.rollback_ts@.len() == 0 && l.last_change == LastChange::Unknown && l.generation == 0
+    &&& short_len(l.short_value) <= 255
+    &&& l.ts.0 > 0 && l.min_commit_ts.0 > l.ts.0
+    &&& l.ttl < TTL_BOUND
+}
+
+/// [T4d-3a] No protected rollback on `kb` at or above `m`: what an async record with minimum `m` and no marks needs
+/// (`lock_marks_ok`). TiKV's writers of protected rollbacks (`Cleanup`, `CheckTxnStatus`, `CheckSecondaryLocks`) push
+/// `max_ts` to the rolled-back transaction first, "so that a commit never overwrites a protected rollback", and the async
+/// minimum is above `max_ts`: the manager's fact, a premise here (as the fence over the reads).
+pub open spec fn no_protected_rb_from(v: MvccView, kb: Seq<u8>, m: int) -> bool {
+    forall|c: int| #[trigger] has_version(v, kb, c) && c >= m ==>
+        !(write_at(v, kb, c).unwrap().write_type == crate::ports::tikv::txn_types::WriteType::Rollback
+            && crate::ports::tikv::txn_types::protected_write(write_at(v, kb, c).unwrap()))
+}
+
+/// [T4d-3a] The view stays well formed when a pessimistic transaction's async record lands on `kb` (no protected rollback
+/// at or above its minimum: the record carries no marks).
+pub proof fn lemma_view_ok_async_record(v: MvccView, kb: Seq<u8>, b: Seq<u8>, l: Lock)
+    requires view_ok(v), is_encoded(kb), lock_of(b) == Some(l), lock_record_pess_async_ok(l),
+        no_protected_rb_from(v, kb, l.min_commit_ts.0 as int),
+    ensures view_ok(prewrite_view(v, kb, b)),
+{
+    let v_ = prewrite_view(v, kb, b);
+    assert(v_.write == v.write);
+    assert forall|c: int| #[trigger] has_version(v_, kb, c) implies has_version(v, kb, c) by {}
+    assert(lock_marks_ok(v_, kb));
+    // the other keys' locks and records as they were
+    assert forall|k: Seq<u8>| #[trigger] v_.lock.dom().contains(k) && k != kb implies lock_marks_ok(v_, k) by {
+        assert(v.lock.dom().contains(k));
+        lemma_lock_marks_of_key_same(v, v_, k);
+    }
+}
+
+/// [T4d-3a] The certificate of an async conversion on `kb`: the transaction's own pessimistic lock overwritten by its
+/// async record `l` is `PrewritePessimisticAsync{t, k, min}`, the record's minimum — above the lock's `for_update_ts` (its
+/// conflict point; TiKV computes the minimum from the request's `for_update_ts`, so this is the client contract P-3,
+/// pessimistic.md §5.7), above the start and at least the transaction's floor (the pessimistic lock's minimum, the
+/// Couple's) — and above every read the store served at a data key unless the transaction fell back.
+pub proof fn lemma_conversion_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>, fb: bool)
+    requires
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int), cfg.c[l.ts.0 as int].keys.contains(kid(kb)),
+        lock_at(v, kb) is Some, is_pess_lock(lock_at(v, kb).unwrap()), lock_at(v, kb).unwrap().ts == l.ts,
+        lock_of(b) == Some(l), lock_record_pess_async_ok(l),
+        kid(kb) == cfg.c[l.ts.0 as int].primary ==> crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb,
+        lock_floor(l) >= cfg.c[l.ts.0 as int].initial_floor,
+        lock_floor(l) > lock_at(v, kb).unwrap().for_update_ts.0, // P-3
+        no_protected_rb_from(v, kb, l.min_commit_ts.0 as int), // the manager's `max_ts` over the protected rollbacks
+        is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
+        cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)) ==>
+            (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == kid(kb) ==> lock_floor(l) > r.ts) || fb,
+    ensures ({
+        let t = l.ts.0 as int;
+        let k = kid(kb);
+        let s1 = local_apply(cfg, s, prewrite_pess_async_ev(fb), Action::PrewritePessimisticAsync { txn: t, key: k, min: lock_floor(l) });
+        &&& local_cert(cfg, i, s, s1, prewrite_pess_async_label(k, t, lock_floor(l), fb))
+        &&& couple(cfg, i, prewrite_view(v, kb, b), s1)
+        &&& view_ok(prewrite_view(v, kb, b))
+    }),
+{
+    let t = l.ts.0 as int;
+    let k = kid(kb);
+    let l0 = lock_at(v, kb).unwrap();
+    let min = lock_floor(l);
+    let ev = prewrite_pess_async_ev(fb);
+    let a = Action::PrewritePessimisticAsync { txn: t, key: k, min };
+    let s1 = local_apply(cfg, s, ev, a);
+    assert(kof(k) == kb);
+    assert(hosted(cfg, k) && home_of(cfg, k) == i && mine(cfg, i, k));
+    assert(lock_at(v, kof(k)) == Some(l0));
+    assert(s.locks.dom().contains(k));
+    assert(s.locks[k] == lock_txn(l0));
+    assert(lock_txn(l0) == t);
+    assert(s.pess.dom().contains(k));
+    assert(s.pess[k] == l0.for_update_ts.0);
+    assert(s.lock_min[k] == cfg.c[t].initial_floor);
+    assert(!s.mins.dom().contains(k)) by { assert(!has_min(cfg, k, l0)); }
+    assert(min == l.min_commit_ts.0 as int);
+    assert(local_guard(cfg, i, s, ev, a));
+    // the lock on the primary is not an aborted transaction's (the Couple's)
+    if k == cfg.c[t].primary { assert(primary_home(cfg, t) == i); assert(!s.aborted.contains(t)); }
+    lemma_view_ok_async_record(v, kb, b, l);
+    assert(has_min(cfg, k, l));
+    assert(s.locks.insert(k, t) =~= s.locks);
+    lemma_couple_pess_record(cfg, i, v, s, s1, kb, l, b);
+}
+
+/// [T4d-3a] The certificate of an async amend on `kb` (no lock, every version below the start): `AcquirePessimistic{t, k,
+/// t}` then `PrewritePessimisticAsync{t, k, min}` — the conflict point the start, below the minimum.
+pub proof fn lemma_amend_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>, fb: bool)
+    requires
+        view_ok(v), couple(cfg, i, v, s), store_facts(cfg, i, s),
+        is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int), cfg.c[l.ts.0 as int].keys.contains(kid(kb)),
+        cfg.c[l.ts.0 as int].lockable.contains(kid(kb)), cfg.pessimistic.contains(l.ts.0 as int),
+        lock_at(v, kb) is None,
+        forall|c: int| #[trigger] has_version(v, kb, c) ==> c < l.ts.0,
+        lock_of(b) == Some(l), lock_record_pess_async_ok(l),
+        kid(kb) == cfg.c[l.ts.0 as int].primary ==> crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb,
+        lock_floor(l) >= cfg.c[l.ts.0 as int].initial_floor,
+        is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
+        cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)) ==>
+            (forall|r: Read| #[trigger] s.reads.contains(r) && r.key == kid(kb) ==> lock_floor(l) > r.ts) || fb,
+    ensures ({
+        let t = l.ts.0 as int;
+        let k = kid(kb);
+        let s1 = local_apply(cfg, s, acquire_ev(), Action::AcquirePessimistic { txn: t, key: k, fut: t });
+        let s2 = local_apply(cfg, s1, prewrite_pess_async_ev(fb), Action::PrewritePessimisticAsync { txn: t, key: k, min: lock_floor(l) });
+        &&& local_cert(cfg, i, s, s1, acquire_label(k, t, t))
+        &&& local_cert(cfg, i, s1, s2, prewrite_pess_async_label(k, t, lock_floor(l), fb))
+        &&& couple(cfg, i, prewrite_view(v, kb, b), s2)
+        &&& view_ok(prewrite_view(v, kb, b))
+    }),
+{
+    let t = l.ts.0 as int;
+    let k = kid(kb);
+    let min = lock_floor(l);
+    let a1 = Action::AcquirePessimistic { txn: t, key: k, fut: t };
+    let s1 = local_apply(cfg, s, acquire_ev(), a1);
+    let ev2 = prewrite_pess_async_ev(fb);
+    let a2 = Action::PrewritePessimisticAsync { txn: t, key: k, min };
+    let s2 = local_apply(cfg, s1, ev2, a2);
+    assert(kof(k) == kb);
+    assert(hosted(cfg, k) && home_of(cfg, k) == i);
+    assert(!s.locks.dom().contains(k));
+    assert(!s.pess.dom().contains(k));
+    assert(!s.mins.dom().contains(k));
+    // --- the acquire's guard: every version below the start
+    assert(!s.installed.dom().contains((t, k))) by {
+        if s.installed.dom().contains((t, k)) {
+            let c = choose|c: int| #[trigger] installs(v, kof(k), t, c);
+            assert(v.write.dom().contains(crate::ports::tikv::surface::codec::with_ts(kb, c)));
+            assert(write_at(v, kb, c).unwrap().start_ts.0 < c);
+        }
+    }
+    assert(!s.rollback.contains((t, k))) by { if s.rollback.contains((t, k)) { assert(rolls_back(v, kb, t)); assert(has_version(v, kb, t)); } }
+    assert(!s.fence.contains((t, k))) by { if s.fence.contains((t, k)) { assert(rolls_back(v, kb, t)); assert(has_version(v, kb, t)); } }
+    if k == cfg.c[t].primary {
+        assert(primary_home(cfg, t) == i);
+        assert(!s.aborted.contains(t)) by {
+            if s.aborted.contains(t) {
+                assert(rolls_back(v, kb, t) || exists|c: int| #[trigger] has_version(v, kb, c) && c > t);
+                if rolls_back(v, kb, t) { assert(has_version(v, kb, t)); }
+                else { let c = choose|c: int| #[trigger] has_version(v, kb, c) && c > t; assert(c < t); }
+            }
+        }
+        assert(!s.commits.dom().contains(t)) by {
+            if s.commits.dom().contains(t) {
+                if s.decided.dom().contains(t) { assert(s.installed.dom().contains((t, k)) || s.locks.dom().contains(k)); }
+            }
+        }
+    }
+    assert forall|u: int| s.installed.dom().contains((u, k)) implies #[trigger] s.installed[(u, k)] <= acquired_fut_local(s, t, k, t) by {
+        let c = choose|c: int| #[trigger] installs(v, kof(k), u, c);
+        assert(s.installed[(u, k)] == c);
+        assert(has_version(v, kb, c));
+    }
+    assert(acquired_fut_local(s, t, k, t) == t);
+    assert(local_guard(cfg, i, s, acquire_ev(), a1));
+    assert(s1 == (Proj { locks: s.locks.insert(k, t), lock_min: s.lock_min.insert(k, cfg.c[t].initial_floor),
+        pess: s.pess.insert(k, t), cp: s.cp.insert((t, k), t), ..s }));
+    // --- the async conversion's guard: the minimum above the start (the conflict point here) and the floor
+    assert(min == l.min_commit_ts.0 as int);
+    assert(s1.reads == s.reads);
+    assert(local_guard(cfg, i, s1, ev2, a2));
+    assert(s2.pess =~= s.pess.remove(k));
+    assert(s2.locks == s.locks.insert(k, t));
+    assert(s2.lock_min =~= s.lock_min.insert(k, min));
+    assert(s2.mins == s.mins.insert(k, min));
+    assert(has_min(cfg, k, l));
+    assert forall|p: (int, int)| p.1 != k implies (#[trigger] s2.cp.dom().contains(p) == s.cp.dom().contains(p))
+        && (s.cp.dom().contains(p) ==> s2.cp[p] == s.cp[p]) by {}
+    lemma_couple_pess_record(cfg, i, v, s, s2, kb, l, b);
+    assert(no_protected_rb_from(v, kb, l.min_commit_ts.0 as int)) by {
+        assert forall|c: int| #[trigger] has_version(v, kb, c) && c >= l.min_commit_ts.0 implies false by { assert(c < l.ts.0); }
+    }
+    lemma_view_ok_async_record(v, kb, b, l);
+}
+
+/// [T4d-3a] A pessimistic transaction's async prewrite of a key it locks (the pessimistic mark gone, the minimum set) keeps
+/// the store's facts.
+pub proof fn lemma_prewrite_pess_async_keeps_facts(cfg: TCfg, i: int, s: Proj, k: int, t: int, min: int, fb: bool)
+    requires store_facts(cfg, i, s), s.locks.dom().contains(k),
+    ensures store_facts(cfg, i, local_apply(cfg, s, prewrite_pess_async_ev(fb), Action::PrewritePessimisticAsync { txn: t, key: k, min })),
+{
+    let s_ = local_apply(cfg, s, prewrite_pess_async_ev(fb), Action::PrewritePessimisticAsync { txn: t, key: k, min });
+    assert(s_.locks == s.locks && s_.installed == s.installed && s_.rollback == s.rollback && s_.decided == s.decided);
+    assert forall|k2: int| #[trigger] s_.pess.dom().contains(k2) implies s_.locks.dom().contains(k2) && cfg.pessimistic.contains(s_.locks[k2]) by {
+        assert(s.pess.dom().contains(k2));
+    }
+    assert forall|k2: int| #[trigger] s_.mins.dom().contains(k2) implies s_.locks.dom().contains(k2) by {
+        if k2 != k { assert(s.mins.dom().contains(k2)); }
+    }
+    assert forall|t2: int| #[trigger] s_.decided.dom().contains(t2) implies tx_known(cfg, t2) && (s_.installed.dom().contains((t2, cfg.c[t2].primary))
+        || (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && s_.mins.dom().contains(cfg.c[t2].primary))) by {
+        assert(s.decided.dom().contains(t2));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------

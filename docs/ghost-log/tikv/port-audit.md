@@ -2383,3 +2383,23 @@ Port code unchanged. The command (`commands/prewrite.rs`) admits a pessimistic r
   secondaries until T4d-4.
 Verification: the command 50/0, the drivers 35/0; the two module groups 627/0 and 867/0; the audit surface matches its
 index (852 items); the trusted manifest unchanged (327 items); the harness trace unchanged (595 lines).
+
+### 4.113 [T4d-3a] A pessimistic transaction's async prewrite of one key: the certificates (2026-10-31)
+
+Port code unchanged. `couple.rs`:
+
+- `prewrite_pess_async_label(k, t, min, fb)` (`PrewritePessimisticAsync{t, k, min}`, the evidence `fallen_back`),
+  `lock_record_pess_async_ok` (the async record of a pessimistic transaction: the flag, a `for_update_ts` at or above
+  the start, the minimum above the start).
+- `lemma_conversion_async_cert`: the transaction's own pessimistic lock overwritten by its async record. Its guard:
+  the minimum above the start, at least the floor (the pessimistic lock's minimum, the Couple's), above the reads the
+  store served at a data key unless the transaction fell back, and **above the lock's `for_update_ts`** — a premise:
+  TiKV computes the minimum from the request's `for_update_ts`. Finding T-4 (findings.md): the TiKV side witnessed, the
+  premise kept by stock TiDB on the paths tried.
+- `lemma_amend_async_cert`: no lock, every version below the start: `AcquirePessimistic{t, k, t}` then
+  `PrewritePessimisticAsync` (the conflict point the start, below the minimum).
+- `no_protected_rb_from(v, kb, m)`: no protected rollback on the key at or above `m` — what an unmarked async record
+  needs (`lock_marks_ok`); a premise of the conversion (TiKV's writers of protected rollbacks push `max_ts` first, and the
+  minimum is above `max_ts`: not a defect), automatic for the amend. `lemma_view_ok_async_record`.
+- `lemma_prewrite_pess_async_keeps_facts`; `lemma_couple_pess_record` generalized to an async record (its minimum set).
+Verification: the module 39/0.
