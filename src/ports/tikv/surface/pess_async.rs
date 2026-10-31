@@ -1255,4 +1255,86 @@ pub proof fn lemma_pa_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq
 }
 
 
+// ---------------------------------------------------------------------------------------------------
+// [T4d-4b] The chain at a later view, under the latches, its keys left alone
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4d-4b] The chain reads its keys alone: the same at a view agreeing on them (`lemma_prewrite_chain_pess_stable_same`'s).
+pub proof fn lemma_pa_chain_stable_same(v: MvccView, v2: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
+    requires
+        prewrite_chain_pess_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
+        forall|j: int| 0 <= j < ms.len() ==> crate::ports::tikv::surface::views::key_same(v, v2, (#[trigger] ms[j]).spec_key().0@),
+    ensures prewrite_chain_pess_async(v2, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
+{
+    assert forall|j: int| 0 <= j < ms.len() implies
+        crate::ports::tikv::storage::txn::prewrite_step_pess(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts,
+            txn_source, fut, sec_at(sk, primary, ms, fb, j), states[j], states[j + 1], #[trigger] outs[j]) by {
+        let kb = ms[j].spec_key().0@;
+        assert(crate::ports::tikv::surface::views::key_same(v, v2, kb));
+        assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts,
+            txn_source, fut, sec_at(sk, primary, ms, fb, j), states[j], states[j + 1], outs[j]));
+        assert(lock_at(v2, kb) == lock_at(v, kb));
+        assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c) by {}
+    }
+}
+
+/// [T4d-4b] A record's batch for `kb` adds entries of `kb` alone.
+pub proof fn lemma_layout_held(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, start_ts: TimeStamp, value: Option<Value>, dom: vstd::iset::ISet<u64>)
+    requires
+        batch_layout(old, new, kb, start_ts, value),
+        crate::ports::tikv::surface::couple::batch_held(old, dom), dom.contains(crate::ports::tikv::surface::codec::key_hash(kb)),
+    ensures crate::ports::tikv::surface::couple::batch_held(new, dom),
+{
+    let n = old.len() as int;
+    axiom_with_ts(kb, start_ts.0 as int);
+    assert(CF_DEFAULT@ != CF_LOCK@);
+    assert forall|j: int| 0 <= j < new.len() implies crate::ports::tikv::surface::couple::held(#[trigger] new[j], dom) by {
+        if j < n { assert(new[j] == old[j]); }
+        else if long_value(value) {
+            if j == n { assert(crate::ports::tikv::surface::couple::held(new[n], dom)); }
+            else { assert(crate::ports::tikv::surface::couple::held(new[n + 1], dom)); }
+        } else { assert(crate::ports::tikv::surface::couple::held(new[n], dom)); }
+    }
+}
+
+/// [T4d-4b] The chain's batch writes its keys' hashes alone: held when the command holds its keys' tokens.
+pub proof fn lemma_pa_chain_held(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, dom: vstd::iset::ISet<u64>, j: int)
+    requires
+        prewrite_chain_pess_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
+        forall|j2: int| 0 <= j2 < ms.len() ==> dom.contains(crate::ports::tikv::surface::codec::key_hash((#[trigger] ms[j2]).spec_key().0@)),
+        0 <= j <= ms.len(),
+    ensures crate::ports::tikv::surface::couple::batch_held(states[j], dom),
+    decreases j,
+{
+    if j == 0 {
+        assert(states[0].len() == 0);
+    } else {
+        lemma_pa_chain_held(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs, dom, j - 1);
+        let m = ms[j - 1];
+        let kb = m.spec_key().0@;
+        let r = outs[j - 1];
+        let sec = sec_at(sk, primary, ms, fb, j - 1);
+        let old = states[j - 1];
+        let new = states[j];
+        assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
+            fut, sec, old, new, r));
+        assert(dom.contains(crate::ports::tikv::surface::codec::key_hash(kb)));
+        let lt = lock_type_of(m).unwrap();
+        if new == old {
+        } else if r is Ok && sec is Some {
+            assert(lock_batch_ap(old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source, sec.unwrap()));
+            lemma_ap_layout(old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source, sec.unwrap());
+            lemma_layout_held(old, new, kb, start_ts, m.spec_value(), dom);
+        } else {
+            assert(pess_rec_2pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new));
+            lemma_p_layout(old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source);
+            lemma_layout_held(old, new, kb, start_ts, m.spec_value(), dom);
+        }
+    }
+}
+
 } // verus!
