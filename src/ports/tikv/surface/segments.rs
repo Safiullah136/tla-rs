@@ -1002,13 +1002,13 @@ pub proof fn lemma_pp_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, 
         let k = kid(kb);
         let vj = view_after(v, old);
         let r = outs[j - 1];
-        assert((r is Ok && crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new, r))
+        assert((r is Ok && crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, None, old, new, r))
             || (r is Err && new == old));
         assert(is_encoded(kb) && mine(cfg, i, k) && cfg.c[t].keys.contains(k) && cfg.c[t].lockable.contains(k));
         assert(untouched(old, kb));
         lemma_untouched(v, old, kb);
         if pp_writes(states, j - 1) {
-            assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new, r));
+            assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, None, old, new, r));
             let lt = lock_type_of(m).unwrap();
             assert(crate::ports::tikv::storage::txn::lock_batch_p(old, new, kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source));
             let b = pp_bytes(states, j - 1);
@@ -1466,13 +1466,13 @@ pub proof fn lemma_prewrite_chain_pess_stable_same(v: MvccView, v2: MvccView, ms
 {
     assert forall|j: int| 0 <= j < ms.len() implies
         (((#[trigger] outs[j]) is Ok && crate::ports::tikv::storage::txn::prewrite_step_pess(v2, ms[j].spec_key().0@, ms[j], start_ts, primary, ttl,
-            txn_size, min_commit_ts, txn_source, fut, states[j], states[j + 1], outs[j]))
+            txn_size, min_commit_ts, txn_source, fut, None, states[j], states[j + 1], outs[j]))
         || (outs[j] is Err && states[j + 1] == states[j])) by {
         let kb = ms[j].spec_key().0@;
         assert(key_same(v, v2, kb));
         if outs[j] is Ok {
             assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, ms[j], start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
-                fut, states[j], states[j + 1], outs[j]));
+                fut, None, states[j], states[j + 1], outs[j]));
             assert(lock_at(v2, kb) == lock_at(v, kb));
             assert forall|c: int| #[trigger] has_version(v2, kb, c) == has_version(v, kb, c) by {}
         }
@@ -1518,7 +1518,7 @@ pub proof fn lemma_prewrite_chain_pess_held(v: MvccView, ms: Seq<Mutation>, star
         let kb = m.spec_key().0@;
         let r = outs[j - 1];
         assert((r is Ok && crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts,
-            txn_source, fut, states[j - 1], states[j], r)) || (r is Err && states[j] == states[j - 1]));
+            txn_source, fut, None, states[j - 1], states[j], r)) || (r is Err && states[j] == states[j - 1]));
         if r is Ok && !(lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts && lock_at(v, kb).unwrap().lock_type != LockType::Pessimistic) {
             lemma_lock_batch_p_held(states[j - 1], states[j], kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, txn_source, dom);
         } else {

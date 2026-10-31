@@ -2342,3 +2342,27 @@ Verification: the two module groups 626/0 and 866/0; the audit surface matches i
 32 host-trait methods); the trusted manifest unchanged (327 items); the harness trace 595 lines (the first 594
 unchanged, AQ added: both keys committed at 10950, store 1's lock names qa as its primary, the relay before the
 secondary's commit).
+
+### 4.111 [T4d-1] A pessimistic transaction's async-commit prewrite: the action (2026-10-31)
+
+Port code unchanged. The action (`actions/prewrite.rs`) admits a pessimistic transaction's async-commit request:
+
+- `prewrite_gate`'s pessimistic arm: two-phase (no secondaries) or async commit (secondaries, `CommitKind::Async`); the
+  request's `for_update_ts` below `u64::MAX` (a TSO timestamp: the async minimum is its successor). `write_lock`'s
+  requires the same.
+- `async_commit_timestamps` no longer requires `for_update_ts == 0`; it ensures the minimum is above the request's
+  `for_update_ts` (`max(max(max_ts, start), for_update_ts).next()`).
+- `prewrite_step_pess` takes the secondaries (`sec`). Two-phase: as before (`pess_rec_2pc`, the record T4c stated).
+  Async: the record of `lock_shape_apfree` (the async flag and the secondaries; `lock_batch_ap`), its minimum the
+  reported one — above the start, the request's `for_update_ts` and the two-phase minimum (`pess_min`: the larger of
+  the request's and the converted lock's) — its TTL and `for_update_ts` as the two-phase record's. The fallback
+  (`CommitTsTooLarge`) writes the two-phase record and reports the error. `write_lock` ensures the same per kind, with
+  the guard pushed and the record published.
+- What the code computes and what the spec's `PrewritePessimisticAsync` needs differ by one term: the minimum is
+  above the *request's* `for_update_ts`, while the record carries the larger of the request's and the lock's
+  (`for_update_ts_to_write`); the spec asks for the minimum above the lock's conflict point. Recorded in
+  pessimistic.md (T4d plan, watch item); the certificate (T4d-3) decides what it needs.
+- Every two-phase caller passes `None` (the command's `kind_ok` admits no pessimistic secondaries until T4d-2), and
+  `kind_ok`'s pessimistic arm gains the `for_update_ts` bound.
+Verification: the action 21/0, the command 49/0; the two module groups 626/0 and 866/0; the audit surface matches its
+index (851 items); the trusted manifest unchanged (327 items); the harness trace unchanged (595 lines).

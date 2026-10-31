@@ -784,7 +784,7 @@ pub open spec fn prewrite_step_k(pfut: Option<TimeStamp>, v: MvccView, kb: Seq<u
     match pfut {
         None => prewrite_step(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, sec, old, new, r),
         Some(f) => crate::ports::tikv::storage::txn::actions::prewrite::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size,
-            min_commit_ts, txn_source, f, old, new, r),
+            min_commit_ts, txn_source, f, sec, old, new, r), // [T4d-1] with the secondaries
     }
 }
 
@@ -797,6 +797,7 @@ pub open spec fn kind_ok<K: PrewriteKind>(p: Prewriter<K>) -> bool {
             (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::SkipPessimisticCheck
             && p.mutations@[j].spec_expected_for_update_ts() is None)
     ||| (!p.kind.optimistic() && p.secondary_keys is None && !p.try_one_pc && p.kind.pess_fut().0 >= p.start_ts.0
+        && p.kind.pess_fut().0 < u64::MAX // [T4d-1] a TSO timestamp (the async minimum is its successor)
         && forall|j: int| 0 <= j < p.mutations@.len() ==>
             (#[trigger] p.mutations@[j]).spec_action() == PrewriteRequestPessimisticAction::DoPessimisticCheck)
 }
@@ -810,7 +811,7 @@ pub open spec fn prewrite_chain_pess(v: MvccView, ms: Seq<Mutation>, start_ts: T
     &&& states[0].len() == 0
     &&& forall|j: int| 0 <= j < ms.len() ==>
         ((#[trigger] outs[j]) is Ok && crate::ports::tikv::storage::txn::actions::prewrite::prewrite_step_pess(v, ms[j].spec_key().0@, ms[j],
-            start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states[j], states[j + 1], outs[j]))
+            start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, None, states[j], states[j + 1], outs[j]))
         || (outs[j] is Err && states[j + 1] == states[j])
 }
 

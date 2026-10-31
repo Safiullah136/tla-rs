@@ -65,7 +65,9 @@ pub open spec fn prewrite_gate(props: TransactionProperties<'_>, m: Mutation, se
         || (secondary_keys is None && props.commit_kind is OnePc))
     &&& ((props.kind is Optimistic && action == PrewriteRequestPessimisticAction::SkipPessimisticCheck && expected_for_update_ts is None)
         || (props.kind is Pessimistic && action == PrewriteRequestPessimisticAction::DoPessimisticCheck // [T4c-5b]
-            && secondary_keys is None && props.commit_kind is TwoPc && props.kind->Pessimistic_0.0 >= props.start_ts.0))
+            // [T4d-1] two-phase or async commit
+            && ((secondary_keys is None && props.commit_kind is TwoPc) || (secondary_keys is Some && props.commit_kind is Async))
+            && props.kind->Pessimistic_0.0 >= props.start_ts.0 && props.kind->Pessimistic_0.0 < u64::MAX))
     &&& generation == 0
     &&& !(m is SharedLock)
     &&& props.start_ts.0 > 0 && props.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
@@ -184,6 +186,38 @@ pub open spec fn lock_batch_p(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, l
     &&& lock_shape_pfree(lock_of(new[lk]->Put_2@).unwrap(), lock_type, primary, start_ts, value, txn_size, txn_source)
 }
 
+/// [T4d-1] A pessimistic transaction's async-commit record: `lock_shape_pfree`'s fields with the async flag and the
+/// secondaries (the TTL, the minimum and the `for_update_ts` stated by the step).
+pub open spec fn lock_shape_apfree(l: Lock, lock_type: LockType, primary: Seq<u8>, start_ts: TimeStamp, value: Option<Value>,
+    txn_size: u64, txn_source: u64, secondaries: Seq<Seq<u8>>) -> bool
+{
+    &&& l.lock_type == lock_type && l.primary@ == primary && l.ts == start_ts
+    &&& (l.short_value is Some <==> (value is Some && !long_value(value)))
+    &&& (l.short_value is Some ==> l.short_value.unwrap()@ == value.unwrap()@)
+    &&& l.txn_size == txn_size
+    &&& l.use_async_commit && !l.use_one_pc && l.secondaries@.map(|i: int, x: Vec<u8>| x@) == secondaries && l.rollback_ts@.len() == 0
+    &&& l.last_change == LastChange::Unknown && l.txn_source == txn_source && l.generation == 0
+}
+
+/// [T4d-1] `lock_batch_p` for a pessimistic transaction's async-commit record.
+pub open spec fn lock_batch_ap(old: Seq<Modify>, new: Seq<Modify>, kb: Seq<u8>, lock_type: LockType, primary: Seq<u8>,
+    start_ts: TimeStamp, value: Option<Value>, txn_size: u64, txn_source: u64, secondaries: Seq<Seq<u8>>) -> bool
+{
+    let n = old.len() as int;
+    let lk = lock_idx(old, value);
+    &&& new.len() == lk + 1
+    &&& (if long_value(value) {
+            &&& new == old.push(new[n]).push(new[n + 1])
+            &&& new[n] is Put && new[n]->Put_0@ == CF_DEFAULT@ && new[n]->Put_1.0@ == with_ts(kb, start_ts.0 as int)
+            &&& new[n]->Put_2@ == value.unwrap()@
+        } else {
+            new == old.push(new[n])
+        })
+    &&& new[lk] is Put && new[lk]->Put_0@ == CF_LOCK@ && new[lk]->Put_1.0@ == kb
+    &&& lock_of(new[lk]->Put_2@) is Some
+    &&& lock_shape_apfree(lock_of(new[lk]->Put_2@).unwrap(), lock_type, primary, start_ts, value, txn_size, txn_source, secondaries)
+}
+
 /// [T4c-5b] What the amend found (`amend_pessimistic_lock`): every version of the key below the start.
 pub open spec fn amend_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
     forall|c: int| #[trigger] has_version(v, kb, c) ==> c < start_ts.0
@@ -193,9 +227,11 @@ pub open spec fn amend_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> b
 /// lock there — a duplicate, nothing written; its own pessimistic lock — converted: the record at the larger TTL,
 /// minimum and `for_update_ts` of the request's and the lock's (one of the two for the TTL and the `for_update_ts`, the
 /// larger for the minimum); no lock — amended (every version below the start), the record at the request's. An error
-/// writes nothing.
+/// writes nothing. [T4d-1] `sec`: the secondaries of an async-commit request (`None`: two-phase); the async record
+/// carries the computed minimum, above the start, the request's `for_update_ts` and the two-phase minimum; the fallback
+/// (`CommitTsTooLarge`) writes the two-phase record and reports the error.
 pub open spec fn prewrite_step_pess(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
-    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, old: Seq<Modify>, new: Seq<Modify>,
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sec: Option<Seq<Seq<u8>>>, old: Seq<Modify>, new: Seq<Modify>,
     r: Result<(TimeStamp, OldValue)>) -> bool
 {
     let l0 = lock_at(v, kb).unwrap();
@@ -205,17 +241,46 @@ pub open spec fn prewrite_step_pess(v: MvccView, kb: Seq<u8>, m: Mutation, start
         if own && l0.lock_type != LockType::Pessimistic {
             &&& new == old
             &&& r.unwrap().0 == (if l0.use_async_commit { l0.min_commit_ts } else { TimeStamp(0) })
+        } else if sec is None {
+            &&& r.unwrap().0.0 == 0
+            &&& pess_rec_2pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new)
         } else {
-            &&& r.unwrap().0.0 == 0 && !(m is CheckNotExists)
+            &&& !(m is CheckNotExists)
             &&& (!own ==> lock_at(v, kb) is None && amend_facts(v, kb, start_ts))
-            &&& lock_batch_p(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, txn_source)
-            &&& (own ==> (rec.ttl == ttl || rec.ttl == l0.ttl)
-                && rec.min_commit_ts.0 == (if min_commit_ts.0 >= l0.min_commit_ts.0 { min_commit_ts.0 } else { l0.min_commit_ts.0 })
-                && (rec.for_update_ts == fut || rec.for_update_ts == l0.for_update_ts))
-            &&& (!own ==> rec.ttl == ttl && rec.min_commit_ts == min_commit_ts && rec.for_update_ts == fut)
+            &&& lock_batch_ap(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, txn_source, sec.unwrap())
+            &&& r.unwrap().0.0 > start_ts.0 && r.unwrap().0.0 > fut.0 && r.unwrap().0.0 >= pess_min(v, kb, start_ts, min_commit_ts)
+            &&& rec.min_commit_ts == r.unwrap().0
+            &&& (own ==> (rec.ttl == ttl || rec.ttl == l0.ttl) && (rec.for_update_ts == fut || rec.for_update_ts == l0.for_update_ts))
+            &&& (!own ==> rec.ttl == ttl && rec.for_update_ts == fut)
         }
     })
-    &&& (r is Err ==> new == old)
+    &&& (r is Err ==> new == old
+        || (sec is Some && too_large(r) && !(own && l0.lock_type != LockType::Pessimistic)
+            && pess_rec_2pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, old, new)))
+}
+
+/// [T4d-1] The two-phase minimum of a converted or amended record: the larger of the request's and the lock's (the
+/// request's for an amended one).
+pub open spec fn pess_min(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, min_commit_ts: TimeStamp) -> int {
+    let l0 = lock_at(v, kb).unwrap();
+    if lock_at(v, kb) is Some && l0.ts == start_ts && min_commit_ts.0 < l0.min_commit_ts.0 { l0.min_commit_ts.0 as int } else { min_commit_ts.0 as int }
+}
+
+/// [T4d-1] The two-phase record a pessimistic prewrite writes (converted or amended), as `prewrite_step_pess` stated it
+/// before T4d: also the async request's fallback.
+pub open spec fn pess_rec_2pc(v: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
+    txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, old: Seq<Modify>, new: Seq<Modify>) -> bool
+{
+    let l0 = lock_at(v, kb).unwrap();
+    let own = lock_at(v, kb) is Some && l0.ts == start_ts;
+    let rec = batch_lock(old, new, m.spec_value());
+    &&& !(m is CheckNotExists)
+    &&& (!own ==> lock_at(v, kb) is None && amend_facts(v, kb, start_ts))
+    &&& lock_batch_p(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, txn_source)
+    &&& (own ==> (rec.ttl == ttl || rec.ttl == l0.ttl)
+        && rec.min_commit_ts.0 == (if min_commit_ts.0 >= l0.min_commit_ts.0 { min_commit_ts.0 } else { l0.min_commit_ts.0 })
+        && (rec.for_update_ts == fut || rec.for_update_ts == l0.for_update_ts))
+    &&& (!own ==> rec.ttl == ttl && rec.min_commit_ts == min_commit_ts && rec.for_update_ts == fut)
 }
 
 /// [T3b-2] An async-commit lock record: `lock_shape` with the flag, the secondaries and the computed minimum.
@@ -367,7 +432,7 @@ pub open spec fn prewrite_outcome(v: MvccView, kb: Seq<u8>, props: TransactionPr
     if props.kind is Pessimistic {
         // [T4c-5b] a pessimistic transaction's two-phase prewrite
         prewrite_step_pess(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source,
-            props.kind->Pessimistic_0, old.modifies@, new.modifies@, r)
+            props.kind->Pessimistic_0, secs(sk), old.modifies@, new.modifies@, r) // [T4d-1] with the secondaries
     } else if props.commit_kind is OnePc {
         // [1PC-1] the one-phase step: the lock pending, the batch's long value
         prewrite_step_1pc(v, kb, m, props.start_ts, props.primary@, props.lock_ttl, props.txn_size, props.min_commit_ts, props.txn_source,
@@ -769,10 +834,21 @@ pub fn prewrite_with_generation<S: Snapshot>(
         mutation.write_lock(lock_status, txn, is_new_lock, generation, shared_locks);
     proof {
         assert(mutation.secondary_keys == secondary_keys);
-        if txn_props.kind is Pessimistic {
+        if txn_props.kind is Pessimistic && secondary_keys.is_none() {
             // [T4c-5b] the pessimistic record: converted (the lock's) or amended (the request's)
             assert(lock_batch_p(old(txn).modifies@, txn.modifies@, kb, lock_type_of(m0).unwrap(), txn_props.primary@, txn_props.start_ts,
                 m0.spec_value(), txn_props.txn_size, txn_props.txn_source));
+        } else if txn_props.kind is Pessimistic {
+            // [T4d-1] the pessimistic async record with the computed minimum and its guard, or the fallback's two-phase record
+            if final_min_commit_ts is Ok {
+                assert(lock_batch_ap(old(txn).modifies@, txn.modifies@, kb, lock_type_of(m0).unwrap(), txn_props.primary@, txn_props.start_ts,
+                    m0.spec_value(), txn_props.txn_size, txn_props.txn_source, secs(*secondary_keys).unwrap()));
+                assert(txn.modifies@ != old(txn).modifies@);
+            } else {
+                assert(too_large(final_min_commit_ts));
+                assert(lock_batch_p(old(txn).modifies@, txn.modifies@, kb, lock_type_of(m0).unwrap(), txn_props.primary@, txn_props.start_ts,
+                    m0.spec_value(), txn_props.txn_size, txn_props.txn_source));
+            }
         } else if txn_props.commit_kind is OnePc {
             // [1PC-1] the one-phase step: pending with its guard, or the fallback's classic record with the error
             if final_min_commit_ts is Ok {
@@ -1272,8 +1348,11 @@ impl<'a> PrewriteMutation<'a> {
             self.lock_type is Some, self.lock_type.unwrap() != LockType::Shared,
             // an optimistic transaction's new lock, or [T4c-5b] a pessimistic one's two-phase record (amended or converted)
             (self.txn_props.kind is Optimistic && is_new_lock && lock_status is None)
-                || (self.txn_props.kind is Pessimistic && *self.secondary_keys is None && self.txn_props.commit_kind is TwoPc
+                || (self.txn_props.kind is Pessimistic
+                    && ((*self.secondary_keys is None && self.txn_props.commit_kind is TwoPc) // [T4d-1] or async commit
+                        || (*self.secondary_keys is Some && self.txn_props.commit_kind is Async))
                     && (lock_status is None || lock_status is Pessimistic)),
+            self.txn_props.kind is Pessimistic ==> self.txn_props.kind->Pessimistic_0.0 < u64::MAX, // [T4d-1]
             // [T3b-2] classic or async commit (the gate); [1PC-1] or one-phase commit
             (*self.secondary_keys is None && self.txn_props.commit_kind is TwoPc)
                 || (*self.secondary_keys is Some && self.txn_props.commit_kind is Async)
@@ -1292,7 +1371,7 @@ impl<'a> PrewriteMutation<'a> {
                     self.min_commit_ts, self.txn_props.txn_source),
             // [T4c-5b] a pessimistic transaction's record: at the mutation's TTL and minimum, at the request's `for_update_ts`
             // or (a conversion) the lock's
-            self.txn_props.kind is Pessimistic ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
+            self.txn_props.kind is Pessimistic && *self.secondary_keys is None ==> r is Ok && r.unwrap().0 == 0 && txn.guards == old(txn).guards
                 && lock_batch_p(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
                     self.txn_props.primary@, self.txn_props.start_ts, self.value, self.txn_props.txn_size, self.txn_props.txn_source)
                 && batch_lock(old(txn).modifies@, txn.modifies@, self.value).ttl == self.lock_ttl
@@ -1320,7 +1399,31 @@ impl<'a> PrewriteMutation<'a> {
             },
             // [T3b-2] the async record with the computed minimum, its guard pushed with the record published; or the
             // fallback: the classic record, the error, no guard
-            *self.secondary_keys is Some ==> {
+            // [T4d-1] a pessimistic transaction's: the async record at the conversion's `for_update_ts` with the computed
+            // minimum (above the request's `for_update_ts`), its guard pushed with the record published; or the
+            // fallback: the two-phase record, the error, no guard
+            self.txn_props.kind is Pessimistic && *self.secondary_keys is Some ==> {
+                &&& batch_lock(old(txn).modifies@, txn.modifies@, self.value).ttl == self.lock_ttl
+                &&& (batch_lock(old(txn).modifies@, txn.modifies@, self.value).for_update_ts == self.txn_props.kind->Pessimistic_0
+                    || (lock_status is Pessimistic && batch_lock(old(txn).modifies@, txn.modifies@, self.value).for_update_ts == lock_status->Pessimistic_0))
+                &&& (lock_status is None ==> batch_lock(old(txn).modifies@, txn.modifies@, self.value).for_update_ts == self.txn_props.kind->Pessimistic_0)
+                &&& {
+                    ||| (r is Ok && r.unwrap().0 > self.txn_props.start_ts.0 && r.unwrap().0 >= self.min_commit_ts.0
+                        && r.unwrap().0 > self.txn_props.kind->Pessimistic_0.0
+                        && batch_lock(old(txn).modifies@, txn.modifies@, self.value).min_commit_ts == r.unwrap()
+                        && lock_batch_ap(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+                            self.txn_props.primary@, self.txn_props.start_ts, self.value, self.txn_props.txn_size, self.txn_props.txn_source,
+                            secs(*self.secondary_keys).unwrap())
+                        && txn.guards@ == old(txn).guards@.push(txn.guards@.last())
+                        && txn.guards@.last().key@ == self.key.0@
+                        && txn.guards@.last().published@ == lock_of(txn.modifies@.last()->Put_2@))
+                    ||| (too_large(r) && txn.guards == old(txn).guards
+                        && batch_lock(old(txn).modifies@, txn.modifies@, self.value).min_commit_ts == self.min_commit_ts
+                        && lock_batch_p(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
+                            self.txn_props.primary@, self.txn_props.start_ts, self.value, self.txn_props.txn_size, self.txn_props.txn_source))
+                }
+            },
+            *self.secondary_keys is Some && self.txn_props.kind is Optimistic ==> {
                 ||| (r is Ok && r.unwrap().0 > self.txn_props.start_ts.0 && r.unwrap().0 >= self.min_commit_ts.0
                     && lock_batch_async(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
                         self.txn_props.primary@, self.txn_props.start_ts, self.lock_ttl, self.value, self.txn_props.txn_size,
@@ -1670,13 +1773,14 @@ fn async_commit_timestamps(
     max_commit_ts: TimeStamp,
     txn: &mut MvccTxn,
 ) -> (r: Result<TimeStamp>)
-    requires start_ts.0 < u64::MAX, for_update_ts.0 == 0,
+    requires start_ts.0 < u64::MAX, for_update_ts.0 < u64::MAX, // [T4d-1] a pessimistic request's `for_update_ts` too
     ensures
         txn.start_ts == old(txn).start_ts, txn.write_size == old(txn).write_size, txn.modifies == old(txn).modifies,
         txn.locks_for_1pc == old(txn).locks_for_1pc, txn.new_locks == old(txn).new_locks,
         txn.concurrency_manager == old(txn).concurrency_manager,
         r is Ok ==> *lock == (Lock { min_commit_ts: r.unwrap(), ..*old(lock) })
             && r.unwrap().0 > start_ts.0 && r.unwrap().0 >= old(lock).min_commit_ts.0
+            && r.unwrap().0 > for_update_ts.0 // [T4d-1] above the request's `for_update_ts`
             && txn.guards@ == old(txn).guards@.push(txn.guards@.last())
             && txn.guards@.last().key@ == key.0@ && txn.guards@.last().published@ == Some(*lock),
         r is Err ==> *lock == *old(lock) && txn.guards == old(txn).guards && too_large(r),

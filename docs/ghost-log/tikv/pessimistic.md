@@ -245,7 +245,29 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   secondary's pessimistic floor in the Couple, from the acquire's request contract; no view premise left, §4.104). H4
   (harness scenarios AJ–AP, §4.105). T4c complete. No scheduler host runs a whole pessimistic transaction yet (`Host` runs no prewrite,
   `CHost` no acquire); the drivers do.
-- **T4d** pessimistic one-phase commit.
+- **T4d** a pessimistic transaction's async-commit and one-phase prewrites (TiDB's default: pessimistic mode with async
+  commit and 1PC on). The spec has had `PrewritePessimisticAsync` since T4a (guard: the minimum above the lock's
+  conflict point `pess[k]`, the start and the lock's own minimum, and above every read served at a data key unless the
+  transaction fell back; its composition lemma and the safety proof cover it); the port uses none of it yet: the
+  pessimistic arm of `prewrite_gate` / `write_lock` / `kind_ok` is two-phase only and `async_commit_timestamps`
+  requires `for_update_ts == 0`. Plan (2026-10-31):
+  - T4d-1 the action: the pessimistic arm admits async commit (secondaries); `async_commit_timestamps` without the
+    zero `for_update_ts` (its minimum is above the request's `for_update_ts`); the step's async record (the async shape
+    at the converted lock's `for_update_ts`) and its fallback (`CommitTsTooLarge`: the two-phase record).
+  - T4d-2 the command: `kind_ok` admits a pessimistic request with secondaries; the chain; the command's fallback.
+  - T4d-3 the certificate: `PrewritePessimisticAsync{t, k, min}` for a converted lock, `PrewriteAsync` for an amended
+    one; the reads served through the manager's `max_ts` (as T3b). Watch item: TiKV computes the minimum from the
+    *request's* `for_update_ts` (`async_commit_timestamps(.., self.txn_props.for_update_ts(), ..)`) while the record
+    carries `max(request, lock)` (`for_update_ts_to_write`); the spec needs the minimum above the lock's. If the
+    certificate needs "the request's `for_update_ts` at least the lock's", that is a client contract (TiDB sends the
+    transaction's latest `for_update_ts`), and a lock above it — fair locking's `LockedWithConflict` raises the lock to
+    the conflicting commit — is candidate P-3 until its reachability is settled.
+  - T4d-4 hosts and drivers: the async pessimistic prewrite in `drive_prewrite_pess` and `CHost`; the decision of a
+    pessimistic async transaction.
+  - T4d-5 one-phase: the pending lock with the pessimistic flag (`put_locks_for_1pc(.., has_pessimistic_lock)`),
+    `handle_1pc_locks` deleting the converted lock, `fallback_1pc_locks` (`is_new_lock = !flag`); the one-phase history
+    over the virtual view with `PrewritePessimisticAsync` per converted key.
+  - T4d-6 harness scenarios; gate. Then the in-memory pessimistic locks (§5.6).
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
   first cut takes `pessimistic-txn.pipelined = false` (every pessimistic lock in CF_LOCK, through Raft) and models the
