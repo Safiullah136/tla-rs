@@ -12,7 +12,10 @@ identified and the failing case is described, no witness yet), **witnessed** (a 
 ## F-O1 (witnessed): a replication stream can pair an old term's entries with a newer term's commit
 
 **Status:** witnessed on the pinned upstream (20/20 runs, 2026-10-29) with one pause in the window as the only
-scaffolding; flagged first by the verifier (O4-8, 2026-10-08). First found while writing the coupling of the
+scaffolding; flagged first by the verifier (O4-8, 2026-10-08). **Re-checked on upstream `main` 1aa68b0
+(2026-10-31): 20/20, control and fix as on the pin** (`scripts/bench/openraft/witness/upstream/run_upstream.sh
+f_o1`, the test against main's reworked fixtures; the code of `next_request` is unchanged). Not reported upstream
+(no issue matches, checked 2026-10-31); the issue draft is `reports/upstream-drafts/openraft/01-*.md`. First found while writing the coupling of the
 leader's sends (O4-3, `coupling.md` §2.7), by reading the host; since O4-8 the stream's request builder is in the
 verified region and its postcondition (the request's commit is one the leader of the stream's vote published) fails
 at the commit read, which only gives that some vote's leader published it. The builder verifies under finding row 3,
@@ -101,7 +104,14 @@ fail, and the request is dropped. The other direction, dropping a commit whose l
 vote, also works but needs a comparison the stream does not make today. In the port, the fix should let finding row
 3 go once the order of the two channels is stated as a host fact; not done.
 
-## F-O2 (witnessed): a restored leader reuses the log id of an entry it lost in the crash; state machines diverge
+## F-O2 (witnessed; reported and fixed upstream by others): a restored leader reuses the log id of an entry it lost in the crash; state machines diverge
+
+**Upstream (checked 2026-10-31).** Reported independently by @nremond as databendlabs/openraft#2167 (2026-10-17,
+found by deterministic simulation with crashes that discard unsynced log data: the same six-step run), fixed by
+#2236 "fix: engine: re-elect former leaders during startup" (2026-10-30): a restored former leader must win a
+higher-term election before accepting proposals; `enable_leader_restore` stays, with that meaning. #2235 adds a
+turmoil regression that detects reused log ids. Our witness (2026-10-09) predates the report; it was not posted
+(the user's rule: report when the line is done). Nothing to report now.
 
 **Status:** witnessed on the pinned upstream (20/20 runs), flagged first by the verifier at the restart step (O4-6,
 `coupling.md` §2.10). Default configuration (`enable_leader_restore` on). The only scaffolding is a log store that
@@ -156,9 +166,14 @@ held (the router's post-hooks). F1's answer commits `x`, and the commit sends F2
 at t2 ≈ t1 + 300 ms. A ReadIndex read (`LinearizerOption::new(Some(ZERO), false)`, 5 s wait) issued at tr ≈ t1 + 100 ms
 needs a quorum acknowledgement of an RPC sent after tr. When F2's answer to R1 arrives, `drain_acked` pops R1 and R2
 and credits F2 with t2 > tr: the read is answered at ≈ t1 + 1.2 s, while the only RPC sent to F2 after the read, R2,
-is still unanswered (20/20). Control: with `f_o3_fix.patch` (one answer acknowledges one request, the front one),
-the read waits out its 5 s and fails with `QuorumNotEnough` (got: the leader alone), as it should while no RPC sent
-after it is acknowledged. What the witness shows is the read contract broken at the leader; the stale value it
+is still unanswered (20/20). Control: with `f_o3_fix.patch` (every request `matching` covers is still popped, but
+only the answered front request's sending time is credited; the unit test `test_drain_acked_cumulative_partial`,
+which encoded the old crediting, is adjusted), the read waits out its 5 s and fails with `QuorumNotEnough` (got: the
+leader alone), as it should while no RPC sent after it is acknowledged. **Re-checked on upstream `main` 1aa68b0
+(2026-10-31): 20/20, fix as on the pin** (`scripts/bench/openraft/witness/upstream/run_upstream.sh f_o3`; the test
+and the pipelined-router patch against main's reworked fixtures; `drain_acked` is unchanged on main). Not reported
+upstream (no issue matches, checked 2026-10-31; #2160 "order same-time acks by heartbeat round" is adjacent but
+does not touch it); the issue draft is `reports/upstream-drafts/openraft/02-*.md`. What the witness shows is the read contract broken at the leader; the stale value it
 admits needs, in addition, a leader change inside F2's answer delay, which the run does not stage.
 
 Found while preparing the read path's coupling (O4-7, S7). A linearizable read waits until a quorum has
@@ -179,7 +194,17 @@ attribution is the replication task's, K5). F-O3 is a violation of K row 49: the
 earlier RPC, whose context is an earlier read's (or none). The coupling is proved under the row; the witness above
 shows the row false for a pipelined stream.
 
-## F-O4 (witnessed): `change_membership` skips the own-term barrier, and from a joint parent its two children need not intersect
+## F-O4 (witnessed; fixed upstream before our witness): `change_membership` skips the own-term barrier, and from a joint parent its two children need not intersect
+
+**Upstream (checked 2026-10-31).** Fixed on `main` by #2194 "fix: raft: require a committed blank log to change
+membership" (2026-10-20, drmingdrmer; no issue filed): `change_membership`, `change_membership_if`,
+`change_membership_with_payload` and `add_learner` now take the own-term barrier and return
+`ChangeMembershipError::UncommittedLeaderLog` until the leader's blank log commits. The PR's rationale is this
+scenario: from a committed joint `[{a,b,c}, {x,y,z}]` different leaders could each commit one of the uniform
+children, whose quorums are disjoint. On `main` 1aa68b0 the doc comment of `ensure_leader_log_committed` reads
+"`Raft::change_membership()` needs the barrier too ... from the committed joint `[c0, c1]`, one leader may propose
+`[c0]` and a later leader `[c1]`". Our pin 49488dd5 (2026-10-04) predates the fix; our witness is against the
+pre-fix code. Nothing to report now.
 
 **Status.** Witnessed on the pinned upstream (20/20 runs, 2026-10-31; `scripts/bench/openraft/witness/run_f_o4.sh`,
 test `t90_f_o4_two_children_of_a_joint_parent.rs`; no library scaffolding, the router's RPC hooks stage the

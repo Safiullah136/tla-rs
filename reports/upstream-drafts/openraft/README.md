@@ -1,0 +1,20 @@
+# openraft issue drafts (2026-10-31)
+
+Drafts for databendlabs/openraft. Nothing has been posted. Each draft corresponds to one of our findings
+(`docs/ghost-log/openraft/findings.md`), was re-checked on upstream `main` 1aa68b0 (2026-10-31) with the test
+adapted to main's test fixtures (`scripts/bench/openraft/witness/upstream/`), and carries that test. The pinned
+copy the proof works against is `49488dd5` (2026-10-04).
+
+| File | Finding | Priority |
+|---|---|---|
+| 01-stream-commit-from-later-term.md | F-O1 | high (State Machine Safety: a follower applies an overwritten entry) |
+| 02-ack-credited-with-later-sending-time.md | F-O3 | medium (a ReadIndex read answered without a quorum acknowledgement of any RPC sent after it; pipelined streams only) |
+
+Not drafted:
+- F-O2 (a restored leader reuses a lost entry's log id): already reported upstream by @nremond as #2167
+  (2026-10-17, found by deterministic simulation), fixed by #2236 "re-elect former leaders during startup"
+  (2026-10-30). Our witness (`run.sh`, 20/20 on the pin) predates the report by eight days but was not posted.
+- F-O4 (`change_membership` without the own-term barrier from a joint parent): fixed on main by #2194 "require
+  a committed blank log to change membership" (2026-10-20), whose rationale is the same scenario (two children
+  of a committed joint `[c0, c1]` with disjoint quorums); no issue was filed for it. Our witness (`run_f_o4.sh`,
+  20/20 on the pin) is against the pre-fix code.

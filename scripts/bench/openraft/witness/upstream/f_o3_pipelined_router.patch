@@ -1,0 +1,51 @@
+--- a/tests/tests/fixtures/network.rs
++++ b/tests/tests/fixtures/network.rs
+@@ -55,6 +55,48 @@
+ impl RaftNetworkV2<MemConfig> for RaftRouterNetwork {
+     type SnapshotData = MemSnapshotData;
+ 
++    /// [F-O3 witness] A pipelined stream, as the gRPC example's `NetworkConnection::stream_append`: every request
++    /// is sent as soon as the stream yields it, and the responses come back in request order. The default is the
++    /// sequential adapter, which never has two requests in flight.
++    fn stream_append<'s, S>(
++        &'s mut self,
++        input: S,
++        option: RPCOption,
++    ) -> openraft::base::BoxFuture<
++        's,
++        Result<
++            openraft::base::BoxStream<'s, Result<openraft::raft::StreamAppendResult<MemConfig>, RPCError<MemConfig>>>,
++            RPCError<MemConfig>,
++        >,
++    >
++    where
++        S: futures::Stream<Item = AppendEntriesRequest<MemConfig>> + OptionalSend + Unpin + 'static,
++    {
++        use futures::StreamExt;
++        let target = self.target;
++        let owner = self.owner.clone();
++        let fu = async move {
++            let strm = input
++                .map(move |req| {
++                    let mut net = RaftRouterNetwork {
++                        target,
++                        owner: owner.clone(),
++                    };
++                    let option = option.clone();
++                    let prev = req.prev_log_id.clone();
++                    let last = req.entries.last().map(|e| e.log_id()).or_else(|| prev.clone());
++                    async move {
++                        let resp = net.append_entries(req, option).await?;
++                        Ok(resp.into_stream_result(prev, last))
++                    }
++                })
++                .buffered(64);
++            let strm: openraft::base::BoxStream<'s, _> = Box::pin(strm);
++            Ok(strm)
++        };
++        Box::pin(fu)
++    }
++
+     /// Send an AppendEntries RPC to the target Raft node (§5).
+     async fn append_entries(
+         &mut self,

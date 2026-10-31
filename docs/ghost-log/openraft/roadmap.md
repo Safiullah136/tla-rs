@@ -61,7 +61,9 @@ The findings are reported upstream only when the line is done (user's rule); the
   - the fork's 4–8% end-to-end deltas, not attributed;
   - the lifted request builder in the fork (TO5 is synchronous).
 - **Decisions for the user:**
-  - whether and how to report F-O2 (first check the released 0.9.x), F-O1, F-O3 and F-O4 (all four witnessed);
+  - whether to post the issue drafts for F-O1 and F-O3 (`reports/upstream-drafts/openraft/`, re-checked on
+    upstream `main` 1aa68b0, 20/20 each). F-O2 was reported by others (#2167) and fixed (#2236), F-O4 was fixed
+    (#2194) before our witness: nothing to report for those two (`findings.md`, 2026-10-31);
   - when `main` takes the `membership_induction` rolling fix (34745c6b; `main`'s Raft spec has the same
     regression);
 - **Toolchain.** Verus 0.2026.10.08 rejects the port's front end; the line uses verus-1004.
@@ -86,7 +88,10 @@ the snapshot-cursor row. F-O3 and F-O4 were witnessed on 2026-10-31 (`findings.m
 `run_f_o4.sh`, 20/20 each, both fixes checked by control runs). F-O3 needs a pipelined stream (the test router got
 the gRPC example's shape); F-O4's run has F, a holder of the term-1 child, lead at term 3 instead of the cut-off A
 (a leader never campaigns), which is what the 2026-10-29 attempt lacked. All four findings are now witnessed
-defects; reporting them upstream is the user's decision.
+defects. Upstream, checked 2026-10-31: F-O2 was reported by others on 2026-10-17 (#2167) and fixed on 2026-10-30
+(#2236); F-O4 was fixed on 2026-10-20 (#2194, the barrier on `change_membership`); F-O1 and F-O3 are unreported and
+still on `main` 1aa68b0 (both re-witnessed there, 20/20); their issue drafts are in
+`reports/upstream-drafts/openraft/`. Posting them is the user's decision.
 
 The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
 code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be

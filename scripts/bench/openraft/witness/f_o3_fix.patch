@@ -1,29 +1,45 @@
 --- a/openraft/src/replication/inflight_append_queue.rs
 +++ b/openraft/src/replication/inflight_append_queue.rs
-@@ -88,17 +88,17 @@
+@@ -87,18 +87,24 @@
+             q.as_slices()
          );
  
++        // [F-O3 fix] The response answers the front request, and only that request's sending time is a
++        // time at which the follower is known to have heard from this leader. A later request whose range
++        // `matching` also covers is done (the follower holds its entries) and is popped, but it has not
++        // been answered: crediting its sending time would move the quorum clock to a time the follower
++        // has not confirmed, and a ReadIndex read issued in between would be answered without a
++        // quorum acknowledgement of any RPC sent after it.
          let mut last = None;
--        while let Some(first) = q.front() {
 +        if let Some(first) = q.front() {
++            if matching > &first.prev_log_id {
++                last = Some(first.sending_time);
++            }
++        }
+         while let Some(first) = q.front() {
              if matching >= &first.last_log_id {
 -                last = Some(first.sending_time)
--            } else {
++                q.pop_front();
+             } else {
 -                if matching > &first.prev_log_id {
 -                    last = Some(first.sending_time);
 -                }
--                break;
-+                // [F-O3 fix] One response acknowledges one request, the front one: the stream returns the
-+                // responses in request order. A later request whose range also ends at or below `matching`
-+                // (an entry-less request after a commit) is still waiting for its own response, and its
-+                // sending time must not be credited yet.
-+                last = Some(first.sending_time);
-+                q.pop_front();
-+            } else if matching > &first.prev_log_id {
-+                last = Some(first.sending_time);
+                 break;
              }
 -
 -            q.pop_front();
          }
  
          last
+@@ -197,7 +203,10 @@
+             expected_time
+         };
+ 
+-        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 15))), Some(expected_time));
++        // [F-O3 fix] the answered request is the first one; the second is partially covered but not answered
++        let _ = expected_time;
++        let first_time = q.queue.lock().unwrap()[0].sending_time;
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 15))), Some(first_time));
+         let deque = q.queue.lock().unwrap();
+         assert_eq!(deque.len(), 1);
+         assert_eq!(deque[0].last_log_id, Some(log_id(1, 1, 20)));
