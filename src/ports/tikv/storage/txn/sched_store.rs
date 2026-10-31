@@ -38,20 +38,21 @@ pub ghost struct StoreSt {
     pub log: Seq<Entry>,
     pub view: MvccView,
     pub env: Seq<Entry>,
+    pub others: Seq<Seq<Entry>>, // [MS-1]
     pub sched: Seq<int>,
     pub toks_id: Loc,
 }
 
 /// The engine's state as a `StoreSt`.
 pub open spec fn st_of<E: Engine>(e: &E) -> StoreSt {
-    StoreSt { cfg: e.cfg(), id: e.id(), log: e.log(), view: e.view(), env: e.env(), sched: e.sched(), toks_id: e.toks_id() }
+    StoreSt { cfg: e.cfg(), id: e.id(), log: e.log(), view: e.view(), env: e.env(), others: e.others(), sched: e.sched(), toks_id: e.toks_id() }
 }
 
 /// `run_ok` of the value (drivers.rs): the single store of the configuration, its invariant, its run composed.
 pub open spec fn st_run_ok(st: StoreSt) -> bool {
     &&& st.id == 0
     &&& store_inv(st.cfg, 0, st.log, st.view)
-    &&& store_composed(st.cfg, st.log, st.env, st.sched)
+    &&& store_composed(st.cfg, st.log, st.env, st.others, st.sched)
     &&& crate::ports::tikv::surface::onepc::onepc_prims_ok(st.cfg, replay(st.log)) // [1PC-4c]
 }
 

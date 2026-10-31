@@ -122,6 +122,9 @@ pub trait Engine: Sized + Send + 'static {
     /// The environment node's log (the TSO's and the clients' actions) and the schedule of the run so far.
     spec fn env(&self) -> Seq<Entry>;
     spec fn sched(&self) -> Seq<int>;
+    /// [MS-1] The other stores' logs (indices 1..n-1 of the run: `run_logs`), as the host keeps them; this store's
+    /// steps and the environment's leave them, the other stores' steps (`other_step`) extend one of them.
+    spec fn others(&self) -> Seq<Seq<Entry>>;
     /// [T2] The location of the store's token map (roadmap §3.5; `coupling.md` §4.7–4.8): the latches' tokens are its
     /// submaps, and the store keeps every token's value equal to the applied view's slice of its hash.
     spec fn toks_id(&self) -> Loc;
@@ -135,8 +138,8 @@ pub trait Engine: Sized + Send + 'static {
     /// run are built from one such map (`Latches::new`).
     fn fresh_tokens(&mut self) -> (r: Tracked<Toks>)
         ensures
-            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
-            self.env() == old(self).env(), self.sched() == old(self).sched(),
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == old(self).sched(),
             r@.id() == self.toks_id(), r@@.dom() == ISet::<u64>::full(),
             forall|h: u64| #[trigger] r@@[h] == slice_of(self.view(), h);
 
@@ -154,10 +157,10 @@ pub trait Engine: Sized + Send + 'static {
             old(toks).id() == old(self).toks_id(), batch_held(batch.modifies@, old(toks)@.dom()),
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
-            store_composed(old(self).cfg(), log2@, old(self).env(), sched2@),
+            store_composed(old(self).cfg(), log2@, old(self).env(), old(self).others(), sched2@),
         ensures
             self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
-            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@,
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
             self.toks_id() == old(self).toks_id(),
             r@.log == log2@, r@.view == self.view(),
             toks.id() == old(toks).id(), toks@.dom() == old(toks)@.dom(),
@@ -171,7 +174,7 @@ pub trait Engine: Sized + Send + 'static {
         requires f@.key == key.0@, f@.ts == ts.0 as int, f@.saw is Some ==> lets_through_unbypassed(f@.saw.unwrap(), *key, ts),
         ensures
             s.mvcc_view() == old(self).view(),
-            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
             self.toks_id() == old(self).toks_id(),
             self.log() == read_log(old(self).cfg(), old(self).log(), old(self).view(), *key, ts),
             self.sched() == read_sched(old(self).sched(), old(self).view(), *key, ts);
@@ -193,10 +196,10 @@ pub trait Engine: Sized + Send + 'static {
         requires
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
-            store_composed(old(self).cfg(), log2@, old(self).env(), sched2@),
+            store_composed(old(self).cfg(), log2@, old(self).env(), old(self).others(), sched2@),
         ensures
             self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
-            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@,
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
             self.toks_id() != old(self).toks_id(),
             r@.log == log2@, r@.view == self.view();
 
@@ -205,10 +208,10 @@ pub trait Engine: Sized + Send + 'static {
         requires
             extends(old(self).log(), log2@),
             store_inv(old(self).cfg(), old(self).id(), log2@, old(self).view()),
-            store_composed(old(self).cfg(), log2@, old(self).env(), sched2@),
+            store_composed(old(self).cfg(), log2@, old(self).env(), old(self).others(), sched2@),
         ensures
             self.log() == log2@, self.view() == old(self).view(),
-            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.sched() == sched2@,
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
             self.toks_id() == old(self).toks_id();
 
     /// The primary's reply to a commit (the status the client learns): `ObserveStatus{t}` appended to the history.
@@ -218,7 +221,7 @@ pub trait Engine: Sized + Send + 'static {
             begun(old(self).env(), t@),
         ensures
             self.log() == action_seg(old(self).cfg(), old(self).log(), observe_label(t@)), self.sched() == old(self).sched().push(0),
-            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
             self.toks_id() == old(self).toks_id();
 
     /// [T3b-4 step 2] The async commit's decision (the client's or the resolver's, once every key's prewrite replied
@@ -233,7 +236,7 @@ pub trait Engine: Sized + Send + 'static {
             decided_at(replay(old(self).log()), t@, ts@) || decide_fresh(old(self).cfg(), old(self).log(), old(self).env(), t@, ts@),
         ensures
             self.log() == decide_segs(old(self).cfg(), old(self).log(), t@, ts@), self.sched() == decide_sched(old(self).log(), old(self).sched(), t@, ts@),
-            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(),
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
             self.toks_id() == old(self).toks_id();
 
     /// The TSO begins transaction `t` (its start timestamp, above the clock): `Begin{t}` on the environment's log.
@@ -241,7 +244,7 @@ pub trait Engine: Sized + Send + 'static {
         requires old(self).cfg().c.dom().contains(t@), t@ > replay(old(self).env()).clock, t@ > replay(old(self).env()).safe_point, // [GC]
         ensures
             self.env() == action_seg(old(self).cfg(), old(self).env(), begin_label(t@)), self.sched() == old(self).sched().push(1),
-            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 
     /// The TSO issues a read timestamp: `Snapshot{ts}` on the environment's log.
@@ -249,7 +252,7 @@ pub trait Engine: Sized + Send + 'static {
         requires ts@ > replay(old(self).env()).clock, ts@ > replay(old(self).env()).safe_point, // [GC] P-GC2
         ensures
             self.env() == action_seg(old(self).cfg(), old(self).env(), snapshot_label(ts@)), self.sched() == old(self).sched().push(1),
-            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 
     /// The TSO issues `t`'s commit timestamp (the client asked once every key of `t` was prewritten):
@@ -270,7 +273,7 @@ pub trait Engine: Sized + Send + 'static {
             // [T4c-H3h] the label by the transaction's kind (the classic one for an optimistic transaction)
             self.env() == action_seg(old(self).cfg(), old(self).env(),
                 crate::ports::tikv::surface::compose_bridge::issue_label_c(old(self).cfg(), t@, ts@)), self.sched() == old(self).sched().push(1),
-            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 
     /// The receipt (the `on_applied` callback): evidence that the effect is in the store's history.

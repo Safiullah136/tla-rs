@@ -2704,11 +2704,11 @@ impl<E: Engine, L: LockManager> TxnScheduler<E, L> {
             batch_held(batch.modifies@, old(self).inner.ctx_of(cid).toks@@.dom()),
             extends(old(e).log(), log2@),
             store_inv(old(e).cfg(), old(e).id(), log2@, view_after(old(e).view(), batch.modifies@)),
-            store_composed(old(e).cfg(), log2@, old(e).env(), sched2@),
+            store_composed(old(e).cfg(), log2@, old(e).env(), old(e).others(), sched2@),
         ensures
             self.inner.sched_inv(),
             e.log() == log2@, e.view() == view_after(old(e).view(), batch.modifies@),
-            e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.sched() == sched2@, e.toks_id() == old(e).toks_id(),
+            e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.others() == old(e).others(), e.sched() == sched2@, e.toks_id() == old(e).toks_id(),
             r@.log == log2@, r@.view == e.view(),
             self.inner == (TxnSchedulerInner { task_slots: self.inner.task_slots, ..old(self).inner }),
             forall|c: u64| #[trigger] self.inner.slotted(c) == old(self).inner.slotted(c),
@@ -3271,6 +3271,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let ghost h = self.e.log();
         let ghost vn = self.e.view();
         let ghost env0 = self.e.env();
+        let ghost oth = self.e.others();
         let ghost sch0 = self.e.sched();
         proof {
             assert(h0.inflight_ok(idx as int));
@@ -3304,7 +3305,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             }
             assert(crate::ports::tikv::surface::effects::keys_carried(cmdg, v0, vn, toks_dom));
         }
-        let rc = crate::ports::tikv::surface::effects::run_effect::<E, L>(&self.e, cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(sch0), Ghost(toks_dom)); // [T3b-6c-2] the engine in hand
+        let rc = crate::ports::tikv::surface::effects::run_effect::<E, L>(&self.e, cmd, snap, ctx, Ghost(cfg), Ghost(h), Ghost(vn), Ghost(env0), Ghost(oth), Ghost(sch0), Ghost(toks_dom)); // [T3b-6c-2] the engine in hand
         match rc {
             Err(err) => {
                 self.sched.finish_with_err(cid, StorageError::from(err), None); // [port, T2-3c, T3] the conversion at the caller
@@ -3315,10 +3316,10 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 let ghost log1 = log1g@;
                 let ghost sch1 = sch1g@;
                 proof {
-                    assert(crate::ports::tikv::surface::effects::effect_ok(cfg, h, vn, env0, sch0, toks_dom, cmdg, wr, log1, sch1));
+                    assert(crate::ports::tikv::surface::effects::effect_ok(cfg, h, vn, env0, oth, sch0, toks_dom, cmdg, wr, log1, sch1));
                     // the other live commands stay ready: they act for other transactions, so their keys' freshness at
                     // their own timestamps survives this effect's segments (`log_frame`), and the evidence fields are untouched
-                    lemma_run_wf(cfg, h, env0, sch0);
+                    lemma_run_wf(cfg, h, env0, oth, sch0);
                     assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
                         cmd_ready(cfg, log1, env0, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
                         lemma_ready_kept(cfg, h, log1, env0, h0.live(c2).unwrap(), cmdg);
@@ -4903,12 +4904,12 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             batch_held(batch.modifies@, old(tok).value()->Taken_2.unwrap().dom()),
             extends(old(e).log(), log1),
             store_inv(old(e).cfg(), 0, log1, view_after(old(e).view(), batch.modifies@)),
-            store_composed(old(e).cfg(), log1, old(e).env(), sch1),
+            store_composed(old(e).cfg(), log1, old(e).env(), old(e).others(), sch1),
             log_frame(replay(old(e).log()), replay(log1), old(tok).value()->Taken_0.spec_cmd()),
             crate::ports::tikv::surface::onepc::onepc_prims_ok(old(e).cfg(), replay(log1)), // [1PC-4c]
         ensures
             e.log() == log1, e.view() == view_after(old(e).view(), batch.modifies@),
-            e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.sched() == sch1, e.toks_id() == old(e).toks_id(),
+            e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.others() == old(e).others(), e.sched() == sch1, e.toks_id() == old(e).toks_id(),
             r@.log == log1, r@.view == e.view(),
             tok_is(*tok, self.k(), cid, CmdState::Done(old(tok).value()->Taken_0)),
             st_half.id() == old(st_half).id(), st_half@ == st_of(e),
@@ -5065,7 +5066,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.begin(Ghost(t));
         proof {
-            lemma_env_begin(st0.cfg, st0.log, st0.env, st0.sched, t);
+            lemma_env_begin(st0.cfg, st0.log, st0.env, st0.others, st0.sched, t);
             assert(replay(cell.e.env()).initial_floor.dom() == replay(st0.env).initial_floor.dom().insert(t)); // [GC] `begun` says more now
             assert(env_grows(st0.env, cell.e.env()));
             ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
@@ -5087,7 +5088,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.snapshot_ts(Ghost(ts));
         proof {
-            lemma_env_snapshot(st0.cfg, st0.log, st0.env, st0.sched, ts);
+            lemma_env_snapshot(st0.cfg, st0.log, st0.env, st0.others, st0.sched, ts);
             assert(env_grows(st0.env, cell.e.env()));
             ghost_store_env(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
         }
@@ -5123,7 +5124,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
         cell.e.issue_commit(Ghost(t), Ghost(ts));
         proof {
-            lemma_env_issue_commit(st0.cfg, st0.log, st0.env, st0.sched, t, ts);
+            lemma_env_issue_commit(st0.cfg, st0.log, st0.env, st0.others, st0.sched, t, ts);
             assert forall|u: int| #[trigger] replay(st0.env).tickets.dom().contains(u) implies
                 replay(cell.e.env()).tickets.dom().contains(u) && replay(cell.e.env()).tickets[u] == replay(st0.env).tickets[u] by {
                 assert(ticketed(st0.env, u, replay(st0.env).tickets[u]));
@@ -5169,7 +5170,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     crate::ports::tikv::surface::couple::decided_at(replay(cell.e.log()), u, c2) by {}
                 ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
             } else {
-                lemma_decide_composed(st0.cfg, st0.log, st0.env, st0.sched, st0.view, t, ts);
+                lemma_decide_composed(st0.cfg, st0.log, st0.env, st0.others, st0.sched, st0.view, t, ts);
                 // [T3b-4 step 2b] the evidence only grows: the authority gains `t` alone (none of an uncommitted
                 // transaction's), the decisions gain `t`
                 assert forall|u: int, c2: int| #[trigger] crate::ports::tikv::surface::compose_bridge::authorized(st0.log, u, c2) implies
@@ -5230,7 +5231,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             // the read's segment keeps the store's invariant and the run composed; the store's half follows (the frames a
             // read keeps are the decision's and more: the read touches the recorded reads alone)
             crate::ports::tikv::surface::store::lemma_read_log_inv(st0.cfg, 0, st0.log, st0.view, *key, ts, bypass0);
-            crate::ports::tikv::surface::compose_bridge::lemma_read_log_composed(st0.cfg, st0.log, st0.env, st0.sched, st0.view, *key, ts, bypass0);
+            crate::ports::tikv::surface::compose_bridge::lemma_read_log_composed(st0.cfg, st0.log, st0.env, st0.others, st0.sched, st0.view, *key, ts, bypass0);
             let l1 = cell.e.log();
             if crate::ports::tikv::surface::store::read_admitted(st0.view, *key, ts) {
                 let label = crate::ports::tikv::surface::couple::read_label(st0.view, key.0@, ts.0 as int);
@@ -5324,6 +5325,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let ghost cfg = cell.e.cfg();
                 let ghost h = cell.e.log();
                 let ghost env0 = cell.e.env();
+                let ghost oth = cell.e.others();
                 let ghost sch0 = cell.e.sched();
                 rh.release_read();
                 if !owned {
@@ -5345,7 +5347,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         assert(lock.hashes().contains(hh));
                     }
                     assert(keys_carried(cmd, v, v, toks0.dom()));
-                    lemma_cmd_gate(cfg, h, v, env0, sch0, cmd, v, toks0.dom());
+                    lemma_cmd_gate(cfg, h, v, env0, oth, sch0, cmd, v, toks0.dom());
                 }
                 Some((InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v) }, snap, Tracked(tok)))
             }
@@ -5381,6 +5383,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 let ghost h = e.log();
                 let ghost vn = e.view();
                 let ghost env0 = e.env();
+                let ghost oth = e.others();
                 let ghost sch0 = e.sched();
                 let Ghost(lock) = self.sched.agree_c(&e, cid, Tracked(&tok), Tracked(&st_half));
                 let ghost mut log1: Seq<Entry> = h;
@@ -5417,10 +5420,10 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
                     assert(!(cmdg is AcquirePessimisticLock)); // [T4c-H3j] the concurrent host admits no acquire (`fine_stable`)
-                    let p = lemma_effect_certify(cfg, h, vn, env0, sch0, toks_dom, cmdg, v0, wrg);
+                    let p = lemma_effect_certify(cfg, h, vn, env0, oth, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;
-                    assert(effect_ok(cfg, h, vn, env0, sch0, toks_dom, cmdg, wrg, log1, sch1));
+                    assert(effect_ok(cfg, h, vn, env0, oth, sch0, toks_dom, cmdg, wrg, log1, sch1));
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));

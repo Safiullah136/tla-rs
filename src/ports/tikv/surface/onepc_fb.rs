@@ -877,39 +877,39 @@ pub open spec fn onepc_fb_sched(cfg: TCfg, sched: Seq<int>, b: Seq<Modify>, t: i
 }
 
 /// The primary's segments compose: `Prewrite` and `PushMin`, the transaction begun.
-pub proof fn lemma_onepc_fb_prim_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, b: Seq<Modify>,
+pub proof fn lemma_onepc_fb_prim_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, b: Seq<Modify>,
     ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, min_commit_ts: TimeStamp)
     requires
-        store_composed(cfg, log, env, sched), fb_pre(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts),
+        store_composed(cfg, log, env, others, sched), fb_pre(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts),
         begun(env, start_ts.0 as int),
-    ensures store_composed(cfg, prim_log(cfg, log, b, start_ts.0 as int), env, prim_sched(cfg, sched, b, start_ts.0 as int)),
+    ensures store_composed(cfg, prim_log(cfg, log, b, start_ts.0 as int), env, others, prim_sched(cfg, sched, b, start_ts.0 as int)),
 {
     let t = start_ts.0 as int;
     let p = cfg.c[t].primary;
     lemma_onepc_fb_prim(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts);
     if has_prim(cfg, b, t) {
         let label = prewrite_label(p, t);
-        lemma_ev_prewrite(cfg, log, env, sched, p, t);
-        lemma_store_segment(cfg, log, env, sched, label);
+        lemma_ev_prewrite(cfg, log, env, others, sched, p, t);
+        lemma_store_segment(cfg, log, env, others, sched, label);
         let l = put_lock(b[prim_x(cfg, b, t)]);
         if lock_floor(l) > cfg.c[t].initial_floor {
             let l1 = action_seg(cfg, log, label);
-            lemma_ev_push(cfg, l1, env, sched.push(0), t, lock_floor(l));
-            lemma_store_segment(cfg, l1, env, sched.push(0), push_label(t, lock_floor(l)));
+            lemma_ev_push(cfg, l1, env, others, sched.push(0), t, lock_floor(l));
+            lemma_store_segment(cfg, l1, env, others, sched.push(0), push_label(t, lock_floor(l)));
         }
     }
 }
 
 /// The fold's segments compose: `Prewrite`, or `PrewriteAsync` with `fallen_back` witnessed by the primary.
-pub proof fn lemma_onepc_fb_fold_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, b: Seq<Modify>,
+pub proof fn lemma_onepc_fb_fold_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, b: Seq<Modify>,
     ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, min_commit_ts: TimeStamp, n: int)
     requires
-        store_composed(cfg, log, env, sched), fb_pre(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts),
+        store_composed(cfg, log, env, others, sched), fb_pre(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts),
         begun(env, start_ts.0 as int), 0 <= n <= b.len(),
         !cfg.pessimistic.contains(start_ts.0 as int), // [T4c] an optimistic transaction (the client contract)
     ensures ({
         let t = start_ts.0 as int;
-        store_composed(cfg, fb_log(cfg, prim_log(cfg, log, b, t), b, t, n), env, fb_sched(cfg, prim_sched(cfg, sched, b, t), b, t, n))
+        store_composed(cfg, fb_log(cfg, prim_log(cfg, log, b, t), b, t, n), env, others, fb_sched(cfg, prim_sched(cfg, sched, b, t), b, t, n))
     }),
     decreases n,
 {
@@ -918,9 +918,9 @@ pub proof fn lemma_onepc_fb_fold_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
     let l1 = prim_log(cfg, log, b, t);
     let ps = prim_sched(cfg, sched, b, t);
     if n == 0 {
-        lemma_onepc_fb_prim_composed(cfg, log, env, sched, v, b, ms, start_ts, primary, min_commit_ts);
+        lemma_onepc_fb_prim_composed(cfg, log, env, others, sched, v, b, ms, start_ts, primary, min_commit_ts);
     } else {
-        lemma_onepc_fb_fold_composed(cfg, log, env, sched, v, b, ms, start_ts, primary, min_commit_ts, n - 1);
+        lemma_onepc_fb_fold_composed(cfg, log, env, others, sched, v, b, ms, start_ts, primary, min_commit_ts, n - 1);
         lemma_onepc_fb_fold(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts, n - 1);
         lemma_onepc_fb_fold(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts, n);
         let l = fb_log(cfg, l1, b, t, n - 1);
@@ -932,11 +932,11 @@ pub proof fn lemma_onepc_fb_fold_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
             if raised_at(cfg, t, kb, put_lock(m)) {
                 assert(cfg.c[t].keys.contains(p)) by { reveal(store_composed); assert(crate::protocol::TiKV::model::config_ok(cfg.c)); }
                 assert(crate::ports::tikv::surface::segments::fb_witness(replay(l), p, t));
-                lemma_ev_prewrite_async(cfg, l, env, sc, kid(kb), t, lock_floor(put_lock(m)), true, p);
+                lemma_ev_prewrite_async(cfg, l, env, others, sc, kid(kb), t, lock_floor(put_lock(m)), true, p);
             } else {
-                lemma_ev_prewrite(cfg, l, env, sc, kid(kb), t);
+                lemma_ev_prewrite(cfg, l, env, others, sc, kid(kb), t);
             }
-            lemma_store_segment(cfg, l, env, sc, label);
+            lemma_store_segment(cfg, l, env, others, sc, label);
         }
     }
 }
@@ -947,11 +947,11 @@ pub proof fn lemma_onepc_fb_fold_composed(cfg: TCfg, log: Seq<Entry>, env: Seq<E
 /// one-phase client contracts (the whole transaction in the request, no `CheckNotExists`, no async record of its own at
 /// the primary: `prim_not_async`), the transaction begun, and `onepc_fb_wrote` (the action's contract leaves the fallback's record a
 /// disjunction, as for the async fallback). No fence and no `!cancelled`: a fallback decides nothing.
-pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
+pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, ms: Seq<Mutation>,
     start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fb: int,
     states: Seq<Seq<Modify>>, pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
     requires
-        store_composed(cfg, log, env, sched), store_inv(cfg, 0, log, v),
+        store_composed(cfg, log, env, others, sched), store_inv(cfg, 0, log, v),
         onepc_chain_pre(cfg, 0, v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fb, states, pends, outs),
         fb < ms.len(), onepc_fb_wrote(ms, fb, states, pends, outs), onepc_req_cover(cfg, ms, start_ts.0 as int),
         kid(enc_key(primary)) == cfg.c[start_ts.0 as int].primary,
@@ -960,7 +960,7 @@ pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     ensures ({
         let t = start_ts.0 as int;
         let b = states.last();
-        &&& store_composed(cfg, onepc_fb_log(cfg, log, b, t), env, onepc_fb_sched(cfg, sched, b, t))
+        &&& store_composed(cfg, onepc_fb_log(cfg, log, b, t), env, others, onepc_fb_sched(cfg, sched, b, t))
         &&& store_inv(cfg, 0, onepc_fb_log(cfg, log, b, t), view_after(v, b))
         // [1PC-4c] the evidence as it was, the locks framed, the primary held without a minimum
         &&& pinv_frame(replay(log), replay(onepc_fb_log(cfg, log, b, t)))
@@ -992,7 +992,7 @@ pub proof fn lemma_onepc_fb_write(cfg: TCfg, log: Seq<Entry>, env: Seq<Entry>, s
     }
     assert(fb_pre(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts));
     lemma_onepc_fb_fold(cfg, 0, log, v, b, ms, start_ts, primary, min_commit_ts, b.len() as int);
-    lemma_onepc_fb_fold_composed(cfg, log, env, sched, v, b, ms, start_ts, primary, min_commit_ts, b.len() as int);
+    lemma_onepc_fb_fold_composed(cfg, log, env, others, sched, v, b, ms, start_ts, primary, min_commit_ts, b.len() as int);
     // the view the batch leaves is the history's end on the lock and write families
     let w1 = prim_view(cfg, v, b, t);
     let w = fb_view(cfg, w1, b, t, b.len() as int);

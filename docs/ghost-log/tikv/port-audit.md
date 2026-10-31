@@ -2207,3 +2207,19 @@ behaviour at the pin (pessimistic.md §5):
 No deviation from TiKV's behaviour was found; the push's value (`current_ts` over `caller_start_ts + 1`) is the one
 place the first reading of the trace had to be corrected against the source. T4c's host step is complete.
 
+### 4.106 [MS-1a] The run of n stores: the threading (2026-10-31)
+
+Port code unchanged. The composition's run gains the other stores' logs (coupling.md §4.35): `Engine::others` (a
+host-trait spec accessor; the manifest's host-trait methods 30 → 31), `run_logs(cfg, log, env, others) = [log] +
+others + [env]`, `store_composed(cfg, log, env, others, sched)`, and the new argument threaded through every
+composed-run lemma of the bridge (`compose_bridge.rs`), the one-phase lemmas (`onepc.rs`, `onepc_fb.rs`), the effect
+lemmas (`effects.rs`: `effect_ok`, `lemma_cmd_gate`, `lemma_effect_certify*`, `run_effect`), the drivers (`oth =
+e.others()`), the scheduler's store state (`StoreSt.others`) and the harness engine. `single` is kept (`cfg.n == 1`,
+so `others` is empty): no proof changes; every lemma re-verified as it was.
+
+`lemma_effect_certify` exceeded its resource limit with the extra argument (it was at the edge: the H-3k negative
+control had shown it); its acquire and pessimistic-prewrite arms are now their own lemmas
+(`lemma_effect_certify_acq`, `lemma_effect_certify_pp`, as the one-phase arm was), each a spun-off prover.
+Verification: the two module groups 623/0 and 850/0; the audit surface matches its index (827 items); the harness
+trace unchanged (594 lines).
+

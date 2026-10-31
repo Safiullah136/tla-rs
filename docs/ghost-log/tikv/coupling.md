@@ -1341,3 +1341,41 @@ both after the prewrite's reply) is what excludes it — contract-level, as P1 a
 the client's side and withdrawn from the host: the resolver's arrival evidence at a primary is the abort authority
 or a fence (`resolver_abort_evidence_keys`), kept by every effect; `abort_action` takes the evidence and is
 `ResolveAbort` at the primary under the authority — client-model.md §6, host-contract.md §3.u.*
+
+### 4.35 [MS] The run of n stores (2026-10-31)
+
+Until now the bridge (`compose_bridge.rs`) composed one store with the environment node (`single`: `cfg.n == 1`,
+`run_logs(log, env) = [log, env]`), so the theorem covered a transaction whose keys all live on one TiKV node. The
+protocol-level composition (`compose.rs`, `compose_ext.rs`) was general from the start: `n` store nodes at indices
+`0..n-1`, the environment at `n`, the global state glued by `global` with each key's fields at its home and each
+transaction's status at its primary's home (`global_chars`).
+
+**The run as the store sees it.** The engine of a store keeps, as ghost state beside its own history and the
+environment's log, the other stores' logs (`Engine::others`: indices `1..n-1`; this store is index 0 until MS-2
+generalizes the index). `run_logs(cfg, log, env, others) = [log] + others + [env]`; `store_composed(cfg, log, env,
+others, sched)` is the composed run. This store's steps and the environment's leave `others`; a step of another
+store (`other_step`, MS-3) extends one of them by a certified segment with its evidence — what that store's own
+instance of this proof establishes, and the trusted host (raftstore, the cluster) relays. The ghost `others` is the
+composition's run shared through the host, as the global ghost network is in the Raft and Kademlia instances
+(`../method/`); no store reads another's state except through the facts the composition carries.
+
+**Cross-store evidence.** A secondary's commit (`ResolveCommit`) carries the primary's reply (`ev.commit`), checked
+by the composition against the global `commit_auth`, which lives at the primary's store. With one store that was the
+store's own `authorized(log, t, c)`; with `n` it is `authorized(others[primary_home(t) - 1], t, c)` — the client's
+knowledge of the primary's `ObserveStatus`, a monotone fact of another store's log (MS-1c). The abort side likewise
+(`abort_auth` at the primary). The environment node's claims at `IssueCommit` / `DecideAsync` / `Cancel`
+(`all_locked`, `mins_ok`, `cp_ok`, ...) are about every key of the transaction, at every home: the hooks' premises
+read the home store's log of each key.
+
+**What stays local.** A store's own actions on its own keys certify against its own projection (the Couple, the
+segment lemmas: unchanged). `lemma_run_state` gives the global state's fields in the logs' terms: a key's fields from
+its home's log, a transaction's status from its primary home's, the environment's from the environment's log.
+`run_wf` is restated with the local consequences of the global invariant (an installed record's commit timestamp is
+its transaction's ticket; the tickets injective), proved once from `inv` on the composed state.
+
+Steps: MS-1a the threading (`others` through the bridge, the engine, the drivers and the hosts; `single` kept, so
+`others` is empty: no proof changes); MS-1b `single` lifted (`n` stores; `lemma_run_state`, `run_wf`, the evidence
+lemmas re-proved per key / per transaction); MS-1c the cross-store evidence predicates; MS-2 the store's index
+`i` in place of 0 through the drivers and the hosts; MS-3 `other_step` and the hosts' stability across it, a two-store
+harness scenario (a primary on one engine, a secondary on another, the environment shared).
+

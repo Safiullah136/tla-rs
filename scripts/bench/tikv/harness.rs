@@ -166,6 +166,7 @@ mod mem_engine {
         pub cfg: Ghost<TCfg>,
         pub log: Ghost<Seq<Entry>>,
         pub env: Ghost<Seq<Entry>>,
+        pub others: Ghost<Seq<Seq<Entry>>>, // [MS-1] the other stores' logs
         pub sched: Ghost<Seq<int>>,
         pub trace: Vec<String>,
         /// [T2] the authority of the token map (the test double holds it beside the applied state; a new one per epoch)
@@ -176,7 +177,7 @@ mod mem_engine {
         #[verifier::external_body]
         pub fn new() -> Self {
             MemEngine { lock: BTreeMap::new(), write: BTreeMap::new(), default: BTreeMap::new(),
-                cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), sched: Ghost::assume_new(), trace: Vec::new(),
+                cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), others: Ghost::assume_new(), sched: Ghost::assume_new(), trace: Vec::new(),
                 auth: Tracked::assume_new() }
         }
         #[verifier::external_body]
@@ -204,6 +205,7 @@ mod mem_engine {
         open spec fn log(&self) -> Seq<Entry> { self.log@ }
         open spec fn view(&self) -> MvccView { MvccView { lock: cf_view(self.lock), write: cf_view(self.write), default: cf_view(self.default) } }
         open spec fn env(&self) -> Seq<Entry> { self.env@ }
+        open spec fn others(&self) -> Seq<Seq<Entry>> { self.others@ }
         open spec fn sched(&self) -> Seq<int> { self.sched@ }
         open spec fn toks_id(&self) -> Loc { self.auth@.id() }
 
