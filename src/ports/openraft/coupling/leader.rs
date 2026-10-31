@@ -350,6 +350,7 @@ impl Engine {
     /// [O4-3] A leader's batch of `k` entries keeps the invariant: the log ids grew by the batch at the leader's
     /// id (`leader_append_entries`), the shadow log by the batch's spec entries (`record_client_requests`), and no
     /// message was output.
+    #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_append_coupled(&self, post: Engine, es: Seq<LLogEntry>, jm: Option<int>)
         requires
             self.inv_g(),
@@ -404,6 +405,7 @@ impl Engine {
                 &&& post.state.membership_state.committed == self.state.membership_state.effective
                 &&& (*post.state.membership_state.effective).log_id is Some
                 &&& post.state.eff_index() == self.state.gs.log_g@.len() + j + 1
+                &&& (*post.state.membership_state.effective).log_id.unwrap().leader_id == self.state.vote.data.leader_id   // [contract audit] the leader's own id
                 &&& mem_same(*l2.progress.quorum_set, m)
                 &&& mem_same(*l2.clock_progress.quorum_set, *l2.progress.quorum_set)
                 &&& (forall|p: Option<LogIdOf>| #[trigger] p_ge(p, l2.progress.quorum_accepted)) || l2.progress.qa_of_voter()
@@ -542,6 +544,9 @@ impl Engine {
             }
         }
         lemma_snap_keep(self.state, post.state);
+        // [contract audit] the memberships' log ids stay this log's
+        assert(post.state.log_ids.wf() && self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
+        lemma_append_mem_ids(self.state, post.state, self.state.vote.data.leader_id, jm is Some);
     }
 }
 

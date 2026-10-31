@@ -339,6 +339,7 @@ impl Engine {
             old(self).resumes() ==> old(self).state.vote.data.leader_id.term > 0,
             old(self).state.mem_ok_log(restart_view(k0, io).log.take(n)),   // [O8-3, K row 54] `get_membership`: the last two membership entries of the durable log
             old(self).state.restart_mem_ok(old(self).state.commit_view()),   // [S9 §4f, K row 54, widened 2026-10-31] the committed one: the effective one if applied, else the one before
+            old(self).state.mem_ids_in(),   // [contract audit, K row 54] their log ids are the log's, as read from it (or at most the purged id)
         ensures
             !old(self).resumes() ==> self.inv(),
             old(self).resumes() ==> self.inv_resume(),
@@ -440,6 +441,7 @@ impl Engine {
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
             st.mem_ok_log(restart_view(k0, io).log.take(n)),   // [O8-3, K row 54]
             st.restart_mem_ok(st.commit_view()),   // [S9 §4f, K row 54]
+            st.mem_ids_in(),   // [contract audit, K row 54]
             st.membership_state.contains_spec(post.config.id) || (*st.membership_state.committed).membership.is_voter_spec(post.config.id),   // [K row 42]
         ensures
             post.inv_resume(),
@@ -486,6 +488,7 @@ impl Engine {
         &&& self.state.log_ids_agree()
         &&& self.state.gate_log()
         &&& self.state.mem_ok()   // [O8-3]
+        &&& self.state.mem_ids_in()   // [contract audit]
         &&& (*self.state.membership_state.effective).log_id is Some   // [O8-3c] a member (K row 42) has a membership entry
         &&& self.state.grant_ok()
         &&& self.wire_ok()
@@ -663,6 +666,7 @@ impl Engine {
             restart_cert(k0, io).is_prefix_of(post.state.glog()),
             st.mem_ok_log(restart_view(k0, io).log.take(n)),   // [O8-3, K row 54]
             st.restart_mem_ok(st.commit_view()),   // [S9 §4f, K row 54]
+            st.mem_ids_in(),   // [contract audit, K row 54]
         ensures
             post.inv(),
     {

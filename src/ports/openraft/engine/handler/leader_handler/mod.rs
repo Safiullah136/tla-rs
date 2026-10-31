@@ -105,6 +105,7 @@ impl<'x> LeaderHandler<'x>
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,
             r is Some ==> r.unwrap().first == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(leader).last_log_id),   // [O8-3d] the batch starts past the leader's last log id (`assign_log_ids`)
+            r is Some ==> r.unwrap().committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&old(leader).committed_vote.leader_id),   // [contract audit] at the leader's own id (`assign_log_ids`)
             forall|k1: int, k2: int| #![trigger payloads@[k1], payloads@[k2]] 0 <= k1 < k2 < payloads@.len() && payloads@[k1] is Membership ==> !(payloads@[k2] is Membership),   // [O8-3d] one membership entry per batch (B row 17)
             // [O8-3d] no membership payload: the membership and the progress stay; one: it is appended (the previous effective membership committed, the entry at its position in the batch effective), the progress rebuilt on it, and the proposal's guards hold
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is None ==> state.membership_state == old(state).membership_state && leader.progress.same_values(old(leader).progress) && leader.clock_progress == old(leader).clock_progress,

@@ -511,6 +511,7 @@ impl CoreProtocol
                 assert(log_ids.first == x.index + 1);
                 assert(log_ids.first == pre.state.gs.log_g@.len() + 1);
                 assert(self.engine.state.eff_index() == pre.state.gs.log_g@.len() + j + 1);
+                assert((*self.engine.state.membership_state.effective).log_id.unwrap().leader_id == pre.state.vote.data.leader_id);   // [contract audit] the leader's own id
             }
             pre.lemma_append_coupled(self.engine, es, jm);
         }

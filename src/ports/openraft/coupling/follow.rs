@@ -1666,6 +1666,58 @@ pub open spec fn acc_mem_rel(st: RaftState, ms: crate::ports::openraft::type_con
     &&& fc < es.len() ==> es[fc].log_id.index as int >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*st.membership_state.committed).log_id)
 }
 
+/// [contract audit, B rows 12 and 21] The accept keeps the memberships' log ids this log's: what the cut keeps lies
+/// below the conflict (the committed membership; the effective one unless the cut reverts it to the committed one),
+/// and the batch's membership entries are held at their ids. The conflict is past the commit, so past the purged id.
+#[verifier::spinoff_prover]
+pub proof fn lemma_acc_mem_ids(st: RaftState, post: RaftState, seg: LogSegment)
+    requires
+        st.mem_ids_in(), st.log_ids.wf(), st.commit_in(), st.has_room(),
+        acc_ids(st, post.log_ids, seg),
+        acc_mem_rel(st, post.membership_state, seg),
+    ensures post.mem_ids_in(),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    let es = seg.entries@;
+    let fc = first_conflict(st, es, 0);
+    let l0 = st.log_ids;
+    let ids = post.log_ids;
+    lemma_first_conflict(st, es, 0);
+    lemma_at_view_beyond(l0);
+    if fc < es.len() {
+        let cut = es[fc].log_id.index as int;
+        let held = l0.at_view(cut) is Some;
+        let ms0 = st.membership_state;
+        let c = crate::ports::openraft::coupling::member::mem_cut_if(ms0, cut, held);
+        assert(!present_at(st, es[fc].log_id));
+        reveal(accepted_ids);
+        // a kept id below the conflict stays
+        assert forall|x: LogIdOf| crate::ports::openraft::coupling::member::id_in(l0, x) && (x.index as int) < cut
+            implies #[trigger] crate::ports::openraft::coupling::member::id_in(ids, x) by {
+            if x.index >= 1 && l0.at_view(x.index as int) == Some(x) { assert(ids.at_view(x.index as int) == l0.at_view(x.index as int)); }
+        }
+        // what the cut keeps lies below the conflict (or at index 0)
+        if let Some(x) = (*ms0.committed).log_id { assert((x.index as int) < cut); }
+        if let Some(x) = (*c.effective).log_id {
+            if !(held && ((*ms0.effective).log_id matches Some(e) && cut <= e.index)) {
+                assert((*c.effective).log_id == (*ms0.effective).log_id);
+                if x.index >= 1 && (x.index as int) >= cut {
+                    // not held at the conflict, yet held (or purged) at or above it: impossible past the purged id
+                    if let Some(a) = st.io_state.apply_progress.accepted { assert(a.index as int + 1 <= cut); }
+                    assert(false);
+                }
+            }
+        }
+        // the batch's membership entries are held at their ids
+        let es2 = es.subrange(fc, es.len() as int);
+        crate::ports::openraft::coupling::member::lemma_back_mems_facts(es2, 0);
+        let p = crate::ports::openraft::coupling::member::back_mems(es2, 0);
+        assert forall|k: int| 0 <= k < p.len() implies ids.at_view(es2[#[trigger] p[k]].log_id.index as int) == Some(es2[p[k]].log_id) by {
+            assert(es2[p[k]] == es[fc + p[k]]);
+        }
+    }
+}
+
 /// [O8-3d] The state the accept's cut leaves: the membership `mem_cut_if` gives, the log's kept prefix.
 pub(crate) open spec fn acc_b1(mid: Engine, seg: LogSegment) -> RaftState {
     let st = mid.state;
@@ -2498,6 +2550,10 @@ impl Engine {
             self.state.reply_bound(old(self).state.dep_now(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded or owed by a ticket on the accepted io, the reply's condition
     {
         let ghost st = mid.state;
+        proof {   // [contract audit] the memberships' log ids stay this log's
+            assert(st.log_ids.wf() && st.commit_in() && st.mem_ids_in()) by { reveal(Engine::wf); reveal(RaftState::wf); }
+            lemma_acc_mem_ids(st, self.state, seg);
+        }
         let ghost u = st.universe();
         let ghost s0 = replay(st.glog());
         proof {

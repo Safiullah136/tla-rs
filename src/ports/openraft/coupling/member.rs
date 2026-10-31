@@ -48,6 +48,58 @@ pub open spec fn mem_wf(u: Set<u64>, m: MembershipOf) -> bool {
     &&& forall|i: int| #![trigger m.configs[i]] 0 <= i < m.configs.len() ==> m.configs[i]@.subset_of(u) && m.configs[i]@.len() >= 1   // [O8-3d] a quorum is defined (`ensure_quorum_defined`)
 }
 
+/// [contract audit, B rows 12 and 21] `x` is the list's log id at its index, or at most the purged index (a
+/// snapshot's), or at index 0 (the initialization entry, which no commit compares with).
+pub open spec fn id_in(l: crate::ports::openraft::engine::LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>, x: crate::ports::openraft::type_config::alias::LogIdOf) -> bool {
+    ||| x.index == 0
+    ||| l.at_view(x.index as int) == Some(x)
+    ||| (l.purged matches Some(p) && x.index <= p.index)
+}
+
+/// [contract audit] A list that keeps the held indices at their leaders, and the purged id, keeps `id_in`.
+pub proof fn lemma_id_in_kept(a: crate::ports::openraft::engine::LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>, b: crate::ports::openraft::engine::LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>, x: crate::ports::openraft::type_config::alias::LogIdOf)
+    requires
+        a.wf(), b.wf(), id_in(a, x),
+        b.keeps_leaders(a), b.purged == a.purged,
+    ensures id_in(b, x),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    if x.index >= 1 && a.at_view(x.index as int) == Some(x) && !(a.purged matches Some(p) && x.index <= p.index) {
+        crate::ports::openraft::coupling::view::lemma_at_view_holds(a, x.index as int);
+        crate::ports::openraft::coupling::view::lemma_at_view_holds(b, x.index as int);
+        assert(b.holds_index(x.index as int) && b.leader_at(x.index as int) == a.leader_at(x.index as int));
+    }
+}
+
+/// [contract audit] A leader's append keeps the memberships' log ids this log's: a kept membership's id stays held
+/// (the append keeps the held ids), an appended one is the leader's id in the new range.
+#[verifier::spinoff_prover]
+pub proof fn lemma_append_mem_ids(a: RaftState, b: RaftState, leader: crate::ports::openraft::type_config::alias::CommittedLeaderIdOf, appended: bool)
+    requires
+        a.mem_ids_in(), a.log_ids.wf(), b.log_ids.wf(),
+        b.log_ids.keeps_leaders(a.log_ids), b.log_ids.purged == a.log_ids.purged,
+        b.log_ids.new_range_at(a.log_ids.last_index_view(), b.log_ids.last_index_view(), leader),
+        !appended ==> b.membership_state == a.membership_state,
+        appended ==> b.membership_state.committed == a.membership_state.effective,
+        appended ==> ((*b.membership_state.effective).log_id matches Some(x)
+            && x.leader_id == leader && a.log_ids.last_index_view() < x.index && x.index as int <= b.log_ids.last_index_view()),
+    ensures b.mem_ids_in(),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    let la = a.log_ids;
+    let lb = b.log_ids;
+    if let Some(x) = (*a.membership_state.effective).log_id { lemma_id_in_kept(la, lb, x); }
+    if let Some(x) = (*a.membership_state.committed).log_id { lemma_id_in_kept(la, lb, x); }
+    if appended {
+        let x = (*b.membership_state.effective).log_id.unwrap();
+        assert(a.log_ids.last_index_view() < x.index as int);
+        assert(x.index as int <= lb.last_index_view());
+        assert(lb.leader_at(x.index as int) == leader);
+        assert(lb.holds_index(x.index as int));
+        crate::ports::openraft::coupling::view::lemma_at_view_holds(lb, x.index as int);
+    }
+}
+
 /// The effective membership, in specifications.
 pub open spec fn eff_mem(st: RaftState) -> MembershipOf {
     (*st.membership_state.effective).membership
@@ -404,6 +456,18 @@ impl RaftState {
     /// 0 (the initialization entry) the initial configuration.
     pub open spec fn mem_ok(&self) -> bool {
         self.mem_ok_log(self.gs.log_g@)
+    }
+
+    /// [contract audit, B rows 12 and 21] A membership's log id is this log's (`id_in`).
+    pub open spec fn mem_id_in(&self, l: Option<crate::ports::openraft::type_config::alias::LogIdOf>) -> bool {
+        match l { Some(x) => id_in(self.log_ids, x), None => true }
+    }
+
+    /// [contract audit, B rows 12 and 21] The effective and the committed memberships' log ids are this log's (or a
+    /// snapshot's): `mem_ok` ties the memberships to the log by index and content only.
+    pub open spec fn mem_ids_in(&self) -> bool {
+        &&& self.mem_id_in((*self.membership_state.effective).log_id)
+        &&& self.mem_id_in((*self.membership_state.committed).log_id)
     }
 
     /// `mem_ok` against a given shadow log (a restart's: the durable prefix, K row 54).

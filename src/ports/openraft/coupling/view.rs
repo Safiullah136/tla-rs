@@ -1367,6 +1367,7 @@ impl Engine {
         &&& self.state.log_ids_agree()
         &&& self.state.gate_log()
         &&& self.state.mem_ok()   // [O8-3] the membership state against the shadow log
+        &&& self.state.mem_ids_in()   // [contract audit] the memberships' log ids are this log's
         &&& self.state.grant_ok()
         &&& self.wire_ok()
         &&& self.roles_ok()
