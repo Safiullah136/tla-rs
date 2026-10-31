@@ -11,7 +11,10 @@
 > where the two differ, the row says so. `master` has moved since (`24bda3b4` on 2026-10-29); §4
 > compares its TCP fixes with these findings.
 >
-> No upstream report is made until the user decides (roadmap §6).
+> **Reported upstream on 2026-10-31** (user's decision), issues only, each with its fix proved in the port
+> (`fixes.md`): TCP-13 #1231, TCP-14 #1232, TCP-10 #1233, TCP-11 #1234, TCP-02 #1235 (smoltcp-rs/smoltcp).
+> The issue texts are in `reports/upstream-drafts/smoltcp/`. TCP-05 and TCP-09 were reported by others
+> (#1227, #1228); TCP-06 and TCP-12 are fixed on upstream `main`.
 
 ## 1. Summary
 
@@ -114,3 +117,21 @@ Effect on the findings of §1 (by reading; not yet witnessed on `master`):
 - **The other findings** (TCP-02, TCP-05, TCP-07, TCP-09 to TCP-11, TCP-13, TCP-14, P4): the three
   commits leave their code unchanged. For example, the fast retransmission still takes
   `min(effective_mss, tx_len)` octets from SND.UNA without the window limit (TCP-11).
+
+**Witnesses re-run on `master` `24bda3b4` (2026-10-31).** Both builds, debug and release, were run with
+cargo 1.98.0. The system cargo, 1.75, cannot parse upstream's edition-2024 manifest. Each build gives
+12 passed and 2 failed, as the reading above predicts.
+
+- **The two failures are TCP-06 and TCP-12, both now fixed upstream:**
+  - TCP-06: `poll_at` no longer panics after the simultaneous open.
+  - TCP-12: the socket retransmits the unacknowledged text instead of sending a keep-alive octet on it.
+- **Every other witness behaves as on the pin:**
+  - TCP-02: a panic in the debug build, a wrapped instant in the release build.
+  - TCP-05: the debug assertion fires; the release build panics once the hole is filled.
+  - TCP-09: the reader gets 64 octets, then EOF.
+  - TCP-10a: the FIN goes out on the ISN, and no SYN|ACK follows.
+  - TCP-10b: the socket moves to FIN-WAIT-2 and sends no FIN afterwards.
+  - TCP-11: 536 octets are sent into a window of 100.
+  - TCP-13: the send queue is emptied, and nothing is sent.
+  - TCP-14: 5 octets after the FIN are read.
+  - P4, TCP-07 and TCP-08 are unchanged.
