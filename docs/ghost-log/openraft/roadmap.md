@@ -473,7 +473,7 @@ host contract, as raft-rs's B rows):
 | K8 | `allow_log_reversion = false` | gate |
 | K9 | LeaseRead out of scope | permanent (as raft-rs's B33) |
 | K10 | A transfer-induced election checks voter status | to decide in O4 |
-| K11 | SaveVote finishes before the next command runs (`vote_handler/mod.rs:215-222` states this assumption but nothing enforces it); with S8 this is what makes a sent grant durable | host contract, a candidate for a run-time check |
+| K11 | SaveVote finishes before the next command runs (`vote_handler/mod.rs:215-222` states this assumption); with S8 this is what makes a sent grant durable | host contract. Upstream enforces it, given the storage contract (checked 2026-10-31, `contract-audit.md`): `run_engine_commands` awaits each command, `save_vote` is durable when it returns, and a reply waits on the vote's `IOFlushed` |
 | K13 | The saved committed index a node restarts with covers every superseded configuration entry of its durable log (`LRestart`'s `superseded_conf_committed`), and a resuming leader's saved committed index is its current one. openraft reads its committed and effective membership off the last two membership entries of the log at startup, whichever its saved committed index says; `save_committed` is optional, so a host that does not save it (or whose save lags) has no restart step in the model until it raises the saved index to that entry (which is committed: `ConfCommitted`) | host contract (user decision 2026-10-06: recorded as a boundary row, `LRestart` unchanged; the alternative, a restart configuration read off the durable log itself, stays open for O8) |
 
 ## 4. Phases

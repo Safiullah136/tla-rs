@@ -9,7 +9,7 @@ use crate::ports::openraft::coupling::view::log_id_index;
 use crate::ports::openraft::entry::EntryPayload;
 use crate::ports::openraft::type_config::alias::PayloadOf;
 use crate::ports::openraft::raft_state::RaftState;
-use crate::protocol::RaftOR::raft::{conf_after_cut, last_conf_index, prefix_config, second_last_conf_index, quorums_meet, quorum_refines};
+use crate::protocol::RaftOR::raft::{conf_after_cut, last_conf_index, prefix_config, second_last_conf_index, restart_conf_committed, quorums_meet, quorum_refines};
 use crate::ports::openraft::coupling::quorum::p_gt;
 
 verus! {
@@ -46,39 +46,6 @@ pub open spec fn pay_change(u: Set<u64>, p: PayloadOf) -> LConfChange {
 pub open spec fn mem_wf(u: Set<u64>, m: MembershipOf) -> bool {
     &&& 1 <= m.configs.len() <= 2
     &&& forall|i: int| #![trigger m.configs[i]] 0 <= i < m.configs.len() ==> m.configs[i]@.subset_of(u) && m.configs[i]@.len() >= 1   // [O8-3d] a quorum is defined (`ensure_quorum_defined`)
-}
-
-/// In a universe of one node, a non-empty configuration reads as the one rank.
-pub proof fn lemma_idx_view_single(u: Set<u64>, s: Set<u64>)
-    requires u.finite(), u.len() == 1, s.subset_of(u), s.len() >= 1,
-    ensures idx_view(u, s) == Set::<int>::empty().insert(0int),
-{
-    broadcast use vstd::set::Set::lemma_map_contains;
-    let x = s.choose();
-    assert(s.contains(x)) by { vstd::set_lib::lemma_set_empty_equivalency_len(s); }
-    lemma_rank_bounds(u, x);
-    assert(idx_view(u, s).contains(0int));
-    assert forall|r: int| #[trigger] idx_view(u, s).contains(r) implies r == 0 by {
-        let y = choose|y: u64| #[trigger] s.contains(y) && rank(u, y) == r;
-        lemma_rank_bounds(u, y);
-    }
-    assert(idx_view(u, s) =~= Set::<int>::empty().insert(0int));
-}
-
-/// [B row 51] In a universe of one node, this node's own acknowledgement is a quorum of the active configuration.
-pub proof fn lemma_mem_view_single(u: Set<u64>, m: MembershipOf, acks: Set<int>)
-    requires u.finite(), u.len() == 1, mem_wf(u, m), acks.contains(0int),
-    ensures crate::protocol::RaftOR::raft::quorum_ok(acks, mem_view(u, m).0, mem_view(u, m).1),
-{
-    assert(m.configs[0]@.subset_of(u) && m.configs[0]@.len() >= 1);
-    lemma_idx_view_single(u, m.configs[0]@);
-    if m.configs.len() >= 2 {
-        assert(m.configs[1]@.subset_of(u) && m.configs[1]@.len() >= 1);
-        lemma_idx_view_single(u, m.configs[1]@);
-    }
-    let one = Set::<int>::empty().insert(0int);
-    assert(acks.intersect(one) =~= one);
-    assert(one.len() == 1) by { assert(one =~= Set::<int>::empty().insert(0int)); vstd::set_lib::lemma_int_range(0, 1); assert(one =~= Set::<int>::range(0, 1)); }
 }
 
 /// The effective membership, in specifications.
@@ -757,6 +724,30 @@ impl RaftState {
         ensures second_last_conf_index(self.gs.log_g@) == self.com_index(),
     {
         self.lemma_mem_ok_second_last_g(self.gs.log_g@);
+    }
+
+    /// [K row 54, widened 2026-10-31] What `get_membership` returns at a restart whose commit is `nc` (it re-applies
+    /// the log up to the commit first, so the applied index is `nc`): the effective entry twice when it is applied,
+    /// else the entry before it as the committed one. The first form required the second case.
+    pub open spec fn restart_mem_ok(&self, nc: int) -> bool {
+        ||| self.eff_index() == 0
+        ||| self.com_index() < self.eff_index() && self.eff_index() > nc
+        ||| self.com_index() == self.eff_index() && self.eff_index() <= nc
+    }
+
+    /// [S9 §4f] Under `mem_ok` and K row 54, the committed membership is the spec's known-committed entry after a
+    /// restart at commit `nc`.
+    pub proof fn lemma_mem_ok_restart_committed(&self, nc: int)
+        requires self.mem_ok(), self.restart_mem_ok(nc),
+        ensures restart_conf_committed(self.gs.log_g@, nc) == self.com_index(),
+    {
+        self.lemma_conf_of_log_g(self.gs.log_g@);
+        if self.eff_index() > nc && self.eff_index() != 0 {
+            self.lemma_mem_ok_second_last_g(self.gs.log_g@);
+        } else if self.eff_index() == 0 {
+            self.lemma_mem_ok_second_last_g(self.gs.log_g@);
+            lemma_lci_le(self.gs.log_g@);
+        }
     }
 }
 

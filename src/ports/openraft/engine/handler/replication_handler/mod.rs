@@ -112,7 +112,7 @@ impl<'x> ReplicationHandler<'x>
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::debug!("update effective membership: log_id:{} {}", log_id, m);
 
-        proof { assert(vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>()) by { broadcast use vstd::laws_cmp::group_laws_cmp; } crate::ports::openraft::shims::verus_glue::boundary_row(9, state.server_state == ServerState::Leader && state.is_leader_spec(config.id)); }   // [O3, B row 9]
+        proof { assert(vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>()) by { broadcast use vstd::laws_cmp::group_laws_cmp; } crate::ports::openraft::shims::verus_glue::finding_row(5, state.server_state == ServerState::Leader && state.is_leader_spec(config.id)); }   // [O3, B row 9; finding row 5 since 2026-10-31] not a trusted assumption: false at the pin for a leader that the membership in force no longer contains (upstream #2169, a debug-build panic; fixed by #2196, which removed these two assertions)
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             matches!(state.server_state, ServerState::Leader),   // [O3, T3] a structural match (the derived `==` has no specification)
             "Only leader is allowed to call update_effective_membership()"

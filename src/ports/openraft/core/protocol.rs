@@ -209,7 +209,7 @@ impl CoreProtocol
             tx.send(Ok(linearizer)).ok();
             proof { self.engine.lemma_read_index(); crate::ports::openraft::shims::verus_glue::boundary_row(48, self.engine.k48(now)); }   // [O4-7, K row 48] no clock entry is past now
             self.engine.ghost_read_request(Ghost(rl.index as int), Ghost(now));   // [O4-7] LReadRequest
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.state.universe().len() == 1); self.engine.lemma_self_quorum(self.engine.state.gs.reads_g@.len() - 1); }   // [O4-7, B row 51] a single voter: the universe is this node
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(51, self.engine.self_conf()); self.engine.lemma_self_quorum(self.engine.state.gs.reads_g@.len() - 1); }   // [O4-7, B row 51, restated 2026-10-31] a single voter: the active configuration is this node
             self.engine.ghost_read_answer(Ghost(self.engine.state.gs.reads_g@.len() - 1));   // [O4-7] LReadAnswer at once
             return;
         }
