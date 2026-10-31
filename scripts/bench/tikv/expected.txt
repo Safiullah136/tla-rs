@@ -601,3 +601,4 @@ AR locks: pr1 Put fut=11000 min=11001 async=true secondaries=2; pr2 Put fut=1100
 write [put write 7072310000000000faffffffffffffd506 => 50f855760a76707231403131303030; del lock 7072310000000000fa; put write 7072320000000000faffffffffffffd506 => 50f855760a76707232403131303030; del lock 7072320000000000fa; put write 7072330000000000faffffffffffffd506 => 50f855760a76707233403131303030; del lock 7072330000000000fa]
 read_snapshot key=7072310000000000fa ts=11006 (fenced)
 AR commit at the largest minimum 11001 then read pr1 above it -> read Some("vpr1@11000")
+AS pessimistic async prewrites through the concurrent host: 12 of 12 pessimistic records async with a minimum above the for_update_ts; every read that returned no value was below its primary's minimum -> true

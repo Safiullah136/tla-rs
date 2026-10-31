@@ -1386,6 +1386,75 @@ mod scenarios {
             report(&format!("AR commit at the largest minimum {} then read pr1 above it", max_min), &mut e,
                 r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
         }
+        // AS. [T4d-4b] pessimistic async prewrites through the concurrent host `CHost`: six transactions acquired their two
+        //     keys (a scene set directly); their async-commit prewrites (the primary listing the other key) run on three
+        //     workers while the main thread reads each primary above its start. A read after the record is refused when
+        //     the record's minimum is at or below it, and goes through below it; a read before it raises `max_ts`, which the
+        //     record's minimum then exceeds. Recorded: every pessimistic record became an async-commit record with a minimum
+        //     above the `for_update_ts`, and every read that returned no value was below its primary's minimum.
+        {
+            let mut em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let (a, b) = (format!("ps{}", 2 * i), format!("ps{}", 2 * i + 1));
+                acquire_direct(&mut em, a.as_str(), &[a.as_str(), b.as_str()], 11100 + 10 * i as u64, 11100 + 10 * i as u64);
+            }
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            for i in 0..n_txn {
+                let (a, b) = (format!("ps{}", 2 * i), format!("ps{}", 2 * i + 1));
+                let mut c = prewrite_pess_cmd(&[a.as_str(), b.as_str()], 11100 + 10 * i as u64, 11100 + 10 * i as u64);
+                c.secondary_keys = Some(vec![b.as_bytes().to_vec()]);
+                deliver(Command::PrewritePessimistic(c), cb_pw());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            let cm = shared_cm();
+            let read_at = |k: &str, ts: u64| -> Result<Option<Vec<u8>>, String> {
+                let kk = key(k);
+                let t = TimeStamp::new(ts);
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                host.env_snapshot_ts(&mut cell, Ghost::assume_new());
+                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                h.release_write(cell);
+                match s {
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Err(x) => Err(format!("{}", x)),
+                }
+            };
+            let mut reads: Vec<Result<Option<Vec<u8>>, String>> = Vec::new();
+            for i in 0..n_txn {
+                let k = format!("ps{}", 2 * i);
+                reads.push(read_at(&k, 11105 + 10 * i as u64));
+            }
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let min_of = |k: &str| -> Option<Lock> { cell.e.lock.get(&key(k).0).and_then(|b| Lock::parse(b).ok()) };
+            let converted = (0..2 * n_txn).filter(|i| {
+                let t = 11100 + 10 * (i / 2) as u64;
+                match min_of(&format!("ps{}", i)) {
+                    Some(l) => l.lock_type == LockType::Put && l.ts.0 == t && l.use_async_commit && l.for_update_ts.0 == t && l.min_commit_ts.0 > t,
+                    None => false,
+                }
+            }).count();
+            let fenced = (0..n_txn).all(|i| match &reads[i] {
+                Ok(None) => match min_of(&format!("ps{}", 2 * i)) { Some(l) => l.min_commit_ts.0 > 11105 + 10 * i as u64, None => false },
+                Ok(Some(_)) => false,
+                Err(_) => true,
+            });
+            h.release_write(cell);
+            e.note(format!("AS pessimistic async prewrites through the concurrent host: {} of {} pessimistic records async with a minimum above the for_update_ts; every read that returned no value was below its primary's minimum -> {}", converted, 2 * n_txn, fenced));
+        }
 
         e.trace
     }

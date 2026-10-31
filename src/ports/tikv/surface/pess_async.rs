@@ -34,6 +34,21 @@ use crate::ports::tikv::storage::txn::{lock_batch_p, lock_batch_ap, batch_lock, 
 use crate::ports::tikv::storage::kv::Modify;
 use crate::ports::tikv::txn_types::{Mutation, LockType, TimeStamp, Value};
 use crate::ports::tikv::shims::engine_traits::{CF_LOCK, CF_DEFAULT, CF_WRITE};
+// [T4d-4b] the effect in the concurrent host
+use crate::ports::tikv::storage::txn::commands::{Command, WriteResult};
+use crate::ports::tikv::storage::txn::commands::prewrite::{Prewriter, Pessimistic, PessimisticMutation, matches_p, prewriter_cert, prewriter_gate,
+    permuted, muts, fmax, guards_of};
+use crate::ports::tikv::storage::txn::commands::prewrite::PrewriteKind; // the kind's spec methods
+use crate::ports::tikv::surface::effects::{effect_ok, keys_carried, effect_cert, guards_fenced};
+use crate::ports::tikv::surface::ready::{cmd_stable, cmd_keys, pp_p3, pp_muts, noop_facts, lemma_pp_muts, mins_frame, async_prewrite, cmd_has_txn,
+    log_frame, eff_ex_at, eff_ex_start, lemma_prims_kept, lemma_txn_kept_of};
+use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, batch_held};
+use crate::ports::tikv::surface::segments::{lemma_pp_premises_perm, locks_agree_at, lemma_async_framed_at};
+use crate::ports::tikv::surface::store::store_inv;
+use crate::ports::tikv::surface::onepc::onepc_prims_ok;
+use crate::ports::tikv::surface::views::key_same;
+use crate::ports::tikv::surface::codec::key_hash;
+use crate::ports::tikv::shims::concurrency_manager::lock_min;
 
 verus! {
 
@@ -1335,6 +1350,283 @@ pub proof fn lemma_pa_chain_held(v: MvccView, ms: Seq<Mutation>, start_ts: TimeS
             lemma_layout_held(old, new, kb, start_ts, m.spec_value(), dom);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [T4d-4b] The effect of a pessimistic async prewrite in the concurrent host
+// ---------------------------------------------------------------------------------------------------
+
+/// [T4d-4b] The fallback step of a pessimistic async chain wrote its two-phase record (`write_lock` puts the record, then
+/// returns `CommitTsTooLarge`), stated of every chain the request's certificate can exhibit for the batch (as
+/// `effects::prewrite_fallback_wrote`).
+pub open spec fn pess_fallback_wrote(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView, wr: WriteResult) -> bool {
+    forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_pess_async(v, ms, c.start_ts, c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts, c.ctx.txn_source,
+            c.for_update_ts, c.secondary_keys, fb, states, outs)
+        && wr.to_be_write.modifies@ == states.last()
+        && fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len()
+}
+
+/// [T9-premise, T4d-4b] The fallback wrote (host-contract.md §3.u), as `effects::premise_fallback_wrote`: the pessimistic
+/// branch of `write_lock` puts the two-phase record before returning `CommitTsTooLarge`; the action's early error paths
+/// leave their error kinds unconstrained.
+#[verifier::external_body]
+pub proof fn premise_pess_fallback_wrote(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView, wr: crate::ports::tikv::storage::txn::commands::WriteResult)
+    ensures pess_fallback_wrote(c, v, wr),
+{
+}
+
+/// [T4d-4b] No protected rollback at or above an async record's minimum, for every async record a pessimistic async chain
+/// the certificate can exhibit wrote — those before a fallback too, whose key guards the command dropped (`Engine::rb_fenced`
+/// covers the guarded ones).
+pub open spec fn pess_async_rb(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView, wr: WriteResult) -> bool {
+    forall|ms: Seq<Mutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_pess_async(v, ms, c.start_ts, c.primary@, c.lock_ttl, c.txn_size, c.min_commit_ts, c.ctx.txn_source,
+            c.for_update_ts, c.secondary_keys, fb, states, outs)
+        && wr.to_be_write.modifies@ == states.last() ==>
+        forall|j: int| 0 <= j < ms.len() && #[trigger] pa_writes(v, ms, c.start_ts, c.primary@, c.secondary_keys, fb, outs, j) ==>
+            no_protected_rb_from(v, ms[j].spec_key().0@, outs[j].unwrap().0.0 as int)
+}
+
+/// [T9-premise, T4d-4b] The manager's fence over the protected rollbacks for every async record (host-contract.md, the
+/// user's decision of 2026-10-31, as `Engine::rb_fenced`): TiKV's writers of a protected rollback push `max_ts` first and
+/// an async minimum is above the `max_ts` it read; the latches keep the keys' records from the snapshot to the effect.
+#[verifier::external_body]
+pub proof fn premise_pess_async_rb(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView, wr: crate::ports::tikv::storage::txn::commands::WriteResult)
+    ensures pess_async_rb(c, v, wr),
+{
+}
+
+/// [T4d-4b] A pessimistic request's premises at its effect (`lemma_effect_certify`'s): the store's fence for the key guards
+/// (`guards_fenced`, as an async prewrite's), the fallback's record, the fence over the protected rollbacks, and the client
+/// contract P-3 at the snapshot (`cmd_view_ok`).
+pub open spec fn pp_async_premises(h: Seq<Entry>, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v0: MvccView, wr: WriteResult) -> bool {
+    &&& guards_fenced(h, wr.lock_guards@)
+    &&& pess_fallback_wrote(c, v0, wr) && pess_async_rb(c, v0, wr)
+    &&& pp_p3(c, v0)
+}
+
+/// [T4d-4b] A step that wrote nothing leaves its key untouched by the whole chain (the keys are distinct).
+pub proof fn lemma_pa_chain_untouched(v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64, txn_size: u64,
+    min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sk: Option<Vec<Vec<u8>>>, fb: int, states: Seq<Seq<Modify>>,
+    outs: Seq<MvccResult<(TimeStamp, OldValue)>>, j0: int, j: int)
+    requires
+        prewrite_chain_pess_async(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs),
+        forall|a: int, b: int| 0 <= a < b < ms.len() ==> (#[trigger] ms[a]).spec_key().0@ != (#[trigger] ms[b]).spec_key().0@,
+        0 <= j0 < ms.len(), states[j0 + 1] == states[j0],
+        0 <= j <= ms.len(),
+    ensures untouched(states[j], ms[j0].spec_key().0@),
+    decreases j,
+{
+    let kb0 = ms[j0].spec_key().0@;
+    if j == 0 {
+        assert(states[0].len() == 0);
+        assert(untouched(states[0], kb0));
+    } else {
+        lemma_pa_chain_untouched(v, ms, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, sk, fb, states, outs, j0, j - 1);
+        let m = ms[j - 1];
+        let kb = m.spec_key().0@;
+        let r = outs[j - 1];
+        let sec = sec_at(sk, primary, ms, fb, j - 1);
+        assert(crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source,
+            fut, sec, states[j - 1], states[j], r));
+        if states[j] != states[j - 1] {
+            assert(j - 1 != j0);
+            assert(kb != kb0) by {
+                if j - 1 < j0 { assert(ms[j - 1].spec_key().0@ != ms[j0].spec_key().0@); }
+                else { assert(ms[j0].spec_key().0@ != ms[j - 1].spec_key().0@); }
+            }
+            let lt = lock_type_of(m).unwrap();
+            if r is Ok && sec is Some && !pa_dup(v, kb, start_ts) {
+                lemma_ap_layout(states[j - 1], states[j], kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source, sec.unwrap());
+            } else {
+                assert(pess_rec_2pc(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts, txn_source, fut, states[j - 1], states[j]));
+                lemma_p_layout(states[j - 1], states[j], kb, lt, primary, start_ts, m.spec_value(), txn_size, txn_source);
+            }
+            lemma_layout_keeps_untouched(states[j - 1], states[j], kb, start_ts, m.spec_value(), kb0);
+        }
+    }
+}
+
+/// [T4d-4b] The effect of a pessimistic async request (`lemma_effect_certify_pp`'s async branch, its batch nonempty): the
+/// certificate's chain at the snapshot, re-based onto the effect's view (its keys look as at the snapshot: the latches);
+/// the client contract P-3 (`pp_p3`, at the snapshot), the fence over the protected rollbacks (`pess_async_rb`) and the
+/// fallback's record (`pess_fallback_wrote`) read through the permutation; without a fallback the reads' fence off the
+/// key guards (`guards_fenced`); the segments, the composition and the frame as the optimistic async effect's.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(200)]
+pub proof fn lemma_pa_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>,
+    dom: vstd::iset::ISet<u64>, cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
+    requires
+        store_inv(cfg, si, h, vn), store_composed(cfg, si, h, env, others, sch),
+        cmd_stable(cfg, si, h, env, others, cmd), view_ok(v0),
+        keys_carried(cmd, v0, vn, dom),
+        effect_cert(cmd, v0, wr),
+        onepc_prims_ok(cfg, replay(h)),
+        cmd is PrewritePessimistic, cmd->PrewritePessimistic_0.secondary_keys is Some, wr.to_be_write.modifies@.len() > 0,
+        pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr),
+    ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
+{
+    let cmdg = cmd;
+    let cg = cmd->PrewritePessimistic_0;
+    let pw = choose|pw: Prewriter<Pessimistic>| #[trigger] matches_p(cg, pw) && prewriter_cert(pw, v0, Ok(wr));
+    lemma_pp_muts(cg, pw);
+    let ms0 = muts::<Pessimistic>(pw.mutations@);
+    assert forall|j: int| 0 <= j < ms0.len() implies key_same(v0, vn, (#[trigger] ms0[j]).spec_key().0@) && dom.contains(key_hash(ms0[j].spec_key().0@)) by {
+        assert(cmd_keys(cmdg)[j] == cg.mutations@[j].0.spec_key());
+        assert(ms0[j] == pp_muts(cg)[j]);
+    }
+    // the prewriter is a pessimistic async one: no other disjunct of the certificate applies
+    assert(prewriter_gate(pw, v0, noop_facts()));
+    assert(!pw.kind.optimistic() && !pw.try_one_pc && pw.secondary_keys is Some);
+    assert(pw.kind.pess_fut() == cg.for_update_ts);
+    assert(exists|ms: Seq<PessimisticMutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_pess_async(v0, muts::<Pessimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size,
+            pw.min_commit_ts, pw.ctx.txn_source, pw.kind.pess_fut(), pw.secondary_keys, fb, states, outs)
+        && ms.to_multiset() == pw.mutations@.to_multiset()
+        && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+        && wr.to_be_write.modifies@ == states.last()
+        && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+        && guards_of(wr.lock_guards@, muts::<Pessimistic>(ms), states, outs, fb));
+    let (ms, sP, oP, fb) = choose|ms: Seq<PessimisticMutation>, states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>, fb: int|
+        #[trigger] prewrite_chain_pess_async(v0, muts::<Pessimistic>(ms), pw.start_ts, pw.primary@, pw.lock_ttl, pw.txn_size,
+            pw.min_commit_ts, pw.ctx.txn_source, pw.kind.pess_fut(), pw.secondary_keys, fb, states, outs)
+        && ms.to_multiset() == pw.mutations@.to_multiset()
+        && (exists|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm))
+        && wr.to_be_write.modifies@ == states.last()
+        && wr.pr->PrewriteResult_result.min_commit_ts.0 as int == (if fb < ms.len() { 0 } else { fmax(outs, ms.len() as int) })
+        && guards_of(wr.lock_guards@, muts::<Pessimistic>(ms), states, outs, fb);
+    let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
+    let mts = muts::<Pessimistic>(ms);
+    let np = ms.len() as int;
+    let ts = cg.start_ts;
+    let tt = ts.0 as int;
+    let pr = cg.primary@;
+    let ttl = cg.lock_ttl;
+    let mct = cg.min_commit_ts;
+    let fut = cg.for_update_ts;
+    let tsz = cg.txn_size;
+    let src = cg.ctx.txn_source;
+    let sk = cg.secondary_keys;
+    assert(prewrite_chain_pess_async(v0, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP));
+    assert(cmd_stable(cfg, si, h, env, others, cmdg));
+    lemma_pp_premises_perm(cfg, si, pw.mutations@, ms, perm, ts, pr, ttl, mct, fut);
+    // the chain at the current view, its keys held
+    assert forall|j: int| 0 <= j < mts.len() implies key_same(v0, vn, (#[trigger] mts[j]).spec_key().0@) && dom.contains(key_hash(mts[j].spec_key().0@)) by {
+        assert(ms[j] == pw.mutations@[perm[j]]);
+        assert(mts[j] == ms0[perm[j]]);
+    }
+    lemma_pa_chain_stable_same(v0, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP);
+    // the fallback's record: the premise, at the chain the certificate exhibits
+    assert(fb < np && too_large(oP[fb]) ==> sP[fb + 1].len() > sP[fb].len());
+    // P-3 through the permutation: a lock met at an async record's key is the transaction's own, as at the snapshot
+    assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] pa_writes(vn, mts, ts, pr, sk, fb, oP, j2)
+        && lock_at(vn, mts[j2].spec_key().0@) is Some implies lock_at(vn, mts[j2].spec_key().0@).unwrap().for_update_ts.0 <= fut.0 by {
+        lemma_pa_written_lock(vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, j2);
+        let i2 = perm[j2];
+        assert(0 <= i2 < pw.mutations@.len() && ms[j2] == pw.mutations@[i2]);
+        assert(pw.mutations@[i2] == (PessimisticMutation { mutation: cg.mutations@[i2].0, pessimistic_action: cg.mutations@[i2].1, expected_for_update_ts: None }));
+        assert(mts[j2] == cg.mutations@[i2].0);
+        assert(key_same(v0, vn, mts[j2].spec_key().0@));
+    }
+    // the protected rollbacks: the premise at the snapshot, the key's records as there
+    assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] pa_writes(vn, mts, ts, pr, sk, fb, oP, j2) implies
+        no_protected_rb_from(vn, mts[j2].spec_key().0@, oP[j2].unwrap().0.0 as int) by {
+        let kb = mts[j2].spec_key().0@;
+        assert(key_same(v0, vn, kb));
+        assert(pa_writes(v0, mts, ts, pr, sk, fb, oP, j2));
+        assert(no_protected_rb_from(v0, kb, oP[j2].unwrap().0.0 as int));
+        assert forall|c: int| #[trigger] has_version(vn, kb, c) && c >= oP[j2].unwrap().0.0 as int implies
+            !(write_at(vn, kb, c).unwrap().write_type == crate::ports::tikv::txn_types::WriteType::Rollback
+                && crate::ports::tikv::txn_types::protected_write(write_at(vn, kb, c).unwrap())) by {
+            assert(has_version(v0, kb, c));
+            assert(write_at(vn, kb, c) == write_at(v0, kb, c));
+        }
+    }
+    // without a fallback, the reads at a data key are below its record's minimum: the key guard (`guards_of`) and the
+    // store's fence for it (`guards_fenced`)
+    if fb >= np {
+        assert forall|j2: int, r: Read| 0 <= j2 < mts.len() && pa_writes(vn, mts, ts, pr, sk, fb, oP, j2)
+            && cfg.c[tt].data_keys.contains(kid(mts[j2].spec_key().0@))
+            && #[trigger] replay(h).reads.contains(r) && r.key == kid((#[trigger] mts[j2]).spec_key().0@) implies oP[j2].unwrap().0.0 as int > r.ts by {
+            lemma_pa_written_lock(vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, j2);
+            let kb = mts[j2].spec_key().0@;
+            let g = choose|g: int| 0 <= g < wr.lock_guards@.len() && (#[trigger] wr.lock_guards@[g]).key@ == kb
+                && wr.lock_guards@[g].published@ == lock_of(sP[j2 + 1].last()->Put_2@);
+            let l = lock_of(sP[j2 + 1].last()->Put_2@).unwrap();
+            assert(is_data_mutation(mts[j2]));
+            assert(is_data_lock(l));
+            assert(wr.lock_guards@[g].published@ is Some && is_data_lock(wr.lock_guards@[g].published@.unwrap()));
+            assert(r.ts < lock_min(wr.lock_guards@[g].published@.unwrap()));
+            assert(lock_min(l) == oP[j2].unwrap().0.0 as int);
+        }
+    }
+    assert(pa_pre(cfg, si, h, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP));
+    lemma_pa_segments(cfg, si, h, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, np);
+    lemma_pa_log_composed(cfg, si, h, env, others, sch, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, np);
+    lemma_pa_chain_held(vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, dom, np);
+    let log1 = pa_log(cfg, h, vn, mts, ts, pr, sk, fb, sP, oP, np);
+    let sch1 = pa_sched(sch, cfg, vn, mts, ts, pr, sk, fb, sP, oP, np);
+    assert(pa_chain_inv(cfg, si, h, vn, mts, ts, pr, sk, fb, sP, oP, np));
+    assert(sP.last() == sP[np]);
+    assert(async_view(vn, mts, fb, sP, np) == view_after(vn, sP[np]));
+    assert(store_inv(cfg, si, log1, view_after(vn, wr.to_be_write.modifies@)));
+    assert(batch_held(wr.to_be_write.modifies@, dom));
+    // the frame: the chain installs, rolls back, commits and aborts nothing and leaves the evidence fields; its new
+    // async locks are its own transaction's (`mins_frame`, as the optimistic async effect's)
+    let s0 = replay(h);
+    let s1 = replay(log1);
+    assert forall|k2: int, c2: int| !eff_ex_at(cmdg, c2) && #[trigger] fresh_at(s0, k2, c2) implies fresh_at(s1, k2, c2) by {}
+    assert forall|k2: int, t2: int| !eff_ex_start(cmdg, t2) && #[trigger] fresh_start(s0, k2, t2) implies fresh_start(s1, k2, t2) by {}
+    assert forall|k: int| #[trigger] s1.mins.dom().contains(k) && s1.locks.dom().contains(k) implies
+        (s0.mins.dom().contains(k) && s0.locks.dom().contains(k) && s1.locks[k] == s0.locks[k])
+        || (async_prewrite(cmdg) && cmd_has_txn(cmdg, s1.locks[k])) by {
+        if exists|j2: int| 0 <= j2 < mts.len() && (j2 < np || j2 == fb) && kid((#[trigger] mts[j2]).spec_key().0@) == k {
+            let j2 = choose|j2: int| 0 <= j2 < mts.len() && (j2 < np || j2 == fb) && kid((#[trigger] mts[j2]).spec_key().0@) == k;
+            let kb = mts[j2].spec_key().0@;
+            if fb < np && j2 == fb {
+                assert(pa_fb_witness(s1, kid(mts[fb].spec_key().0@), tt));
+                assert(false);
+            } else if pa_writes(vn, mts, ts, pr, sk, fb, oP, j2) {
+                assert(s1.locks[k] == tt);
+                assert(async_prewrite(cmdg) && cmd_has_txn(cmdg, tt));
+            } else if pa_classic_writes(vn, mts, ts, pr, sk, fb, oP, j2) {
+                assert(false);
+            } else {
+                // the step wrote nothing: `Ok` on a duplicate, or an error that is not the fallback's (before `fb` no step
+                // falls back; after it the steps are two-phase)
+                assert(crate::ports::tikv::storage::txn::prewrite_step_pess(vn, kb, mts[j2], ts, pr, ttl, tsz, mct, src, fut,
+                    sec_at(sk, pr, mts, fb, j2), sP[j2], sP[j2 + 1], oP[j2]));
+                if oP[j2] is Err {
+                    if j2 < fb { assert(!too_large(oP[j2])); } else { assert(sec_at(sk, pr, mts, fb, j2) is None); }
+                }
+                assert(sP[j2 + 1] == sP[j2]);
+                assert(muts_hosted(cfg, si, mts, tt));
+                lemma_pa_chain_untouched(vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, j2, np);
+                lemma_untouched(vn, sP[np], kb);
+                assert(is_encoded(kb) && mine(cfg, si, k));
+                assert(kof(k) == kb);
+                assert(lock_at(view_after(vn, sP[np]), kb) == lock_at(vn, kb));
+                assert(couple(cfg, si, view_after(vn, sP[np]), s1));
+                assert(couple(cfg, si, vn, s0));
+                // the Couple's lock and minimum clauses at `k`, in steps
+                assert(lock_at(vn, kof(k)) is Some);
+                assert(s0.locks.dom().contains(k));
+                assert(s0.mins.dom().contains(k));
+                assert(s1.locks[k] == s0.locks[k]);
+            }
+        } else {
+            assert(async_framed(h, log1, mts, fb, np));
+            lemma_async_framed_at(h, log1, mts, fb, np, k);
+            assert(locks_agree_at(replay(log1).locks, replay(h).locks, k) && locks_agree_at(replay(log1).mins, replay(h).mins, k));
+        }
+    }
+    assert(mins_frame(s0, s1, cmdg));
+    lemma_txn_kept_of(s0, s1, cmdg);
+    assert(log_frame(s0, s1, cmdg));
+    // an async request's transaction is not a one-phase one (`pp_ready`)
+    lemma_prims_kept(cfg, s0, s1, cmdg);
+    (log1, sch1)
 }
 
 } // verus!

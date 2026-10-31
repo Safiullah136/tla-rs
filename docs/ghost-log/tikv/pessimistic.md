@@ -263,7 +263,8 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
     transaction's latest `for_update_ts`), and a lock above it — fair locking's `LockedWithConflict` raises the lock to
     the conflicting commit — is candidate P-3 until its reachability is settled.
   - T4d-4 hosts and drivers: the async pessimistic prewrite in `drive_prewrite_pess` and `CHost`; the decision of a
-    pessimistic async transaction.
+    pessimistic async transaction. Done 2026-10-31: T4d-4a the driver `drive_prewrite_pess_async` (port-audit §4.116),
+    T4d-4b both hosts' effects (`lemma_pa_effect`, port-audit §4.117).
   - T4d-5 one-phase: the pending lock with the pessimistic flag (`put_locks_for_1pc(.., has_pessimistic_lock)`),
     `handle_1pc_locks` deleting the converted lock, `fallback_1pc_locks` (`is_new_lock = !flag`); the one-phase history
     over the virtual view with `PrewritePessimisticAsync` per converted key.

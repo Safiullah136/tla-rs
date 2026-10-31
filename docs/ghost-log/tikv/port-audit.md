@@ -2462,3 +2462,31 @@ Port code unchanged. The sequential driver and a host contract:
 Verification: pess_async 24/0, drivers 36/0; the two module groups 627/0 and 896/0; the audit surface matches its index
 (855 items, 61 entry points, 33 host-trait methods); the trusted manifest unchanged (327 items); the harness trace 603
 lines (the first 595 unchanged, AR added).
+
+### 4.117 [T4d-4b] A pessimistic async prewrite as an effect in the hosts (2026-10-31)
+
+Port code unchanged. Both hosts' effects (the sequential `run_effect`, the concurrent `CHost::effect`) admit a pessimistic
+transaction's async-commit request:
+
+- `pp_ready` (`ready.rs`): the clause "no secondaries" replaced by "an async request is not a one-phase transaction's"
+  (the client contract, as `prewrite_static`'s).
+- `pp_p3` (`ready.rs`): the client contract P-3 at the request's snapshot, a new arm of `cmd_view_ok` (the hosts'
+  premise at the snapshot, host-contract.md §3.y); `exec_ok` carries it to the effect.
+- `async_prewrite` (`ready.rs`): a pessimistic request with secondaries joins the effects whose new minima are their own
+  transaction's (`mins_frame`'s exception); the readiness proofs that read it are unchanged.
+- Two T9-premises (`pess_async.rs`, trusted manifest 327 -> 329; host-contract.md §3.u): `premise_pess_fallback_wrote`
+  (the fallback step wrote its two-phase record, as `premise_fallback_wrote`) and `premise_pess_async_rb` (no protected
+  rollback at or above the minimum of each async record the chain wrote, those before a fallback too: the command drops
+  their key guards on the fallback, so `Engine::rb_fenced` does not reach them). The bundle `pp_async_premises` (with
+  `guards_fenced` and `pp_p3`) is a new clause of `lemma_effect_certify` and `lemma_effect_certify_pp`.
+- `lemma_pa_effect` (`pess_async.rs`, kept out of `effects.rs` for its module context): the certificate's chain re-based
+  onto the effect's view (`lemma_pa_chain_stable_same`); P-3, the protected rollbacks and the fallback's record from the
+  premises through the permutation; without a fallback the reads' fence off the key guards; `pa_pre`, the segments, the
+  composition, the batch held (`lemma_pa_chain_held`); the frame as the optimistic async effect's, with
+  `lemma_pa_chain_untouched` for a key whose step wrote nothing. `lemma_effect_certify_pp` branches to it on secondaries.
+- Harness scenario AS: six pessimistic transactions' async prewrites through `CHost` on three workers, a read of each
+  primary above its start from the main thread: all twelve records async with a minimum above the `for_update_ts`, and
+  every read that returned no value below its primary's minimum (the trace is the same on six runs).
+Verification: pess_async + ready 47/0, effects 9/0, scheduler 110/0; the two module groups 627/0 and 901/0, no trigger
+notes; the audit surface matches its index (861 items, 61 entry points, 33 host-trait methods); the trusted manifest 329
+items; the harness trace 604 lines (the first 603 unchanged, AS added).

@@ -5003,6 +5003,8 @@ pub open spec fn exec_ok(k: SchedK, f: InFlight, vsnap: MvccView, tok: CmdTok) -
     &&& cmd_gate(f.cmd, vsnap)
     // [T3b-5] the overlapped-rollback premise at the snapshot (`cmd_view_ok`: a host premise until T3b-5 step 3)
     &&& cmd_overlap_free(f.cmd, vsnap)
+    // [T4d-4b] the client contract P-3 at the snapshot (`cmd_view_ok`'s: a host premise, findings.md T-4)
+    &&& f.cmd is PrewritePessimistic ==> crate::ports::tikv::surface::ready::pp_p3(f.cmd->PrewritePessimistic_0, vsnap)
 }
 
 impl<E: Engine, L: LockManager> CHost<E, L> {
@@ -5437,6 +5439,10 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     if cmdg is Prewrite {
                         crate::ports::tikv::surface::effects::premise_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg);
                         crate::ports::tikv::surface::effects::premise_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); // [1PC-4c]
+                    }
+                    if cmdg is PrewritePessimistic { // [T4d-4b] the premises; P-3 from `exec_ok`
+                        crate::ports::tikv::surface::pess_async::premise_pess_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wrg);
+                        crate::ports::tikv::surface::pess_async::premise_pess_async_rb(cmdg->PrewritePessimistic_0, v0, wrg);
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
                     assert(!(cmdg is AcquirePessimisticLock)); // [T4c-H3j] the concurrent host admits no acquire (`fine_stable`)

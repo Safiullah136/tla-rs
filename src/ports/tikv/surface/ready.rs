@@ -93,10 +93,21 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
         Command::CheckTxnStatus(c) => check_view_ok(c, v),
         // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
         Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
+        Command::PrewritePessimistic(c) => pp_p3(c, v), // [T4d-4b] the client contract P-3 (findings.md T-4)
         _ => true,
     }
     &&& cmd_classic(cmd, v)
     &&& cmd_overlap_free(cmd, v) // [T3b-5]
+}
+
+/// [T4d-4b] The client contract P-3 at a pessimistic request's snapshot (findings.md T-4, pessimistic.md §5.7): a lock of the
+/// request's transaction at one of its keys was taken at a `for_update_ts` no larger than the request's (TiKV computes an
+/// async or one-phase minimum from the request's `for_update_ts`, while a lock granted with conflict carries the newer
+/// commit's). A host premise, read at the snapshot as the check's byte bound.
+pub open spec fn pp_p3(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView) -> bool {
+    forall|j: int| 0 <= j < c.mutations@.len() && lock_at(v, (#[trigger] c.mutations@[j]).0.spec_key().0@) is Some
+        && lock_at(v, c.mutations@[j].0.spec_key().0@).unwrap().ts == c.start_ts ==>
+        lock_at(v, c.mutations@[j].0.spec_key().0@).unwrap().for_update_ts.0 <= c.for_update_ts.0
 }
 
 /// [T3b-5] The overlapped-rollback premises of a command at its snapshot, pending step 3 (the commit's flag path, the
@@ -202,9 +213,10 @@ pub open spec fn txns_disjoint(a: Command, b: Command) -> bool {
 }
 
 /// [T3b-6c-2] An async-commit prewrite (its secondaries listed), [1PC-4c] or a one-phase one (the fallback's raised
-/// records): the effects that install new minima, their own transaction's.
+/// records), [T4d-4b] or a pessimistic async one: the effects that install new minima, their own transaction's.
 pub open spec fn async_prewrite(cmd: Command) -> bool {
-    cmd is Prewrite && (cmd->Prewrite_0.secondary_keys is Some || cmd->Prewrite_0.try_one_pc)
+    ||| cmd is Prewrite && (cmd->Prewrite_0.secondary_keys is Some || cmd->Prewrite_0.try_one_pc)
+    ||| cmd is PrewritePessimistic && cmd->PrewritePessimistic_0.secondary_keys is Some
 }
 
 /// [1PC-4c] A one-phase prewrite.
@@ -827,13 +839,16 @@ pub open spec fn noop_facts() -> crate::ports::tikv::storage::txn::commands::Con
     crate::ports::tikv::storage::txn::commands::ContextFacts { extra_op: crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp::Noop, async_apply_prewrite: false }
 }
 
-/// [T4c-H3k] A pessimistic prewrite's readiness — it reads no history: no `for_update_ts` constraint; the drivers'
+/// [T4c-H3k] A pessimistic prewrite's readiness — it reads no history: no `for_update_ts` constraint; [T4d-4b] an async
+/// request not a one-phase transaction's; the drivers'
 /// premises (`pp_premises`: [T4c-H3l] no view clause, the secondaries' pessimistic floor is the Couple's); and of the
 /// prewriter the request becomes (`matches_p`), the gate at every well-formed view (the gate reads the view's `view_ok`
 /// alone).
 pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic) -> bool {
     &&& c.for_update_ts_constraints@.len() == 0
-    &&& c.secondary_keys is None // [T4d-2] the hosts run the two-phase request until T4d-4
+    // [T4d-4b] an async request (its secondaries listed) is not a one-phase transaction's (the client contract, as
+    // `prewrite_static`'s)
+    &&& c.secondary_keys is Some ==> !cfg.one_pc.contains(c.start_ts.0 as int)
     &&& crate::ports::tikv::surface::segments::pp_premises(cfg, i, pp_muts(c), c.start_ts, c.primary@, c.lock_ttl, c.min_commit_ts, c.for_update_ts)
     &&& forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>, v: MvccView| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && crate::ports::tikv::surface::views::view_ok(v) ==>
         #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v, noop_facts())
