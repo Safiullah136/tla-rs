@@ -109,4 +109,5 @@ The rest of the proof follows from that:
   - TCP-10, case (a): the SYN|ACK is sent first, then the FIN at ISS + 1 after the ACK of the SYN.
   - TCP-10, case (b): FIN-WAIT-1 after the ACK of the SYN, the FIN at ISS + 1, and FIN-WAIT-2 once that
     FIN is acknowledged.
-- The repository gate has not yet been run on this branch.
+- The repository gate at `e2c079df` passed (format, lint, test, rolling, mako, drift): 7,206 verified, 0 errors, 0 trigger
+  notes; the three audit-surface indexes match; Mako 413 verified, 0 errors.
