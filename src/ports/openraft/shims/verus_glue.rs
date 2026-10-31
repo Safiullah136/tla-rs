@@ -280,6 +280,27 @@ pub fn read_committed(rx: &mut crate::ports::openraft::type_config::alias::Watch
     rx.borrow_and_update().clone()
 }
 
+/// [fix, F-O1; K row 60] The stream's two channel reads in the fixed order: the published commit first, then the
+/// published accepted io. What the row says: (a) the core publishes a leader's accepted io (`io_broadcast.accepted`,
+/// on its vote and append commands) before any commit of that leader (`ReplicateCommitted`), and a watch channel's
+/// values only grow, so a commit read before the accepted io was published by the leader of that io or by an
+/// earlier leader of this node; (b) a commit this node published while leading at an earlier vote lies within its
+/// commit at every later vote it leads at (the commit index only grows), so the leader of the later vote shares
+/// it (`published`). Hence the commit read is one the leader of the accepted io published. With the reads in the
+/// original order (accepted io first) no such row holds: F-O1 (findings.md) is the run where the commit read
+/// after the check was a later leader's.
+#[verifier::external_body]
+pub fn read_commit_then_accepted(ew: &mut crate::ports::openraft::replication::event_watcher::EventWatcher) -> (r: (Option<LogIdOf>, crate::ports::openraft::raft_state::IOId))
+    ensures
+        ew.replicate_rx == old(ew).replicate_rx, ew.io_accepted_rx == old(ew).io_accepted_rx, ew.io_submitted_rx == old(ew).io_submitted_rx,
+        r.0 is None || crate::ports::openraft::coupling::stream::published(r.1.io_vote_parts().0, r.0.unwrap()),
+{
+    use crate::ports::openraft::async_runtime::watch::WatchReceiver;
+    let commit = ew.committed_rx.borrow_and_update().clone();
+    let accepted = ew.io_accepted_rx.borrow_watched().clone();
+    (commit, accepted)
+}
+
 /// [O4-8, TO5] Host: `ReplicationContext::notify_storage_error`, called (the lifted builder is synchronous).
 #[verifier::external_body]
 pub fn notify_storage_error(rc: &crate::ports::openraft::replication::replication_context::ReplicationContext, error: crate::ports::openraft::StorageError) {

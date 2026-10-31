@@ -17,9 +17,11 @@ use crate::ports::openraft::LogIdOptionExt;
 
 verus! {
 
-/// [O4-8] The core sent `c` on the committed channel while this node led at vote `v`: it ran a `ReplicateCommitted`
-/// the Engine pushed at `v` (`try_commit_quorum_accepted`, after the share of `c` is recorded under `v`). Host row
-/// K52 is what a read of the channel gives.
+/// [O4-8] The leader of `v` shares `c`: the core sent `c` on the committed channel while this node led at vote `v`
+/// (it ran a `ReplicateCommitted` the Engine pushed at `v`, `try_commit_quorum_accepted`, after the share of `c` is
+/// recorded under `v`), or `c` was published by an earlier leader of this node and lies within the commit the node
+/// leads at `v` with (its eager record carries the shares up to its commit). Host row K52 is what a read of the
+/// channel gives; [fix, F-O1] K row 60 is what the two reads in the fixed order give.
 pub uninterp spec fn published(v: LeaderIdOf, c: LogIdOf) -> bool;
 
 /// [O4-8] A request of the stream at vote `v` may carry the commit `c`: none, or one the leader of `v` published.

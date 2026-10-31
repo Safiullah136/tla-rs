@@ -866,7 +866,7 @@ impl CoreProtocol
                         output: &mut self.engine.output,
                     };
                     ReplicationHandler::try_update_leader_clock(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, stream_id, target, sending_time);
-                    proof { crate::ports::openraft::shims::verus_glue::boundary_row(49, pre.state.universe().contains(target) && target != pre.config.id); }   // [O4-7, K row 49] the acknowledgement: target answered, at the vote of this leader, the RPC sent at `sending_time` (F-O3 breaks it)
+                    proof { crate::ports::openraft::shims::verus_glue::boundary_row(49, pre.state.universe().contains(target) && target != pre.config.id); }   // [O4-7, K row 49] the acknowledgement: target answered, at the vote of this leader, the RPC sent at `sending_time`. [fix, F-O3] the time is `drain_acked_queue`'s, verified to be the answered request's under the transport's in-order answers (`lemma_credits_answered`); upstream's crediting broke the row
                     self.engine.ghost_read_ack(Ghost(pre), Ghost(target), Ghost(sending_time));   // [O4-7] LReadRecvAck when the clock moved
                 }
             }

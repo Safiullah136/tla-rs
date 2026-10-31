@@ -1,45 +1,55 @@
 --- a/openraft/src/replication/inflight_append_queue.rs
 +++ b/openraft/src/replication/inflight_append_queue.rs
-@@ -87,18 +87,24 @@
-             q.as_slices()
+@@ -13,8 +13,8 @@
+ ///
+ /// When an AppendEntries request is sent, its metadata is pushed to this queue.
+ /// When a response arrives with a matching log id, all requests up to and including
+-/// that log id are drained. The sending time of the last fully or partially acknowledged
+-/// request is returned for RTT calculation.
++/// that log id are drained. The sending time of the request the response answers is
++/// returned for RTT calculation and the leader's quorum-acknowledgement clock.
+ #[derive(Clone)]
+ pub(crate) struct InflightAppendQueue<C>
+ where C: RaftTypeConfig
+@@ -88,9 +88,17 @@
          );
  
-+        // [F-O3 fix] The response answers the front request, and only that request's sending time is a
-+        // time at which the follower is known to have heard from this leader. A later request whose range
-+        // `matching` also covers is done (the follower holds its entries) and is popped, but it has not
-+        // been answered: crediting its sending time would move the quorum clock to a time the follower
-+        // has not confirmed, and a ReadIndex read issued in between would be answered without a
-+        // quorum acknowledgement of any RPC sent after it.
          let mut last = None;
-+        if let Some(first) = q.front() {
-+            if matching > &first.prev_log_id {
-+                last = Some(first.sending_time);
-+            }
-+        }
++        let mut last_end = None;
          while let Some(first) = q.front() {
              if matching >= &first.last_log_id {
 -                last = Some(first.sending_time)
-+                q.pop_front();
++                // A later request ending at the same log id, such as the entry-less request sent
++                // when the commit advances, is covered by this response but was not answered by
++                // it. Crediting its later sending time would let a ReadIndex read issued between
++                // the two sends be answered without an acknowledgement of any RPC sent after it.
++                if last.is_none() || first.last_log_id > last_end {
++                    last = Some(first.sending_time);
++                    last_end = first.last_log_id.clone();
++                }
              } else {
--                if matching > &first.prev_log_id {
--                    last = Some(first.sending_time);
--                }
-                 break;
-             }
--
--            q.pop_front();
-         }
+                 if matching > &first.prev_log_id {
+                     last = Some(first.sending_time);
+@@ -216,15 +224,16 @@
+         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 10)));
+         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 20)));
  
-         last
-@@ -197,7 +203,10 @@
-             expected_time
+-        let expected_time = {
++        let first_time = {
+             let mut queue = q.queue.lock().unwrap();
+-            let expected_time = queue[0].sending_time + std::time::Duration::from_secs(1);
+-            queue[1].sending_time = expected_time;
+-            expected_time
++            let later_time = queue[0].sending_time + std::time::Duration::from_secs(1);
++            queue[1].sending_time = later_time;
++            queue[0].sending_time
          };
  
--        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 15))), Some(expected_time));
-+        // [F-O3 fix] the answered request is the first one; the second is partially covered but not answered
-+        let _ = expected_time;
-+        let first_time = q.queue.lock().unwrap()[0].sending_time;
-+        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 15))), Some(first_time));
-         let deque = q.queue.lock().unwrap();
-         assert_eq!(deque.len(), 1);
-         assert_eq!(deque[0].last_log_id, Some(log_id(1, 1, 20)));
+-        // Both requests ending at 10 are removed; the request ending at 20 remains.
+-        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(expected_time));
++        // Both requests ending at 10 are removed; the request ending at 20 remains. The response
++        // answers the first of them: the later one, ending at the same log id, is not credited.
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(first_time));
+         assert_eq!(q.queue.lock().unwrap().len(), 1);
+         assert_eq!(q.queue.lock().unwrap()[0].last_log_id, Some(log_id(1, 1, 20)));
+     }

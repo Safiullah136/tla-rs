@@ -1,30 +1,22 @@
 # replication: a stream can pair an old term's entries with a later term's commit; the follower applies an overwritten entry
 
+`next_request` checks that the stream's leader is still current. It then reads `leader_commit` from
+`committed_rx`, which holds the node's latest commit from *any* term it led. If the worker is descheduled
+between the two reads while two elections take place, the request carries the old term's vote and entries
+together with a commit published in a later term. A follower that has not seen the intermediate terms accepts
+the request, commits the old term's entry and applies it, although the cluster has overwritten that entry. Two
+different entries are applied at one index.
+
 **How this was found.** This was found by formal verification, not by an LLM scan. We are verifying openraft's
-`Engine` and the replication request builder with [Verus](https://github.com/verus-lang/verus), a deductive
-verifier for Rust, against an abstract Raft specification. For `StreamState::next_request` the verifier could not
-prove that the commit a request carries was published by the leader of the request's vote: the commit is read
-from a channel that holds the node's commits from every term it led, after the check that the stream's leader is
-still current. We then wrote the test below, which shows the property failing on unmodified `main`.
+`Engine` and the replication request builder against an abstract Raft specification with
+[Verus](https://github.com/verus-lang/verus). For `StreamState::next_request`, the verifier could not prove that
+the commit a request carries was published by the leader of the request's vote. The test below reproduces the
+behaviour on main.
+**LLM disclosure:** LLM tools helped us write the proof annotations, the test and this text. The finding itself
+comes from the verifier.
 
-**LLM disclosure.** LLM tools helped us write the proof annotations, the reproduction test and the text of this
-report. The finding itself comes from the verifier, and the test was run on `main` 1aa68b0.
-
-**Summary.** `next_request` (`openraft/src/replication/stream_state.rs`) checks that the stream's leader is still
-the accepted one (`leader_changed`) and then, in a separate read, takes `leader_commit` from `committed_rx`. The
-two reads are not synchronized with the core. `committed_rx` is the node's `io_broadcast.committed` for its whole
-lifetime, set with `send_if_greater`, so it holds the latest cluster commit of *any* term this node led. If the
-stream's worker is descheduled between the two reads for as long as two elections take, the request it sends
-carries the old vote and the old term's entries together with a commit the node published as the leader of a later
-term. A follower that has not seen the intermediate terms accepts the request (the votes match), computes its local
-commit as `min(accepted, leader_commit)` in log-id order, where the old term's log id is the smaller one, and
-commits and applies the old term's entry: an entry the cluster has overwritten in between. Two different entries
-are applied at one index.
-
-Reproduced on `main` at 1aa68b0 (2026-10-31), 20 of 20 runs, and on 49488dd5 (2026-10-04), 20 of 20 runs; the
-code involved is the same in v0.10.0-alpha.37.
-
-**Where.** `openraft/src/replication/stream_state.rs`, `next_request` (on `main`):
+**Where.** `openraft/src/replication/stream_state.rs`, `next_request`. The code is from `main` 1aa68b0 and is
+the same in v0.10.0-alpha.37.
 
 ```rust
 let accepted_io: IOId<C> = self.event_watcher.io_accepted_rx.borrow_watched().clone();
@@ -43,14 +35,20 @@ let payload: AppendEntriesRequest<C> = AppendEntriesRequest {
 };
 ```
 
-`close_replication` (`core/raft_core.rs`) drops the senders and joins the old stream's task in a detached task, so
-nothing bounds how long a stream of a stepped-down leader keeps running.
+The two reads are not synchronized with the core. `committed_rx` is the node's `io_broadcast.committed` for the
+whole lifetime of the node, and it is set with `send_if_greater`. `close_replication` (`core/raft_core.rs`) joins
+the old stream's task in a detached task, so nothing bounds how long a stream of a stepped-down leader keeps
+running. On the follower, `update_committed` takes `min(accepted, leader_commit)` in log-id order. The old term's
+log id is the smaller of the two, so the follower commits the old entry.
 
-**Reproduction.** Five voters, A (node 0) the leader at term 1, entries up to 8 applied everywhere. From then on F
-(node 4) receives only AppendEntries carrying vote `(1, 0)`. B, C, D are cut off; A writes X, which takes
-`T1-N0.9`; A's stream to F reads X, passes the leader check and pauses there. A is cut off; B wins term 2 with C, D
-and writes, so index 9 becomes `T2-N1.9` on a quorum; A rejoins, steps down, takes B's log, wins term 3 with B, C, D
-and commits through `T3-N0.13`. F has seen neither term. The stream resumes and sends F:
+**Reproduction.** The test reproduced the failure in 20 of 20 runs on main 1aa68b0, and in 20 of 20 on 49488dd5.
+The scenario:
+- There are five voters. A (node 0) leads at term 1, and entries up to 8 are applied everywhere.
+- From then on, F (node 4) receives only AppendEntries that carry vote `(1, 0)`.
+- B, C and D are cut off. A writes X at `T1-N0.9`. A's stream to F reads X, passes the leader check and pauses.
+- A is cut off. B wins term 2 with C and D, and index 9 becomes `T2-N1.9` on a quorum.
+- A rejoins, takes B's log, wins term 3 and commits through `T3-N0.13`.
+- F has seen neither term 2 nor term 3. The stream resumes:
 
 ```
 AppendEntries: vote=<T1-N0:Q>, prev_log_id=T1-N0.8, leader_commit=T3-N0.13, entries=[T1-N0.9:normal:ClientRequest{client:x, ...}]
@@ -58,23 +56,25 @@ update_committed: leader_committed: by:<T1-N0:Q>, T3-N0.13, my_accepted: (by:<T1
 calculate_local_committed, cluster_committed: by:<T1-N0:Q>, T3-N0.13, accepted: (by:<T1-N0:Q>, T1-N0.9), local_committed: T1-N0.9
 ```
 
-F applies `T1-N0.9` (client `x`); A, the term-3 leader, holds `T2-N1.9` at index 9 and has applied through 13 without
-`x`.
+F applies `T1-N0.9`, client `x`. A, the term-3 leader, holds `T2-N1.9` at index 9 and has applied through 13
+without `x`.
 
-The pause is the only change to the library: `f_o1_hook::window`, called in `next_request` right after the leader
-check, blocks the worker thread while a test has it armed (patch below). It blocks rather than awaits on purpose: a
-descheduled thread is in the middle of one poll, so no cancellation can drop the future there, and an `.await`
-would add a cancellation point the real code does not have. The test drives everything else through the test
-router's RPC hooks. Apply the patch, add the module to `tests/tests/replication/`, register it in `main.rs`, and
-run (the pause is process-global, so one test at a time):
+The pause is the only change to the library. `f_o1_hook::window`, called in `next_request` right after the leader
+check, blocks the worker thread while a test arms it; the patch is below. It blocks rather than awaits, as a
+descheduled thread does. An `.await` there would add a cancellation point that the real code does not have. The
+test router's RPC hooks drive everything else.
+
+To run it:
+1. Apply the patch.
+2. Add the module to `tests/tests/replication/` and register it in `main.rs`.
+3. Run the test. The pause is process-global, so run one test at a time.
 
 ```
 cargo test -p tests --test replication t90_f_o1_stream_commit_from_later_term -- --nocapture --test-threads=1
 ```
 
-`f_o1_stream_commit_from_later_term` asserts the faulty behaviour (F applies X, A does not, the two entries at
-index 9 differ). `f_o1_control_no_pause` runs the same scenario without the pause: the request leaves at term 1
-with the term-1 commit, and F applies only up to 8.
+`f_o1_stream_commit_from_later_term` asserts the faulty behaviour: F applies X, A does not, and the two entries at
+index 9 differ. `f_o1_control_no_pause` runs the same scenario without the pause, and there F applies only up to 8.
 
 <details><summary>Pause hook (patch against main 1aa68b0)</summary>
 
@@ -363,27 +363,38 @@ fn timeout() -> Duration {
 
 </details>
 
-**Impact.** A follower commits and applies an entry that the cluster overwrote: State Machine Safety. The window
-is two adjacent reads with no `.await` between them, so it opens only when the worker thread is descheduled there
-for the duration of two elections (a multi-threaded runtime under load); the test forces it and says nothing about
-how often it happens in production. The same request reaching a node that leads at a term between the two (and
-has not heard of the later one) is worse: its vote check refuses the request, but `update_committed` still raises
-its cluster commit to the carried value, and `min(last, c)` in log-id order is its own last log id, so it commits
-its whole log, entries no quorum holds included (from reading the code; not reproduced).
+**Impact.** A follower commits and applies an entry that the cluster overwrote, which breaks State Machine Safety.
+The window is two adjacent reads with no `.await` between them. It opens only when the worker thread is
+descheduled there for as long as two elections take, as can happen on a multi-threaded runtime under load. The test
+forces the pause and says nothing about how often this happens in production.
 
-**Fix.** Read the commit before the leader check. The core publishes a new leader's accepted io
-(`io_broadcast.accepted`, on the vote and append commands) before any commit of that leader (`ReplicateCommitted`),
-so a commit read before the check that a later leader published makes the check fail, and the request is dropped.
-With the patch below on top of the pause, the paused request carries the commit read before the check, `T1-N0.8`,
-and F applies only up to 8 (`F_O1_FIXED=1` in the test). The other direction, dropping a commit whose leader is
-newer than the stream's vote, also works but needs a comparison the stream does not make today.
+The same request can also reach a node that leads at a term between the two and has not heard of the later one.
+That case is worse. The vote check refuses the request, but `update_committed` still raises the node's cluster
+commit to the carried value. `min(last, c)` in log-id order is then the node's own last log id, so the node
+commits its whole log, including entries that no quorum holds. We found this by reading the code and have not
+reproduced it.
+
+**Fix (verified).** Read the commit before the leader check. The core publishes a new leader's accepted io
+before any commit of that leader, and a watch channel's value only grows. So if the commit read before the check
+was published by a later leader, the accepted io that the check reads is that leader's too. The check then fails
+and the request is dropped. A commit that an earlier leadership of this node published lies within the current
+leader's commit, as it does today.
+
+We made the same change in our Verus port of `next_request` and removed the assumption that had excluded this
+case. The verifier now proves that the commit a request carries is one the leader of the request's vote has
+shared. With the two reads in the current order, it cannot prove this. On main 1aa68b0 with the patch,
+`make verify` passes, with openraft's 672 library tests, and so do the `replication`, `client_api` and `append_entries` suites. With the
+patch on top of the pause, the paused request carries `T1-N0.8`, the commit read before the check, and F applies
+only up to 8.
 
 <details><summary>Patch against main 1aa68b0</summary>
 
 ```diff
+diff --git a/openraft/src/replication/stream_state.rs b/openraft/src/replication/stream_state.rs
+index d445af1b..5bebefe1 100644
 --- a/openraft/src/replication/stream_state.rs
 +++ b/openraft/src/replication/stream_state.rs
-@@ -82,6 +82,9 @@
+@@ -82,6 +82,9 @@ where
              }
          };
  
@@ -393,7 +404,7 @@ newer than the stream's vote, also works but needs a comparison the stream does 
          let accepted_io: IOId<C> = self.event_watcher.io_accepted_rx.borrow_watched().clone();
          if self.replication_context.leader_changed(&accepted_io) {
              return Ok(None);
-@@ -97,7 +100,7 @@
+@@ -95,7 +98,7 @@ where
              // Marking the commit as seen keeps the pending `committed_rx.changed()` from forcing a
              // second, entry-less request that carries this same commit. A commit that advances
              // after this read stays unseen and gets a request of its own.
@@ -401,6 +412,7 @@ newer than the stream's vote, also works but needs a comparison the stream does 
 +            leader_commit,
              entries,
          };
+ 
 ```
 
 </details>

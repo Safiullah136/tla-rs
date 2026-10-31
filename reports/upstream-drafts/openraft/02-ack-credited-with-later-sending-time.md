@@ -1,30 +1,22 @@
 # replication: over a pipelined stream, `drain_acked` credits an acknowledgement with a later request's sending time; a ReadIndex read is answered without any acknowledgement of an RPC sent after it
 
-**How this was found.** This was found while writing the contract of the replication task's acknowledgement for a
-formal verification of openraft's `Engine` with [Verus](https://github.com/verus-lang/verus), a deductive verifier
-for Rust. The verified core records, per follower, the sending time of the acknowledged request as the leader's
-quorum clock; the task that supplies that time (`ReplicationCore`) is outside the verified region, and stating what
-it guarantees meant reading `InflightAppendQueue::drain_acked`, which does not guarantee it. We then wrote the test
-below, which shows the property failing on unmodified `main`.
+With a pipelined `stream_append`, `drain_acked(matching)` pops every queued request whose `last_log_id <=
+matching`, and returns the sending time of the *last* one it popped. One case is an entry-less request queued
+behind the answered one, with a range that ends at the same log id. The stream sends such a request when the
+commit advances without new entries. That request is popped by the earlier request's response, and its later
+sending time is credited to the follower, although the follower has not answered it. A ReadIndex read then
+counts as confirmed by a quorum after it was issued, when no RPC sent after the read has been answered.
 
-**LLM disclosure.** LLM tools helped us write the proof annotations, the reproduction test and the text of this
-report. The finding comes from reading the code against the contract the proof needed, and the test was run on
-`main` 1aa68b0.
+**How this was found.** This was found by formal verification, not by an LLM scan. We are verifying openraft's
+`Engine` with [Verus](https://github.com/verus-lang/verus). The verified core records, per follower, the sending
+time of the acknowledged request as the leader's quorum clock. Its proof needs a contract from the replication
+task that reports that time: each response must be credited with the sending time of a request the follower has
+answered. `drain_acked` does not meet this contract. The test below reproduces the behaviour on main.
+**LLM disclosure:** LLM tools helped us write the proof annotations, the test and this text. The finding comes
+from the verification.
 
-**Summary.** With a pipelined `stream_append` (the gRPC example's; the default `stream_append_sequential` never has
-two requests in flight), a stream pushes every request it sends onto `InflightAppendQueue` and, on each response,
-calls `drain_acked(matching)`. `drain_acked` pops every queued request whose `last_log_id <= matching` and returns
-the sending time of the *last* request it popped. An entry-less request queued behind the answered one, whose
-range ends at the same log id (the request the stream sends when the commit advances with no new entries), is
-popped by the earlier request's response, and its later sending time is credited to the follower
-(`notify_heartbeat_progress` → `update_clock`). The follower has not answered that request. A ReadIndex read
-(`LinearizerOption` with `max_quorum_ack_age = 0`) requires a quorum acknowledgement of an RPC sent after the read
-was issued; the credited time satisfies it although no RPC sent after the read has been answered.
-
-Reproduced on `main` at 1aa68b0 (2026-10-31), 20 of 20 runs, and on 49488dd5 (2026-10-04), 20 of 20 runs; the
-code involved is the same in v0.10.0-alpha.37.
-
-**Where.** `openraft/src/replication/inflight_append_queue.rs`, `drain_acked` (on `main`):
+**Where.** `openraft/src/replication/inflight_append_queue.rs`, `drain_acked`. The code is from `main` 1aa68b0
+and is the same in v0.10.0-alpha.37.
 
 ```rust
 let mut last = None;
@@ -44,32 +36,41 @@ while let Some(first) = q.front() {
 last
 ```
 
-The caller (`replication/mod.rs`, `handle_response_stream`) passes `last` to `notify_heartbeat_progress`, and
-`Leader::update_clock` records it as the follower's acknowledged sending time; `last_quorum_acked_time` is what a
-linearizable read checks.
+The caller (`replication/mod.rs`, `handle_response_stream`) passes `last` to `notify_heartbeat_progress`.
+`Leader::update_clock` records it as the follower's acknowledged sending time. A linearizable read with
+`max_quorum_ack_age = 0` checks `last_quorum_acked_time` against the time the read was issued.
 
-**Reproduction.** Three voters, L (node 0) the leader. L writes `x` at t1: R1 (entry `x`) goes to F1 and F2 over
-pipelined streams. F1's answer is delayed 300 ms, F2's 1.2 s, and every entry-less answer is held (post-hooks on
-the test router). F1's answer commits `x`, and the commit makes L send F2 the entry-less R2 (prev = last = `x`) at
-t2 ≈ t1 + 300 ms, pipelined behind R1. A ReadIndex read (`LinearizerOption::new(Some(Duration::ZERO), false)`, no
-heartbeat, 5 s wait) is issued at tr ≈ t1 + 100 ms. When F2's answer to R1 arrives at t1 + 1.2 s, `drain_acked`
-pops R1 and R2 and returns t2; with the leader's own entry the quorum clock reads t2 > tr, and the read is answered:
+Only pipelined streams are affected, such as the gRPC example's. The default `stream_append_sequential` never has
+two requests in flight.
+
+**Reproduction.** The test reproduced the failure in 20 of 20 runs on main 1aa68b0, and in 20 of 20 on 49488dd5.
+The scenario:
+- There are three voters, and L (node 0) leads.
+- At t1, L writes `x`, and R1 (entry `x`) goes to F1 and F2 over pipelined streams.
+- F1's answer is delayed 300 ms and F2's 1.2 s. Every entry-less answer is held.
+- F1's answer commits `x`. The commit makes L send F2 the entry-less R2 (prev = last = `x`) at t2 ≈ t1 + 300 ms,
+  pipelined behind R1.
+- A ReadIndex read (`LinearizerOption::new(Some(Duration::ZERO), false)`) is issued at tr ≈ t1 + 100 ms.
+- F2's answer to R1 arrives at t1 + 1.2 s. `drain_acked` pops R1 and R2 and returns t2. With the leader's own
+  entry, the quorum clock reads t2 > tr, and the read is answered:
 
 ```
 F-O3 read issued 105 ms after R1; answered after 1112 ms: Ok(ReadLogId { ... }); an RPC sent after the read was answered: false
 ```
 
-The test router needs a pipelined `stream_append` for this (its default is the sequential adapter); the patch
-below adds one with the gRPC example's shape (every request sent as the stream yields it, answers in request
-order). It is test-side only; nothing in the library changes. Apply it, add the module to
-`tests/tests/replication/`, register it in `main.rs`, and run:
+The test router's default is the sequential adapter. The patch below adds a pipelined `stream_append` with the
+gRPC example's shape, and it touches only the tests, not the library.
+
+To run it:
+1. Apply the patch.
+2. Add the module to `tests/tests/replication/` and register it in `main.rs`.
+3. Run the test.
 
 ```
 cargo test -p tests --test replication t90_f_o3_ack_credited_with_later_sending_time -- --nocapture --test-threads=1
 ```
 
-The test asserts the faulty behaviour: the read is answered within the wait while no entry-less answer has been
-returned.
+The test asserts the faulty behaviour: the read is answered while no entry-less answer has been returned.
 
 <details><summary>Pipelined test router (patch against main 1aa68b0, tests only)</summary>
 
@@ -250,67 +251,88 @@ fn timeout() -> Duration {
 
 </details>
 
-**Impact.** A ReadIndex read's guarantee is that a quorum confirmed this leader after the read was issued; here the
-leader concludes it from an answer to an RPC sent before the read. Between the earlier RPC and the read another
-leader may have been elected and committed, so the read can return a stale value. Making the stale value visible
-needs, in addition to the above, a leader change inside the delayed answer; the test shows the contract broken at
-the leader and does not stage that. Only networks that implement a pipelined `stream_append` are affected.
+**Impact.** A ReadIndex read is guaranteed that a quorum confirmed this leader after the read was issued. Here the
+leader concludes it from an answer to an RPC sent before the read. In between, another leader may have been
+elected and may have committed, so the read can return a stale value. The test shows the contract broken at the
+leader. It does not stage the leader change that would make a stale value visible.
 
-**Fix.** The response answers the front request, and only that request's sending time is a time at which the
-follower is known to have heard from this leader. The patch keeps popping every request that `matching` covers (the
-follower holds their entries) but credits only the front request's time, when `matching` reaches into its range.
-One unit test, `test_drain_acked_cumulative_partial`, encoded the old crediting and is adjusted. With the patch, the
-read above waits out its 5 s and fails with `QuorumNotEnough` (got: the leader alone), which is the right answer
-while no RPC sent after it has been acknowledged (`F_O3_FIXED=1` in the test).
+**Fix (verified).** A covered request that ends at the same log id as the previous covered request must not
+replace the credited sending time. The patch adds two lines and one variable to `drain_acked`, and every covered
+request is still removed. The answer to R1 then credits R1's time, not the time of the entry-less R2 queued behind
+it. The cumulative cases in the existing unit tests keep their results. An answer that covers requests ending at
+different log ids still credits the latest of them, and a partial answer still credits the request it reaches
+into. One test changes, `test_drain_acked_same_last_log_id`. It is this issue's situation: two requests end at 10,
+the answer is at 10, and the test expected the later request's time.
+
+We made the same change in our Verus port, where the body of `drain_acked` is now verified against a functional
+specification. Take a stream's queue, with requests in sending order and each range starting where the previous
+one ended, and an answer to the front request. The verifier proves that the credited time is then the front
+request's sending time. Under the `NetStreamAppend` contract of one answer per request, in order, that is the
+answered request. Against the same specification, the verifier rejects the current body. On main 1aa68b0 with the
+patch, `make verify` passes, with openraft's 672 library tests, and so do the `replication`, `client_api` and `append_entries` suites. With
+the patch, the read above waits out its 5 s and fails with `QuorumNotEnough`. This is the right answer while no
+RPC sent after the read has been acknowledged.
 
 <details><summary>Patch against main 1aa68b0</summary>
 
 ```diff
+diff --git a/openraft/src/replication/inflight_append_queue.rs b/openraft/src/replication/inflight_append_queue.rs
+index 33c90a6..83ee3cc 100644
 --- a/openraft/src/replication/inflight_append_queue.rs
 +++ b/openraft/src/replication/inflight_append_queue.rs
-@@ -87,18 +87,24 @@
-             q.as_slices()
+@@ -13,8 +13,8 @@ use crate::type_config::alias::LogIdOf;
+ ///
+ /// When an AppendEntries request is sent, its metadata is pushed to this queue.
+ /// When a response arrives with a matching log id, all requests up to and including
+-/// that log id are drained. The sending time of the last fully or partially acknowledged
+-/// request is returned for RTT calculation.
++/// that log id are drained. The sending time of the request the response answers is
++/// returned for RTT calculation and the leader's quorum-acknowledgement clock.
+ #[derive(Clone)]
+ pub(crate) struct InflightAppendQueue<C>
+ where C: RaftTypeConfig
+@@ -88,9 +88,17 @@ where C: RaftTypeConfig
          );
  
-+        // [F-O3 fix] The response answers the front request, and only that request's sending time is a
-+        // time at which the follower is known to have heard from this leader. A later request whose range
-+        // `matching` also covers is done (the follower holds its entries) and is popped, but it has not
-+        // been answered: crediting its sending time would move the quorum clock to a time the follower
-+        // has not confirmed, and a ReadIndex read issued in between would be answered without a
-+        // quorum acknowledgement of any RPC sent after it.
          let mut last = None;
-+        if let Some(first) = q.front() {
-+            if matching > &first.prev_log_id {
-+                last = Some(first.sending_time);
-+            }
-+        }
++        let mut last_end = None;
          while let Some(first) = q.front() {
              if matching >= &first.last_log_id {
 -                last = Some(first.sending_time)
-+                q.pop_front();
++                // A later request ending at the same log id, such as the entry-less request sent
++                // when the commit advances, is covered by this response but was not answered by
++                // it. Crediting its later sending time would let a ReadIndex read issued between
++                // the two sends be answered without an acknowledgement of any RPC sent after it.
++                if last.is_none() || first.last_log_id > last_end {
++                    last = Some(first.sending_time);
++                    last_end = first.last_log_id.clone();
++                }
              } else {
--                if matching > &first.prev_log_id {
--                    last = Some(first.sending_time);
--                }
-                 break;
-             }
--
--            q.pop_front();
-         }
+                 if matching > &first.prev_log_id {
+                     last = Some(first.sending_time);
+@@ -216,15 +224,16 @@ mod tests {
+         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 10)));
+         q.push(Some(log_id(1, 1, 10)), Some(log_id(1, 1, 20)));
  
-         last
-@@ -197,7 +203,10 @@
-             expected_time
+-        let expected_time = {
++        let first_time = {
+             let mut queue = q.queue.lock().unwrap();
+-            let expected_time = queue[0].sending_time + std::time::Duration::from_secs(1);
+-            queue[1].sending_time = expected_time;
+-            expected_time
++            let later_time = queue[0].sending_time + std::time::Duration::from_secs(1);
++            queue[1].sending_time = later_time;
++            queue[0].sending_time
          };
  
--        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 15))), Some(expected_time));
-+        // [F-O3 fix] the answered request is the first one; the second is partially covered but not answered
-+        let _ = expected_time;
-+        let first_time = q.queue.lock().unwrap()[0].sending_time;
-+        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 15))), Some(first_time));
-         let deque = q.queue.lock().unwrap();
-         assert_eq!(deque.len(), 1);
-         assert_eq!(deque[0].last_log_id, Some(log_id(1, 1, 20)));
+-        // Both requests ending at 10 are removed; the request ending at 20 remains.
+-        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(expected_time));
++        // Both requests ending at 10 are removed; the request ending at 20 remains. The response
++        // answers the first of them: the later one, ending at the same log id, is not credited.
++        assert_eq!(q.drain_acked(&Some(log_id(1, 1, 10))), Some(first_time));
+         assert_eq!(q.queue.lock().unwrap().len(), 1);
+         assert_eq!(q.queue.lock().unwrap()[0].last_log_id, Some(log_id(1, 1, 20)));
+     }
 ```
 
 </details>

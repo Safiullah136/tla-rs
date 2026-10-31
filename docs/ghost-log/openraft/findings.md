@@ -15,7 +15,7 @@ identified and the failing case is described, no witness yet), **witnessed** (a 
 scaffolding; flagged first by the verifier (O4-8, 2026-10-08). **Re-checked on upstream `main` 1aa68b0
 (2026-10-31): 20/20, control and fix as on the pin** (`scripts/bench/openraft/witness/upstream/run_upstream.sh
 f_o1`, the test against main's reworked fixtures; the code of `next_request` is unchanged). Not reported upstream
-(no issue matches, checked 2026-10-31); the issue draft is `reports/upstream-drafts/openraft/01-*.md`. First found while writing the coupling of the
+(no issue matches, checked 2026-10-31); the issue draft is `reports/upstream-drafts/openraft/01-*.md`. **Fix verified** (branch `openraft-fix`, `fixes.md`): with the commit read before the check, finding row 3 is deleted and the verifier proves the commit obligation; with upstream's order it rejects it. First found while writing the coupling of the
 leader's sends (O4-3, `coupling.md` §2.7), by reading the host; since O4-8 the stream's request builder is in the
 verified region and its postcondition (the request's commit is one the leader of the stream's vote published) fails
 at the commit read, which only gives that some vote's leader published it. The builder verifies under finding row 3,
@@ -167,13 +167,13 @@ at t2 ≈ t1 + 300 ms. A ReadIndex read (`LinearizerOption::new(Some(ZERO), fals
 needs a quorum acknowledgement of an RPC sent after tr. When F2's answer to R1 arrives, `drain_acked` pops R1 and R2
 and credits F2 with t2 > tr: the read is answered at ≈ t1 + 1.2 s, while the only RPC sent to F2 after the read, R2,
 is still unanswered (20/20). Control: with `f_o3_fix.patch` (every request `matching` covers is still popped, but
-only the answered front request's sending time is credited; the unit test `test_drain_acked_cumulative_partial`,
-which encoded the old crediting, is adjusted), the read waits out its 5 s and fails with `QuorumNotEnough` (got: the
+a covered request ending at the same log id as the previous covered one does not replace the credited time; the
+unit test `test_drain_acked_same_last_log_id`, which encoded the old crediting, is adjusted), the read waits out its 5 s and fails with `QuorumNotEnough` (got: the
 leader alone), as it should while no RPC sent after it is acknowledged. **Re-checked on upstream `main` 1aa68b0
 (2026-10-31): 20/20, fix as on the pin** (`scripts/bench/openraft/witness/upstream/run_upstream.sh f_o3`; the test
 and the pipelined-router patch against main's reworked fixtures; `drain_acked` is unchanged on main). Not reported
 upstream (no issue matches, checked 2026-10-31; #2160 "order same-time acks by heartbeat round" is adjacent but
-does not touch it); the issue draft is `reports/upstream-drafts/openraft/02-*.md`. What the witness shows is the read contract broken at the leader; the stale value it
+does not touch it); the issue draft is `reports/upstream-drafts/openraft/02-*.md`. **Fix verified** (branch `openraft-fix`, `fixes.md`): the fixed crediting is in the verified region and proved to credit the answered request under the transport's in-order answers; upstream's crediting fails the same contract. The fix was refined on 2026-10-31 from "credit only the front request" to "do not let a covered request ending at the same log id replace the credited time", which keeps upstream's cumulative-answer unit tests and changes only the one that encodes F-O3. What the witness shows is the read contract broken at the leader; the stale value it
 admits needs, in addition, a leader change inside F2's answer delay, which the run does not stage.
 
 Found while preparing the read path's coupling (O4-7, S7). A linearizable read waits until a quorum has

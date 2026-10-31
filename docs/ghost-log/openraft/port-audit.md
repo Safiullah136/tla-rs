@@ -1030,3 +1030,14 @@ postcondition and one proof block; no code changed:
 | lifted `RaftCore::broadcast_heartbeat`: TO4 (`try_leader_handler` is the check, the leader read through a shared borrow), T3 (`progress.iter().filter().filter().map()` as a loop pushing the events), `pub(crate)` (private upstream), the ghost Engine passed to `broadcast` | `core/protocol.rs` | IOMatch for the heartbeat workers (coupling.md §2.14); not in `LIFTS`, so the fork keeps upstream's |
 | contract: `update_matching` requires the acknowledged id held in the shadow log (K row 34 in full); `ack_ok` states it | `replication_handler/mod.rs`, `coupling/commit.rs` | the leader invariant's new clause |
 
+## 18. `openraft-fix` (2026-10-31): the fixes of F-O1 and F-O3
+
+On this branch two sites are no longer upstream's code on purpose (`fixes.md`); every changed line carries
+`[fix, F-Ox]`. The seed tables were not updated, as for the O10 edits: the port files are the source of truth.
+
+| Change | Where | Why |
+|---|---|---|
+| fix: the commit read before the leader check, both reads through `verus_glue::read_commit_then_accepted` (T3: the watch receiver's guard), `leader_commit` taken from that read | lifted `next_request` (`replication/stream_protocol.rs`) | F-O1; upstream patch `f_o1_fix.patch` |
+| contract: `leader_changed` ensures `!r ==> accepted_io.io_vote_parts().0 == self.leader_vote.leader_id`; `IOId::leader_id`, `LogIOId::leader_id` ensure their value | `replication/replication_context.rs`, `raft_state/io_state/{io_id,log_io_id}.rs` | the check's meaning, for the commit obligation |
+| new port files: `InflightAppend` (verbatim, monomorphized, `C::now()` through the glue, `Display` external) and `InflightAppendQueue` (struct `external_body`; `drain_acked` takes the lock and calls the verified `drain_acked_queue`, the fixed body with `while let` as `loop` + `match`, T3; `new`, `push`, `drain_conflicted` upstream's, `external_body`) | `replication/inflight_append.rs`, `replication/inflight_append_queue.rs` | F-O3; upstream patch `f_o3_fix.patch` |
+| fix: a covered request ending at the same log id as the previous covered one does not replace the credited time (`last_end`) | `drain_acked_queue` | F-O3 |

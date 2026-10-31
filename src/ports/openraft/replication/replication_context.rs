@@ -72,7 +72,9 @@ impl ReplicationContext
     /// A replication task is bound to the leader that spawned it. Once local IO is accepted under
     /// a different leader, anything this task still sends would carry a stale vote, so the caller
     /// must stop rather than finish what it started.
-    pub(crate) fn leader_changed(&self, accepted_io: &IOId) -> bool {
+    pub(crate) fn leader_changed(&self, accepted_io: &IOId) -> (r: bool)
+        ensures !r ==> accepted_io.io_vote_parts().0 == self.leader_vote.leader_id,   // [fix, F-O1] the check passed: the accepted io is this leader's
+    {
         let current_leader = accepted_io.leader_id();
         let belonging_leader = self.leader_vote.leader_id();
 

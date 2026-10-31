@@ -5,6 +5,11 @@ Drafts for databendlabs/openraft. Nothing has been posted. Each draft correspond
 adapted to main's test fixtures (`scripts/bench/openraft/witness/upstream/`), and carries that test. The pinned
 copy the proof works against is `49488dd5` (2026-10-04).
 
+Both fixes are verified (branch `openraft-fix`, `docs/ghost-log/openraft/fixes.md`): each patch is the same change
+as the one made in the Verus port, where the verifier proves the property the finding broke and rejects upstream's
+code against the same contract. On `main` 1aa68b0 with both patches, upstream's `make verify` passes and so do the
+`replication`, `client_api` and `append_entries` integration suites.
+
 | File | Finding | Priority |
 |---|---|---|
 | 01-stream-commit-from-later-term.md | F-O1 | high (State Machine Safety: a follower applies an overwritten entry) |

@@ -91,7 +91,9 @@ the gRPC example's shape); F-O4's run has F, a holder of the term-1 child, lead 
 defects. Upstream, checked 2026-10-31: F-O2 was reported by others on 2026-10-17 (#2167) and fixed on 2026-10-30
 (#2236); F-O4 was fixed on 2026-10-20 (#2194, the barrier on `change_membership`); F-O1 and F-O3 are unreported and
 still on `main` 1aa68b0 (both re-witnessed there, 20/20); their issue drafts are in
-`reports/upstream-drafts/openraft/`. Posting them is the user's decision.
+`reports/upstream-drafts/openraft/`. Posting them is the user's decision. **Branch `openraft-fix` (2026-10-31):** both
+fixes made in the port and verified (finding row 3 deleted; the F-O3 crediting proved; negative controls reject
+upstream's code), checked on upstream `main` with upstream's `make verify` (`fixes.md`).
 
 The user asked (2026-10-26) for the openraft proof restructured as the paper's S4 framework states it: every
 code step keeps `Couple` and `IOMatch`, every `Close` certifies one action, the records of one action may be
