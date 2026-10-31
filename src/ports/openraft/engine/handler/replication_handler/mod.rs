@@ -97,6 +97,10 @@ impl<'x> ReplicationHandler<'x>
     /// It is called by the leader when a new membership log is appended to the log store.
     pub(crate) fn append_membership(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, log_id: &LogIdOf, m: &Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>)
         requires leader.wf(),
+            // [contract audit, B row 10] the new entry lies above the effective membership: at a greater index, of a
+            // leader at least its (the caller states it from `mem_ids_in`)
+            (*state.membership_state.effective).log_id matches Some(e) ==> e.index < log_id.index
+                && crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&log_id.leader_id, &e.leader_id)),
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state == old(state).io_state, state.log_ids == old(state).log_ids, leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, *config == *old(config), old(state).wf() ==> state.wf(),
             // [O8-3d] the membership appended: the previous effective one becomes the committed one, the new entry the effective one; the progress rebuilt on it
             state.membership_state.committed == old(state).membership_state.effective,
@@ -123,7 +127,13 @@ impl<'x> ReplicationHandler<'x>
         );
 
         let new_membership = StoredMembershipOf::new_arc(Some(log_id.clone()), m.clone());   // [O3, T3] the argument named for the boundary row
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(10, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*new_membership).log_id, &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater) && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*new_membership).log_id), &<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater)); }   // [O3, B row 10]
+        proof {   // [contract audit, B row 10, proved] the new entry lies above the effective one, by index and in the log-id order
+            broadcast use vstd::laws_cmp::group_laws_cmp;
+            crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
+            crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+            if let Some(e) = (*state.membership_state.effective).log_id { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(*log_id, e); }
+            assert((*new_membership).log_id == Some(*log_id));
+        }
         state
             .membership_state
             .append(new_membership);

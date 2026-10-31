@@ -367,9 +367,31 @@ Negative control: with the pin's unconditional update and without the row, the v
 precondition. Had row 2 not been trusted, the proof would have flagged the bug. We checked this after the fact,
 knowing the bug from upstream.
 
+**Row 10: proved.** The leader's new membership entry must lie above the effective one, by index and in log-id
+order. These are upstream's two `debug_assert!`s in `MembershipState::append`.
+- The index half follows from `mem_ids_in`.
+- The log-id half needs the effective membership's leader to be at most the vote's. That held for a membership
+  in the log (its shadow log term is at most the current one), but not for one from a snapshot or the
+  initialization entry.
+
+`id_in` is strengthened:
+- a snapshot's membership id is at most the purged id in log-id order;
+- the index-0 entry is of term 0.
+
+The purge and the install keep the strengthened clause (`lemma_id_in_purge`: below the new purged id means at
+most it, one log). K row 47 gains "the snapshot's membership id is at most its last id, of term 0 at index 0":
+the state machine's applied membership.
+
+The chain:
+- `lemma_eff_below_vote` derives `eff_below_vote` from `mem_ids_in`, in the leader-id order (no universe needed);
+- `leader_append_entries` requires it for a membership payload;
+- `append_membership` requires the entry above the effective id, which proves the row.
+
+Whole crate 7,213 verified, 0 errors, 0 trigger notes (verus-1018).
+
 **Status of the 27 O3 rows (2026-10-31):**
-- **Proved:** 2 (with the ported fix), 6, 7, 12, 19, 20, 21.
+- **Proved:** 2 (with the ported fix), 6, 7, 10, 12, 19, 20, 21.
 - **Gone:** row 1 (F-O5's fix removed the assertion it served).
 - **Known false:** row 9 is finding row 5.
-- **Still trusted:** 3, 4, 5, 8, 10, 11, 13–18, 22–27.
+- **Still trusted:** 3, 4, 5, 8, 11, 13–18, 22–27.
 

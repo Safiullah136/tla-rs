@@ -479,6 +479,12 @@ impl CoreProtocol
         };
 
         let entry_count = payloads.len() as u64;
+        proof {   // [contract audit, B row 10] a membership payload: the effective membership lies below this leader's next id
+            if crate::ports::openraft::coupling::member::batch_mem(ps) is Some {
+                reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+                crate::ports::openraft::coupling::member::lemma_eff_below_vote(pre.state);
+            }
+        }
         let log_ids = match LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads) {   // [O4, T3] `?` written out: the early return carries a proof
             Some(x) => x,
             None => {

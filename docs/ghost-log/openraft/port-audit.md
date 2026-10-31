@@ -551,7 +551,7 @@ because its proof needs the log view or a construct Verus cannot follow here).
 | 7 | B | `FollowingHandler::install_full_snapshot` | the snapshot's id is at least the apply and snapshot cursors (proved in O4-5, 2026-10-08, from the entry's conditional cursor row: the snapshot is above the commit there) |
 | 8 | B | `FollowingHandler::install_full_snapshot` | a snapshot membership with the committed id is the committed membership |
 | 9 | B | `ReplicationHandler::append_membership` | it is called by the leader (`server_state == Leader`, `is_leader`). **False** (2026-10-31): a leader the membership in force no longer contains reaches it (upstream #2169); now finding row 5 (`coupling.md` §10) |
-| 10 | B | `ReplicationHandler::append_membership` | the leader's new membership entry lies above the effective one |
+| 10 | B | `ReplicationHandler::append_membership` | the leader's new membership entry lies above the effective one. **Proved** (2026-10-31): `append_membership` requires the effective id below the entry (index, leader order); `leader_append_entries` requires `eff_below_vote`; the carrier proves it from `mem_ids_in` (`lemma_eff_below_vote`) |
 | 11 | S | `update_matching`, `update_conflicting` sites | the progress updater keeps the entry's id (the updater is a returned `&mut` handle, §10.1) |
 | 12 | B | `ReplicationHandler::try_commit_quorum_accepted` | the quorum-accepted id obeys the commit rule (`commit_ok`). **Proved** (2026-10-31, `fcommit::lemma_commit_ok_here` from `lemma_commit_guard`'s new ensures and `mem_ids_in`) |
 | 13 | K | `ReplicationHandler::rebuild_replication_streams` | every progress target is a node of the effective membership |

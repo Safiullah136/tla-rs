@@ -91,6 +91,62 @@ pub proof fn lemma_purge_index(st: RaftState, i: int)
     }
 }
 
+/// [contract audit, B row 10] A purge (or an install that keeps the log above the snapshot) keeps `id_in`: an id at
+/// or above the new purged id stays held; one below it is at most it in the log-id order (one log: the leaders do not
+/// decrease), directly or through the old purged id.
+pub proof fn lemma_id_in_purge(st: RaftState, l1: LogIdList<CommittedLeaderIdOf>, u: LogIdOf, x: LogIdOf)
+    requires
+        st.log_ids.wf(),
+        st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        crate::ports::openraft::coupling::member::id_in(st.log_ids, x),
+        purged_by(st.log_ids, l1, u),
+    ensures crate::ports::openraft::coupling::member::id_in(l1, x),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
+    crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
+    let l0 = st.log_ids;
+    let us = st.universe();
+    let g = st.gs.log_g@;
+    lemma_at_view_beyond(l0);
+    // the held id at the new purged index, well formed
+    if u.index >= 1 {
+        lemma_at_view_holds(l0, u.index as int);
+        assert(g[u.index - 1].term == enc(us, u.leader_id.term, u.leader_id.node_id));
+    } else {
+        assert(log_id_wf(us, l0.at_view(0)));
+    }
+    crate::ports::openraft::shims::verus_glue::lemma_log_id_order(x, u);
+    if x.index == 0 && x.leader_id.term == 0 {
+    } else if l0.at_view(x.index as int) == Some(x) {
+        if (x.index as int) < (u.index as int) {
+            if x.index >= 1 {
+                lemma_at_view_holds(l0, x.index as int);
+                assert(g[x.index - 1].term == enc(us, x.leader_id.term, x.leader_id.node_id));
+            } else {
+                assert(log_id_wf(us, l0.at_view(0)));
+            }
+            lemma_leader_below(st, u, x);
+            crate::ports::openraft::coupling::follow::lemma_lid_gt(us, u, x);
+        }
+    } else {
+        // at most the old purged id, which is held and below the new one
+        let p0 = l0.purged.unwrap();
+        assert(l0.at_view(p0.index as int) == Some(p0));
+        if p0.index >= 1 {
+            lemma_at_view_holds(l0, p0.index as int);
+            assert(g[p0.index - 1].term == enc(us, p0.leader_id.term, p0.leader_id.node_id));
+        } else {
+            assert(log_id_wf(us, l0.at_view(0)));
+        }
+        lemma_leader_below(st, u, p0);
+        crate::ports::openraft::coupling::follow::lemma_lid_gt(us, u, p0);
+        crate::ports::openraft::shims::verus_glue::lemma_log_id_order(x, p0);
+        crate::ports::openraft::shims::verus_glue::lemma_log_id_order(p0, u);
+    }
+}
+
 /// A held id's leader is at most the target's when it lies below the target: the shadow log's terms do not decrease,
 /// and they are the held ids' leaders.
 pub proof fn lemma_leader_below(st: RaftState, u: LogIdOf, x: LogIdOf)
@@ -238,6 +294,10 @@ impl Engine {
         let l0 = st.log_ids;
         let l1 = st1.log_ids;
         assert(st1 == with_ids(st, l1));
+        // [contract audit] the memberships' log ids: kept, or below the new purged id and at most it
+        if let Some(x) = (*st.membership_state.effective).log_id { lemma_id_in_purge(st, l1, u, x); }
+        if let Some(x) = (*st.membership_state.committed).log_id { lemma_id_in_purge(st, l1, u, x); }
+        assert(st1.mem_ids_in());
         lemma_at_view_beyond(l0);
         lemma_at_view_beyond(l1);
         lemma_at_view_last(l0);

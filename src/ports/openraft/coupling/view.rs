@@ -1730,7 +1730,7 @@ impl Engine {
             // [O8-3] the initialization entry's membership is the effective one, the initial configuration
             post.state.membership_state.committed == pre.state.membership_state.effective,
             (*pre.state.membership_state.effective).log_id is None,
-            (*post.state.membership_state.effective).log_id matches Some(l) && l.index == 0,
+            (*post.state.membership_state.effective).log_id matches Some(l) && l.index == 0 && l.leader_id.term == 0,   // [contract audit] at term 0
             crate::ports::openraft::coupling::member::mem_wf(pre.state.universe(), (*post.state.membership_state.effective).membership),
             crate::ports::openraft::coupling::member::mem_view(pre.state.universe(), (*post.state.membership_state.effective).membership) == (pre.state.gc().init_config, Set::<int>::empty()),
         ensures

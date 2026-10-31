@@ -48,23 +48,24 @@ pub open spec fn mem_wf(u: Set<u64>, m: MembershipOf) -> bool {
     &&& forall|i: int| #![trigger m.configs[i]] 0 <= i < m.configs.len() ==> m.configs[i]@.subset_of(u) && m.configs[i]@.len() >= 1   // [O8-3d] a quorum is defined (`ensure_quorum_defined`)
 }
 
-/// [contract audit, B rows 12 and 21] `x` is the list's log id at its index, or at most the purged index (a
-/// snapshot's), or at index 0 (the initialization entry, which no commit compares with).
+/// [contract audit, B rows 10, 12 and 21] `x` is the list's log id at its index; or at most the purged id, in the
+/// log-id order (a snapshot's); or at index 0, of term 0 (the initialization entry).
 pub open spec fn id_in(l: crate::ports::openraft::engine::LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>, x: crate::ports::openraft::type_config::alias::LogIdOf) -> bool {
-    ||| x.index == 0
+    ||| x.index == 0 && x.leader_id.term == 0
     ||| l.at_view(x.index as int) == Some(x)
-    ||| (l.purged matches Some(p) && x.index <= p.index)
+    ||| (l.purged matches Some(p) && x.index <= p.index
+            && <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&x, &p) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal))
 }
 
 /// [contract audit] A list that keeps the held indices at their leaders, and the purged id, keeps `id_in`.
 pub proof fn lemma_id_in_kept(a: crate::ports::openraft::engine::LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>, b: crate::ports::openraft::engine::LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>, x: crate::ports::openraft::type_config::alias::LogIdOf)
     requires
         a.wf(), b.wf(), id_in(a, x),
-        b.keeps_leaders(a), b.purged == a.purged,
+        b.keeps_leaders(a), b.purged == a.purged, b.at_view(0) == a.at_view(0),
     ensures id_in(b, x),
 {
     reveal(crate::ports::openraft::engine::LogIdList::wf);
-    if x.index >= 1 && a.at_view(x.index as int) == Some(x) && !(a.purged matches Some(p) && x.index <= p.index) {
+    if x.index >= 1 && a.at_view(x.index as int) == Some(x) {
         crate::ports::openraft::coupling::view::lemma_at_view_holds(a, x.index as int);
         crate::ports::openraft::coupling::view::lemma_at_view_holds(b, x.index as int);
         assert(b.holds_index(x.index as int) && b.leader_at(x.index as int) == a.leader_at(x.index as int));
@@ -77,7 +78,7 @@ pub proof fn lemma_id_in_kept(a: crate::ports::openraft::engine::LogIdList<crate
 pub proof fn lemma_append_mem_ids(a: RaftState, b: RaftState, leader: crate::ports::openraft::type_config::alias::CommittedLeaderIdOf, appended: bool)
     requires
         a.mem_ids_in(), a.log_ids.wf(), b.log_ids.wf(),
-        b.log_ids.keeps_leaders(a.log_ids), b.log_ids.purged == a.log_ids.purged,
+        b.log_ids.keeps_leaders(a.log_ids), b.log_ids.purged == a.log_ids.purged, b.log_ids.at_view(0) == a.log_ids.at_view(0),
         b.log_ids.new_range_at(a.log_ids.last_index_view(), b.log_ids.last_index_view(), leader),
         !appended ==> b.membership_state == a.membership_state,
         appended ==> b.membership_state.committed == a.membership_state.effective,
@@ -97,6 +98,64 @@ pub proof fn lemma_append_mem_ids(a: RaftState, b: RaftState, leader: crate::por
         assert(lb.leader_at(x.index as int) == leader);
         assert(lb.holds_index(x.index as int));
         crate::ports::openraft::coupling::view::lemma_at_view_holds(lb, x.index as int);
+    }
+}
+
+/// [contract audit, B row 10] What a leader's membership append needs of the effective membership: a log, a vote of a
+/// node of the universe above term 0, and the effective membership's id at or below the last log id, well formed,
+/// of a leader at most the vote's.
+pub open spec fn eff_below_vote(st: RaftState) -> bool {
+    let w = st.vote.data.leader_id;
+    &&& w.term > 0
+    &&& st.log_ids.last_spec() is Some
+    &&& (*st.membership_state.effective).log_id matches Some(e) ==> (e.index as int) <= st.log_ids.last_index_view()
+            && crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&w, &e.leader_id))
+}
+
+/// [contract audit, B row 10] `mem_ids_in` gives a leader's membership append what it needs: the effective
+/// membership's id is held (its shadow log term at most the current one), at most the held purged id, or the
+/// initialization entry's.
+pub proof fn lemma_eff_below_vote(st: RaftState)
+    requires
+        st.mem_ids_in(), st.log_ids.wf(), st.log_ids_agree(), st.log_mono(), st.gate_log(),
+        st.universe().finite(), st.universe().contains(st.vote.data.leader_id.node_id), st.vote.data.leader_id.term > 0,
+        st.log_ids.last_spec() is Some,
+        st.term_view() == crate::ports::openraft::coupling::rank::enc(st.universe(), st.vote.data.leader_id.term, st.vote.data.leader_id.node_id),
+    ensures eff_below_vote(st),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
+    crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+    let u = st.universe();
+    let l = st.log_ids;
+    let g = st.gs.log_g@;
+    let w = st.vote.data.leader_id;
+    crate::ports::openraft::coupling::view::lemma_at_view_beyond(l);
+    crate::ports::openraft::coupling::view::lemma_at_view_last(l);
+    if let Some(e) = (*st.membership_state.effective).log_id {
+        if e.index == 0 && e.leader_id.term == 0 {
+        } else if l.at_view(e.index as int) == Some(e) && e.index >= 1 {
+            // held: its shadow log term is at most the current one
+            crate::ports::openraft::coupling::view::lemma_at_view_holds(l, e.index as int);
+            assert(g[e.index - 1].term == crate::ports::openraft::coupling::rank::enc(u, e.leader_id.term, e.leader_id.node_id));
+            crate::ports::openraft::coupling::rank::lemma_enc_order(u, e.leader_id.term, e.leader_id.node_id, w.term, w.node_id);
+        } else if l.at_view(e.index as int) == Some(e) {
+            assert(crate::ports::openraft::coupling::view::log_id_wf(u, l.at_view(0)));
+        } else {
+            // at most the purged id, which is held at a leader at most the vote's
+            let p = l.purged.unwrap();
+            assert(l.at_view(p.index as int) == Some(p));
+            crate::ports::openraft::shims::verus_glue::lemma_log_id_order(e, p);
+            if p.index >= 1 {
+                crate::ports::openraft::coupling::view::lemma_at_view_holds(l, p.index as int);
+                assert(g[p.index - 1].term == crate::ports::openraft::coupling::rank::enc(u, p.leader_id.term, p.leader_id.node_id));
+                crate::ports::openraft::coupling::rank::lemma_enc_order(u, p.leader_id.term, p.leader_id.node_id, w.term, w.node_id);
+            } else {
+                assert(crate::ports::openraft::coupling::view::log_id_wf(u, l.at_view(0)));
+            }
+            crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(w, p.leader_id, e.leader_id);
+        }
     }
 }
 

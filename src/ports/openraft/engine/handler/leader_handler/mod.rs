@@ -99,7 +99,10 @@ impl<'x> LeaderHandler<'x>
             <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) as int + payloads.len() as int <= u64::MAX as int,   // [K row] the appended batch fits below u64::MAX
             // [O8-3d] a membership payload comes after `ensure_committed`: the effective membership is the committed one (the parent is known committed)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*state.membership_state.effective).log_id == (*state.membership_state.committed).log_id,
-            crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(*state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(*state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])), 
+            // [contract audit, B row 10] with a membership payload: the effective membership lies at or below the last
+            // log id, of a leader at most this one's (`mem_ids_in`; the caller states it)
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> crate::ports::openraft::coupling::member::eff_below_vote(*state),  // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
@@ -191,6 +194,12 @@ impl<'x> LeaderHandler<'x>
             proof {   // [O8-3d] the proposal's guards (S9 `LProposeConfChange`): the membership names nodes of the universe with non-empty configurations (row 55: K1, `ensure_quorum_defined`); its quorums meet the active configuration's (row 56: `bridge_to`); F-O4's clause is the caller's (`write_entries`)
                 crate::ports::openraft::shims::verus_glue::boundary_row(55, crate::ports::openraft::coupling::member::mem_wf(state.universe(), m));
                 crate::ports::openraft::shims::verus_glue::boundary_row(56, crate::protocol::RaftOR::raft::quorums_meet(crate::ports::openraft::coupling::member::mem_view(state.universe(), m).0, crate::ports::openraft::coupling::member::mem_view(state.universe(), m).1, state.active_conf().0, state.active_conf().1));
+            }
+            proof {   // [contract audit, B row 10] the entry is past the old last log id, at this leader's id
+                assert(log_id == (crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: log_id.index }));
+                assert(log_ids.committed_leader_id == state.vote.data.leader_id);
+                assert(log_ids.first as int == old(state).log_ids.last_index_view() + 1);
+                assert(log_id.index >= log_ids.first);
             }
             ReplicationHandler::append_membership(config, leader, state, output, &log_id, &m);
             proof {   // [O8-3d] the entry appended is the batch's membership payload's, at its position; the guards, on the effective membership
