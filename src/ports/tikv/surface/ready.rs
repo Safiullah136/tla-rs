@@ -849,6 +849,7 @@ pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn
     // [T4d-4b] an async request (its secondaries listed) is not a one-phase transaction's (the client contract, as
     // `prewrite_static`'s)
     &&& c.secondary_keys is Some ==> !cfg.one_pc.contains(c.start_ts.0 as int)
+    &&& !c.try_one_pc // [T4d-5b] the hosts run no one-phase request until T4d-5e
     &&& crate::ports::tikv::surface::segments::pp_premises(cfg, i, pp_muts(c), c.start_ts, c.primary@, c.lock_ttl, c.min_commit_ts, c.for_update_ts)
     &&& forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>, v: MvccView| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && crate::ports::tikv::surface::views::view_ok(v) ==>
         #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v, noop_facts())

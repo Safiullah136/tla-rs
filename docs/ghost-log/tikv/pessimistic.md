@@ -267,7 +267,12 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
     T4d-4b both hosts' effects (`lemma_pa_effect`, port-audit §4.117).
   - T4d-5 one-phase: the pending lock with the pessimistic flag (`put_locks_for_1pc(.., has_pessimistic_lock)`),
     `handle_1pc_locks` deleting the converted lock, `fallback_1pc_locks` (`is_new_lock = !flag`); the one-phase history
-    over the virtual view with `PrewritePessimisticAsync` per converted key.
+    over the virtual view with `PrewritePessimisticAsync` per converted key. Split (2026-10-31): T4d-5a the action, T4d-5b
+    the command (done: port-audit §4.118); T4d-5c the one-phase history (`onepc.rs`'s analog: per pending key the async
+    record over the virtual view — the converted key's pessimistic lock replaced, the amended key's acquired first —
+    `DecideAsync` at the store, `ResolveCommit` per key; the physical batch is the records plus the converted keys'
+    `Delete`); T4d-5d the fallback's history (`onepc_fb.rs`'s analog: the pending locks as two-phase pessimistic
+    records); T4d-5e the hosts and the driver.
   - T4d-6 harness scenarios; gate. Then the in-memory pessimistic locks (§5.6).
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
   acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the

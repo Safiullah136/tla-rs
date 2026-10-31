@@ -2490,3 +2490,31 @@ transaction's async-commit request:
 Verification: pess_async + ready 47/0, effects 9/0, scheduler 110/0; the two module groups 627/0 and 901/0, no trigger
 notes; the audit surface matches its index (861 items, 61 entry points, 33 host-trait methods); the trusted manifest 329
 items; the harness trace 604 lines (the first 603 unchanged, AS added).
+
+### 4.118 [T4d-5a, T4d-5b] A pessimistic transaction's one-phase prewrite: the action and the command (2026-10-31)
+
+Port code unchanged; the contracts admit a pessimistic transaction's one-phase request (`try_one_pc`), the hosts not yet
+(`pp_ready` and `drive_prewrite_pess` ask `!try_one_pc` until T4d-5e).
+
+- The action (T4d-5a, `actions/prewrite.rs`): `prewrite_gate`'s pessimistic arm admits `CommitKind::OnePc`; `write_lock`
+  states the pessimistic one-phase lock — pending (`put_locks_for_1pc`) with the computed minimum above the request's
+  `for_update_ts`, at the conversion's `for_update_ts`, flagged exactly when it converts the transaction's pessimistic lock
+  (`lock_status.has_pessimistic_lock()`), its guard pushed with it published, the long value in the batch; or the
+  fallback's two-phase record (`lock_batch_p`). New specs: `lock_shape_1pc_p`, `pending_1pc_p`, `prewrite_step_pess_1pc`
+  (the step: a duplicate as `prewrite_step_pess`'s; otherwise the pending lock, the conversion's or the amend's); the
+  two-phase pessimistic clause of `write_lock` now names `CommitKind::TwoPc`, the optimistic one-phase clause the
+  optimistic kind.
+- The command (T4d-5b, `commands/prewrite.rs`): `kind_ok`'s pessimistic arm admits `try_one_pc`; the loop's one-phase chain
+  by the kind (`prewrite_step_1pc_k`, `prewrite_chain_1pc_k_to`; `lemma_chain_1pc_k_none` gives the optimistic
+  `prewrite_chain_1pc_to` back), `prewrite_chain_1pc_pess` at the end; the pending locks well formed without the "no flag"
+  clause (`pend_wf_p`; `pend_wf` for the optimistic kind). `handle_1pc_locks` verified for flagged locks too (the dead
+  branch of 1PC-2 is live): each pending lock's commit record, a flagged lock's `Delete` right after it, released
+  (`records_of_pending_p`, positions `pend_pos` / `rm_count`; `lemma_records_p_plain` gives `records_of_pending` without a
+  flag); `fallback_1pc_locks` and `one_pc_commit` take `pend_wf_p`. The certificate (`prewriter_cert`): a pessimistic
+  one-phase disjunct (the chain, the records with the deletions at the maximum, the reply's commit timestamp, the status,
+  the guards; after a fallback the chain's last state); the optimistic one-phase disjunct names the optimistic kind, the
+  pessimistic two-phase one `!try_one_pc`.
+Verification: actions/prewrite 21/0, commands/prewrite 58/0 (`Prewriter::prewrite` and `handle_1pc_locks` re-run alone after
+two fixes: a bound proved inside an `assert .. by` does not escape it; the loop's chain clause split into its conjuncts);
+the two module groups 635/0 and 909/0, no trigger notes; the audit surface matches its index (872 items, 61 entry points, 33
+host-trait methods); the trusted manifest unchanged (329 items); the harness trace unchanged (604 lines).
