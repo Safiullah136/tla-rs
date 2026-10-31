@@ -2310,3 +2310,35 @@ the engine's own (`Engine::id`, `si` in the proofs), any of `0..n-1`:
   sub-assertion); `drive_async_run` takes an rlimit of 30.
 Verification: the two module groups 623/0 and 855/0; the audit surface matches its index (840 items); the harness
 trace unchanged (594 lines).
+
+### 4.110 [MS-3] The other stores' steps (2026-10-31)
+
+Port code unchanged. Until now the other stores' logs (`Engine::others`) were fixed for the engine's lifetime: the
+run grew by this store's steps and the environment's. A step of another store now extends the run too:
+
+- `Engine::other_step(j, label)` (a host-trait method, the 32nd): store `j` (not this one) took the action of
+  `label`; the other stores' logs gain its segment (`others_after`: store `j`'s slot, `others_slot`), the schedule its
+  position (`idx_pos`, the inverse of `pos_idx`); this store's history, view and environment are untouched. Its
+  premise `other_step_ok`: a supported action other than `GcFence` whose local guard holds of store `j`'s projection,
+  with its evidence at the composed state — what store `j`'s own verified instance establishes of each of its steps
+  (`lemma_store_segment` there), relayed by the trusted host (raftstore, the cluster).
+- `lemma_other_segment`: the run stays composed (`lemma_extend` at index `j`); store `j`'s projection is the action's
+  local effect, every other log as it was.
+- `evidence_grows` / `others_grow`: another store's step grows its evidence — the commit authority and the decisions
+  keep their values, the abort authority and the fences only gain (`lemma_other_evidence`: an `ObserveStatus` over a
+  recorded authority re-records the commit, `authority_sound`; a `DecideAsync` is of a pending transaction,
+  `store_ok`; no fence is collected). `lemma_evidence_kept_others`: every cross-store evidence predicate (`prim_*`,
+  `commit_evidence_at`, `fenced_any`) of a known transaction is kept (`others_grow` carries `tcfg_ok`: a known
+  transaction's primary store is in range; an unknown one's index could fall outside `others`, where the two
+  sequences need not agree).
+- The readiness: `lemma_stable_others` / `lemma_ready_others` (`ready.rs`), per kind, the resolve per lock; the
+  transactions known from the stable part (`lemma_stable_of_ready` for the ready form). No new host premise.
+- The drivers: `drive_other_step`. The concurrent host: `CHost::env_other_step` under the engine's lock, the store's
+  half through `ghost_store_other` (`lemma_store_ok_other`: every live and arrived command's stable readiness kept).
+- The harness: `MemEngine` carries its index (`sid`, `new_store`); `other_step` notes the relay. Scenario AQ: a
+  transaction with its primary on store 0 and a secondary on store 1; the primary's commit on store 0, the relay to
+  store 1, the secondary's commit there.
+Verification: the two module groups 626/0 and 866/0; the audit surface matches its index (847 items, 60 entry points,
+32 host-trait methods); the trusted manifest unchanged (327 items); the harness trace 595 lines (the first 594
+unchanged, AQ added: both keys committed at 10950, store 1's lock names qa as its primary, the relay before the
+secondary's commit).

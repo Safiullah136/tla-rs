@@ -167,6 +167,7 @@ mod mem_engine {
         pub log: Ghost<Seq<Entry>>,
         pub env: Ghost<Seq<Entry>>,
         pub others: Ghost<Seq<Seq<Entry>>>, // [MS-1] the other stores' logs
+        pub sid: u64, // [MS-3] the store's index
         pub sched: Ghost<Seq<int>>,
         pub trace: Vec<String>,
         /// [T2] the authority of the token map (the test double holds it beside the applied state; a new one per epoch)
@@ -175,9 +176,12 @@ mod mem_engine {
 
     impl MemEngine {
         #[verifier::external_body]
-        pub fn new() -> Self {
+        pub fn new() -> Self { Self::new_store(0) }
+        /// [MS-3] store `sid` of the cluster
+        #[verifier::external_body]
+        pub fn new_store(sid: u64) -> Self {
             MemEngine { lock: BTreeMap::new(), write: BTreeMap::new(), default: BTreeMap::new(),
-                cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), others: Ghost::assume_new(), sched: Ghost::assume_new(), trace: Vec::new(),
+                cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), others: Ghost::assume_new(), sid, sched: Ghost::assume_new(), trace: Vec::new(),
                 auth: Tracked::assume_new() }
         }
         #[verifier::external_body]
@@ -201,7 +205,7 @@ mod mem_engine {
     impl Engine for MemEngine {
         type Snap = MemSnap;
         open spec fn cfg(&self) -> TCfg { self.cfg@ }
-        open spec fn id(&self) -> int { 0 }
+        open spec fn id(&self) -> int { self.sid as int }
         open spec fn log(&self) -> Seq<Entry> { self.log@ }
         open spec fn view(&self) -> MvccView { MvccView { lock: cf_view(self.lock), write: cf_view(self.write), default: cf_view(self.default) } }
         open spec fn env(&self) -> Seq<Entry> { self.env@ }
@@ -264,6 +268,8 @@ mod mem_engine {
         fn issue_commit(&mut self, t: Ghost<int>, ts: Ghost<int>) { self.note("issue_commit".to_string()); self.env = Ghost::assume_new(); self.sched = Ghost::assume_new(); }
         #[verifier::external_body]
         fn decide_async(&mut self, t: Ghost<int>, ts: Ghost<int>) { self.note("decide_async".to_string()); self.log = Ghost::assume_new(); self.sched = Ghost::assume_new(); } // [T3b-4 step 2]
+        #[verifier::external_body]
+        fn other_step(&mut self, j: Ghost<int>, label: Ghost<crate::protocol::TiKV::ghost_log::TLabel>) { self.note("other_step".to_string()); self.others = Ghost::assume_new(); self.sched = Ghost::assume_new(); } // [MS-3]
     }
 
     impl MemEngine {
@@ -301,7 +307,7 @@ mod scenarios {
     use crate::ports::tikv::surface::drivers::{drive_run, drive_async_run, drive_commit_commit, drive_read_after_effect, drive_duplicate_in_flight, drive_latch_parked, drive_commit_commit_latched,
         drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read,
         drive_prewrite_1pc};
-    use crate::ports::tikv::surface::drivers::{drive_acquire, drive_prewrite_pess, drive_pess_rollback, drive_issue_commit}; // [T4c-H4]
+    use crate::ports::tikv::surface::drivers::{drive_acquire, drive_prewrite_pess, drive_pess_rollback, drive_issue_commit, drive_other_step}; // [T4c-H4]
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -1321,6 +1327,32 @@ mod scenarios {
             let no_value = reads.iter().all(|r| match r { Ok(v) => v.is_none(), Err(_) => true });
             h.release_write(cell);
             e.note(format!("AP pessimistic prewrites through the concurrent host: {} of {} pessimistic records converted with the request's minimum; no read returned a value -> {}", converted, 2 * n_txn, no_value));
+        }
+        // AQ. [MS-3] two stores: t=10900's primary qa on store 0, its secondary qb on store 1. The primary's commit runs on
+        //     store 0; the cluster relays store 0's step to store 1 (`drive_other_step`: store 1's copy of store 0's log
+        //     gains the commit and its authority, the secondary's evidence); then the secondary's commit runs on store 1.
+        //     Recorded: each store's commit record of its key, and the events store 1 saw.
+        {
+            let mut e0 = MemEngine::new_store(0);
+            let mut e1 = MemEngine::new_store(1);
+            prewrite_direct(&mut e0, &["qa"], 10900);
+            let mut p1 = prewrite_cmd(&["qb"], 10900);
+            p1.primary = b"qa".to_vec();
+            let mut sp = Statistics::default();
+            let snap = e1.snapshot();
+            match <Prewrite as WriteCommand<_, MockLockManager>>::process_write(p1, snap, ctx(&lm, &mut sp, &cache)) {
+                Ok(w) => { e1.note(format!("prewrite qb (primary qa) @10900 ok rows={}", w.rows)); e1.write(w.to_be_write, Ghost::assume_new(), Ghost::assume_new()); },
+                Err(err) => e1.note(format!("prewrite qb (primary qa) @10900 err {}", err)),
+            }
+            let mut s1 = Statistics::default();
+            let r = drive_read_after_effect(&mut e0, commit_cmd(&["qa"], 10900, 10950), ctx(&lm, &mut s1, &cache), &shared_cm(), key("qa"), TimeStamp::new(10960));
+            report("AQ store 0: commit qa@10900->10950 then read qa@10960", &mut e0, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            drive_other_step(&mut e1, Ghost::assume_new(), Ghost::assume_new());
+            let mut s2 = Statistics::default();
+            let r = drive_read_after_effect(&mut e1, commit_cmd(&["qb"], 10900, 10950), ctx(&lm, &mut s2, &cache), &shared_cm(), key("qb"), TimeStamp::new(10960));
+            report("AQ store 1: commit qb@10900->10950 then read qb@10960", &mut e1, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            e.note(format!("AQ two stores: store 0 qa commits {}, store 1 qb commits {}; store 0 saw [{}]; store 1 saw [{}]",
+                commit_ts_note(&e0, "qa"), commit_ts_note(&e1, "qb"), e0.trace.join(" | "), e1.trace.join(" | ")));
         }
 
         e.trace

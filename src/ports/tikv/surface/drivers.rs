@@ -1704,6 +1704,26 @@ pub fn drive_issue_commit<E: Engine>(e: &mut E, Ghost(t): Ghost<int>, Ghost(ts):
     }
 }
 
+/// [MS-3] Another store's step, relayed: the run stays composed (`lemma_other_segment`); this store's history and view
+/// are untouched.
+pub fn drive_other_step<E: Engine>(e: &mut E, Ghost(j): Ghost<int>, Ghost(label): Ghost<crate::protocol::TiKV::ghost_log::TLabel>)
+    requires
+        run_ok(old(e)),
+        crate::ports::tikv::surface::compose_bridge::other_step_ok(old(e).cfg(), old(e).id(), old(e).log(), old(e).env(), old(e).others(), old(e).sched(), j, label),
+    ensures
+        run_ok(e), e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.log() == old(e).log(), e.view() == old(e).view(), e.env() == old(e).env(),
+        e.others() == crate::ports::tikv::surface::compose_bridge::others_after(old(e).cfg(), old(e).id(), old(e).others(), j, label),
+{
+    let ghost cfg = e.cfg();
+    let ghost si = e.id();
+    let ghost h0 = e.log();
+    let ghost env0 = e.env();
+    let ghost oth = e.others();
+    let ghost sch0 = e.sched();
+    e.other_step(Ghost(j), Ghost(label));
+    proof { crate::ports::tikv::surface::compose_bridge::lemma_other_segment(cfg, si, h0, env0, oth, sch0, j, label); }
+}
+
 /// [T4c-H3g] A pessimistic transaction's two-phase prewrite runs on the store: its gate and the fold's premises of the
 /// prewriter it becomes (`matches_p`); a key locked by another transaction leaves the batch empty; otherwise its chain is
 /// folded into the history mutation by mutation (the conversion's or the amend's segments).

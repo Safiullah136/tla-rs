@@ -860,6 +860,59 @@ pub proof fn lemma_ready_of_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq
     // write is admitted; the view premise `cmd_overlap_free` is read at the effect)
 }
 
+/// [MS-3] The stable part of readiness is kept across another store's step: it reads the other stores' evidence alone,
+/// which only grows.
+pub proof fn lemma_stable_others(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others0: Seq<Seq<Entry>>, others1: Seq<Seq<Entry>>, cmd: Command)
+    requires cmd_stable(cfg, si, log, env, others0, cmd), crate::ports::tikv::surface::compose_bridge::others_grow(cfg, si, others0, others1),
+    ensures cmd_stable(cfg, si, log, env, others1, cmd),
+{
+    lemma_evidence_others_cmd(cfg, si, log, env, others0, others1, cmd);
+}
+
+/// [MS-3] Readiness is kept across another store's step (this store's history, hence its freshness facts, untouched).
+pub proof fn lemma_ready_others(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others0: Seq<Seq<Entry>>, others1: Seq<Seq<Entry>>, cmd: Command)
+    requires cmd_ready(cfg, si, log, env, others0, cmd), crate::ports::tikv::surface::compose_bridge::others_grow(cfg, si, others0, others1),
+    ensures cmd_ready(cfg, si, log, env, others1, cmd),
+{
+    lemma_stable_of_ready(cfg, si, log, env, others0, cmd);
+    lemma_evidence_others_cmd(cfg, si, log, env, others0, others1, cmd);
+}
+
+/// [MS-3] Every evidence predicate a command's readiness reads is kept when the other stores' evidence grows (its
+/// transactions known: the stable part).
+proof fn lemma_evidence_others_cmd(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others0: Seq<Seq<Entry>>, others1: Seq<Seq<Entry>>, cmd: Command)
+    requires cmd_stable(cfg, si, log, env, others0, cmd), crate::ports::tikv::surface::compose_bridge::others_grow(cfg, si, others0, others1),
+    ensures
+        match cmd {
+            Command::Commit(c) => commit_evidence(cfg, si, log, env, others0, c) ==> commit_evidence(cfg, si, log, env, others1, c),
+            Command::Cleanup(c) => abort_evidence(cfg, si, log, env, others0, c) ==> abort_evidence(cfg, si, log, env, others1, c),
+            Command::Rollback(c) => abort_evidence_keys(cfg, si, log, env, others0, c.keys@, c.start_ts.0 as int)
+                ==> abort_evidence_keys(cfg, si, log, env, others1, c.keys@, c.start_ts.0 as int),
+            Command::ResolveLockLite(c) => (lite_ready(cfg, si, log, env, others0, c) ==> lite_ready(cfg, si, log, env, others1, c))
+                && (lite_static(cfg, si, log, env, others0, c) ==> lite_static(cfg, si, log, env, others1, c)),
+            Command::ResolveLock(c) => (resolve_ready(cfg, si, log, env, others0, c) ==> resolve_ready(cfg, si, log, env, others1, c))
+                && (resolve_static(cfg, si, log, env, others0, c) ==> resolve_static(cfg, si, log, env, others1, c)),
+            _ => true,
+        },
+{
+    match cmd {
+        Command::Commit(c) => { crate::ports::tikv::surface::compose_bridge::lemma_evidence_kept_others(cfg, si, log, env, others0, others1, c.lock_ts.0 as int, c.commit_ts.0 as int); }
+        Command::Cleanup(c) => { crate::ports::tikv::surface::compose_bridge::lemma_evidence_kept_others(cfg, si, log, env, others0, others1, c.start_ts.0 as int, 0); }
+        Command::Rollback(c) => { crate::ports::tikv::surface::compose_bridge::lemma_evidence_kept_others(cfg, si, log, env, others0, others1, c.start_ts.0 as int, 0); }
+        Command::ResolveLockLite(c) => { crate::ports::tikv::surface::compose_bridge::lemma_evidence_kept_others(cfg, si, log, env, others0, others1, c.start_ts.0 as int, c.commit_ts.0 as int); }
+        Command::ResolveLock(c) => {
+            let kl = c.key_locks@;
+            let st = c.txn_status@;
+            assert forall|j: int| 0 <= j < kl.len() && resolve_evidence_at(cfg, si, log, env, others0, kl, st, j)
+                implies #[trigger] resolve_evidence_at(cfg, si, log, env, others1, kl, st, j) by {
+                let kb = rl_key(kl, j); // the lock's transaction is known (`rl_hosted`)
+                crate::ports::tikv::surface::compose_bridge::lemma_evidence_kept_others(cfg, si, log, env, others0, others1, rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Readiness implies its stable part.
 pub proof fn lemma_stable_of_ready(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command)
     requires cmd_ready(cfg, si, log, env, others, cmd),

@@ -70,7 +70,7 @@ use vstd::iset::ISet;
 use super::clatch::CLatches;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::ExtraOp; // [T2-4c (3)] the worker's write context
 use super::sched_store::{StoreSt, StoreView, st_run_ok, store_ok, live_cmd, st_of, env_grows};
-use super::sched_ghost::{ghost_store_arrive, ghost_store_env, ghost_store_decide};
+use super::sched_ghost::{ghost_store_arrive, ghost_store_env, ghost_store_decide, ghost_store_other};
 use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_begin, lemma_env_snapshot, lemma_env_issue_commit, begin_label, snapshot_label, issue_label, lemma_decide_composed, decide_label, decide_fresh, decide_segs};
 use crate::protocol::TiKV::ghost_log::action_seg;
 use crate::ports::tikv::surface::effects::{run_effect, run_effect_exec, lemma_effect_certify, cmd_gate, lemma_cmd_gate, effect_ok, effect_cert, keys_carried};
@@ -5174,6 +5174,31 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 assert(replay(cell.e.log()).fence == replay(st0.log).fence && replay(cell.e.log()).mins == replay(st0.log).mins && replay(cell.e.log()).locks == replay(st0.log).locks);
                 ghost_store_decide(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
             }
+        }
+    }
+
+    /// [MS-3] Another store's step, relayed by the cluster (`Engine::other_step`'s premise on the locked engine): the
+    /// other stores' logs gain it, this store's history, view and environment untouched; the live commands' stable
+    /// readiness is kept (the other stores' evidence only grows: `lemma_other_grow`).
+    pub(crate) fn env_other_step(&self, cell: &mut ECell<E>, Ghost(j): Ghost<int>, Ghost(label): Ghost<crate::protocol::TiKV::ghost_log::TLabel>)
+        requires
+            self.wf(), self.e.pred().inv(*old(cell)),
+            crate::ports::tikv::surface::compose_bridge::other_step_ok(old(cell).e.cfg(), old(cell).e.id(), old(cell).e.log(), old(cell).e.env(), old(cell).e.others(), old(cell).e.sched(), j, label),
+        ensures
+            self.e.pred().inv(*cell),
+            cell.e.others() == crate::ports::tikv::surface::compose_bridge::others_after(old(cell).e.cfg(), old(cell).e.id(), old(cell).e.others(), j, label),
+            cell.e.log() == old(cell).e.log(), cell.e.view() == old(cell).e.view(), cell.e.env() == old(cell).e.env(), cell.e.cfg() == old(cell).e.cfg(),
+            cell.e.toks_id() == old(cell).e.toks_id(),
+    {
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost st0 = st_of(&cell.e);
+        proof { ghost_store_facts(self.sched.inv.borrow(), cell.st_half.borrow(), cred0); }
+        cell.e.other_step(Ghost(j), Ghost(label));
+        proof {
+            crate::ports::tikv::surface::compose_bridge::lemma_other_segment(st0.cfg, st0.id, st0.log, st0.env, st0.others, st0.sched, j, label);
+            crate::ports::tikv::surface::compose_bridge::lemma_other_grow(st0.cfg, st0.id, st0.log, st0.env, st0.others, st0.sched, j, label);
+            ghost_store_other(self.sched.inv.borrow(), cell.st_half.borrow_mut(), st_of(&cell.e), cred);
         }
     }
 

@@ -297,6 +297,27 @@ pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv
     }
 }
 
+/// [MS-3] Another store's step (`Engine::other_step`): the other stores' logs grow, their evidence with them
+/// (`others_grow`); this store's history, view and environment untouched. The live commands' stable readiness reads
+/// the other stores' evidence alone, so it is kept (`lemma_stable_others`).
+pub proof fn lemma_store_ok_other(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView)
+    requires
+        store_ok(tok_id, v, sv0),
+        st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
+        sv1.st.id == sv0.st.id,
+        crate::ports::tikv::surface::compose_bridge::others_grow(sv0.st.cfg, sv0.st.id, sv0.st.others, sv1.st.others),
+        sv1.arr == sv0.arr,
+    ensures store_ok(tok_id, v, sv1),
+{
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
+        cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, live_cmd(v, c).unwrap()) by {
+        crate::ports::tikv::surface::ready::lemma_stable_others(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, sv1.st.others, live_cmd(v, c).unwrap());
+    }
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, sv1.arr[a]) by {
+        crate::ports::tikv::surface::ready::lemma_stable_others(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, sv1.st.others, sv1.arr[a]);
+    }
+}
+
 /// The environment's replayed evidence grows: what the environment's events leave of the evidence fields.
 pub open spec fn env_grows(env0: Seq<Entry>, env1: Seq<Entry>) -> bool {
     &&& forall|t: int| #[trigger] replay(env0).initial_floor.dom().contains(t) ==> replay(env1).initial_floor.dom().contains(t)

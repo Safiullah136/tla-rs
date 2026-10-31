@@ -272,6 +272,17 @@ pub trait Engine: Sized + Send + 'static {
             self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
             self.toks_id() == old(self).toks_id();
 
+    /// [MS-3] Another store's step, relayed by the host (the cluster): store `j`'s verified instance appended a certified
+    /// segment with its evidence to its history (`other_step_ok`). The other stores' logs gain it and the schedule its
+    /// position; this store's state is untouched.
+    fn other_step(&mut self, j: Ghost<int>, label: Ghost<crate::protocol::TiKV::ghost_log::TLabel>)
+        requires crate::ports::tikv::surface::compose_bridge::other_step_ok(old(self).cfg(), old(self).id(), old(self).log(), old(self).env(), old(self).others(), old(self).sched(), j@, label@),
+        ensures
+            self.others() == crate::ports::tikv::surface::compose_bridge::others_after(old(self).cfg(), old(self).id(), old(self).others(), j@, label@),
+            self.sched() == old(self).sched().push(crate::ports::tikv::surface::compose_bridge::idx_pos(old(self).cfg(), old(self).id(), j@)),
+            self.log() == old(self).log(), self.view() == old(self).view(), self.env() == old(self).env(),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.toks_id() == old(self).toks_id();
+
     /// The receipt (the `on_applied` callback): evidence that the effect is in the store's history.
     fn applied(&self, r: Ghost<Receipt>)
         ensures extends(r@.log, self.log());

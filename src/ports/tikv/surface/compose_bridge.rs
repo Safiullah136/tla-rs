@@ -158,6 +158,36 @@ pub proof fn lemma_fenced_any_grows(cfg: TCfg, si: int, log0: Seq<Entry>, log1: 
     }
 }
 
+/// [MS-3] The evidence a transaction carries is kept when the other stores' evidence grows (this store's untouched).
+pub proof fn lemma_evidence_kept_others(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others0: Seq<Seq<Entry>>, others1: Seq<Seq<Entry>>, t: int, cts: int)
+    requires others_grow(cfg, si, others0, others1), tx_known(cfg, t),
+    ensures
+        prim_authorized(cfg, si, log, env, others0, t, cts) ==> prim_authorized(cfg, si, log, env, others1, t, cts),
+        prim_abort_auth(cfg, si, log, env, others0, t) ==> prim_abort_auth(cfg, si, log, env, others1, t),
+        prim_decided_at(cfg, si, log, env, others0, t, cts) ==> prim_decided_at(cfg, si, log, env, others1, t, cts),
+        commit_evidence_at(cfg, si, log, env, others0, t, cts) ==> commit_evidence_at(cfg, si, log, env, others1, t, cts),
+        fenced_any(cfg, si, log, env, others0, t) ==> fenced_any(cfg, si, log, env, others1, t),
+{
+    let ph = primary_home(cfg, t);
+    assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // a known transaction's primary is hosted (`tcfg_ok`)
+    if ph != si {
+        let q = others_slot(si, ph);
+        assert(store_log(cfg, si, log, others0, ph) == others0[q] && store_log(cfg, si, log, others1, ph) == others1[q]);
+        assert(evidence_grows(replay(others0[q]), replay(others1[q])));
+    }
+    if fenced_any(cfg, si, log, env, others0, t) {
+        let j = choose|j: int| 0 <= j < cfg.n && fenced_at(#[trigger] store_log(cfg, si, log, others0, j), t);
+        let k2 = choose|k2: int| #[trigger] replay(store_log(cfg, si, log, others0, j)).fence.contains((t, k2));
+        if j != si {
+            let q = others_slot(si, j);
+            assert(store_log(cfg, si, log, others0, j) == others0[q] && store_log(cfg, si, log, others1, j) == others1[q]);
+            assert(evidence_grows(replay(others0[q]), replay(others1[q])));
+            assert(replay(others1[q]).fence.contains((t, k2)));
+        }
+        assert(fenced_at(store_log(cfg, si, log, others1, j), t));
+    }
+}
+
 /// [MS-1b] The other stores hold no lock of `t`: a transaction whose keys are all this store's (the drivers' runs).
 pub open spec fn txn_local(cfg: TCfg, si: int, others: Seq<Seq<Entry>>, t: int) -> bool {
     forall|q: int, k: int| 0 <= q < others.len() && #[trigger] replay(others[q]).locks.dom().contains(k) ==> replay(others[q]).locks[k] != t
@@ -675,6 +705,134 @@ pub proof fn lemma_env_cert(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
     assert(logs[cfg.n] == env && logs[si] == log);
     assert(crate::protocol::ghost_log_compose::node_cert_from::<crate::protocol::TiKV::ghost_log::TikvP>(proj_init(), logs[cfg.n], (cfg, cfg.n)));
     assert(crate::protocol::ghost_log_compose::node_cert_from::<crate::protocol::TiKV::ghost_log::TikvP>(proj_init(), logs[si], (cfg, si)));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// [MS-3] Another store's step
+// ---------------------------------------------------------------------------------------------------
+
+/// [MS-3] The position of store `j` in this store's schedule (0 this store, 1..n-1 the others in order: `pos_idx`'s
+/// inverse), and its slot in `others`.
+pub open spec fn idx_pos(cfg: TCfg, si: int, j: int) -> int { if j == si { 0 } else if j < si { j + 1 } else { j } }
+pub open spec fn others_slot(si: int, j: int) -> int { if j < si { j } else { j - 1 } }
+
+/// [MS-3] The other stores' logs after store `j` appended the segment of `label`.
+pub open spec fn others_after(cfg: TCfg, si: int, others: Seq<Seq<Entry>>, j: int, label: TLabel) -> Seq<Seq<Entry>> {
+    others.update(others_slot(si, j), action_seg(cfg, others[others_slot(si, j)], label))
+}
+
+/// [MS-3] Another store's step as the host relays it: store `j` (not this one) takes a supported action whose local
+/// guard holds of its projection, with its evidence at the composed state — what store `j`'s own verified instance
+/// establishes of each of its steps (`lemma_store_segment` there); and no fence is collected (`GcFence`, the GC's,
+/// is outside the port's actions).
+pub open spec fn other_step_ok(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, j: int, label: TLabel) -> bool {
+    &&& 0 <= j < cfg.n && j != si
+    &&& crate::protocol::TiKV::ghost_log::supported(label.action) && !(label.action is GcFence)
+    &&& local_guard(cfg, j, replay(store_log(cfg, si, log, others, j)), label.ev, label.action)
+    &&& ev_ok(cfg, global(cfg, run_state(cfg, si, log, env, others, sched)), label)
+}
+
+/// [MS-3] Another store's step extends the run: its certified segment at index `j`, the schedule's entry its position.
+/// This store's log and the environment's are untouched; store `j`'s projection is the action's effect.
+pub proof fn lemma_other_segment(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, j: int, label: TLabel)
+    requires store_composed(cfg, si, log, env, others, sched), other_step_ok(cfg, si, log, env, others, sched, j, label),
+    ensures
+        store_composed(cfg, si, log, env, others_after(cfg, si, others, j, label), sched.push(idx_pos(cfg, si, j))),
+        replay(store_log(cfg, si, log, others_after(cfg, si, others, j, label), j))
+            == local_apply(cfg, replay(store_log(cfg, si, log, others, j)), label.ev, label.action),
+        forall|q: int| 0 <= q < cfg.n && q != j ==> #[trigger] store_log(cfg, si, log, others_after(cfg, si, others, j, label), q) == store_log(cfg, si, log, others, q),
+        others_after(cfg, si, others, j, label).len() == others.len(),
+{
+    reveal(store_composed);
+    let logs = run_logs(cfg, si, log, env, others);
+    let lj = store_log(cfg, si, log, others, j);
+    let o2 = others_after(cfg, si, others, j, label);
+    assert(logs[j] == lj);
+    assert(crate::protocol::ghost_log_compose::node_cert_from::<crate::protocol::TiKV::ghost_log::TikvP>(proj_init(), logs[j], (cfg, j))) by {
+        reveal(composed);
+    }
+    lemma_action_seg(cfg, j, lj, label);
+    lemma_extend(cfg, logs, sched_idx(cfg, si, sched), j, label);
+    assert(store_log(cfg, si, log, o2, j) == action_seg(cfg, lj, label));
+    assert forall|q: int| 0 <= q < cfg.n && q != j implies #[trigger] store_log(cfg, si, log, o2, q) == store_log(cfg, si, log, others, q) by {
+        if q != si { assert(others_slot(si, q) != others_slot(si, j)); }
+    }
+    assert(ext_logs(cfg, logs, j, label) =~= run_logs(cfg, si, log, env, o2));
+    assert(sched_idx(cfg, si, sched.push(idx_pos(cfg, si, j))) =~= sched_idx(cfg, si, sched).push(j));
+}
+
+/// [MS-3] The evidence a store holds only grows: its commit authority and decisions (with their values), its abort
+/// authority, its fences.
+pub open spec fn evidence_grows(s0: Proj, s1: Proj) -> bool {
+    &&& forall|t: int| #[trigger] s0.commit_auth.dom().contains(t) ==> s1.commit_auth.dom().contains(t) && s1.commit_auth[t] == s0.commit_auth[t]
+    &&& forall|t: int| #[trigger] s0.abort_auth.contains(t) ==> s1.abort_auth.contains(t)
+    &&& forall|t: int| #[trigger] s0.decided.dom().contains(t) ==> s1.decided.dom().contains(t) && s1.decided[t] == s0.decided[t]
+    &&& forall|p: (int, int)| #[trigger] s0.fence.contains(p) ==> s1.fence.contains(p)
+}
+
+/// [MS-3] The other stores' evidence grows (another store's step): the same stores, each one's evidence a superset.
+pub open spec fn others_grow(cfg: TCfg, si: int, others0: Seq<Seq<Entry>>, others1: Seq<Seq<Entry>>) -> bool {
+    &&& tcfg_ok(cfg) && others1.len() == others0.len() && others0.len() == cfg.n - 1 && 0 <= si < cfg.n
+    &&& forall|q: int| 0 <= q < others0.len() ==> evidence_grows(replay(#[trigger] others0[q]), replay(others1[q]))
+}
+
+/// [MS-3] Another store's step grows the other stores' evidence: store `j`'s by `lemma_other_evidence`, the rest untouched.
+pub proof fn lemma_other_grow(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, j: int, label: TLabel)
+    requires store_composed(cfg, si, log, env, others, sched), other_step_ok(cfg, si, log, env, others, sched, j, label),
+    ensures others_grow(cfg, si, others, others_after(cfg, si, others, j, label)),
+{
+    reveal(store_composed);
+    lemma_other_evidence(cfg, si, log, env, others, sched, j, label);
+    let o2 = others_after(cfg, si, others, j, label);
+    let qj = others_slot(si, j);
+    assert(store_log(cfg, si, log, others, j) == others[qj] && store_log(cfg, si, log, o2, j) == o2[qj]);
+    assert forall|q: int| 0 <= q < others.len() implies evidence_grows(replay(#[trigger] others[q]), replay(o2[q])) by {
+        if q != qj { assert(o2[q] == others[q]); }
+    }
+}
+
+/// [MS-3] Another store's step grows its evidence: an authority is set once, at the transaction's commit (`ObserveStatus`
+/// re-records the commit it holds: `authority_sound`), a decision is a pending transaction's (`DecideAsync`), and no
+/// fence is collected (`other_step_ok`).
+pub proof fn lemma_other_evidence(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, j: int, label: TLabel)
+    requires store_composed(cfg, si, log, env, others, sched), other_step_ok(cfg, si, log, env, others, sched, j, label),
+    ensures evidence_grows(replay(store_log(cfg, si, log, others, j)), replay(store_log(cfg, si, log, others_after(cfg, si, others, j, label), j))),
+{
+    lemma_other_segment(cfg, si, log, env, others, sched, j, label);
+    lemma_run_state(cfg, si, log, env, others, sched);
+    lemma_home_state(cfg, si, log, env, others, sched);
+    let ds = run_state(cfg, si, log, env, others, sched);
+    let g = global(cfg, ds);
+    let s0 = replay(store_log(cfg, si, log, others, j));
+    let s1 = local_apply(cfg, s0, label.ev, label.action);
+    assert(ds.stores[j] == s0);
+    assert(crate::protocol::TiKV::compose::store_ok(cfg, ds.stores[j], j));
+    assert(crate::protocol::TiKV::model::authority_sound(g));
+    match label.action {
+        Action::ObserveStatus { txn: t } => {
+            if s0.commits.dom().contains(t) && s0.commit_auth.dom().contains(t) {
+                // the authority already recorded is the commit (`authority_sound`, at the transaction's primary store: here)
+                assert(primary_home(cfg, t) == j && tx_known(cfg, t));
+                let pp = prim_proj(cfg, si, log, env, others, t);
+                assert(pp == s0);
+                assert(pp.commit_auth.dom().contains(t) && pp.commits.dom().contains(t));
+                assert(g.commit_auth.dom().contains(t));
+                assert(g.commit_auth[t] == pp.commit_auth[t]);
+                assert(g.commits.dom().contains(t));
+                assert(g.commits[t] == pp.commits[t]);
+            }
+        },
+        Action::DecideAsync { txn: t, ts } => {
+            // a pending transaction: no authority (`store_ok`: the authority is of committed transactions? read it at the
+            // composed state) and no decision of it
+            assert(!s0.commits.dom().contains(t));
+            assert(primary_home(cfg, t) == j && tx_known(cfg, t));
+            assert(prim_proj(cfg, si, log, env, others, t) == s0);
+            if s0.commit_auth.dom().contains(t) { assert(g.commit_auth.dom().contains(t)); assert(g.commits.dom().contains(t)); assert(s0.commits.dom().contains(t)); }
+            if s0.decided.dom().contains(t) { assert(s0.commits.dom().contains(t)); }
+        },
+        _ => {},
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------

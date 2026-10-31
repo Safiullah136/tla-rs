@@ -1375,6 +1375,13 @@ its transaction's ticket; the tickets injective), proved once from `inv` on the 
 
 [MS-2] The index is the engine's own (`Engine::id`); the run is laid out by store index, and the segment lemmas' schedule entries are positions (0 this store) that the composed run maps to indices (`sched_idx`).
 
+[MS-3] Another store's step (`Engine::other_step`) extends that store's log by the segment of an action its own
+instance certified (`other_step_ok`: the local guard at its projection, the evidence at the composed state) and the
+schedule by its position (`lemma_other_segment`). Its evidence only grows (`evidence_grows`: an authority or a decision
+is set once, abort authorities and fences only gain), so every cross-store evidence predicate this store's commands
+read is kept, and with it their readiness (`lemma_ready_others`) and the concurrent host's store layer
+(`lemma_store_ok_other`).
+
 Steps: MS-1a the threading (`others` through the bridge, the engine, the drivers and the hosts; `single` kept, so
 `others` is empty: no proof changes); MS-1b `single` lifted (`n` stores; `lemma_run_state`, `run_wf`, the evidence
 lemmas re-proved per key / per transaction); MS-1c the cross-store evidence predicates; MS-2 the store's index
