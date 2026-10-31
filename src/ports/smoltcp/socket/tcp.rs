@@ -4285,7 +4285,7 @@ impl<'a> Socket<'a> {
     ///
     /// This function otherwise behaves identically to [recv_slice](#method.recv_slice).
     pub fn peek_slice(&mut self, data: &mut [u8]) -> Result<usize, RecvError>
-        requires old(self).wf(), old(data)@.len() <= isize::MAX, // [N2] (a `u8` slice: Rust's bound)
+        requires old(self).wf(), // [contract audit, 2026-10-31] was `old(data)@.len() <= isize::MAX`: `read_allocated` needs only its offset bounded
         ensures self.wf(), *self == *old(self), // [N3] a stutter
     {
         Ok(self.rx_buffer.read_allocated(0, data))

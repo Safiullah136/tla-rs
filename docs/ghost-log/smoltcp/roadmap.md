@@ -312,16 +312,23 @@ violation names its failure-log row. Each was confirmed by an obligation that fa
 
 | Row | Where | Premise | Failure log | Kind |
 |---|---|---|---|---|
-| NG-clock | `dispatch`, `process`; `axiom_rtt_sample_bounded` | the clock is in range and does not go back (`log_now() <= cx.now`); RTT samples below 2^29 ms | #1 | environment |
-| NG-config | `Socket::new`; `set_timeout`, `set_keep_alive`, `set_ack_delay` | buffers at most 1 GiB; durations at most 2^60 µs | #2, #3 | application |
-| NG-app | `Socket::new`; `send(f)`, `recv(f)` | the receive buffer starts empty; a closure returns at most its slice's length | — | application |
+| NG-clock | `dispatch`, `process`; `axiom_rtt_sample_bounded` | the clock is in range and does not go back (`log_now() <= cx.now`); RTT samples below 2^29 ms | #1 | environment. **Audit 2026-10-31:** both halves broken by the outside: `Instant::now()` is the wall clock (TCP-17), and the RTT sample is unbounded (TCP-01); the range's lower bound, 0, holds with `std` but is narrower than upstream's documented domain; its elimination is deferred (`coupling.md` §11) |
+| NG-config | `Socket::new`; `set_timeout`, `set_keep_alive`, `set_ack_delay` | buffers at most 1 GiB; durations at most 2^60 µs | #2, #3 | application. **Audit 2026-10-31:** the transmit-buffer bound is not checked upstream (TCP-03), and a receive buffer of exactly 1 GiB advertises a shift of 15 (TCP-15); the durations were removed by the TCP-02 fix |
+| NG-app | `Socket::new`; `send(f)`, `recv(f)` | the receive buffer starts empty; a closure returns at most its slice's length | — | application. **Audit 2026-10-31:** the first is not checked upstream and a pre-filled buffer is readable while CLOSED (TCP-16); the second is enforced by upstream's `assert!` |
 | NG-window | `process` (`ng_syn_window`), `dispatch` (`ng_synack_window`) | the receive-window relation after a SYN (TCP-05 to TCP-07) | #5 to #7 | code |
 | NG-fin-edge | `process` (`ng_fin_edge`) | no segment 2^31 past RCV.NXT after a FIN past the right edge (TCP-08) | #8 | code |
 | NG-tw | `dispatch` (`ng_tw`) | TIME-WAIT's end is 2·MSL after both FINs and the last emission (P4) | #9 | code or configuration, N5 decides |
 | NG-send | `dispatch` (`ng_send`) | no FIN on the ISN (TCP-10); no fast retransmission past the window (TCP-11); no keep-alive with text in flight (TCP-12) | #10 to #12 | code |
 | NG-peer | `process` (`ng_fw1_syn`, `ng_ack`, `ng_after_fin`, `ng_fin_text`) | not FIN-WAIT-1 with the SYN unacknowledged (TCP-10); no ACK of unsent data (TCP-13); no text after the FIN (TCP-14); an in-order FIN with all its text (TCP-09) | #10, #13 to #15 | code (the peer's behaviour triggers it, except TCP-09 and TCP-10) |
 | NG-host | `dispatch`'s `emit`; `Context::has_ip_addr`, `get_source_address` | the interface emits what it is given and keeps its context in range; since N10 `emit` also records the packet it sends on `Context::wire`, and only it (the IOMatch contract at the interface); the address queries are trusted | — | trusted boundary |
-| NG-cubic | `congestion/cubic.rs` | Cubic is `external_body`; it decides only how much to send, which `Emit` allows | — | trusted |
+| NG-cubic | `congestion/cubic.rs` | Cubic is `external_body`; it decides only how much to send, which `Emit` allows | — | trusted. **Audit 2026-10-31:** its arithmetic overflows on a 32-bit target (TCP-18) |
+
+**Contract audit (2026-10-31).** Every row above that is a contract on the outside was checked against the
+code that has to meet it, on the pin and on upstream `master` (`coupling.md` §11). Six are broken by the
+outside, each witnessed: TCP-01, TCP-03, TCP-15, TCP-16, TCP-17, TCP-18 (`findings.md` §5, contract-exposed
+findings). One was narrower than needed and is eliminated: `peek_slice`'s slice bound. The clock's lower bound
+of 0 is also narrower than upstream's documented domain, but its elimination pushes `dispatch_send` past its
+rlimit and is deferred (`port-audit.md` §5.21).
 
 ## 6. The evidence protocol for detection and for bug confirmation
 
