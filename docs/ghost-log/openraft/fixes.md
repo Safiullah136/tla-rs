@@ -118,4 +118,8 @@ Run on the rolling Verus (0.2026.10.18), not committed:
 
 Modules touched (rolling Verus 0.2026.10.18): `shims::verus_glue`, `raft_state::io_state::{io_id, log_io_id}`,
 `replication::{replication_context, stream_protocol, inflight_append, inflight_append_queue}`, 0 errors, no trigger
-notes. Whole crate: 7,210 verified, 0 errors, 0 trigger notes (rolling Verus 0.2026.10.18, `verus-1018`).
+notes. Whole crate: 7,210 verified, 0 errors, 0 trigger notes (rolling Verus 0.2026.10.18, `verus-1018`). Gate at e1e00652 (`scripts/ci_local.sh`, `VERUS_ROLLING=verus-1018`): format, lint and drift pass; test passes on
+its third run. The first two failed in `test_phase_38_10_4_a_shadow_compare_cli_contract`, in the transpiler's own
+integration tests: two tests build the DPOR checker at once and race on its `target/debug/deps` (missing `.rmeta` /
+`.rlib`), the known race of O10-11. The branch changes no transpiler file. The rolling job's verification is the
+whole-crate run above, run directly rather than through the job.
