@@ -6,7 +6,8 @@ src/ports/raftrs must be ghost -- a `proof { }` block, an `assert`, a `let ghost
 argument, a `requires` / `ensures` / `invariant` / `decreases` clause, a `spec fn` / `proof fn`
 item, a `#[verifier ..]` attribute, or a call to a ghost-only method -- and no line may be
 removed. Executable rewrites are allowed only when registered: the changed line, or the line
-right above it, carries a `[port, T<n>]` tag (the transformation classes of port-audit §2).
+right above it, carries a `[port, T<n>]` tag (the transformation classes of port-audit §2), or a
+`[fix F<n>]` tag (a deliberate change of behaviour, recorded in docs/ghost-log/raftrs/fixes.md).
 
     scripts/port_diff2_lint.py                 # check, exit 1 on unregistered exec changes
     scripts/port_diff2_lint.py --base <rev>    # another baseline
@@ -56,7 +57,7 @@ GHOST_LINE = re.compile(
     r"(pub(\(\w+\))?\s+)?(open\s+|closed\s+|uninterp\s+)?(spec|proof)\s+fn\b|ghost\s+)")
 CONTRACT_KW = re.compile(r"^\s*(requires|ensures|invariant|decreases)\b")
 SPEC_SYNTAX = re.compile(r"(==>|&&&|\|\|\||forall\||exists\||\bold\(|@\b|@\.|@\[|\bspec_[a-z_]+\(|\bis\s+[A-Z][A-Za-z]+\b|\bas\s+int\b|\bas\s+nat\b|\bint\b)")
-REGISTER = re.compile(r"\[(port,\s*T\d|port,\s*A\d|0b-\d|A[2-7](-\d)?[ \]]|A7 B\d)")
+REGISTER = re.compile(r"\[(port,\s*T\d|port,\s*A\d|0b-\d|A[2-7](-\d)?[ \]]|A7 B\d|fix,?\s*F\d)")
 GHOST_TAG = re.compile(r"\[(A[0-9]|0b-|A7|A3|A4|A5)")
 COMMENT = re.compile(r"^\s*(//|/\*|\*)")
 STRUCT_OK = re.compile(r"^\s*(use\s|pub use\s|verus!\s*\{|\}\s*//\s*verus!|[\{\}\)\];,]+\s*(//.*)?$|where\b|#\[(derive|allow|inline|cfg|doc)|pub\s+(struct|enum)\s|impl\b)")

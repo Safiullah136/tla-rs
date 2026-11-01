@@ -3833,7 +3833,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // the entries in between, and its configuration is in effect already.
         let low = match self.raft_log.unstable.maybe_first_index() {
             Some(idx) => idx,
-            None => cmp::max(self.raft_log.applied + 1, self.raft_log.first_index()),
+            None => cmp::max(self.raft_log.applied + 1, self.raft_log.first_index()), // [fix F8]
         };
         let high = self.raft_log.committed + 1;
         let ctx = GetEntriesContext(GetEntriesFor::TransferLeader);
