@@ -1,0 +1,185 @@
+<!-- A comment for tikv/raft-rs#584, not a new issue. -->
+
+With the default configuration (the PR's `step_down_on_removal` off, or master without the PR), a leader that
+applies its own removal does more than keep its heartbeats going: it panics. `post_conf_change` returns early
+for a removed leader, so the node stays leader without a `Progress` of its own. Two sites then unwrap that
+progress:
+- `maybe_commit` (`src/raft.rs:945`, master ad13f3d), when an entry appended before the removal was applied
+  reaches a quorum of the new configuration;
+- `on_persist_entries` (`src/raft.rs:1077`), when the host reports persisted an entry the leader accepted
+  before the removal was applied. In the loop of raft-rs's own examples (apply the Ready's committed entries,
+  then call `advance`), this happens whenever the Ready that hands out the removal also carries a new entry.
+
+This was found by formal verification, not by an LLM scan. We are verifying raft-rs against an abstract Raft
+specification with [Verus](https://github.com/verus-lang/verus). Once the verified boundary admitted a node's own
+removal, the verifier could not prove that the leader's own progress exists at these two `unwrap()`s. The tests
+below reproduce both panics on master.
+**LLM disclosure:** LLM tools helped us write the proof annotations, the tests and this text. The finding
+itself comes from the verifier.
+
+```
+thread 'removed_leader_aborts_in_maybe_commit_on_next_quorum' panicked at src/raft.rs:945:18:
+called `Option::unwrap()` on a `None` value
+thread 'removed_leader_aborts_in_on_persist_entries' panicked at src/raft.rs:1077:54:
+called `Option::unwrap()` on a `None` value
+```
+
+To run them, save the module as `tests/removed_leader_aborts.rs` and run
+`cargo test --test removed_leader_aborts -- --nocapture`. We have not run them against this PR's branch. With
+the option on, the leader steps down in `post_conf_change`, before either site is reached. With it off, both
+panics remain. This may be an argument for stepping down by default, or for making the two sites tolerate a
+missing own progress.
+
+<details><summary>Test module</summary>
+
+```rust
+//! A leader that applies its own removal stays leader without a progress of its own
+//! (`post_conf_change` returns early, "TODO(tbg): step down"). It aborts on the next commit
+//! (`maybe_commit`) or on persisting an entry it accepted before the removal was applied
+//! (`on_persist_entries`): both unwrap the leader's own progress.
+use raft::eraftpb::{ConfChangeSingle, ConfChangeType, ConfChangeV2, ConfState, Message, MessageType};
+use raft::storage::MemStorage;
+use raft::{Config, RawNode};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+fn logger() -> slog::Logger {
+    slog::Logger::root(slog::Discard, slog::o!())
+}
+
+fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = e.downcast_ref::<String>() { return s.clone(); }
+    if let Some(s) = e.downcast_ref::<&str>() { return s.to_string(); }
+    "<non-string panic payload>".to_string()
+}
+
+/// Persist what the ready carries and hand it back; return the committed entries.
+fn drain(node: &mut RawNode<MemStorage>) -> Vec<raft::eraftpb::Entry> {
+    let mut committed = Vec::new();
+    while node.has_ready() {
+        let mut rd = node.ready();
+        if !rd.entries().is_empty() { node.mut_store().wl().append(rd.entries()).unwrap(); }
+        if let Some(hs) = rd.hs() { node.mut_store().wl().set_hardstate(hs.clone()); }
+        committed.extend(rd.take_committed_entries());
+        let mut light = node.advance(rd);
+        committed.extend(light.take_committed_entries());
+        node.advance_apply();
+    }
+    committed
+}
+
+fn vote_response(from: u64, term: u64) -> Message {
+    let mut m = Message::default();
+    m.set_msg_type(MessageType::MsgRequestVoteResponse);
+    m.from = from;
+    m.to = 1;
+    m.term = term;
+    m.reject = false;
+    m
+}
+
+fn append_response(from: u64, term: u64, index: u64) -> Message {
+    let mut m = Message::default();
+    m.set_msg_type(MessageType::MsgAppendResponse);
+    m.from = from;
+    m.to = 1;
+    m.term = term;
+    m.index = index;
+    m
+}
+
+fn remove_self() -> ConfChangeV2 {
+    let mut cs = ConfChangeSingle::default();
+    cs.set_change_type(ConfChangeType::RemoveNode);
+    cs.node_id = 1;
+    let mut cc = ConfChangeV2::default();
+    cc.changes = vec![cs].into();
+    cc
+}
+
+/// The leader commits its removal (index 2) with a command (index 3) still in flight, applies the
+/// removal, and aborts in `maybe_commit` when the command reaches a quorum of the new configuration.
+#[test]
+fn removed_leader_aborts_in_maybe_commit_on_next_quorum() {
+    let storage = MemStorage::new_with_conf_state(ConfState { voters: vec![1, 2, 3], ..Default::default() });
+    let cfg = Config::new(1);
+    let mut node = RawNode::new(&cfg, storage, &logger()).unwrap();
+    node.campaign().unwrap();
+    drain(&mut node);
+    let term = node.raft.term;
+    node.step(vote_response(2, term)).unwrap();
+    assert_eq!(node.raft.state, raft::StateRole::Leader);
+    drain(&mut node); // the term's empty entry (index 1) is persisted
+    node.step(append_response(2, term, 1)).unwrap();
+    drain(&mut node);
+    assert_eq!(node.raft.raft_log.committed, 1);
+
+    // the leader proposes its own removal (index 2) and then a command (index 3)
+    node.propose_conf_change(vec![], remove_self()).unwrap();
+    node.propose(vec![], b"after".to_vec()).unwrap();
+    drain(&mut node); // both persisted; the leader's own match is 3
+    node.step(append_response(2, term, 2)).unwrap(); // node 2 has the removal: committed
+    let committed = drain(&mut node);
+    let cc_entry = committed.iter().find(|e| e.index == 2).expect("the removal entry is committed");
+    assert_eq!(cc_entry.get_entry_type(), raft::eraftpb::EntryType::EntryConfChangeV2);
+    // the application applies the committed change, as it must (in log order)
+    let cs = node.apply_conf_change(&remove_self()).unwrap();
+    assert_eq!(cs.voters, vec![2, 3]);
+    assert_eq!(node.raft.state, raft::StateRole::Leader, "raft-rs keeps the removed node leader");
+    assert!(!node.raft.promotable());
+    drain(&mut node);
+
+    // the command at index 3 reaches a quorum of the new configuration {2, 3}
+    node.step(append_response(2, term, 3)).unwrap();
+    let r = catch_unwind(AssertUnwindSafe(|| { let _ = node.step(append_response(3, term, 3)); }));
+    let msg = panic_text(r.expect_err("the removed leader did not abort in maybe_commit"));
+    eprintln!("panic: {msg}");
+    assert!(msg.contains("unwrap()"), "unexpected panic text: {msg}");
+}
+
+/// The leader commits its removal (index 2) and accepts a command (index 3). The next Ready carries
+/// entry 3 to persist and the removal to apply; the host applies it and then calls `advance`, as in
+/// raft-rs's own examples, and `on_persist_entries` aborts.
+#[test]
+fn removed_leader_aborts_in_on_persist_entries() {
+    let storage = MemStorage::new_with_conf_state(ConfState { voters: vec![1, 2, 3], ..Default::default() });
+    let cfg = Config::new(1);
+    let mut node = RawNode::new(&cfg, storage, &logger()).unwrap();
+    node.campaign().unwrap();
+    drain(&mut node);
+    let term = node.raft.term;
+    node.step(vote_response(2, term)).unwrap();
+    assert_eq!(node.raft.state, raft::StateRole::Leader);
+    drain(&mut node); // the term's empty entry (index 1) is persisted
+    node.step(append_response(2, term, 1)).unwrap();
+    drain(&mut node);
+    assert_eq!(node.raft.raft_log.committed, 1);
+
+    // the leader proposes its own removal (index 2); node 2's answer commits it
+    node.propose_conf_change(vec![], remove_self()).unwrap();
+    drain(&mut node);
+    node.step(append_response(2, term, 2)).unwrap();
+    assert_eq!(node.raft.raft_log.committed, 2);
+    // a command arrives before the removal is applied, and is accepted (index 3)
+    node.propose(vec![], b"after".to_vec()).unwrap();
+
+    // one Ready: entry 3 to persist, the removal to apply
+    let mut rd = node.ready();
+    assert_eq!(rd.entries().last().map(|e| e.index), Some(3));
+    node.mut_store().wl().append(rd.entries()).unwrap();
+    if let Some(hs) = rd.hs() { node.mut_store().wl().set_hardstate(hs.clone()); }
+    let committed = rd.take_committed_entries();
+    let cc_entry = committed.iter().find(|e| e.index == 2).expect("the removal entry is handed out");
+    assert_eq!(cc_entry.get_entry_type(), raft::eraftpb::EntryType::EntryConfChangeV2);
+    let cs = node.apply_conf_change(&remove_self()).unwrap();
+    assert_eq!(cs.voters, vec![2, 3]);
+    assert_eq!(node.raft.state, raft::StateRole::Leader, "raft-rs keeps the removed node leader");
+
+    // `advance` reports entry 3 persisted
+    let r = catch_unwind(AssertUnwindSafe(|| { let _ = node.advance(rd); }));
+    let msg = panic_text(r.expect_err("the removed leader did not abort in on_persist_entries"));
+    eprintln!("panic: {msg}");
+    assert!(msg.contains("unwrap()"), "unexpected panic text: {msg}");
+}
+```
+
+</details>

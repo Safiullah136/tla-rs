@@ -1,11 +1,9 @@
-// Witness for raft-rs Finding 9 (ghost-log-refinement,
-// docs/ghost-log/raftrs/findings.md, "Exposure in TiKV"): a follower's
-// read-index retry reuses its context (`Peer::retry_pending_reads`); a late
-// echo from the first round then confirms, at a deposed leader, a read queued
-// before the retry, and that read returns a value older than a write the new
-// leader acknowledged before the read was sent.
+// A follower's read-index retry reuses its context (`Peer::retry_pending_reads`);
+// a late echo from the first round then confirms, at a deposed leader, a read
+// queued before the retry, and that read returns a value older than a write the
+// new leader acknowledged before the read was sent.
 //
-// Message faults used, in the order of the findings.md table:
+// Message faults used:
 //   (a) the leader's MsgReadIndexResp to the follower is dropped;
 //   (b) the follower's retry MsgReadIndex is held, then released;
 //   (c) a first-round MsgHeartbeatResponse carrying the context is held, then

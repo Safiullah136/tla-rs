@@ -104,10 +104,13 @@ the `advance` loop does not tolerate it. The certificate refuses such a store (B
 modeling the state: with the applied configuration possibly past the persisted commit index, the spec
 has no state to read it as.
 
-**Suggested fix.** Either make `Config::validate`-time or `RawNode::new`-time policy explicit
-(reject `applied > hard_state.commit`, contradicting the comment in `Raft::new`), or make
-`applied_to` tolerate an initial `applied` beyond `committed` by clamping `commit_since_index`
-to `committed` in `RawNode::new`. The second matches the comment's intent.
+**Suggested fix.** Make an apply to the current applied index a no-op (`applied_to` returning before
+its range check when `idx == applied`, or `advance` skipping `advance_apply_to` when nothing was handed
+out): `next_entries_since` hands out nothing until `committed` catches up, so the node waits, as the
+comment in `Raft::new` intends. Not tested. *Correction (2026-11-01):* this entry earlier suggested
+clamping `commit_since_index` to `committed` in `RawNode::new`; that does not work, since `applied_to`
+then rejects the index as below `prev_applied`. Rejecting `applied > hard_state.commit` at construction
+would contradict the comment and the apply-unpersisted feature.
 
 ## Finding 2: a `MsgReadIndex` without entries aborts the leader
 
@@ -829,3 +832,10 @@ upstream status of each finding, checked on 2026-10-07:
 
 Filing early also matters for priority: Finding 2 is already public under someone else's name, while
 Findings 7, 8 and 9 still have no public record.
+
+*Drafts (2026-11-01).* Upstream re-checked: raft-rs master is still `ad13f3d`, and Findings 1, 7, 8 and 9
+are still unreported; TiKV master `2ee9caf3` has the same read path as `c61d92c2`. Issue drafts for
+Findings 9 (raft-rs and TiKV), 7 and 8, the comment for #584 (Findings 5 and 6) and an optional one for
+Finding 1 are in `reports/upstream-drafts/raftrs/`, with their tests in `scripts/bench/raftrs/upstream_issue/`.
+Finding 7's test there replaces the witness above with three real nodes: the witness injected vote grants
+from a node whose real log would have refused. Not posted.
