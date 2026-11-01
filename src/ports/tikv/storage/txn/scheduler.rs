@@ -5405,6 +5405,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     {
         let InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v0) } = f;
         let ghost cmdg = cmd;
+        // [CS-3] a commit's status reply: its transaction, when the request names keys (the reply is sent at the write)
+        let obs: Option<u64> = match &cmd {
+            Command::Commit(c) => if c.keys.len() > 0 { Some(c.lock_ts.into_inner()) } else { None },
+            _ => None,
+        };
         let tracked mut tok = tok;
         let ghost toks0 = tok.value()->Taken_2.unwrap();
         let ghost toks_dom = toks0.dom();
@@ -5476,6 +5481,30 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));
+                // [CS-3] the commit's status reply, under the engine's lock with the write: at the transaction's primary's
+                // store the `ObserveStatus` record joins the history, and the reply (the transaction committed at the
+                // request's timestamp: `lemma_commit_reply`) joins the replies sent, matched (IOMatch's output half)
+                if let Some(tu) = obs {
+                    let Tracked(cred_o) = create_open_invariant_credit();
+                    let Tracked(cred_r) = create_open_invariant_credit();
+                    let ghost t = tu as int;
+                    let ghost cg = cmdg->Commit_0;
+                    let ghost v1 = e.view();
+                    proof {
+                        assert(crate::ports::tikv::surface::ready::commit_static(cfg, si, cg));
+                        assert(crate::ports::tikv::surface::drivers::commit_evidence(cfg, si, h, env0, oth, cg));
+                    }
+                    e.observe(Ghost(t));
+                    proof {
+                        if crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == si {
+                            crate::ports::tikv::surface::replies::lemma_commit_reply(cfg, si, h, vn, env0, oth, sch0, toks_dom, cg, v0, wrg, log1, sch1);
+                            crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
+                            ghost_store_decide(self.sched.inv.borrow(), &mut st_half, st_of(&e), cred_o);
+                            let r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: e.log().len() as int };
+                            ghost_store_reply(self.sched.inv.borrow(), &st_half, &mut out_half, r, cred_r);
+                        }
+                    }
+                }
                 wh.release_write(ECell { e, st_half: Tracked(st_half), out_half: Tracked(out_half) });
                 let details = SchedulerDetails::new(tracker);
                 self.sched.on_write_finished(cid, Some(pr), Ok(()), lock_guards, false, false, new_acquired_locks, known_txn_status,

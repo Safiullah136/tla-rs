@@ -369,6 +369,55 @@ pub proof fn lemma_run_wf_cp(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry
     }
 }
 
+/// [CS-3] What a commit's reply reads of the run, at the transaction's primary's store (the spec's `pess_wf` and `wf`): a
+/// pessimistic lock of a ticketed, unaborted transaction is not on one of its keys; a record installed at a transaction's
+/// primary means the transaction committed.
+pub open spec fn run_wf_reply(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>) -> bool {
+    let s = replay(log);
+    let e = replay(env);
+    &&& forall|k: int| #[trigger] s.pess.dom().contains(k) && tx_known(cfg, s.locks[k]) && primary_home(cfg, s.locks[k]) == i
+        && e.tickets.dom().contains(s.locks[k]) && !s.aborted.contains(s.locks[k]) ==> !cfg.c[s.locks[k]].keys.contains(k)
+    &&& forall|t: int| #![trigger s.installed.dom().contains((t, cfg.c[t].primary))]
+        tx_known(cfg, t) && primary_home(cfg, t) == i && s.installed.dom().contains((t, cfg.c[t].primary)) ==> s.commits.dom().contains(t)
+}
+
+pub proof fn lemma_run_wf_reply(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>)
+    requires store_composed(cfg, si, log, env, others, sched),
+    ensures run_wf_reply(cfg, si, log, env, others),
+{
+    lemma_run_wf(cfg, si, log, env, others, sched);
+    reveal(store_composed);
+    let logs = run_logs(cfg, si, log, env, others);
+    crate::protocol::TiKV::compose_ext::lemma_final_inv(cfg, logs, sched_idx(cfg, si, sched));
+    lemma_run_state(cfg, si, log, env, others, sched);
+    let ds = run_state(cfg, si, log, env, others, sched);
+    let g = global(cfg, ds);
+    let s = replay(log);
+    let e = replay(env);
+    crate::protocol::TiKV::compose::lemma_global_chars(cfg, ds);
+    lemma_home_state(cfg, si, log, env, others, sched);
+    assert(crate::protocol::TiKV::model::pess_wf(cfg.c, g));
+    assert(crate::protocol::TiKV::model::wf(cfg.c, g));
+    assert forall|k: int| #[trigger] s.pess.dom().contains(k) && tx_known(cfg, s.locks[k]) && primary_home(cfg, s.locks[k]) == si
+        && e.tickets.dom().contains(s.locks[k]) && !s.aborted.contains(s.locks[k]) implies !cfg.c[s.locks[k]].keys.contains(k) by {
+        let t = s.locks[k];
+        assert(mine(cfg, si, k));
+        assert(ds.stores[home_of(cfg, k)] == s);
+        assert(g.pess.dom().contains(k) && g.locks.dom().contains(k) && g.locks[k] == t);
+        assert(0 <= primary_home(cfg, t) < cfg.n);
+        assert(!g.aborted.contains(t));
+        assert(ds.env.tickets.dom().contains(t));
+        assert(g.tickets.dom().contains(t));
+    }
+    assert forall|t: int| #![trigger s.installed.dom().contains((t, cfg.c[t].primary))]
+        tx_known(cfg, t) && primary_home(cfg, t) == si && s.installed.dom().contains((t, cfg.c[t].primary)) implies s.commits.dom().contains(t) by {
+        assert(0 <= primary_home(cfg, t) < cfg.n);
+        assert(ds.stores[primary_home(cfg, t)] == s);
+        assert(g.installed.contains((t, cfg.c[t].primary)));
+        assert(g.commits.dom().contains(t));
+    }
+}
+
 pub proof fn lemma_run_wf(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>)
     requires store_composed(cfg, si, log, env, others, sched),
     ensures run_wf(cfg, si, log, env, others),

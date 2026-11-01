@@ -2717,3 +2717,22 @@ read's segments); `ghost_store_reply` appends a matched reply. [CS-3c, reads] `C
 with its `ReadKey` segment when the view admits the read (the value `read_get` returns off that snapshot is `read_out`'s).
 Verification: the 77 modules 739/0 + 504/0, no trigger notes; harness PASS 636 (unchanged: the changes are ghost); the
 audit index's `Engine::observe` row restated; manifest 328. Next: the commit's status reply (CS-3c, commits).
+
+### 4.128 [CS-3c, commits] The commit's status reply in the concurrent host (2026-11-01)
+
+Port code unchanged. The obligation: a commit's success reply at its transaction's primary's store comes with the commit
+there at the request's timestamp. `surface/couple.rs`: `store_facts` is now `store_facts_g` (the spec invariant's facts,
+what `lemma_store_facts` derives) and `prim_lock_live` (a transaction holding its primary's lock is not aborted — kept by the
+store: the lock-taking actions' local guards check it at the primary, the abort unlocks it; not a spec invariant, the spec
+letting an aborted transaction lock its primary again past a collapsed rollback, findings.md T-3's second variant); no proof
+changed for it. `surface/compose_bridge.rs`: `run_wf_reply` / `lemma_run_wf_reply` (the spec's `pess_wf` and `wf` at the
+primary's store: a ticketed, unaborted transaction holds no pessimistic lock on its keys; an installed primary record is a
+commit). `surface/replies.rs` (new): `lemma_commit_reply` — after a commit's effect at the primary's store, the transaction is
+committed there at the request's timestamp (the request's evidence authorized it already, or the request is the primary
+alone and its record is in the view after the batch; the pessimistic arm of TiKV's commit — remove the lock, commit nothing,
+return success — excluded by `prim_lock_live` and `pess_wf`); `lemma_commit_observe` — the `ObserveStatus` segment keeps the
+store's run, moves the commit authority alone, and matches the reply. `CHost::effect`: for a commit naming keys, `observe`
+under the engine's lock after the write; at the primary's store the store value follows (`ghost_store_decide`) and the
+status reply joins the replies sent (`ghost_store_reply`). Verification: the 78 modules 739/0 + 507/0, no trigger notes;
+harness PASS 636; the audit index regenerated (`store_facts_g`, `prim_lock_live` join the coupling category); manifest 328.
+Next: the sequential host (`Host`).

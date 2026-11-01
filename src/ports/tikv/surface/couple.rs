@@ -156,11 +156,27 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         crate::ports::tikv::surface::codec::enc_key(lock_at(v, kof(k)).unwrap().primary@) == kof(k)
 }
 
+/// The facts a store's projection carries, as the exec certificates use them: the spec invariant's (`store_facts_g`), and
+/// [CS-3] one the store keeps beyond the spec (`prim_lock_live`).
+pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
+    &&& store_facts_g(cfg, i, s)
+    &&& prim_lock_live(cfg, s)
+}
+
+/// [CS-3] A transaction holding its primary's lock is not aborted: every lock-taking action's local guard checks it at
+/// the primary (`Prewrite`, `PrewriteAsync`, a fresh `AcquirePessimistic` — the acquire's premise P-1 at the port), and the
+/// abort unlocks the primary. Not a spec invariant: the spec lets an aborted transaction lock its primary again once the
+/// rollback record is collapsed (findings.md T-3, the second variant, witnessed on TiKV). What a commit's success reply
+/// at the primary needs: the commit there is not the removal of a pessimistic lock (CS-3).
+pub open spec fn prim_lock_live(cfg: TCfg, s: Proj) -> bool {
+    forall|k: int| #[trigger] s.locks.dom().contains(k) && k == cfg.c[s.locks[k]].primary ==> !s.aborted.contains(s.locks[k])
+}
+
 /// The facts of the spec's invariant a store's projection carries (`model.rs`, `wf`), as the exec certificates use
 /// them: a locked key is not installed for its locker, and a primary locked by `t` carries no rollback of `t`. To
 /// be proved of every reachable composed state by the composition (`compose.rs`; an obligation of acceptance
 /// point 1, `coupling.md` §5).
-pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
+pub open spec fn store_facts_g(cfg: TCfg, i: int, s: Proj) -> bool {
     &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==>
         tx_known(cfg, s.locks[k])
         && !s.installed.dom().contains((s.locks[k], k))
@@ -2614,11 +2630,12 @@ pub proof fn lemma_prewrite_pess_async_keeps_facts(cfg: TCfg, i: int, s: Proj, k
 // (acceptance point 1, `coupling.md` §5)
 // ---------------------------------------------------------------------------------------------------
 
-/// `store_facts` of store `i` follows from the spec's `wf` on the composed state, through `global_chars`.
+/// `store_facts_g` of store `i` follows from the spec's `wf` on the composed state, through `global_chars` ([CS-3]
+/// `prim_lock_live` does not: the store keeps it).
 pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     requires crate::protocol::TiKV::model::config_ok(cfg.c), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n, // [T3b-4 step 2] `config_ok`: the primary is a key
         global(cfg, ds).safe_point == 0, // [GC-3] no record collected yet (GC-4 maintains `store_facts` along the collections instead)
-    ensures store_facts(cfg, i, ds.stores[i]),
+    ensures store_facts_g(cfg, i, ds.stores[i]),
 {
     let s = ds.stores[i];
     let g = global(cfg, ds);
