@@ -697,7 +697,7 @@ provides a ghost input record, and IOMatch says every consumed message has its c
   `InputLog::record` adds to it, and only with an `EventToken`. Verified code cannot make a token: its field is
   private and the one way to obtain one is `Tracked::assume_new()`, which is `external` to Verus. The trait shell
   `on_connection_handler_event` (outside `verus!`) makes one per event and passes it with the event; the dispatcher's
-  `requires tok.view() == (source, event)` is the shell's promise, as `inv` is at the shell (T13). Nothing else can
+  `requires tok.view() == (source, event)` is the shell's promise, as `inv` is at the shell (T13; KG39). Nothing else can
   enter the record, so every entry of it is an event the host handed in.
 - `reads(id, input, p)`: what a packet must be for the event to be its delivery, from KG2's inbound contracts
   (`axiom_inbound_*`: source, destination, stream, body) and `response_pkt` (a response's source, destination, stream
