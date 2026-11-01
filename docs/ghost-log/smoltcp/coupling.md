@@ -708,7 +708,7 @@ contract; the row stays trusted and is true), **eliminated** (the contract is go
 | 64-bit `usize` (`global size_of usize == 8`) | the whole crate | scope | smoltcp's main targets are 32-bit; TCP-18 is the first 32-bit-only defect found, by a witness, outside the proof |
 
 **The premises on code violations** (not contracts on the outside, for completeness): after the two batches of
-fixes (`fixes.md`), only `ng_tw` (P4, a documented constant) is left. `ng_syn_window`, `ng_synack_window`,
+fixes (`fixes.md`), only `ng_tw` (P4, a documented constant) is left, kept by decision as a deliberate deviation (`fixes.md` §4.4). `ng_syn_window`, `ng_synack_window`,
 `ng_fin_edge`, `ng_fin_text` and `ng_send` were removed by the fixes TCP-05 to TCP-09 and TCP-12; the window
 relation in `wf` was widened to what the fixed code keeps (RCV.NXT up to one past the right edge, one more after
 a FIN, read as an empty window by `process`).

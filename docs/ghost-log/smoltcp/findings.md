@@ -18,7 +18,7 @@
 >
 > **Fixed in the port, second batch (2026-10-31, `fixes.md` §4):** TCP-05 to TCP-09 and TCP-12, with their
 > premises removed and a patch against upstream `main` for each. Not reported. Of the code premises only P4's
-> (NG-tw) is left.
+> (NG-tw) is left, kept as a deliberate deviation (`fixes.md` §4.4).
 >
 > **Contract audit (2026-10-31, §5).** Six contract-exposed findings, each witnessed on the pin and on
 > `master`: TCP-01 and TCP-03 (earlier candidates, now witnessed), TCP-15 (failure-log #4, reclassified),

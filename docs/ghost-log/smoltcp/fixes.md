@@ -9,7 +9,8 @@
 
 **Second batch (§4, branch `smoltcp-contracts`).** Six more findings are fixed and proved: TCP-05, TCP-06,
 TCP-07, TCP-08, TCP-09 and TCP-12. Their premises are gone: `ng_syn_window`, `ng_synack_window`, `ng_fin_edge`,
-`ng_fin_text` and the last part of `ng_send`. Of the code premises only NG-tw (P4) is left.
+`ng_fin_text` and the last part of `ng_send`. Of the code premises only NG-tw (P4) is left, kept by decision as
+a deliberate deviation from RFC 9293 (§4.4).
 
 **First batch (§1 to §3).** Five findings are fixed and proved: TCP-02, TCP-10, TCP-11, TCP-13 and TCP-14. These
 are the five that are still open on upstream `master` (`24bda3b4`), as the witnesses re-run there show
@@ -196,11 +197,15 @@ SND.UNA in every state, and `emit_ok` allows it as acknowledged sequence space. 
     the peer resends the rest and its FIN.
   - TCP-12: the socket retransmits (upstream's own fix; the patch only hardens the keep-alive).
 
-### 4.4 P4 (NG-tw): started, not finished
+### 4.4 P4 (NG-tw): kept as a deliberate deviation
+
+**Decision (2026-11-01, the user):** P4 stays a premise, recorded as a deliberate deviation from RFC 9293
+(MUST-13): upstream chose the 10 s constant, and the fix below would also change when TIME-WAIT is extended.
+The work below is kept for reference only.
 
 P4 is the one code premise left: TIME-WAIT ends `CLOSE_DELAY` (10 s) after the timer starts, at the peer's
 FIN, while the spec's `Finish` waits 2·MSL after the last segment sent. It is a deliberate constant upstream.
-The work so far is in [p4-wip.diff](p4-wip.diff) (against `234a8903`; it is not applied).
+The work so far is in [p4-wip.diff](p4-wip.diff) (against `234a8903`; not applied, not pursued).
 
 The fix:
 - **The code.** Every segment sent in TIME-WAIT restarts the close timer from the time it is sent: in
@@ -219,7 +224,7 @@ The proof:
   started at `now`. `ap_pre` and `dp_pre` carry that fact to the data phase, and `ur_post` keeps a running
   close timer as it is.
 
-Where it stands: the socket module verifies except `lemma_data_rel` and `lemma_data_sync`. The data phase must
+Where it stopped: the socket module verified except `lemma_data_rel` and `lemma_data_sync`. The data phase must
 show that a TIME-WAIT entered by this segment has `both_done_at` equal to the segment's time. That needs
 `both_done_at` to have been empty before, that is, an invariant that it is set only once the peer's FIN is in
 and this endpoint's FIN is acknowledged. That invariant holds of the spec, since `mark_done` sets the field
