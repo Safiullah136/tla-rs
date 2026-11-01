@@ -681,7 +681,7 @@ pin `87b463f5` and on upstream `master` `24bda3b4`: the interface (`iface/interf
 documentation (`phy/mod.rs`), the `Instant` helpers (`time.rs`), the ring buffer, Cubic, and what the public
 API lets an application do. Four outcomes: **held** (the outside meets it, by its code or its documented
 contract; the row stays trusted and is true), **eliminated** (the contract is gone from the proof),
-**broken** (the outside does not meet it; a contract-exposed finding, `findings.md` §5, with a witness), and
+**broken** (a legitimate outside does not meet it; a finding of the audit, `findings.md` §5, with a witness), and
 **scope** (a stated limit of the theorems, not a claim about the outside).
 
 | Contract | Where in the proof | Outcome | Why |

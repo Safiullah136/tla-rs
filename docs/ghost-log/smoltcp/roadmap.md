@@ -325,8 +325,9 @@ violation names its failure-log row. Each was confirmed by an obligation that fa
 
 **Contract audit (2026-10-31).** Every row above that is a contract on the outside was checked against the
 code that has to meet it, on the pin and on upstream `master` (`coupling.md` §11). Six are broken by the
-outside, each witnessed: TCP-01, TCP-03, TCP-15, TCP-16, TCP-17, TCP-18 (`findings.md` §5, contract-exposed
-findings). One was narrower than needed and is eliminated: `peek_slice`'s slice bound. The clock's lower bound
+outside, each witnessed: TCP-01, TCP-03, TCP-15, TCP-16, TCP-17, TCP-18 (`findings.md` §5). TCP-01, TCP-03,
+TCP-15 and TCP-16 are bugs of the socket's own code, confirmed by the verifier (failure-log #1, #3, #17, #16);
+TCP-17 is code outside the region; TCP-18 is in the trusted Cubic. One was narrower than needed and is eliminated: `peek_slice`'s slice bound. The clock's lower bound
 of 0 is also narrower than upstream's documented domain, but its elimination pushes `dispatch_send` past its
 rlimit and is deferred (`port-audit.md` §5.21).
 

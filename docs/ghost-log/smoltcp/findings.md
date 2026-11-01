@@ -20,9 +20,12 @@
 > premises removed and a patch against upstream `main` for each. Not reported. Of the code premises only P4's
 > (NG-tw) is left, kept as a deliberate deviation (`fixes.md` §4.4).
 >
-> **Contract audit (2026-10-31, §5).** Six contract-exposed findings, each witnessed on the pin and on
-> `master`: TCP-01 and TCP-03 (earlier candidates, now witnessed), TCP-15 (failure-log #4, reclassified),
-> and the new TCP-16, TCP-17 and TCP-18. Not reported upstream.
+> **Contract audit (2026-10-31, §5).** Six findings, each witnessed on the pin and on `master`: TCP-01 and
+> TCP-03 (earlier candidates, now witnessed), TCP-15 (failure-log #4, reclassified), and the new TCP-16,
+> TCP-17 and TCP-18. Not reported upstream. The audit is how they were found; what they are differs
+> (2026-11-01): TCP-01, TCP-03, TCP-15 and TCP-16 are bugs of the socket's own, verified code, each with a
+> failing obligation (failure-log #1, #3, #17, #16); TCP-17 is code outside the region breaking a contract;
+> TCP-18 is in the trusted Cubic and on 32-bit targets only.
 
 ## 1. Summary
 
@@ -46,10 +49,10 @@ Not witnessed at N5:
   is enough, since `Instant::now()` is the wall clock.
 - TCP-03 (#3): needs a transmit buffer above 2 GiB, filled. Witnessed on 2026-10-31 (§5).
 - #4 was an observation. On 2026-10-31 it became TCP-15 (§5): the shift of 15 breaks RFC 7323 and the
-  composition's view agreement.
+  composition's view agreement. On 2026-11-01 the verifier confirmed it (failure-log #17).
 
-The contract audit of 2026-10-31 adds TCP-16 to TCP-18 (§5), found where the code outside the region breaks
-an external contract of the proof.
+The contract audit of 2026-10-31 adds TCP-16 to TCP-18 (§5), found by checking the external contracts of the
+proof against the code that has to meet them.
 
 ## 2. How each was found
 
@@ -149,19 +152,29 @@ cargo 1.98.0. The system cargo, 1.75, cannot parse upstream's edition-2024 manif
   - TCP-14: 5 octets after the FIN are read.
   - P4, TCP-07 and TCP-08 are unchanged.
 
-## 5. Contract audit (2026-10-31): bugs found where the outside breaks an external contract
+## 5. Contract audit (2026-10-31): bugs found by checking the external contracts
 
-**What kind of finding these are.** The proof of the verified region rests on contracts about the code
+**How these were found.** The proof of the verified region rests on contracts about the code
 outside it: trusted rows (NG-host, NG-clock, NG-cubic, the axiom `axiom_rtt_sample_bounded`) and premises on
 the caller (`Socket::new`'s buffers, NG-app). On 2026-10-31 every such contract was checked against the code
 outside the region, on the pin and on `master` `24bda3b4`: the interface, the device documentation, the
 `Instant` helpers, the ring buffer, Cubic, and what the public API lets an application do
-(`coupling.md` §11 has the full table). The findings below are the contracts that the outside does **not**
-meet. They are **contract-exposed** findings, a kind of its own: the verifier did not flag a code path; the
-audit found that a contract the proof was allowed to assume is false of the code that has to provide it.
-TCP-01, TCP-03 and TCP-15 had failure-log rows (#1, #3, #4) from N2, where an overflow or window obligation
-led to the contract; each was then judged environmental or an observation and left unwitnessed. The audit
-established that the outside breaks the contract, and the witnesses below show the consequence.
+(`coupling.md` §11 has the full table). The findings below are the contracts that a legitimate outside does
+**not** meet. TCP-01, TCP-03 and TCP-15 had failure-log rows (#1, #3, #4) from N2, where an overflow or window
+obligation led to the contract; each was then judged environmental or an observation and left unwitnessed. The
+audit established that the contract does not hold, and the witnesses below show the consequence.
+
+**What they are** (2026-11-01). The audit is how they were found, not what they are. Where the faulty code
+is decides:
+- TCP-01, TCP-03, TCP-15 and TCP-16 are bugs of the socket's own code, inside the verified region:
+  `RttEstimator::sample`'s arithmetic, the sequence arithmetic with `Socket::new`'s unchecked transmit buffer,
+  the shift computed in `Socket::new` and `reset`, and `Socket::new` taking any receive buffer. The premise
+  that gated each (a 3b row: a legitimate use breaks it, and the socket then fails) hid an obligation that
+  fails without it: failure-log #1 and #3 (N2), #16 and #17 (2026-11-01).
+- TCP-17 is code outside the region breaking a contract the proof hands it: `Instant::now()` (feature `std`,
+  not in the verified build) is the wall clock, while the clock the application passes must not go back.
+- TCP-18 is in Cubic, which is trusted (`external_body`), and happens on 32-bit targets only, outside the
+  proof's scope.
 
 The witnesses are in `scripts/bench/smoltcp/witness/witness.rs` (section "Contract audit"), run by
 `run.sh`; TCP-18 needs a 32-bit target and is run by `run_32bit.sh` (i686-unknown-linux-musl, the official
