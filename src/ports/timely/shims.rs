@@ -738,6 +738,7 @@ pub mod num {
     #[verifier::external_body]
     pub fn wrapping_neg_i64(a: i64) -> (r: i64)
         ensures a > i64::MIN ==> r == -a,
+            a == i64::MIN ==> r == a, // [IOMatch] `i64::MIN` wraps to itself
     {
         a.wrapping_neg()
     }

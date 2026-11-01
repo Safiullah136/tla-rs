@@ -118,5 +118,5 @@ shims.rs:update                                      external_body  `ChangeBatch
 shims.rs:view                                        uninterp       `std::collections::BinaryHeap<E>`, opaque; viewed as the sequence of its elements in insertion order.
 shims.rs:will_return_none*3                          uninterp       vstd's iterator-contract hooks for a shim iterator (`will_return_none`); used in specifications only
 shims.rs:wrapping_add_i64                            external_body  `i64::wrapping_add` (no vstd spec); contract: the sum modulo 2^64 (the change batches' deltas)
-shims.rs:wrapping_neg_i64                            external_body  `-x` on an `i64` delta (`i64::MIN` has no negation; the original wraps in release).
+shims.rs:wrapping_neg_i64                            external_body  `-x` on an `i64` delta (`i64::MIN` has no negation and wraps to itself, as the original's does in release).
 shims.rs:zero_of                                     external_body  [D4, G10] `Default::default()` of a path summary is the zero summary (`spec_zero`), as the trait's documentation promises ("`Self::default()
