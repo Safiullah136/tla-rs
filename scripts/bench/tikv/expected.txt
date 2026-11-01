@@ -603,3 +603,19 @@ read_snapshot key=7072310000000000fa ts=11006 (fenced)
 AR commit at the largest minimum 11001 then read pr1 above it -> read Some("vpr1@11000")
 AS pessimistic async prewrites through the concurrent host: 12 of 12 pessimistic records async with a minimum above the for_update_ts; every read that returned no value was below its primary's minimum -> true
 AT pessimistic one-phase prewrites through the concurrent host: 3 of 3 committed by the store (locks deleted, records above the for_update_ts); 3 of 3 fell back to two-phase records
+prewrite_direct ["hb1"] @11500 ok rows=1
+write [put lock 6862310000000000fa => 5006686231ec59b817760a76686231403131353030740000000000000001630000000000002ced]
+write [put lock 6862310000000000fa => 5006686231ec598827760a76686231403131353030740000000000000001630000000000002ced]
+AU drive_heartbeat hb1@11500 ttl 5000 -> ok
+AU hb1 lock: Put ts=11500 ttl=5000
+write []
+AU drive_heartbeat hb1@11500 ttl 4000 (smaller) -> ok
+AU hb1 lock: Put ts=11500 ttl=5000
+AU drive_heartbeat hb1@11505 (no lock of 11505) -> Err(txn not found 11505 key: 686231)
+AU hb1 lock: Put ts=11500 ttl=5000
+write [put lock 6862320000000000fa => 5306686232f659b817660000000000002cf6630000000000002cf7]
+AU drive_acquire hb2@11510 -> ok
+write [put lock 6862320000000000fa => 5306686232f659a09c01660000000000002cf6630000000000002cf7]
+AU drive_heartbeat hb2@11510 ttl 20000 (a pessimistic lock) -> ok
+AU hb2 lock: Pessimistic ts=11510 ttl=20000
+AU heartbeats through the concurrent host: 6 of 6 locks at TTL 9000; 6 of 6 commits in flight with them applied

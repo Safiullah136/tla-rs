@@ -291,6 +291,8 @@ mod scenarios {
     use crate::mem_engine::{MemEngine, hex};
     use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult, CheckSecondaryLocks};
     use crate::ports::tikv::storage::txn::commands::{AcquirePessimisticLock, PrewritePessimistic, PessimisticRollback}; // [T4c-H4] the pessimistic requests
+    use crate::ports::tikv::storage::txn::commands::TxnHeartBeat; // [HB-5]
+    use crate::ports::tikv::surface::heartbeat::drive_heartbeat; // [HB-5]
     use crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestPessimisticAction;
     use crate::ports::tikv::txn_types::{Lock, LockType};
     use crate::ports::tikv::shims::collections::HashMap;
@@ -474,6 +476,21 @@ mod scenarios {
         match e.lock.get(&key(k).0) {
             Some(b) => match Lock::parse(b) {
                 Ok(l) => format!("{:?} ts={} fut={} min={}", l.lock_type, l.ts.0, l.for_update_ts.0, l.min_commit_ts.0),
+                Err(_) => "unparsable".to_string() },
+            None => "no lock".to_string(),
+        }
+    }
+    /// [HB-5] A heartbeat as client-go's TTL manager sends it: the primary, the start, the advised TTL (no minimum: not a
+    /// pipelined transaction).
+    fn heartbeat_cmd(k: &str, start_ts: u64, advise_ttl: u64) -> TxnHeartBeat {
+        TxnHeartBeat { ctx: Context::default(), deadline: deadline(), primary_key: key(k), start_ts: TimeStamp::new(start_ts),
+            advise_ttl, min_commit_ts: 0 }
+    }
+    /// [HB-5] The lock record at `k`: its kind, transaction and TTL.
+    fn ttl_note(e: &MemEngine, k: &str) -> String {
+        match e.lock.get(&key(k).0) {
+            Some(b) => match Lock::parse(b) {
+                Ok(l) => format!("{:?} ts={} ttl={}", l.lock_type, l.ts.0, l.ttl),
                 Err(_) => "unparsable".to_string() },
             None => "no lock".to_string(),
         }
@@ -1510,6 +1527,70 @@ mod scenarios {
             }).count();
             h.release_write(cell);
             e.note(format!("AT pessimistic one-phase prewrites through the concurrent host: {} of {} committed by the store (locks deleted, records above the for_update_ts); {} of {} fell back to two-phase records", committed, n_txn / 2, fell_back, n_txn / 2));
+        }
+        // AU. [HB-5] heartbeats. Sequential host: an optimistic transaction (11500 on hb1, TTL 3000) and a pessimistic one
+        //     (11510 on hb2) — a larger advised TTL rewrites the lock, a smaller one leaves it, a heartbeat of a transaction
+        //     holding no lock there fails and writes nothing. Concurrent host: six transactions' primaries, their heartbeats
+        //     (TTL 9000) on three workers with six other transactions' commits; recorded: the counts.
+        {
+            fresh_cm_epoch();
+            prewrite_direct(&mut e, &["hb1"], 11500);
+            let mut s1 = Statistics::default();
+            let r = drive_heartbeat(&mut e, heartbeat_cmd("hb1", 11500, 5000), ctx(&lm, &mut s1, &cache));
+            report("AU drive_heartbeat hb1@11500 ttl 5000", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AU hb1 lock: {}", ttl_note(&e, "hb1")));
+            let mut s2 = Statistics::default();
+            let r = drive_heartbeat(&mut e, heartbeat_cmd("hb1", 11500, 4000), ctx(&lm, &mut s2, &cache));
+            report("AU drive_heartbeat hb1@11500 ttl 4000 (smaller)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AU hb1 lock: {}", ttl_note(&e, "hb1")));
+            let mut s3 = Statistics::default();
+            let r = drive_heartbeat(&mut e, heartbeat_cmd("hb1", 11505, 6000), ctx(&lm, &mut s3, &cache));
+            report("AU drive_heartbeat hb1@11505 (no lock of 11505)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AU hb1 lock: {}", ttl_note(&e, "hb1")));
+            let mut s4 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("hb2", &["hb2"], 11510, 11510), ctx(&lm, &mut s4, &cache));
+            report("AU drive_acquire hb2@11510", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s5 = Statistics::default();
+            let r = drive_heartbeat(&mut e, heartbeat_cmd("hb2", 11510, 20000), ctx(&lm, &mut s5, &cache));
+            report("AU drive_heartbeat hb2@11510 ttl 20000 (a pessimistic lock)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AU hb2 lock: {}", ttl_note(&e, "hb2")));
+        }
+        {
+            let mut em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                prewrite_direct(&mut em, &[format!("hc{}", i).as_str()], 11600 + 10 * i as u64);
+                prewrite_direct(&mut em, &[format!("hd{}", i).as_str()], 11605 + 10 * i as u64);
+            }
+            let cb_ts = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            for i in 0..n_txn {
+                deliver(Command::TxnHeartBeat(heartbeat_cmd(format!("hc{}", i).as_str(), 11600 + 10 * i as u64, 9000)), cb_ts());
+                deliver(Command::Commit(commit_cmd(&[format!("hd{}", i).as_str()], 11605 + 10 * i as u64, 11608 + 10 * i as u64)), cb_ts());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let beat = (0..n_txn).filter(|i| match cell.e.lock.get(&key(&format!("hc{}", i)).0).map(|b| Lock::parse(b)) {
+                Some(Ok(l)) => l.ts.0 == 11600 + 10 * *i as u64 && l.ttl == 9000,
+                _ => false,
+            }).count();
+            let committed = (0..n_txn).filter(|i| {
+                let k = format!("hd{}", i);
+                cell.e.lock.get(&key(&k).0).is_none() && commit_ts_of(&cell.e, &k) == vec![11608 + 10 * *i as u64]
+            }).count();
+            h.release_write(cell);
+            e.note(format!("AU heartbeats through the concurrent host: {} of {} locks at TTL 9000; {} of {} commits in flight with them applied", beat, n_txn, committed, n_txn));
         }
 
         e.trace

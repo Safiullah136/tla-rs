@@ -43,6 +43,11 @@ storage/txn/commands/check_txn_status.rs:src/storage/txn/commands/check_txn_stat
 storage/txn/commands/resolve_lock.rs:src/storage/txn/commands/resolve_lock.rs
 storage/txn/commands/resolve_lock_lite.rs:src/storage/txn/commands/resolve_lock_lite.rs
 storage/txn/commands/resolve_lock_readphase.rs:src/storage/txn/commands/resolve_lock_readphase.rs
+storage/txn/commands/check_secondary_locks.rs:src/storage/txn/commands/check_secondary_locks.rs
+storage/txn/commands/acquire_pessimistic_lock.rs:src/storage/txn/commands/acquire_pessimistic_lock.rs
+storage/txn/commands/pessimistic_rollback.rs:src/storage/txn/commands/pessimistic_rollback.rs
+storage/txn/commands/pessimistic_rollback_read_phase.rs:src/storage/txn/commands/pessimistic_rollback_read_phase.rs
+storage/txn/commands/txn_heart_beat.rs:src/storage/txn/commands/txn_heart_beat.rs
 storage/txn/actions/cleanup.rs:src/storage/txn/actions/cleanup.rs
 storage/txn/actions/check_txn_status.rs:src/storage/txn/actions/check_txn_status.rs
 storage/txn/actions/mod.rs:src/storage/txn/actions/mod.rs
@@ -50,6 +55,7 @@ storage/txn/actions/prewrite.rs:src/storage/txn/actions/prewrite.rs
 storage/txn/actions/commit.rs:src/storage/txn/actions/commit.rs
 storage/txn/actions/common.rs:src/storage/txn/actions/common.rs
 storage/txn/actions/check_data_constraint.rs:src/storage/txn/actions/check_data_constraint.rs
+storage/txn/actions/acquire_pessimistic_lock.rs:src/storage/txn/actions/acquire_pessimistic_lock.rs
 storage/types.rs:src/storage/types.rs
 storage/errors.rs:src/storage/errors.rs
 storage/lock_manager/mod.rs:src/storage/lock_manager/mod.rs

@@ -184,6 +184,7 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::Cleanup(c) => cleanup_gate(c.key, c.start_ts, v),
         Command::CheckSecondaryLocks(c) => csl_gate(c.keys@, c.start_ts, v), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_gate(c.keys@, v) && c.scan_key is None, // [T4c-H3f]
+        Command::TxnHeartBeat(c) => crate::ports::tikv::storage::txn::commands::txn_heart_beat::hb_gate(c.primary_key, c.start_ts, c.advise_ttl, v), // [HB-4]
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_gate(c.keys@, c.start_ts, c.for_update_ts, v), // [T4c-H3j]
         Command::Rollback(c) => rollback_gate(c.keys@, c.start_ts, v),
         Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, c.force_sync_commit, v),
@@ -260,6 +261,14 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
                     && wr.to_be_write.modifies@ == states.last()
             &&& wr.pr is PessimisticLockRes
             &&& wr.known_txn_status@.len() == 0
+        },
+        // [HB-4] the transaction's lock at the primary, rewritten at the advised TTL when larger; the lock uncommitted
+        Command::TxnHeartBeat(c) => {
+            &&& lock_at(v0, c.primary_key.0@) is Some && lock_at(v0, c.primary_key.0@).unwrap().ts == c.start_ts
+            &&& crate::ports::tikv::storage::txn::commands::txn_heart_beat::hb_batch(wr.to_be_write.modifies@, c.primary_key.0@, lock_at(v0, c.primary_key.0@).unwrap(), c.advise_ttl)
+            &&& wr.pr is TxnStatus
+            &&& wr.known_txn_status@.len() == 0
+            &&& wr.new_acquired_locks@.len() == 0
         },
         // [T4c-H3f] the chain of the keys' pessimistic rollbacks; no status learnt
         Command::PessimisticRollback(c) => {
@@ -518,6 +527,11 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
             rc
         },
         Command::PessimisticRollbackReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::TxnHeartBeat(c) => { // [HB-4]
+            let rc = <crate::ports::tikv::storage::txn::commands::TxnHeartBeat as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
         Command::CheckSecondaryLocks(c) => { // [T3b-3]
             let rc = <CheckSecondaryLocks as WriteCommand<S, L>>::process_write(c, snap, ctx);
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
@@ -615,6 +629,14 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
         },
         Command::PrewritePessimistic(c) => { // [T4c-H3k] (its own lemma)
             lemma_effect_certify_pp(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
+        },
+        Command::TxnHeartBeat(c) => { // [HB-4] a stutter: the history and the schedule as they were
+            let kb = c.primary_key.0@;
+            assert(cmd_keys(cmdg)[0] == c.primary_key);
+            assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
+            crate::ports::tikv::surface::heartbeat::lemma_hb_write(cfg, si, h, vn, kb, c.start_ts, c.advise_ttl, v0, wr.to_be_write.modifies@, dom);
+            assert(log_frame(replay(h), replay(h), cmdg));
+            (h, sch)
         },
         Command::PessimisticRollback(c) => { // [T4c-H3f]
             let ks = c.keys@;

@@ -1388,3 +1388,15 @@ lemmas re-proved per key / per transaction); MS-1c the cross-store evidence pred
 `i` in place of 0 through the drivers and the hosts; MS-3 `other_step` and the hosts' stability across it, a two-store
 harness scenario (a primary on one engine, a secondary on another, the environment shared).
 
+
+### 4.36 [HB] The heartbeat: a stutter (2026-11-01)
+
+`TxnHeartBeat` rewrites the transaction's lock at its primary with the advised TTL when that is larger
+(`commands/txn_heart_beat.rs`: `hb_batch`, `hb_lock`), and writes nothing otherwise; without the transaction's lock there it
+fails. The pipelined branch (raise a `generation > 0` lock's minimum) is dead under `view_ok`. No spec action: the Couple
+reads no lock's TTL but for its bound (`view_ok`: below `TTL_BOUND`, which the gate asks of the advised TTL, G13), so the
+rewritten record represents the same projection (`surface/heartbeat.rs`, `lemma_hb_couple`, as `lemma_pess_push_couple`
+with the TTL in place of the minimum; the lock's marks kept, `lemma_hb_marks`), and the history and the schedule do not
+move (`lemma_hb_write`: `store_inv` at the view after, the batch held). Both hosts admit it: its readiness is static
+(`hb_ready`: the primary hosted here, a TSO start, the advised TTL bounded), its byte bound is `cmd_view_ok`'s
+(`hb_view_ok`, as the check's), its effect returns the history it was given, and `log_frame` holds trivially.

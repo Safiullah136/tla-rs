@@ -2626,3 +2626,48 @@ trusted because the `prewrite` action's early error paths left their error kinds
 Verification: `actions::prewrite` 21/0; `effects` + `pess_async` + `onepc_pess_host` 48/0; the 75 TiKV modules in two groups,
 737/0 (storage, shims, txn_types) and 497/0 (surface), no trigger notes; the audit surface regenerated (879 -> 871 items: the
 four premises and the five statements only they carried leave it, `ordinary_err` joins); the trusted manifest 328 items.
+
+### 4.123 [HB-1, HB-2] `TxnHeartBeat` seeded, wired and verified against its certificate (2026-10-31)
+
+[HB-1] Seeded by `scripts/port_seed_tikv.py` (the file mapped; `txn_heart_beat` out of `EXCLUDED_COMMANDS`):
+`storage/txn/commands/txn_heart_beat.rs` (420 lines, 12 mechanical rewrites: 4 crate-root re-anchors, 3 `txn_types`, 2
+`tikv_util`, one each of `concurrency_manager` and `kvproto`, the tests module cfg-gated). Wiring in
+`storage/txn/commands/mod.rs` (frozen, hand-wired, each line tagged [HB-1]): the module declaration, the re-export, the
+`Command` variant, its arms in `command_ext`, `command_ext_mut`, `process_write` and `approximate_heap_size`.
+`surface/effects.rs`: `run_effect_exec` takes the kind as unreachable (`cmd_gate` is false of it until the hosts admit it).
+
+[HB-2] The command in `verus!`: `hb_gate` (`gate.md` G13: an encoded key, a TSO start, the advised TTL below `TTL_BOUND`,
+room for the rewritten lock, `hb_cost`); the certificate: the transaction holds a lock at the primary, the batch is
+`hb_batch` (the lock rewritten at the advised TTL when that is larger, `hb_lock`; nothing otherwise), the reply that lock
+uncommitted, no status learnt, no lock acquired. Port changes: `reader.load_lock` → `reader.reader.load_lock`
+(`[port, HB-2, T9-call]`, the `Deref` coercion made explicit, as the other commands); the result bound to `wr` before
+`Ok(..)` (`[port, HB-2, T3]`); proof blocks. The pipelined branch (raise a `generation > 0` lock's minimum) is kept
+verbatim and dead under `view_ok`; the shared-lock arm is dead (`load_lock_result`). 419 → 504 lines, 96.7% verbatim.
+Verification: `commands::txn_heart_beat` 1/0, no trigger notes.
+
+`scripts/port_diff_tikv.sh`'s map gains the seeded files it had missed since T3b-3 and T4b, and this one:
+`commands/check_secondary_locks.rs` 91.5 %, `commands/acquire_pessimistic_lock.rs` 88.2 %, `commands/pessimistic_rollback.rs`
+95.6 %, `commands/pessimistic_rollback_read_phase.rs` 97.0 %, `commands/txn_heart_beat.rs` 96.7 %,
+`actions/acquire_pessimistic_lock.rs` 98.2 %. diff-1 total: 40,884 upstream lines, **94.8 % verbatim** (35,997 lines and
+94.7 % over the old map). `scheduler.rs` and `task.rs` stay outside the table (item subsets, §4.42).
+
+### 4.124 [HB-3, HB-4, HB-5] The heartbeat on the store and in both hosts (2026-11-01)
+
+Port code unchanged. `surface/heartbeat.rs` (new): `lemma_hb_couple` (the TTL-only rewrite keeps the Couple with the same
+projection and `view_ok`), `lemma_hb_marks`, `lemma_hb_write` (the stutter: `store_inv` at the view after the batch, the
+batch held), `hb_ready`, `hb_view_ok`, `drive_heartbeat` (the sequential host). `surface/ready.rs`: the kind in `cmd_ready`,
+`cmd_stable` (`hb_ready`, static), `cmd_keys` (the primary, `gen_lock!(primary_key)`), `cmd_view_ok` (`hb_view_ok`, the byte
+bound: under the concurrent host the premise `cmd_view_ok` already assumes), `cmd_has_txn`. `surface/effects.rs`:
+`cmd_gate` (`hb_gate`), `effect_cert` (the command's certificate), `run_effect_exec` (now `process_write`), and
+`lemma_effect_certify`'s arm (`lemma_hb_write`; the history and schedule returned unchanged). Harness scenario AU: through
+`drive_heartbeat`, a larger TTL rewrites an optimistic lock (5000), a smaller one leaves it, a heartbeat of a transaction
+holding no lock fails with nothing written, a pessimistic lock's TTL is raised (20000); through `CHost` on three workers, six
+heartbeats (TTL 9000) with six other transactions' commits in flight: all six locks at 9000, all six commits applied. The
+trace 621 lines (the first 605 unchanged), the same on four runs. Verification: `surface::heartbeat` 4/0; `ready` +
+`effects` + `heartbeat` 33/0; `scheduler` + `sched_store` + `drivers` 159/0; the 77 TiKV modules 738/0 + 501/0, no
+trigger notes; the trusted manifest 328 (no item added).
+
+The audit index (`audit_surface.py`, case `tikv`): its entry list had missed the commands admitted since T3b-3 / T4b
+(`check_secondary_locks`, `acquire_pessimistic_lock`, `pessimistic_rollback`); they join with `txn_heart_beat` and
+`surface/heartbeat.rs` (its driver). Regenerated: 871 -> 923 items, 61 -> 74 entry points (most of the growth is the
+earlier commands' gates, certificates and chains, until now outside the index).

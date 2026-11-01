@@ -55,6 +55,7 @@ pub open spec fn cmd_ready(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>,
         Command::Cleanup(c) => cleanup_ready(cfg, si, log, c) && abort_evidence(cfg, si, log, env, others, c),
         Command::CheckSecondaryLocks(c) => csl_ready(cfg, si, log, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, si, c), // [T4c-H3f] no evidence
+        Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_ready(cfg, si, c), // [HB-4] no evidence
         // [T4c-H3j] the acquire: its request contract and P-1 at the history, the transaction begun
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::drivers::acq_ready(cfg, si, log, c) && begun(env, c.start_ts.0 as int),
         Command::Rollback(c) => rollback_ready(cfg, si, log, c) && abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
@@ -74,6 +75,7 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
         Command::Cleanup(c) => seq![c.key],
         Command::CheckSecondaryLocks(c) => c.keys@, // [T3b-3]
         Command::PessimisticRollback(c) => c.keys@, // [T4c-H3f] (`gen_lock!(keys: multiple)`)
+        Command::TxnHeartBeat(c) => seq![c.primary_key], // [HB-4] (`gen_lock!(primary_key)`)
         Command::AcquirePessimisticLock(c) => Seq::new(c.keys@.len(), |j: int| c.keys@[j].0), // [T4c-H3j] (`gen_lock!(keys: multiple(|x| &x.0))`)
         Command::Rollback(c) => c.keys@,
         Command::CheckTxnStatus(c) => seq![c.primary_key],
@@ -94,6 +96,7 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
         // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
         Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
         Command::PrewritePessimistic(c) => pp_p3(c, v), // [T4d-4b] the client contract P-3 (findings.md T-4)
+        Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_view_ok(c, v), // [HB-4] room for the rewritten lock (a resource bound, like the check's)
         _ => true,
     }
     &&& cmd_classic(cmd, v)
@@ -197,6 +200,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
         Command::Cleanup(c) => t == c.start_ts.0 as int,
         Command::CheckSecondaryLocks(c) => t == c.start_ts.0 as int, // [T3b-3]
         Command::PessimisticRollback(c) => t == c.start_ts.0 as int, // [T4c-H3f]
+        Command::TxnHeartBeat(c) => t == c.start_ts.0 as int, // [HB-4]
         Command::AcquirePessimisticLock(c) => t == c.start_ts.0 as int, // [T4c-H3j]
         Command::Rollback(c) => t == c.start_ts.0 as int,
         Command::CheckTxnStatus(c) => t == c.lock_ts.0 as int,
@@ -816,6 +820,7 @@ pub open spec fn cmd_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
         Command::Cleanup(c) => cleanup_static(cfg, si, c) && abort_evidence(cfg, si, log, env, others, c),
         Command::CheckSecondaryLocks(c) => csl_static(cfg, si, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, si, c), // [T4c-H3f] static: it reads no history
+        Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_ready(cfg, si, c), // [HB-4] static: it reads no history
         // [T4c-H3j] the acquire's static premises (P-1 is the readiness kept across the effects, `lemma_ready_kept`)
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::segments::acq_static(cfg, si, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts,
             c.min_commit_ts) && begun(env, c.start_ts.0 as int),
