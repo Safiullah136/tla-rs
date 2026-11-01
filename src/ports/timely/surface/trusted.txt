@@ -24,6 +24,7 @@ progress/broadcast.rs:log_send                       external_body  [port, D2, G
 progress/broadcast.rs:pull                           external_body  `self.puller.pull()`, the message taken out of the puller's slot (the original drains it in place; the slot's content is dead either way). A
 progress/broadcast.rs:push                           external_body  `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot.
 progress/broadcast.rs:sent                           uninterp       [R8] The transport's record: the batches handed to the pusher so far, in order, as the spec's multisets over `(location, time)`. The model o
+progress/broadcast.rs:received                       uninterp       [IOMatch-in] the transport's record of what it delivered (pull appends each message: sender, sequence number, the spec's multiset; push leaves it); the input binding of `Subgraph::logs_core` is stated against it
 progress/broadcast.rs:shape                          uninterp       [port, D2, T13] The two endpoints of the progress channel, opaque to the verifier (G2: the transport is a mechanism). `shape()` is the dataf
 
 # progress/frontier.rs

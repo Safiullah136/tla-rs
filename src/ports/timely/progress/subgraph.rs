@@ -278,6 +278,7 @@ where
 verus! {
 
 broadcast use crate::protocol::Timely::ghost_log::lemma_sends_of_action_seg, crate::ports::timely::glog::lemma_sends_of_recv_segs, // [R8] the sends projection
+    crate::protocol::Timely::ghost_log::lemma_recv_msgs_of_action_seg, crate::ports::timely::glog::lemma_recv_msgs_of_recv_segs, // [IOMatch-in] the receives projection
     crate::protocol::Timely::ghost_log::lemma_told_at_push, crate::protocol::Timely::ghost_log::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
     crate::protocol::Timely::ghost_log::lemma_env_ok_action_seg, crate::ports::timely::glog::lemma_env_ok_recv_segs; // [R5b] environment marks stay at closed points
 
@@ -678,11 +679,15 @@ where
             &&& gl::replay(self.init_lview(), self.log_of()) == self.lview()
             // [R8] the output binding: what the transport was handed is what the log's `Send` records say
             &&& self.spec_sent() == gl::sends_of(self.log_of())
+            // [IOMatch-in] the input binding: what the transport delivered is what the log's `RecvUpd` segments consumed
+            &&& self.spec_received() == gl::recv_msgs_of(self.log_of())
         }
     }
 
     /// [R8] What the worker has handed its transport (the progcaster's record), for contracts.
     pub closed spec fn spec_sent(&self) -> Seq<ZMset<(int, TInner)>> { self.progcaster.sent() }
+    /// [IOMatch-in] What the transport has delivered to the worker (the progcaster's record), for contracts.
+    pub closed spec fn spec_received(&self) -> Seq<(int, int, ZMset<(int, TInner)>)> { self.progcaster.received() }
 
     /// [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the
     /// frontier each child has been told at an input (`told`: the sum of the changes handed to its
@@ -743,6 +748,7 @@ where
             gl::env_ok(self.log_of()),
             gl::replay(self.init_lview(), self.log_of()) == self.lview(),
             self.spec_sent() == gl::sends_of(self.log_of()), // [R8] the output binding
+            self.spec_received() == gl::recv_msgs_of(self.log_of()), // [IOMatch-in] the input binding
     {
     }
 
@@ -1017,8 +1023,9 @@ where
         tables_ok: Ghost<bool>,
     ) -> (r: Self)
         ensures r.wf(),
-            // [D3, G13] trusted: the log starts empty at the scope's initial view; [R8] the progcaster
-            // passed in is fresh (`build`), so it has handed the transport nothing (`logs` says so)
+            // [D3, G13] trusted: the log starts empty at the scope's initial view; [R8, IOMatch-in] the
+            // progcaster passed in is fresh (`build`), so it has handed the transport nothing and been
+            // delivered nothing (`logs` says so)
             r.logs(), r.log_of().len() == 0, r.spec_exact(),
             // [D3] the scope's dataflow is its tracker's (the field is stored as given)
             r.dataflow() == dataflow_of(pointstamp_tracker),
