@@ -1,0 +1,14 @@
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -1545,6 +1545,11 @@
+             return;
+         }
+ 
++        if !self.promotable {
++            warn!(self.logger, "is unpromotable and can not campaign");
++            return;
++        }
++
+         // Scan all unapplied committed entries to find a config change.
+         // Paginate the scan, to avoid a potentially unlimited memory spike.
+         //

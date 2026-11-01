@@ -1168,7 +1168,7 @@ impl<T: Storage> RawNode<T> {
 
     /// Campaign causes this RawNode to transition to candidate state.
     pub fn campaign(&mut self) -> Result<()>
-        requires old(self).wf(), old(self).raft.headroom(), old(self).raft.r.promotable,
+        requires old(self).wf(), old(self).raft.headroom(),   // [fix F7] no `promotable`
             old(self).raft.singleton_persisted(), // [0b-0 B23]
             old(self).raft.snapshot_applied(), // [A10 B39]
         ensures self.wf(),

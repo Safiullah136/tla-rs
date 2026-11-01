@@ -644,7 +644,7 @@ impl<T: Storage> Raft<T> {
         // [A10 B39] a campaign scans the log from the applied cursor (or from a pending
         // snapshot's end): a persisted but unapplied snapshot has compacted that away
         // and raft-rs's `hup` aborts (`snapshot_applied`)
-        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1 && self.snapshot_applied()
+        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && m.term < u64::MAX - 1 && self.snapshot_applied()   // [fix F7] no `promotable` (B36 deleted)
         &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1 && self.snapshot_applied()
         // [A7-4 B28] a transfer's messages carry a term at most this node's: the leader's
         // MsgTimeoutNow reaches a follower that matched its log (so at its term or above), a
@@ -3318,7 +3318,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let last = self.raft_log.last_index();
         match m.get_msg_type() {
             MessageType::MsgHup =>
-                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && self.promotable && m.term < u64::MAX - 1
+                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1   // [fix F7] no `promotable`
                 && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last) // [0b-0 B23]
                 && (self.raft_log.unstable.snapshot.is_some() || self.raft_log.applied + 1 >= self.raft_log.first_index()), // [A10 B39]
             MessageType::MsgTimeoutNow =>
@@ -3808,7 +3808,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
 
     fn hup(&mut self, transfer_leader: bool)
         requires old(self).snapshot_applied(), // [A10 B39]
-            old(self).inv(), old(self).headroom(), old(self).r.promotable,
+            old(self).inv(), old(self).headroom(),   // [fix F7] `promotable` is checked below, not required
             old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
@@ -3818,6 +3818,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.logger,
                 "ignoring MsgHup because already leader";
             );
+            return;
+        }
+
+        // [fix F7] a node that is not a voter of its configuration (e.g. one that applied its
+        // own removal) does not campaign, as in etcd/raft; raft-rs checked this only in
+        // `tick_election` and for `MsgTimeoutNow`, so a winner aborted in `become_leader`
+        if !self.promotable {
+            warn!(self.logger, "is unpromotable and can not campaign");
             return;
         }
 
