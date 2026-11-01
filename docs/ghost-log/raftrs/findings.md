@@ -326,7 +326,7 @@ applied when the snapshot is restored, as the pending case already assumes), or 
 
 ## Finding 9: a reused read context lets a stale echo answer a read at a deposed leader
 
-**Status:** verifier-flagged at A8 (2026-09-23) as the spec guard `!pending ∧ !served` on `LReadRequest`,
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F9, `fixes.md`: a read is queued under an id the leader assigns; gate row B31 deleted; the spec's read gained the requester's tag). Before that: verifier-flagged at A8 (2026-09-23) as the spec guard `!pending ∧ !served` on `LReadRequest`,
 carried by the port as the caller precondition `read_ctx_fresh` of `RawNode::read_index` and
 `step_checked` (row B31) and listed below as "not a defect" because upstream documents context
 uniqueness as the caller's duty. Re-examined 2026-10-04 after finding that the sibling implementation

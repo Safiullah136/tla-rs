@@ -482,11 +482,11 @@ impl Engine {
         let ghost s = replay(self.state.glog());
         let ghost c = self.state.gc();
         let ghost ctx = self.state.gs.next_ctx_g@;
-        let ghost req = LReadReq { ctx: ctx, read_index: ri, has_origin: false, origin: 0int, acks: Set::<int>::empty().insert(c.my_id) };
+        let ghost req = LReadReq { ctx: ctx, tag: ctx, read_index: ri, has_origin: false, origin: 0int, acks: Set::<int>::empty().insert(c.my_id) };   // [F9] a local read: its tag is its context
         let ghost reads = s.pending_reads.push(req);
         let ghost sets = seq![(LogField::PendingReads, LogValue::VReads(reads))];
         let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
-        let ghost label = ActionLabel::ReadRequest { ctx: ctx, read_index: ri, has_origin: false, origin: 0int };
+        let ghost label = ActionLabel::ReadRequest { ctx: ctx, tag: ctx, read_index: ri, has_origin: false, origin: 0int };
         proof {
             assert(s == pre.alpha());
             lemma_read_ctxs_contains(s.pending_reads, ctx);
@@ -501,7 +501,7 @@ impl Engine {
             lemma_apply_sets_empty(s);
             lemma_apply_sets_push(s, Seq::<(LogField, LogValue)>::empty(), (LogField::PendingReads, LogValue::VReads(reads)));
             assert(apply_sets(s, sets) == LState { pending_reads: reads, ..s });
-            assert(LReadRequest(s, apply_sets(s, sets), c, ctx, ri, false, 0int, send_msgs(no_sends)));
+            assert(LReadRequest(s, apply_sets(s, sets), c, ctx, ctx, ri, false, 0int, send_msgs(no_sends)));
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));

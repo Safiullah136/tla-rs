@@ -249,6 +249,7 @@ verus! {
     }
 
     /// The blocker's entry is not in the leader's log.
+    #[verifier::spinoff_prover] // [F9] tipped past the default rlimit when `LReadReq` gained its tag
     proof fn lemma_read_y_apart(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>)
         requires
             read_pre_e(ds, i, snap, b, acks),

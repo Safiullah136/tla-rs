@@ -71,7 +71,7 @@ verus! {
             let r = read_responses(term, popped.drop_last());
             let last = popped.last();
             if last.has_origin {
-                r.push(LRaftMessage::ReadIndexResp { term: term, ctx: last.ctx, index: last.read_index, origin: last.origin })
+                r.push(LRaftMessage::ReadIndexResp { term: term, ctx: last.tag, index: last.read_index, origin: last.origin })
             } else {
                 r
             }
@@ -104,13 +104,13 @@ verus! {
     /// A read request (raft-rs MsgReadIndex at the leader: local, or forwarded
     /// by `origin`) is queued with the current commit index as its read index
     /// and the leader's own acknowledgement. A context names one read per
-    /// leader term (raft-rs: the caller's contract).
+    /// leader term; [fix F9] the requester's tag is carried to the answer.
     pub open spec fn LReadRequest(
         s: LState, s_: LState, c: LConstants,
-        ctx: int, has_origin: bool, origin: int, sent_packets: Seq<LRaftMessage>,
+        ctx: int, tag: int, has_origin: bool, origin: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: has_origin, origin: origin,
+            ctx: ctx, tag: tag, read_index: s.commit_index, has_origin: has_origin, origin: origin,
             acks: Set::<int>::empty().insert(c.my_id),
         };
         &&& s.role is Leader
@@ -279,14 +279,14 @@ verus! {
     pub proof fn lemma_read_responses_elem(term: int, popped: Seq<LReadReq>, x: int)
         requires 0 <= x < read_responses(term, popped).len(),
         ensures exists |y: int| 0 <= y < popped.len() && (#[trigger] popped[y]).has_origin
-            && read_responses(term, popped)[x] == (LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].ctx, index: popped[y].read_index, origin: popped[y].origin }),
+            && read_responses(term, popped)[x] == (LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].tag, index: popped[y].read_index, origin: popped[y].origin }),
         decreases popped.len(),
     {
         let r = read_responses(term, popped.drop_last());
         if x < r.len() {
             lemma_read_responses_elem(term, popped.drop_last(), x);
             let y = choose |y: int| 0 <= y < popped.drop_last().len() && (#[trigger] popped.drop_last()[y]).has_origin
-                && r[x] == LRaftMessage::ReadIndexResp { term: term, ctx: popped.drop_last()[y].ctx, index: popped.drop_last()[y].read_index, origin: popped.drop_last()[y].origin };
+                && r[x] == LRaftMessage::ReadIndexResp { term: term, ctx: popped.drop_last()[y].tag, index: popped.drop_last()[y].read_index, origin: popped.drop_last()[y].origin };
             assert(popped[y] == popped.drop_last()[y]);
         } else {
             let y = popped.len() - 1;
@@ -298,7 +298,7 @@ verus! {
     pub proof fn lemma_read_responses_has(term: int, popped: Seq<LReadReq>, y: int)
         requires 0 <= y < popped.len(), popped[y].has_origin,
         ensures exists |x: int| 0 <= x < read_responses(term, popped).len()
-            && #[trigger] read_responses(term, popped)[x] == (LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].ctx, index: popped[y].read_index, origin: popped[y].origin }),
+            && #[trigger] read_responses(term, popped)[x] == (LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].tag, index: popped[y].read_index, origin: popped[y].origin }),
         decreases popped.len(),
     {
         let r = read_responses(term, popped.drop_last());
@@ -306,11 +306,11 @@ verus! {
             assert(popped.drop_last()[y] == popped[y]);
             lemma_read_responses_has(term, popped.drop_last(), y);
             let x = choose |x: int| 0 <= x < r.len()
-                && #[trigger] r[x] == LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].ctx, index: popped[y].read_index, origin: popped[y].origin };
+                && #[trigger] r[x] == LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].tag, index: popped[y].read_index, origin: popped[y].origin };
             assert(read_responses(term, popped)[x] == r[x]);
         } else {
             let x = r.len() as int;
-            assert(read_responses(term, popped)[x] == LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].ctx, index: popped[y].read_index, origin: popped[y].origin });
+            assert(read_responses(term, popped)[x] == LRaftMessage::ReadIndexResp { term: term, ctx: popped[y].tag, index: popped[y].read_index, origin: popped[y].origin });
         }
     }
 
@@ -356,15 +356,15 @@ verus! {
         lemma_read_responses_elem(s.current_term, reads.take(k + 1), x);
         let y = choose |y: int| 0 <= y < reads.take(k + 1).len() && (#[trigger] reads.take(k + 1)[y]).has_origin
             && read_responses(s.current_term, reads.take(k + 1))[x] == (LRaftMessage::ReadIndexResp {
-                term: s.current_term, ctx: reads.take(k + 1)[y].ctx, index: reads.take(k + 1)[y].read_index, origin: reads.take(k + 1)[y].origin });
+                term: s.current_term, ctx: reads.take(k + 1)[y].tag, index: reads.take(k + 1)[y].read_index, origin: reads.take(k + 1)[y].origin });
         assert(reads.take(k + 1)[y] == reads[y]);
         assert(reads[y].has_origin);
     }
 
     pub proof fn lemma_read_request_origin(
-        s: LState, s_: LState, c: LConstants, ctx: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
+        s: LState, s_: LState, c: LConstants, ctx: int, tag: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires LReadRequest(s, s_, c, ctx, has_origin, origin, sent), 0 <= x < sent.len(),
+        requires LReadRequest(s, s_, c, ctx, tag, has_origin, origin, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp, c.servers.contains(sent[x]->ReadIndexResp_origin),
     {
         // a request sends nothing
@@ -380,9 +380,9 @@ verus! {
     }
 
     pub proof fn lemma_read_request_sends(
-        s: LState, s_: LState, c: LConstants, ctx: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
+        s: LState, s_: LState, c: LConstants, ctx: int, tag: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires LReadRequest(s, s_, c, ctx, has_origin, origin, sent), 0 <= x < sent.len(),
+        requires LReadRequest(s, s_, c, ctx, tag, has_origin, origin, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp,
     {
     }

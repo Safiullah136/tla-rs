@@ -52,6 +52,7 @@ shims.rs:keys_of                     external_body  snapshot of a map's keys (`i
 shims.rs:set_to_vec                  external_body  a set's elements as a Vec (`iter().cloned().collect()`, no vstd spec); contract: the set, no duplicates
 shims.rs:slice_to_vec                external_body  `s.to_vec()` (no vstd spec); contract: the same sequence (every `Clone` handed in copies by value)
 shims.rs:take_vec                    external_body  `core::mem::take` for a Vec (outside the subset); trusted one-liner
+shims.rs:u64_le_bytes                external_body  `n.to_le_bytes().to_vec()` (no vstd spec); trusted one-liner, contract: the eight little-endian bytes (`id_bytes`) [fix F9]
 shims.rs:vec_drain_front             external_body  `v.drain(..n)` (no vstd spec); trusted one-liner, contract: the first `n` elements dropped, the rest in order (A16; was `storage::compact`'s whole body)
 shims.rs:vec_subrange_clone          external_body  `v[lo..hi].to_vec()` (no vstd spec); trusted one-liner, contract: the subrange
 shims.rs:sort_u64_asc                external_body  std's `sort_unstable` (T6); contract: a sorted permutation

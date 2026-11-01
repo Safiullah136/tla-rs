@@ -614,11 +614,10 @@ impl<T: Storage> Raft<T> {
         // is local (its answer is addressed to the sender)
         &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@[0].data@.len() > 0 && m.term == 0
             && (m.from == INVALID_ID || self.prs.progress@.contains_key(m.from))   // [A9-2] a tracked node: a learner forwards reads too
-        // [A8 B31] a read context is fresh at a leader: neither pending nor already
-        // answered at this term (raft-rs's documented contract for the caller; the
-        // network-boundary validator cannot decide it, the caller supplies it)
+        // [fix F9] a leader names fewer than 2^64 reads in a term (its request ids); B31,
+        // the caller's fresh context, is deleted: the leader names its reads itself
         &&& (m.msg_type == MessageType::MsgReadIndex && self.r.state == StateRole::Leader)
-            ==> self.read_ctx_fresh(m.entries@[0].data@)
+            ==> self.r.read_only.next_id < u64::MAX
         // [0b-0 pre-audit B22] a heartbeat's commit does not run past this log: raft-rs's
         // `commit_to` aborts otherwise (a correct leader sends min(matched, committed))
         &&& m.msg_type == MessageType::MsgHeartbeat ==> m.commit <= self.r.raft_log.spec_last_index()
@@ -3277,9 +3276,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     pub fn valid_incoming(&self, m: &Message) -> (r: bool)
         requires
             self.inv(), // [A7] the B25 / B26 checks read the log under the gate
-            // [A8 B31] a read context is the caller's to keep fresh
-            (m.msg_type == MessageType::MsgReadIndex && self.r.state == StateRole::Leader && m.entries@.len() > 0)
-                ==> self.read_ctx_fresh(m.entries@[0].data@),
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
                 ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(self.universe(), self.c@, m.snapshot.unwrap()),
@@ -3344,7 +3340,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 && (m.index < self.raft_log.committed || self.raft_log.committed < self.raft_log.first_index()
                     || (match self.raft_log.term(self.raft_log.committed) { Ok(t) => t <= m.log_term, Err(_) => false })),
             // [A8 B32] (B31, the context's freshness, is the caller's: `requires`)
-            MessageType::MsgReadIndex => m.entries.len() > 0 && m.entries[0].get_data().len() > 0 && m.term == 0 // [port, T3] `.len()` through the `Arc` has no spec
+            MessageType::MsgReadIndex => m.entries.len() > 0 && m.entries[0].get_data().len() > 0 && m.term == 0
+                && (self.state != StateRole::Leader || self.read_only.next_id < u64::MAX) // [fix F9] // [port, T3] `.len()` through the `Arc` has no spec
                 && (m.from == INVALID_ID || self.prs.progress.contains_key(&m.from)),
             // [A7 B25] raft-rs #511: at term 0 only a pre-vote this node would grant;
             // [A7 B26] asked from above this node's term, only one whose commit position this
@@ -3371,8 +3368,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// being a precondition the caller has to discharge.
     pub fn step_checked(&mut self, m: Message) -> Result<()>
         requires old(self).inv(),
-            (m.msg_type == MessageType::MsgReadIndex && old(self).r.state == StateRole::Leader && m.entries@.len() > 0)
-                ==> old(self).read_ctx_fresh(m.entries@[0].data@), // [A8 B31]
             old(self).propose_in_universe(m), // [A9 B34]
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
@@ -4521,6 +4516,25 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost served1 = self.served_g().union(read_ctxs(popped));
         self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
         self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(served1)));
+        proof {
+            // [fix F9] the contexts answered now name ids below the next one (the queue's)
+            assert(self.r.read_only.next_id == pre_adv.r.read_only.next_id);
+            assert forall|c: int| #[trigger] self.served_g().contains(c) implies
+                exists|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)] n < self.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n)) by {
+                if pre_adv.served_g().contains(c) {
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)] n < pre_adv.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n));
+                } else {
+                    assert(read_ctxs(popped).contains(c));
+                    lemma_read_ctxs_contains(popped, c);
+                    let x = choose|x: int| 0 <= x < popped.len() && (#[trigger] popped[x]).ctx == c;
+                    assert(popped[x] == reads0[x]);
+                    assert(reads0[x] == pre_adv.read_req_view(x));
+                    assert(pre_adv.r.read_only.status_at(x).req.entries@.len() > 0);
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)] n < pre_adv.r.read_only.next_id && pre_adv.r.read_only.ctx_at(x) == crate::ports::raftrs::read_only::id_bytes(n);
+                    assert(c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n)));
+                }
+            }
+        }
         let ghost s_settled = replay(self.log@);
         let ghost pre_loop = *self;
         let ghost n0 = pre_loop.r.read_states@.len();
@@ -4544,7 +4558,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.inv_mid_no_outs(), self.r.state == StateRole::Leader,
                 self.r.read_states@.len() >= n0, self.r.read_states@.take(n0 as int) == pre_loop.r.read_states@,
                 forall|t: int| n0 <= t < self.r.read_states@.len() ==>
-                    exists|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).ctx == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
+                    exists|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).tag == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
                         && popped[j].read_index == self.r.read_states@[t].index as int && !popped[j].has_origin,
                 log_grows(pre_loop.log@, self.log@),
                 (self.c == pre_loop.c && self.universe == pre_loop.universe), self.voters() == voters, self.universe() == u, self.c@.my_id == rank(u, self.r.id),
@@ -4603,21 +4617,20 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(sent.term as int == term);
                     assert(sent.entries == rs.req.entries);
                     assert(sent.entries@.len() > 0);
-                    assert(sent.entries@[0].data@ == pre_adv.r.read_only.ctx_at(j as int));
-                    assert(ctx_view(sent.entries@[0].data@) == rv.ctx);
+                    assert(ctx_view(sent.entries@[0].data@) == rv.tag);   // [fix F9] the answer returns the tag
                     assert(sent.index as int == rv.read_index);
                     assert(sent.to == rs.req.from);
                     assert(pre_adv.voters() == voters && pre_adv.universe() == self.universe());
                     assert(rank(u, sent.to) == rv.origin);
                     assert(msg_view(u, self.msgs@.last()) == (LRaftMessage::ReadIndexResp {
-                        term: term, ctx: rv.ctx, index: rv.read_index, origin: rv.origin }));
+                        term: term, ctx: rv.tag, index: rv.read_index, origin: rv.origin }));
                     assert(rv.has_origin);
                     let pt = popped.take(j as int + 1);
                     assert(pt.len() == j + 1);
                     assert(pt.drop_last() == popped.take(j as int));
                     assert(pt.last() == rv);
                     assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)).push(LRaftMessage::ReadIndexResp {
-                        term: term, ctx: rv.ctx, index: rv.read_index, origin: rv.origin }));
+                        term: term, ctx: rv.tag, index: rv.read_index, origin: rv.origin }));
                     assert(seg_sends(self.log@) == seg_sends(pre_send.log@).push(msg_view(u, self.msgs@.last())));
                     assert(seg_sends(self.log@) =~= read_responses(term, popped.take(j as int + 1)));
                 }
@@ -4627,13 +4640,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(!rv.has_origin);
                     // [A13 F2] the output is the local read `popped[j]` (witnessed at the close)
                     let out = self.r.read_states@.last();
-                    assert(req0.entries@[0].data@ == pre_adv.r.read_only.ctx_at(j as int));
-                    assert(ctx_view(out.request_ctx@) == rv.ctx);
+                    assert(ctx_view(out.request_ctx@) == rv.tag);   // [fix F9]
                     assert(out.index as int == rv.read_index);
                     assert(self.r.read_states@ == pre_call.r.read_states@.push(out));
                     assert(self.r.read_states@.take(n0 as int) =~= pre_call.r.read_states@.take(n0 as int));
                     assert forall|t: int| n0 <= t < self.r.read_states@.len() implies
-                        exists|j2: int| 0 <= j2 < popped.len() && (#[trigger] popped[j2]).ctx == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
+                        exists|j2: int| 0 <= j2 < popped.len() && (#[trigger] popped[j2]).tag == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
                             && popped[j2].read_index == self.r.read_states@[t].index as int && !popped[j2].has_origin by {
                         if t == self.r.read_states@.len() - 1 {
                             assert(popped[j as int] == rv);
@@ -4690,13 +4702,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(seg_state(pre_close.log@) == s0);
             assert(s0.role is Leader);
             assert forall|t: int| n0 <= t < rs.len() implies crate::ports::raftrs::outputs::read_out_ok(l, #[trigger] rs[t]) by {
-                let j = choose|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).ctx == ctx_view(rs[t].request_ctx@)
+                let j = choose|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).tag == ctx_view(rs[t].request_ctx@)
                     && popped[j].read_index == rs[t].index as int && !popped[j].has_origin;
                 assert(popped[j] == reads0[j]);
                 assert(s0.pending_reads[j] == reads0[j]);
                 lemma_read_ctxs_contains(popped, popped[j].ctx);
                 assert(read_ctxs(popped).contains(popped[j].ctx));
-                assert(replay(l).served_ctxs.contains(ctx_view(rs[t].request_ctx@)));
+                assert(replay(l).served_ctxs.contains(popped[j].ctx));
                 crate::ports::raftrs::outputs::lemma_local_out_closed(l, rs[t], j);
             }
             assert(pre_loop.read_outs_ok());
@@ -4935,55 +4947,86 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // the read is answered at once
         let ghost voters = self.universe();
         let ghost cur_voters = self.prs.progress@.dom();   // [A9-2] a forwarder is a tracked node (a voter of either half, or a learner)
-        let ghost cv = ctx_view(m.entries@[0].data@);
+        // [fix F9] the read is named by the id the leader assigns (`cv`); the requester's
+        // context is its tag (`tv`); a request whose context is pending is merged into
+        // that read and records nothing (`dup`)
+        let ghost tv = ctx_view(m.entries@[0].data@);
+        let ghost mfrom = m.from;
+        let ghost dup = self.r.read_only.has_tag(m.entries@[0].data@);
+        let ghost idb = crate::ports::raftrs::read_only::id_bytes(self.r.read_only.next_id);
+        let ghost cv = ctx_view(idb);
         let ghost has_origin = m.from != INVALID_ID && m.from != self.r.id;
         let ghost origin = rank(voters, m.from);
-        let ghost label = ActionLabel::ReadRequest { ctx: cv, has_origin, origin };
+        let ghost label = ActionLabel::ReadRequest { ctx: cv, tag: tv, has_origin, origin };
         let ghost s0 = replay(self.log@);
         let ghost req = LReadReq {
-            ctx: cv, read_index: s0.commit_index, has_origin, origin,
+            ctx: cv, tag: tv, read_index: s0.commit_index, has_origin, origin,
             acks: Set::<int>::empty().insert(self.c@.my_id),
         };
         proof {
             assert(committed_at_current_term(s0));
-            crate::ports::raftrs::coupling::lemma_ctx_view_nonneg(m.entries@[0].data@); // the gate: a non-empty context
-            // [B31] fresh on the view ==> not pending in the queue
-            if self.r.read_only.has_ctx(m.entries@[0].data@) {
-                self.lemma_reads_view_pos(m.entries@[0].data@);
-                assert(false);
+            crate::ports::raftrs::coupling::lemma_ctx_view_nonneg(idb); // eight bytes: a non-zero context
+            // [fix F9] the id is fresh: no pending read is filed under it (they are below
+            // `next_id`) and no answered one was (`served_ids_ok`)
+            assert(!self.r.read_only.has_ctx(idb)) by {
+                if self.r.read_only.has_ctx(idb) {
+                    let j = choose|j: int| 0 <= j < self.r.read_only.len() && #[trigger] self.r.read_only.ctx_at(j) == idb;
+                    assert(self.r.read_only.status_at(j).req.entries@.len() > 0);
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                        n < self.r.read_only.next_id && self.r.read_only.ctx_at(j) == crate::ports::raftrs::read_only::id_bytes(n);
+                    crate::ports::raftrs::read_only::lemma_id_bytes_injective(n, self.r.read_only.next_id);
+                }
+            }
+            self.lemma_reads_view_absent(idb);
+            assert(!self.served_g().contains(cv)) by {
+                if self.served_g().contains(cv) {
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                        n < self.r.read_only.next_id && cv == ctx_view(crate::ports::raftrs::read_only::id_bytes(n));
+                    crate::ports::raftrs::coupling::lemma_ctx_view_injective(crate::ports::raftrs::read_only::id_bytes(n), idb);
+                    crate::ports::raftrs::read_only::lemma_id_bytes_injective(n, self.r.read_only.next_id);
+                }
             }
         }
-        self.open_tick();
+        self.open_tick_if(Ghost(!dup));
 
         // [port, T3] raft-rs answers a single server's read on the spot without
         // queueing it; here the read joins the queue first (LReadRequest) and the
         // single server's own acknowledgement, a quorum, answers it at once
         // (LReadAnswer): the same re-check as after a configuration change. The
         // observable effect is the same: the same answer, an empty queue after.
-        // thinking: use an internally defined context instead of the user given context.
-        // We can express this in terms of the term and index instead of
-        // a user-supplied value.
-        // This would allow multiple reads to piggyback on the same message.
+        // The heartbeats carry an id the leader assigns to the request, not
+        // the user given context, which may repeat (see `add_request`).
         match self.read_only.option {
             ReadOnlyOption::Safe => {
-                let ctx = crate::ports::raftrs::shims::slice_to_vec(m.entries[0].data.as_slice()); // [port, T3] `.to_vec()`
                 let ghost pre_q = *self;
-                self.r
-                    .read_only
-                    .add_request(self.r.raft_log.committed, m, self.r.id);
-                proof { self.lemma_reads_view_after_request(&pre_q, req, ctx@); }
-                self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+                let ctx = self.r.read_only.add_request(self.r.raft_log.committed, m, self.r.id);
                 proof {
-                    assert(s0.pending_reads == pre_q.reads_view());
-                    assert(!read_ctxs(s0.pending_reads).contains(cv));
-                    assert(!s0.served_ctxs.contains(cv));
-                    assert(replay(self.log@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
-                    assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
-                    if has_origin { assert(cur_voters.contains(m.from)); assert(voters.contains(m.from)); lemma_rank_bounds(voters, m.from); assert(self.c@.servers.contains(origin)); }
-                    assert(LReadRequest(s0, replay(self.log@), self.c@, cv, has_origin, origin, seg_sends(self.log@)));
-                    self.lemma_seg_dsts_ok_no_sends(label);
+                    if !dup {
+                        self.lemma_reads_view_after_request(&pre_q, req, ctx@);
+                        // the answered contexts stay below the (larger) next id
+                        assert forall|c: int| #[trigger] self.served_g().contains(c) implies
+                            exists|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                                n < self.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n)) by {
+                            assert(pre_q.served_g().contains(c));
+                            let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                                n < pre_q.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n));
+                        }
+                    }
                 }
-                self.close_seg(Ghost(label));
+                self.ghost_set_if(Ghost(!dup), Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+                proof {
+                    if !dup {
+                        assert(s0.pending_reads == pre_q.reads_view());
+                        assert(!read_ctxs(s0.pending_reads).contains(cv));
+                        assert(!s0.served_ctxs.contains(cv));
+                        assert(replay(self.log@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
+                        assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
+                        if has_origin { assert(cur_voters.contains(mfrom)); assert(voters.contains(mfrom)); lemma_rank_bounds(voters, mfrom); assert(self.c@.servers.contains(origin)); }
+                        assert(LReadRequest(s0, replay(self.log@), self.c@, cv, tv, has_origin, origin, seg_sends(self.log@)));
+                        self.lemma_seg_dsts_ok_no_sends(label);
+                    }
+                }
+                self.close_seg_if(Ghost(!dup), Ghost(label));
                 proof { self.lemma_reads_view_pos(ctx@); }
                 if self.prs().is_singleton() {
                     // [port, T3] the single server's immediate answer (see above)

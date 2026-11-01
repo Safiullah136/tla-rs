@@ -689,6 +689,7 @@ impl Engine {
     /// [O4-4] After the refusal's record the invariant holds: the shadow log is the log ids' prefix below the cut,
     /// the committed id lies below it, the membership is the cut's (O8-3d).
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(20)] // [F9] tipped past the default when the spec's `LReadReq` gained its tag (an encoding change only)
     pub(crate) proof fn lemma_conflict_post(mid: Engine, v: VoteOf, seg: LogSegment, e: Engine, post: Engine)
         requires
             conflict_req(mid, v, seg, e),
@@ -1867,6 +1868,7 @@ impl Engine {
     }
 
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(20)] // [F9] tipped past the default when the spec's `LReadReq` gained its tag (an encoding change only)
     pub(crate) proof fn lemma_acc_mono_order(mid: Engine, v: VoteOf, seg: LogSegment, post: RaftState)
         requires acc_state(mid, v, seg, post),
         ensures forall|i: int, j: int| #![trigger post.gs.log_g@[i], post.gs.log_g@[j]] 0 <= i < j < post.gs.log_g@.len() ==> post.gs.log_g@[i].term <= post.gs.log_g@[j].term,

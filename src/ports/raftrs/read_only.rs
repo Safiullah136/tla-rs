@@ -96,6 +96,36 @@ pub struct ReadOnly {
     pub option: ReadOnlyOption,
     pub pending_read_index: HashMap<Vec<u8>, ReadIndexStatus>,
     pub read_index_queue: VecDeque<Vec<u8>>,
+    /// The id the next read request is queued under.
+    pub next_id: u64, // [fix F9] ([port] `pub`: the coupling reads it; upstream's patch keeps it private)
+}
+
+/// [fix F9] The context a request id is queued under: its eight little-endian bytes
+/// (raft-rs `u64::to_le_bytes`).
+pub open spec fn id_bytes(n: u64) -> Seq<u8> {
+    seq![n as u8, (n >> 8u64) as u8, (n >> 16u64) as u8, (n >> 24u64) as u8,
+         (n >> 32u64) as u8, (n >> 40u64) as u8, (n >> 48u64) as u8, (n >> 56u64) as u8]
+}
+
+/// [fix F9] Distinct ids are queued under distinct contexts.
+pub proof fn lemma_id_bytes_injective(a: u64, b: u64)
+    requires id_bytes(a) == id_bytes(b),
+    ensures a == b,
+{
+    assert(id_bytes(a)[0] == id_bytes(b)[0]);
+    assert(id_bytes(a)[1] == id_bytes(b)[1]);
+    assert(id_bytes(a)[2] == id_bytes(b)[2]);
+    assert(id_bytes(a)[3] == id_bytes(b)[3]);
+    assert(id_bytes(a)[4] == id_bytes(b)[4]);
+    assert(id_bytes(a)[5] == id_bytes(b)[5]);
+    assert(id_bytes(a)[6] == id_bytes(b)[6]);
+    assert(id_bytes(a)[7] == id_bytes(b)[7]);
+    assert(a == b) by (bit_vector)
+        requires
+            a as u8 == b as u8, (a >> 8u64) as u8 == (b >> 8u64) as u8,
+            (a >> 16u64) as u8 == (b >> 16u64) as u8, (a >> 24u64) as u8 == (b >> 24u64) as u8,
+            (a >> 32u64) as u8 == (b >> 32u64) as u8, (a >> 40u64) as u8 == (b >> 40u64) as u8,
+            (a >> 48u64) as u8 == (b >> 48u64) as u8, (a >> 56u64) as u8 == (b >> 56u64) as u8;
 }
 
 impl ReadOnly {
@@ -110,6 +140,11 @@ impl ReadOnly {
         self.pending_read_index@[self.read_index_queue@[i]]
     }
 
+    /// [fix F9] A pending request carries the requester's context `tag`.
+    pub open spec fn has_tag(&self, tag: Seq<u8>) -> bool {
+        exists|i: int| 0 <= i < self.len() && #[trigger] self.status_at(i).req.entries@[0].data@ == tag
+    }
+
     /// [A8] A context is pending.
     pub open spec fn has_ctx(&self, ctx: Seq<u8>) -> bool {
         exists|i: int| 0 <= i < self.len() && #[trigger] self.ctx_at(i) == ctx
@@ -121,8 +156,9 @@ impl ReadOnly {
     }
 
     /// [A8] The bookkeeping's shape: the queue lists exactly the map's keys,
-    /// once each, and every status keeps its request, whose payload is the
-    /// context it is filed under (what the answer is built from).
+    /// once each, and every status keeps its request (what the answer is built
+    /// from). [fix F9] Every request is filed under an id below the next one, not
+    /// under its payload.
     pub open spec fn wf(&self) -> bool {
         &&& forall|i: int| 0 <= i < self.len() ==> self.pending_read_index@.contains_key(#[trigger] self.read_index_queue@[i])
         &&& forall|i: int, j: int| 0 <= i < self.len() && 0 <= j < self.len() && i != j
@@ -131,7 +167,7 @@ impl ReadOnly {
                 ==> exists|i: int| 0 <= i < self.len() && #[trigger] self.read_index_queue@[i] == k
         &&& forall|i: int| 0 <= i < self.len() ==> {
                 &&& (#[trigger] self.status_at(i)).req.entries@.len() > 0
-                &&& self.status_at(i).req.entries@[0].data@ == self.ctx_at(i)
+                &&& exists|n: u64| #![trigger id_bytes(n)] n < self.next_id && self.ctx_at(i) == id_bytes(n)
             }
     }
 
@@ -170,6 +206,7 @@ impl ReadOnly {
             option,
             pending_read_index: HashMap::default(),
             read_index_queue: VecDeque::new(),
+            next_id: 0, // [fix F9]
         }
     }
 }
@@ -178,58 +215,111 @@ impl ReadOnly {
 // spec's `pending_reads` is its view (coupling.rs `reads_view`).
 impl ReadOnly {
 
-    /// Adds a read only request into readonly struct.
+    /// Adds a read only request into readonly struct and returns the context
+    /// that the heartbeats confirming it carry.
+    ///
+    /// A request is queued under an id unique within this `ReadOnly` (one
+    /// leader term), not under its request context: a heartbeat response to an
+    /// earlier round must not confirm a later request, even one that reuses the
+    /// context. A request whose context is already pending is not queued again;
+    /// the pending request's id is returned.
     ///
     /// `index` is the commit index of the raft state machine when it received
     /// the read only request.
     ///
     /// `m` is the original read only request message from the local or remote node.
-    pub fn add_request(&mut self, index: u64, req: Message, self_id: u64)
-        requires old(self).wf(), req.entries@.len() > 0,
+    // [fix F9] the whole function (raft-rs queued a request under its context)
+    pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) -> (id: Vec<u8>)
+        requires old(self).wf(), req.entries@.len() > 0, old(self).next_id < u64::MAX,
         ensures
-            self.wf(), self.option == old(self).option,
-            old(self).has_ctx(req.entries@[0].data@) ==> *self == *old(self),
-            !old(self).has_ctx(req.entries@[0].data@) ==> {
+            self.wf(), self.option == old(self).option, self.has_ctx(id@),
+            self.next_id >= old(self).next_id,
+            old(self).has_tag(req.entries@[0].data@) ==> *self == *old(self),
+            !old(self).has_tag(req.entries@[0].data@) ==> {
+                &&& id@ == id_bytes(old(self).next_id)
+                &&& self.next_id == old(self).next_id + 1
                 &&& self.len() == old(self).len() + 1
                 &&& forall|i: int| 0 <= i < old(self).len() ==>
                         #[trigger] self.read_index_queue@[i] == old(self).read_index_queue@[i]
                         && self.status_at(i) == old(self).status_at(i)
-                &&& self.ctx_at(old(self).len()) == req.entries@[0].data@
+                &&& self.ctx_at(old(self).len()) == id@
                 &&& self.status_at(old(self).len()).req == req
                 &&& self.status_at(old(self).len()).index == index
                 &&& self.status_at(old(self).len()).acks@ == Set::<u64>::empty().insert(self_id)
             },
     {
-        let ctx = {
-            // [port, T2] `Bytes` (Arc<Vec<u8>>) derefs to the slice; [port, T3] the
-            // lookup goes through an owned copy of the key (vstd models borrowed-slice
-            // lookups only for owned keys)
-            let key: Vec<u8> = crate::ports::raftrs::shims::slice_to_vec(req.entries[0].data.as_slice());
-            proof { self.lemma_key_pending(key); }
-            if self.pending_read_index.contains_key(&key) {
-                return;
+        let request_ctx: &[u8] = req.entries[0].data.as_slice(); // [port, T2] `Bytes` derefs to the slice
+        // [port, T3] `for id in &self.read_index_queue` as an index loop; the map lookup through `get`
+        let n = self.read_index_queue.len();
+        let mut i: usize = 0;
+        while i < n
+            invariant
+                self.wf(), n as int == self.len(), 0 <= i <= n, request_ctx@ == req.entries@[0].data@,
+                *self == *old(self),
+                forall|j: int| 0 <= j < i ==> #[trigger] self.status_at(j).req.entries@[0].data@ != request_ctx@,
+            decreases n - i,
+        {
+            let id = &self.read_index_queue[i];
+            proof { assert(self.pending_read_index@.contains_key(*id)); }
+            match self.pending_read_index.get(id) {
+                Some(st) => {
+                    proof { assert(*st == self.status_at(i as int)); }
+                    if crate::ports::raftrs::shims::bytes_eq(st.req.entries[0].data.as_slice(), request_ctx) {
+                        let out = id.clone();
+                        proof {
+                            assert(out@ == self.ctx_at(i as int));
+                            assert(self.has_tag(req.entries@[0].data@));
+                        }
+                        return out;
+                    }
+                }
+                None => {}
             }
-            key
-        };
+            i += 1;
+        }
+        proof {
+            assert(!old(self).has_tag(req.entries@[0].data@)) by {
+                if old(self).has_tag(req.entries@[0].data@) {
+                    let j = choose|j: int| 0 <= j < old(self).len() && #[trigger] old(self).status_at(j).req.entries@[0].data@ == req.entries@[0].data@;
+                    assert(self.status_at(j).req.entries@[0].data@ != request_ctx@);
+                }
+            }
+        }
         let ghost pre = *self;
+        let id = crate::ports::raftrs::shims::u64_le_bytes(self.next_id); // [port, T3] `self.next_id.to_le_bytes().to_vec()`
+        self.next_id += 1;
+        // the new id is no pending request's: those are below `pre.next_id`
+        proof {
+            assert(!pre.has_ctx(id@)) by {
+                if pre.has_ctx(id@) {
+                    let j = choose|j: int| 0 <= j < pre.len() && #[trigger] pre.ctx_at(j) == id@;
+                    assert(pre.status_at(j).req.entries@.len() > 0);
+                    let m = choose|m: u64| #![trigger id_bytes(m)] m < pre.next_id && pre.ctx_at(j) == id_bytes(m);
+                    lemma_id_bytes_injective(m, pre.next_id);
+                }
+            }
+        }
         let mut acks = HashSet::<u64>::default();
         acks.insert(self_id);
         let status = ReadIndexStatus { req, index, acks };
-        let key2 = ctx.clone();
+        let key2 = id.clone();
         proof {
-            assert(key2@ =~= ctx@);
-            crate::ports::raftrs::shims::lemma_vec_u8_same_key(key2, ctx);
+            assert(key2@ =~= id@);
+            crate::ports::raftrs::shims::lemma_vec_u8_same_key(key2, id);
+            pre.lemma_key_pending(id);
         }
         self.pending_read_index.insert(key2, status);
-        self.read_index_queue.push_back(ctx);
+        self.read_index_queue.push_back(id.clone());
         proof {
             let n = pre.len();
-            assert(self.read_index_queue@[n] == ctx);
+            let idc = self.read_index_queue@[n];
+            assert(idc@ == id@);
+            crate::ports::raftrs::shims::lemma_vec_u8_same_key(idc, id);
             assert forall|i: int| 0 <= i < n implies
                 #[trigger] self.read_index_queue@[i] == pre.read_index_queue@[i]
                 && self.status_at(i) == pre.status_at(i) by {
-                assert(pre.read_index_queue@[i] != ctx) by {
-                    if pre.read_index_queue@[i] == ctx { assert(pre.has_ctx(ctx@)); }
+                assert(pre.read_index_queue@[i] != id) by {
+                    if pre.read_index_queue@[i] == id { assert(pre.ctx_at(i) == id@); assert(pre.has_ctx(id@)); }
                 }
             }
             assert forall|i: int, j: int| 0 <= i < self.len() && 0 <= j < self.len() && i != j
@@ -237,16 +327,16 @@ impl ReadOnly {
                 if i < n && j < n {
                     assert(pre.ctx_at(i) != pre.ctx_at(j));
                 } else if i < n {
-                    assert(self.ctx_at(j) == ctx@);
-                    if pre.ctx_at(i) == ctx@ { assert(pre.has_ctx(ctx@)); }
+                    assert(self.ctx_at(j) == id@);
+                    if pre.ctx_at(i) == id@ { assert(pre.has_ctx(id@)); }
                 } else {
-                    assert(self.ctx_at(i) == ctx@);
-                    if pre.ctx_at(j) == ctx@ { assert(pre.has_ctx(ctx@)); }
+                    assert(self.ctx_at(i) == id@);
+                    if pre.ctx_at(j) == id@ { assert(pre.has_ctx(id@)); }
                 }
             }
             assert forall|k: Vec<u8>| #[trigger] self.pending_read_index@.contains_key(k)
                 implies exists|i: int| 0 <= i < self.len() && #[trigger] self.read_index_queue@[i] == k by {
-                if k == ctx {
+                if k == id {
                     assert(self.read_index_queue@[n] == k);
                 } else {
                     assert(pre.pending_read_index@.contains_key(k));
@@ -256,11 +346,19 @@ impl ReadOnly {
             }
             assert forall|i: int| 0 <= i < self.len() implies {
                 &&& (#[trigger] self.status_at(i)).req.entries@.len() > 0
-                &&& self.status_at(i).req.entries@[0].data@ == self.ctx_at(i)
+                &&& exists|m: u64| #![trigger id_bytes(m)] m < self.next_id && self.ctx_at(i) == id_bytes(m)
             } by {
-                if i < n { assert(pre.status_at(i).req.entries@.len() > 0); }
+                if i < n {
+                    assert(pre.status_at(i).req.entries@.len() > 0);
+                    let m = choose|m: u64| #![trigger id_bytes(m)] m < pre.next_id && pre.ctx_at(i) == id_bytes(m);
+                    assert(self.ctx_at(i) == id_bytes(m));
+                } else {
+                    assert(self.ctx_at(i) == id_bytes(pre.next_id));
+                }
             }
+            assert(self.has_ctx(id@)) by { assert(self.ctx_at(n) == id@); }
         }
+        id
     }
 
     /// Notifies the ReadOnly struct that the raft state machine received
@@ -272,7 +370,7 @@ impl ReadOnly {
     pub fn recv_ack(&mut self, id: u64, ctx: &[u8]) -> (r: Option<HashSet<u64>>)
         requires old(self).wf(),
         ensures
-            self.wf(), self.option == old(self).option,
+            self.wf(), self.option == old(self).option, self.next_id == old(self).next_id, // [fix F9]
             self.read_index_queue@ == old(self).read_index_queue@,
             (r is None) == !old(self).has_ctx(ctx@),
             r is None ==> self.pending_read_index@ == old(self).pending_read_index@,
@@ -317,9 +415,11 @@ impl ReadOnly {
                 }
                 assert forall|i: int| 0 <= i < self.len() implies {
                     &&& (#[trigger] self.status_at(i)).req.entries@.len() > 0
-                    &&& self.status_at(i).req.entries@[0].data@ == self.ctx_at(i)
+                    &&& exists|m: u64| #![trigger id_bytes(m)] m < self.next_id && self.ctx_at(i) == id_bytes(m)
                 } by {
                     assert(pre.status_at(i).req.entries@.len() > 0);
+                    let m = choose|m: u64| #![trigger id_bytes(m)] m < pre.next_id && pre.ctx_at(i) == id_bytes(m);
+                    assert(self.ctx_at(i) == id_bytes(m));
                 }
             } else {
                 assert(pre.pending_read_index@.contains_key(key));
@@ -349,10 +449,12 @@ impl ReadOnly {
                 }
                 assert forall|i: int| 0 <= i < self.len() implies {
                     &&& (#[trigger] self.status_at(i)).req.entries@.len() > 0
-                    &&& self.status_at(i).req.entries@[0].data@ == self.ctx_at(i)
+                    &&& exists|m: u64| #![trigger id_bytes(m)] m < self.next_id && self.ctx_at(i) == id_bytes(m)
                 } by {
                     assert(pre.status_at(i).req.entries@.len() > 0);
                     if i == k { assert(self.status_at(i).req == pre.status_at(i).req); }
+                    let m = choose|m: u64| #![trigger id_bytes(m)] m < pre.next_id && pre.ctx_at(i) == id_bytes(m);
+                    assert(self.ctx_at(i) == id_bytes(m));
                 }
             }
         }
@@ -368,7 +470,7 @@ impl ReadOnly {
     pub fn advance(&mut self, ctx: &[u8], logger: &Logger) -> (rss: Vec<ReadIndexStatus>)
         requires old(self).wf(),
         ensures
-            self.wf(), self.option == old(self).option,
+            self.wf(), self.option == old(self).option, self.next_id == old(self).next_id, // [fix F9]
             !old(self).has_ctx(ctx@) ==> self.pending_read_index@ == old(self).pending_read_index@
                 && self.read_index_queue@ == old(self).read_index_queue@ && rss@.len() == 0,
             old(self).has_ctx(ctx@) ==> ({
@@ -495,11 +597,13 @@ impl ReadOnly {
                 }
                 assert forall|t: int| 0 <= t < self.len() implies {
                     &&& (#[trigger] self.status_at(t)).req.entries@.len() > 0
-                    &&& self.status_at(t).req.entries@[0].data@ == self.ctx_at(t)
+                    &&& exists|m: u64| #![trigger id_bytes(m)] m < self.next_id && self.ctx_at(t) == id_bytes(m)
                 } by {
                     assert(self.status_at(t) == pre.status_at(t + k + 1));
                     assert(pre.status_at(t + k + 1).req.entries@.len() > 0);
                     assert(self.ctx_at(t) == pre.ctx_at(t + k + 1));
+                    let m = choose|m: u64| #![trigger id_bytes(m)] m < pre.next_id && pre.ctx_at(t + k + 1) == id_bytes(m);
+                    assert(self.ctx_at(t) == id_bytes(m));
                 }
             }
         }

@@ -172,3 +172,30 @@ if !self.promotable {
     return;
 }
 ```
+
+**Formally verified fix.** We made the same change in our Verus port. Before, the proof needed a precondition that
+kept `campaign()` away from a node that is not promotable. With the check in `hup`, Verus proves the path without
+it: the node never panics here, and every election it starts is one the specification allows (by a voter of its
+configuration). On master ad13f3d with the patch, raft-rs's own tests pass (`cargo test --all`, 271 tests), and in
+the test above node 1 stays a follower after `campaign()`.
+
+<details><summary>Patch against master ad13f3d</summary>
+
+```diff
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -1545,6 +1545,11 @@
+             return;
+         }
+ 
++        if !self.promotable {
++            warn!(self.logger, "is unpromotable and can not campaign");
++            return;
++        }
++
+         // Scan all unapplied committed entries to find a config change.
+         // Paginate the scan, to avoid a potentially unlimited memory spike.
+         //
+```
+
+</details>

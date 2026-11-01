@@ -84,6 +84,8 @@ verus! {
     /// the servers that have echoed its probe (the leader counts itself).
     pub struct LReadReq {
         pub ctx: int,
+        /// [fix F9] what the requester gave and gets back with the answer (opaque)
+        pub tag: int,
         pub read_index: int,
         pub has_origin: bool,
         pub origin: int,

@@ -1039,6 +1039,7 @@ pub open spec fn decomp_shape(voters: Set<u64>, s0: LState, lv0: Seq<LLogEntry>,
 }
 
 /// Component j's guards hold on its start state.
+#[verifier::spinoff_prover] // [F9] tipped past the default rlimit when `LReadReq` gained its tag
 pub proof fn lemma_comp_guards<T: Storage>(
     s0: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>,
     voters: Set<u64>, m: Message, conflict: int, s: LState, j: int,
@@ -1782,6 +1783,7 @@ impl<T: Storage> Raft<T> {
             ({
                 let st = self.r.read_only.status_at(pre.r.read_only.len());
                 &&& req.ctx == ctx_view(ctx)
+                &&& req.tag == ctx_view(st.req.entries@[0].data@)   // [fix F9]
                 &&& req.read_index == st.index as int
                 &&& req.has_origin == (st.req.from != INVALID_ID && st.req.from != self.r.id)
                 &&& req.origin == rank(self.universe(), st.req.from)
@@ -1854,12 +1856,12 @@ impl<T: Storage> Raft<T> {
     }
 
 
-    /// [A8 B31] A read context this leader has not seen at its term: neither
-    /// pending nor already answered (raft-rs asks the caller for a unique
-    /// context per request; the certificate covers exactly that).
-    pub open spec fn read_ctx_fresh(&self, ctx: Seq<u8>) -> bool {
-        &&& !read_ctxs(self.reads_view()).contains(ctx_view(ctx))
-        &&& !self.served_g().contains(ctx_view(ctx))
+    /// [fix F9] Every context this leader answered at its term names a request id below
+    /// the next one (B31, the caller's fresh context, deleted: the leader names its reads).
+    pub open spec fn served_ids_ok(&self) -> bool {
+        forall|c: int| #[trigger] self.served_g().contains(c) ==>
+            exists|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                n < self.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n))
     }
 
     /// [A10] The reply an install records (`restore`): an AppendResponse at the
@@ -2426,6 +2428,35 @@ impl<T: Storage> Raft<T> {
         let ghost l = self.log@;
         crate::protocol::ghost_log_node::open_group(self, Ghost(GEntry::Tick));
         proof { self.lemma_wire_ok_push(l, GEntry::Tick); }
+    }
+
+    /// [fix F9] `open_tick` when `cond`: a read request merged into a pending one records
+    /// nothing.
+    pub fn open_tick_if(&mut self, Ghost(cond): Ghost<bool>)
+        requires
+            old(self).inv(),
+        ensures
+            cond ==> self.log@ == old(self).log@.push(GEntry::Tick),
+            !cond ==> self.log@ == old(self).log@,
+            cond ==> seg_state(self.log@) == replay(old(self).log@),
+            cond ==> seg_sends(self.log@) == Seq::<LRaftMessage>::empty(),
+            cond ==> seg_trigger(self.log@) == Option::Some(GEntry::Tick),
+            log_inv(self.log@, self.c@),
+            log_wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            self.coupled(),
+            self.inv_mid(),
+            ghost_frame(old(self), self),
+    {
+        let ghost l = self.log@;
+        self.log = Ghost(if cond { l.push(GEntry::Tick) } else { l });
+        proof {
+            if cond {
+                lemma_seg_open(l, GEntry::Tick, self.c@);
+                lemma_routed_push_non_close(l, GEntry::Tick);
+                self.lemma_wire_ok_push(l, GEntry::Tick);
+            }
+        }
     }
 
     /// Records one write to protocol state. Appended right after the

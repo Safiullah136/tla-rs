@@ -16,17 +16,17 @@ pub open spec fn ctxs_distinct(rs: Seq<R::LReadReq>) -> bool {
 
 /// [S7] raft-rs's read request takes the commit index, which RaftOR's `read_index_ok` admits (an entry of the
 /// current term at or above the commit index).
-pub proof fn lift_read_request(S: O::LState, s: R::LState, s_: R::LState, c: R::LConstants, ctx: int, ho: bool, o: int, sent: Seq<R::LRaftMessage>)
-    requires lifted(S, s), RR::LReadRequest(s, s_, c, ctx, ho, o, sent), s.commit_index <= s.log.len(),   // CommitIndexBounded
+pub proof fn lift_read_request(S: O::LState, s: R::LState, s_: R::LState, c: R::LConstants, ctx: int, tag: int, ho: bool, o: int, sent: Seq<R::LRaftMessage>)
+    requires lifted(S, s), RR::LReadRequest(s, s_, c, ctx, tag, ho, o, sent), s.commit_index <= s.log.len(),   // CommitIndexBounded
     ensures
-        OR::LReadRequest(S, lift_state(s_, aux_of(S)), lift_c(c), ctx, s.commit_index, ho, o, lift_msgs(sent)),
+        OR::LReadRequest(S, lift_state(s_, aux_of(S)), lift_c(c), ctx, tag, s.commit_index, ho, o, lift_msgs(sent)),
         lifted(lift_state(s_, aux_of(S)), s_),
 {
     lemma_lifted_fields(S, s);
     lemma_lift_msgs_empty();
     lemma_read_ctxs_lift(s.pending_reads);
     assert(S.log[s.commit_index - 1] == lift_entry(s.log[s.commit_index - 1]));
-    let req = R::LReadReq { ctx: ctx, read_index: s.commit_index, has_origin: ho, origin: o, acks: Set::<int>::empty().insert(c.my_id) };
+    let req = R::LReadReq { ctx: ctx, tag: tag, read_index: s.commit_index, has_origin: ho, origin: o, acks: Set::<int>::empty().insert(c.my_id) };
     lemma_lift_reads_push(s.pending_reads, req);
 }
 

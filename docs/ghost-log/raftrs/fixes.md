@@ -12,8 +12,9 @@
 | 7 (a removed node asked to campaign aborts on winning) | gate row B36: `MsgHup` only at a promotable node (`step_pre`, `valid_incoming`, `RawNode::campaign`, `hup`'s `requires`) | **proved without it**: B36 deleted (7a547448) |
 | 8 (a campaign after a persisted, unapplied snapshot aborts) | gate row B39: `MsgHup`, `MsgTimeoutNow`, `tick` and `campaign` only once the last snapshot is applied (`snapshot_applied`) | **proved without it**: B39 deleted, `snapshot_applied` removed (14cf3932) |
 | 5, 6 (a leader that applied its own removal aborts on the next persist or commit) | gate row B35: a leader does not apply its own removal or demotion, nor a leave it is not a voter after (`apply_pre`; `gate_role`'s `leader-is-voter` was a feature clause) | **proved without it**: the leader steps down (LStepAside); `apply_pre` lost both clauses, `leader-is-voter` is now an invariant the code keeps |
+| 9 (a reused read context lets a late echo answer a read at a deposed leader) | gate row B31: a read context is never reused within a leader term (`read_ctx_fresh`, a `requires` of `RawNode::read_index` and `step_checked`) | **proved without it**: B31 deleted; the spec's read carries the requester's tag (below) |
 
-Planned next: 9 (B31). Finding 1 (B49) is not planned: the spec has no state for
+Finding 1 (B49) is not planned: the spec has no state for
 an applied configuration past the commit index (`conf_index <= commit_index`), so its fix would be tested only. The
 TiKV side of Finding 9 is outside the verified code.
 
@@ -73,3 +74,55 @@ invariant the code keeps (`gate_schema.json`, regenerated `scope_gen.rs` and `ga
 raw_node, coupling}`: 344 verified, 0 errors. With F7 and F8 in, every `ports::raftrs` module plus
 `ports::raftrs_compose_bridge` and `protocol::Raft::ghost_log_compose`: 878 verified, 0 errors, no auto-chosen
 trigger notes.
+
+### Finding 9: a read is queued under an id the leader assigns
+
+**Code** (`src/ports/raftrs/read_only.rs`, `ReadOnly::add_request`; `src/ports/raftrs/raft.rs`, the leader's
+`MsgReadIndex` arm; upstream patch `scripts/bench/raftrs/upstream_issue/patches/f9-read-requests-queued-under-own-id.patch`).
+`ReadOnly` keeps a counter, `next_id` (per `ReadOnly`, so per leader term). `add_request` queues a request under the
+counter's eight little-endian bytes and returns them, and the heartbeats carry that id instead of the requester's
+context. A request whose context is already pending is merged into that request, as before, and its id is returned.
+An echo still confirms the request it names and every one queued before it. A late echo of an earlier round names an
+id that is no longer pending and confirms nothing, even when the requester reuses its context. This is a smaller
+change than etcd-io/raft#397 (per-follower acknowledged indices, confirmed by quorum index), which fixed the same
+bug in etcd/raft.
+
+**Spec.** The spec's read named one value for two jobs: the key acknowledgements are matched by, and the tag the
+answer returns to the requester. raft-rs used the requester's context for both, so the fixed code, which answers
+with the requester's context but matches by id, did not refine the spec. `LReadReq` gains a `tag` (the requester's
+context, opaque, free to repeat); `LReadRequest` takes it, and the answers (`read_responses`) and the answered-read
+record (`LReadyRead`, `ReadRespsOk`) carry it. The read's `ctx` and the guard that makes it fresh are unchanged; the
+code now meets that guard by construction. The same change is made to RaftOR's reads (the subsumption lifts raft-rs's
+reads into RaftOR's), where openraft's port sets `tag = ctx` (its reads are local and have no other context). The
+read output witness (`read_witness`, `theorem_read_output`) matches a `ReadState` by the tag. `types_gen.rs` is
+regenerated (`CReadReq.tag`).
+
+**Proof.** B31 is deleted: `read_ctx_fresh` is gone from `step_pre`, `valid_incoming`, `step_checked` and
+`RawNode::{read_index, step_checked}`. In its place, a leader names fewer than 2^64 reads in a term
+(`read_only.next_id < u64::MAX`: `step_pre`, checked by `valid_incoming`, a `requires` of `RawNode::read_index`).
+`ReadOnly::wf` states that every pending request is filed under `id_bytes(n)` for some `n < next_id`, and `role_inv`
+(`served_ids_ok`) that every answered context is `ctx_view(id_bytes(n))` for some `n < next_id`; `id_bytes` is
+injective (`lemma_id_bytes_injective`, by bit-vector reasoning), so the id `add_request` assigns is neither pending
+nor answered. The trusted base gains one line, `u64_le_bytes` (`n.to_le_bytes().to_vec()`, no vstd spec).
+
+The type change moved four unrelated proofs past the default rlimit (an encoding change only: none touches reads, and
+all pass at `f2515c33`). Two were put in a solver instance of their own (`#[verifier::spinoff_prover]`:
+RaftOR's `lemma_read_y_apart`, raft-rs's `lemma_comp_guards`); two openraft lemmas that already were
+(`lemma_conflict_post`, `lemma_acc_mono_order` in `coupling/follow.rs`) got `#[verifier::rlimit(20)]`, as 25
+openraft functions have.
+
+Verified (Verus 0.2026.10.18, default rlimit): every module of `protocol::Raft`, `protocol::RaftOR`, `ports::raftrs`,
+`ports::openraft`, `generated::Raft` and `implementation::Raft`, and both compose bridges: 3382 verified, 0 errors, no
+auto-chosen trigger notes. Mako (`src/ports/mako/verify.sh`, which imports the Raft spec): 413 verified, 0 errors.
+
+Upstream (`run_fix.sh` on `ad13f3d`): raft-rs's `cargo test --all` passes with the patch (271 tests; the patch updates
+`test_raft_frees_read_only_mem`, which read the request context off the heartbeat). The issue test's reused-context run
+answers no read at the deposed leader (`read states after the late echo: []`); without the patch it answers Y at
+index 1. The issue test no longer asserts which context the held echo carries (the setup assertion the fix changes).
+
+## 3. Upstream checks of the other fixes
+
+On `ad13f3d` with each patch (`run_fix.sh`, 2026-11-01): raft-rs's `cargo test --all` passes (271 tests) for F7, F8
+and F5/F6. With F7, `removed_node_campaign` stops at its assertion that node 1 became a candidate (it stays a follower).
+With F8, neither test of `unapplied_snapshot_campaign` panics. With F5/F6 (PR #584's source change), both tests of
+`removed_leader_aborts` stop at their assertion that the removed node stays leader (it steps down before either site).

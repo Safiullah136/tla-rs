@@ -78,8 +78,12 @@ verus! {
     /// read index it will be answered with), where the answer goes (a
     /// forwarding follower, or nowhere for a local read: `has_origin`), and
     /// the servers that have echoed its probe (the leader counts itself).
+    /// [fix F9] The context names the read at its leader (what probes and
+    /// echoes carry); the tag is what the requester gave and gets back with the
+    /// answer, opaque to the protocol and free to repeat.
     pub struct LReadReq {
         pub ctx: int,
+        pub tag: int,
         pub read_index: int,
         pub has_origin: bool,
         pub origin: int,

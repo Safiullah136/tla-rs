@@ -43,7 +43,7 @@ verus! {
         ShareCommit { commit: int, commit_term: int },
         /// [A8] ReadIndex: the request (spontaneous) and the leader's count of
         /// an echo (the AppendResponse carrying a read context).
-        ReadRequest { ctx: int, has_origin: bool, origin: int },
+        ReadRequest { ctx: int, tag: int, has_origin: bool, origin: int },
         ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int },
         /// The leader answers the reads up to `ctx` (spontaneous).
         ReadAnswer { ctx: int },
@@ -199,7 +199,7 @@ verus! {
                         follower as u64, new_next as u64, sent)
             },
             StepKind::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
-            StepKind::ReadRequest { ctx, has_origin, origin } => LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
+            StepKind::ReadRequest { ctx, tag, has_origin, origin } => LReadRequest(s, s_, c, ctx, tag, has_origin, origin, sent),
             StepKind::ReadRecvAck { pkt, term, ctx, voter } => {
                 &&& pkt.msg is AppendResponse
                 &&& pkt.msg->AppendResponse_term == term
@@ -420,9 +420,9 @@ verus! {
                 let k = StepKind::ShareCommit { commit: cm, commit_term: ct };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
-                let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
-                let k = StepKind::ReadRequest { ctx, has_origin: ho, origin: o };
+            } else if exists |ctx: int, tg: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, tg, ho, o, sent) {
+                let (ctx, tg, ho, o) = choose |ctx: int, tg: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, tg, ho, o, sent);
+                let k = StepKind::ReadRequest { ctx, tag: tg, has_origin: ho, origin: o };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent) {

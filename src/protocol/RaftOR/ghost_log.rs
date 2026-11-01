@@ -125,7 +125,7 @@ pub enum ActionLabel {
     /// coupling) and the leader's count of an echo (bound to the
     /// AppendResponse carrying it). The probe rides a SendAppendEntries, the
     /// echo a FollowerHeartbeat (2026-09-25).
-    ReadRequest { ctx: int, read_index: int, has_origin: bool, origin: int },
+    ReadRequest { ctx: int, tag: int, read_index: int, has_origin: bool, origin: int },
     ReadRecvAck { ack_term: int, ctx: int, voter: int, lo: int },
     /// [S8, RaftOR] storage flushed the log up to `new_len`
     Flush { new_len: int },
@@ -319,8 +319,8 @@ pub open spec fn action_holds(
         ActionLabel::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
         ActionLabel::LearnCommit { info_term, commit, commit_term } =>
             LLearnCommit(s, s_, c, info_term, commit, commit_term, sent),
-        ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } =>
-            LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent),
+        ActionLabel::ReadRequest { ctx, tag, read_index, has_origin, origin } =>
+            LReadRequest(s, s_, c, ctx, tag, read_index, has_origin, origin, sent),
         ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent),
         ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
         ActionLabel::Flush { new_len } => LFlush(s, s_, c, new_len, sent),   // [S8]
@@ -706,8 +706,8 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::LearnCommit { info_term, commit, commit_term } => {
             assert(LLearnCommit(s, s_, c, info_term, commit, commit_term, sent));
         },
-        ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } => {
-            assert(LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent));
+        ActionLabel::ReadRequest { ctx, tag, read_index, has_origin, origin } => {
+            assert(LReadRequest(s, s_, c, ctx, tag, read_index, has_origin, origin, sent));
         },
         ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => {
             assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent));

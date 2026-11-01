@@ -207,8 +207,9 @@ fn deposed_leader_with_pending_reads(retry: &[u8]) -> (HashMap<u64, RawNode<MemS
     let out = drain(nodes.get_mut(&1).unwrap());
     assert!(out.reads.is_empty());
 
+    // node 3's echo of the first round (it carries whatever context X's heartbeats carried)
     let late = held.pop().unwrap();
-    assert_eq!(late.context, ctx_x);
+    assert_eq!(late.msg_type, MessageType::MsgHeartbeatResponse);
     (nodes, late, c2)
 }
 
@@ -247,7 +248,134 @@ read-index `Get` with the value from before a write the new leader had acknowled
 renewed its lease from that read, so a following lease read was stale too. We have not reproduced this with
 natural election timing and do not expect it to be common in production.
 
-**Fix.** Port etcd-io/raft#397: tag each pending request with a per-leader sequence number, send it as the
-heartbeat context, track the highest number each follower echoed, and confirm a request once a quorum echoed a
-number at least as large. A late echo then cannot confirm a request queued after it was sent, and duplicate
-contexts are harmless. Followers echo the context unchanged, so only the leader changes.
+**Fix.** Queue a read under an id the leader assigns, not under the requester's context. Heartbeats carry the
+id, and an echo confirms the request it names and every request queued before it, as now. A late echo of an
+earlier round names an id that is no longer pending, so it confirms nothing, even when the requester reuses its
+context. The `ReadState` still returns the requester's context, a request whose context is already pending is still
+merged into it, and only the leader changes (followers echo the context unchanged). etcd-io/raft#397 fixed the same
+bug with a larger change (per-follower acknowledged indices, confirmed by quorum index); porting it is the other
+option.
+
+**Formally verified fix.** We made this change in our Verus port. Before, the proof needed a precondition that a
+read context is never reused within a leader term. With the fix, Verus proves without it that the port refines our
+specification, whose reads are proved linearizable: a read is answered at an index no smaller than the commit index
+when it was requested. On master ad13f3d with the patch, raft-rs's own tests pass (`cargo test --all`, 271 tests;
+the patch updates one test that read the request context off the heartbeat), and the test above answers no read at
+the deposed leader:
+
+```
+read states after the late echo: []; cluster commit = 3
+```
+
+<details><summary>Patch against master ad13f3d</summary>
+
+```diff
+--- a/src/read_only.rs
++++ b/src/read_only.rs
+@@ -62,6 +62,8 @@
+     pub option: ReadOnlyOption,
+     pub pending_read_index: HashMap<Vec<u8>, ReadIndexStatus>,
+     pub read_index_queue: VecDeque<Vec<u8>>,
++    /// The id the next read request is queued under.
++    next_id: u64,
+ }
+ 
+ impl ReadOnly {
+@@ -70,28 +72,38 @@
+             option,
+             pending_read_index: HashMap::default(),
+             read_index_queue: VecDeque::new(),
++            next_id: 0,
+         }
+     }
+ 
+-    /// Adds a read only request into readonly struct.
++    /// Adds a read only request into readonly struct and returns the context
++    /// that the heartbeats confirming it carry.
++    ///
++    /// A request is queued under an id unique within this `ReadOnly` (one
++    /// leader term), not under its request context: a heartbeat response to an
++    /// earlier round must not confirm a later request, even one that reuses the
++    /// context. A request whose context is already pending is not queued again;
++    /// the pending request's id is returned.
+     ///
+     /// `index` is the commit index of the raft state machine when it received
+     /// the read only request.
+     ///
+     /// `m` is the original read only request message from the local or remote node.
+-    pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) {
+-        let ctx = {
+-            let key: &[u8] = req.entries[0].data.as_ref();
+-            if self.pending_read_index.contains_key(key) {
+-                return;
++    pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) -> Vec<u8> {
++        let request_ctx: &[u8] = req.entries[0].data.as_ref();
++        for id in &self.read_index_queue {
++            if self.pending_read_index[id].req.entries[0].data.as_ref() == request_ctx {
++                return id.clone();
+             }
+-            key.to_vec()
+-        };
++        }
++        let id = self.next_id.to_le_bytes().to_vec();
++        self.next_id += 1;
+         let mut acks = HashSet::<u64>::default();
+         acks.insert(self_id);
+         let status = ReadIndexStatus { req, index, acks };
+-        self.pending_read_index.insert(ctx.clone(), status);
+-        self.read_index_queue.push_back(ctx);
++        self.pending_read_index.insert(id.clone(), status);
++        self.read_index_queue.push_back(id.clone());
++        id
+     }
+ 
+     /// Notifies the ReadOnly struct that the raft state machine received
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -2161,16 +2161,15 @@
+                     return Ok(());
+                 }
+ 
+-                // thinking: use an internally defined context instead of the user given context.
+-                // We can express this in terms of the term and index instead of
+-                // a user-supplied value.
+-                // This would allow multiple reads to piggyback on the same message.
++                // The heartbeats carry an id the leader assigns to the request, not
++                // the user given context, which may repeat (see `add_request`).
+                 match self.read_only.option {
+                     ReadOnlyOption::Safe => {
+-                        let ctx = m.entries[0].data.to_vec();
+-                        self.r
+-                            .read_only
+-                            .add_request(self.r.raft_log.committed, m, self.r.id);
++                        let ctx = self.r.read_only.add_request(
++                            self.r.raft_log.committed,
++                            m,
++                            self.r.id,
++                        );
+                         self.bcast_heartbeat_with_ctx(Some(ctx));
+                     }
+                     ReadOnlyOption::LeaseBased => {
+--- a/harness/tests/integration_cases/test_raft.rs
++++ b/harness/tests/integration_cases/test_raft.rs
+@@ -1448,7 +1448,6 @@
+     sm.raft_log.commit_to(last_index);
+ 
+     let ctx = "ctx";
+-    let vec_ctx = ctx.as_bytes().to_vec();
+ 
+     // leader starts linearizable read request.
+     // more info: raft dissertation 6.4, step 2.
+@@ -1462,7 +1461,8 @@
+     let msgs = sm.read_messages();
+     assert_eq!(msgs.len(), 1);
+     assert_eq!(msgs[0].get_msg_type(), MessageType::MsgHeartbeat);
+-    assert_eq!(msgs[0].context, &vec_ctx[..]);
++    // the heartbeat carries the id the request is queued under
++    let vec_ctx = msgs[0].context.to_vec();
+     assert_eq!(sm.read_only.read_index_queue.len(), 1);
+     assert_eq!(sm.read_only.pending_read_index.len(), 1);
+     assert!(sm.read_only.pending_read_index.contains_key(&vec_ctx));
+```
+
+</details>

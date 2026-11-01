@@ -148,3 +148,34 @@ updated to a value that is larger than last index."). Other hosts would have to 
 **Fix.** Start the scan at `max(applied + 1, first_index)`: a restored snapshot's configuration is already in
 effect, which the existing comment relies on for a pending snapshot. Alternatively, decline the campaign while
 `applied + 1` is below the first index, as for a pending configuration change.
+
+**Formally verified fix.** We made the first change in our Verus port. Before, the proof needed a precondition that
+a node campaigns only after applying its last snapshot. With the scan starting at the first index, Verus proves the
+scan stays inside the log (the `fatal!` is unreachable) and that the election still waits for every committed
+configuration entry to be applied, without that precondition. On master ad13f3d with the patch, raft-rs's own tests
+pass (`cargo test --all`, 271 tests), and neither test above panics.
+
+<details><summary>Patch against master ad13f3d</summary>
+
+```diff
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -1551,10 +1551,13 @@
+         // If there is a pending snapshot, its index will be returned by
+         // `maybe_first_index`. Note that snapshot updates configuration
+         // already, so as long as pending entries don't contain conf change
+-        // it's safe to start campaign.
++        // it's safe to start campaign. Otherwise the scan starts at the applied
++        // index, but not below the first index: a snapshot that is persisted but
++        // not yet applied has compacted the entries in between, and its
++        // configuration is in effect already.
+         let low = match self.raft_log.unstable.maybe_first_index() {
+             Some(idx) => idx,
+-            None => self.raft_log.applied + 1,
++            None => cmp::max(self.raft_log.applied + 1, self.raft_log.first_index()),
+         };
+         let high = self.raft_log.committed + 1;
+         let ctx = GetEntriesContext(GetEntriesFor::TransferLeader);
+```
+
+</details>

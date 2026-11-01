@@ -103,6 +103,8 @@ impl<T: Storage> Raft<T> {
         // [A8] reads are queued at the leader only; every other transition resets
         // the read bookkeeping (raft-rs `reset`), and the spec clears it there
         &&& self.r.state != StateRole::Leader ==> self.r.read_only.len() == 0 && self.served_g() == Set::<int>::empty()
+        // [fix F9] the answered contexts name ids the leader assigned
+        &&& self.served_ids_ok()
     }
 
     /// [A10] The position up to which every configuration entry is applied: the

@@ -26,9 +26,13 @@ called `Option::unwrap()` on a `None` value
 To run: save the module as `tests/removed_leader_aborts.rs` and run
 `cargo test --test removed_leader_aborts -- --nocapture`.
 
-The PR's current change (186842e4) steps the leader down in `post_conf_change`, before either site. We have not
-run the tests against it (their assertion that the node stays leader would need inverting). If the step-down
-becomes configurable, as in etcd-io/raft#79, both paths still need handling when it is off.
+The PR's change to `src/raft.rs` (186842e4) steps the leader down in `post_conf_change`, before either site. We
+made the same change in our Verus port. Before, the proof needed a precondition that a leader never applies its own
+removal. With the step-down, Verus proves without it that neither `unwrap()` can fail and that the step-down is a
+step the specification allows (a leader stepping aside at its own term). On master ad13f3d with that change, raft-rs's
+own tests pass (`cargo test --all`, 271 tests), and in both tests above the leader steps down before either site (we
+ran the source change, not the PR's tests). If the step-down becomes configurable, as in etcd-io/raft#79, both paths
+still need handling when it is off.
 
 <details><summary>Test module</summary>
 

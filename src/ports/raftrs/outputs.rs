@@ -100,11 +100,11 @@ pub proof fn lemma_local_out_closed(l: Seq<GEntry>, r: ReadState, j: int)
             let pre = seg_state(l.drop_last());
             &&& pre.role is Leader
             &&& 0 <= j < pre.pending_reads.len()
-            &&& pre.pending_reads[j].ctx == ctx_view(r.request_ctx@)
+            &&& pre.pending_reads[j].tag == ctx_view(r.request_ctx@)   // [fix F9]
             &&& pre.pending_reads[j].read_index == r.index as int
             &&& !pre.pending_reads[j].has_origin
+            &&& replay(l).served_ctxs.contains(pre.pending_reads[j].ctx)
         }),
-        replay(l).served_ctxs.contains(ctx_view(r.request_ctx@)),
     ensures read_out_ok(l, r),
 {
     let w = rs_witness(r);

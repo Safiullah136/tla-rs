@@ -59,6 +59,7 @@ impl View for CLogEntry {
 
 pub struct CReadReq {
     pub ctx: u64,
+    pub tag: u64,
     pub read_index: u64,
     pub has_origin: bool,
     pub origin: u64,
@@ -71,12 +72,14 @@ impl Clone for CReadReq {
         res@ == self@,
         res.valid() == self.valid(),
         res.ctx == self.ctx,
+        res.tag == self.tag,
         res.read_index == self.read_index,
         res.has_origin == self.has_origin,
         res.origin == self.origin,
     {
         CReadReq {
             ctx: self.ctx,
+            tag: self.tag,
             read_index: self.read_index,
             has_origin: self.has_origin,
             origin: self.origin,
@@ -97,6 +100,7 @@ impl View for CReadReq {
     open spec fn view(&self) -> LReadReq {
         LReadReq {
             ctx: self.ctx as int,
+            tag: self.tag as int,
             read_index: self.read_index as int,
             has_origin: self.has_origin,
             origin: self.origin as int,

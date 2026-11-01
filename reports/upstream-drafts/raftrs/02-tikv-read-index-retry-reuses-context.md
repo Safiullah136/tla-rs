@@ -400,5 +400,6 @@ delivering it.
 **Fix.** Give each retry a fresh `Uuid`, mapped to the same pending read in `ReadIndexQueue::contexts`. Keep the
 earlier ids: an answer to an earlier round is still valid for the read, which was invoked before it.
 `ReadIndexQueue` assumes one id per read, so response matching and the cleanup of all retry ids must change too.
-The raft-rs fix (tikv/raft-rs#NNN, porting etcd-io/raft#397) would make reused contexts harmless for every
-caller.
+The raft-rs fix proposed in tikv/raft-rs#NNN (a read queued under an id the leader assigns) would make reused
+contexts harmless for every caller: the retry is queued under a new id, so the late echo confirms nothing. We have
+not run the TiKV test against it.

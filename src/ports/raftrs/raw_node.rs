@@ -1081,10 +1081,6 @@ impl<T: Storage> RawNode<T> {
     /// covers hosts that deliver through this entry point.
     pub fn step_checked(&mut self, m: Message) -> Result<()>
         requires old(self).wf(),
-            // [A8 B31] a forwarded read's context is fresh at this leader (the
-            // caller's contract, raft-rs's own)
-            (m.msg_type == MessageType::MsgReadIndex && old(self).raft.r.state == StateRole::Leader && m.entries@.len() > 0)
-                ==> old(self).raft.read_ctx_fresh(m.entries@[0].data@),
             // [A9 B34] a configuration proposal names a node of the initial
             // configuration (the universe is ghost: the caller's contract)
             old(self).raft.propose_in_universe(m),
@@ -1937,13 +1933,12 @@ impl<T: Storage> RawNode<T> {
     /// Read State has a read index. Once the application advances further than the read
     /// index, any linearizable read requests issued before the read request can be
     /// processed safely. The read state will have the same rctx attached.
-    // [A8] Inside the gate: a non-empty context (B32) that this node, if it
-    // leads, has not seen at its term (B31: raft-rs asks the caller for a
-    // unique context; the certificate covers exactly that).
+    // [A8] Inside the gate: a non-empty context (B32). [fix F9] Any context, repeated or
+    // not (B31 deleted): a leader names fewer than 2^64 reads in a term.
     pub fn read_index(&mut self, rctx: Vec<u8>) // [port, T2] `impl Into<Bytes>` taken as the `Vec<u8>` callers pass
         requires old(self).wf(),
             rctx@.len() > 0,
-            old(self).raft.r.state == StateRole::Leader ==> old(self).raft.read_ctx_fresh(rctx@),
+            old(self).raft.r.state == StateRole::Leader ==> old(self).raft.r.read_only.next_id < u64::MAX,
         ensures self.wf(),
     {
         let mut m = Message::default();
