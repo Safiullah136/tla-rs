@@ -90,6 +90,58 @@ pub open spec fn status_out(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, t: in
     log1 == action_seg(cfg, log0, observe_label(t))
 }
 
+/// [CS-3] A reply a host sent that the spec observes, with the length `at` of the store's history when it left: the
+/// primary's commit status (the transaction, its commit timestamp), or a point read's (the key, the timestamp, the view
+/// its snapshot read; the value replied is `read_out`'s at that view).
+pub ghost enum Reply {
+    Status { txn: int, cts: int, at: int },
+    Read { key: Key, ts: TimeStamp, view: MvccView, at: int },
+}
+
+/// [CS-3] A reply has its record in the history (the paper's "every outgoing message has a matching `Send` record"): a
+/// status reply, the `ObserveStatus` segment closing at `at` with the commit it reports authorized there; a read reply,
+/// the read's `ReadKey` segment closing at `at`.
+pub open spec fn reply_matched(log: Seq<Entry>, r: Reply) -> bool {
+    match r {
+        Reply::Status { txn, cts, at } => 0 < at <= log.len() && log[at - 1] == Entry::Close(observe_label(txn))
+            && crate::ports::tikv::surface::compose_bridge::authorized(log.take(at), txn, cts),
+        Reply::Read { key, ts, view, at } => 0 < at <= log.len() && log[at - 1] == Entry::Close(read_label(view, key.0@, ts.0 as int))
+            && read_admitted(view, key, ts),
+    }
+}
+
+/// [CS-3] The paper's IOMatch, the output half, over a host's replies: every one has its record in the history.
+pub open spec fn io_out(log: Seq<Entry>, outs: Seq<Reply>) -> bool {
+    forall|j: int| 0 <= j < outs.len() ==> reply_matched(log, #[trigger] outs[j])
+}
+
+/// [CS-3] A record stays: the history only grows (`extends`), so the replies keep their records.
+pub proof fn lemma_io_out_extends(log: Seq<Entry>, log2: Seq<Entry>, outs: Seq<Reply>)
+    requires io_out(log, outs), crate::ports::tikv::surface::segments::extends(log, log2),
+    ensures io_out(log2, outs),
+{
+    assert forall|j: int| 0 <= j < outs.len() implies reply_matched(log2, #[trigger] outs[j]) by {
+        assert(reply_matched(log, outs[j]));
+        match outs[j] {
+            Reply::Status { txn, cts, at } => {
+                assert(log2[at - 1] == log[at - 1]);
+                assert(log2.take(at) =~= log.take(at));
+            },
+            Reply::Read { key, ts, view, at } => { assert(log2[at - 1] == log[at - 1]); },
+        }
+    }
+}
+
+/// [CS-3] A new reply whose record closes the history: the replies before it keep theirs.
+pub proof fn lemma_io_out_push(log: Seq<Entry>, outs: Seq<Reply>, r: Reply)
+    requires io_out(log, outs), reply_matched(log, r),
+    ensures io_out(log, outs.push(r)),
+{
+    assert forall|j: int| 0 <= j < outs.push(r).len() implies reply_matched(log, #[trigger] outs.push(r)[j]) by {
+        if j < outs.len() { assert(outs.push(r)[j] == outs[j]); }
+    }
+}
+
 /// The log after a read's snapshot: the read's segment when the view admits it, else nothing (the read fails
 /// with `KeyIsLocked`: a stutter).
 pub open spec fn read_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, key: Key, ts: TimeStamp) -> Seq<Entry> {
@@ -251,12 +303,17 @@ pub trait Engine: Sized + Send + 'static {
             self.toks_id() == old(self).toks_id();
 
     /// The primary's reply to a commit (the status the client learns): `ObserveStatus{t}` appended to the history.
+    /// [CS-3] At a store that is not the transaction's primary's home the reply carries no status the spec observes:
+    /// nothing is appended (a ghost condition, as `decide_async`'s idempotence: a host replies to every commit alike).
     fn observe(&mut self, t: Ghost<int>)
         requires
-            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == old(self).id(),
+            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@),
             begun(old(self).env(), t@),
         ensures
-            status_out(old(self).cfg(), old(self).log(), self.log(), t@), self.sched() == old(self).sched().push(0), // [CS-2] IOMatch's output half
+            crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == old(self).id() ==>
+                status_out(old(self).cfg(), old(self).log(), self.log(), t@) && self.sched() == old(self).sched().push(0), // [CS-2] IOMatch's output half
+            crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) != old(self).id() ==>
+                self.log() == old(self).log() && self.sched() == old(self).sched(),
             self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
             self.toks_id() == old(self).toks_id();
 

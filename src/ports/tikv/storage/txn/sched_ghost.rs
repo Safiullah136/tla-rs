@@ -23,6 +23,7 @@ use super::sched_store::{StoreSt, StoreView, store_ok, live_cmd, ctx_state, env_
 use crate::ports::tikv::storage::txn::commands::Command;
 use crate::ports::tikv::surface::ready::{cmd_stable, log_frame};
 use crate::protocol::TiKV::ghost_log::replay;
+use crate::ports::tikv::surface::store::{Reply, io_out, reply_matched, lemma_io_out_extends, lemma_io_out_push}; // [CS-3]
 use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num, cmd_covers};
 use super::task::Task;
 
@@ -46,6 +47,8 @@ pub ghost struct SchedK {
     /// [T2-4c] the store's value, the transactions in use, the pending arrivals
     pub st_id: Loc,
     pub arr_id: Loc,
+    /// [CS-3] the replies the host sent that the spec observes
+    pub out_id: Loc,
 }
 
 /// The authorities: the invariant's content — and the deposited tokens of the parked commands (nobody acts on a
@@ -62,6 +65,9 @@ pub tracked struct SchedGhost {
     pub store: GhostVarAuth<StoreSt>,
     pub arr: GhostIMapAuth<nat, Command>,
     pub ghost arr_next: nat,
+    /// [CS-3] the replies the host sent that the spec observes (its half in the engine's cell): the paper's IOMatch, the
+    /// output half — every one has its record in the store's history
+    pub outs: GhostVarAuth<Seq<Reply>>,
 }
 
 impl SchedGhost {
@@ -79,6 +85,7 @@ impl SchedGhost {
         &&& forall|c: u64| #[trigger] self.parked.dom().contains(c) ==> self.parked[c].id() == k.cmd_id && self.parked[c]@ == (c, CmdState::Parked)
         &&& self.store.id() == k.st_id && self.arr.id() == k.arr_id
         &&& forall|a: nat| #[trigger] self.arr@.dom().contains(a) ==> a < self.arr_next
+        &&& self.outs.id() == k.out_id && io_out(self.store@.log, self.outs@) // [CS-3]
     }
 
     /// [T2-4c] The store's side of the invariant's value.
@@ -1212,6 +1219,7 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         st1.others == old(st_half)@.others, st1.id == old(st_half)@.id, // [MS-1c] this store's effect leaves the other stores' logs
         old(tok).value()->Taken_0.has_cmd(),
         log_frame(replay(old(st_half)@.log), replay(st1.log), old(tok).value()->Taken_0.spec_cmd()),
+        crate::ports::tikv::surface::segments::extends(old(st_half)@.log, st1.log), // [CS-3] the history only grows
     ensures
         old(slot_half)@.contains_key(cid),
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.insert(cid, c1),
@@ -1242,7 +1250,9 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         SchedView::lemma_inv_ctx_effect(v0, v1, cid, c1);
         g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
         tok.update(&mut g.cmd, CmdState::Done(t));
+        let ghost log0 = g.store@.log;
         g.store.update(st_half, st1);
+        lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3] the replies keep their records
         assert(g.view(k).slots =~= v1.slots);
         assert(g.view(k).cmd =~= v1.cmd);
         assert(g.view(k) == v1);
@@ -1398,6 +1408,7 @@ pub proof fn ghost_store_other(tracked inv: &SchedInv, tracked st_half: &mut Gho
 pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut GhostVar<StoreSt>, st1: StoreSt, tracked cred: OpenInvariantCredit)
     requires
         old(st_half).id() == inv.constant().st_id,
+        crate::ports::tikv::surface::segments::extends(old(st_half)@.log, st1.log), // [CS-3] the history only grows
         super::sched_store::st_run_ok(st1), st1.cfg == old(st_half)@.cfg, st1.env == old(st_half)@.env, st1.toks_id == old(st_half)@.toks_id,
         st1.others == old(st_half)@.others, st1.id == old(st_half)@.id, // [MS-1c]
         replay(st1.log).abort_auth == replay(old(st_half)@.log).abort_auth,
@@ -1412,9 +1423,32 @@ pub proof fn ghost_store_decide(tracked inv: &SchedInv, tracked st_half: &mut Gh
         let ghost v = g.view(k);
         let ghost sv0 = g.sview();
         g.store.agree(st_half);
+        let ghost log0 = g.store@.log;
         g.store.update(st_half, st1);
+        lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3]
         assert(g.sview() == (StoreView { st: st1, ..sv0 }));
         lemma_store_ok_decide(k.tok_id, v, sv0, g.sview());
+        assert(g.wf(k));
+    });
+}
+
+/// [CS-3] A reply leaves the host: it joins the replies, its record in the store's history (`reply_matched`).
+pub proof fn ghost_store_reply(tracked inv: &SchedInv, tracked st_half: &GhostVar<StoreSt>, tracked out_half: &mut GhostVar<Seq<Reply>>,
+    r: Reply, tracked cred: OpenInvariantCredit)
+    requires
+        st_half.id() == inv.constant().st_id, old(out_half).id() == inv.constant().out_id,
+        reply_matched(st_half@.log, r),
+    ensures out_half.id() == old(out_half).id(), out_half@ == old(out_half)@.push(r),
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        g.store.agree(st_half);
+        g.outs.agree(out_half);
+        let ghost outs0 = g.outs@;
+        lemma_io_out_push(g.store@.log, outs0, r);
+        g.outs.update(out_half, outs0.push(r));
+        assert(g.sview() == g.sview());
         assert(g.wf(k));
     });
 }

@@ -2700,3 +2700,20 @@ record's view) and `status_out` (the `ObserveStatus` record); the read contracts
 the code. Verification: the 77 modules 738/0 + 502/0 (`lemma_io_in_of_stable` the one added), no trigger notes; the
 audit index regenerated (923 -> 927 items: `state_match`, `log_refines`, `read_out`, `status_out` join; the read drivers'
 and `Engine::observe`'s rows name them); manifest 328.
+
+### 4.127 [CS-3a, CS-3b, CS-3c (reads)] IOMatch's output half on the hosts' reply path: the record and the reads (2026-11-01)
+
+Port code unchanged. [CS-3a] `surface/store.rs`: `Reply` (a status reply — the transaction, its commit timestamp — or a
+point read's — the key, the timestamp, the view its snapshot read — each with the history's length `at` when it left),
+`reply_matched` (the `ObserveStatus` / `ReadKey` segment closing at `at`; a status reply's commit authorized there), `io_out`
+(every reply matched), `lemma_io_out_extends` (the history only grows: the records stay), `lemma_io_out_push`.
+`Engine::observe` (a host-trait method) becomes ghost-conditional, as `decide_async` is: at the transaction's primary's
+home store it appends `ObserveStatus{t}`, elsewhere nothing (a host replies to every commit alike; the precondition
+`primary_home == id` dropped). [CS-3b] `CHost`: a ghost authority of the replies sent (`SchedGhost::outs`, its half in the
+engine's cell, `ECell::out_half`; `SchedK::out_id`, `EPred::out_id`); `SchedGhost::wf` gains `io_out(store.log, outs)`; the
+four store-authority updates (`ghost_ctx_effect`, `ghost_store_env`, `ghost_store_other`, `ghost_store_decide`) keep it, the
+two that move the history now requiring that it only grows (`extends`: the effect's `effect_ok`, the decision's and the
+read's segments); `ghost_store_reply` appends a matched reply. [CS-3c, reads] `CHost::read_snap` records the read's reply
+with its `ReadKey` segment when the view admits the read (the value `read_get` returns off that snapshot is `read_out`'s).
+Verification: the 77 modules 739/0 + 504/0, no trigger notes; harness PASS 636 (unchanged: the changes are ghost); the
+audit index's `Engine::observe` row restated; manifest 328. Next: the commit's status reply (CS-3c, commits).
