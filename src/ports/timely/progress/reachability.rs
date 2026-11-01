@@ -2394,7 +2394,7 @@ impl<T:Timestamp> Tracker<T> {
     // `get2` (the same elements) instead of columnar's `Index` chain.
     // [port, D3, T3] as its own method (the refinement proof's `old(self)` is the pass's start);
     // `for (time, diff) in changes` as `for ch in it: changes` (the iterator named).
-    #[verifier::rlimit(40)]
+    #[verifier::rlimit(40)] #[verifier::spinoff_prover] // [TiKV merge, 2026-11-01] own solver: the full-crate run exceeded 40
     fn drain_source_changes(&mut self)
         requires old(self).wf(), old(self).refines(),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),

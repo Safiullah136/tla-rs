@@ -10,11 +10,16 @@ use vstd::prelude::*;
 mod ports; // -> ports/mod.rs -> src/ports/tikv
 mod protocol; // -> protocol/mod.rs -> src/protocol/TiKV + the ghost-log library
 
-/// The std specifications the port takes from the crate's other ports (src/ports/kad/shims/std_specs.rs), here
-/// for the harness alone.
+/// The std specifications the port takes from the crate's other ports (src/ports/kad/shims/std_specs.rs, and since
+/// the merge into `main` `cmp::max` from src/ports/openraft/shims/verus_glue.rs), here for the harness alone.
 mod std_specs {
     use vstd::prelude::*;
     verus! {
+    /// `cmp::max`: one of its arguments, the larger under a lawful order (the crate-wide specification's text).
+    pub assume_specification<T: Ord>[ core::cmp::max::<T> ](a: T, b: T) -> (r: T)
+        ensures
+            r == a || r == b,
+            <T as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() ==> (if <T as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&a, &b) == core::cmp::Ordering::Greater { r == a } else { r == b });
     /// `x.to_owned()` on a `Clone` type: std's blanket `impl<T: Clone> ToOwned for T` is `x.clone()`.
     pub assume_specification<T: Clone>[ <T as ToOwned>::to_owned ](t: &T) -> (r: T)
         ensures call_ensures(T::clone, (t,), r);
