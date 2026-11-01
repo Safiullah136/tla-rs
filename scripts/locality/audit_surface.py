@@ -98,6 +98,54 @@ CASES = {
                      'lib::ports::timely::order::PartialOrder', 'lib::ports::timely::progress::timestamp::refines::Refines'],
         instance_types=['protocol::Timely::ghost_log::TimelyP'],
     ),
+    'tikv': dict(
+        # [T0] the spec side: the node log instance, the composition (stores + the environment node), the pure-spec
+        # instance. [T-slice] the port's first certificate: the roots are the Couple's lift of the commit action
+        # (`lemma_commit_cert`) and the commands' `process_write` (an entry point through `WriteCommand`, whose
+        # trait-level `gate`/`cert` carry the contract); the host trait is `Snapshot`. Prewrite, the point read and the
+        # latch join as they land.
+        title='TiKV (the transaction layer)', port='lib::ports::tikv',
+        instance=('lib::protocol::TiKV::ghost_log', 'lib::protocol::TiKV::compose', 'lib::protocol::TiKV::t0_instance'),
+        spec=('lib::protocol::TiKV',), spec_generated=r'^$',
+        starts=lambda by: ['lib::protocol::TiKV::compose::theorem_compose_tikv', 'lib::protocol::TiKV::t0_instance::theorem_t0',
+                           'lib::ports::tikv::surface::couple::lemma_commit_cert', 'lib::ports::tikv::surface::couple::lemma_prewrite_cert',
+                           'lib::ports::tikv::surface::couple::lemma_read_cert',
+                           'lib::ports::tikv::surface::abort::lemma_abort_cert', 'lib::ports::tikv::surface::abort::lemma_collapse_cert',
+                           'lib::ports::tikv::surface::couple::lemma_store_facts',
+                           # [T3b-5] the commit's freshness is read off the view and the lock order (the global freshness
+                           # lemmas over the TSO tickets' uniqueness are gone); the abort side needs none (step 3c-i)
+                           'lib::ports::tikv::surface::ready::lemma_commit_fresh_from_view',
+                           'lib::ports::tikv::surface::segments::lemma_commit_segments', 'lib::ports::tikv::surface::segments::lemma_prewrite_segments',
+                           'lib::ports::tikv::surface::segments::lemma_commit_chain_stable', 'lib::ports::tikv::surface::segments::lemma_prewrite_chain_stable',
+                           'lib::ports::tikv::surface::segments::lemma_commit_chain_untouched', 'lib::ports::tikv::surface::segments::lemma_prewrite_chain_untouched',
+                           'lib::protocol::TiKV::compose_ext::lemma_extend', 'lib::ports::tikv::surface::drivers::theorem_run'],
+        names=[
+            ('scope', r'ev_ok|^supported$|env_action|gate|_fits$|_cost$|features_enabled|^rwf$|pg_gate|keys_of_m|encoded_keys|no_versions|is_perm|permuted|muts'),
+            ('bindings', r'reply_ok|recorded|certificate|_outcome$|_batch$|commit_bytes|commit_record|commit_chain|prewrite_chain|prewrite_step|lock_shape|lock_type_of|long_value|_result$|newest|is_newest_data|^is_data|read_value_ok|read_lock_ok|read_label|read_ev|prewrite_ev|prewrite_label|commit_label|commit_ev'),
+            ('coupling', r'^inv$|couple|partition_ok|store_ok|env_ok|stores_ok|local_cert|local_guard|local_apply|global|installs|rolls_back|store_facts|fresh_at|view_after|apply_modify|concerns|untouched|commit_view|commit_action|commit_label|commit_ev|lock_floor|lock_txn|^mine$|is_data_lock|is_data_write'),
+            ('structural', r'^wf$|_wf$|well_formed|hosted|home_of|primary_home|tx_known|is_env|action_home'),
+            ('views', r'view|^spec_|lower_of|gmap|gset|gpushed|^f_|lock_at|write_at|has_version|cf_of|opt_bytes_eq|opt_slice_eq|in_range|restrict|least_g|write_matches|pending_lock|appended|buffer_frame|modify_size|cf_size|kid|kof|with_ts|ts_of|user_of|is_encoded|enc_key|dec_key|lex_lt|lock_of|write_of|bytes_len|short_len|key_hash|cur_|cb_|seek_result|next_result|write_ref_is|lock_lets_through|ts_set_has|cow_lock|write_type_of_lock|lock_type_of|newest_writer|no_data_below|entry_value|pg_frame|read_of'),
+        ],
+        modules={'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'codec': 'views'},
+        entries=[('lib::ports::tikv::storage::txn::commands::commit', 'src/ports/tikv/storage/txn/commands/commit.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::prewrite', 'src/ports/tikv/storage/txn/commands/prewrite.rs', []),
+                 ('lib::ports::tikv::storage::mvcc::reader::point_getter', 'src/ports/tikv/storage/mvcc/reader/point_getter.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::cleanup', 'src/ports/tikv/storage/txn/commands/cleanup.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::check_txn_status', 'src/ports/tikv/storage/txn/commands/check_txn_status.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::rollback', 'src/ports/tikv/storage/txn/commands/rollback.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::resolve_lock_lite', 'src/ports/tikv/storage/txn/commands/resolve_lock_lite.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::resolve_lock', 'src/ports/tikv/storage/txn/commands/resolve_lock.rs', []),
+                 # [HB-4] the commands admitted since T3b-3 / T4b / HB, and the heartbeat's driver
+                 ('lib::ports::tikv::storage::txn::commands::check_secondary_locks', 'src/ports/tikv/storage/txn/commands/check_secondary_locks.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::acquire_pessimistic_lock', 'src/ports/tikv/storage/txn/commands/acquire_pessimistic_lock.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::pessimistic_rollback', 'src/ports/tikv/storage/txn/commands/pessimistic_rollback.rs', []),
+                 ('lib::ports::tikv::storage::txn::commands::txn_heart_beat', 'src/ports/tikv/storage/txn/commands/txn_heart_beat.rs', []),
+                 ('lib::ports::tikv::surface::drivers', 'src/ports/tikv/surface/drivers.rs', []),
+                 ('lib::ports::tikv::surface::heartbeat', 'src/ports/tikv/surface/heartbeat.rs', [])],
+        entry_trait_impls=['lib::ports::tikv::storage::txn::commands::WriteCommand'],
+        host_traits=['lib::ports::tikv::storage::kv::Snapshot', 'lib::ports::tikv::surface::store::Engine'],
+        instance_types=['protocol::TiKV::ghost_log::TikvP'],
+    ),
 }
 
 ORDER = ['views', 'views-generated', 'scope', 'scope-generated', 'obligations', 'coupling', 'bindings', 'trusted', 'structural', 'other', 'instance', 'library', 'spec', 'spec-generated']
@@ -411,6 +459,9 @@ def main():
         new = {cat: {(short(p), rel(by[p]['file'])) for p in ps} for cat, ps in items.items() if ps}
         new['_entries'] = {row_key(p, by[p], short(p)) for p in entries}           # [A17b] the two tables are checked too
         new['_traits'] = {row_key(p, by[p], '::'.join(p.split('::')[-2:])) for p in traits}
+        for tab in ('_entries', '_traits'):                                           # a case without the table (T0: no port yet)
+            if not new[tab] and tab not in old:
+                del new[tab]
         for cat in sorted(set(old) | set(new)):
             a, b = old.get(cat, set()), new.get(cat, set())
             if cat not in old:

@@ -1,0 +1,2 @@
+[pessimistic-txn]
+in-memory-peer-size-limit = "1KB"

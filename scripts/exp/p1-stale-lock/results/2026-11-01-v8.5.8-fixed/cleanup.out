@@ -1,0 +1,20 @@
+[2026/11/01 14:46:41.790 +00:00] [INFO] [pd_service_discovery.go:970] ["[pd] switch leader"] [new-leader=http://127.0.0.1:2379] [old-leader=]
+[2026/11/01 14:46:41.790 +00:00] [INFO] [pd_service_discovery.go:487] ["[pd] init cluster id"] [cluster-id=7703213154118027573]
+[2026/11/01 14:46:41.791 +00:00] [INFO] [client.go:456] ["[pd] changing service mode"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/11/01 14:46:41.792 +00:00] [INFO] [client.go:208] ["[tso] switch the tso leader serving url"] [new-url=http://127.0.0.1:2379]
+[2026/11/01 14:46:41.793 +00:00] [INFO] [watcher.go:56] ["[pd] start the deadline watcher"] [source=tso]
+[2026/11/01 14:46:41.793 +00:00] [INFO] [dispatcher.go:145] ["[tso] tso dispatcher created"]
+[2026/11/01 14:46:41.793 +00:00] [INFO] [client.go:245] ["[tso] start tso connection contexts updater"]
+[2026/11/01 14:46:41.794 +00:00] [INFO] [client.go:462] ["[pd] service mode changed"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/11/01 14:46:41.794 +00:00] [INFO] [dispatcher.go:592] ["[tso] switching tso rpc concurrency"] [old=0] [new=1]
+[2026/11/01 14:46:41.796 +00:00] [INFO] [client.go:765] ["[pd] start router client initializer"]
+key "p1-1793544401798416554"  T.start_ts=470166903655759874
+[2026/11/01 14:46:41.799 +00:00] [INFO] [store_cache.go:567] ["change store resolve state"] [store=1] [addr=127.0.0.1:20160] [from=unresolved] [to=resolved] [liveness-state=reachable]
+1 acquire: errors=[] region_error=<nil>
+2 prewrite: errors=[] region_error=<nil>
+3 commit at 470166903655759875: error=<nil> region_error=<nil>
+4 late acquire (force-lock): errors=[abort:"Error(Txn(Error(Mvcc(Error(Committed { start_ts: TimeStamp(470166903655759874), commit_ts: TimeStamp(470166903655759875), key: [112, 49, 45, 49, 55, 57, 51, 53, 52, 52, 52, 48, 49, 55, 57, 56, 52, 49, 54, 53, 53, 52] })))))" ] results=[] region_error=<nil>
+5 mvcc: error=""
+  lock=<nil>
+  writes=[start_ts:470166903655759874 commit_ts:470166903655759875 short_value:"v1" ]
+6 cleanup: error=<nil> commit_version=470166903655759875 region_error=<nil>

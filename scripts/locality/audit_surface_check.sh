@@ -13,7 +13,8 @@ rm -f "$out/vir/crate.vir"
 rc=0
 for pair in "raft-rs docs/ghost-log/raftrs/audit-surface.md" \
             "kad docs/ghost-log/libp2p/audit-surface.md" \
-            "timely docs/ghost-log/timely/audit-surface.md"; do
+            "timely docs/ghost-log/timely/audit-surface.md" \
+            "tikv docs/ghost-log/tikv/audit-surface.md"; do
     set -- $pair
     echo -n "$1: "
     python3 scripts/locality/audit_surface.py "$out/funcs.json" "$1" --check "$2" || rc=1

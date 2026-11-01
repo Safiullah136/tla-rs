@@ -78,6 +78,9 @@ jobs:
       - name: trusted manifest of the Timely port (A16)
         working-directory: .
         run: python3 scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt
+      - name: trusted manifest of the TiKV port (T0)
+        working-directory: .
+        run: python3 scripts/trusted_manifest_lint.py --port src/ports/tikv --manifest src/ports/tikv/surface/trusted.txt
       - name: generated ghost-log fields are current (A14 T2)
         working-directory: .
         run: python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check
@@ -406,6 +409,8 @@ jobs:
 
       - name: Audit-surface budget (the surface may not grow without its index, A16)
         run: scripts/locality/audit_surface_check.sh $HOME/verus/verus audit-surface
+      - name: TiKV slice regression harness (the drivers on an in-memory engine, roadmap §5)
+        run: VERUS=$HOME/verus/verus scripts/bench/tikv/run.sh
 
       # Mako's core is a crate of its own: its verify.sh rebuilds the frozen spec export, verifies the core, and runs
       # its manifest, schema and index checks (A17: the main workflow did not call it before)

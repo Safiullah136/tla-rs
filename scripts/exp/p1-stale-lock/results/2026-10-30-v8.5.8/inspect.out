@@ -1,0 +1,8 @@
+key "p1-1793328730372389485"  T.start_ts=470110366683889666
+1 acquire: errors=[] region_error=<nil>
+2 prewrite: errors=[] region_error=<nil>
+3 commit at 470110366697259009: error=<nil> region_error=<nil>
+4 late acquire (force-lock): errors=[] results=[type:LockResultLockedWithConflict value:"v1" existence:true locked_with_conflict_ts:470110366697259009 ] region_error=<nil>
+5 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470110366683889666 primary:"p1-1793328730372389485" last_change_ts:470110366697259009 versions_to_last_change:1 
+  writes=[start_ts:470110366683889666 commit_ts:470110366697259009 short_value:"v1" ]

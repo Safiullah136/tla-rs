@@ -61,6 +61,7 @@ job_lint() {
     python3 scripts/trusted_manifest_lint.py &&
     python3 scripts/trusted_manifest_lint.py --port src/ports/kad --manifest src/ports/kad/surface/trusted.txt &&
     python3 scripts/trusted_manifest_lint.py --port src/ports/timely --manifest src/ports/timely/surface/trusted.txt &&
+    python3 scripts/trusted_manifest_lint.py --port src/ports/tikv --manifest src/ports/tikv/surface/trusted.txt &&
     python3 scripts/ghost_log_gen.py src/protocol/Raft/ghost_log_schema.json --check &&
     python3 scripts/gate_gen.py src/ports/raftrs/surface/gate_schema.json --check &&
     python3 scripts/views_gen.py src/ports/raftrs/surface/view_schema.json --check &&
@@ -112,7 +113,9 @@ job_rolling() {
     python3 scripts/trigger_inventory.py report "$out/trigger-inventory-rolling.json" -o "$out/trigger-inventory-rolling.md" &&
     { echo "### Rolling: $v (notes reported, not gated)"; cat "$out/trigger-inventory-rolling.md"; } &&
     # the audit-surface budget (A16): the surface may not grow without its index being regenerated
-    scripts/locality/audit_surface_check.sh "$VERUS_ROLLING" "$out/audit-surface" 2>&1 | tee "$out/audit-surface.log"
+    scripts/locality/audit_surface_check.sh "$VERUS_ROLLING" "$out/audit-surface" 2>&1 | tee "$out/audit-surface.log" &&
+    # the TiKV slice's regression harness (roadmap §5, acceptance point 3): the drivers on an in-memory engine
+    VERUS="$VERUS_ROLLING" scripts/bench/tikv/run.sh 2>&1 | tee "$out/tikv-harness.log"
 }
 
 job_mako() {

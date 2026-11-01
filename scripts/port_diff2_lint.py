@@ -13,6 +13,7 @@ right above it, carries a `[port, T<n>]` tag (the transformation classes of port
     scripts/port_diff2_lint.py --base <rev>    # another baseline
     scripts/port_diff2_lint.py --stats         # the ghost / exec line inventory (audit §10)
     scripts/port_diff2_lint.py --port openraft # the openraft port (O4; base: O6 first item, 0de40df5)
+    scripts/port_diff2_lint.py --base <rev> --path src/ports/tikv --own-dirs surface/,shims/  # another port (TiKV, port-audit §4.42)
 
 For openraft the port is seeded (scripts/port_seed_openraft.py), so the lint runs on the regenerated
 files: the O4 instrumentation lives in scripts/port_openraft_o4.py, and an executable rewrite is
@@ -372,10 +373,16 @@ def main():
     ap.add_argument("--stats", action="store_true")
     ap.add_argument("--show", default="UNREGISTERED", help="which categories to print (substring), or 'none'")
     ap.add_argument("--breakdown", action="store_true", help="split the ghost lines into recording / contract / proof (audit §10)")
+    # [T2-4h] another port: its path, its own (hand-written) files by basename, and its own directories by path substring
+    ap.add_argument("--path", default=PATH, help="the port's directory (default: the raft-rs port)")
+    ap.add_argument("--own", default="", help="extra port-own basenames, comma-separated (outside the only-add-proof rule)")
+    ap.add_argument("--own-dirs", default="", help="port-own directories, comma-separated path substrings (e.g. surface/,shims/)")
     args = ap.parse_args()
     global REGISTER
-    path = PATH
+    path = args.path  # [T2-4h] another port by --path, --own, --own-dirs (as raft-rs: base names, the whole-file rows)
     own_dirs, own_files = (), set()
+    extra_own = {x for x in args.own.split(",") if x}
+    extra_dirs = tuple(x for x in args.own_dirs.split(",") if x)
     if args.port == "openraft":
         path = OPENRAFT["path"]
         own_dirs, own_files = OPENRAFT["own_dirs"], OPENRAFT["own_files"]
@@ -385,7 +392,8 @@ def main():
 
     def port_own(fname):
         if args.port == "raftrs":
-            return fname.split("/")[-1] in PORT_OWN
+            base = fname.split("/")[-1]
+            return base in PORT_OWN or base in extra_own or any(d in fname for d in extra_dirs)
         return fname in own_files or fname.startswith(own_dirs) or "/tests/" in fname or fname.endswith("_test.rs")
 
     diff = subprocess.run(["git", "diff", "-U2", args.base, "--", path], capture_output=True, text=True, check=True).stdout

@@ -1,0 +1,388 @@
+//! [T-slice] The store contract (roadmap §3.3, §3.5, §3.6 (b)): the host trait `Engine` the drivers run on. A
+//! store carries its history `H` (the node log) and its applied view; a snapshot reads the applied view at one
+//! effect boundary, so it is a certified prefix of `H` (`store_inv`); the write-effect event applies a batch and,
+//! in the same event, appends the batch's certified segments to `H` (the trusted append, with the Couple as its
+//! obligation); a completion without a write appends the segments alone; a read's snapshot appends the read's
+//! segment, which the view determines (`read_log`); the receipt of an effect is evidence that the effect is in the
+//! store's history. Beside its own history the store keeps the environment node's log and the schedule of the run
+//! so far (`compose_bridge::store_composed`): the TSO's and the client's actions (`begin`, `snapshot_ts`,
+//! `issue_commit`) and the primary's reply (`observe`) append their segments, and every append is checked by the
+//! drivers against the run's state, so that the run is a behaviour of the spec at every point (acceptance point 1).
+//! Declared, not implemented: a host trait in the index's sense, as `Snapshot`.
+
+use vstd::prelude::*;
+use crate::protocol::TiKV::model::Action;
+use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay, log_inv, fully_closed, action_seg, lemma_action_seg, local_apply, local_cert};
+use crate::ports::tikv::surface::codec::{kid, is_encoded, dec_key};
+use crate::ports::tikv::surface::views::{MvccView, lock_at, view_ok, is_newest_data, no_data_below, slice_of};
+use crate::ports::tikv::storage::txn::Toks;
+use vstd::resource::Loc;
+use vstd::iset::ISet;
+use crate::ports::tikv::surface::couple::{mine, couple, store_facts, view_after, read_ev, read_of, read_label, lemma_read_cert, batch_held};
+use crate::ports::tikv::surface::segments::extends;
+use crate::ports::tikv::surface::compose_bridge::{store_composed, begun, begin_label, snapshot_label, issue_label, observe_label, decide_label, decide_fresh, decide_segs, decide_sched, read_sched};
+use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
+use crate::ports::tikv::storage::kv::{Snapshot, WriteData};
+use crate::ports::tikv::txn_types::{Key, Lock, LockType, TimeStamp, TsSet, ts_set_has, lock_lets_through};
+use crate::ports::tikv::shims::concurrency_manager::{Fence, KeyHandleGuard, lock_min}; // [T3b-6]
+use crate::ports::tikv::surface::couple::is_data_lock; // [T3b-6]
+use crate::protocol::TiKV::model::Read; // [T3b-6]
+
+verus! {
+
+/// [CS-1] The paper's `LogRefines` (§4.2, "log legality") for a store: every segment of its history is closed and
+/// certified, so the history replays as a legal sequence of the node's spec actions. TiKV's histories are always fully
+/// closed (segments are appended at the effect, closed), so a code step and a closing proof coincide here.
+pub open spec fn log_refines(cfg: TCfg, i: int, log: Seq<Entry>) -> bool {
+    log_inv(cfg, i, log) && fully_closed(log)
+}
+
+/// [CS-1] The paper's `StateMatch` (§4.2, "state correspondence") for a store: the applied MVCC view is well formed and
+/// represents the replay of the history (the Couple, `couple.rs`, a relation clause by clause: a lock record for each
+/// locked key, an installed record for each installed one, a rollback record for each rollback or fence).
+pub open spec fn state_match(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> bool {
+    view_ok(v) && couple(cfg, i, v, replay(log))
+}
+
+/// The store's invariant: [CS-1] `LogRefines` and `StateMatch`, with the facts the certificates read of the replayed
+/// state (`store_facts`: the paper's auxiliary invariants). The paper's `IOMatch` is `io_in` / `io_out` (`ready.rs`).
+pub open spec fn store_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> bool {
+    &&& log_refines(cfg, i, log)
+    &&& state_match(cfg, i, log, v)
+    &&& store_facts(cfg, i, replay(log))
+}
+
+/// `Lock::check_ts_conflict` without bypass locks (`lock_lets_through` with an empty set): the lock does not block
+/// a read at `ts`.
+pub open spec fn lets_through_unbypassed(lock: Lock, key: Key, ts: TimeStamp) -> bool {
+    ||| lock.ts.0 > ts.0
+    ||| lock.lock_type == LockType::Lock
+    ||| lock.lock_type == LockType::Pessimistic
+    ||| lock.min_commit_ts.0 > ts.0
+    ||| (ts.0 == u64::MAX && dec_key(key.0@) == Some(lock.primary@) && !lock.use_async_commit && !lock.use_one_pc)
+}
+
+pub proof fn lemma_lets_through_unbypassed(lock: Lock, key: Key, ts: TimeStamp, bypass: TsSet)
+    requires forall|t: TimeStamp| !(#[trigger] ts_set_has(bypass, t)),
+    ensures lets_through_unbypassed(lock, key, ts) == lock_lets_through(lock, key, ts, bypass, false),
+{
+    assert(!ts_set_has(bypass, lock.ts));
+}
+
+/// The view admits a point read of `key` at `ts`: the lock on the key, if any, lets it through, and the newest data
+/// version at or below `ts` exists or there is none (the getter's two outcomes).
+pub open spec fn read_admitted(v: MvccView, key: Key, ts: TimeStamp) -> bool {
+    &&& (lock_at(v, key.0@) is Some ==> lets_through_unbypassed(lock_at(v, key.0@).unwrap(), key, ts))
+    &&& ((exists|c: int| #[trigger] is_newest_data(v, key.0@, ts.0 as int, c)) || no_data_below(v, key.0@, ts.0 as int))
+}
+
+/// [CS-2] The paper's IOMatch, the output half, for a point read's reply: the view admits the read and the value
+/// replied is the newest data version's at or below `ts` (or none) — the version whose writer the read's `ReadKey`
+/// record names (`read_of`'s `newest_writer`), which the store appends at the read's snapshot (`read_snapshot`,
+/// `read_log`). The replies a client reads nothing from (`Res`, the per-key results) need no record.
+pub open spec fn read_out(v: MvccView, key: Key, ts: TimeStamp, r: Option<crate::ports::tikv::txn_types::Value>) -> bool {
+    read_admitted(v, key, ts) && crate::ports::tikv::storage::mvcc::reader::read_value_ok(v, key.0@, ts.0 as int, false, r)
+}
+
+/// [CS-2] The paper's IOMatch, the output half, for the primary's commit status the client learns: the history gained
+/// the `ObserveStatus` record (the reply that makes the commit observable to the secondaries' resolvers).
+pub open spec fn status_out(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, t: int) -> bool {
+    log1 == action_seg(cfg, log0, observe_label(t))
+}
+
+/// [CS-3] A reply a host sent that the spec observes, with the length `at` of the store's history when it left: the
+/// primary's commit status (the transaction, its commit timestamp), or a point read's (the key, the timestamp, the view
+/// its snapshot read; the value replied is `read_out`'s at that view).
+pub ghost enum Reply {
+    Status { txn: int, cts: int, at: int },
+    Read { key: Key, ts: TimeStamp, view: MvccView, at: int },
+}
+
+/// [CS-3] A reply has its record in the history (the paper's "every outgoing message has a matching `Send` record"): a
+/// status reply, the `ObserveStatus` segment closing at `at` with the commit it reports authorized there; a read reply,
+/// the read's `ReadKey` segment closing at `at`.
+pub open spec fn reply_matched(log: Seq<Entry>, r: Reply) -> bool {
+    match r {
+        Reply::Status { txn, cts, at } => 0 < at <= log.len() && log[at - 1] == Entry::Close(observe_label(txn))
+            && crate::ports::tikv::surface::compose_bridge::authorized(log.take(at), txn, cts),
+        Reply::Read { key, ts, view, at } => 0 < at <= log.len() && log[at - 1] == Entry::Close(read_label(view, key.0@, ts.0 as int))
+            && read_admitted(view, key, ts),
+    }
+}
+
+/// [CS-3] The paper's IOMatch, the output half, over a host's replies: every one has its record in the history.
+pub open spec fn io_out(log: Seq<Entry>, outs: Seq<Reply>) -> bool {
+    forall|j: int| 0 <= j < outs.len() ==> reply_matched(log, #[trigger] outs[j])
+}
+
+/// [CS-3] A record stays: the history only grows (`extends`), so the replies keep their records.
+pub proof fn lemma_io_out_extends(log: Seq<Entry>, log2: Seq<Entry>, outs: Seq<Reply>)
+    requires io_out(log, outs), crate::ports::tikv::surface::segments::extends(log, log2),
+    ensures io_out(log2, outs),
+{
+    assert forall|j: int| 0 <= j < outs.len() implies reply_matched(log2, #[trigger] outs[j]) by {
+        assert(reply_matched(log, outs[j]));
+        match outs[j] {
+            Reply::Status { txn, cts, at } => {
+                assert(log2[at - 1] == log[at - 1]);
+                assert(log2.take(at) =~= log.take(at));
+            },
+            Reply::Read { key, ts, view, at } => { assert(log2[at - 1] == log[at - 1]); },
+        }
+    }
+}
+
+/// [CS-3] A new reply whose record closes the history: the replies before it keep theirs.
+pub proof fn lemma_io_out_push(log: Seq<Entry>, outs: Seq<Reply>, r: Reply)
+    requires io_out(log, outs), reply_matched(log, r),
+    ensures io_out(log, outs.push(r)),
+{
+    assert forall|j: int| 0 <= j < outs.push(r).len() implies reply_matched(log, #[trigger] outs.push(r)[j]) by {
+        if j < outs.len() { assert(outs.push(r)[j] == outs[j]); }
+    }
+}
+
+/// The log after a read's snapshot: the read's segment when the view admits it, else nothing (the read fails
+/// with `KeyIsLocked`: a stutter).
+pub open spec fn read_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, key: Key, ts: TimeStamp) -> Seq<Entry> {
+    if read_admitted(v, key, ts) { action_seg(cfg, log, read_label(v, key.0@, ts.0 as int)) } else { log }
+}
+
+/// The read's segment keeps the store's invariant (through `lemma_read_cert`; the witness of an empty bypass set
+/// is the getter's).
+pub proof fn lemma_read_log_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, key: Key, ts: TimeStamp, bypass: TsSet)
+    requires
+        store_inv(cfg, i, log, v),
+        is_encoded(key.0@), mine(cfg, i, kid(key.0@)), ts.0 < u64::MAX,
+        forall|t: TimeStamp| !(#[trigger] ts_set_has(bypass, t)),
+    ensures
+        store_inv(cfg, i, read_log(cfg, log, v, key, ts), v),
+        extends(log, read_log(cfg, log, v, key, ts)),
+{
+    let kb = key.0@;
+    let s = replay(log);
+    if read_admitted(v, key, ts) {
+        if lock_at(v, kb) is Some {
+            lemma_lets_through_unbypassed(lock_at(v, kb).unwrap(), key, ts, bypass);
+        }
+        lemma_read_cert(cfg, i, v, s, key, ts, bypass);
+        let a = Action::ReadKey { read: read_of(v, kb, ts.0 as int) };
+        let s_ = local_apply(cfg, s, read_ev(), a);
+        let label = read_label(v, kb, ts.0 as int);
+        assert(local_cert(cfg, i, s, s_, label));
+        lemma_action_seg(cfg, i, log, label);
+        assert(replay(action_seg(cfg, log, label)) == s_);
+        assert(s_.locks == s.locks && s_.installed == s.installed && s_.rollback == s.rollback);
+        crate::ports::tikv::surface::segments::lemma_action_seg_extends(cfg, log, label);
+    } else {
+        crate::ports::tikv::surface::segments::lemma_extends_refl(log);
+    }
+}
+
+/// The receipt of an effect: the history the effect produced.
+pub struct Receipt {
+    pub log: Seq<Entry>,
+    pub view: MvccView,
+}
+
+/// The store (roadmap §3.6 (b)): a host trait. Its history and view are its specification state; the operations'
+/// contracts are what the host promises and the drivers rely on.
+// [T2-3] `Send + 'static` as upstream's `kv::Engine` (the scheduler's futures carry the engine's type)
+pub trait Engine: Sized + Send + 'static {
+    type Snap: Snapshot;
+
+    /// The configuration and the store's index in it.
+    spec fn cfg(&self) -> TCfg;
+    spec fn id(&self) -> int;
+    /// The history `H` (the node log).
+    spec fn log(&self) -> Seq<Entry>;
+    /// The applied view.
+    spec fn view(&self) -> MvccView;
+    /// The environment node's log (the TSO's and the clients' actions) and the schedule of the run so far.
+    spec fn env(&self) -> Seq<Entry>;
+    spec fn sched(&self) -> Seq<int>;
+    /// [MS-1] The other stores' logs (indices 1..n-1 of the run: `run_logs`), as the host keeps them; this store's
+    /// steps and the environment's leave them, the other stores' steps (`other_step`) extend one of them.
+    spec fn others(&self) -> Seq<Seq<Entry>>;
+    /// [T2] The location of the store's token map (roadmap §3.5; `coupling.md` §4.7–4.8): the latches' tokens are its
+    /// submaps, and the store keeps every token's value equal to the applied view's slice of its hash.
+    spec fn toks_id(&self) -> Loc;
+
+    /// A snapshot: the applied view at one effect boundary (a certified prefix, with `store_inv`).
+    fn snapshot(&self) -> (s: Self::Snap)
+        ensures s.mvcc_view() == self.view();
+
+    /// [T2] A fresh token map: every hash's token, valued at the current view's slice. It opens a new epoch of the
+    /// store's tokens (`toks_id` changes): tokens of an earlier epoch agree with nothing any more. The latches of a
+    /// run are built from one such map (`Latches::new`).
+    fn fresh_tokens(&mut self) -> (r: Tracked<Toks>)
+        ensures
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == old(self).sched(),
+            r@.id() == self.toks_id(), r@@.dom() == ISet::<u64>::full(),
+            forall|h: u64| #[trigger] r@@[h] == slice_of(self.view(), h);
+
+    /// [T2] A command holding tokens reads, from them, the current view's slices of its hashes: the tokens agree with
+    /// the store's authority (the trusted agreement; the host holds the token map's authority beside the applied state).
+    fn agree(&self, Tracked(toks): Tracked<&Toks>)
+        requires toks.id() == self.toks_id(),
+        ensures forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h);
+
+    /// [T2] The write-effect event under the latches: `write` with the tokens of every hash the batch writes
+    /// (`batch_held`), which the event updates to the new view's slices. The other tokens' slices are untouched: the
+    /// batch writes held hashes alone.
+    fn write_held(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, Tracked(toks): Tracked<&mut Toks>) -> (r: Ghost<Receipt>)
+        requires
+            old(toks).id() == old(self).toks_id(), batch_held(batch.modifies@, old(toks)@.dom()),
+            extends(old(self).log(), log2@),
+            store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
+        ensures
+            self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
+            self.toks_id() == old(self).toks_id(),
+            r@.log == log2@, r@.view == self.view(),
+            toks.id() == old(toks).id(), toks@.dom() == old(toks)@.dom(),
+            forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h);
+
+    /// A read's snapshot: the same, and the read's segment appended to the history when the view admits the read
+    /// (the read's one-step window, roadmap §3.5). [T3b-6] The read hands the store its fence token: taken at the key
+    /// for its timestamp (`cm_peek_key`: `max_ts` pushed to it, the slot read), the memory lock it saw letting it
+    /// through (`check_ts_conflict`); the store keeps the token with the read (`fenced`).
+    fn read_snapshot(&mut self, key: &Key, ts: TimeStamp, f: Tracked<Fence>) -> (s: Self::Snap)
+        requires f@.key == key.0@, f@.ts == ts.0 as int, f@.saw is Some ==> lets_through_unbypassed(f@.saw.unwrap(), *key, ts),
+        ensures
+            s.mvcc_view() == old(self).view(),
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
+            self.toks_id() == old(self).toks_id(),
+            self.log() == read_log(old(self).cfg(), old(self).log(), old(self).view(), *key, ts),
+            self.sched() == read_sched(old(self).sched(), old(self).view(), *key, ts);
+
+    /// [T3b-6] The manager's fence read off the store (a host contract, like the manager's `lemma_fence`): the store keeps
+    /// the fence token of every read it recorded (`read_snapshot`), so for a key guard holding a published data lock
+    /// every recorded read at the key is below the lock's minimum — the token is below the minimum, or it saw that lock,
+    /// which then let it through, and a data lock lets a read through only above its minimum (`lets_through_unbypassed`
+    /// under the read gate: `ts < u64::MAX`, no bypass set; a lock above the read's timestamp has its minimum above too).
+    proof fn fenced(&self, g: &KeyHandleGuard)
+        requires g.published@ is Some, is_data_lock(g.published@.unwrap()),
+        ensures forall|r: Read| #[trigger] replay(self.log()).reads.contains(r) && r.key == kid(g.key@) ==> r.ts < lock_min(g.published@.unwrap());
+
+    /// [T4d-4] The manager's fence over the protected rollbacks (a host contract as `fenced`; the user's decision of
+    /// 2026-10-31, to be proved through a ghost `max_ts` later): TiKV's writers of a protected rollback (`Cleanup`,
+    /// `CheckTxnStatus`, `CheckSecondaryLocks`) push `max_ts` to the rolled-back transaction first ("so that a commit never
+    /// overwrites a protected rollback"), and an async lock is published with a minimum above the `max_ts` it read: no
+    /// protected rollback at the guard's key stands at or above the published lock's minimum.
+    proof fn rb_fenced(&self, g: &KeyHandleGuard)
+        requires g.published@ is Some, g.published@.unwrap().use_async_commit,
+        ensures crate::ports::tikv::surface::couple::no_protected_rb_from(self.view(), g.key@, g.published@.unwrap().min_commit_ts.0 as int);
+
+    /// The write-effect event: the batch is applied atomically and the certified history that explains it becomes
+    /// the store's (the trusted append of roadmap §3.3, with the Couple as its obligation). [T2] Without tokens: the T1
+    /// drivers' interface (the latches are the host's there); it closes the tokens' epoch (`toks_id` changes), so no
+    /// token agreement survives it.
+    fn write(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) -> (r: Ghost<Receipt>)
+        requires
+            extends(old(self).log(), log2@),
+            store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
+        ensures
+            self.log() == log2@, self.view() == view_after(old(self).view(), batch.modifies@),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
+            self.toks_id() != old(self).toks_id(),
+            r@.log == log2@, r@.view == self.view();
+
+    /// A completion without a write (roadmap §3.5, the second branch): the segments alone are appended.
+    fn complete(&mut self, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>)
+        requires
+            extends(old(self).log(), log2@),
+            store_inv(old(self).cfg(), old(self).id(), log2@, old(self).view()),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
+        ensures
+            self.log() == log2@, self.view() == old(self).view(),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == sched2@,
+            self.toks_id() == old(self).toks_id();
+
+    /// The primary's reply to a commit (the status the client learns): `ObserveStatus{t}` appended to the history.
+    /// [CS-3] At a store that is not the transaction's primary's home the reply carries no status the spec observes:
+    /// nothing is appended (a ghost condition, as `decide_async`'s idempotence: a host replies to every commit alike).
+    fn observe(&mut self, t: Ghost<int>)
+        requires
+            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@),
+            begun(old(self).env(), t@),
+        ensures
+            crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == old(self).id() ==>
+                status_out(old(self).cfg(), old(self).log(), self.log(), t@) && self.sched() == old(self).sched().push(0), // [CS-2] IOMatch's output half
+            crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) != old(self).id() ==>
+                self.log() == old(self).log() && self.sched() == old(self).sched(),
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
+            self.toks_id() == old(self).toks_id();
+
+    /// [T3b-4 step 2] The async commit's decision (the client's or the resolver's, once every key's prewrite replied
+    /// with its minimum): `DecideAsync{t, ts}` appended to the primary's history, `ts` the maximum of the minima.
+    /// The premises are the client's aggregate of the replies (every key of `t` locked by `t` with a minimum at most
+    /// `ts`, one equal to it) and the floor; the composition checks them against the composed state.
+    /// [step 2b] Idempotent: already decided at `ts` (a second decider computed the same maximum), nothing is recorded.
+    fn decide_async(&mut self, t: Ghost<int>, ts: Ghost<int>)
+        requires
+            crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == old(self).id(),
+            begun(old(self).env(), t@),
+            decided_at(replay(old(self).log()), t@, ts@) || decide_fresh(old(self).cfg(), old(self).log(), old(self).env(), t@, ts@),
+        ensures
+            self.log() == decide_segs(old(self).cfg(), old(self).log(), t@, ts@), self.sched() == decide_sched(old(self).log(), old(self).sched(), t@, ts@),
+            self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
+            self.toks_id() == old(self).toks_id();
+
+    /// The TSO begins transaction `t` (its start timestamp, above the clock): `Begin{t}` on the environment's log.
+    fn begin(&mut self, t: Ghost<int>)
+        requires old(self).cfg().c.dom().contains(t@), t@ > replay(old(self).env()).clock, t@ > replay(old(self).env()).safe_point, // [GC]
+        ensures
+            self.env() == action_seg(old(self).cfg(), old(self).env(), begin_label(t@)), self.sched() == old(self).sched().push(old(self).cfg().n),
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.toks_id() == old(self).toks_id();
+
+    /// The TSO issues a read timestamp: `Snapshot{ts}` on the environment's log.
+    fn snapshot_ts(&mut self, ts: Ghost<int>)
+        requires ts@ > replay(old(self).env()).clock, ts@ > replay(old(self).env()).safe_point, // [GC] P-GC2
+        ensures
+            self.env() == action_seg(old(self).cfg(), old(self).env(), snapshot_label(ts@)), self.sched() == old(self).sched().push(old(self).cfg().n),
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.toks_id() == old(self).toks_id();
+
+    /// The TSO issues `t`'s commit timestamp (the client asked once every key of `t` was prewritten):
+    /// `IssueCommit{t, ts}` on the environment's log, with the claims the composition checks.
+    fn issue_commit(&mut self, t: Ghost<int>, ts: Ghost<int>)
+        requires
+            old(self).cfg().c.dom().contains(t@), ts@ > replay(old(self).env()).clock,
+            begun(old(self).env(), t@), ts@ >= replay(old(self).env()).initial_floor[t@],
+            !replay(old(self).env()).tickets.dom().contains(t@), !replay(old(self).env()).cancelled.contains(t@),
+            // [MS-1b] the client's claims at the stores, by home (`issue_premises`: pending and unpushed at the primary's
+            // store, every key locked by `t` at its home, no async lock, [T4c-H3h] a pessimistic transaction's conversion claim)
+            crate::ports::tikv::surface::compose_bridge::issue_premises(old(self).cfg(), old(self).id(), old(self).log(), old(self).env(), old(self).others(), t@, ts@),
+        ensures
+            // [T4c-H3h] the label by the transaction's kind (the classic one for an optimistic transaction)
+            self.env() == action_seg(old(self).cfg(), old(self).env(),
+                crate::ports::tikv::surface::compose_bridge::issue_label_c(old(self).cfg(), t@, ts@)), self.sched() == old(self).sched().push(old(self).cfg().n),
+            self.log() == old(self).log(), self.others() == old(self).others(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.toks_id() == old(self).toks_id();
+
+    /// [MS-3] Another store's step, relayed by the host (the cluster): store `j`'s verified instance appended a certified
+    /// segment with its evidence to its history (`other_step_ok`). The other stores' logs gain it and the schedule its
+    /// position; this store's state is untouched.
+    fn other_step(&mut self, j: Ghost<int>, label: Ghost<crate::protocol::TiKV::ghost_log::TLabel>)
+        requires crate::ports::tikv::surface::compose_bridge::other_step_ok(old(self).cfg(), old(self).id(), old(self).log(), old(self).env(), old(self).others(), old(self).sched(), j@, label@),
+        ensures
+            self.others() == crate::ports::tikv::surface::compose_bridge::others_after(old(self).cfg(), old(self).id(), old(self).others(), j@, label@),
+            self.sched() == old(self).sched().push(crate::ports::tikv::surface::compose_bridge::idx_pos(old(self).cfg(), old(self).id(), j@)),
+            self.log() == old(self).log(), self.view() == old(self).view(), self.env() == old(self).env(),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.toks_id() == old(self).toks_id();
+
+    /// The receipt (the `on_applied` callback): evidence that the effect is in the store's history.
+    fn applied(&self, r: Ghost<Receipt>)
+        ensures extends(r@.log, self.log());
+
+    /// [T2-3] The scheduler's pre-check of a write's context (upstream `Engine::precheck_write_with_ctx`: the region
+    /// epoch and leadership): a host decision, no specification.
+    fn precheck_write_with_ctx(&self, ctx: &crate::ports::tikv::shims::kvproto::kvrpcpb::Context) -> crate::ports::tikv::storage::kv::Result<()>;
+}
+
+} // verus!

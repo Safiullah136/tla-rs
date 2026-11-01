@@ -1,0 +1,2 @@
+[2026/11/01 02:18:47.543 +00:00] [WARN] [commit.rs:119] ["rollback a pessimistic lock when trying to commit"] [commit_ts=470155140145872898] [start_ts=470155140132765698] [key=7031632D31373933FF3439393532373531FF3737313835393800FE] [thread_id=175]
+[2026/11/01 02:19:02.413 +00:00] [WARN] [commit.rs:119] ["rollback a pessimistic lock when trying to commit"] [commit_ts=470155144038449157] [start_ts=470155144038449154] [key=7031632D31373933FF3439393534323339FF3436343337333800FE] [thread_id=174]

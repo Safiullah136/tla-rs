@@ -1,0 +1,8 @@
+# Pinned upstream reference for the TiKV classic-2PC port (the T line,
+# docs/ghost-log/tikv-2pc/roadmap.md). The checkout itself is gitignored;
+# scripts/fetch_tikv.sh materialises it. The port, its diff-1 ledger and the
+# boundary study are measured against exactly this commit.
+url=https://github.com/tikv/tikv
+commit=a1fdd6a59bb9c8a282c15677e1894501a52425cf
+describe=v8.5.8
+pinned_on=2026-10-05

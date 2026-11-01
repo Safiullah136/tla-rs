@@ -1,0 +1,448 @@
+//! [T2-4c] The store in the fine invariant (roadmap §5 T2-4 (c); coupling.md §4.14): the engine's specification
+//! state as a ghost value the atomic invariant holds beside the scheduler's, what the live commands and the pending
+//! arrivals rest on at it — the stable part of their readiness (`cmd_stable`: the kind's static premises and its
+//! evidence; the freshness is read off the view at the effect, `ready.rs`) — and how each step keeps it. The
+//! premise of the sequential host's `arrive` is the arrival event's here, minted as a token under the engine's lock
+//! and consumed when the command is slotted. [T2-4e] No disjointness of the live commands' transactions is asked:
+//! the stable part survives every effect (`log_frame` keeps the evidence fields), so two commands of one
+//! transaction may be in flight together, as TiKV allows.
+
+use vstd::prelude::*;
+use vstd::imap::IMap;
+use vstd::iset::ISet;
+use vstd::resource::Loc;
+use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay};
+use crate::ports::tikv::surface::views::MvccView;
+use crate::ports::tikv::surface::store::{Engine, store_inv};
+use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf};
+use crate::ports::tikv::surface::ready::{cmd_stable, log_frame, lite_static, resolve_static, async_prewrite, txns_disjoint, cmd_has_txn}; // [T3b-6c-2]
+use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 step 2b]
+use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, resolver_abort_evidence_keys}; // [T3b-4 step 2b-3]
+use crate::ports::tikv::surface::codec::kid; // [T3b-4 step 2b-3]
+use crate::ports::tikv::storage::txn::commands::Command;
+use super::sched_view::{SchedView, CmdState};
+use super::scheduler::{TASKS_SLOTS_NUM, id_index_spec, lemma_slots_num};
+use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, authorized, resolve_evidence_at, abort_evidence_keys};
+use crate::ports::tikv::surface::drivers::{commit_evidence, abort_evidence};
+use crate::ports::tikv::surface::abort::{rl_key, rl_txn, rl_cts};
+
+verus! {
+
+broadcast use vstd::iset::group_iset_lemmas, vstd::imap::group_imap_lemmas;
+
+/// The engine's specification state (`Engine`'s spec accessors), as one value.
+pub ghost struct StoreSt {
+    pub cfg: TCfg,
+    pub id: int,
+    pub log: Seq<Entry>,
+    pub view: MvccView,
+    pub env: Seq<Entry>,
+    pub others: Seq<Seq<Entry>>, // [MS-1]
+    pub sched: Seq<int>,
+    pub toks_id: Loc,
+}
+
+/// The engine's state as a `StoreSt`.
+pub open spec fn st_of<E: Engine>(e: &E) -> StoreSt {
+    StoreSt { cfg: e.cfg(), id: e.id(), log: e.log(), view: e.view(), env: e.env(), others: e.others(), sched: e.sched(), toks_id: e.toks_id() }
+}
+
+/// `run_ok` of the value (drivers.rs): the single store of the configuration, its invariant, its run composed.
+pub open spec fn st_run_ok(st: StoreSt) -> bool {
+    &&& store_inv(st.cfg, st.id, st.log, st.view) // [MS-2] the store at its index
+    &&& store_composed(st.cfg, st.id, st.log, st.env, st.others, st.sched)
+    &&& crate::ports::tikv::surface::onepc::onepc_prims_ok(st.cfg, replay(st.log)) // [1PC-4c]
+}
+
+/// A state whose command is the context's task's (acquiring, parked or woken: the task is in the context).
+pub open spec fn ctx_state(st: CmdState) -> bool {
+    st is Acquiring || st is Parked || st is Woken
+}
+
+/// The command a live token acts for: the context's task's while it is in the context, the token's once taken.
+/// A command about to be finished (`Finishing`) or being released acts for nothing any more.
+pub open spec fn live_cmd(v: SchedView, c: u64) -> Option<Command> {
+    if v.cmd.dom().contains(c) {
+        if ctx_state(v.cmd[c]) {
+            if v.slotted(c) && v.ctx_of(c).task is Some && v.ctx_of(c).task.unwrap().has_cmd() {
+                Some(v.ctx_of(c).task.unwrap().spec_cmd())
+            } else { None }
+        } else if v.cmd[c] is Taken {
+            if v.cmd[c]->Taken_0.has_cmd() { Some(v.cmd[c]->Taken_0.spec_cmd()) } else { None }
+        } else { None }
+    } else { None }
+}
+
+/// The store's side of the invariant: the store's value and the pending arrivals (the requests the environment
+/// delivered, not yet slotted), by arrival number.
+pub ghost struct StoreView {
+    pub st: StoreSt,
+    pub arr: IMap<nat, Command>,
+}
+
+/// [T4c-H3j] What the concurrent host (`CHost`) admits: the stable part of a command's readiness, and no acquire. An
+/// acquire's P-1 (`acquire_pending`: its transaction pending at the store) reads the history and is not kept here — two
+/// commands of one transaction may be in flight together (a resolver's status check rolling the transaction back), and
+/// TiKV's acquire checks neither clause (findings T-3). The sequential host (`Host`) keeps it: its live commands act
+/// for distinct transactions (`lemma_ready_kept`).
+pub open spec fn fine_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command) -> bool {
+    &&& cmd_stable(cfg, si, log, env, others, cmd)
+    &&& !(cmd is AcquirePessimisticLock)
+}
+
+/// The store layer of the fine invariant: the run is a behaviour of the spec; the latches' tokens are the store's;
+/// every live command and every pending arrival has the stable part of its readiness at the store.
+pub open spec fn store_ok(tok_id: Loc, v: SchedView, sv: StoreView) -> bool {
+    &&& st_run_ok(sv.st) && sv.st.toks_id == tok_id
+    &&& forall|c: u64| (#[trigger] live_cmd(v, c)) is Some ==> fine_stable(sv.st.cfg, sv.st.id, sv.st.log, sv.st.env, sv.st.others, live_cmd(v, c).unwrap())
+    &&& forall|a: nat| #[trigger] sv.arr.dom().contains(a) ==> fine_stable(sv.st.cfg, sv.st.id, sv.st.log, sv.st.env, sv.st.others, sv.arr[a])
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Keeping it
+// ---------------------------------------------------------------------------------------------------
+
+/// A scheduler step that adds no live command: every command live afterwards was live before, with the same command.
+pub proof fn lemma_store_ok_shrink(tok_id: Loc, v0: SchedView, v1: SchedView, sv: StoreView)
+    requires
+        store_ok(tok_id, v0, sv),
+        forall|c: u64| (#[trigger] live_cmd(v1, c)) is Some ==> live_cmd(v1, c) == live_cmd(v0, c),
+    ensures store_ok(tok_id, v1, sv),
+{
+}
+
+/// A pending arrival becomes the live command `c` (the context inserted, `Acquiring`): the others as they were.
+pub proof fn lemma_store_ok_insert(tok_id: Loc, v0: SchedView, v1: SchedView, sv0: StoreView, sv1: StoreView, c: u64, a: nat)
+    requires
+        store_ok(tok_id, v0, sv0),
+        live_cmd(v0, c) is None,
+        sv0.arr.dom().contains(a),
+        live_cmd(v1, c) == Some(sv0.arr[a]),
+        forall|c2: u64| c2 != c && (#[trigger] live_cmd(v1, c2)) is Some ==> live_cmd(v1, c2) == live_cmd(v0, c2),
+        sv1 == (StoreView { arr: sv0.arr.remove(a), ..sv0 }),
+    ensures store_ok(tok_id, v1, sv1),
+{
+}
+
+/// The environment delivers a request (the arrival event, under the engine's lock): the stable part of its readiness
+/// holds at the store.
+pub proof fn lemma_store_ok_arrive(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView, a: nat, cmd: Command)
+    requires
+        store_ok(tok_id, v, sv0),
+        !sv0.arr.dom().contains(a),
+        fine_stable(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, cmd), // [T4c-H3j]
+        sv1 == (StoreView { arr: sv0.arr.insert(a, cmd), st: sv0.st }),
+    ensures store_ok(tok_id, v, sv1),
+{
+}
+
+/// The effect of the live command `c` (its token `Taken`, owned): the history extended by its segments
+/// (`log_frame`: the evidence fields untouched), the environment untouched, the command gone; every other live
+/// command and every pending arrival keeps the stable part of its readiness (`lemma_stable_kept`) — whatever
+/// transactions they act for.
+/// [C-2] No premise on the effect: the resolvers' arrival evidence at a primary is the store's abort authority or a
+/// fence (`resolver_abort_evidence_keys`, `resolve_evidence_at`), which no effect — the transaction's own late async
+/// prewrite included — takes away (the 6c-2 premise `effect_disjoint` withdrawn; host-contract.md §3.u).
+pub proof fn lemma_store_ok_effect(tok_id: Loc, v0: SchedView, v1: SchedView, sv0: StoreView, sv1: StoreView, c: u64)
+    requires
+        store_ok(tok_id, v0, sv0),
+        live_cmd(v0, c) is Some,
+        st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
+        sv1.st.others == sv0.st.others, sv1.st.id == sv0.st.id, // [MS-1c] [MS-2]
+        log_frame(replay(sv0.st.log), replay(sv1.st.log), live_cmd(v0, c).unwrap()),
+        live_cmd(v1, c) is None,
+        forall|c2: u64| c2 != c && (#[trigger] live_cmd(v1, c2)) is Some ==> live_cmd(v1, c2) == live_cmd(v0, c2),
+        sv1.arr == sv0.arr,
+    ensures store_ok(tok_id, v1, sv1),
+{
+    let e = live_cmd(v0, c).unwrap();
+    assert forall|c2: u64| (#[trigger] live_cmd(v1, c2)) is Some implies
+        cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, live_cmd(v1, c2).unwrap()) by {
+        assert(c2 != c);
+        lemma_stable_kept(sv0.st.cfg, sv0.st.id, sv0.st.log, sv1.st.log, sv0.st.env, sv0.st.others, live_cmd(v0, c2).unwrap(), e);
+    }
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, sv1.arr[a]) by {
+        lemma_stable_kept(sv0.st.cfg, sv0.st.id, sv0.st.log, sv1.st.log, sv0.st.env, sv0.st.others, sv0.arr[a], e);
+    }
+}
+
+/// [T2-4e] The stable part of a command's readiness survives any effect: its static premises read no history, its
+/// evidence fields (`commit_auth`, `abort_auth`) are untouched (`log_frame`), the environment's are the same.
+pub proof fn lemma_stable_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, x: Command, e: Command)
+    requires
+        cmd_stable(cfg, si, log0, env, others, x), log_frame(replay(log0), replay(log1), e),
+    ensures cmd_stable(cfg, si, log1, env, others, x),
+{
+    match x {
+        Command::Commit(c) => { crate::ports::tikv::surface::ready::lemma_evidence_kept_frame(cfg, si, log0, log1, env, others, c.lock_ts.0 as int, c.commit_ts.0 as int); assert(commit_evidence(cfg, si, log1, env, others, c)); } // [MS-1c]
+        Command::Cleanup(c) => { crate::ports::tikv::surface::ready::lemma_evidence_kept_frame(cfg, si, log0, log1, env, others, c.start_ts.0 as int, 0); assert(abort_evidence(cfg, si, log1, env, others, c)); }
+        Command::CheckSecondaryLocks(c) => {} // [T3b-3] the evidence is the environment's alone
+        Command::Rollback(c) => { crate::ports::tikv::surface::ready::lemma_evidence_kept_frame(cfg, si, log0, log1, env, others, c.start_ts.0 as int, 0); assert(abort_evidence_keys(cfg, si, log1, env, others, c.keys@, c.start_ts.0 as int)); }
+        Command::CheckTxnStatus(c) => {}
+        Command::ResolveLockLite(c) => {
+            let t = c.start_ts.0 as int;
+            if c.commit_ts.0 == 0 {
+                // [T3b-4 step 2b-3] [C-2] the resolver's evidence is kept: the authority is untouched (`log_frame`), a fence stays
+                crate::ports::tikv::surface::ready::lemma_evidence_kept_frame(cfg, si, log0, log1, env, others, t, 0); // [MS-1c]
+                assert(resolver_abort_evidence_keys(cfg, si, log1, env, others, c.resolve_keys@, t));
+            }
+            assert(lite_static(cfg, si, log1, env, others, c));
+        }
+        Command::ResolveLock(c) => {
+            let n = c.key_locks@.len() as int;
+            assert forall|j: int| 0 <= j < n implies #[trigger] resolve_evidence_at(cfg, si, log1, env, others, c.key_locks@, c.txn_status@, j) by {
+                assert(resolve_evidence_at(cfg, si, log0, env, others, c.key_locks@, c.txn_status@, j));
+                let t = rl_txn(c.key_locks@, j).0 as int;
+                let cts = rl_cts(c.txn_status@, c.key_locks@, j).0 as int;
+                crate::ports::tikv::surface::ready::lemma_evidence_kept_frame(cfg, si, log0, log1, env, others, t, cts); // [MS-1c]
+            }
+            assert(resolve_static(cfg, si, log1, env, others, c));
+        }
+        _ => {}
+    }
+}
+
+/// An environment event (the TSO's or a client's: `begin`, `issue_commit`, `snapshot_ts`, `cancel`): the
+/// environment's log grows by one action, the history and the view untouched. Readiness reads the environment's
+/// log for evidence alone (`begun`, `ticketed`, `cancelled`: fields that only grow), so it is kept.
+pub proof fn lemma_store_ok_env(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView)
+    requires
+        store_ok(tok_id, v, sv0),
+        st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.toks_id == sv0.st.toks_id,
+        sv1.st.others == sv0.st.others, sv1.st.id == sv0.st.id, // [MS-1c] [MS-2]
+        env_grows(sv0.st.env, sv1.st.env),
+        sv1.arr == sv0.arr,
+    ensures store_ok(tok_id, v, sv1),
+{
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
+        cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, live_cmd(v, c).unwrap()) by {
+        lemma_stable_env_grows(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv1.st.env, sv0.st.others, live_cmd(v, c).unwrap());
+    }
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, sv1.arr[a]) by {
+        lemma_stable_env_grows(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv1.st.env, sv0.st.others, sv1.arr[a]);
+    }
+}
+
+/// [T3b-4 step 2] A history step under which the evidence only grows — the async decision (and its status: the
+/// decisions and the commit authority gain `t`, the abort authority is as it was) — keeps the stable part of
+/// readiness: it reads the evidence fields alone, and each is monotone ([step 2b] the commit evidence is a
+/// disjunction, so a ticketed command's stays).
+pub proof fn lemma_stable_decide(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, x: Command)
+    requires
+        cmd_stable(cfg, si, log0, env, others, x),
+        replay(log1).abort_auth == replay(log0).abort_auth,
+        forall|t: int, c: int| #[trigger] authorized(log0, t, c) ==> authorized(log1, t, c),
+        forall|t: int, c: int| #[trigger] decided_at(replay(log0), t, c) ==> decided_at(replay(log1), t, c),
+        replay(log1).fence == replay(log0).fence, replay(log1).mins == replay(log0).mins, replay(log1).locks == replay(log0).locks, // [T3b-4 step 2b-3]
+    ensures cmd_stable(cfg, si, log1, env, others, x),
+{
+    match x {
+        Command::Commit(c) => {
+            let t = c.lock_ts.0 as int;
+            let cts = c.commit_ts.0 as int;
+            crate::ports::tikv::surface::compose_bridge::lemma_prim_evidence_kept(cfg, si, log0, log1, env, others, t, cts); // [MS-1c]
+            assert(commit_evidence_at(cfg, si, log1, env, others, t, cts));
+            assert(commit_evidence(cfg, si, log1, env, others, c));
+        }
+        Command::Cleanup(c) => { crate::ports::tikv::surface::compose_bridge::lemma_prim_evidence_kept(cfg, si, log0, log1, env, others, c.start_ts.0 as int, 0); assert(abort_evidence(cfg, si, log1, env, others, c)); }
+        Command::CheckSecondaryLocks(c) => {}
+        Command::Rollback(c) => { crate::ports::tikv::surface::compose_bridge::lemma_prim_evidence_kept(cfg, si, log0, log1, env, others, c.start_ts.0 as int, 0); assert(abort_evidence_keys(cfg, si, log1, env, others, c.keys@, c.start_ts.0 as int)); }
+        Command::CheckTxnStatus(c) => {}
+        Command::ResolveLockLite(c) => {
+            if c.commit_ts.0 != 0 { crate::ports::tikv::surface::compose_bridge::lemma_prim_evidence_kept(cfg, si, log0, log1, env, others, c.start_ts.0 as int, c.commit_ts.0 as int); assert(commit_evidence_at(cfg, si, log1, env, others, c.start_ts.0 as int, c.commit_ts.0 as int)); }
+            else {
+                let t = c.start_ts.0 as int;
+                crate::ports::tikv::surface::compose_bridge::lemma_prim_evidence_kept(cfg, si, log0, log1, env, others, t, 0); // [MS-1c]
+                crate::ports::tikv::surface::compose_bridge::lemma_fenced_any_grows(cfg, si, log0, log1, env, others, t);
+                assert(resolver_abort_evidence_keys(cfg, si, log1, env, others, c.resolve_keys@, t));
+            }
+            assert(lite_static(cfg, si, log1, env, others, c));
+        }
+        Command::ResolveLock(c) => {
+            let n = c.key_locks@.len() as int;
+            assert forall|j: int| 0 <= j < n implies #[trigger] resolve_evidence_at(cfg, si, log1, env, others, c.key_locks@, c.txn_status@, j) by {
+                assert(resolve_evidence_at(cfg, si, log0, env, others, c.key_locks@, c.txn_status@, j));
+                let t = rl_txn(c.key_locks@, j).0 as int;
+                let cts = rl_cts(c.txn_status@, c.key_locks@, j).0 as int;
+                crate::ports::tikv::surface::compose_bridge::lemma_prim_evidence_kept(cfg, si, log0, log1, env, others, t, cts); // [MS-1c]
+                crate::ports::tikv::surface::compose_bridge::lemma_fenced_any_grows(cfg, si, log0, log1, env, others, t);
+            }
+            assert(resolve_static(cfg, si, log1, env, others, c));
+        }
+        _ => {}
+    }
+}
+
+/// [T3b-4 step 2] The async decision (`Engine::decide_async`): the store's history gains the decision at the primary,
+/// the environment and the view untouched; the live commands' stable readiness is kept (`lemma_stable_decide`).
+pub proof fn lemma_store_ok_decide(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView)
+    requires
+        store_ok(tok_id, v, sv0),
+        st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
+        sv1.st.others == sv0.st.others, sv1.st.id == sv0.st.id, // [MS-1c] [MS-2]
+        replay(sv1.st.log).abort_auth == replay(sv0.st.log).abort_auth,
+        forall|t: int, c: int| #[trigger] authorized(sv0.st.log, t, c) ==> authorized(sv1.st.log, t, c),
+        forall|t: int, c: int| #[trigger] decided_at(replay(sv0.st.log), t, c) ==> decided_at(replay(sv1.st.log), t, c),
+        replay(sv1.st.log).fence == replay(sv0.st.log).fence, replay(sv1.st.log).mins == replay(sv0.st.log).mins, replay(sv1.st.log).locks == replay(sv0.st.log).locks, // [T3b-4 step 2b-3]
+        sv1.arr == sv0.arr,
+    ensures store_ok(tok_id, v, sv1),
+{
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
+        cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, live_cmd(v, c).unwrap()) by {
+        lemma_stable_decide(sv0.st.cfg, sv0.st.id, sv0.st.log, sv1.st.log, sv0.st.env, sv0.st.others, live_cmd(v, c).unwrap());
+    }
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, sv1.arr[a]) by {
+        lemma_stable_decide(sv0.st.cfg, sv0.st.id, sv0.st.log, sv1.st.log, sv0.st.env, sv0.st.others, sv1.arr[a]);
+    }
+}
+
+/// [MS-3] Another store's step (`Engine::other_step`): the other stores' logs grow, their evidence with them
+/// (`others_grow`); this store's history, view and environment untouched. The live commands' stable readiness reads
+/// the other stores' evidence alone, so it is kept (`lemma_stable_others`).
+pub proof fn lemma_store_ok_other(tok_id: Loc, v: SchedView, sv0: StoreView, sv1: StoreView)
+    requires
+        store_ok(tok_id, v, sv0),
+        st_run_ok(sv1.st), sv1.st.cfg == sv0.st.cfg, sv1.st.log == sv0.st.log, sv1.st.env == sv0.st.env, sv1.st.toks_id == sv0.st.toks_id,
+        sv1.st.id == sv0.st.id,
+        crate::ports::tikv::surface::compose_bridge::others_grow(sv0.st.cfg, sv0.st.id, sv0.st.others, sv1.st.others),
+        sv1.arr == sv0.arr,
+    ensures store_ok(tok_id, v, sv1),
+{
+    assert forall|c: u64| (#[trigger] live_cmd(v, c)) is Some implies
+        cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, live_cmd(v, c).unwrap()) by {
+        crate::ports::tikv::surface::ready::lemma_stable_others(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, sv1.st.others, live_cmd(v, c).unwrap());
+    }
+    assert forall|a: nat| #[trigger] sv1.arr.dom().contains(a) implies cmd_stable(sv1.st.cfg, sv1.st.id, sv1.st.log, sv1.st.env, sv1.st.others, sv1.arr[a]) by {
+        crate::ports::tikv::surface::ready::lemma_stable_others(sv0.st.cfg, sv0.st.id, sv0.st.log, sv0.st.env, sv0.st.others, sv1.st.others, sv1.arr[a]);
+    }
+}
+
+/// The environment's replayed evidence grows: what the environment's events leave of the evidence fields.
+pub open spec fn env_grows(env0: Seq<Entry>, env1: Seq<Entry>) -> bool {
+    &&& forall|t: int| #[trigger] replay(env0).initial_floor.dom().contains(t) ==> replay(env1).initial_floor.dom().contains(t)
+    &&& forall|t: int| #[trigger] replay(env0).tickets.dom().contains(t) ==> replay(env1).tickets.dom().contains(t) && replay(env1).tickets[t] == replay(env0).tickets[t]
+    // [1PC-4c] no host event cancels (a one-phase request's readiness reads `!cancelled`; a client's cancellation of a
+    // one-phase transaction whose request may be in flight is what the client contract excludes, findings.md T-2)
+    &&& replay(env1).cancelled == replay(env0).cancelled
+    &&& replay(env1).safe_point == replay(env0).safe_point // [GC] the host's events leave the safe point (an advance is GC-6's event, with its premise)
+}
+
+/// The stable part of readiness is monotone in the environment's evidence.
+pub proof fn lemma_stable_env_grows(cfg: TCfg, si: int, log: Seq<Entry>, env0: Seq<Entry>, env1: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command)
+    requires cmd_stable(cfg, si, log, env0, others, cmd), env_grows(env0, env1),
+    ensures cmd_stable(cfg, si, log, env1, others, cmd),
+{
+    match cmd {
+        Command::Commit(c) => {
+            let t = c.lock_ts.0 as int;
+            assert(begun(env1, t));
+            if ticketed(env0, t, c.commit_ts.0 as int) { assert(ticketed(env1, t, c.commit_ts.0 as int)); } // [T3b-4 step 2b] or the decision's
+        }
+        Command::Cleanup(c) => {
+            let t = c.start_ts.0 as int;
+            if begun(env0, t) { assert(begun(env1, t)); }
+            if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }
+        }
+        Command::CheckSecondaryLocks(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T3b-3]
+        Command::AcquirePessimisticLock(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T4c-H3j]
+        Command::PrewritePessimistic(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T4c-H3k]
+        Command::Rollback(c) => {
+            let t = c.start_ts.0 as int;
+            if begun(env0, t) { assert(begun(env1, t)); }
+            if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }
+            assert(abort_evidence_keys(cfg, si, log, env1, others, c.keys@, t));
+        }
+        Command::CheckTxnStatus(c) => {
+            assert(begun(env1, c.lock_ts.0 as int));
+        }
+        Command::Prewrite(c) => {
+            assert(begun(env1, c.start_ts.0 as int)); // [T2-4g]
+        }
+        Command::ResolveLockLite(c) => {
+            let t = c.start_ts.0 as int;
+            if c.commit_ts.0 != 0 { assert(begun(env1, t)); if ticketed(env0, t, c.commit_ts.0 as int) { assert(ticketed(env1, t, c.commit_ts.0 as int)); } }
+            else {
+                if begun(env0, t) { assert(begun(env1, t)); }
+                if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }
+            }
+        }
+        Command::ResolveLock(c) => {
+            let n = c.key_locks@.len() as int;
+            assert forall|j: int| 0 <= j < n implies #[trigger] resolve_evidence_at(cfg, si, log, env1, others, c.key_locks@, c.txn_status@, j) by {
+                assert(resolve_evidence_at(cfg, si, log, env0, others, c.key_locks@, c.txn_status@, j));
+                let t = rl_txn(c.key_locks@, j).0 as int;
+                let cts = rl_cts(c.txn_status@, c.key_locks@, j).0 as int;
+                if cts != 0 { assert(begun(env1, t)); if ticketed(env0, t, cts) { assert(ticketed(env1, t, cts)); } }
+                else {
+                    if begun(env0, t) { assert(begun(env1, t)); }
+                    if replay(env0).cancelled.contains(t) { assert(replay(env1).cancelled.contains(t)); }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Framing the live commands through a scheduler step
+// ---------------------------------------------------------------------------------------------------
+
+/// The live commands outside `ex` are as they were when the states, the slotting and the contexts' tasks outside
+/// `ex` are.
+pub proof fn lemma_live_cmd_frame(v0: SchedView, v1: SchedView, ex: Set<u64>)
+    requires
+        forall|c: u64| !ex.contains(c) ==> #[trigger] v1.cmd.dom().contains(c) == v0.cmd.dom().contains(c),
+        forall|c: u64| !ex.contains(c) && v0.cmd.dom().contains(c) ==> #[trigger] v1.cmd[c] == v0.cmd[c],
+        forall|c: u64| !ex.contains(c) ==> #[trigger] v1.slotted(c) == v0.slotted(c),
+        forall|c: u64| !ex.contains(c) && #[trigger] v0.slotted(c) ==> v1.ctx_of(c).task == v0.ctx_of(c).task,
+    ensures forall|c: u64| !ex.contains(c) ==> #[trigger] live_cmd(v1, c) == live_cmd(v0, c),
+{
+    assert forall|c: u64| !ex.contains(c) implies #[trigger] live_cmd(v1, c) == live_cmd(v0, c) by {
+        if v0.cmd.dom().contains(c) {
+            assert(v1.cmd[c] == v0.cmd[c]);
+            assert(v1.slotted(c) == v0.slotted(c));
+        }
+    }
+}
+
+/// One task slot's map replaced by `m1`, which agrees with it outside `cid`: the slotting and the contexts outside
+/// `cid` are as they were.
+pub proof fn lemma_slot_update_frame(v0: SchedView, v1: SchedView, cid: u64, m1: Map<u64, super::sched_view::CtxView>)
+    requires
+        v0.slots.len() == TASKS_SLOTS_NUM,
+        v1.slots == v0.slots.update(id_index_spec(cid), m1),
+        forall|c: u64| c != cid ==> #[trigger] m1.contains_key(c) == v0.slots[id_index_spec(cid)].contains_key(c),
+        forall|c: u64| c != cid && #[trigger] m1.contains_key(c) ==> m1[c] == v0.slots[id_index_spec(cid)][c],
+    ensures
+        forall|c: u64| c != cid ==> #[trigger] v1.slotted(c) == v0.slotted(c),
+        forall|c: u64| c != cid && #[trigger] v0.slotted(c) ==> v1.ctx_of(c) == v0.ctx_of(c),
+{
+    lemma_slots_num();
+    let idx = id_index_spec(cid);
+    assert forall|c: u64| c != cid implies #[trigger] v1.slotted(c) == v0.slotted(c) by {
+        if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+    }
+    assert forall|c: u64| c != cid && #[trigger] v0.slotted(c) implies v1.ctx_of(c) == v0.ctx_of(c) by {
+        if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+        else { assert(m1.contains_key(c)); }
+    }
+}
+
+/// A scheduler step with the store untouched: the live commands outside `ex` framed, those in `ex` live afterwards
+/// only as they were (shown by the caller) — the store layer holds again.
+pub proof fn lemma_store_ok_step(tok_id: Loc, v0: SchedView, v1: SchedView, sv: StoreView, ex: Set<u64>)
+    requires
+        store_ok(tok_id, v0, sv),
+        forall|c: u64| !ex.contains(c) ==> #[trigger] v1.cmd.dom().contains(c) == v0.cmd.dom().contains(c),
+        forall|c: u64| !ex.contains(c) && v0.cmd.dom().contains(c) ==> #[trigger] v1.cmd[c] == v0.cmd[c],
+        forall|c: u64| !ex.contains(c) ==> #[trigger] v1.slotted(c) == v0.slotted(c),
+        forall|c: u64| !ex.contains(c) && #[trigger] v0.slotted(c) ==> v1.ctx_of(c).task == v0.ctx_of(c).task,
+        forall|c: u64| ex.contains(c) && (#[trigger] live_cmd(v1, c)) is Some ==> live_cmd(v1, c) == live_cmd(v0, c),
+    ensures store_ok(tok_id, v1, sv),
+{
+    lemma_live_cmd_frame(v0, v1, ex);
+    lemma_store_ok_shrink(tok_id, v0, v1, sv);
+}
+
+} // verus!

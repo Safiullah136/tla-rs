@@ -1,0 +1,13 @@
+key "p3-1793459048301150332"  A.start_ts=470144528754671618 A.for_update_ts=470144528754671618
+1 B prewrite: errors=[] region_error=<nil>
+1 B commit at C2=470144528754671620: error=<nil> region_error=<nil>
+2 A acquire (force-lock): errors=[] results=[type:LockResultLockedWithConflict value:"vB" existence:true locked_with_conflict_ts:470144528754671620 ] region_error=<nil>
+2 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470144528754671618 primary:"p3-1793459048301150332" last_change_ts:470144528754671620 versions_to_last_change:1 
+  writes=[start_ts:470144528754671619 commit_ts:470144528754671620 short_value:"vB" ]
+3 A prewrite (onepc): errors=[] region_error=<nil> min_commit_ts=0 one_pc_commit_ts=470144528754671619
+   A's commit timestamp 470144528754671619 vs C2 470144528754671620: AT OR BELOW C2
+5 mvcc: error=""
+  lock=<nil>
+  writes=[start_ts:470144528754671619 commit_ts:470144528754671620 short_value:"vB"  start_ts:470144528754671618 commit_ts:470144528754671619 short_value:"vA" ]
+6 get at 470144528754671622: value="vB" not_found=false error=<nil>
