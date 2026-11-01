@@ -1,0 +1,25 @@
+[2026/11/01 14:46:42.078 +00:00] [INFO] [pd_service_discovery.go:970] ["[pd] switch leader"] [new-leader=http://127.0.0.1:2379] [old-leader=]
+[2026/11/01 14:46:42.078 +00:00] [INFO] [pd_service_discovery.go:487] ["[pd] init cluster id"] [cluster-id=7703213154118027573]
+[2026/11/01 14:46:42.079 +00:00] [INFO] [client.go:456] ["[pd] changing service mode"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/11/01 14:46:42.079 +00:00] [INFO] [client.go:208] ["[tso] switch the tso leader serving url"] [new-url=http://127.0.0.1:2379]
+[2026/11/01 14:46:42.080 +00:00] [INFO] [watcher.go:56] ["[pd] start the deadline watcher"] [source=tso]
+[2026/11/01 14:46:42.080 +00:00] [INFO] [client.go:245] ["[tso] start tso connection contexts updater"]
+[2026/11/01 14:46:42.080 +00:00] [INFO] [dispatcher.go:145] ["[tso] tso dispatcher created"]
+[2026/11/01 14:46:42.080 +00:00] [INFO] [client.go:462] ["[pd] service mode changed"] [old-mode=UNKNOWN_SVC_MODE] [new-mode=PD_SVC_MODE]
+[2026/11/01 14:46:42.082 +00:00] [INFO] [dispatcher.go:592] ["[tso] switching tso rpc concurrency"] [old=0] [new=1]
+[2026/11/01 14:46:42.082 +00:00] [INFO] [client.go:765] ["[pd] start router client initializer"]
+key "p3-1793544402084427798"  A.start_ts=470166903734665218 A.for_update_ts=470166903734665218
+[2026/11/01 14:46:42.086 +00:00] [INFO] [store_cache.go:567] ["change store resolve state"] [store=1] [addr=127.0.0.1:20160] [from=unresolved] [to=resolved] [liveness-state=reachable]
+1 B prewrite: errors=[] region_error=<nil>
+1 B commit at C2=470166903734665220: error=<nil> region_error=<nil>
+2 A acquire (force-lock): errors=[] results=[type:LockResultLockedWithConflict value:"vB" existence:true locked_with_conflict_ts:470166903734665220 ] region_error=<nil>
+2 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470166903734665218 primary:"p3-1793544402084427798" last_change_ts:470166903734665220 versions_to_last_change:1 
+  writes=[start_ts:470166903734665219 commit_ts:470166903734665220 short_value:"vB" ]
+3 A prewrite (async): errors=[] region_error=<nil> min_commit_ts=470166903734665221 one_pc_commit_ts=0
+   A's commit timestamp 470166903734665221 vs C2 470166903734665220: ABOVE C2
+4 A commit at 470166903734665221: error=<nil> region_error=<nil>
+5 mvcc: error=""
+  lock=<nil>
+  writes=[start_ts:470166903734665218 commit_ts:470166903734665221 short_value:"vA"  start_ts:470166903734665219 commit_ts:470166903734665220 short_value:"vB" ]
+6 get at 470166903747510273: value="vA" not_found=false error=<nil>

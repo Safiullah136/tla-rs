@@ -62,8 +62,7 @@ TiKV modules, 739 / 0 and 508 / 0, the same counts as at `a0807fd9`. The trusted
 The `run_next` `assume` stays; it now holds the byte bounds, the overlap arm, `cmd_classic` and the `for_update_ts`
 bound, and no longer P-3.
 
-**Not run:** TiKV's own test suite with the patch, and the witness (`scripts/exp/p3-pess-async-min/`) on a TiKV built
-with it.
+**Upstream checks:** §3.
 
 ## 2. T-3: the acquire refuses a transaction that committed the key; a commit at the primary replies success only for a transaction committed there
 
@@ -116,5 +115,73 @@ acquire's own check (`no_own_commit` in `acquire_facts`, from which `lemma_acqui
 
 **Verified:** the 78 TiKV modules, 739 / 0 and 508 / 0, with `verus-1018`, together with T-4.
 
-**Not run:** TiKV's own test suite with the two patches, and the witnesses (`scripts/exp/p1-stale-lock/`,
-`p1-commit-reply/`) on a TiKV built with them.
+(b) applies to a plain lock only: a sub-lock of shared locks keeps its behaviour. Shared locks are outside the
+port's gate, and TiKV's shared-lock test (`test_commit_stale_pessimistic_lock_preserves_other_shared_locks`) expects
+that behaviour. The port carries the same condition; `actions::commit` verifies with it.
+
+**Upstream checks:** §3.
+
+## 3. Upstream checks: TiKV's tests and the witnesses on a patched TiKV (2026-11-01)
+
+The three fixes were applied to TiKV v8.5.8 (`a1fdd6a`) and to master (`2ee9caf`), each with regression tests, and
+built in `/dev/shm`. The patches are in `reports/upstream-drafts/tikv/patches/`:
+- `v8.5.8-fixes-and-tests.patch` and `master-2ee9caf-fixes-and-tests.patch`, each tree's full change;
+- `01-…`, `03-…`, `04-…`: the master change split by finding, each fix with its tests.
+
+The result lines are in `patches/test-logs/`.
+
+**Build notes.** Toolchain `nightly-2026-01-30` (the repository's). `grpcio-sys` 0.10.3 does not build with
+GCC 13 unless `CXXFLAGS="-include cstdint"`. Debug builds.
+
+**Regression tests,** each failing without its fix and passing with it:
+- `test_stale_lock_request_after_own_commit_is_refused` (T-3 (a)): force-lock and normal-mode requests of a committed
+  transaction get `Committed`, and a rollback of it then gets an error, not a panic;
+- `test_commit_pessimistic_lock_at_primary_without_commit_record` (T-3 (b)): the primary's bare pessimistic lock
+  gets an error and stays, a secondary's goes as before, and a committed primary's stale lock goes;
+- `test_pessimistic_async_min_commit_ts_above_converted_lock` (T-4): the async minimum is above the lock's conflict
+  timestamp.
+
+**Existing tests the fixes change** (updated in the patches):
+- `mvcc::txn::tests::test_commit_pessimistic_lock` asserted T-3's second-variant behaviour: a commit at the primary
+  over a bare pessimistic lock succeeds and writes nothing. It now expects the error, and keeps the secondary
+  case.
+- `acquire_pessimistic_lock::tests::test_pessimistic_lock` asserted the first variant's state, after an upstream
+  comment "Currently we cannot avoid this.": the transaction locks the key again after committing it, at a larger
+  `for_update_ts`. It now expects the refusal.
+- `acquire_pessimistic_lock::tests::test_lock_with_conflict` committed and then acquired with the same
+  `start_ts`. The committing transaction now has `start_ts` 5.
+- `check_txn_status::tests::test_check_txn_status_resolving_primary_pessimistic_lock` and
+  `check_secondary_locks::tests::test_check_async_commit_secondary_locks` built a stale lock over the
+  transaction's own commit with the force-lock acquire. That is the pingcap/tidb#43540 defence, which the acquire
+  now refuses. The tests put the lock directly (`mvcc::tests::must_put_stale_pessimistic_lock`, new), so the
+  resolvers' handling stays tested.
+
+**Results.**
+
+| Tree | `storage::` with the fixes | the `tikv` library's unit tests with the fixes | without the fixes (tests kept) |
+|---|---|---|---|
+| v8.5.8 | 399 passed, 0 failed | 661 passed, 12 failed | 655 passed, 18 failed |
+| master `2ee9caf` | 411 passed, 0 failed | 750 passed, 14 failed | 747 passed, 17 failed |
+
+- **Failing with and without the fixes:** the coprocessor plugins, the status server (pprof, metrics), the GC
+  worker with a Region info provider, and `import::raft_writer`. These are environment-dependent, on this
+  machine.
+- **Failing only with the fixes on master:** three timing- or sampling-dependent tests. Each passes 3 times out
+  of 3 when run alone with the fixes: `test_row_bernoulli_sample_collector`, `test_auto_gc_rewinding`,
+  `test_write_admission_delay_past_deadline_is_not_scheduled`.
+- **Failing only without the fixes:** the three regression tests and the two updated tests that assert the
+  fixed behaviour, plus one sampling or compaction-timing test per run.
+
+**The witnesses on a patched TiKV.** The setup: a debug `tikv-server` (v8.5.8 plus the fixes) under
+`tiup playground v8.5.8 --kv.binpath`, with v8.5.8's PD. Outputs are in
+`scripts/exp/{p1-stale-lock,p1-commit-reply,p3-pess-async-min}/results/2026-11-01-v8.5.8-fixed/`.
+- `p1-stale-lock` (all four modes):
+  - the late force-lock request gets `Committed`, and no lock is left;
+  - `rollback` gets `Committed`, and the node keeps running (it used to panic);
+  - `check` and `cleanup` run normally.
+- `p1-commit-reply`:
+  - `collapse`: the late acquire is still granted, which is P-1's remaining half. The commit gets
+    `TxnLockNotFound` (it used to reply success), and the stale lock stays for the resolvers (`MinCommitTSPushed`).
+  - `control`: as before.
+- `p3-pess-async-min`: `async` and `onepc` commit at `C2 + 1` (they used to commit at `C2 − 1`), and the read
+  returns A's value.

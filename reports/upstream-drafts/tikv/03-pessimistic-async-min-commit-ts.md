@@ -314,15 +314,20 @@ that every pessimistic async-commit or one-phase prewrite's minimum commit times
 `for_update_ts` of the lock it converts, without any assumption on the client's `for_update_ts`. Before the fix,
 the proof needed that assumption, and this issue is the case where it does not hold. The only assumption left
 is arithmetic: a lock's `for_update_ts` is below `u64::MAX`, which TSO timestamps satisfy and `.next()` asserts.
-We have not run TiKV's test suite with the patch, or rerun the program above on a TiKV built with it.
+TiKV's tests, at master `2ee9caf` and at v8.5.8: with the patch, all `storage::` unit tests pass, including a new
+one (`test_pessimistic_async_min_commit_ts_above_converted_lock`) that fails without it. The rest of the `tikv`
+library's unit tests fail in the same way with and without the patch: environment-dependent tests (plugins,
+status server, timing). On a v8.5.8 TiKV built with the patch, the program above reports A's commit at `C2 + 1`,
+and the read returns A's value.
 
-<details><summary>Patch against master 2ee9caf</summary>
+<details><summary>Patch against master 2ee9caf (the fix and its tests)</summary>
 
 ```diff
 diff --git a/src/storage/txn/actions/prewrite.rs b/src/storage/txn/actions/prewrite.rs
+index f6c4bf7..0151a14 100644
 --- a/src/storage/txn/actions/prewrite.rs
 +++ b/src/storage/txn/actions/prewrite.rs
-@@ -709,7 +709,7 @@
+@@ -709,7 +709,7 @@ impl<'a> PrewriteMutation<'a> {
                  &self.key,
                  &mut lock,
                  self.txn_props.start_ts,
@@ -331,6 +336,41 @@ diff --git a/src/storage/txn/actions/prewrite.rs b/src/storage/txn/actions/prewr
                  self.txn_props.max_commit_ts(),
                  txn,
              );
+@@ -3179,4 +3179,34 @@ pub mod tests {
+             err
+         );
+     }
++
++    #[test]
++    fn test_pessimistic_async_min_commit_ts_above_converted_lock() {
++        // A pessimistic async-commit prewrite that converts a lock taken with conflict
++        // (the lock's for_update_ts is the newer commit's) must compute its minimum
++        // commit timestamp above that for_update_ts, not only above the request's.
++        let mut engine = crate::storage::TestEngineBuilder::new().build().unwrap();
++        let k = b"k";
++        // B commits k at 20
++        must_prewrite_put(&mut engine, k, b"vb", k, 15);
++        must_commit(&mut engine, k, 15, 20);
++        // A (start 10, for_update_ts 10) locks k with conflict: the lock is at 20
++        crate::storage::txn::actions::acquire_pessimistic_lock::tests::must_succeed_allow_lock_with_conflict(
++            &mut engine, k, k, 10, 10, false, false, 3000,
++        )
++        .assert_locked_with_conflict(Some(b"vb"), 20);
++        // A prewrites k with async commit at its old for_update_ts
++        let min_commit_ts = must_pessimistic_prewrite_put_async_commit(
++            &mut engine,
++            k,
++            b"va",
++            k,
++            &Some(vec![]),
++            10,
++            10,
++            DoPessimisticCheck,
++            11,
++        );
++        assert!(min_commit_ts > 20.into(), "min_commit_ts {:?}", min_commit_ts);
++    }
+ }
 ```
 
 </details>

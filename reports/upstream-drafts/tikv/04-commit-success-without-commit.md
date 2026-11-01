@@ -285,32 +285,64 @@ secondaries, the current behaviour is what resolve-lock needs and is kept.
 at a transaction's primary comes with the transaction's commit record there, without the assumption that
 the primary never holds a stale lock of the transaction. The state itself remains possible: TiKV cannot see
 an unprotected rollback record once another transaction's rollback has collapsed it. What the fix removes is
-the success reply. We have not run TiKV's test suite with the patch, or rerun the program above on a TiKV built
-with it.
+the success reply. The check applies to a plain lock only; a sub-lock of shared locks keeps its behaviour.
 
-<details><summary>Patch against master 2ee9caf</summary>
+TiKV's tests, at master `2ee9caf` and at v8.5.8: with the patch, all `storage::` unit tests pass. A new test,
+`test_commit_pessimistic_lock_at_primary_without_commit_record`, fails without the patch. One existing test,
+`test_commit_pessimistic_lock` (`mvcc/txn.rs`), asserted the behaviour reported here: a commit at the primary
+over a bare pessimistic lock succeeds and writes nothing. It now expects the error at the primary, and keeps the
+old behaviour at a secondary.
+
+On a v8.5.8 TiKV built with the patch, the program above (`collapse`) gets `TxnLockNotFound` for the commit. The
+stale lock stays until the resolvers handle it.
+
+<details><summary>Patch against master 2ee9caf (the fix and its tests)</summary>
 
 ```diff
+diff --git a/src/storage/mvcc/txn.rs b/src/storage/mvcc/txn.rs
+index 240227a..0cbb593 100644
+--- a/src/storage/mvcc/txn.rs
++++ b/src/storage/mvcc/txn.rs
+@@ -1281,8 +1281,15 @@ pub(crate) mod tests {
+         let k = b"k";
+         must_acquire_pessimistic_lock(&mut engine, k, k, 10, 10);
+         must_commit_err(&mut engine, k, 20, 30, None);
+-        must_commit(&mut engine, k, 10, 20);
++        // At its primary, a transaction with no commit record is not committed by removing
++        // its pessimistic lock.
++        must_commit_err(&mut engine, k, 10, 20, None);
+         must_seek_write_none(&mut engine, k, 30);
++        // At a secondary the stale pessimistic lock is removed and nothing is written.
++        let s = b"s";
++        must_acquire_pessimistic_lock(&mut engine, s, k, 10, 10);
++        must_commit(&mut engine, s, 10, 20);
++        must_seek_write_none(&mut engine, s, 30);
+     }
+ 
+     #[test]
 diff --git a/src/storage/txn/actions/commit.rs b/src/storage/txn/actions/commit.rs
+index e3d7a67..293ac54 100644
 --- a/src/storage/txn/actions/commit.rs
 +++ b/src/storage/txn/actions/commit.rs
-@@ -172,6 +172,24 @@
+@@ -172,6 +172,26 @@ pub fn commit<S: Snapshot>(
              // WriteConflict). If the transaction is committed, we should remove the
              // pessimistic lock (like pessimistic_rollback) instead of committing.
              if lock.is_pessimistic_lock() {
 +                // At the transaction's primary the commit is the transaction's: without its
 +                // commit record there the transaction is not committed, and removing a
 +                // stale pessimistic lock is no commit to report as one.
-+                if key.is_encoded_from(&lock.primary) {
++                if shared_locks.is_none() && key.is_encoded_from(&lock.primary) {
 +                    match reader.get_txn_commit_record(&key)?.info() {
 +                        Some((_, WriteType::Put))
 +                        | Some((_, WriteType::Delete))
 +                        | Some((_, WriteType::Lock)) => {}
 +                        _ => {
++                            let mvcc_info = collect_mvcc(reader);
 +                            return Err(ErrorInner::TxnLockNotFound {
 +                                start_ts: reader.start_ts,
 +                                commit_ts,
 +                                key: key.into_raw()?,
++                                mvcc_info,
 +                            }
 +                            .into());
 +                        }
@@ -319,6 +351,39 @@ diff --git a/src/storage/txn/actions/commit.rs b/src/storage/txn/actions/commit.
                  warn!(
                      "rollback a pessimistic lock when trying to commit";
                      "key" => %key,
+@@ -973,4 +993,32 @@ pub mod tests {
+         // (it was rolled back, not committed)
+         must_not_have_write(&mut engine, key, commit_ts);
+     }
++
++    #[test]
++    fn test_commit_pessimistic_lock_at_primary_without_commit_record() {
++        // At the transaction's primary, a commit that meets the transaction's own
++        // pessimistic lock and finds no commit record of the transaction must not report
++        // a commit: the lock is no commit point.
++        let mut engine = TestEngineBuilder::new().build().unwrap();
++        let (p, s) = (b"p", b"s");
++        must_acquire_pessimistic_lock(&mut engine, p, p, 10, 10);
++        must_err(&mut engine, p, 10, 20, None);
++        must_not_have_write(&mut engine, p, 20);
++        crate::storage::txn::actions::acquire_pessimistic_lock::tests::must_pessimistic_locked(
++            &mut engine, p, 10, 10,
++        );
++
++        // at a secondary the stale lock is still removed (what resolve-lock needs)
++        must_acquire_pessimistic_lock(&mut engine, s, p, 10, 10);
++        let res = must_succeed(&mut engine, s, 10, 20).unwrap();
++        assert_eq!(res.commit_ts, 0.into());
++        must_unlocked(&mut engine, s);
++
++        // with the transaction's commit record at the primary, a stale lock there goes
++        let q = b"q";
++        must_acquire_pessimistic_lock(&mut engine, q, q, 30, 30);
++        must_pessimistic_prewrite_put(&mut engine, q, b"v", q, 30, 30, DoPessimisticCheck);
++        must_succeed(&mut engine, q, 30, 40);
++        must_written(&mut engine, q, 30, 40, WriteType::Put);
++    }
+ }
 ```
 
 </details>

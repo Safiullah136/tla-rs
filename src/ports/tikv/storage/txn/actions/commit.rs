@@ -170,7 +170,8 @@ pub fn commit<S: Snapshot>(
                 // [fix T-3] At the transaction's primary the commit is the transaction's: without its commit record there
                 // the transaction is not committed, and removing its stale pessimistic lock is no commit to reply with
                 // (the original removes the lock and replies success). At a secondary the lock goes, as before (resolve-lock).
-                if key.is_encoded_from(&lock.primary) {
+                // Shared locks keep their behaviour (a sub-lock of shared locks; outside the gate).
+                if shared_locks.is_none() && key.is_encoded_from(&lock.primary) {
                     match reader.get_txn_commit_record(&key)?.info() {
                         // [port, fix T-3, T3] the record's commit timestamp is bound (`c` for `_`): the proof names the version
                         Some((c, WriteType::Put)) | Some((c, WriteType::Delete)) | Some((c, WriteType::Lock)) => {
