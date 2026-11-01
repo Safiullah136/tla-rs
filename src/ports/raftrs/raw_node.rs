@@ -1160,7 +1160,6 @@ impl<T: Storage> RawNode<T> {
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
         requires old(self).wf(), old(self).raft.headroom(), old(self).raft.singleton_persisted(), // [0b-0 B23]
-            old(self).raft.snapshot_applied(), // [A10 B39]
         ensures self.wf(),
     {
         self.raft.tick()
@@ -1170,7 +1169,6 @@ impl<T: Storage> RawNode<T> {
     pub fn campaign(&mut self) -> Result<()>
         requires old(self).wf(), old(self).raft.headroom(),   // [fix F7] no `promotable`
             old(self).raft.singleton_persisted(), // [0b-0 B23]
-            old(self).raft.snapshot_applied(), // [A10 B39]
         ensures self.wf(),
     {
         let mut m = Message::default();

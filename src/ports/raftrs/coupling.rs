@@ -1875,13 +1875,6 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    /// [A10 B39] The node has applied the snapshot its log was last restored from,
-    /// or that snapshot is still pending (raft-rs's `hup` scans from `applied + 1`,
-    /// which a persisted-but-unapplied snapshot has compacted away: the scan aborts).
-    pub open spec fn snapshot_applied(&self) -> bool {
-        self.r.raft_log.unstable.snapshot is Some || self.r.raft_log.applied + 1 >= self.r.raft_log.spec_first_index()
-    }
-
     /// [A10] What a step leaves of a pending snapshot: the one there was, or a new
     /// one at or above the commit index the step started from (`restore` refuses
     /// lower ones). What keeps `RawNode`'s apply cursor below a pending snapshot.

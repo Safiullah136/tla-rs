@@ -644,8 +644,8 @@ impl<T: Storage> Raft<T> {
         // [A10 B39] a campaign scans the log from the applied cursor (or from a pending
         // snapshot's end): a persisted but unapplied snapshot has compacted that away
         // and raft-rs's `hup` aborts (`snapshot_applied`)
-        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && m.term < u64::MAX - 1 && self.snapshot_applied()   // [fix F7] no `promotable` (B36 deleted)
-        &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1 && self.snapshot_applied()
+        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && m.term < u64::MAX - 1   // [fix F7, F8] no `promotable`, no `snapshot_applied` (B36, B39 deleted)
+        &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1
         // [A7-4 B28] a transfer's messages carry a term at most this node's: the leader's
         // MsgTimeoutNow reaches a follower that matched its log (so at its term or above), a
         // forwarded MsgTransferLeader reaches the leader it was addressed to. Neither type is
@@ -2636,7 +2636,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// Returns true to indicate that there will probably be some readiness need to be handled.
     pub fn tick(&mut self) -> bool
         requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
-            old(self).snapshot_applied(), // [A10 B39]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -2656,7 +2655,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // in `poll` through the MsgHup self-step.
     pub fn tick_election(&mut self) -> bool
         requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
-            old(self).snapshot_applied(), // [A10 B39]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -3049,7 +3047,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // body takes `CampaignType`; this entry point keeps raft-rs's signature.
     #[verifier::external_body]
     pub fn campaign(&mut self, campaign_type: &'static [u8])
-        requires old(self).wf(), old(self).headroom(), old(self).r.promotable, old(self).snapshot_applied(), // [A10 B39]
+        requires old(self).wf(), old(self).headroom(), old(self).r.promotable,
         ensures self.wf(),
     {
         let kind = if campaign_type == CAMPAIGN_PRE_ELECTION {
@@ -3318,12 +3316,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let last = self.raft_log.last_index();
         match m.get_msg_type() {
             MessageType::MsgHup =>
-                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1   // [fix F7] no `promotable`
-                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last) // [0b-0 B23]
-                && (self.raft_log.unstable.snapshot.is_some() || self.raft_log.applied + 1 >= self.raft_log.first_index()), // [A10 B39]
+                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1   // [fix F7, F8] no `promotable`, no applied snapshot
+                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last), // [0b-0 B23]
             MessageType::MsgTimeoutNow =>
-                (!self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1
-                    && (self.raft_log.unstable.snapshot.is_some() || self.raft_log.applied + 1 >= self.raft_log.first_index()))) // [A10 B39]
+                (!self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1)) // [fix F8] no applied snapshot
                 && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last) // [0b-0 B23]
                 && m.term <= self.term, // [A7-4 B28]
             // [A7-4 B28 / B29]
@@ -3807,7 +3803,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     }
 
     fn hup(&mut self, transfer_leader: bool)
-        requires old(self).snapshot_applied(), // [A10 B39]
+        requires   // [fix F8] no `snapshot_applied` (B39 deleted)
             old(self).inv(), old(self).headroom(),   // [fix F7] `promotable` is checked below, not required
             old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
@@ -3836,9 +3832,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // `maybe_first_index`. Note that snapshot updates configuration
         // already, so as long as pending entries don't contain conf change
         // it's safe to start campaign.
+        //
+        // [fix F8] Without a pending snapshot the scan starts at the applied cursor, but not
+        // below the log's first index: a snapshot persisted and not yet applied has compacted
+        // the entries in between, and its configuration is in effect already.
         let low = match self.raft_log.unstable.maybe_first_index() {
             Some(idx) => idx,
-            None => self.raft_log.applied + 1,
+            None => cmp::max(self.raft_log.applied + 1, self.raft_log.first_index()),
         };
         let high = self.raft_log.committed + 1;
         let ctx = GetEntriesContext(GetEntriesFor::TransferLeader);
@@ -3889,7 +3889,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         requires self.wf(),
             // [0b-0] the scan's two `fatal!`s: a synchronous store answers every page of a
             // range inside its window with at least one entry ([A10] `lo` at or above the
-            // window: raft-rs aborts on a scan into compacted positions, B39)
+            // window: raft-rs aborts on a scan into compacted positions; `hup` starts there since fix F8)
             self.r.raft_log.store.synchronous(),
             lo >= 1, lo >= self.r.raft_log.spec_first_index(), hi <= self.r.raft_log.spec_last_index() + 1,
         ensures

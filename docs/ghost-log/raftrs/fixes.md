@@ -9,9 +9,10 @@
 
 | Finding | What was assumed before | Now |
 |---|---|---|
-| 7 (a removed node asked to campaign aborts on winning) | gate row B36: `MsgHup` only at a promotable node (`step_pre`, `valid_incoming`, `RawNode::campaign`, `hup`'s `requires`) | in progress |
+| 7 (a removed node asked to campaign aborts on winning) | gate row B36: `MsgHup` only at a promotable node (`step_pre`, `valid_incoming`, `RawNode::campaign`, `hup`'s `requires`) | **proved without it**: B36 deleted (7a547448) |
+| 8 (a campaign after a persisted, unapplied snapshot aborts) | gate row B39: `MsgHup`, `MsgTimeoutNow`, `tick` and `campaign` only once the last snapshot is applied (`snapshot_applied`) | **proved without it**: B39 deleted, `snapshot_applied` removed |
 
-Planned, in this order: 8 (B39), 5 and 6 (B35), 9 (B31). Finding 1 (B49) is not planned: the spec has no state for
+Planned next: 5 and 6 (B35), then 9 (B31). Finding 1 (B49) is not planned: the spec has no state for
 an applied configuration past the commit index (`conf_index <= commit_index`), so its fix would be tested only. The
 TiKV side of Finding 9 is outside the verified code.
 
@@ -38,3 +39,17 @@ for `MsgTimeoutNow`.
 
 **Proof.** B36 is deleted: `MsgHup` no longer requires `promotable` in `step_pre` or `valid_incoming`, and neither
 `RawNode::campaign` nor `hup` requires it; the campaign path gets it from the check.
+
+### Finding 8: the scan for unapplied configuration entries starts inside the log
+
+**Code** (`src/ports/raftrs/raft.rs`, `hup`; upstream patch
+`scripts/bench/raftrs/upstream_issue/patches/f8-hup-scan-from-first-index.patch`). Without a pending snapshot, the scan
+starts at `max(applied + 1, first_index)` instead of `applied + 1`. The entries below the first index belong to a
+snapshot that is persisted, possibly not yet applied, and whose configuration is already in effect, which is what the
+existing comment relies on for a pending snapshot.
+
+**Proof.** B39 is deleted: `snapshot_applied` is gone from `step_pre` (`MsgHup`, `MsgTimeoutNow`), `valid_incoming`,
+`Raft::tick`, `tick_election`, `campaign`, `hup` and `RawNode::{tick, campaign}`. The scan's precondition
+(`lo >= first_index`) now follows from the code, and the election guard from the existing floor
+`conf_applied_floor = max(applied, first_index - 1)`, which the scan's start now equals. `ports::raftrs::{raft,
+raw_node, coupling}`: 343 verified, 0 errors.
