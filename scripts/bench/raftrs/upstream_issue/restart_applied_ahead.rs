@@ -1,8 +1,9 @@
 //! `Raft::new` accepts `Config::applied` above the stored commit index ("at initialize, it is
 //! possible that applied_index > committed_index"), but the first `advance()` passes that index to
-//! the checked `applied_to`, which aborts. The second test reaches the state with
-//! `max_apply_unpersisted_log_limit`: a leader that applied entries it had not persisted crashes
-//! and restarts with its applied index, as `Config::applied` documents.
+//! the checked `applied_to`, which panics. Both tests restart a voter of three with such an index,
+//! let its election timer produce the first Ready, and handle it in the documented loop. The second
+//! test reaches the state with `max_apply_unpersisted_log_limit`: a leader that applied entries it
+//! had not persisted crashes and restarts with its applied index, as `Config::applied` documents.
 use raft::eraftpb::{ConfState, Entry, HardState, Message};
 use raft::storage::MemStorage;
 use raft::{Config, RawNode, StateRole};
@@ -18,9 +19,27 @@ fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
     "<non-string panic payload>".to_string()
 }
 
+/// The documented loop on a restarted node that hears from no one: wait for `has_ready()` (the
+/// election timer fires and the node campaigns), persist the Ready, `advance()`. Returns the panic.
+fn first_ready_after_restart(node: &mut RawNode<MemStorage>) -> String {
+    assert!(!node.has_ready(), "nothing to handle right after the restart");
+    let mut ticks = 0;
+    while !node.has_ready() {
+        node.tick();
+        ticks += 1;
+        assert!(ticks < 100, "the election timer did not fire");
+    }
+    let rd = node.ready();
+    assert!(rd.hs().is_some(), "the campaign changed the hard state");
+    if !rd.entries().is_empty() { node.mut_store().wl().append(rd.entries()).unwrap(); }
+    if let Some(hs) = rd.hs() { node.mut_store().wl().set_hardstate(hs.clone()); }
+    let r = catch_unwind(AssertUnwindSafe(|| { let _ = node.advance(rd); }));
+    panic_text(r.expect_err("the first advance() after the restart did not panic"))
+}
+
 #[test]
 fn first_advance_aborts_when_config_applied_exceeds_stored_commit() {
-    let storage = MemStorage::new_with_conf_state(ConfState { voters: vec![1], ..Default::default() });
+    let storage = MemStorage::new_with_conf_state(ConfState { voters: vec![1, 2, 3], ..Default::default() });
     // three entries at term 1 in the store, hard state commits 2 of them; the application reports
     // having applied 3 (its apply state outran raft's persisted commit index).
     let ents: Vec<Entry> = (1..=3).map(|i| { let mut e = Entry::default(); e.index = i; e.term = 1; e }).collect();
@@ -31,9 +50,7 @@ fn first_advance_aborts_when_config_applied_exceeds_stored_commit() {
     cfg.applied = 3;
     cfg.validate().unwrap();
     let mut node = RawNode::new(&cfg, storage, &logger()).expect("RawNode::new accepts applied > commit");
-    let rd = node.ready();
-    let r = catch_unwind(AssertUnwindSafe(|| { node.advance(rd); }));
-    let msg = panic_text(r.expect_err("advance() did not abort"));
+    let msg = first_ready_after_restart(&mut node);
     eprintln!("panic: {msg}");
     assert!(msg.contains("out of range"), "unexpected panic text: {msg}");
 }
@@ -90,6 +107,9 @@ fn restart_after_applying_unpersisted_entries_aborts_first_advance() {
     n1.campaign().unwrap();
     let votes = drive(&mut n1);
     assert_eq!(votes.len(), 2);
+    // the last hard state reported persisted (term and vote); nothing later is reported
+    let reported_hs = n1.raft.hard_state();
+    assert_eq!((reported_hs.term, reported_hs.vote, reported_hs.commit), (1, 1, 0));
     let mut replies = Vec::new();
     for m in votes {
         let to = m.to;
@@ -116,17 +136,17 @@ fn restart_after_applying_unpersisted_entries_aborts_first_advance() {
     assert!(applied >= 2, "the leader's empty entry and the proposal were committed by the two followers and applied at the leader");
     assert_eq!(n1.raft.raft_log.persisted, 0, "the leader itself persisted nothing");
 
-    // the leader crashes: its store holds nothing (no Ready was reported persisted); the host
-    // restarts it with the applied index its state machine reached, as `Config::applied` says
+    // the leader crashes: its store keeps what was reported persisted, the hard state of its
+    // campaign (term and vote) and no entries; the host restarts it with the applied index its
+    // state machine reached, as `Config::applied` says
     let store = MemStorage::new_with_conf_state(ConfState { voters: vec![1, 2, 3], ..Default::default() });
+    store.wl().set_hardstate(reported_hs);
     let mut cfg = Config::new(1);
     cfg.applied = applied;
     let mut restarted = RawNode::new(&cfg, store, &logger()).unwrap();
     assert_eq!(restarted.raft.raft_log.applied, applied);
     assert_eq!(restarted.raft.raft_log.committed, 0);
-    let rd = restarted.ready();
-    let r = catch_unwind(AssertUnwindSafe(|| { let _ = restarted.advance(rd); }));
-    let msg = panic_text(r.expect_err("the first advance() after the restart did not abort"));
+    let msg = first_ready_after_restart(&mut restarted);
     eprintln!("panic: {msg}");
     assert!(msg.contains("is out of range"), "unexpected panic text: {msg}");
 }

@@ -250,12 +250,14 @@ past the retry. That is the pattern etcd's report came from: a stale-read findin
 (etcd-io/etcd#20418), with partial partitions, stalled connections that later deliver their backlog, and paused
 processes.
 
-We also reproduced it inside TiKV, whose follower read retries reuse the context (`Peer::retry_pending_reads`;
-reported separately in tikv/tikv). In TiKV's integration test framework, with scripted message delays, the
-deposed leader answered a read-index `Get` with the value from before a write that the new leader had
-acknowledged. This happened in 12 of 12 runs. TiKV then renewed the deposed leader's lease from that read, so a
-lease read right after also returned the old value. The trigger needs an idle region, a lost read-index
-response and message delays of several seconds, so we do not expect it to be common in production.
+We also reproduced the mechanism inside TiKV, whose follower read retries reuse the context
+(`Peer::retry_pending_reads`; reported separately in tikv/tikv). This was a controlled scenario in TiKV's
+integration test framework, with scripted message delays and a forced election. The deposed leader answered a
+read-index `Get` with the value from before a write that the new leader had acknowledged, in 12 of 12 runs.
+TiKV then renewed the deposed leader's lease from that read, so a lease read right after also returned the old
+value. A natural trigger needs an idle region, a lost read-index response and message delays of several
+seconds. We have not reproduced it with natural election timing, and we do not expect it to be common in
+production.
 
 **Fix.** Port etcd-io/raft#397. It gives each pending request a per-leader sequence number and sends that
 number as the heartbeat context. For each follower it records the highest number echoed, and it confirms a

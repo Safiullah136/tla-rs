@@ -1,9 +1,9 @@
 <!-- A comment for tikv/raft-rs#584, not a new issue. -->
 
-With the default configuration (the PR's `step_down_on_removal` off, or master without the PR), a leader that
-applies its own removal does more than keep its heartbeats going: it panics. `post_conf_change` returns early
-for a removed leader, so the node stays leader without a `Progress` of its own. Two sites then unwrap that
-progress:
+Two panics give this PR a further reason, and the tests below can serve as regression tests for it. On master,
+a leader that applies its own removal does more than keep its heartbeats going: it panics. `post_conf_change`
+returns early for a removed leader, so the node stays leader without a `Progress` of its own. Two sites then
+unwrap that progress:
 - `maybe_commit` (`src/raft.rs:945`, master ad13f3d), when an entry appended before the removal was applied
   reaches a quorum of the new configuration;
 - `on_persist_entries` (`src/raft.rs:1077`), when the host reports persisted an entry the leader accepted
@@ -25,10 +25,10 @@ called `Option::unwrap()` on a `None` value
 ```
 
 To run them, save the module as `tests/removed_leader_aborts.rs` and run
-`cargo test --test removed_leader_aborts -- --nocapture`. We have not run them against this PR's branch. With
-the option on, the leader steps down in `post_conf_change`, before either site is reached. With it off, both
-panics remain. This may be an argument for stepping down by default, or for making the two sites tolerate a
-missing own progress.
+`cargo test --test removed_leader_aborts -- --nocapture`. The PR's current change (186842e4) steps the leader
+down in `post_conf_change`, before either site is reached. We have not run the tests against it, and their
+assertion that the node stays leader would need to be inverted for that. If the step-down becomes configurable,
+as in etcd-io/raft#79, both paths still need handling when it is off.
 
 <details><summary>Test module</summary>
 

@@ -29,13 +29,18 @@ The tests, compared with the witnesses in `scripts/bench/raftrs/origbench/tests/
   instead of calling `campaign()`.
 - `removed_leader_aborts.rs` is `witness_a9.rs`'s `maybe_commit` test, verbatim, plus a new test for
   `on_persist_entries`. The earlier evidence for that site was the differential harness (`diff.sh`, cfg 5).
-- `restart_applied_ahead.rs` is the first test of `witness_0b1.rs` and the second of `witness_a12.rs`, verbatim.
+- `restart_applied_ahead.rs` is built from the first test of `witness_0b1.rs` and the second of `witness_a12.rs`.
+  Both were revised after review. They called `ready()` while `has_ready()` was false, and the second restarted
+  from an empty store, losing the term and vote reported persisted at the election. Now both restart a voter of
+  three, keep what was reported, wait for the election timer's Ready, persist it, and call `advance()`.
 - The TiKV module is `tikv_witness/test_read_index_ctx_reuse.rs`, whose header comment was rewritten.
 
 **Run on 2026-11-01** with `run.sh` on a fresh clone of upstream `ad13f3d` (rustc 1.98.1): all 9 tests pass, the
-new ones included, so every faulty behaviour reproduces. The output blocks in 01, 03, 04, 05 and 06 are copied
-from that run. The logs were in `~/raftrs-issue-tests/*.log`. The TiKV test (02) was not re-run; its numbers are
-from the 2026-10-07 run on `c61d92c2`.
+new ones included, so every faulty behaviour reproduces. The revised `restart_applied_ahead` tests were re-run
+the same day and pass. The output blocks in 01, 03, 04, 05 and 06 are copied from these runs. The logs were in `~/raftrs-issue-tests/*.log`. The TiKV test (02) was not re-run; its numbers are
+from the 2026-10-07 run on `c61d92c2`. That run is a controlled scenario: the election is forced by an injected
+`MsgTimeoutNow`, so it shows the mechanism, not that a natural partition produces the timeline. 01 and 02 say
+so.
 
 No draft claims a verified fix. The raft-rs port carries none of these fixes; it refuses the inputs at its
 boundary instead. 06's fix is untested.

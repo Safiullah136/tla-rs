@@ -719,7 +719,7 @@ liveness or panic issues. "Confirmed" in that report means reproduced by their o
 | Specula's bug | Class | Upstream | Ours |
 |---|---|---|---|
 | A term-0 node that refuses a lower-priority pre-vote panics | panic, previously known | issue #511 (2023, by GuyLewin; open) | Finding 3 |
-| A leader removed from the voter set stays leader, and its heartbeats suppress elections (marked "approved") | liveness | PR #584 (2026-03-25, by Specula's first author; open). It began as a step-down fix; at a maintainer's suggestion it became a port of etcd-io/raft#79, opt-in through a config option. No review since | Findings 5 and 6 go further: the leader aborts on its next persisted entry or commit |
+| A leader removed from the voter set stays leader, and its heartbeats suppress elections (marked "approved") | liveness | PR #584 (2026-03-25, by Specula's first author; open). Its change (one commit, 186842e4) steps the removed leader down unconditionally. A maintainer suggested porting etcd-io/raft#79 instead; the author replied that the PR now made it opt-in through a config option, but no such commit was pushed (checked 2026-11-01 against the PR's diff; this row earlier repeated the reply). No review since | Findings 5 and 6 go further: the leader aborts on its next persisted entry or commit |
 | A transfer to a lower-priority node fails: transfer votes bypass the lease check but not the priority check, so the term is left without a leader | liveness | PR #597 (2026-10-01, by sukanya1426, who says they used Specula; open, no maintainer response) | outside our method, which proves safety only |
 | Only the leader proposes the automatic leave of a joint configuration; if it crashes, the cluster can stay joint | liveness | none found | outside our method |
 
@@ -839,4 +839,8 @@ Findings 9 (raft-rs and TiKV), 7 and 8, the comment for #584 (Findings 5 and 6) 
 Finding 1 are in `reports/upstream-drafts/raftrs/`, with their tests in `scripts/bench/raftrs/upstream_issue/`.
 Finding 7's test there replaces the witness above with three real nodes: the witness injected vote grants
 from a node whose real log would have refused. All 9 tests reproduce on upstream `ad13f3d` (`run.sh`,
-2026-11-01, rustc 1.98.1), the new ones included. Not posted.
+2026-11-01, rustc 1.98.1), the new ones included. Revised after a review the same day: Finding 1's two tests
+now follow the documented loop (the node is restarted as a voter of three, keeps the term and vote it had
+reported persisted, and handles the first Ready its election timer produces) and still panic. The TiKV draft
+calls its run a controlled scenario: the election is forced, and natural timing is analysed, not reproduced.
+The #584 comment describes the PR's actual change. Not posted.

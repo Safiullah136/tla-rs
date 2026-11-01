@@ -141,7 +141,7 @@ fn campaign_after_persisted_unapplied_snapshot_aborts() {
 
 </details>
 
-**Impact.** The process panics. The combined `advance` has no such window. The split API exists so that a
+**Impact.** The node panics. The combined `advance` has no such window. The split API exists so that a
 host can apply entries and snapshots off the raft thread, and applying a snapshot takes time. A host that does
 so, and keeps ticking meanwhile, can reach this path through an ordinary election timeout. TiKV avoids it by
 not ticking the election timer while a snapshot is pending or being applied

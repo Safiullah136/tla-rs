@@ -4,7 +4,7 @@
 election through `RawNode::campaign()` (a local `MsgHup`). The remaining voters grant the vote whenever the
 node's log is up to date, because voting does not check membership. The candidate's tally counts only their
 votes, so it wins. `become_leader` then unwraps the node's own progress, which the removal deleted, and the
-process panics.
+node panics.
 
 etcd/raft refuses this case in `hup` ("%x is unpromotable and can not campaign"). raft-rs checks `promotable`
 only in `tick_election` and for `MsgTimeoutNow`.
@@ -164,7 +164,7 @@ fn removed_node_asked_to_campaign_aborts_on_winning() {
 
 </details>
 
-**Impact.** The process aborts. The election timer does not reach this path, because `tick_election` checks
+**Impact.** The node panics. The election timer does not reach this path, because `tick_election` checks
 `promotable`, and neither does a leader transfer. An explicit `campaign()` does, for example from a host that
 campaigns on its own trigger, or on a removed node that has not been shut down yet. With `check_quorum` on,
 voters that heard from a leader within the election timeout ignore the request. The removed node then wins
