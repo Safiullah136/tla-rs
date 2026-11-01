@@ -2671,3 +2671,20 @@ The audit index (`audit_surface.py`, case `tikv`): its entry list had missed the
 (`check_secondary_locks`, `acquire_pessimistic_lock`, `pessimistic_rollback`); they join with `txn_heart_beat` and
 `surface/heartbeat.rs` (its driver). Regenerated: 871 -> 923 items, 61 -> 74 entry points (most of the growth is the
 earlier commands' gates, certificates and chains, until now outside the index).
+
+### 4.125 [RP] `CheckTxnStatus` with `resolving_pessimistic_lock` admitted (2026-11-01)
+
+Port code unchanged. `surface/abort.rs`: `check_outcome` takes the flag (`resolving`) and hands it to
+`missing_lock_outcome` (it passed `false`); the eight functions that carry `rollback_if_not_exist` alongside it
+(`lemma_check_is_rollback`, `lemma_check_segments`, `lemma_check_batch_view`, `lemma_check_outcome_stable_same`,
+`lemma_check_outcome_untouched`, `lemma_check_outcome_held`, `compose_bridge::lemma_check_log_composed`) take it too, and
+their callers (the command's certificate, `effect_cert`, `lemma_effect_certify`, `drive_check`) pass the request's
+`resolving_pessimistic_lock`. The exclusion `!resolving_pessimistic_lock` leaves `check_gate` (`gate.md` G9),
+`check_ready_log` and `check_static`. No proof body changed: the expired pessimistic primary's unlock is
+`ck_pess_unlock`'s stage, the missing lock's do-nothing no stage at all. Harness scenario AV: a live pessimistic primary
+left, the expired one unlocked with no record, a missing one left alone (the control without the flag writes the
+protected rollback record at 11710); six resolving checks through `CHost` on three workers: the three expired primaries
+unlocked with no record, the three live ones kept. The trace 636 lines (the first 621 unchanged), the same on four runs.
+Verification: `commands::check_txn_status` + `abort` + `compose_bridge` + `ready` 175/0; `effects` + `drivers` +
+`scheduler` 157/0; the 77 TiKV modules 738/0 + 501/0, no trigger notes; the audit index unchanged (923 items); the
+trusted manifest 328.

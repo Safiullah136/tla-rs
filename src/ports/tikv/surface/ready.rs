@@ -729,7 +729,6 @@ pub open spec fn check_static(cfg: TCfg, i: int, env: Seq<Entry>, c: CheckTxnSta
     let t = c.lock_ts.0 as int;
     let k = kid(c.primary_key.0@);
     &&& is_encoded(c.primary_key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && k == cfg.c[t].primary && c.lock_ts.0 > 0
-    &&& !c.resolving_pessimistic_lock
     &&& rollback_cost(c.primary_key.0@) <= usize::MAX
     &&& begun(env, t)
 }

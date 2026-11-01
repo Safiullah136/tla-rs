@@ -96,11 +96,11 @@ impl CommandExt for CheckTxnStatus {
 verus! { // [port, T1c] the check of a transaction's status, with its certificate (`surface/abort.rs`)
 
 /// [T1c] The gate on a check request (`gate.md` G9): an encoded primary key, a TSO start timestamp, the snapshot's
-/// state well formed, no pessimistic resolving; the two store facts the actions rely on (the composition's
+/// state well formed ([RP] a pessimistic resolving too: the flag admitted); the two store facts the actions rely on (the composition's
 /// obligations, which the driver discharges through the Couple); the batch's byte counter has room for the
 /// rollback and for the pushed lock record.
 pub open spec fn check_gate(key: Key, lock_ts: TimeStamp, resolving_pessimistic_lock: bool, force_sync_commit: bool, v: MvccView) -> bool {
-    &&& view_ok(v) && is_encoded(key.0@) && lock_ts.0 > 0 && !resolving_pessimistic_lock
+    &&& view_ok(v) && is_encoded(key.0@) && lock_ts.0 > 0
     &&& lock_consistent(v, key.0@) // [T3b-5 step 3c (C)] no overlap premise: the check's rollbacks are protected (the flag over another transaction's record)
     &&& rollback_cost(key.0@) <= usize::MAX
     &&& lock_at(v, key.0@) is Some ==> push_cost(key.0@, lock_at(v, key.0@).unwrap()) <= usize::MAX
@@ -155,7 +155,7 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
             let wr = r.unwrap();
             exists|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
                 #[trigger] check_outcome(snapshot.mvcc_view(), self.primary_key.0@, self.lock_ts, self.current_ts, self.caller_start_ts,
-                    self.rollback_if_not_exist, old, new, (status, rel))
+                    self.rollback_if_not_exist, self.resolving_pessimistic_lock, old, new, (status, rel))
                 && old.modifies@.len() == 0 && old.start_ts == self.lock_ts && wr.to_be_write.modifies@ == new.modifies@
                 && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
                 && wr.known_txn_status@ == check_known(self.lock_ts, status)
@@ -287,13 +287,13 @@ impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for CheckTxnStatus {
             known_txn_status: write_result_known_txn_status,
         };
         proof {
-            assert(check_outcome(v, kb, self.lock_ts, self.current_ts, self.caller_start_ts, self.rollback_if_not_exist, txn0, txn1, (st, rel)));
+            assert(check_outcome(v, kb, self.lock_ts, self.current_ts, self.caller_start_ts, self.rollback_if_not_exist, self.resolving_pessimistic_lock, txn0, txn1, (st, rel)));
             assert(wr.to_be_write.modifies@ == txn1.modifies@);
             assert(wr.known_txn_status@ == check_known(self.lock_ts, st));
             assert(wr.new_acquired_locks@.len() == 0);
             assert(exists|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel2: Option<ReleasedLock>|
                 #[trigger] check_outcome(snapshot.mvcc_view(), self.primary_key.0@, self.lock_ts, self.current_ts, self.caller_start_ts,
-                    self.rollback_if_not_exist, old, new, (status, rel2))
+                    self.rollback_if_not_exist, self.resolving_pessimistic_lock, old, new, (status, rel2))
                 && old.modifies@.len() == 0 && old.start_ts == self.lock_ts && wr.to_be_write.modifies@ == new.modifies@
                 && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
                 && wr.known_txn_status@ == check_known(self.lock_ts, status));

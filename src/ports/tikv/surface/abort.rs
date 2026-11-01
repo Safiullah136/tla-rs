@@ -2396,12 +2396,12 @@ pub open spec fn pess_primary_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeSt
 /// `lock_exists_outcome`; without it, the missing-lock reading (a protected rollback if asked for, an error
 /// otherwise), nothing released.
 pub open spec fn check_outcome(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp,
-    rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>)) -> bool
+    rollback_if_not_exist: bool, resolving: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>)) -> bool
 {
     if cu_own(v, kb, lock_ts) {
         lock_exists_outcome(v, kb, lock_ts, current_ts, caller_start_ts, old, new, r)
     } else {
-        r.1 is None && missing_lock_outcome(v, kb, lock_ts, MissingLockAction::rollback_spec(rollback_if_not_exist), false, old, new, r.0)
+        r.1 is None && missing_lock_outcome(v, kb, lock_ts, MissingLockAction::rollback_spec(rollback_if_not_exist), resolving, old, new, r.0)
     }
 }
 
@@ -3557,17 +3557,17 @@ pub open spec fn ck_view(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, caller_st
 
 /// A check's outcome on a rollback path is the rollback shape.
 pub proof fn lemma_check_is_rollback(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp,
-    rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
+    rollback_if_not_exist: bool, resolving: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
     requires
         view_ok(v), is_encoded(kb),
-        check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+        check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r),
         ck_rollback(v, kb, lock_ts, r),
     ensures rollback_shape_outcome(v, kb, lock_ts, true, false, old, new, r.1),
 {
     let t = lock_ts.0 as int;
     if !cu_own(v, kb, lock_ts) {
         // `LockNotExist`: the protected rollback (no collapse) of the missing-lock path
-        assert(missing_lock_outcome(v, kb, lock_ts, MissingLockAction::rollback_spec(rollback_if_not_exist), false, old, new, r.0));
+        assert(missing_lock_outcome(v, kb, lock_ts, MissingLockAction::rollback_spec(rollback_if_not_exist), resolving, old, new, r.0));
         assert(!(MissingLockAction::rollback_spec(rollback_if_not_exist) is ReturnError));
         assert(no_record(v, kb, t));
         let act = MissingLockAction::rollback_spec(rollback_if_not_exist);
@@ -3586,11 +3586,11 @@ pub proof fn lemma_check_is_rollback(v: MvccView, kb: Seq<u8>, lock_ts: TimeStam
 
 /// The segments of a check, folded into the log stage by stage.
 pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp,
-    caller_start_ts: TimeStamp, rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>), j: int)
+    caller_start_ts: TimeStamp, rollback_if_not_exist: bool, resolving: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>), j: int)
     requires
         log_inv(cfg, i, log), fully_closed(log),
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
-        check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+        check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r),
         tcfg_ok(cfg), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
         lock_ts.0 > 0,
         0 <= j <= ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r),
@@ -3623,7 +3623,7 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
     assert(cfg.c.dom().contains(t));
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // the primary is one of the transaction's keys (`config_ok`)
     if ck_rollback(v, kb, lock_ts, r) {
-        lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
+        lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r);
         lemma_rollback_segments(cfg, i, log, v, kb, lock_ts, true, false, old, new, r.1, j);
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {
         let lock = lock_at(v, kb).unwrap();
@@ -3681,13 +3681,13 @@ pub proof fn lemma_check_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
 
 /// The check's batch is the view after all its stages (the batch starts empty).
 pub proof fn lemma_check_batch_view(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp,
-    rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
-    requires view_ok(v), is_encoded(kb), check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), old.modifies@.len() == 0,
+    rollback_if_not_exist: bool, resolving: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
+    requires view_ok(v), is_encoded(kb), check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r), old.modifies@.len() == 0,
     ensures view_after(v, new.modifies@) == ck_view(v, kb, lock_ts, caller_start_ts, old, new, r, ck_stages(v, kb, lock_ts, caller_start_ts, old, new, r)),
 {
     assert(view_after(v, old.modifies@) == v);
     if ck_rollback(v, kb, lock_ts, r) {
-        lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
+        lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r);
         lemma_rollback_stages_view(v, kb, lock_ts, true, false, old, new, r.1);
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) || ck_pess_push(v, kb, lock_ts, caller_start_ts, r) { // [T4c] or the pessimistic primary's
         let l2 = r.0->Uncommitted_lock;
@@ -4596,9 +4596,9 @@ pub proof fn lemma_resolve_chain_stable(v: MvccView, delta: Seq<Modify>, key_loc
 /// view that agrees with the snapshot's on its keys.
 /// A check's outcome reads its key alone (the lock, the records of the key).
 pub proof fn lemma_check_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp,
-    caller_start_ts: TimeStamp, rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
-    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), key_same(v, v2, kb),
-    ensures check_outcome(v2, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+    caller_start_ts: TimeStamp, rollback_if_not_exist: bool, resolving: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
+    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r), key_same(v, v2, kb),
+    ensures check_outcome(v2, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r),
 {
     let t = lock_ts.0 as int;
     assert(lock_at(v2, kb) == lock_at(v, kb));
@@ -4637,12 +4637,12 @@ pub proof fn lemma_check_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq<
 
 /// A check's outcome reads its key alone (the lock, the records of the key).
 pub proof fn lemma_check_outcome_stable(v: MvccView, delta: Seq<Modify>, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp,
-    caller_start_ts: TimeStamp, rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
-    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), untouched(delta, kb),
-    ensures check_outcome(view_after(v, delta), kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+    caller_start_ts: TimeStamp, rollback_if_not_exist: bool, resolving: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>))
+    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r), untouched(delta, kb),
+    ensures check_outcome(view_after(v, delta), kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r),
 {
     lemma_untouched(v, delta, kb);
-    lemma_check_outcome_stable_same(v, view_after(v, delta), kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
+    lemma_check_outcome_stable_same(v, view_after(v, delta), kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r);
 }
 
 /// [T2-3d] The same from the keys' agreement alone (`key_same`, what a held token gives): the certificate holds at any
@@ -4842,8 +4842,8 @@ pub proof fn lemma_rollback_chain_held(v: MvccView, keys: Seq<Key>, start_ts: Ti
 }
 
 pub proof fn lemma_check_outcome_held(v: MvccView, kb: Seq<u8>, lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp,
-    rollback_if_not_exist: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>), dom: ISet<u64>)
-    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r), batch_held(old.modifies@, dom), dom.contains(key_hash(kb)),
+    rollback_if_not_exist: bool, resolving: bool, old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>), dom: ISet<u64>)
+    requires check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r), batch_held(old.modifies@, dom), dom.contains(key_hash(kb)),
     ensures batch_held(new.modifies@, dom),
 {
     let t = lock_ts.0 as int;

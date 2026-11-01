@@ -1400,3 +1400,13 @@ with the TTL in place of the minimum; the lock's marks kept, `lemma_hb_marks`), 
 move (`lemma_hb_write`: `store_inv` at the view after, the batch held). Both hosts admit it: its readiness is static
 (`hb_ready`: the primary hosted here, a TSO start, the advised TTL bounded), its byte bound is `cmd_view_ok`'s
 (`hb_view_ok`, as the check's), its effect returns the history it was given, and `log_frame` holds trivially.
+
+### 4.37 [RP] The check resolving a pessimistic lock (2026-11-01)
+
+`CheckTxnStatus` with `resolving_pessimistic_lock` (TiDB's resolver meeting another transaction's pessimistic lock) differs
+from the plain check in two outcomes only: an expired pessimistic primary is unlocked with no rollback record
+(`PessimisticRollBack`), and a primary with neither lock nor record is left alone (`LockNotExistDoNothing`). The action's
+contract already named both (`pess_primary_outcome`, `missing_lock_outcome` take the flag); the command's
+`check_outcome` now carries the flag (it passed `false`), and the gate (G9) and the readiness drop the exclusion. The
+first outcome is the check's existing pessimistic-unlock stage (`ck_pess_unlock`: a `PessimisticRollback`, as for a stale
+primary); the second matches no stage, so the check is the identity on the history and the view. No proof changed.

@@ -146,7 +146,7 @@ pub open spec fn abort_evidence(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<En
 }
 
 /// [T1c] The premises of a check the run must establish: the request names the primary of a known transaction,
-/// hosted here and fresh for its start timestamp, no pessimistic resolving, and room in the byte counter for the
+/// hosted here and fresh for its start timestamp ([RP] resolving a pessimistic lock or not), and room in the byte counter for the
 /// rollback and the pushed record; its evidence: the transaction begun.
 pub open spec fn check_ready(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, c: CheckTxnStatus) -> bool {
     check_ready_log(cfg, i, log, env, c) && check_view_ok(c, v)
@@ -156,7 +156,6 @@ pub open spec fn check_ready_log(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<En
     let t = c.lock_ts.0 as int;
     let k = kid(c.primary_key.0@);
     &&& is_encoded(c.primary_key.0@) && mine(cfg, i, k) && tx_known(cfg, t) && k == cfg.c[t].primary && c.lock_ts.0 > 0
-    &&& !c.resolving_pessimistic_lock
     &&& rollback_cost(c.primary_key.0@) <= usize::MAX
     &&& begun(env, t)
 }
@@ -1552,7 +1551,7 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     let ghost rcg = rc;
     let wr = match rc { Ok(w) => w, Err(err) => { return Err(err); } };
     let ghost (o, n, st, rel) = choose|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
-        #[trigger] check_outcome(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, old, new, (status, rel))
+        #[trigger] check_outcome(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, old, new, (status, rel))
         && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@
         && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
         && wr.known_txn_status@ == crate::ports::tikv::storage::txn::commands::check_txn_status::check_known(ts, status);
@@ -1562,9 +1561,9 @@ pub fn drive_check<E: Engine, L: LockManager>(e: &mut E, c: CheckTxnStatus, ctx:
     let ghost sch1 = cleanup_sched(sch0, stg);
     proof {
         lemma_env_cert(cfg, si, h0, env0, oth, sch0);
-        lemma_check_segments(cfg, si, h0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
-        lemma_check_batch_view(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
-        lemma_check_log_composed(cfg, si, h0, env0, oth, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+        lemma_check_segments(cfg, si, h0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0, stg);
+        lemma_check_batch_view(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0);
+        lemma_check_log_composed(cfg, si, h0, env0, oth, sch0, v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0, stg);
         assert(view_after(v0, wr.to_be_write.modifies@) == view_after(v0, n.modifies@));
     }
     let WriteResult { to_be_write: batch, .. } = wr;

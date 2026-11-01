@@ -373,6 +373,12 @@ mod scenarios {
             caller_start_ts: TimeStamp::new(caller_start_ts), current_ts: TimeStamp::new(current_ts), rollback_if_not_exist: true,
             force_sync_commit: false, resolving_pessimistic_lock: false, verify_is_primary: true }
     }
+    /// [RP] a check as client-go's resolver sends it for a pessimistic lock it met (`resolving_pessimistic_lock`)
+    fn check_cmd_res(k: &str, lock_ts: u64, caller_start_ts: u64, current_ts: u64, resolving: bool) -> CheckTxnStatus {
+        let mut c = check_cmd(k, lock_ts, caller_start_ts, current_ts);
+        c.resolving_pessimistic_lock = resolving;
+        c
+    }
     fn csl_cmd(keys: &[&str], start_ts: u64) -> CheckSecondaryLocks { // [T3b-3]
         CheckSecondaryLocks { ctx: Context::default(), deadline: deadline(), keys: keys.iter().map(|k| key(k)).collect(), start_ts: TimeStamp::new(start_ts) }
     }
@@ -1591,6 +1597,70 @@ mod scenarios {
             }).count();
             h.release_write(cell);
             e.note(format!("AU heartbeats through the concurrent host: {} of {} locks at TTL 9000; {} of {} commits in flight with them applied", beat, n_txn, committed, n_txn));
+        }
+        // AV. [RP] the status check resolving a pessimistic lock (`resolving_pessimistic_lock`): a live pessimistic primary
+        //     (11700 on rp1) is left; once expired it is unlocked with no rollback record (`PessimisticRollBack`); a primary
+        //     with no lock and no record is left alone (`LockNotExistDoNothing`), where the check without the flag writes
+        //     the protected rollback record.
+        {
+            fresh_cm_epoch();
+            let mut s1 = Statistics::default();
+            let r = drive_acquire(&mut e, acquire_cmd("rp1", &["rp1"], 11700, 11700), ctx(&lm, &mut s1, &cache));
+            report("AV drive_acquire rp1@11700", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd_res("rp1", 11700, 0, 0, true), ctx(&lm, &mut s2, &cache));
+            report("AV drive_check rp1@11700 resolving (alive)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AV rp1 lock: {}", lock_note(&e, "rp1")));
+            let mut s3 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd_res("rp1", 11700, 0, 4000 << 18, true), ctx(&lm, &mut s3, &cache));
+            report("AV drive_check rp1@11700 resolving (expired)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AV rp1 lock: {}; rp1 records {}", lock_note(&e, "rp1"), commit_ts_note(&e, "rp1")));
+            let mut s4 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd_res("rp2", 11710, 0, 0, true), ctx(&lm, &mut s4, &cache));
+            report("AV drive_check rp2@11710 resolving (no lock, no record)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AV rp2 records {}", commit_ts_note(&e, "rp2")));
+            let mut s5 = Statistics::default();
+            let r = drive_check(&mut e, check_cmd_res("rp2", 11710, 0, 0, false), ctx(&lm, &mut s5, &cache));
+            report("AV drive_check rp2@11710 not resolving (no lock, no record)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("AV rp2 records {}", commit_ts_note(&e, "rp2")));
+        }
+        {
+            let mut em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            for i in 0..n_txn {
+                let k = format!("rq{}", i);
+                acquire_direct(&mut em, k.as_str(), &[k.as_str()], 11800 + 10 * i as u64, 11800 + 10 * i as u64);
+            }
+            let cb_ts = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            for i in 0..n_txn {
+                // the even ones expired, the odd ones alive
+                let now = if i % 2 == 0 { 4000 << 18 } else { 0 };
+                deliver(Command::CheckTxnStatus(check_cmd_res(format!("rq{}", i).as_str(), 11800 + 10 * i as u64, 0, now, true)), cb_ts());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            let mut stats = Statistics::default();
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let unlocked = (0..n_txn).filter(|i| i % 2 == 0).filter(|i| {
+                let k = format!("rq{}", i);
+                cell.e.lock.get(&key(&k).0).is_none() && commit_ts_of(&cell.e, &k).is_empty()
+            }).count();
+            let kept = (0..n_txn).filter(|i| i % 2 == 1).filter(|i| match cell.e.lock.get(&key(&format!("rq{}", i)).0).map(|b| Lock::parse(b)) {
+                Some(Ok(l)) => l.lock_type == LockType::Pessimistic && l.ts.0 == 11800 + 10 * *i as u64,
+                _ => false,
+            }).count();
+            h.release_write(cell);
+            e.note(format!("AV resolving checks through the concurrent host: {} of {} expired pessimistic primaries unlocked with no record; {} of {} live ones kept", unlocked, n_txn / 2, kept, n_txn / 2));
         }
 
         e.trace

@@ -1608,12 +1608,12 @@ pub proof fn lemma_ev_push(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>,
 /// [T1c] A check's segments extend the run: the TTL rollback's (at the primary: the transaction begun), the push's
 /// (the same evidence), or none.
 pub proof fn lemma_check_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, kb: Seq<u8>,
-    lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp, rollback_if_not_exist: bool,
+    lock_ts: TimeStamp, current_ts: TimeStamp, caller_start_ts: TimeStamp, rollback_if_not_exist: bool, resolving: bool,
     old: MvccTxn, new: MvccTxn, r: (TxnStatus, Option<ReleasedLock>), j: int)
     requires
         store_composed(cfg, si, log, env, others, sched),
         view_ok(v), couple(cfg, si, v, replay(log)), store_facts(cfg, si, replay(log)),
-        check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r),
+        check_outcome(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r),
         is_encoded(kb), mine(cfg, si, kid(kb)), tx_known(cfg, lock_ts.0 as int), kid(kb) == cfg.c[lock_ts.0 as int].primary,
         lock_ts.0 > 0,
         begun(env, lock_ts.0 as int),
@@ -1626,7 +1626,7 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: 
     assert(cfg.c.dom().contains(t));
     assert(cfg.c[t].keys.contains(cfg.c[t].primary)); // `config_ok`
     if ck_rollback(v, kb, lock_ts, r) {
-        lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r);
+        lemma_check_is_rollback(v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r);
         lemma_rollback_log_composed(cfg, si, log, env, others, sched, v, kb, lock_ts, true, false, old, new, r.1, j);
         // [T3b-5 step 3c (C)] a stage is a segment here: the own lock at the primary is protected (the Couple's clause), a
         // missing lock's record is protected (no unprotected action)
@@ -1637,14 +1637,14 @@ pub proof fn lemma_check_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: 
         assert(crate::ports::tikv::surface::abort::rb_segs(v, kb, lock_ts, true, false, old, new, j) == (if j <= 0 { 0int } else { j }));
         assert(cleanup_sched(sched, (if j <= 0 { 0int } else { j })) == cleanup_sched(sched, j));
     } else if ck_pushes(v, kb, lock_ts, caller_start_ts, r) && j >= 1 {
-        lemma_check_segments(cfg, si, log, v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r, 1);
+        lemma_check_segments(cfg, si, log, v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r, 1);
         let label = push_label(t, lock_floor(r.0->Uncommitted_lock));
         assert(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, 1) == action_seg(cfg, log, label));
         lemma_ev_push(cfg, si, log, env, others, sched, t, lock_floor(r.0->Uncommitted_lock));
         lemma_store_segment(cfg, si, log, env, others, sched, label);
     } else if crate::ports::tikv::surface::abort::ck_pess_unlock(v, kb, lock_ts, r) && j >= 1 {
         // [T4c] the stale pessimistic primary's rollback: no evidence
-        lemma_check_segments(cfg, si, log, v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, old, new, r, 1);
+        lemma_check_segments(cfg, si, log, v, kb, lock_ts, current_ts, caller_start_ts, rollback_if_not_exist, resolving, old, new, r, 1);
         let label = crate::ports::tikv::surface::couple::pess_rollback_label(k, t);
         assert(ck_log(cfg, log, v, kb, lock_ts, caller_start_ts, old, new, r, 1) == action_seg(cfg, log, label));
         lemma_store_segment(cfg, si, log, env, others, sched, label);

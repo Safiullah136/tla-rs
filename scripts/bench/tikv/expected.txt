@@ -619,3 +619,18 @@ write [put lock 6862320000000000fa => 5306686232f659a09c01660000000000002cf66300
 AU drive_heartbeat hb2@11510 ttl 20000 (a pessimistic lock) -> ok
 AU hb2 lock: Pessimistic ts=11510 ttl=20000
 AU heartbeats through the concurrent host: 6 of 6 locks at TTL 9000; 6 of 6 commits in flight with them applied
+write [put lock 7270310000000000fa => 5306727031b45bb817660000000000002db4630000000000002db5]
+AV drive_acquire rp1@11700 -> ok
+write []
+AV drive_check rp1@11700 resolving (alive) -> ok
+AV rp1 lock: Pessimistic ts=11700 fut=11700 min=11701
+write [del lock 7270310000000000fa]
+AV drive_check rp1@11700 resolving (expired) -> ok
+AV rp1 lock: no lock; rp1 records []
+write []
+AV drive_check rp2@11710 resolving (no lock, no record) -> ok
+AV rp2 records []
+write [put write 7270320000000000faffffffffffffd241 => 52be5b760170]
+AV drive_check rp2@11710 not resolving (no lock, no record) -> ok
+AV rp2 records [11710]
+AV resolving checks through the concurrent host: 3 of 3 expired pessimistic primaries unlocked with no record; 3 of 3 live ones kept

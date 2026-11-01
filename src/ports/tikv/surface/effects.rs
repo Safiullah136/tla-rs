@@ -280,7 +280,7 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
         },
         Command::CheckTxnStatus(c) => {
             &&& exists|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
-                #[trigger] check_outcome(v0, c.primary_key.0@, c.lock_ts, c.current_ts, c.caller_start_ts, c.rollback_if_not_exist, old, new, (status, rel))
+                #[trigger] check_outcome(v0, c.primary_key.0@, c.lock_ts, c.current_ts, c.caller_start_ts, c.rollback_if_not_exist, c.resolving_pessimistic_lock, old, new, (status, rel))
                 && old.modifies@.len() == 0 && old.start_ts == c.lock_ts && wr.to_be_write.modifies@ == new.modifies@
                 && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
                 && wr.known_txn_status@ == check_known(c.lock_ts, status)
@@ -726,7 +726,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
             assert(cmd_keys(cmdg)[0] == cg.primary_key);
             assert(key_same(v0, vn, kb) && dom.contains(key_hash(kb)));
                     let (o, n, st, rel) = choose|old: MvccTxn, new: MvccTxn, status: TxnStatus, rel: Option<ReleasedLock>|
-                        #[trigger] check_outcome(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, old, new, (status, rel))
+                        #[trigger] check_outcome(v0, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, old, new, (status, rel))
                         && old.modifies@.len() == 0 && old.start_ts == ts && wr.to_be_write.modifies@ == new.modifies@
                         && wr.pr == (ProcessResult::TxnStatus { txn_status: status })
                         && wr.known_txn_status@ == check_known(ts, status);
@@ -734,15 +734,15 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                     let stg = ck_stages(vn, kb, ts, cg.caller_start_ts, o, n, r0);
                     let log1 = ck_log(cfg, h, vn, kb, ts, cg.caller_start_ts, o, n, r0, stg);
                     let sch1 = cleanup_sched(sch, stg);
-                                            lemma_check_outcome_stable_same(v0, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
+                                            lemma_check_outcome_stable_same(v0, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0);
                         lemma_env_cert(cfg, si, h, env, others, sch);
                         assert(lock_at(vn, kb) == lock_at(v0, kb)); // the key the same
-                        lemma_check_segments(cfg, si, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
-                        lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0);
-                        lemma_check_log_composed(cfg, si, h, env, others, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, stg);
+                        lemma_check_segments(cfg, si, h, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0, stg);
+                        lemma_check_batch_view(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0);
+                        lemma_check_log_composed(cfg, si, h, env, others, sch, vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0, stg);
                         assert(view_after(vn, wr.to_be_write.modifies@) == view_after(vn, n.modifies@));
                         assert(batch_held(o.modifies@, dom));
-                        lemma_check_outcome_held(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, o, n, r0, dom);
+                        lemma_check_outcome_held(vn, kb, ts, cg.current_ts, cg.caller_start_ts, cg.rollback_if_not_exist, cg.resolving_pessimistic_lock, o, n, r0, dom);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
                         lemma_txn_kept_of(replay(h), replay(log1), cmdg); // [T4c-H3i] the transaction frame
                         assert(log_frame(replay(h), replay(log1), cmdg));
