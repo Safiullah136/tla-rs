@@ -675,3 +675,70 @@ What stays a discipline of the port rather than a theorem: an entry point that r
 theorem's side condition. The theorem is not wired into `inv`: the port's certificate is the logged order, which it
 proves directly; the rule says that certificate is also the real order's.
 
+
+## 19. IOMatch at the boundaries: the inputs and the application channel (2026-11-01)
+
+A check of the port against the paper's framework (StateMatch, IOMatch, LogRefines; `Reflex/Section/verification-framework.tex`
+§4) found the three predicates, under other names, in one invariant, with two gaps on IOMatch:
+
+| Paper | The node port |
+|---|---|
+| StateMatch | `inv`'s `replay(gid, glog) == node_view()` (`surface/couple.rs`, the view `views_gen.rs`), with the coupling clauses (`table_inv`, `query_inv`, `live_ok`, `puts_ok`, `waits_ok`, ...). Six spec fields the code keeps no copy of are read from the replay (§2, H of 2026-10-15), and the table is matched through the logged copy `gtab`, ahead of which `live_ok` lets the live one run (§8, §18) |
+| IOMatch, outputs | `queue_ok_seq` in `inv` and `poll_k3`'s `sent_ok` / `event_ok` (§3.1, §17) |
+| IOMatch, network inputs | **was missing**: the packet a segment consumed (its `Close` label) was tied to the event handed in only inside the proofs, by KG2's trusted functions. Now `recv_ok` in `inv` (below) |
+| IOMatch, application calls | **was missing**: the application entry points ensured `inv` and `log_grows` only, so nothing tied a call's arguments or result to what the log records. Now each states it (below) |
+| LogRefines | `inv`'s `log_inv(gcfg, gid, glog) && fully_closed(glog)` (the library's `log_inv_from`) |
+| Step contract | every verified entry point: `requires inv`, `ensures inv && log_grows(old, new)`; the trait methods are T13 shells over the `_k3` bodies |
+| Composition | `theorem_port_compose`, `theorem_port_run` (`dist::is_behavior`) |
+
+**Network inputs** (`surface/inputs.rs`; commit "kad IOMatch-in"). The paper's form: the receive interface's contract
+provides a ghost input record, and IOMatch says every consumed message has its counterpart in it.
+- The record is `Behaviour::ginputs: Tracked<InputLog>`, the events handed in, with the peer each came from. Only
+  `InputLog::record` adds to it, and only with an `EventToken`. Verified code cannot make a token: its field is
+  private and the one way to obtain one is `Tracked::assume_new()`, which is `external` to Verus. The trait shell
+  `on_connection_handler_event` (outside `verus!`) makes one per event and passes it with the event; the dispatcher's
+  `requires tok.view() == (source, event)` is the shell's promise, as `inv` is at the shell (T13). Nothing else can
+  enter the record, so every entry of it is an event the host handed in.
+- `reads(id, input, p)`: what a packet must be for the event to be its delivery, from KG2's inbound contracts
+  (`axiom_inbound_*`: source, destination, stream, body) and `response_pkt` (a response's source, destination, stream
+  owner and body). `recv_ok(id, hist, log)` in `inv`: every packet a `Close` label in the log consumed, some event of
+  the record reads as.
+- The five helpers that consume (`record_received`, `provider_received`, `log_serve`, `log_response`,
+  `log_put_response`) take the token and record it where they consume; `lemma_response`, `lemma_put_ack` and
+  `lemma_put_response` take the record and keep `recv_ok`. Everything else logs through `local_seg` or `full_seg`
+  with no packet: `quiet(l0, l1)` (no consuming `Close` between) holds of them by broadcast lemmas, and the log's
+  producers (`seeds_log`, `buckets_log`, `bucket_log`, `op_log`, `entry_log`, `walk_log`, `closest_log`,
+  `lemma_timeouts` and the lemmas under it, `lemma_job_expires`, `lemma_send_step`, `lemma_contact_log`, `lemma_sent`,
+  `lemma_request_failed`) state it; `lemma_recv_ok_quiet` carries `recv_ok` along quiet growth.
+
+**The application channel** (`surface/app.rs`; commit "kad IOMatch-app"). Stated of the log's state (`replay`):
+
+| Entry point | Its IOMatch clause |
+|---|---|
+| `get_record(key)` | started the log's next query, kind `Get { key }` |
+| `put_record(record, quorum)` | `Ok(q)`: started the next query, a publication of the record's key and value to the closest peers; `Err`: started none |
+| `put_record_to(record, peers, quorum)` | started the next query, a publication of the record's key and value to chosen destinations |
+| `get_closest_peers(key)`, `get_n_closest_peers(key, n)` | started the next query, `FindNode` for the key's hash (KG23), count 20 or `min(n, 20)` |
+| `get_providers(key)` | started the next query, kind `GetProviders { key }` |
+| `start_providing(key)` | `Ok(q)`: the node provides the key, and started the next query, `FindNode` for the key with the replication count; `Err`: started none |
+| `stop_providing(key)` | the node does not provide the key |
+| `bootstrap()` | `Ok(q)`: started the next query, `FindNode` for the node's own key, count 20; `Err`: started none |
+| `remove_record(key)` | removed the record under the key, or changed nothing |
+| `remove_peer(peer)`, `remove_address(peer, address)` | if the call reports an entry removed, the peer has none in the log's table |
+| `add_address(peer, address)` | a `Pending` result: the peer is its bucket's pending candidate |
+
+Not bound, and why:
+- `add_address`'s `Success`. After the entry is inserted or updated, the code calls `kbuckets.bucket(&key)` for the
+  event's bucket range, which applies a timed-out pending entry; when the peer is the bucket's oldest disconnected
+  entry, that evicts it, so "the peer is in the table" is not true of every `Success`. The event reports
+  `RoutingUpdated` for the peer even then (upstream behaviour; not examined further).
+- Which records `remove_record` removes. The code removes the record only if this node published it, but it reads
+  the publisher through `Cow`'s `Deref`, whose specification is signature-level, so the publisher test is not related
+  to the stored record without changing the call. The spec's `RemoveLocal` allows any record; the clause binds the
+  key.
+- The configuration setters, `kbuckets` / `kbucket` (the walks, already bound by `walked`), and the API outside the
+  verified region (KG34).
+
+The kad modules verify with both (276 verified, 0 errors at the default rlimit; no auto-chosen triggers), and the
+audit index is regenerated: bindings 212 to 293 lines (`inputs.rs`, `app.rs`; `audit_surface.py` gains the two
+modules and `app.rs` as roots).
