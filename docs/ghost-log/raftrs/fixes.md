@@ -126,3 +126,10 @@ On `ad13f3d` with each patch (`run_fix.sh`, 2026-11-01): raft-rs's `cargo test -
 and F5/F6. With F7, `removed_node_campaign` stops at its assertion that node 1 became a candidate (it stays a follower).
 With F8, neither test of `unapplied_snapshot_campaign` panics. With F5/F6 (PR #584's source change), both tests of
 `removed_leader_aborts` stop at their assertion that the removed node stays leader (it steps down before either site).
+
+## 4. Gate
+
+At `672dd94b` (the fixes, plus the audit-surface index regenerated and `[fix F<n>]` registered in the diff-2 lint):
+lint and rolling pass (rolling: 7,211 verified, 0 errors, no trigger notes; the audit surfaces of raft-rs, kad and
+timely match their indexes). Format, test, mako (413/0) and drift passed at `578aba07`; the only code change since is
+a comment. Logs: `~/gate-logs/raftrs-reports-578aba07/`, `~/gate-logs/raftrs-reports-672dd94b/`.
