@@ -191,6 +191,7 @@ pub proof fn lemma_buckets_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::E
         gl::fully_closed(buckets_log(id, log, nbs, gs, n)),
         gl::log_grows(log, buckets_log(id, log, nbs, gs, n)),
         gl::replay(id, buckets_log(id, log, nbs, gs, n)) == with_buckets(gl::replay(id, log), nbs, n),
+        crate::ports::kad::surface::inputs::quiet(log, buckets_log(id, log, nbs, gs, n)), // [IOMatch-in] maintenance consumes no packet
     decreases n,
 {
     if n > 0 {
@@ -201,6 +202,40 @@ pub proof fn lemma_buckets_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::E
         assert(sr::bkt(gl::replay(id, l), j) == sr::bkt(gl::replay(id, log), j));
         assert(maint(sr::bkt(gl::replay(id, log), j), nbs[j as int], gs[j as int], c.bucket_size));
         lemma_maint_log(c, id, l, j, nbs[j as int], gs[j as int], c.bucket_size);
+        lemma_bucket_log_quiet(id, l, j, nbs[j as int], gs[j as int],
+            maint_step(sr::bkt(gl::replay(id, l), j), nbs[j as int], j)); // [IOMatch-in]
+        crate::ports::kad::surface::inputs::lemma_quiet_trans(log, l, buckets_log(id, log, nbs, gs, n));
+    } else {
+        crate::ports::kad::surface::inputs::lemma_quiet_refl(log);
+    }
+}
+
+/// [IOMatch-in] One bucket's segment, if any, consumes no packet.
+pub proof fn lemma_bucket_log_quiet(id: spec::PeerId, log: Seq<gl::Entry>, b: nat, nb: spec::Bucket, now: nat, step: snode::Step)
+    ensures crate::ports::kad::surface::inputs::quiet(log, bucket_log(id, log, b, nb, now, step)), gl::log_grows(log, bucket_log(id, log, b, nb, now, step)),
+{
+    let s = gl::replay(id, log);
+    if nb == sr::bkt(s, b) {
+        crate::ports::kad::surface::inputs::lemma_quiet_refl(log);
+    } else {
+        let fs = seq![gl::Field::Table(s.table.insert(b, nb))];
+        crate::ports::kad::surface::inputs::lemma_local_seg_quiet(log, now, fs, step);
+        gl::lemma_local_seg_grows(log, now, fs, step);
+    }
+}
+
+/// [IOMatch-in] An entry's change, if any, consumes no packet.
+pub proof fn lemma_op_log_quiet(id: spec::PeerId, log: Seq<gl::Entry>, b: nat, nb: spec::Bucket, man: Set<spec::PeerId>, now: nat,
+    step: snode::Step)
+    ensures crate::ports::kad::surface::inputs::quiet(log, op_log(id, log, b, nb, man, now, step)), gl::log_grows(log, op_log(id, log, b, nb, man, now, step)),
+{
+    let s = gl::replay(id, log);
+    if nb == sr::bkt(s, b) && man == s.manual {
+        crate::ports::kad::surface::inputs::lemma_quiet_refl(log);
+    } else {
+        let fs = seq![gl::Field::Table(s.table.insert(b, nb)), gl::Field::Manual(man)];
+        crate::ports::kad::surface::inputs::lemma_local_seg_quiet(log, now, fs, step);
+        gl::lemma_local_seg_grows(log, now, fs, step);
     }
 }
 
