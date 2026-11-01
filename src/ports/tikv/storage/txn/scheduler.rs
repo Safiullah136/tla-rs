@@ -5061,8 +5061,8 @@ pub open spec fn exec_ok(k: SchedK, f: InFlight, vsnap: MvccView, tok: CmdTok) -
     &&& cmd_gate(f.cmd, vsnap)
     // [T3b-5] the overlapped-rollback premise at the snapshot (`cmd_view_ok`: a host premise until T3b-5 step 3)
     &&& cmd_overlap_free(f.cmd, vsnap)
-    // [T4d-4b] the client contract P-3 at the snapshot (`cmd_view_ok`'s: a host premise, findings.md T-4)
-    &&& f.cmd is PrewritePessimistic ==> crate::ports::tikv::surface::ready::pp_p3(f.cmd->PrewritePessimistic_0, vsnap)
+    // [fix T-4] a pessimistic request's own locks below the maximum `for_update_ts` at the snapshot (`cmd_view_ok`'s; was P-3)
+    &&& f.cmd is PrewritePessimistic ==> crate::ports::tikv::surface::ready::pp_futs(f.cmd->PrewritePessimistic_0, vsnap)
 }
 
 impl<E: Engine, L: LockManager> CHost<E, L> {
@@ -5516,7 +5516,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         crate::ports::tikv::surface::effects::lemma_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg);
                         crate::ports::tikv::surface::effects::lemma_1pc_fallback_wrote(cmdg->Prewrite_0.spec_prewriter(arbitrary()), v0, wrg); // [1PC-4c]
                     }
-                    if cmdg is PrewritePessimistic { // [T4d-4b] the premises; P-3 from `exec_ok`
+                    if cmdg is PrewritePessimistic { // [T4d-4b] the premises ([fix T-4] P-3 gone: the step's minimum is above the lock's)
                         crate::ports::tikv::surface::pess_async::lemma_pess_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wrg);
                         crate::ports::tikv::surface::pess_async::premise_pess_async_rb(cmdg->PrewritePessimistic_0, v0, wrg);
                         crate::ports::tikv::surface::onepc_pess_host::lemma_pess_1pc_fallback_wrote(cmdg->PrewritePessimistic_0, v0, wrg); // [T4d-5e]

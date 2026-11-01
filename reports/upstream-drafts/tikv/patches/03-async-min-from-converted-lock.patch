@@ -1,0 +1,12 @@
+diff --git a/src/storage/txn/actions/prewrite.rs b/src/storage/txn/actions/prewrite.rs
+--- a/src/storage/txn/actions/prewrite.rs
++++ b/src/storage/txn/actions/prewrite.rs
+@@ -709,7 +709,7 @@
+                 &self.key,
+                 &mut lock,
+                 self.txn_props.start_ts,
+-                self.txn_props.for_update_ts(),
++                for_update_ts_to_write,
+                 self.txn_props.max_commit_ts(),
+                 txn,
+             );

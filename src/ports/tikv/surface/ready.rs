@@ -95,7 +95,7 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
         Command::CheckTxnStatus(c) => check_view_ok(c, v),
         // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
         Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
-        Command::PrewritePessimistic(c) => pp_p3(c, v), // [T4d-4b] the client contract P-3 (findings.md T-4)
+        Command::PrewritePessimistic(c) => pp_futs(c, v), // [fix T-4] the own locks' `for_update_ts` below the maximum (was the client contract P-3)
         Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_view_ok(c, v), // [HB-4] room for the rewritten lock (a resource bound, like the check's)
         _ => true,
     }
@@ -103,14 +103,12 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
     &&& cmd_overlap_free(cmd, v) // [T3b-5]
 }
 
-/// [T4d-4b] The client contract P-3 at a pessimistic request's snapshot (findings.md T-4, pessimistic.md §5.7): a lock of the
-/// request's transaction at one of its keys was taken at a `for_update_ts` no larger than the request's (TiKV computes an
-/// async or one-phase minimum from the request's `for_update_ts`, while a lock granted with conflict carries the newer
-/// commit's). A host premise, read at the snapshot as the check's byte bound.
-pub open spec fn pp_p3(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView) -> bool {
-    forall|j: int| 0 <= j < c.mutations@.len() && lock_at(v, (#[trigger] c.mutations@[j]).0.spec_key().0@) is Some
-        && lock_at(v, c.mutations@[j].0.spec_key().0@).unwrap().ts == c.start_ts ==>
-        lock_at(v, c.mutations@[j].0.spec_key().0@).unwrap().for_update_ts.0 <= c.for_update_ts.0
+/// [fix T-4] A pessimistic request's view premise at its snapshot: its transaction's locks sit at a `for_update_ts` below the
+/// maximum (TSO values; the conversion's minimum is computed above the lock's `for_update_ts`, `.next()`). An arithmetic
+/// bound, read at the snapshot as the check's byte bound. Until the fix this was the client contract P-3 (findings.md T-4):
+/// the request's `for_update_ts` at least each own lock's, because TiKV computed the minimum from the request's alone.
+pub open spec fn pp_futs(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v: MvccView) -> bool {
+    crate::ports::tikv::storage::txn::own_futs_ok(v, c.start_ts)
 }
 
 /// [T3b-5] The overlapped-rollback premises of a command at its snapshot, pending step 3 (the commit's flag path, the
@@ -907,7 +905,8 @@ pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn
     &&& c.try_one_pc ==> cfg.one_pc.contains(c.start_ts.0 as int) && onepc_req_cover(cfg, pp_muts(c), c.start_ts.0 as int)
         && onepc_muts_ok(pp_muts(c))
     &&& crate::ports::tikv::surface::segments::pp_premises(cfg, i, pp_muts(c), c.start_ts, c.primary@, c.lock_ttl, c.min_commit_ts, c.for_update_ts)
-    &&& forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>, v: MvccView| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && crate::ports::tikv::surface::views::view_ok(v) ==>
+    &&& forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>, v: MvccView| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) && crate::ports::tikv::surface::views::view_ok(v)
+        && crate::ports::tikv::storage::txn::own_futs_ok(v, c.start_ts) ==> // [fix T-4] the view's bound (`pp_futs`, at the snapshot)
         #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::prewriter_gate(pw, v, noop_facts())
 }
 

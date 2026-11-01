@@ -40,7 +40,7 @@ use crate::ports::tikv::storage::txn::commands::prewrite::{Prewriter, Pessimisti
     permuted, muts, fmax, guards_of};
 use crate::ports::tikv::storage::txn::commands::prewrite::PrewriteKind; // the kind's spec methods
 use crate::ports::tikv::surface::effects::{effect_ok, keys_carried, effect_cert, guards_fenced};
-use crate::ports::tikv::surface::ready::{cmd_stable, cmd_keys, pp_p3, pp_muts, noop_facts, lemma_pp_muts, mins_frame, async_prewrite, cmd_has_txn,
+use crate::ports::tikv::surface::ready::{cmd_stable, cmd_keys, pp_futs, pp_muts, noop_facts, lemma_pp_muts, mins_frame, async_prewrite, cmd_has_txn,
     log_frame, eff_ex_at, eff_ex_start, lemma_prims_kept, lemma_txn_kept_of};
 use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, batch_held};
 use crate::ports::tikv::surface::segments::{lemma_pp_premises_perm, locks_agree_at, lemma_async_framed_at};
@@ -404,7 +404,6 @@ pub proof fn lemma_pa_async_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, v
         !pa_dup(v, kb, start_ts), r is Ok,
         crate::ports::tikv::storage::txn::prewrite_step_pess(v, kb, m, start_ts, primary, ttl, txn_size, min_commit_ts,
             txn_source, fut, Some(sec), old, new, r),
-        lock_at(v, kb) is Some ==> lock_at(v, kb).unwrap().for_update_ts.0 <= fut.0, // P-3
         no_protected_rb_from(v, kb, r.unwrap().0.0 as int),
         cfg.c[start_ts.0 as int].data_keys.contains(kid(kb)) ==>
             (forall|rd: Read| #[trigger] replay(l).reads.contains(rd) && rd.key == kid(kb) ==> r.unwrap().0.0 as int > rd.ts) || fb,
@@ -607,8 +606,6 @@ pub open spec fn pa_pre(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq
     &&& pp_premises(cfg, i, ms, start_ts, primary, ttl, min_commit_ts, fut)
     &&& !cfg.one_pc.contains(t) // an async request's transaction is not a one-phase one (the client contract)
     &&& fb < ms.len() && too_large(outs[fb]) ==> states[fb + 1].len() > states[fb].len()
-    &&& forall|j2: int| 0 <= j2 < ms.len() && #[trigger] pa_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
-        && lock_at(v, ms[j2].spec_key().0@) is Some ==> lock_at(v, ms[j2].spec_key().0@).unwrap().for_update_ts.0 <= fut.0 // P-3
     &&& forall|j2: int| 0 <= j2 < ms.len() && #[trigger] pa_writes(v, ms, start_ts, primary, sk, fb, outs, j2) ==>
         no_protected_rb_from(v, ms[j2].spec_key().0@, outs[j2].unwrap().0.0 as int)
     &&& fb >= ms.len() ==> forall|j2: int, r: Read| 0 <= j2 < ms.len() && pa_writes(v, ms, start_ts, primary, sk, fb, outs, j2)
@@ -1040,6 +1037,7 @@ proof fn lemma_pa_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms
 /// (the record written, or the transaction's own classic lock the duplicate met).
 #[verifier::spinoff_prover]
 #[verifier::rlimit(200)]
+#[verifier::spinoff_prover] // [fix T-4] the base case's context changed with `pa_pre` (P-3 gone): a fresh solver
 proof fn lemma_pa_base(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, sk: Option<Vec<Vec<u8>>>, fb: int,
     states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>)
@@ -1095,6 +1093,19 @@ proof fn lemma_pa_base(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, ms: Seq<
             lemma_view_ok_lock_write(pv, view_after(v, e));
             lemma_async_framed_base(log, l2, ms, fb, t);
             assert(pa_fb_witness(s2, k, t));
+            // [fix T-4] the invariant's conjuncts spelled out (the context changed with `pa_pre`)
+            assert(log_inv(cfg, i, l2) && fully_closed(l2) && extends(log, l2));
+            assert(couple(cfg, i, async_view(v, ms, fb, states, 0), replay(l2)));
+            assert(view_ok(async_view(v, ms, fb, states, 0)));
+            assert(store_facts(cfg, i, replay(l2)));
+            assert(forall|j2: int| 0 <= j2 < ms.len() ==> untouched(states[0], (#[trigger] ms[j2]).spec_key().0@));
+            assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
+            assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
+            assert(replay(l2).decided == replay(log).decided);
+            assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+            assert(forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+                && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]));
+            assert(async_framed(log, l2, ms, fb, 0));
             assert(pa_chain_inv(cfg, i, log, v, ms, start_ts, primary, sk, fb, states, outs, 0));
         } else {
             // a duplicate reporting no minimum: the transaction's own prewrite lock, a classic one (the witness)
@@ -1405,12 +1416,12 @@ pub proof fn premise_pess_async_rb(c: crate::ports::tikv::storage::txn::commands
 }
 
 /// [T4d-4b] A pessimistic request's premises at its effect (`lemma_effect_certify`'s): the store's fence for the key guards
-/// (`guards_fenced`, as an async prewrite's), the fallback's record, the fence over the protected rollbacks, and the client
-/// contract P-3 at the snapshot (`cmd_view_ok`).
+/// (`guards_fenced`, as an async prewrite's), the fallback's record and the fence over the protected rollbacks. [fix T-4] The
+/// client contract P-3 is gone: the step's minimum is above the converted lock's `for_update_ts` (`prewrite_step_pess`).
 pub open spec fn pp_async_premises(h: Seq<Entry>, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, v0: MvccView, wr: WriteResult) -> bool {
     &&& guards_fenced(h, wr.lock_guards@)
     &&& pess_fallback_wrote(c, v0, wr) && pess_async_rb(c, v0, wr)
-    &&& pp_p3(c, v0)
+    &&& pp_futs(c, v0) // [fix T-4] the own locks' `for_update_ts` bound at the snapshot (the gate's; was the client contract P-3)
 }
 
 /// [T4d-4b] A step that wrote nothing leaves its key untouched by the whole chain (the keys are distinct).
@@ -1457,7 +1468,7 @@ pub proof fn lemma_pa_chain_untouched(v: MvccView, ms: Seq<Mutation>, start_ts: 
 
 /// [T4d-4b] The effect of a pessimistic async request (`lemma_effect_certify_pp`'s async branch, its batch nonempty): the
 /// certificate's chain at the snapshot, re-based onto the effect's view (its keys look as at the snapshot: the latches);
-/// the client contract P-3 (`pp_p3`, at the snapshot), the fence over the protected rollbacks (`pess_async_rb`) and the
+/// [fix T-4] (no client contract P-3), the fence over the protected rollbacks (`pess_async_rb`) and the
 /// fallback's record (`pess_fallback_wrote`) read through the permutation; without a fallback the reads' fence off the
 /// key guards (`guards_fenced`); the segments, the composition and the frame as the optimistic async effect's.
 #[verifier::spinoff_prover]
@@ -1526,16 +1537,6 @@ pub proof fn lemma_pa_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, en
     lemma_pa_chain_stable_same(v0, vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP);
     // the fallback's record: the premise, at the chain the certificate exhibits
     assert(fb < np && too_large(oP[fb]) ==> sP[fb + 1].len() > sP[fb].len());
-    // P-3 through the permutation: a lock met at an async record's key is the transaction's own, as at the snapshot
-    assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] pa_writes(vn, mts, ts, pr, sk, fb, oP, j2)
-        && lock_at(vn, mts[j2].spec_key().0@) is Some implies lock_at(vn, mts[j2].spec_key().0@).unwrap().for_update_ts.0 <= fut.0 by {
-        lemma_pa_written_lock(vn, mts, ts, pr, ttl, tsz, mct, src, fut, sk, fb, sP, oP, j2);
-        let i2 = perm[j2];
-        assert(0 <= i2 < pw.mutations@.len() && ms[j2] == pw.mutations@[i2]);
-        assert(pw.mutations@[i2] == (PessimisticMutation { mutation: cg.mutations@[i2].0, pessimistic_action: cg.mutations@[i2].1, expected_for_update_ts: None }));
-        assert(mts[j2] == cg.mutations@[i2].0);
-        assert(key_same(v0, vn, mts[j2].spec_key().0@));
-    }
     // the protected rollbacks: the premise at the snapshot, the key's records as there
     assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] pa_writes(vn, mts, ts, pr, sk, fb, oP, j2) implies
         no_protected_rb_from(vn, mts[j2].spec_key().0@, oP[j2].unwrap().0.0 as int) by {

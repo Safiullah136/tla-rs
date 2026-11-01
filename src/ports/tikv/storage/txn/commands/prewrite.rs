@@ -738,6 +738,8 @@ pub open spec fn prewriter_gate<K: PrewriteKind>(p: Prewriter<K>, v: MvccView, c
     &&& p.start_ts.0 > 0 && p.start_ts.0 < u64::MAX // a TSO timestamp ([T3b-2] below the maximum: `.next()`)
     &&& p.lock_ttl < TTL_BOUND // [T1c] the lock's TTL bounded (`gate.md` G7)
     &&& kind_ok(p) && !p.kind.skips() // [T4c-H3g] an optimistic request, or a pessimistic transaction's two-phase one
+    // [fix T-4] a pessimistic request: its transaction's locks in the view sit below the maximum `for_update_ts` (TSO values)
+    &&& !p.kind.optimistic() ==> crate::ports::tikv::storage::txn::own_futs_ok(v, p.start_ts)
     &&& p.assertion_level == AssertionLevel::Off // [T3b-2] secondaries admitted (async commit); [1PC-2] 1PC admitted
     // [1PC-2] a one-phase request carries no secondaries (the gate's shape: TiDB sends either) and at least one mutation
     // (`one_pc_commit`'s `assert_ne!`: the maximum of the minima is a timestamp)
@@ -1742,6 +1744,7 @@ impl<K: PrewriteKind> Prewriter<K> {
             prewrite_keys_cost(muts::<K>(old(self).mutations@), old(self).primary@, old(self).secondary_keys) <= usize::MAX,
             // the constraint check is skipped only over keys with no version (`can_skip_constraint_check`)
             old(self).kind.skips() ==> no_versions(old(reader).reader.snapshot.mvcc_view(), keys_of_m::<K::Mutation>(old(self).mutations@)),
+            !old(self).kind.optimistic() ==> crate::ports::tikv::storage::txn::own_futs_ok(old(reader).reader.snapshot.mvcc_view(), old(self).start_ts), // [fix T-4]
             old(txn).start_ts == old(self).start_ts, old(txn).modifies@.len() == 0, old(txn).write_size == 0, old(txn).locks_for_1pc@.len() == 0,
             old(txn).guards@.len() == 0, // [T3b-2] a fresh buffer holds no key guard
             old(reader).start_ts == old(self).start_ts,
@@ -1870,6 +1873,7 @@ impl<K: PrewriteKind> Prewriter<K> {
                 rwf(reader.reader), reader.reader.snapshot == old(reader).reader.snapshot, reader.start_ts == old(reader).start_ts,
                 reader.start_ts == p0.start_ts,
                 view_ok(v), v == reader.reader.snapshot.mvcc_view(), !features_enabled(),
+                !p0.kind.optimistic() ==> crate::ports::tikv::storage::txn::own_futs_ok(v, p0.start_ts), // [fix T-4]
                 txn.start_ts == p0.start_ts, !onepc ==> txn.locks_for_1pc@.len() == 0,
                 // [1PC-2] the pending locks between the steps: the buffer's, well formed, of processed keys, within the counter
                 onepc == p0.try_one_pc, pends.len() == it.index() + 1, pends[0].len() == 0, txn.locks_for_1pc@ == pends.last(),
@@ -1981,6 +1985,13 @@ impl<K: PrewriteKind> Prewriter<K> {
                 }
             }
             let ghost txn_before = *txn;
+            proof {
+                // [fix T-4] the converted lock's `for_update_ts` bound, from the gate's `own_futs_ok`
+                if props.kind is Pessimistic {
+                    reveal(crate::ports::tikv::storage::txn::actions::prewrite::own_futs_ok);
+                    assert(crate::ports::tikv::storage::txn::own_fut_ok(v, key.0@, props.start_ts));
+                }
+            }
             let prewrite_result = prewrite(
                 txn,
                 reader,

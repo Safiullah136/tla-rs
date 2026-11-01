@@ -20,6 +20,7 @@ pub use actions::prewrite::{prewrite_facts, prewrite_step_1pc, lock_shape_1pc, v
 pub use actions::prewrite::{prewrite_step_pess, lock_batch_p, batch_lock}; // [port, T4c-H3g, T9-vis] the pessimistic step's specifications, for the surface
 pub use actions::prewrite::{lock_batch_ap, pess_rec_2pc, pess_min, lock_idx, amend_facts}; // [port, T4d-3b, T9-vis] the pessimistic async step's specifications, for the surface
 pub use actions::prewrite::{prewrite_step_pess_1pc, pending_1pc_p, lock_shape_1pc_p}; // [port, T4d-5c, T9-vis] the pessimistic one-phase step's
+pub use actions::prewrite::{own_fut_ok, own_futs_ok}; // [port, fix T-4, T9-vis] the converted lock's `for_update_ts` bound, for the surface
 // [port, T1c, T9-vis] the rollback's action enum, named by the outcome specifications (`surface/abort.rs`)
 pub use actions::check_txn_status::MissingLockAction;
 mod latch;

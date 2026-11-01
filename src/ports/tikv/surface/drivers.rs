@@ -1795,8 +1795,8 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
 /// [T4d-4] A pessimistic transaction's async-commit prewrite runs on the store (`drive_prewrite_async`'s run for a pessimistic
 /// request): its chain folded into the history (`lemma_pa_segments`) and composed (`lemma_pa_log_composed`); a fallback (the
 /// reply's minimum zero) ends the run before the write. Beyond the two-phase driver's premises: the transaction is not a
-/// one-phase one, and the client contract P-3 (findings.md T-4) — the request's `for_update_ts` is at least each of the
-/// transaction's own locks' on its keys. The manager's facts come through the key guards: the reads below each async
+/// one-phase one ([fix T-4] no client contract P-3: the step's minimum is above the converted lock's `for_update_ts`, whose
+/// bound below the maximum the gate carries, `own_futs_ok`). The manager's facts come through the key guards: the reads below each async
 /// minimum (`Engine::fenced`), no protected rollback at or above it (`Engine::rb_fenced`).
 pub fn drive_prewrite_pess_async<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
@@ -1809,9 +1809,6 @@ pub fn drive_prewrite_pess_async<E: Engine, L: LockManager>(e: &mut E, c: crate:
                 c.lock_ttl, c.min_commit_ts, c.for_update_ts),
         begun(old(e).env(), c.start_ts.0 as int),
         !old(e).cfg().one_pc.contains(c.start_ts.0 as int),
-        forall|j: int| 0 <= j < c.mutations@.len() && lock_at(old(e).view(), (#[trigger] c.mutations@[j]).0.spec_key().0@) is Some
-            && lock_at(old(e).view(), c.mutations@[j].0.spec_key().0@).unwrap().ts == c.start_ts ==>
-            lock_at(old(e).view(), c.mutations@[j].0.spec_key().0@).unwrap().for_update_ts.0 <= c.for_update_ts.0, // P-3
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
 {
@@ -1873,15 +1870,6 @@ pub fn drive_prewrite_pess_async<E: Engine, L: LockManager>(e: &mut E, c: crate:
         assert(pw.kind.pess_fut() == cg.for_update_ts && pw.start_ts == cg.start_ts && pw.primary == cg.primary);
         let perm = choose|perm: Seq<int>| #[trigger] permuted(pw.mutations@, ms, perm);
         crate::ports::tikv::surface::segments::lemma_pp_premises_perm(cfg, si, pw.mutations@, ms, perm, cg.start_ts, cg.primary@, cg.lock_ttl, cg.min_commit_ts, cg.for_update_ts);
-        // P-3, through the permutation: a lock met at an async record's key is the transaction's own
-        assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] crate::ports::tikv::surface::pess_async::pa_writes(v0, mts, cg.start_ts, cg.primary@, sk, fb, oP, j2)
-            && lock_at(v0, mts[j2].spec_key().0@) is Some implies lock_at(v0, mts[j2].spec_key().0@).unwrap().for_update_ts.0 <= fut.0 by {
-            crate::ports::tikv::surface::pess_async::lemma_pa_written_lock(v0, mts, cg.start_ts, cg.primary@, cg.lock_ttl, cg.txn_size, cg.min_commit_ts, pw.ctx.txn_source, fut, sk, fb, sP, oP, j2);
-            let i2 = perm[j2];
-            assert(0 <= i2 < pw.mutations@.len() && ms[j2] == pw.mutations@[i2]);
-            assert(pw.mutations@[i2] == (crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation { mutation: cg.mutations@[i2].0, pessimistic_action: cg.mutations@[i2].1, expected_for_update_ts: None }));
-            assert(mts[j2] == cg.mutations@[i2].0);
-        }
         // the manager's facts through the key guards (`guards_of`): no protected rollback at or above an async minimum
         // (`rb_fenced`); the reads at a data key below it (`fenced`)
         assert forall|j2: int| 0 <= j2 < mts.len() && #[trigger] crate::ports::tikv::surface::pess_async::pa_writes(v0, mts, cg.start_ts, cg.primary@, sk, fb, oP, j2) implies

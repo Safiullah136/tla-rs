@@ -250,6 +250,7 @@ pub open spec fn prewrite_step_pess(v: MvccView, kb: Seq<u8>, m: Mutation, start
             &&& (!own ==> lock_at(v, kb) is None && amend_facts(v, kb, start_ts))
             &&& lock_batch_ap(old, new, kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, txn_source, sec.unwrap())
             &&& r.unwrap().0.0 > start_ts.0 && r.unwrap().0.0 > fut.0 && r.unwrap().0.0 >= pess_min(v, kb, start_ts, min_commit_ts)
+            &&& (own ==> r.unwrap().0.0 > l0.for_update_ts.0) // [fix T-4] above the converted lock's `for_update_ts`
             &&& rec.min_commit_ts == r.unwrap().0
             &&& (own ==> (rec.ttl == ttl || rec.ttl == l0.ttl) && (rec.for_update_ts == fut || rec.for_update_ts == l0.for_update_ts))
             &&& (!own ==> rec.ttl == ttl && rec.for_update_ts == fut)
@@ -329,6 +330,7 @@ pub open spec fn prewrite_step_pess_1pc(v: MvccView, kb: Seq<u8>, m: Mutation, s
             &&& value_batch(old, new, kb, start_ts, m.spec_value())
             &&& pending_1pc_p(oldp, newp, kb, lock_type_of(m).unwrap(), primary, start_ts, m.spec_value(), txn_size, r.unwrap().0, txn_source, own)
             &&& r.unwrap().0.0 > start_ts.0 && r.unwrap().0.0 > fut.0 && r.unwrap().0.0 >= pess_min(v, kb, start_ts, min_commit_ts)
+            &&& (own ==> r.unwrap().0.0 > l0.for_update_ts.0) // [fix T-4] above the converted lock's `for_update_ts`
             &&& (own ==> (pl.ttl == ttl || pl.ttl == l0.ttl) && (pl.for_update_ts == fut || pl.for_update_ts == l0.for_update_ts))
             &&& (!own ==> pl.ttl == ttl && pl.for_update_ts == fut)
         }
@@ -447,6 +449,19 @@ pub open spec fn prewrite_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -
     &&& lock_at(v, kb) is None
     &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= start_ts.0
     &&& !rolls_back(v, kb, start_ts.0 as int)
+}
+
+/// [fix T-4] The transaction's own lock on `kb`, if any, sits at a `for_update_ts` below the maximum (a TSO timestamp): the
+/// conversion computes its async / one-phase minimum above it (`.next()`).
+pub open spec fn own_fut_ok(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp) -> bool {
+    lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts ==> lock_at(v, kb).unwrap().for_update_ts.0 < u64::MAX
+}
+
+/// [fix T-4] `own_fut_ok` at every key: the transaction's own locks in the view. Opaque: the gate carries it as an atom
+/// (its quantifier is read only where a prewrite meets its own lock).
+#[verifier::opaque]
+pub open spec fn own_futs_ok(v: MvccView, start_ts: TimeStamp) -> bool {
+    forall|kb: Seq<u8>| #[trigger] own_fut_ok(v, kb, start_ts)
 }
 
 /// [T3b-2] `sec`: the secondaries the prewrite carried (`None`: classic). A classic prewrite writes the record
@@ -593,6 +608,7 @@ pub fn prewrite<S: Snapshot>(
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(mutation.spec_key().0@), // [T4c] the widened view
         prewrite_gate(*txn_props, mutation, *secondary_keys, pessimistic_action, expected_for_update_ts, 0),
         old(txn).start_ts == txn_props.start_ts, old(reader).start_ts == txn_props.start_ts,
+        txn_props.kind is Pessimistic ==> own_fut_ok(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, txn_props.start_ts), // [fix T-4]
         txn_props.kind == TransactionKind::Optimistic(true) ==>
             forall|c: int| !(#[trigger] has_version(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, c)),
         prewrite_fits(*old(txn), mutation.spec_key().0@, *txn_props, mutation, *secondary_keys),
@@ -645,6 +661,7 @@ pub fn prewrite_with_generation<S: Snapshot>(
         rwf(old(reader).reader), view_ok(old(reader).reader.snapshot.mvcc_view()), is_encoded(mutation.spec_key().0@), // [T4c] the widened view
         prewrite_gate(*txn_props, mutation, *secondary_keys, pessimistic_action, expected_for_update_ts, generation),
         old(txn).start_ts == txn_props.start_ts, old(reader).start_ts == txn_props.start_ts,
+        txn_props.kind is Pessimistic ==> own_fut_ok(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, txn_props.start_ts), // [fix T-4]
         // the command skipped the constraint check only over a key range it found empty (`can_skip_constraint_check`)
         txn_props.kind == TransactionKind::Optimistic(true) ==>
             forall|c: int| !(#[trigger] has_version(old(reader).reader.snapshot.mvcc_view(), mutation.spec_key().0@, c)),
@@ -1436,6 +1453,8 @@ impl<'a> PrewriteMutation<'a> {
                         || (*self.secondary_keys is None && self.txn_props.commit_kind is OnePc)) // [T4d-5a] or one-phase
                     && (lock_status is None || lock_status is Pessimistic)),
             self.txn_props.kind is Pessimistic ==> self.txn_props.kind->Pessimistic_0.0 < u64::MAX, // [T4d-1]
+            // [fix T-4] the converted lock's `for_update_ts` is below the maximum too (a TSO timestamp: `.next()`)
+            lock_status is Pessimistic ==> lock_status->Pessimistic_0.0 < u64::MAX,
             // [T3b-2] classic or async commit (the gate); [1PC-1] or one-phase commit
             (*self.secondary_keys is None && self.txn_props.commit_kind is TwoPc)
                 || (*self.secondary_keys is Some && self.txn_props.commit_kind is Async)
@@ -1487,6 +1506,7 @@ impl<'a> PrewriteMutation<'a> {
             self.txn_props.kind is Pessimistic && self.txn_props.commit_kind is OnePc ==> {
                 ||| (r is Ok && r.unwrap().0 > self.txn_props.start_ts.0 && r.unwrap().0 >= self.min_commit_ts.0
                     && r.unwrap().0 > self.txn_props.kind->Pessimistic_0.0
+                    && (lock_status is Pessimistic ==> r.unwrap().0 > lock_status->Pessimistic_0.0) // [fix T-4] above the converted lock's
                     && value_batch(old(txn).modifies@, txn.modifies@, self.key.0@, self.txn_props.start_ts, self.value)
                     && pending_1pc_p(old(txn).locks_for_1pc@, txn.locks_for_1pc@, self.key.0@, self.lock_type.unwrap(),
                         self.txn_props.primary@, self.txn_props.start_ts, self.value, self.txn_props.txn_size,
@@ -1520,6 +1540,7 @@ impl<'a> PrewriteMutation<'a> {
                 &&& {
                     ||| (r is Ok && r.unwrap().0 > self.txn_props.start_ts.0 && r.unwrap().0 >= self.min_commit_ts.0
                         && r.unwrap().0 > self.txn_props.kind->Pessimistic_0.0
+                        && (lock_status is Pessimistic ==> r.unwrap().0 > lock_status->Pessimistic_0.0) // [fix T-4] above the converted lock's
                         && batch_lock(old(txn).modifies@, txn.modifies@, self.value).min_commit_ts == r.unwrap()
                         && lock_batch_ap(old(txn).modifies@, txn.modifies@, self.key.0@, self.lock_type.unwrap(),
                             self.txn_props.primary@, self.txn_props.start_ts, self.value, self.txn_props.txn_size, self.txn_props.txn_source,
@@ -1554,7 +1575,7 @@ impl<'a> PrewriteMutation<'a> {
 
         let for_update_ts_to_write = match (self.txn_props.for_update_ts(), lock_status) {
             (from_prewrite_req, LockStatus::Pessimistic(from_pessimistic_lock)) => {
-                std::cmp::max(from_prewrite_req, from_pessimistic_lock)
+                ts_max(from_prewrite_req, from_pessimistic_lock) // [port, fix T-4, T9-call] `std::cmp::max(..)` (the port's `cmp::max` is "one of the two")
             }
             (for_update_ts_from_req, _) => for_update_ts_from_req,
         };
@@ -1605,7 +1626,7 @@ impl<'a> PrewriteMutation<'a> {
                 &self.key,
                 &mut lock,
                 self.txn_props.start_ts,
-                self.txn_props.for_update_ts(),
+                for_update_ts_to_write, // [fix T-4] the original passes `self.txn_props.for_update_ts()`, the request's alone
                 self.txn_props.max_commit_ts(),
                 txn,
             );

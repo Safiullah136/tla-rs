@@ -2462,8 +2462,8 @@ pub proof fn lemma_view_ok_async_record(v: MvccView, kb: Seq<u8>, b: Seq<u8>, l:
 
 /// [T4d-3a] The certificate of an async conversion on `kb`: the transaction's own pessimistic lock overwritten by its
 /// async record `l` is `PrewritePessimisticAsync{t, k, min}`, the record's minimum — above the lock's `for_update_ts` (its
-/// conflict point; TiKV computes the minimum from the request's `for_update_ts`, so this is the client contract P-3,
-/// pessimistic.md §5.7), above the start and at least the transaction's floor (the pessimistic lock's minimum, the
+/// conflict point; [fix T-4] the prewrite step's, now that the minimum is computed from the converted lock's `for_update_ts`;
+/// before the fix the client contract P-3, pessimistic.md §5.7), above the start and at least the transaction's floor (the pessimistic lock's minimum, the
 /// Couple's) — and above every read the store served at a data key unless the transaction fell back.
 pub proof fn lemma_conversion_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>, l: Lock, b: Seq<u8>, fb: bool)
     requires
@@ -2473,7 +2473,7 @@ pub proof fn lemma_conversion_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj
         lock_of(b) == Some(l), lock_record_pess_async_ok(l),
         kid(kb) == cfg.c[l.ts.0 as int].primary ==> crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb,
         lock_floor(l) >= cfg.c[l.ts.0 as int].initial_floor,
-        lock_floor(l) > lock_at(v, kb).unwrap().for_update_ts.0, // P-3
+        lock_floor(l) > lock_at(v, kb).unwrap().for_update_ts.0, // [fix T-4] the step's (was P-3)
         no_protected_rb_from(v, kb, l.min_commit_ts.0 as int), // the manager's `max_ts` over the protected rollbacks
         is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
         cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)) ==>

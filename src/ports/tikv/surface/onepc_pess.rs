@@ -831,8 +831,8 @@ pub proof fn lemma_onepc_p_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Se
 // ---------------------------------------------------------------------------------------------------------------
 
 /// The premises the chain's facts are read under (`onepc_chain_pre`'s, for the pessimistic chain): the request's
-/// (`pp_premises`), the one-phase client contracts, P-3 at the snapshot (findings.md T-4), and the manager's fact over the
-/// protected rollbacks at each step's reported minimum (`pess_1pc_rb`).
+/// (`pp_premises`), the one-phase client contracts, and the manager's fact over the protected rollbacks at each step's reported
+/// minimum (`pess_1pc_rb`). [fix T-4] No P-3: the step's minimum is above the converted lock's `for_update_ts`.
 pub open spec fn onepc_p_chain_pre(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutation>, start_ts: TimeStamp, primary: Seq<u8>, ttl: u64,
     txn_size: u64, min_commit_ts: TimeStamp, txn_source: u64, fut: TimeStamp, fb: int, states: Seq<Seq<Modify>>,
     pends: Seq<Seq<(Key, Lock, bool)>>, outs: Seq<MvccResult<(TimeStamp, OldValue)>>) -> bool
@@ -842,8 +842,6 @@ pub open spec fn onepc_p_chain_pre(cfg: TCfg, i: int, v: MvccView, ms: Seq<Mutat
     &&& pp_premises(cfg, i, ms, start_ts, primary, ttl, min_commit_ts, fut)
     &&& view_ok(v)
     &&& onepc_muts_ok(ms) && prim_not_async(cfg, v, t) && cfg.one_pc.contains(t)
-    &&& forall|j: int| 0 <= j < ms.len() && lock_at(v, (#[trigger] ms[j]).spec_key().0@) is Some
-        && lock_at(v, ms[j].spec_key().0@).unwrap().ts == start_ts ==> lock_at(v, ms[j].spec_key().0@).unwrap().for_update_ts.0 <= fut.0
     &&& forall|j: int| 0 <= j < ms.len() && (#[trigger] outs[j]) is Ok ==> no_protected_rb_from(v, ms[j].spec_key().0@, outs[j].unwrap().0.0 as int)
 }
 
@@ -921,7 +919,6 @@ pub proof fn lemma_onepc_p_chain_to(cfg: TCfg, i: int, v: MvccView, ms: Seq<Muta
                 let l0 = lock_at(v, kb).unwrap();
                 assert(v.lock.dom().contains(kb));
                 assert(l0.ttl < crate::ports::tikv::surface::views::TTL_BOUND && l0.for_update_ts.0 >= l0.ts.0);
-                assert(l0.for_update_ts.0 <= fut.0); // P-3
                 assert(lock_floor(l) > l0.for_update_ts.0);
             } else {
                 assert(lock_at(v, kb) is None);

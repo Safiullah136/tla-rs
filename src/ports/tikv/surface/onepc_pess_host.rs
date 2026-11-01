@@ -30,7 +30,7 @@ use crate::ports::tikv::storage::txn::commands::prewrite::{Prewriter, Pessimisti
     permuted, muts, guards_of_1pc};
 use crate::ports::tikv::storage::txn::commands::prewrite::PrewriteKind;
 use crate::ports::tikv::surface::effects::{effect_ok, keys_carried, effect_cert, guards_fenced};
-use crate::ports::tikv::surface::ready::{cmd_stable, cmd_keys, pp_p3, pp_muts, noop_facts, lemma_pp_muts, mins_frame, async_prewrite, cmd_has_txn,
+use crate::ports::tikv::surface::ready::{cmd_stable, cmd_keys, pp_futs, pp_muts, noop_facts, lemma_pp_muts, mins_frame, async_prewrite, cmd_has_txn,
     log_frame, lemma_prims_kept, lemma_txn_kept_of};
 use crate::ports::tikv::surface::store::store_inv;
 use crate::ports::tikv::surface::compose_bridge::store_composed;
@@ -361,7 +361,7 @@ pub proof fn lemma_pp1_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, e
         effect_cert(cmd, v0, wr),
         onepc_prims_ok(cfg, replay(h)),
         cmd is PrewritePessimistic, cmd->PrewritePessimistic_0.try_one_pc, wr.to_be_write.modifies@.len() > 0,
-        guards_fenced(h, wr.lock_guards@), pp_p3(cmd->PrewritePessimistic_0, v0),
+        guards_fenced(h, wr.lock_guards@), pp_futs(cmd->PrewritePessimistic_0, v0), // [fix T-4] the bound at the snapshot (was P-3)
         pp1_premises(cmd->PrewritePessimistic_0, v0, wr),
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
@@ -434,15 +434,6 @@ pub proof fn lemma_pp1_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, e
     assert(muts_hosted(cfg, si, mts, tt));
     assert(mine(cfg, si, p));
     lemma_prim_not_async_of(cfg, si, vn, replay(h), tt);
-    // P-3 at the current view (the request's, through the permutation)
-    assert forall|j: int| 0 <= j < mts.len() && lock_at(vn, (#[trigger] mts[j]).spec_key().0@) is Some
-        && lock_at(vn, mts[j].spec_key().0@).unwrap().ts == ts implies lock_at(vn, mts[j].spec_key().0@).unwrap().for_update_ts.0 <= fut.0 by {
-        let i2 = perm[j];
-        assert(0 <= i2 < pw.mutations@.len() && ms[j] == pw.mutations@[i2]);
-        assert(pw.mutations@[i2] == (PessimisticMutation { mutation: cg.mutations@[i2].0, pessimistic_action: cg.mutations@[i2].1, expected_for_update_ts: None }));
-        assert(mts[j] == cg.mutations@[i2].0);
-        assert(key_same(v0, vn, mts[j].spec_key().0@));
-    }
     // the protected rollbacks: the premise at the snapshot, the keys' records as there
     assert forall|j: int| 0 <= j < mts.len() && (#[trigger] oP[j]) is Ok implies no_protected_rb_from(vn, mts[j].spec_key().0@, oP[j].unwrap().0.0 as int) by {
         let kb = mts[j].spec_key().0@;
