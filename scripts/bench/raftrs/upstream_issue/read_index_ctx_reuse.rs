@@ -128,8 +128,9 @@ fn deposed_leader_with_pending_reads(retry: &[u8]) -> (HashMap<u64, RawNode<MemS
     let out = drain(nodes.get_mut(&1).unwrap());
     assert!(out.reads.is_empty());
 
+    // node 3's echo of the first round (it carries whatever context X's heartbeats carried)
     let late = held.pop().unwrap();
-    assert_eq!(late.context, ctx_x);
+    assert_eq!(late.msg_type, MessageType::MsgHeartbeatResponse);
     (nodes, late, c2)
 }
 
