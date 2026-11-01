@@ -222,10 +222,9 @@ fn restart_after_applying_unpersisted_entries_aborts_first_advance() {
 
 </details>
 
-**Impact.** The restarted node panics deterministically. The only ways out are to understate `applied`, which
-re-applies entries (its documentation warns against that), or to edit the stored hard state. No state is
-corrupted. TiKV computes its own `advance_apply_to` index, so we know of no TiKV exposure; applications using the
-documented `ready` / `advance` loop are exposed.
+**Impact.** The restarted node panics deterministically. No state is corrupted. TiKV computes its own
+`advance_apply_to` index, so we know of no TiKV exposure; applications using the documented `ready` / `advance`
+loop are exposed.
 
 **Fix.** Make applying to the current applied index a no-op: `applied_to` could return early when
 `idx == self.applied`, or `advance` could skip `advance_apply_to` when nothing new was handed out. Until

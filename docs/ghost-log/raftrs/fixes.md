@@ -81,7 +81,10 @@ trigger notes.
 `MsgReadIndex` arm; upstream patch `scripts/bench/raftrs/upstream_issue/patches/f9-read-requests-queued-under-own-id.patch`).
 `ReadOnly` keeps a counter, `next_id` (per `ReadOnly`, so per leader term). `add_request` queues a request under the
 counter's eight little-endian bytes and returns them, and the heartbeats carry that id instead of the requester's
-context. A request whose context is already pending is merged into that request, as before, and its id is returned.
+context. A request whose context is already pending is merged into that request, as before, and its id is returned:
+an index of the pending contexts (`pending_ids`, context to id; `advance` removes the entries it pops) keeps that a
+hash lookup. A first version (c523680b) found the pending context by scanning the queue, O(pending) per request;
+the index replaced it after review (2026-11-01).
 An echo still confirms the request it names and every one queued before it. A late echo of an earlier round names an
 id that is no longer pending and confirms nothing, even when the requester reuses its context. This is a smaller
 change than etcd-io/raft#397 (per-follower acknowledged indices, confirmed by quorum index), which fixed the same
@@ -100,7 +103,9 @@ regenerated (`CReadReq.tag`).
 **Proof.** B31 is deleted: `read_ctx_fresh` is gone from `step_pre`, `valid_incoming`, `step_checked` and
 `RawNode::{read_index, step_checked}`. In its place, a leader names fewer than 2^64 reads in a term
 (`read_only.next_id < u64::MAX`: `step_pre`, checked by `valid_incoming`, a `requires` of `RawNode::read_index`).
-`ReadOnly::wf` states that every pending request is filed under `id_bytes(n)` for some `n < next_id`, and `role_inv`
+`ReadOnly::wf` states that every pending request is filed under `id_bytes(n)` for some `n < next_id`, and that
+`pending_ids` maps exactly the pending payloads to their ids (`ids_ok`, opaque, kept by `lemma_ids_ok_push`,
+`lemma_ids_ok_frame` and, for each of `advance`'s pops, `lemma_ids_ok_pop`); `role_inv`
 (`served_ids_ok`) that every answered context is `ctx_view(id_bytes(n))` for some `n < next_id`; `id_bytes` is
 injective (`lemma_id_bytes_injective`, by bit-vector reasoning), so the id `add_request` assigns is neither pending
 nor answered. The trusted base gains one line, `u64_le_bytes` (`n.to_le_bytes().to_vec()`, no vstd spec).
@@ -114,18 +119,29 @@ openraft functions have.
 Verified (Verus 0.2026.10.18, default rlimit): every module of `protocol::Raft`, `protocol::RaftOR`, `ports::raftrs`,
 `ports::openraft`, `generated::Raft` and `implementation::Raft`, and both compose bridges: 3382 verified, 0 errors, no
 auto-chosen trigger notes. Mako (`src/ports/mako/verify.sh`, which imports the Raft spec): 413 verified, 0 errors.
+With the index (only `ReadOnly` changes; no other case uses it): every `ports::raftrs` module plus
+`ports::raftrs_compose_bridge` and `protocol::Raft::ghost_log_compose`, 886 verified, 0 errors, no auto-chosen
+trigger notes. The index's clauses are stated through `indexed(i)` (the i-th payload is in the index), so that the
+quantifier over the queue has a trigger outside its nested `exists`.
 
 Upstream (`run_fix.sh` on `ad13f3d`): raft-rs's `cargo test --all` passes with the patch (271 tests; the patch updates
 `test_raft_frees_read_only_mem`, which read the request context off the heartbeat). The issue test's reused-context run
 answers no read at the deposed leader (`read states after the late echo: []`); without the patch it answers Y at
 index 1. The issue test no longer asserts which context the held echo carries (the setup assertion the fix changes).
 
-## 3. Upstream checks of the other fixes
+## 3. Upstream checks
 
-On `ad13f3d` with each patch (`run_fix.sh`, 2026-11-01): raft-rs's `cargo test --all` passes (271 tests) for F7, F8
-and F5/F6. With F7, `removed_node_campaign` stops at its assertion that node 1 became a candidate (it stays a follower).
-With F8, neither test of `unapplied_snapshot_campaign` panics. With F5/F6 (PR #584's source change), both tests of
-`removed_leader_aborts` stop at their assertion that the removed node stays leader (it steps down before either site).
+On `ad13f3d` with each patch (`run_fix.sh`, 2026-11-01, after review): raft-rs's `cargo test --all` passes (271
+tests) and the regression tests of `scripts/bench/raftrs/upstream_issue/fixed/` pass, which assert the fixed
+behaviour (the script fails when either does):
+- F7 (1 test): a removed node asked to campaign stays a follower, starts no election, and the leader is undisturbed.
+- F8 (2): the election timer and `campaign()` after a persisted, unapplied snapshot both start a campaign, no panic.
+- F5/F6 (2, PR #584's source change): the removed leader steps down, and the two paths that panicked (the next
+  commit's acknowledgements, persisting an entry accepted before the removal) run through on the follower.
+- F9 (4, with the index): a late echo answers no read at a deposed leader, with the context reused and with a fresh
+  one; at a live leader a reused context is answered again, and a context pending twice is answered once.
+On unpatched `ad13f3d` the seven tests of the faulty behaviour fail; F9's control and its two tests of preserved
+behaviour pass there too, as they should.
 
 ## 4. Gate
 

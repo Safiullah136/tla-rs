@@ -27,9 +27,9 @@ CASES = {
             ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$|store_hs_core_ok'),  # store_hs_core_ok: a gate clause's body (B42)
             ('obligations', r'persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted'),
             ('bindings', r'^wire_|comps?_recorded|reads_ok|read_witness|outs_ok|local_out|taken_read|read_outs|read_answer'),
-            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok'),  # the wf split around `promotable` is structural
+            ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok|^ids_ok$|^indexed$'),  # the wf split around `promotable` is structural; ids_ok, indexed: [fix F9] the pending-context index
             ('coupling', r'^inv|coupl|frozen|append_state|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor|served_ids_ok'),  # served_ids_ok: [fix F9]
-            ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$|same_as|^arrow_|is_perm|key_of|^id_bytes$'),  # id_bytes: [fix F9] a request id's bytes
+            ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$|same_as|^arrow_|is_perm|key_of|^id_bytes$|^tag_at$'),  # id_bytes, tag_at: [fix F9] a request id's bytes, a request's payload
         ],
         modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',
                  'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},

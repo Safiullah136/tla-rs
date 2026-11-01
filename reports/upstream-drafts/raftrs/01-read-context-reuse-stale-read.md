@@ -252,14 +252,15 @@ natural election timing and do not expect it to be common in production.
 id, and an echo confirms the request it names and every request queued before it, as now. A late echo of an
 earlier round names an id that is no longer pending, so it confirms nothing, even when the requester reuses its
 context. The `ReadState` still returns the requester's context, a request whose context is already pending is still
-merged into it, and only the leader changes (followers echo the context unchanged). etcd-io/raft#397 fixed the same
+merged into it (through an index of the pending contexts, so queueing stays a hash lookup), and only the leader
+changes (followers echo the context unchanged). etcd-io/raft#397 fixed the same
 bug with a larger change (per-follower acknowledged indices, confirmed by quorum index); porting it is the other
 option.
 
 **Formally verified fix.** We made this change in our Verus port. Before, the proof needed a precondition that a
 read context is never reused within a leader term. With the fix, Verus proves without it that the port refines our
 specification, whose reads are proved linearizable: a read is answered at an index no smaller than the commit index
-when it was requested. On master ad13f3d with the patch, raft-rs's own tests pass (`cargo test --all`, 271 tests;
+when it was requested. The proof assumes that the per-term request counter does not overflow. On master ad13f3d with the patch, raft-rs's own tests pass (`cargo test --all`, 271 tests;
 the patch updates one test that read the request context off the heartbeat), and the test above answers no read at
 the deposed leader:
 
@@ -272,19 +273,22 @@ read states after the late echo: []; cluster commit = 3
 ```diff
 --- a/src/read_only.rs
 +++ b/src/read_only.rs
-@@ -62,6 +62,8 @@
+@@ -62,6 +62,10 @@
      pub option: ReadOnlyOption,
      pub pending_read_index: HashMap<Vec<u8>, ReadIndexStatus>,
      pub read_index_queue: VecDeque<Vec<u8>>,
++    /// The ids of the pending requests, by request context.
++    pending_ids: HashMap<Vec<u8>, Vec<u8>>,
 +    /// The id the next read request is queued under.
 +    next_id: u64,
  }
  
  impl ReadOnly {
-@@ -70,28 +72,38 @@
+@@ -70,28 +74,38 @@
              option,
              pending_read_index: HashMap::default(),
              read_index_queue: VecDeque::new(),
++            pending_ids: HashMap::default(),
 +            next_id: 0,
          }
      }
@@ -308,17 +312,17 @@ read states after the late echo: []; cluster commit = 3
 -            let key: &[u8] = req.entries[0].data.as_ref();
 -            if self.pending_read_index.contains_key(key) {
 -                return;
-+    pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) -> Vec<u8> {
-+        let request_ctx: &[u8] = req.entries[0].data.as_ref();
-+        for id in &self.read_index_queue {
-+            if self.pending_read_index[id].req.entries[0].data.as_ref() == request_ctx {
-+                return id.clone();
-             }
+-            }
 -            key.to_vec()
 -        };
++    pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) -> Vec<u8> {
++        let request_ctx: &[u8] = req.entries[0].data.as_ref();
++        if let Some(id) = self.pending_ids.get(request_ctx) {
++            return id.clone();
 +        }
 +        let id = self.next_id.to_le_bytes().to_vec();
 +        self.next_id += 1;
++        self.pending_ids.insert(request_ctx.to_vec(), id.clone());
          let mut acks = HashSet::<u64>::default();
          acks.insert(self_id);
          let status = ReadIndexStatus { req, index, acks };
@@ -330,6 +334,14 @@ read states after the late echo: []; cluster commit = 3
      }
  
      /// Notifies the ReadOnly struct that the raft state machine received
+@@ -118,6 +132,7 @@
+             for _ in 0..=i {
+                 let rs = self.read_index_queue.pop_front().unwrap();
+                 let status = self.pending_read_index.remove(&rs).unwrap();
++                self.pending_ids.remove(status.req.entries[0].data.as_ref());
+                 rss.push(status);
+             }
+         }
 --- a/src/raft.rs
 +++ b/src/raft.rs
 @@ -2161,16 +2161,15 @@

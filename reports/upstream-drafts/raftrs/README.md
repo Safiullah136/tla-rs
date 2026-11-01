@@ -45,8 +45,10 @@ so.
 Drafts 01, 03, 04 and 05 carry a formally verified fix (2026-11-01): the same change is made in the Verus port,
 the gate row the finding needed is deleted, and the proof goes through without it (`docs/ghost-log/raftrs/fixes.md`).
 Each patch (`scripts/bench/raftrs/upstream_issue/patches/`) was applied to upstream `ad13f3d` with `run_fix.sh`:
-raft-rs's `cargo test --all` passes (271 tests), and the issue test no longer shows the faulty behaviour. 01's fix
-needed the specification's read to carry the requester's context as a separate tag (fixes.md, Finding 9). 05's patch
+raft-rs's `cargo test --all` passes (271 tests), and so do the regression tests of `upstream_issue/fixed/`, which
+assert the fixed behaviour and fail on unpatched `ad13f3d` (fixes.md §3). 01's fix needed the specification's read
+to carry the requester's context as a separate tag (fixes.md, Finding 9); its proof assumes the per-term request
+counter does not overflow, as 01 says. 05's patch
 is PR #584's source change. 02's TiKV-side fix is neither verified (TiKV is outside the verified code) nor tested,
 and 06's fix is untested.
 

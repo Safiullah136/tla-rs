@@ -36,10 +36,10 @@ Three other parts of TiKV matter:
 - While its lease is valid, a leader answers a forwarded `MsgReadIndex` directly, without a heartbeat round. An
   active leader keeps renewing its lease (`try_renew_leader_lease`); a hibernated one does not, so the first
   follower read after the region goes idle goes through raft-rs's queue.
-- The lease (9 s) is shorter than the election timeout (10 s), so a deposed leader's reads always go through
-  raft-rs's queue.
-- `apply_reads` renews the lease from a ready read's `propose_time`, so a read wrongly confirmed at a deposed
-  leader gives it a fresh lease.
+- With the default settings the lease (9 s) is shorter than the election timeout (10 s), so in this scenario a
+  deposed leader's reads go through raft-rs's queue.
+- `apply_reads` renews the lease from a ready read's `propose_time` unless the lease is suspect (a leader transfer
+  marks it so), so in this scenario a read wrongly confirmed at a deposed leader gives it a fresh lease.
 
 **Reproduction.** A module of TiKV's integration tests (`tests/integrations/raftstore/`, raftstore v1): three
 stores, 50 ms ticks, a 2 s election timeout, a 1.95 s lease, hibernation and `check_quorum` on.
