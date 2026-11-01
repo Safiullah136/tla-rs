@@ -2896,6 +2896,7 @@ pub struct Host<E: Engine, L: LockManager> {
     pub sched: TxnScheduler<E, L>,
     pub inflight: InFlights,
     pub snaps: Vec<E::Snap>,
+    pub outs: Ghost<Seq<crate::ports::tikv::surface::store::Reply>>, // [CS-3] the replies sent that the spec observes
 }
 
 impl<E: Engine, L: LockManager> Host<E, L> {
@@ -2941,6 +2942,8 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         // the live commands act for distinct transactions
         &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
             txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap())
+        // [CS-3] IOMatch's output half: every reply sent has its record in the history
+        &&& crate::ports::tikv::surface::store::io_out(self.e.log(), self.outs@)
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
@@ -2953,7 +2956,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let toks = e1.fresh_tokens();
         let latches = Latches::new(latch_size, toks);
         let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
-        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new() };
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Ghost(Seq::empty()) };
         proof {
             h.sched.lemma_new_inv();
             assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
@@ -3221,7 +3224,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
     /// the executing contexts kept, the engine untouched: the invariant holds again.
     proof fn lemma_gone_live(h0: Self, h1: Self, cid: u64)
         requires
-            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps,
+            h0.host_inv(), h1.e == h0.e, h1.inflight == h0.inflight, h1.snaps == h0.snaps, h1.outs == h0.outs, // [CS-3]
             h1.sched.inner.sched_inv(), h1.sched.inner.latches.tok_id == h0.sched.inner.latches.tok_id,
             h1.sched.inner.id_alloc == h0.sched.inner.id_alloc,
             !h1.sched.inner.slotted(cid), !h0.executing(cid),
@@ -3267,6 +3270,11 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let InFlight { cid, tracker, tag, metadata, cmd, v: Ghost(v0) } = f;
         let ghost fg = h0.inflight.entries@[idx as int];
         let ghost cmdg = cmd;
+        // [CS-3] a commit's status reply: its transaction, when the request names keys
+        let obs: Option<u64> = match &cmd {
+            Command::Commit(c) => if c.keys.len() > 0 { Some(c.lock_ts.into_inner()) } else { None },
+            _ => None,
+        };
         let ghost cfg = self.e.cfg();
         let ghost si = self.e.id(); // [MS-2]
         let ghost h = self.e.log();
@@ -3328,6 +3336,36 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_hook(&mut self.e, cid, batch, Ghost(log1), Ghost(sch1));
+                proof { crate::ports::tikv::surface::store::lemma_io_out_extends(h, log1, self.outs@); }
+                // [CS-3] the commit's status reply, before the reply leaves (`on_write_finished`): at the transaction's
+                // primary's store the `ObserveStatus` record joins the history and the reply the replies sent, matched;
+                // the other live commands stay ready (the authority only grows, `lemma_ready_observe`)
+                if let Some(tu) = obs {
+                    let ghost t = tu as int;
+                    let ghost cg = cmdg->Commit_0;
+                    let ghost v1 = self.e.view();
+                    let ghost outs1 = self.outs@;
+                    proof {
+                        assert(crate::ports::tikv::surface::ready::commit_static(cfg, si, cg));
+                        assert(crate::ports::tikv::surface::drivers::commit_evidence(cfg, si, h, env0, oth, cg));
+                    }
+                    self.e.observe(Ghost(t));
+                    let ghost log2 = self.e.log();
+                    let ghost r = crate::ports::tikv::surface::store::Reply::Status { txn: t, cts: cg.commit_ts.0 as int, at: log2.len() as int };
+                    let ghost primary_here = crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == si;
+                    proof {
+                        if primary_here {
+                            crate::ports::tikv::surface::replies::lemma_commit_observe(cfg, si, log1, env0, oth, sch1, v1, t, cg.commit_ts.0 as int);
+                            crate::ports::tikv::surface::store::lemma_io_out_extends(log1, log2, outs1);
+                            crate::ports::tikv::surface::store::lemma_io_out_push(log2, outs1, r);
+                            assert forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some implies
+                                cmd_ready(cfg, si, log2, env0, oth, h0.live(c2).unwrap()) && cmd_ticketed(env0, h0.live(c2).unwrap()) by {
+                                crate::ports::tikv::surface::replies::lemma_ready_observe(cfg, si, log1, log2, env0, oth, h0.live(c2).unwrap());
+                            }
+                        }
+                    }
+                    self.outs = Ghost(if primary_here { outs1.push(r) } else { outs1 });
+                }
                 let ghost s1 = self.sched.inner;
                 let details = SchedulerDetails::new(tracker);
                 proof {
@@ -3359,6 +3397,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
             forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.id(), h1.e.log(), h1.e.env(), h1.e.others(), h0.live(c2).unwrap())
                 && cmd_ticketed(h1.e.env(), h0.live(c2).unwrap()), // [T3b-4 step 2b]
+            crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@), // [CS-3]
         ensures h1.host_inv(),
     {
         lemma_slots_num();
@@ -3408,6 +3447,18 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             if h1.executing(cid) { let i = h1.inflight_idx(cid); let i0 = if i < idx { i } else { i + 1 }; assert(h0.inflight.entries@[i0].cid != h0.inflight.entries@[idx].cid); }
             if s1.pooled(cid) { assert(s1.slotted(cid)); }
         }
+        // the live commands: ready at the new history, for distinct transactions
+        assert forall|c: u64| (#[trigger] h1.live(c)) is Some implies cmd_ready(h1.e.cfg(), h1.e.id(), h1.e.log(), h1.e.env(), h1.e.others(), h1.live(c).unwrap())
+            && cmd_ticketed(h1.e.env(), h1.live(c).unwrap()) by {
+            assert(c != cid);
+            assert(h1.live(c) == h0.live(c));
+        }
+        assert forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] h1.live(c1)) is Some && (#[trigger] h1.live(c2)) is Some implies
+            txns_disjoint(h1.live(c1).unwrap(), h1.live(c2).unwrap()) by {
+            assert(c1 != cid && c2 != cid);
+            assert(h1.live(c1) == h0.live(c1) && h1.live(c2) == h0.live(c2));
+        }
+        assert(crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@)); // [CS-3]
     }
 
     /// The deadline event of a command fires: its callback is taken and answered (if not owned already).

@@ -2736,3 +2736,17 @@ under the engine's lock after the write; at the primary's store the store value 
 status reply joins the replies sent (`ghost_store_reply`). Verification: the 78 modules 739/0 + 507/0, no trigger notes;
 harness PASS 636; the audit index regenerated (`store_facts_g`, `prim_lock_live` join the coupling category); manifest 328.
 Next: the sequential host (`Host`).
+
+### 4.129 [CS-3d] The commit's status reply in the sequential host; CS-3 complete (2026-11-01)
+
+Port code unchanged. `surface/effects.rs`: `run_effect` gains the commit-reply postcondition (a commit naming keys at its
+transaction's primary's store: committed there at the request's timestamp, `lemma_commit_reply`). `surface/replies.rs`:
+`lemma_ready_observe` (a live command's readiness survives the `ObserveStatus` of a committed transaction — the projection
+gains a commit authority and nothing else; `lemma_stable_decide` for the evidence, the freshness fields unchanged);
+`lemma_commit_observe` states the exact frame (the replay after it is the one before, but for `commit_auth`). `Host`: a ghost
+field `outs` (the replies sent), `host_inv` gains `io_out(e.log(), outs)`; `Host::effect` keeps it across the write
+(`lemma_io_out_extends`) and, for a commit naming keys, calls `observe` before the reply leaves (`on_write_finished`): at the
+primary's store the status reply joins `outs` and the other live commands stay ready (`lemma_ready_observe`);
+`lemma_effect_done` takes the clause, `lemma_gone_live` the field's frame. Harness: the sequential host's four commits now
+append `ObserveStatus` (four `observe` lines; trace 640, the rest unchanged, the same on four runs). Verification: scheduler +
+effects + replies 124/0; the 78 modules 739/0 + 508/0, no trigger notes; the audit index unchanged (929 items); manifest 328.

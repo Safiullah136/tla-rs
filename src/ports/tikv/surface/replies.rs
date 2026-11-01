@@ -29,6 +29,8 @@ use crate::ports::tikv::surface::couple::decided_at;
 use crate::ports::tikv::surface::store::{Reply, reply_matched};
 use crate::ports::tikv::surface::segments::{extends, lemma_action_seg_extends};
 use crate::ports::tikv::surface::onepc::onepc_prims_ok;
+use crate::protocol::TiKV::ghost_log::Proj;
+use crate::ports::tikv::surface::ready::cmd_ready;
 
 verus! {
 
@@ -164,6 +166,7 @@ pub proof fn lemma_commit_observe(cfg: TCfg, si: int, log1: Seq<Entry>, env: Seq
         &&& forall|u: int, c2: int| #[trigger] authorized(log1, u, c2) ==> authorized(log2, u, c2)
         &&& forall|u: int, c2: int| #[trigger] decided_at(replay(log1), u, c2) ==> decided_at(replay(log2), u, c2)
         &&& replay(log2).fence == replay(log1).fence && replay(log2).mins == replay(log1).mins && replay(log2).locks == replay(log1).locks
+        &&& replay(log2) == (Proj { commit_auth: replay(log2).commit_auth, ..replay(log1) })
         &&& reply_matched(log2, Reply::Status { txn: t, cts, at: log2.len() as int })
     }),
 {
@@ -187,6 +190,37 @@ pub proof fn lemma_commit_observe(cfg: TCfg, si: int, log1: Seq<Entry>, env: Seq
     assert(log2[log2.len() - 1] == Entry::Close(label));
     assert(log2.take(log2.len() as int) =~= log2);
     assert(authorized(log2, t, cts));
+}
+
+/// [CS-3] A live command's readiness in the sequential host survives the `ObserveStatus` of a committed transaction: the
+/// projection gains a commit authority and nothing else, and readiness reads the authority positively (the evidence of a
+/// secondary's commit).
+pub proof fn lemma_ready_observe(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, x: Command)
+    requires
+        cmd_ready(cfg, si, log0, env, others, x),
+        replay(log1) == (Proj { commit_auth: replay(log1).commit_auth, ..replay(log0) }),
+        forall|t: int, c: int| #[trigger] authorized(log0, t, c) ==> authorized(log1, t, c),
+    ensures cmd_ready(cfg, si, log1, env, others, x),
+{
+    let s0 = replay(log0);
+    let s1 = replay(log1);
+    assert(s1.installed == s0.installed && s1.rollback == s0.rollback && s1.fence == s0.fence && s1.locks == s0.locks
+        && s1.mins == s0.mins && s1.commits == s0.commits && s1.aborted == s0.aborted && s1.abort_auth == s0.abort_auth
+        && s1.decided == s0.decided && s1.pess == s0.pess && s1.cp == s0.cp && s1.lock_min == s0.lock_min);
+    // the evidence: `lemma_stable_decide`'s frame (the authority only grows)
+    crate::ports::tikv::surface::ready::lemma_stable_of_ready(cfg, si, log0, env, others, x);
+    assert forall|t: int, c: int| #[trigger] decided_at(s0, t, c) implies decided_at(s1, t, c) by {}
+    crate::ports::tikv::storage::txn::sched_store::lemma_stable_decide(cfg, si, log0, log1, env, others, x);
+    // the freshness: the fields it reads are the history's before
+    match x {
+        Command::Commit(c) => {
+            assert forall|j: int| 0 <= j < c.keys@.len() implies
+                crate::ports::tikv::surface::couple::fresh_at(s1, kid((#[trigger] c.keys@[j]).0@), c.commit_ts.0 as int) by {
+                assert(crate::ports::tikv::surface::couple::fresh_at(s0, kid(c.keys@[j].0@), c.commit_ts.0 as int));
+            }
+        },
+        _ => {},
+    }
 }
 
 } // verus!

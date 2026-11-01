@@ -1325,6 +1325,12 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
         // [T4c-H3j] an acquire's P-1 at the current history (`Host`'s readiness: no code check gives it, findings T-3)
         cmd is AcquirePessimisticLock ==> cmd_ready(cfg, e.id(), h, env, others, cmd),
     ensures r is Ok ==> effect_ok(cfg, e.id(), h, vn, env, others, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
+        // [CS-3] a commit naming keys at its transaction's primary's store: committed there at the request's timestamp
+        // (what its status reply says, `replies::lemma_commit_reply`)
+        r is Ok && cmd is Commit && cmd->Commit_0.keys@.len() > 0
+            && crate::protocol::TiKV::ghost_log::primary_home(cfg, cmd->Commit_0.lock_ts.0 as int) == e.id() ==>
+            replay(r.unwrap().1@).commits.dom().contains(cmd->Commit_0.lock_ts.0 as int)
+            && replay(r.unwrap().1@).commits[cmd->Commit_0.lock_ts.0 as int] == cmd->Commit_0.commit_ts.0 as int,
 {
     let ghost si = e.id(); // [MS-2] the engine's store index
     let ghost si = e.id();
@@ -1362,6 +1368,10 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
                 let p = lemma_effect_certify(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr);
                 log1 = p.0;
                 sch1 = p.1;
+                if cmdg is Commit && cmdg->Commit_0.keys@.len() > 0
+                    && crate::protocol::TiKV::ghost_log::primary_home(cfg, cmdg->Commit_0.lock_ts.0 as int) == si {
+                    crate::ports::tikv::surface::replies::lemma_commit_reply(cfg, si, h, vn, env, others, sch, dom, cmdg->Commit_0, v0, wr, log1, sch1); // [CS-3]
+                }
             }
             Ok((wr, Ghost(log1), Ghost(sch1)))
         }

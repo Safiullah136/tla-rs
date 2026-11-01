@@ -1420,7 +1420,7 @@ The framework's contract (Reflex §4.2–4.3: `StateMatch`, `IOMatch`, `LogRefin
 | `StateMatch` | `state_match(cfg, i, log, v) = view_ok(v) && couple(cfg, i, v, replay(log))`: the applied MVCC view (lock, write and default column families) is well formed and represents the replay of the store's history, clause by clause (`couple`, §2) | `surface/store.rs` |
 | `LogRefines` | `log_refines(cfg, i, log) = log_inv(cfg, i, log) && fully_closed(log)`: every segment of the store's history is closed and certified; across stores, `store_composed` and `theorem_run` (the run is a behaviour of the spec) | `surface/store.rs`, `surface/compose_bridge.rs` |
 | `IOMatch`, input | `io_in(cfg, si, log, env, others, cmd)`: a request's claims are records of the run (the transaction begun, its commit ticket, the primary's reply or decision for a secondary's commit or a resolver's rollback); `lemma_io_in_of_stable`: every admitted request has them | `surface/ready.rs` |
-| `IOMatch`, output | `read_out(v, key, ts, r)`: a read's value is the newest version's at or below `ts`, the one whose writer the read's `ReadKey` record names (appended at the same view); `status_out(cfg, log0, log1, t)`: the primary's commit status the client learns is an `ObserveStatus` record | `surface/store.rs` |
+| `IOMatch`, output | `io_out(log, outs)` over the replies a host sent (`Reply`: a commit's status, a read's value), each with its record (`reply_matched`): a status reply's `ObserveStatus` segment with the commit it reports authorized there, a read reply's `ReadKey` segment (its value `read_out`'s at that view). [CS-3] Both hosts keep it on their reply path: `CHost` in its fine invariant (`SchedGhost::outs`), `Host` in `host_inv` (`Host::outs`); a commit naming keys appends `ObserveStatus` under the engine's lock before its reply leaves, and its success means the commit at the request's timestamp (`replies::lemma_commit_reply`) | `surface/store.rs`, `surface/replies.rs`, `storage/txn/scheduler.rs` |
 | auxiliary invariants | `store_facts(cfg, i, replay(log))`: the facts the certificates read of the replayed state | `surface/couple.rs` |
 
 `store_inv(cfg, i, log, v) = log_refines && state_match && store_facts` is the code-step contract: every effect keeps it
@@ -1429,4 +1429,7 @@ fully closed — a command's segments are appended, closed, at its effect — so
 And TiKV's RPC layer is outside the port: a request arrives as a `Command`, so the input half reads the request's claims
 against the run's logs, and the output half names the two replies the spec observes (a read's value, the primary's
 commit status); the replies a client reads nothing from (`Res`, the per-key results) need no record. [CS-3] ties the
-output half to the hosts' actual reply path.
+output half to the hosts' actual reply path; the obligation it met — a commit's success at the primary means the commit —
+needed the store to keep `prim_lock_live` (TiKV's commit removes the transaction's own pessimistic lock and replies
+success: findings.md T-3, the second variant). The reply still leaves through the scheduler's callback (`execute`, a host
+call outside the verified region): what is verified is that the reply it carries (`wr.pr`, the certificate's) has its record.
