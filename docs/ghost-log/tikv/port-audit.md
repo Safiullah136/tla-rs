@@ -2688,3 +2688,15 @@ unlocked with no record, the three live ones kept. The trace 636 lines (the firs
 Verification: `commands::check_txn_status` + `abort` + `compose_bridge` + `ready` 175/0; `effects` + `drivers` +
 `scheduler` 157/0; the 77 TiKV modules 738/0 + 501/0, no trigger notes; the audit index unchanged (923 items); the
 trusted manifest 328.
+
+### 4.126 [CS-1, CS-2] The paper's three predicates named in the code (2026-11-01)
+
+Port code unchanged; no proof body changed. [CS-1] `surface/store.rs`: `log_refines` (`log_inv && fully_closed`) and
+`state_match` (`view_ok && couple`); `store_inv` restated as `log_refines && state_match && store_facts` (the 77 modules
+738/0 + 501/0 with this alone: the extra definition layer costs no proof). [CS-2] IOMatch: `ready.rs` `io_in` (a
+request's evidence, per kind) with `lemma_io_in_of_stable`; `store.rs` `read_out` (a read's value against its `ReadKey`
+record's view) and `status_out` (the `ObserveStatus` record); the read contracts (`drive_read`, `drive_read_after_effect`,
+`CHost::read_get`) and `Engine::observe`'s postcondition restated with them. coupling.md §4.38 maps the paper's names to
+the code. Verification: the 77 modules 738/0 + 502/0 (`lemma_io_in_of_stable` the one added), no trigger notes; the
+audit index regenerated (923 -> 927 items: `state_match`, `log_refines`, `read_out`, `status_out` join; the read drivers'
+and `Engine::observe`'s rows name them); manifest 328.

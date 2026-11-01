@@ -30,12 +30,25 @@ use crate::protocol::TiKV::model::Read; // [T3b-6]
 
 verus! {
 
-/// The store's invariant: its history is certified and its applied view represents the history's replay, with the
-/// facts the certificates read (`store_facts`).
+/// [CS-1] The paper's `LogRefines` (§4.2, "log legality") for a store: every segment of its history is closed and
+/// certified, so the history replays as a legal sequence of the node's spec actions. TiKV's histories are always fully
+/// closed (segments are appended at the effect, closed), so a code step and a closing proof coincide here.
+pub open spec fn log_refines(cfg: TCfg, i: int, log: Seq<Entry>) -> bool {
+    log_inv(cfg, i, log) && fully_closed(log)
+}
+
+/// [CS-1] The paper's `StateMatch` (§4.2, "state correspondence") for a store: the applied MVCC view is well formed and
+/// represents the replay of the history (the Couple, `couple.rs`, a relation clause by clause: a lock record for each
+/// locked key, an installed record for each installed one, a rollback record for each rollback or fence).
+pub open spec fn state_match(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> bool {
+    view_ok(v) && couple(cfg, i, v, replay(log))
+}
+
+/// The store's invariant: [CS-1] `LogRefines` and `StateMatch`, with the facts the certificates read of the replayed
+/// state (`store_facts`: the paper's auxiliary invariants). The paper's `IOMatch` is `io_in` / `io_out` (`ready.rs`).
 pub open spec fn store_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView) -> bool {
-    &&& log_inv(cfg, i, log) && fully_closed(log)
-    &&& view_ok(v)
-    &&& couple(cfg, i, v, replay(log))
+    &&& log_refines(cfg, i, log)
+    &&& state_match(cfg, i, log, v)
     &&& store_facts(cfg, i, replay(log))
 }
 
@@ -61,6 +74,20 @@ pub proof fn lemma_lets_through_unbypassed(lock: Lock, key: Key, ts: TimeStamp, 
 pub open spec fn read_admitted(v: MvccView, key: Key, ts: TimeStamp) -> bool {
     &&& (lock_at(v, key.0@) is Some ==> lets_through_unbypassed(lock_at(v, key.0@).unwrap(), key, ts))
     &&& ((exists|c: int| #[trigger] is_newest_data(v, key.0@, ts.0 as int, c)) || no_data_below(v, key.0@, ts.0 as int))
+}
+
+/// [CS-2] The paper's IOMatch, the output half, for a point read's reply: the view admits the read and the value
+/// replied is the newest data version's at or below `ts` (or none) — the version whose writer the read's `ReadKey`
+/// record names (`read_of`'s `newest_writer`), which the store appends at the read's snapshot (`read_snapshot`,
+/// `read_log`). The replies a client reads nothing from (`Res`, the per-key results) need no record.
+pub open spec fn read_out(v: MvccView, key: Key, ts: TimeStamp, r: Option<crate::ports::tikv::txn_types::Value>) -> bool {
+    read_admitted(v, key, ts) && crate::ports::tikv::storage::mvcc::reader::read_value_ok(v, key.0@, ts.0 as int, false, r)
+}
+
+/// [CS-2] The paper's IOMatch, the output half, for the primary's commit status the client learns: the history gained
+/// the `ObserveStatus` record (the reply that makes the commit observable to the secondaries' resolvers).
+pub open spec fn status_out(cfg: TCfg, log0: Seq<Entry>, log1: Seq<Entry>, t: int) -> bool {
+    log1 == action_seg(cfg, log0, observe_label(t))
 }
 
 /// The log after a read's snapshot: the read's segment when the view admits it, else nothing (the read fails
@@ -229,7 +256,7 @@ pub trait Engine: Sized + Send + 'static {
             crate::protocol::TiKV::compose::tx_known(old(self).cfg(), t@), crate::protocol::TiKV::ghost_log::primary_home(old(self).cfg(), t@) == old(self).id(),
             begun(old(self).env(), t@),
         ensures
-            self.log() == action_seg(old(self).cfg(), old(self).log(), observe_label(t@)), self.sched() == old(self).sched().push(0),
+            status_out(old(self).cfg(), old(self).log(), self.log(), t@), self.sched() == old(self).sched().push(0), // [CS-2] IOMatch's output half
             self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
             self.toks_id() == old(self).toks_id();
 

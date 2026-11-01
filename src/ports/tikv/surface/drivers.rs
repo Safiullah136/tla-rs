@@ -587,7 +587,7 @@ pub fn drive_read_after_effect<E: Engine, L: LockManager>(e: &mut E, b: Commit, 
         snapshotted(old(e).env(), ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
-        r is Ok ==> read_admitted(e.view(), key, ts) && read_value_ok(e.view(), key.0@, ts.0 as int, false, r.unwrap()),
+        r is Ok ==> crate::ports::tikv::surface::store::read_out(e.view(), key, ts, r.unwrap()), // [CS-2] IOMatch's output half
 {
     let ghost cfg = e.cfg();
     let ghost si = e.id();
@@ -667,7 +667,7 @@ pub fn drive_read<E: Engine>(e: &mut E, cm: &ConcurrencyManager, key: Key, ts: T
         snapshotted(old(e).env(), ts.0 as int),
     ensures
         run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
-        r is Ok ==> read_admitted(old(e).view(), key, ts) && read_value_ok(old(e).view(), key.0@, ts.0 as int, false, r.unwrap()),
+        r is Ok ==> crate::ports::tikv::surface::store::read_out(old(e).view(), key, ts, r.unwrap()), // [CS-2] IOMatch's output half
 {
     let ghost cfg = e.cfg();
     let ghost si = e.id();

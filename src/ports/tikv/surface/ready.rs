@@ -838,6 +838,50 @@ pub open spec fn cmd_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
     }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// [CS-2] The paper's IOMatch (§4.2, "network correspondence"), the input half
+// ---------------------------------------------------------------------------------------------------
+
+/// [CS-2] IOMatch, the input half: a request's claims are records of the run. TiKV's RPC layer is outside the port: a
+/// request arrives as a `Command` value, and the paper's "every `Recv` has its message" becomes "every request the host
+/// executes has its evidence in the run's logs" — the client's and the TSO's actions in the environment node's log
+/// (the transaction begun, its commit ticket, its cancellation), the primary's reply or decision in its store's log for
+/// a secondary's commit or a resolver's rollback. The pessimistic rollback and the heartbeat carry none (they read the
+/// store's own fields). The output half is `store::read_out` / `store::status_out`.
+pub open spec fn io_in(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command) -> bool {
+    match cmd {
+        Command::Commit(c) => commit_evidence(cfg, si, log, env, others, c),
+        Command::Cleanup(c) => abort_evidence(cfg, si, log, env, others, c),
+        Command::Rollback(c) => abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
+        Command::CheckSecondaryLocks(c) => begun(env, c.start_ts.0 as int),
+        Command::AcquirePessimisticLock(c) => begun(env, c.start_ts.0 as int),
+        Command::CheckTxnStatus(c) => begun(env, c.lock_ts.0 as int),
+        Command::ResolveLockLite(c) => {
+            let t = c.start_ts.0 as int;
+            let cts = c.commit_ts.0 as int;
+            if c.commit_ts.0 != 0 {
+                &&& begun(env, t) && commit_evidence_at(cfg, si, log, env, others, t, cts)
+                &&& forall|j: int| 0 <= j < c.resolve_keys@.len() && kid((#[trigger] c.resolve_keys@[j]).0@) != cfg.c[t].primary ==>
+                    prim_authorized(cfg, si, log, env, others, t, cts)
+            } else {
+                resolver_abort_evidence_keys(cfg, si, log, env, others, c.resolve_keys@, t)
+            }
+        },
+        Command::ResolveLock(c) => resolve_evidence(cfg, si, log, env, others, c.key_locks@, c.txn_status@, c.key_locks@.len() as int),
+        Command::Prewrite(c) => begun(env, c.start_ts.0 as int),
+        Command::PrewritePessimistic(c) => begun(env, c.start_ts.0 as int),
+        _ => true,
+    }
+}
+
+/// [CS-2] Every request a host admits has its input records: `io_in` from the stable part of its readiness (what a
+/// command carries from its arrival to its effect in both hosts).
+pub proof fn lemma_io_in_of_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command)
+    requires cmd_stable(cfg, si, log, env, others, cmd),
+    ensures io_in(cfg, si, log, env, others, cmd),
+{
+}
+
 /// [T4c-H3k] The mutations of a pessimistic prewrite request.
 pub open spec fn pp_muts(c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic) -> Seq<Mutation> {
     Seq::new(c.mutations@.len(), |j: int| c.mutations@[j].0)

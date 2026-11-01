@@ -5282,8 +5282,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// `KeyIsLocked` when the record in CF_LOCK blocks the read (`PointGetter::get`).
     pub(crate) fn read_get(snap: E::Snap, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp) -> (r: crate::ports::tikv::storage::txn::Result<Option<crate::ports::tikv::txn_types::Value>>)
         requires crate::ports::tikv::surface::views::view_ok(snap.mvcc_view()), crate::ports::tikv::surface::codec::is_encoded(key.0@), ts.0 < 0xffff_ffff_ffff_ffffu64, // `u64::MAX` (this module's `u64` is the legacy module: the literal)
-        ensures r is Ok ==> crate::ports::tikv::surface::store::read_admitted(snap.mvcc_view(), *key, ts)
-            && crate::ports::tikv::storage::mvcc::reader::read_value_ok(snap.mvcc_view(), key.0@, ts.0 as int, false, r.unwrap()),
+        ensures r is Ok ==> crate::ports::tikv::surface::store::read_out(snap.mvcc_view(), *key, ts, r.unwrap()), // [CS-2] IOMatch's output half
     {
         let ghost v0 = snap.mvcc_view();
         let builder = crate::ports::tikv::storage::mvcc::reader::PointGetterBuilder::new(snap, ts);
