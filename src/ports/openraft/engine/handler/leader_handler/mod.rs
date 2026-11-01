@@ -97,6 +97,7 @@ impl<'x> LeaderHandler<'x>
             state.accept_vote_ok(leader.committed_vote),
             state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,
             <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) as int + payloads.len() as int <= u64::MAX as int,   // [K row] the appended batch fits below u64::MAX
+            state.probe_ok(),   // [contract audit, B row 15] (`initiate_replication`)
             // [O8-3d] a membership payload comes after `ensure_committed`: the effective membership is the committed one (the parent is known committed)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*state.membership_state.effective).log_id == (*state.membership_state.committed).log_id,
             crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(*state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])), 
@@ -138,6 +139,10 @@ impl<'x> LeaderHandler<'x>
         let log_ids = leader.assign_log_ids(payloads.len())?;
 
         state.extend_log_ids_from_same_leader(log_ids.clone());
+        proof {   // [contract audit, B row 15] the batch is at this leader's id, at least the log's last leader (`log_below_vote`)
+            reveal(RaftState::wf);
+            RaftState::lemma_probe_ok_append(*old(state), *state, crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: log_ids.last });
+        }
 
         let mut membership_entry: Option<(crate::ports::openraft::type_config::alias::LogIdOf, crate::ports::openraft::Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>)> = None;   // [O8-3d, T3] the type, named for the loop invariant
         let mut entries: BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry> = Vec::new();

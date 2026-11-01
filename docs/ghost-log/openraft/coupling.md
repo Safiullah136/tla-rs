@@ -1076,7 +1076,7 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
     term, `ack_msg`) when the updater moved the voter's matching and the spec's `match_index` for it is lower; an
     acknowledgement the spec already counts is a stutter (so V2 needs no uniqueness of the progress ids). The updater
     is a returned `&mut` handle, so what it does is S row 34 (it keeps the id and moves matching up to `log_id`, or
-    leaves it); B row 16 at this site now follows from it, and `update_at`'s precondition is proved
+    leaves it; proved since 2026-10-31 through `final` specs on the handle); B row 16 at this site now follows from it, and `update_at`'s precondition is proved
     (`lemma_inv_with_update`). `update_at` now states that the voters are the old ones reordered (`members_of`) and
     that a new accepted value is a voter's (`qa_of_voter`); `lemma_after_ack` restores the invariant.
   - `try_commit_quorum_accepted` records `LAdvanceCommitIndex` when the local committed id moves
@@ -1450,7 +1450,7 @@ requires it. O4 ends with none.
 | boundary row 30 | static voters: the effective membership has a configuration that is the universe (narrowed by O4-Q from "the tally is a quorum of the voters"; moved by O4-3 to the copy's source and carried by `static_ok`) | `new_candidate`; discharged by the membership coupling (the effective membership under the static gate is the universe's single config) |
 | ~~boundary row 33~~ | ~~static voters: a client batch holds no membership entry (the gate; `change_membership` and `append_membership` are outside it)~~ | `leader_append_entries`; lifted at O8-3d part 3 (§2.13): the batch's membership entry is recorded as `LProposeConfChange` |
 | trusted std spec | `Arc::clone` returns a handle to the same value (Verus views an `Arc<T>` as its `T`) | `shims/verus_glue.rs` |
-| S row 34 | the progress updater (a returned `&mut` handle Verus cannot follow) keeps the entry's id and moves its matching up to the acknowledged id, or leaves it | `update_matching`; meant to be removed by a T3 rewrite of the updater into a method on the entry, but the call at `replication_handler/mod.rs:302` is still trusted (2026-10-31) |
+| S row 34 | the progress updater (a returned `&mut` handle Verus cannot follow) keeps the entry's id and moves its matching up to the acknowledged id, or leaves it | `update_matching`; meant to be removed by a T3 rewrite of the updater into a method on the entry, but the call at `replication_handler/mod.rs:302` is still trusted (2026-10-31) **Proved** (2026-10-31, contract audit): the updater is specified with Verus's prophecy operator `final`, so no rewrite is needed (with B rows 11 and 16) |
 | K row 34 | a replication progress comes from another node of the universe; a success names a log id this leader sent (the target answered the AppendEntries carrying it, at the leader's term) | carrier `ReplicationProgress` dispatch, `update_progress` |
 | K row 35 | a flushed log io of this leader names a log id of its log | carrier `handle_local_io`, `update_local_progress` |
 | trusted std spec | `binary_search_by_index` (std's `binary_search_by` on the keys' indices): on a strictly ascending list, `Ok` at the index found, `Err` at the insertion point | `shims/verus_glue.rs`; `LogIdList::{ref_at, truncate, purge}` |

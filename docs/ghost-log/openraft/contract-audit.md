@@ -389,9 +389,27 @@ The chain:
 
 Whole crate 7,213 verified, 0 errors, 0 trigger notes (verus-1018).
 
+**Rows 11, 14, 15 and 16: proved.** Rows 11 and 16 (and S row 34) were trusted because the progress updater is a
+returned `&mut` handle: the verifier lost what it wrote. Verus's prophecy operator `final` now specifies the handle
+(`new_updater`, `Updater::new`, `update_matching`, `update_conflicting`), so the caller sees the entry's id, matching
+and search window after the update.
+
+- **Row 14** (`searching_end` at most one past the log's last index, upstream's `next_send` debug check) is a new
+  clause of `Leader::wf`, `ends_ok`. A fresh entry starts there; an acknowledgement moves the window to one past an
+  id of the log (`lid_in`); a conflict only lowers it; the vector's reorderings keep the entries.
+- **Row 15** (the probe range is non-empty) needs row 14 and two more facts, together `RaftState::probe_ok`:
+  nothing is purged past the scheduled target (upstream's `validate` check `last_purged_log_id <= purge_upto`),
+  and the log's leaders do not decrease. The invariant gives `probe_ok` (`snap_in`, `log_mono`, `log_ids_agree`);
+  a leader's append keeps it; the become-leader chain and the write path pass it down to `next_send`.
+
+S row 34 (the updater at the acknowledgement site) is proved the same way. One large lemma,
+`lemma_append_coupled`, ran out of resources once `Leader::wf` had the new clause; its final invariant check is now
+split into three `assert ... by {}` queries (no rlimit change). Whole crate 7,217 verified, 0 errors, 0 trigger
+notes (verus-1018).
+
 **Status of the 27 O3 rows (2026-10-31):**
-- **Proved:** 2 (with the ported fix), 6, 7, 10, 12, 19, 20, 21.
+- **Proved:** 2 (with the ported fix), 6, 7, 10, 11, 12, 14, 15, 16, 19, 20, 21.
 - **Gone:** row 1 (F-O5's fix removed the assertion it served).
 - **Known false:** row 9 is finding row 5.
-- **Still trusted:** 3, 4, 5, 8, 11, 13–18, 22–27.
+- **Still trusted:** 3, 4, 5, 8, 13, 17, 18, 22–27.
 

@@ -361,6 +361,7 @@ impl RaftState
             self.log_ids.purged == old(self).log_ids.purged,   // [O4] the leaders at the indices
             self.log_ids.keeps_leaders(old(self).log_ids), self.log_ids.new_range_at(old(self).log_ids.last_index_view(), new_log_ids.last as int, new_log_ids.committed_leader_id),
             old(self).log_ids.last_spec() is Some ==> self.log_ids.at_view(0) == old(self).log_ids.at_view(0),   // [O4-4]
+            crate::ports::openraft::coupling::view::appended_view(old(self).log_ids, self.log_ids, crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last }),   // [contract audit, B row 15]
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend_from_same_leader(new_log_ids)

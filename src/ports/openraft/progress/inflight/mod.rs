@@ -93,7 +93,10 @@ impl Display for Inflight
 impl Inflight
 {
     /// Create inflight state for probing a matching log id.
-    pub(crate) fn probe(prev: Option<LogIdOf>, last: Option<LogIdOf>, inflight_id: InflightId) -> Self {
+    pub(crate) fn probe(prev: Option<LogIdOf>, last: Option<LogIdOf>, inflight_id: InflightId) -> (r: Self)
+        ensures   // [contract audit, B row 15] a non-empty range gives a probe
+            <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&prev, &last) == Some(core::cmp::Ordering::Less) ==> !(r is None),
+    {
         #![allow(clippy::nonminimal_bool)]
         if !(prev < last) {
             Self::None
@@ -106,7 +109,9 @@ impl Inflight
     }
 
     /// Create inflight state for sending snapshot.
-    pub(crate) fn snapshot(inflight_id: InflightId) -> Self {
+    pub(crate) fn snapshot(inflight_id: InflightId) -> (r: Self)
+        ensures r == (Inflight::Snapshot { inflight_id }),   // [contract audit, B row 15]
+    {
         Self::Snapshot { inflight_id }
     }
 

@@ -480,6 +480,7 @@ impl CoreProtocol
 
         let entry_count = payloads.len() as u64;
         proof {   // [contract audit, B row 10] a membership payload: the effective membership lies below this leader's next id
+            pre.lemma_inv_probe_ok();   // [contract audit, B row 15] `next_send`'s probe range
             if crate::ports::openraft::coupling::member::batch_mem(ps) is Some {
                 reveal(Engine::wf); reveal(Engine::leader_wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
                 crate::ports::openraft::coupling::member::lemma_eff_below_vote(pre.state);
@@ -833,6 +834,7 @@ impl CoreProtocol
                     // Rejected vote change is ok.
                     proof { crate::ports::openraft::shims::verus_glue::boundary_row(44, self.engine.higher_vote_ok(target, higher)); }   // [O4-7, K row 44] a refusal's higher vote: greater than this leader's, naming another node
                     let ghost pre = self.engine;   // [O4-7]
+                    proof { pre.lemma_inv_probe_ok(); }   // [contract audit, B row 15]
                     VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, &higher).ok();
                     proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
                     self.engine.ghost_higher_vote(Ghost(pre), Ghost(target), Ghost(higher));   // [O4-7] LStepDown on the refusal

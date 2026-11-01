@@ -122,6 +122,7 @@ where CLID: RaftCommittedLeaderId
         ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged,
             self.keeps_leaders(*old(self)), self.new_range_at(old(self).last_index_view(), new_ids.last as int, new_ids.committed_leader_id),   // [O4] the leaders at the indices
             old(self).last_spec() is Some ==> self.at_view(0) == old(self).at_view(0),   // [O4-4] the initialization entry stays
+            crate::ports::openraft::coupling::view::appended_view(*old(self), *self, LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }),   // [contract audit, B row 15] every id, as stated
     {
         proof { reveal(LogIdList::wf); }
         // [O2, T4] the ids of one leader are a range `[first, last]`: its first and last elements

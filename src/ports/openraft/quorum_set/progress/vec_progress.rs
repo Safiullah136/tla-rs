@@ -309,7 +309,9 @@ where
             self.entries.len() == old(self).entries.len(),
             self.voter_count == old(self).voter_count,
             r < self.entries.len(),
+            crate::ports::openraft::coupling::quorum::members_of(self.entries@, old(self).entries@),   // [contract audit, B row 14] it only reorders
     {
+        proof { crate::ports::openraft::coupling::quorum::lemma_members_refl(self.entries@); }
         self.stat.move_count = self.stat.move_count.wrapping_add(1);
         let mut i = index;
         // [O2, T3] `i + 1 < self.entries.len()` holds whenever `i + 1 < self.voter_count` (the voters are a
@@ -321,9 +323,17 @@ where
                 self.entries.len() == old(self).entries.len(),
                 self.voter_count == old(self).voter_count,
                 i < self.entries.len(),
+                crate::ports::openraft::coupling::quorum::members_of(self.entries@, old(self).entries@),   // [contract audit, B row 14]
             decreases self.entries.len() - i,
         {
+            let ghost s0 = self.entries@;   // [contract audit, B row 14]
             crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);
+            proof {   // [contract audit, B row 14] a swap keeps every entry one of the old ones
+                assert forall|t: int| #![trigger self.entries@[t]] 0 <= t < self.entries@.len() implies old(self).entries@.contains(self.entries@[t]) by {
+                    let u = if t == i as int { i as int + 1 } else if t == i as int + 1 { i as int } else { t };
+                    assert(self.entries@[t] == s0[u]);
+                }
+            }
             i += 1;
         }
 
@@ -495,7 +505,9 @@ where
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
         ensures self.entries.len() == old(self).entries.len(), r < self.entries.len(), self.voter_count == old(self).voter_count,
             !(index < old(self).voter_count && <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) == Some(core::cmp::Ordering::Less)) ==> *self == *old(self),   // [O4-7] nothing moved back: nothing moves
+            crate::ports::openraft::coupling::quorum::members_of(self.entries@, old(self).entries@),   // [contract audit, B row 14] it only reorders
     {
+        proof { crate::ports::openraft::coupling::quorum::lemma_members_refl(self.entries@); }
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() <= &prev_progress);
 
         // Learners are never reordered.

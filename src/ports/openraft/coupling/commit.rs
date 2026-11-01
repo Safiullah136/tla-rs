@@ -387,6 +387,7 @@ impl Engine {
             e1.leader.unwrap().progress.quorum_set == e0.leader.unwrap().progress.quorum_set,
             members_of(e1.leader.unwrap().progress.entries@.take(mid.progress.voter_count as int), mid.progress.entries@.take(mid.progress.voter_count as int)),
             members_of(e1.leader.unwrap().progress.entries@, mid.progress.entries@),   // [O8-3d] every entry (a learner's too) is one of `mid`'s
+            e1.leader.unwrap().ends_ok(),   // [contract audit, B row 14] the caller's
             e1.leader.unwrap().progress.quorum_accepted == e0.leader.unwrap().progress.quorum_accepted
                 || e1.leader.unwrap().progress.qa_of_voter(),
             // what the acknowledgement says (K row 34)
@@ -598,6 +599,10 @@ impl Engine {
             e1.leader is Some, e1.candidate is None, e1.pre_candidate == e0.pre_candidate, e1.config == e0.config, e1.output == e0.output,
             *e1.leader.unwrap() == (Leader { progress: e1.leader.unwrap().progress, ..*e0.leader.unwrap() }),
             e1.leader.unwrap().progress.same_values(e0.leader.unwrap().progress),
+            // [contract audit, B row 14] the entries' windows stay
+            e1.leader.unwrap().progress.entries@.len() == e0.leader.unwrap().progress.entries@.len(),
+            forall|j: int| #![trigger e1.leader.unwrap().progress.entries@[j]] 0 <= j < e1.leader.unwrap().progress.entries@.len()
+                ==> e1.leader.unwrap().progress.entries@[j].data.searching_end == e0.leader.unwrap().progress.entries@[j].data.searching_end,
             n <= replay(e0.state.glog()).log.len(),
             RaftState::raw_grows(&e0.state, &e1.state), RaftState::bounds_kept(&e0.state, &e1.state),   // [O10-13] the reply binding's transport
             e1.state == (RaftState { gs: GhostState {
@@ -616,6 +621,12 @@ impl Engine {
         let p0 = e0.leader.unwrap().progress;
         let p1 = e1.leader.unwrap().progress;
         crate::ports::openraft::coupling::quorum::lemma_inv_values(p0, p1);
+        assert(e1.leader.unwrap().ends_ok()) by {   // [contract audit, B row 14]
+            reveal(crate::ports::openraft::proposer::leader::ends_le);
+            assert forall|j: int| #![trigger p1.entries@[j]] 0 <= j < p1.entries@.len() implies p1.entries@[j].data.searching_end <= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&e1.leader.unwrap().last_log_id) by {
+                assert(p0.entries@[j].data.searching_end <= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&e0.leader.unwrap().last_log_id));
+            }
+        }
         assert(e1.wf());
         assert(e1.alpha() == replay(e1.state.glog()));
         Engine::lemma_out_frame_refl(e0.output);

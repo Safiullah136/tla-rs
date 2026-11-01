@@ -924,6 +924,94 @@ impl RaftState {
                 g[p].term == enc(self.universe(), l.leader_at(p + 1).term, l.leader_at(p + 1).node_id)
                 && self.universe().contains(l.leader_at(p + 1).node_id) && l.leader_at(p + 1).term > 0   // [O4-4] a held entry's leader is a node of the universe, above term 0
     }
+
+    /// [contract audit, B row 15] What makes `next_send`'s probe range non-empty: nothing is purged past the scheduled
+    /// purge target (upstream's `RaftState::validate`: `last_purged_log_id <= purge_upto`), and the leaders of the log do
+    /// not decrease (the id the log states at a lower index has a leader at most the one at a higher index).
+    pub open spec fn probe_ok(&self) -> bool {
+        probe_ok_of(self.log_ids, self.purge_upto)
+    }
+
+    /// [contract audit, B row 15] A leader's append keeps `probe_ok`: the purge stays, the old ids stay, and the new ones
+    /// are at a leader at least the last one's (`log_below_vote`).
+    pub proof fn lemma_probe_ok_append(pre: RaftState, post: RaftState, x: LogIdOf)
+        requires
+            pre.probe_ok(), pre.log_ids.wf(),
+            crate::ports::openraft::coupling::view::appended_view(pre.log_ids, post.log_ids, x),
+            post.purge_upto == pre.purge_upto, post.log_ids.purged == pre.log_ids.purged,
+            pre.log_ids.last_spec() matches Some(l) ==> crate::ports::openraft::coupling::quorum::p_ge(x.leader_id, l.leader_id),
+        ensures post.probe_ok(),
+    {
+        reveal(LogIdList::wf);
+        reveal(probe_ok_of);
+        reveal(crate::ports::openraft::coupling::view::appended_view);
+        broadcast use vstd::laws_cmp::group_laws_cmp;
+        assert(vstd::laws_cmp::obeys_cmp::<u64>());
+        crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+        let (l0, l1) = (pre.log_ids, post.log_ids);
+        lemma_at_view_last(l0);
+        assert forall|a: int, b: int| #![trigger l1.at_view(a), l1.at_view(b)]
+            0 <= a < b && l1.at_view(a) is Some && l1.at_view(b) is Some
+            implies crate::ports::openraft::coupling::quorum::p_ge(l1.at_view(b).unwrap().leader_id, l1.at_view(a).unwrap().leader_id) by {
+            if b > x.index as int { assert(l1.at_view(b) is None); }
+            match l0.last_spec() {
+                None => {}
+                Some(l) => {
+                    if b <= l.index as int {
+                        assert(l1.at_view(a) == l0.at_view(a) && l1.at_view(b) == l0.at_view(b));
+                    } else if a <= l.index as int {
+                        assert(l1.at_view(a) == l0.at_view(a));
+                        assert(l0.at_view(l.index as int) == Some(l));
+                        if a < l.index as int { assert(crate::ports::openraft::coupling::quorum::p_ge(l.leader_id, l0.at_view(a).unwrap().leader_id)); }
+                    }
+                }
+            }
+        }
+    }
+
+    /// [contract audit, B row 15] The invariant states `probe_ok`: the purge target is a log id of the log (`snap_in`),
+    /// and the shadow log's terms, which encode the leaders (`log_ids_agree`), do not decrease (`log_mono`).
+    pub proof fn lemma_probe_ok(&self)
+        requires
+            self.log_ids.wf(), self.log_ids_agree(), self.gate_log(), self.log_mono(), self.snap_in(), self.universe().finite(),
+        ensures self.probe_ok(),
+    {
+        reveal(LogIdList::wf);
+        reveal(probe_ok_of);
+        broadcast use vstd::laws_cmp::group_laws_cmp;
+        let l = self.log_ids;
+        let g = self.gs.log_g@;
+        let u = self.universe();
+        assert(keys_ascend(l.key_log_ids@));
+        assert forall|a: int, b: int| #![trigger l.at_view(a), l.at_view(b)]
+            0 <= a < b && l.at_view(a) is Some && l.at_view(b) is Some
+            implies crate::ports::openraft::coupling::quorum::p_ge(l.at_view(b).unwrap().leader_id, l.at_view(a).unwrap().leader_id) by {
+            lemma_at_view_holds(l, b);
+            let lb = l.leader_at(b);
+            assert(g[b - 1].term == enc(u, lb.term, lb.node_id) && u.contains(lb.node_id) && lb.term > 0);
+            if a == 0 {
+                assert(log_id_wf(u, l.at_view(0)));   // the initialization entry, at term 0
+            } else {
+                lemma_at_view_holds(l, a);
+                let la = l.leader_at(a);
+                assert(g[a - 1].term == enc(u, la.term, la.node_id) && u.contains(la.node_id));
+                assert(g[a - 1].term <= g[b - 1].term);
+                lemma_enc_order(u, la.term, la.node_id, lb.term, lb.node_id);
+            }
+        }
+    }
+}
+
+/// [contract audit, B row 15] `RaftState::probe_ok` on the two fields it reads.
+#[verifier::opaque]
+pub open spec fn probe_ok_of(l: LogIdList<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>, purge_upto: Option<LogIdOf>) -> bool {
+    &&& match purge_upto {
+            None => l.purged is None,
+            Some(u) => match l.purged { Some(p) => p.index <= u.index, None => true },
+        }
+    &&& forall|a: int, b: int| #![trigger l.at_view(a), l.at_view(b)]
+            0 <= a < b && l.at_view(a) is Some && l.at_view(b) is Some
+            ==> crate::ports::openraft::coupling::quorum::p_ge(l.at_view(b).unwrap().leader_id, l.at_view(a).unwrap().leader_id)
 }
 
 /// [O4-7] The instants' order: `a` before `b`.
@@ -1298,6 +1386,16 @@ impl Engine {
         &&& self.wf()
         &&& self.inv_g()
         &&& self.noop_in()   // [O4-7] the leader's blank entry is in its log
+    }
+
+    /// [contract audit, B row 15] The invariant gives `probe_ok` (`next_send`'s probe range).
+    pub(crate) proof fn lemma_inv_probe_ok(&self)
+        requires self.inv_g1(), self.wf(),
+        ensures self.state.probe_ok(),
+    {
+        reveal(Engine::wf);
+        reveal(RaftState::wf);
+        self.state.lemma_probe_ok();
     }
 
     /// [O4-7] The leader's blank entry (`noop_log_id`, the floor of its read index): an id of its vote's leader, in
