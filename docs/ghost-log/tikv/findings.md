@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-10-31 (T-4, T-5, T-6 added). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+Status as of 2026-11-01 (T-4, T-5, T-6 added; T-3's second variant witnessed). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
 `scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
@@ -248,6 +248,21 @@ certificate was written; the experiment established the TiKV side; the upstream 
 fixed in `CheckTxnStatus` / `CheckSecondaryLocks`. The path from it to a node crash (`rollback_lock` under
 `BatchRollback` / `Cleanup` / a rolling-back `ResolveLock`) is unguarded; with stock clients it needs a rollback a
 correct client does not send (a robustness issue, reachable by a misbehaving or malicious client).
+
+**The second variant, witnessed 2026-11-01: a commit that replies success for a transaction it does not commit.** Found
+while proving the reply obligation (IOMatch's output half, coupling.md §4.38, CS-3): a commit reply of success at the
+transaction's primary must come with the commit in the store, and TiKV's commit, meeting the transaction's own
+pessimistic lock, removes it, commits nothing and returns success (`actions/commit.rs`, "rollback a pessimistic lock
+when trying to commit"). The obligation needs that lock excluded at a rolled-back transaction's primary, which the store
+keeps only through P-1 and the spec does not. Witness (`scripts/exp/p1-commit-reply/`, v8.5.8): `BatchRollback` of `T`
+on `k` with no lock there writes `T`'s rollback record unprotected; another transaction's `BatchRollback` on `k`
+collapses it; `T`'s late `PessimisticLock` on `k` (a fresh `for_update_ts`) is granted; `T`'s `Commit` on `k` replies
+success with its commit timestamp and leaves no commit record; a resolver's `CheckTxnStatus` then reports `T` rolled back
+(`LockNotExistRollback`). Without the collapse the acquire is refused (`PessimisticLockRolledBack`) and the commit fails
+(`TxnLockNotFound`). The state is tikv#7364's family (2020; the fix protects a primary's rollback only when its lock is
+present, `rollback_lock`'s `protected`, not on the missing-lock path); the success reply without the commit was not
+found reported. As with the first variant, the harmful step — a commit after the client's own rollback — is not one a
+correct client sends; a delayed acquire reaches the state. Not reported upstream (the user decides).
 
 
 ## Finding T-4 — a pessimistic async / one-phase commit is computed from the request's `for_update_ts`, not the converted lock's: a commit below the version the transaction locked (verification finding; TiKV side witnessed, stock TiDB keeps the contract in the tested flows)

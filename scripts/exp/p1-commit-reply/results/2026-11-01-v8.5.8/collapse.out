@@ -1,0 +1,22 @@
+key "p1c-1793499542394643738"  T.start_ts=470155144038449154  U.start_ts=470155144038449155  mode=collapse
+1 BatchRollback(T, k): error=<nil> region_error=<nil>
+1 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144038449154 commit_ts:470155144038449154 ]
+2 BatchRollback(U, k): error=<nil> region_error=<nil>
+2 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144038449155 commit_ts:470155144038449155 ]
+3 PessimisticLock(T, k, for_update_ts 470155144038449156): errors=[] region_error=<nil>
+3 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470155144038449154 primary:"p1c-1793499542394643738" versions_to_last_change:1 
+  writes=[type:Rollback start_ts:470155144038449155 commit_ts:470155144038449155 ]
+4 Commit(T, k, 470155144038449157): error=<nil> region_error=<nil> commit_version=470155144038449157
+4 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144038449155 commit_ts:470155144038449155 ]
+5 CheckTxnStatus(T at k): error=<nil> action=LockNotExistRollback lock_ttl=0 commit_version=0
+5 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144038449155 commit_ts:470155144038449155  type:Rollback start_ts:470155144038449154 commit_ts:470155144038449154 short_value:"p" ]
+6 Get(k): not_found=true value="" error=<nil>

@@ -365,6 +365,11 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   upstream (tidb#43540, 2023: a stale fair-locking request over a committed primary; fixed in `CheckTxnStatus` /
   `CheckSecondaryLocks`, not in the acquire); the unguarded rollback paths are what the experiment adds (findings.md
   T-3).
+  **Second variant witnessed, 2026-11-01, v8.5.8** (`scripts/exp/p1-commit-reply/`, findings.md T-3): the aborted
+  transaction's primary past a collapsed rollback — `BatchRollback` with the lock missing writes the primary's rollback
+  unprotected, another transaction's rollback collapses it, the transaction's late acquire is granted, and a commit of the
+  transaction then removes that lock and replies success with nothing committed (found through the commit reply's
+  IOMatch obligation, CS-3).
 - **P-2** `zip(pessimistic_actions)` drops mutations when the action list is shorter (`commands/mod.rs:188-194`).
 - **P-3** A pessimistic async-commit / one-phase prewrite computes its minimum from the *request's* `for_update_ts`, not
   from the converted lock's (2026-10-31, found at T4d-1/T4d-3: the spec's `PrewritePessimisticAsync` needs the minimum

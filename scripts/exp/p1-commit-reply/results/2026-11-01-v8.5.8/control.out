@@ -1,0 +1,18 @@
+key "p1c-1793499542309486661"  T.start_ts=470155144012496898  U.start_ts=470155144012496899  mode=control
+1 BatchRollback(T, k): error=<nil> region_error=<nil>
+1 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144012496898 commit_ts:470155144012496898 ]
+3 PessimisticLock(T, k, for_update_ts 470155144012496900): errors=[abort:"Error(Txn(Error(Mvcc(Error(PessimisticLockRolledBack { start_ts: TimeStamp(470155144012496898), key: [112, 49, 99, 45, 49, 55, 57, 51, 52, 57, 57, 53, 52, 50, 51, 48, 57, 52, 56, 54, 54, 54, 49] })))))" ] region_error=<nil>
+3 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144012496898 commit_ts:470155144012496898 ]
+4 Commit(T, k, 470155144012496901): error=retryable:"Error(Txn(Error(Mvcc(Error(TxnLockNotFound { start_ts: TimeStamp(470155144012496898), commit_ts: TimeStamp(470155144012496901), key: [112, 49, 99, 45, 49, 55, 57, 51, 52, 57, 57, 53, 52, 50, 51, 48, 57, 52, 56, 54, 54, 54, 49] })))))"  region_error=<nil> commit_version=0
+4 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144012496898 commit_ts:470155144012496898 ]
+5 CheckTxnStatus(T at k): error=<nil> action=NoAction lock_ttl=0 commit_version=0
+5 mvcc: error=""
+  lock=<nil>
+  writes=[type:Rollback start_ts:470155144012496898 commit_ts:470155144012496898 ]
+6 Get(k): not_found=true value="" error=<nil>
