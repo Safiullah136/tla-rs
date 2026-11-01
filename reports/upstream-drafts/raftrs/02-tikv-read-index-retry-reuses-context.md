@@ -1,25 +1,20 @@
-# raftstore: a follower's read-index retry reuses its context, so a late heartbeat echo can confirm a stale read at a deposed leader
+# raftstore: a follower's read-index retry reuses its context, letting a late heartbeat echo confirm a stale read at a deposed leader
 
-`Peer::retry_pending_reads` re-sends a follower's pending read index with the same `read.id`. raft-rs matches
-heartbeat echoes to reads by this context alone (tikv/raft-rs#NNN). Suppose an echo from the first round is
-delayed until after the retry has reached a leader that has since been deposed. The echo is then credited to
-the retry, and raft-rs confirms the retry together with every read queued before it. One of those reads is
-answered from the deposed leader's state and returns a value older than a write the new leader had already
-acknowledged. In the controlled run below, `apply_reads` then renewed the deposed leader's lease from that
-read, and a lease read at that leader also returned the old value. A fresh `Uuid` for each retry avoids this on
-TiKV's side.
+`Peer::retry_pending_reads` re-sends a follower's pending read index with the same `read.id`, and raft-rs matches
+heartbeat echoes to reads by context alone (tikv/raft-rs#NNN). If a first-round echo reaches a deposed leader
+after the retry, it confirms the retry and every read queued before it. One of those reads returns a value older
+than a write the new leader had already acknowledged. A fresh `Uuid` per retry avoids this on TiKV's side.
 
 **How this was found.** This was found by formal verification, not by an LLM scan. We are verifying raft-rs
-against an abstract Raft specification with [Verus](https://github.com/verus-lang/verus). The proof that reads
-are linearizable needs each read context to be used at most once per leader term. raft-rs's `ReadState`
-documentation asks callers for the same thing ("given a unique id as request_ctx"). We checked TiKV's code
-against that requirement and found the retry below. The test below reproduces the stale read inside TiKV's
-integration test framework.
+against an abstract Raft specification with [Verus](https://github.com/verus-lang/verus). The proof that reads are
+linearizable needs each read context to be used at most once per leader term, as raft-rs's `ReadState` docs also
+ask ("given a unique id as request_ctx"). Checking TiKV against that requirement found the retry below. The test
+below reproduces the stale read in TiKV's integration test framework.
 **LLM disclosure:** LLM tools helped us write the proof annotations, the test and this text. The finding itself
 comes from the verification.
 
-**Where.** `components/raftstore/src/store/peer.rs`, `retry_pending_reads`, line 4292 on master 2ee9caf3
-(unchanged since c61d92c2, where the test below was run):
+**Where.** `components/raftstore/src/store/peer.rs`, `retry_pending_reads` (line 4292 on master 2ee9caf3;
+unchanged since c61d92c2, where the test ran):
 
 ```rust
 let read = self.pending_reads.back_mut().unwrap();
@@ -33,56 +28,44 @@ self.raft_group
     ));
 ```
 
-raftstore v2 does the same (`components/raftstore-v2/src/operation/query/replica.rs`, `retry_pending_reads`). On
-the leader, `ReplicaReadLockChecker::on_step` (`src/server/raftkv/mod.rs`) re-encodes the forwarded context as
-the `Uuid` plus the lock check's result. Two rounds of one read therefore carry identical bytes whenever the
-lock check gives the same answer both times.
+raftstore v2 does the same (`components/raftstore-v2/src/operation/query/replica.rs`). On the leader,
+`ReplicaReadLockChecker::on_step` (`src/server/raftkv/mod.rs`) re-encodes the context as the `Uuid` plus the
+lock-check result, so both rounds carry identical bytes when the lock check agrees.
 
-Three more pieces of TiKV make the sequence possible:
-- An active leader renews its lease ahead of expiry (`try_renew_leader_lease`). While the lease is valid,
-  `Peer::step` answers a forwarded `MsgReadIndex` directly, without a heartbeat round, so no echo carries the
-  follower's context. A hibernated region stops renewing, and the first follower read after it went idle goes
-  through raft-rs's queue.
-- The lease (9 s by default) is shorter than the election timeout (10 s), so a deposed leader's reads always
-  go through raft-rs's queue.
-- After a ready read, `apply_reads` renews the leader lease from the read's `propose_time`. A read wrongly
-  confirmed at a deposed leader thus gives that leader a fresh lease, and lease reads are served from its
-  stale state.
+Three other parts of TiKV matter:
+- While its lease is valid, a leader answers a forwarded `MsgReadIndex` directly, without a heartbeat round. An
+  active leader keeps renewing its lease (`try_renew_leader_lease`); a hibernated one does not, so the first
+  follower read after the region goes idle goes through raft-rs's queue.
+- The lease (9 s) is shorter than the election timeout (10 s), so a deposed leader's reads always go through
+  raft-rs's queue.
+- `apply_reads` renews the lease from a ready read's `propose_time`, so a read wrongly confirmed at a deposed
+  leader gives it a fresh lease.
 
-**Reproduction.** The test is a module of TiKV's integration tests (`tests/integrations/raftstore/`, raftstore
-v1). It uses three stores, 50 ms ticks, a 2 s election timeout and a 1.95 s lease, with hibernation and
-`check_quorum` on. The steps:
-1. Write `k1 = v1` with store 1 leading. Wait 12 s, so that the region hibernates and store 1's lease lapses.
+**Reproduction.** A module of TiKV's integration tests (`tests/integrations/raftstore/`, raftstore v1): three
+stores, 50 ms ticks, a 2 s election timeout, a 1.95 s lease, hibernation and `check_quorum` on.
+1. Write `k1 = v1` with store 1 leading. Wait 12 s, so the region hibernates and the lease lapses.
 2. A follower read at store 2 is forwarded to store 1 with context U. Filters drop the `MsgReadIndexResp` to
-   store 2, hold store 2's retries of U, and hold store 3's heartbeat echoes that carry a context. Store 1
-   answers U after store 2's echo. Store 2 never sees the answer and retries U with the same context.
-3. Store 1 is cut off without being told. The test then injects a `MsgTimeoutNow` at store 3 in store 1's
-   name, which forces an election at once, well inside store 1's check-quorum window. It stands in for the
-   election a partition would cause. Store 1 never sends it, so store 1's lease is not marked suspect, as in a
-   partition; a real leader transfer would mark it. Store 3 wins the next term, and the test writes
-   `k1 = v2` there, which is acknowledged.
-4. A read-index `Get(k1)` Y is sent to store 1, which still reports itself leader. Y stays pending.
-5. The held retry of U is released and is queued after Y. Then store 3's held first-round echo for U is
-   released.
+   store 2, hold store 2's retries, and hold store 3's echoes that carry a context. Store 1 answers U; store 2
+   never sees the answer and retries U.
+3. Store 1 is cut off. A `MsgTimeoutNow` injected at store 3 in store 1's name forces an immediate election, in
+   place of one caused by a partition. Store 1 never sent it, so its lease is not marked suspect, as in a
+   partition. Store 3 wins, and `k1 = v2` is written and acknowledged there.
+4. A read-index `Get(k1)` Y goes to store 1, which still reports itself leader. Y stays pending.
+5. The held retry is released and queued after Y, then store 3's held echo for U.
 
-In 12 of 12 runs on c61d92c2, Y returned `v1` from store 1 at the old term, about 150 ms after store 3 had
-acknowledged `v2`. A lease read at store 1 right after also returned `v1`. The control
-`test_without_stale_echo_deposed_leader_answers_no_read` runs the same steps but does not release the echo, and
-there Y stayed unanswered (6 of 6 runs). The stale echo is what confirms Y.
+In 12 of 12 runs on c61d92c2, Y returned `v1` about 150 ms after `v2` was acknowledged, and a lease read at store
+1 right after also returned `v1`. The control `test_without_stale_echo_deposed_leader_answers_no_read` withholds
+the echo; Y stayed unanswered in 6 of 6 runs.
 
-This is a controlled scenario. It shows the mechanism: a stale echo, a wrong confirmation, a stale read and the
-lease renewal. It does not show that a natural partition produces this timeline, because the election is
-forced rather than timed out. In a partition, store 3 would be elected only after one to two election timeouts
-of silence. Store 1 would step down at the first check-quorum that finds no quorum active, and the stale echo
-itself marks store 3 active. Whether the retry, Y and the echo can all reach store 1 inside that window is a
-timing question we analysed but did not reproduce. A first attempt with a 1 s election timeout saw store 1
-step down before the release. Once the wrong confirmation happens, the lease renewal follows from the code:
-store 1 is still leader, and its lease is not suspect.
+This run is controlled: it shows the mechanism, not that a natural partition produces this timeline. Without the
+forced election, store 3 is elected only after one to two election timeouts of silence, and store 1 steps down
+at the first check-quorum that finds no quorum (the stale echo itself marks store 3 active). We analysed whether
+the retry, Y and the echo can all reach store 1 inside that window but did not reproduce it; a first attempt
+with a 1 s election timeout saw store 1 step down first. Once the wrong confirmation happens, the lease renewal
+follows from the code: store 1 is still leader and its lease is not suspect.
 
-To run it:
-1. Add the module as `tests/integrations/raftstore/test_read_index_ctx_reuse.rs`.
-2. Register it in `tests/integrations/raftstore/mod.rs` (`mod test_read_index_ctx_reuse;`).
-3. Run:
+To run: add the module as `tests/integrations/raftstore/test_read_index_ctx_reuse.rs`, register it in that
+directory's `mod.rs`, and run
 
 ```
 cargo test -p tests --test integrations raftstore::test_read_index_ctx_reuse -- --nocapture --test-threads=1
@@ -405,24 +388,17 @@ fn test_without_stale_echo_deposed_leader_answers_no_read() {
 
 </details>
 
-**Impact.** A follower read or a read-index read returns state older than an acknowledged write. In the
-controlled run, lease reads at the deposed leader did the same, from the renewed lease. The trigger needs
-several faults at once:
-- the read-index response to the follower is lost;
-- the follower's retry is delayed by several seconds;
-- a first-round echo is delayed even longer;
-- a client still routes to the old leader before `check_quorum` or a message from the new term removes it.
+**Impact.** A follower read or read-index read returns state older than an acknowledged write; in the controlled
+run, lease reads at the deposed leader did too. The trigger needs several faults together: a lost read-index
+response, a retry delayed by seconds, a first-round echo delayed even longer, and a client still routed to the
+old leader. TiKV's timing works against the second (the follower retries after 4 ticks; a new leader needs at
+least an election timeout). These are fault-injection faults (partial partitions, stalled connections that later
+deliver a backlog, paused processes), the pattern of the Antithesis report against etcd (etcd-io/etcd#20418,
+traced to etcd-io/raft#392). We have not checked whether gRPC keepalive would drop a stalled backlog instead of
+delivering it.
 
-TiKV's own timing works against the second fault: the follower retries after 4 ticks, while a new leader needs
-at least an election timeout. The faults are the kind fault injection produces (partial partitions, a stalled
-connection that later delivers its backlog, a paused process). They are also the pattern of the Antithesis
-stale-read report against etcd (etcd-io/etcd#20418), which etcd traced to the same raft mechanism
-(etcd-io/raft#392). We have not checked whether gRPC keepalive would drop a stalled connection's backlog
-instead of delivering it late.
-
-**Fix.** Give each retry a fresh `Uuid`, and register it in `ReadIndexQueue::contexts` for the same pending
-read. Keep the earlier ids as well: an answer to an earlier round is still a valid read index for the read,
-because the read was invoked before that round. `ReadIndexQueue` assumes one id per read, so the response
-matching and the cleanup of all of a read's retry ids need to change with it. With unique contexts, a late echo
-can only confirm the round it belongs to. The library-side fix in raft-rs (tikv/raft-rs#NNN, porting etcd-io/raft#397) would make reused
-contexts harmless for every caller.
+**Fix.** Give each retry a fresh `Uuid`, mapped to the same pending read in `ReadIndexQueue::contexts`. Keep the
+earlier ids: an answer to an earlier round is still valid for the read, which was invoked before it.
+`ReadIndexQueue` assumes one id per read, so response matching and the cleanup of all retry ids must change too.
+The raft-rs fix (tikv/raft-rs#NNN, porting etcd-io/raft#397) would make reused contexts harmless for every
+caller.

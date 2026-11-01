@@ -1,23 +1,20 @@
 # raft: a removed node asked to campaign wins the election and panics in `become_leader`
 
-`Raft::hup` does not check `promotable`. A node that has applied its own removal can therefore still start an
-election through `RawNode::campaign()` (a local `MsgHup`). The remaining voters grant the vote whenever the
-node's log is up to date, because voting does not check membership. The candidate's tally counts only their
-votes, so it wins. `become_leader` then unwraps the node's own progress, which the removal deleted, and the
-node panics.
-
-etcd/raft refuses this case in `hup` ("%x is unpromotable and can not campaign"). raft-rs checks `promotable`
-only in `tick_election` and for `MsgTimeoutNow`.
+`Raft::hup` does not check `promotable`, so a node that has applied its own removal can still start an election
+through `RawNode::campaign()`. Voting does not check membership, so the remaining voters grant the vote when the
+node's log is up to date, and the node wins. `become_leader` then unwraps the node's own progress, which the
+removal deleted, and panics. etcd/raft refuses this in `hup` ("%x is unpromotable and can not campaign");
+raft-rs checks `promotable` only in `tick_election` and for `MsgTimeoutNow`.
 
 **How this was found.** This was found by formal verification, not by an LLM scan. We are verifying raft-rs
-against an abstract Raft specification with [Verus](https://github.com/verus-lang/verus). The specification
-lets only a voter of its own configuration start an election. For `hup`, the verifier could not prove that the
-node starting the election is one. The test below reproduces the panic on master.
+against an abstract Raft specification with [Verus](https://github.com/verus-lang/verus). The specification lets only a
+voter of its configuration start an election, and for `hup` the verifier could not prove that the node is one.
+The test below reproduces the panic on master.
 **LLM disclosure:** LLM tools helped us write the proof annotations, the test and this text. The finding itself
 comes from the verifier.
 
-**Where.** `src/raft.rs` on master ad13f3d. `hup` (line 1539) checks only for the leader role and for
-unapplied configuration changes before it campaigns:
+**Where.** `src/raft.rs` on master ad13f3d. `hup` (line 1539) checks only the leader role and unapplied
+configuration changes before campaigning:
 
 ```rust
 fn hup(&mut self, transfer_leader: bool) {
@@ -43,20 +40,18 @@ let id = self.id;
 self.mut_prs().get_mut(id).unwrap().become_replicate();
 ```
 
-**Reproduction.** There are three voters, and every message is delivered:
-- Node 2 is elected and removes node 1. All three nodes apply the removal, and node 1's `promotable()` is
-  false.
-- The application calls `campaign()` on node 1. It becomes a candidate at the next term and asks nodes 2
-  and 3.
-- Both grant the vote: their logs are no longer than node 1's, and `check_quorum` is off. The second grant
-  elects node 1, which panics:
+**Reproduction.** Three voters, every message delivered:
+1. Node 2 is elected and removes node 1. All three nodes apply the removal; node 1's `promotable()` is false.
+2. The application calls `campaign()` on node 1, which becomes a candidate and asks nodes 2 and 3.
+3. Both grant the vote (their logs are no longer than node 1's, and `check_quorum` is off). The second grant
+   elects node 1, which panics:
 
 ```
 thread 'removed_node_asked_to_campaign_aborts_on_winning' (2840675) panicked at src/raft.rs:1256:36:
 called `Option::unwrap()` on a `None` value
 ```
 
-To run it, save the module as `tests/removed_node_campaign.rs` and run
+To run: save the module as `tests/removed_node_campaign.rs` and run
 `cargo test --test removed_node_campaign -- --nocapture`.
 
 <details><summary>Test module</summary>
@@ -164,11 +159,10 @@ fn removed_node_asked_to_campaign_aborts_on_winning() {
 
 </details>
 
-**Impact.** The node panics. The election timer does not reach this path, because `tick_election` checks
-`promotable`, and neither does a leader transfer. An explicit `campaign()` does, for example from a host that
-campaigns on its own trigger, or on a removed node that has not been shut down yet. With `check_quorum` on,
-voters that heard from a leader within the election timeout ignore the request. The removed node then wins
-only after the leader has been gone that long, but it still wins.
+**Impact.** The node panics. The election timer and leader transfer do not reach this path (both check
+`promotable`); an explicit `campaign()` does, for example from a host that campaigns on its own trigger, or on a
+removed node not yet shut down. With `check_quorum` on, voters ignore the request until they have not heard from
+a leader for an election timeout; after that, the removed node still wins.
 
 **Fix.** Check `promotable` in `hup`, as etcd does:
 

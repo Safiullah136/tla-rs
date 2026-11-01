@@ -1,6 +1,6 @@
 # raw_node: after a restart with `Config::applied` above the stored commit index, the first `advance()` panics
 
-`Raft::new` deliberately accepts `Config::applied` greater than the stored commit index:
+`Raft::new` deliberately accepts `Config::applied` above the stored commit index:
 
 ```rust
 if c.applied > 0 {
@@ -10,21 +10,20 @@ if c.applied > 0 {
 }
 ```
 
-`RawNode::new` then sets `commit_since_index = config.applied`. The first `advance()` passes that index to
-`advance_apply_to`, which goes through the checked `RaftLog::applied_to` and panics with
-`applied(..) is out of range [prev_applied(..), committed(..)]`. A node restarted in this state therefore
-panics on the first Ready it handles, unless a leader's message raises `committed` first. If its own election
-timer fires first, it panics again on every restart with the same inputs.
+`RawNode::new` sets `commit_since_index = config.applied`, and the first `advance()` passes it to the checked
+`RaftLog::applied_to`, which panics (`applied(..) is out of range [prev_applied(..), committed(..)]`). A node
+restarted in this state panics on the first Ready it handles, unless a leader's message raises `committed`
+first. If its own election timer fires first, it panics on every restart.
 
 **How this was found.** This was found by formal verification, not by an LLM scan. We are verifying raft-rs
-against an abstract Raft specification with [Verus](https://github.com/verus-lang/verus). `applied_to`'s check
-became the obligation `commit_since_index <= committed` in `RawNode`'s invariant, and the verifier could not
-prove that `RawNode::new` establishes it. The tests below reproduce the panic on master.
+against an abstract Raft specification with [Verus](https://github.com/verus-lang/verus). `applied_to`'s check became
+the obligation `commit_since_index <= committed` in `RawNode`'s invariant, and the verifier could not prove that
+`RawNode::new` establishes it. The tests below reproduce the panic on master.
 **LLM disclosure:** LLM tools helped us write the proof annotations, the tests and this text. The finding itself
 comes from the verifier.
 
-**Where.** On master ad13f3d: `src/raft.rs` lines 384–388 (above); `src/raw_node.rs` line 317,
-`commit_since_index: config.applied`; `RawNode::advance` (line 663) calls `advance_apply_to(commit_since_index)`;
+**Where.** On master ad13f3d: `src/raft.rs` lines 384–388 (above); `src/raw_node.rs` line 317
+(`commit_since_index: config.applied`); `RawNode::advance` (line 663) calls `advance_apply_to(commit_since_index)`;
 `src/raft_log.rs` lines 322–336, `applied_to`:
 
 ```rust
@@ -37,27 +36,22 @@ if idx > self.committed || idx < self.applied {
 }
 ```
 
-**Reproduction.** Both tests restart node 1 of the voters {1, 2, 3} and let it hear from no one. Right after
-the restart `has_ready()` is false. The tests tick until the election timer fires and `has_ready()` is true,
-persist that Ready (the campaign's hard state) and call `advance()`, as in the documented loop. There are two
-ways to reach the state:
+**Reproduction.** Both tests restart node 1 of voters {1, 2, 3}, which then hears from no one. `has_ready()` is
+false right after the restart; the tests tick until the election timer makes it true, persist that Ready and
+call `advance()`, as in the documented loop.
 1. `first_advance_aborts_when_config_applied_exceeds_stored_commit`: a store with three entries and
-   `HardState { term: 1, commit: 2 }`, restarted with `Config { applied: 3 }`. `Config::validate` and
-   `RawNode::new` accept it, and the first `advance()` panics with `applied(3) is out of range
-   [prev_applied(3), committed(2)]`. An application gets here without misusing the API. `LightReady::commit_index` is
-   documented as "not required to save it to stable storage", while the committed entries of the same
-   `LightReady` are handed out to be applied. If the application applies them, records its apply index and
-   crashes before the next hard state with that commit is written, it restarts with an applied index ahead of
-   the stored commit index. `Config::applied` says to pass that index in.
+   `HardState { term: 1, commit: 2 }`, restarted with `Config { applied: 3 }`. This needs no API misuse:
+   `LightReady::commit_index` is documented as "not required to save it to stable storage", while the same
+   `LightReady`'s committed entries are handed out to apply. An application that applies them, records its
+   apply index and crashes before the commit is written restarts like this, passing that index as
+   `Config::applied` says.
 2. `restart_after_applying_unpersisted_entries_aborts_first_advance`: the same through
-   `max_apply_unpersisted_log_limit`, whose purpose is a leader applying committed entries it has not
-   persisted. Node 1 wins an election, with its term and vote persisted and reported. It then sets the limit
-   and proposes one entry, and from then on reports nothing persisted. The two followers persist and
-   acknowledge the entry, and the leader applies the two committed entries and crashes. It restarts with
-   what was reported (the campaign's term and vote, no entries) and `Config::applied = 2`, and panics on the
-   first `advance()` with `applied(2) is out of range [prev_applied(2), committed(0)]`. `RaftLog`'s own comment says the invariant
-   `applied <= committed` "can be break after restart if max_apply_unpersisted_log_limit > 0". The `advance`
-   loop does not tolerate that.
+   `max_apply_unpersisted_log_limit`, which lets a leader apply entries it has not persisted. Node 1 wins an
+   election (term and vote reported persisted), sets the limit, proposes an entry and reports nothing more. The
+   followers persist and acknowledge it; the leader applies the two committed entries and crashes. It restarts
+   with what was reported (term and vote, no entries) and `Config::applied = 2`. `RaftLog`'s comment says
+   `applied <= committed` "can be break after restart if max_apply_unpersisted_log_limit > 0"; the `advance`
+   loop does not tolerate it.
 
 ```
 thread 'first_advance_aborts_when_config_applied_exceeds_stored_commit' (2853135) panicked at src/raft_log.rs:329:13:
@@ -66,7 +60,7 @@ thread 'restart_after_applying_unpersisted_entries_aborts_first_advance' (285313
 applied(2) is out of range [prev_applied(2), committed(0)], raft_id: 1
 ```
 
-To run them, save the module as `tests/restart_applied_ahead.rs` and run
+To run: save the module as `tests/restart_applied_ahead.rs` and run
 `cargo test --test restart_applied_ahead -- --nocapture`.
 
 <details><summary>Test module</summary>
@@ -228,17 +222,14 @@ fn restart_after_applying_unpersisted_entries_aborts_first_advance() {
 
 </details>
 
-**Impact.** A node restarted this way panics on its first `advance()`, deterministically. The way out is to lie
-about `applied`, which re-applies entries (the `applied` documentation warns against that), or to edit the
-stored hard state. No state is corrupted. TiKV uses its own `advance_apply_to` with an index it computes, so we
-do not know of TiKV hitting this. The exposure is to applications that follow the documented `ready` /
-`advance` loop.
+**Impact.** The restarted node panics deterministically. The only ways out are to understate `applied`, which
+re-applies entries (its documentation warns against that), or to edit the stored hard state. No state is
+corrupted. TiKV computes its own `advance_apply_to` index, so we know of no TiKV exposure; applications using the
+documented `ready` / `advance` loop are exposed.
 
-**Fix.** Make an apply to the current applied index a no-op. For example, `applied_to` could return before its
-range check when `idx == self.applied`, or `RawNode::advance` could skip `advance_apply_to` when no committed
-entries were handed out since the last apply. Until `committed` catches up with `applied`, `next_entries_since`
-hands out nothing, and `commit_since_index` stays at `applied`. The node then simply waits, which is what the
-comments in `Raft::new` and `RaftLog` describe. We have not tested this change. Clamping `commit_since_index`
-to `committed` in `RawNode::new` would not help: `applied_to` would then reject the index as below
-`prev_applied`. Rejecting `applied > hard_state.commit` at construction would contradict both comments and the
-apply-unpersisted feature.
+**Fix.** Make applying to the current applied index a no-op: `applied_to` could return early when
+`idx == self.applied`, or `advance` could skip `advance_apply_to` when nothing new was handed out. Until
+`committed` catches up, `next_entries_since` hands out nothing and `commit_since_index` stays at `applied`, so
+the node just waits, as the comments in `Raft::new` and `RaftLog` describe. This is untested. Clamping
+`commit_since_index` to `committed` would not work (`applied_to` would reject it as below `prev_applied`), and
+rejecting `applied > commit` at construction would contradict both comments and the apply-unpersisted feature.

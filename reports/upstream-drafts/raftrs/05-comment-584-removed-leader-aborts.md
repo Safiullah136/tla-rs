@@ -1,21 +1,20 @@
 <!-- A comment for tikv/raft-rs#584, not a new issue. -->
 
-Two panics give this PR a further reason, and the tests below can serve as regression tests for it. On master,
-a leader that applies its own removal does more than keep its heartbeats going: it panics. `post_conf_change`
-returns early for a removed leader, so the node stays leader without a `Progress` of its own. Two sites then
-unwrap that progress:
+Two panics add a reason for this PR, and the tests below can serve as regression tests. On master, a leader that
+applies its own removal does not just keep sending heartbeats: it panics. `post_conf_change` returns early, so
+the node stays leader with no `Progress` of its own, and two sites unwrap it:
 - `maybe_commit` (`src/raft.rs:945`, master ad13f3d), when an entry appended before the removal was applied
   reaches a quorum of the new configuration;
-- `on_persist_entries` (`src/raft.rs:1077`), when the host reports persisted an entry the leader accepted
-  before the removal was applied. In the loop of raft-rs's own examples (apply the Ready's committed entries,
-  then call `advance`), this happens whenever the Ready that hands out the removal also carries a new entry.
+- `on_persist_entries` (`src/raft.rs:1077`), when an entry the leader accepted before applying the removal is
+  reported persisted. In the loop of raft-rs's examples (apply committed entries, then `advance`), this happens
+  whenever the Ready that hands out the removal also carries a new entry.
 
 This was found by formal verification, not by an LLM scan. We are verifying raft-rs against an abstract Raft
-specification with [Verus](https://github.com/verus-lang/verus). Once the verified boundary admitted a node's own
-removal, the verifier could not prove that the leader's own progress exists at these two `unwrap()`s. The tests
-below reproduce both panics on master.
-**LLM disclosure:** LLM tools helped us write the proof annotations, the tests and this text. The finding
-itself comes from the verifier.
+specification with [Verus](https://github.com/verus-lang/verus). Once our verified boundary admitted a node's own
+removal, the verifier could not prove that the leader's progress exists at these two `unwrap()`s. The tests below
+reproduce both panics on master.
+**LLM disclosure:** LLM tools helped us write the proof annotations, the tests and this text. The finding itself
+comes from the verifier.
 
 ```
 thread 'removed_leader_aborts_in_maybe_commit_on_next_quorum' (2840497) panicked at src/raft.rs:945:18:
@@ -24,11 +23,12 @@ thread 'removed_leader_aborts_in_on_persist_entries' (2840498) panicked at src/r
 called `Option::unwrap()` on a `None` value
 ```
 
-To run them, save the module as `tests/removed_leader_aborts.rs` and run
-`cargo test --test removed_leader_aborts -- --nocapture`. The PR's current change (186842e4) steps the leader
-down in `post_conf_change`, before either site is reached. We have not run the tests against it, and their
-assertion that the node stays leader would need to be inverted for that. If the step-down becomes configurable,
-as in etcd-io/raft#79, both paths still need handling when it is off.
+To run: save the module as `tests/removed_leader_aborts.rs` and run
+`cargo test --test removed_leader_aborts -- --nocapture`.
+
+The PR's current change (186842e4) steps the leader down in `post_conf_change`, before either site. We have not
+run the tests against it (their assertion that the node stays leader would need inverting). If the step-down
+becomes configurable, as in etcd-io/raft#79, both paths still need handling when it is off.
 
 <details><summary>Test module</summary>
 
