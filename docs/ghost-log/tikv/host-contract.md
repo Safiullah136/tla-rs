@@ -72,7 +72,7 @@ the verified interface each one meets. Everything the verifier takes on faith is
 | [T3b-6c-2] ~~a client resolving an async-commit transaction's primary by rollback does so after the transaction's prewrite replied: no resolver of `t` is live while `t`'s async prewrite is in flight~~ — **withdrawn by C-2 (2026-10-27)**: the resolver's arrival evidence at a primary is the store's abort authority or a fence (client-model.md §6), which no effect takes away | ~~`effect_disjoint` assumed at the effect~~ (none) | — |
 | [T3b-6, P2] after a leader change the new leader serves no async-commit / 1PC prewrite until its `max_ts` is synced from PD (`max_ts_sync_status`, `commands/prewrite.rs:569` at the pin) | one store's manager in the port; a leader change is outside T3 (read-paths.md §1) | — |
 | [T3b-4 step 2b] the sequential host's commands are TSO-ticketed (`Host::arrive`, `theorem_host`): a decided timestamp may coincide with another transaction's commit timestamp, which the sequential host's kept-readiness argument (exclusion by timestamp) does not cover | `cmd_ticketed(env, cmd)` on arrival and in `host_inv`; the concurrent host (`CHost`) carries the stable part alone and takes decided commits (its evidence: `commit_evidence_at` = the ticket, or the decision with the primary's authority) | `ready.rs`, `scheduler.rs` |
-| [T4a] the ports' transactions are optimistic: no request carries a `for_update_ts` (the spec's pessimistic actions are not ported yet) | `single(cfg)` (the ports' configuration) has `cfg.pessimistic` empty; the bridge reads from it that no pessimistic lock or conflict point stands (`lock_order` at a lock is at its start; a fallback's witness is not a pessimistic lock), and `IssueCommit` needs no `cp_ok` claim | `compose_bridge.rs` (`single`); lifted in T4b / T4c (pessimistic.md §4) |
+| [T4a; superseded by T4b–T4d] the ports' transactions are optimistic: no request carries a `for_update_ts` (the spec's pessimistic actions are not ported yet) | `single(cfg)` (the ports' configuration) has `cfg.pessimistic` empty; the bridge reads from it that no pessimistic lock or conflict point stands (`lock_order` at a lock is at its start; a fallback's witness is not a pessimistic lock), and `IssueCommit` needs no `cp_ok` claim | `compose_bridge.rs` (`single`); lifted in T4b / T4c (pessimistic.md §4) |
 | a resolver carries each transaction's status read at its primary | `ResolveLockLite`'s / `ResolveLock`'s status (G11, G12): a commit timestamp above the start timestamp, or none | G11, G12 |
 | the clock a request carries (`current_ts`) | the TTL check compares the lock's physical time plus TTL with it; not modelled as a spec clock (a host fact: the reply when not expired) | `cleanup_outcome`, `lock_exists_outcome` (`expired`) |
 | the key type of the status map obeys the hash-table key model | `obeys_key_model::<TimeStamp>()` (an `assume`, vstd's requirement for a user key type) | `trusted.txt` |
@@ -112,6 +112,9 @@ covers the byte bounds alone, as before.
 [T4d-4b] widened it with the client contract P-3 for a pessimistic prewrite (`pp_p3`, §3's table: the transaction's own
 lock at each of the request's keys was taken at a `for_update_ts` no larger than the request's). It is a statement about
 the client's request against the view, like the byte bounds; `exec_ok` carries it from the snapshot to the effect.
+[fix T-4] (2026-11-01, `fixes.md` §1) removed P-3: the port computes the minimum from the converted lock's
+`for_update_ts`. In its place `pp_futs` (`own_futs_ok`) bounds the transaction's own locks' `for_update_ts` below the
+maximum timestamp, an arithmetic premise of the same kind as the byte bounds.
 
 ### 3.z [T2-4g] The prewrite's premises at the arrival event
 

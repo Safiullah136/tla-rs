@@ -392,7 +392,7 @@ pub proof fn lemma_pa_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, vj: Mvc
 
 /// [T4d-3b] An async record of `kb` (`prewrite_step_pess`'s async branch, the batch `old` -> `new`, minimum `min`) at the
 /// running log `l` and view `vj`: the conversion's or the amend's segments certified (`lemma_conversion_async_cert`,
-/// `lemma_amend_async_cert`) under the client contract P-3 (the request's `for_update_ts` at least the lock's), the
+/// `lemma_amend_async_cert`) with the step's minimum above the lock's `for_update_ts` ([fix T-4]; was P-3), the
 /// manager's facts (no protected rollback at or above `min`; the reads at a data key below it unless fallen back).
 #[verifier::rlimit(100)]
 pub proof fn lemma_pa_async_rec(cfg: TCfg, i: int, l: Seq<Entry>, v: MvccView, vj: MvccView, kb: Seq<u8>, m: Mutation, start_ts: TimeStamp,

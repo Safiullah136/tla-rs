@@ -5,6 +5,15 @@
 > port from it, and `scripts/port_diff_tikv.sh` measures every entry of this ledger file by file. The port is
 > `src/ports/tikv/`. It is a port of the **unmodified** upstream code (`work/tikv-2pc`'s core is a rewrite,
 > `roadmap.md` §0: not reused).
+>
+> **Current figures (2026-11-01, `main` at the merge of the line, `9965a30a`).** The carried files keep 88.1 % of the
+> transaction layer's production lines verbatim (`txn_types/`, `storage/`: 14,767 carried, 1,750 changed; 94.0 % with
+> TiKV's in-file test modules) and 98.0 % of the dependencies carried as trusted code (`shims/`). The rule is the
+> paper's (a carried line counts as verbatim when it appears unchanged and in order in the port;
+> `scripts/port_fidelity_tikv.py`, branch `paper-numbers`). The dated figures below are `port_diff_tikv.sh`'s, a
+> diff-based count that includes the test modules, at each step. The port on `main` also carries two
+> deliberate logic changes, the verified fixes of T-4 and T-3 (`fixes.md`). They change 3 of the carried lines
+> counted above (88.2 % before them), fall outside the no-logic-change rule of §1, and are recorded there, not in this ledger.
 
 This document is the static chain of evidence for the claim "the port = the original". As for raft-rs, Timely and
 kad, the two diffs are recorded in separate ledgers: **diff-1**, the port diff (original source → compilable

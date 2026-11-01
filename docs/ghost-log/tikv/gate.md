@@ -6,6 +6,15 @@
 > with the certificate that needs them. The spec-side obligations the composition must discharge (not relies)
 > are `coupling.md` §5.
 
+> **Status, 2026-11-01.** The rows were written at the T-slice and annotated as later steps widened the gate. Three
+> are out of date in their main text. G1 and G3 describe a classic optimistic gate; the requests and the prewrite now
+> also admit async commit, one-phase commit and pessimistic transactions (`prewrite_gate`, `actions/prewrite.rs`: a
+> pessimistic prewrite with `DoPessimisticCheck` and a `for_update_ts` at or above its start; roadmap §5, T3b, 1PC,
+> T4a–T4d). RL2 is no longer a rely: `view_ok` (`surface/views.rs`) is part of `state_match`, proved and kept by
+> every effect, and admits async-commit, pessimistic and rollback-marked records. RL1 stays as stated, but
+> TiKV's default configuration turns in-memory pessimistic locks on, so a default deployment does not meet it
+> (finding T-5). The code each row names is the source of truth; `audit-surface.md` lists the premises.
+
 | # | Row | Stated as | Discharge / justification |
 |---|---|---|---|
 | G1 | Classic optimistic requests: `for_update_ts = 0`, `use_async_commit = false`, `try_one_pc = false` ([1PC-2] the action and the command admit `try_one_pc`; the sequential host's `drive_prewrite_1pc` admits it under `prewrite_ready_1pc` [1PC-4b], the concurrent host under `prewrite_static_1pc` [1PC-4c]); API V1; `extra_op = Noop`; no shared locks | the request fields the slice's commands read; the excluded branches are `external_body` at the signature level (`trusted.txt`) | the gate (`roadmap.md` §2) |

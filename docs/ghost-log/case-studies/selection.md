@@ -42,6 +42,11 @@ benchmarked, and no candidate is claimed to meet all nine required criteria befo
 | 2. Verify an immature system, find bugs | omnipaxos (§5b) | Multi-Paxos (new), widened for Sequence Paxos's trim, snapshots and log synchronisation | after the Paxos spec |
 | 3. From a spec to a verified, performant implementation | Multi-Paxos (§5c) | Multi-Paxos (new; proof shape from Chand, Liu, Stoller, FM 2016) | after the Paxos spec |
 
+**Status, 2026-11-01.** The table is the plan of 2026-09-30. The cases on `main` are now raft-rs, Mako, libp2p-kad,
+Timely, OpenRaft, smoltcp and TiKV's transaction layer (`../README.md` §4). TiKV's transaction layer (§4.3) was taken
+up on 2026-10-20 as a full case, not only as a boundary study, with Shuai Mu's model as its spec's starting point
+(`../tikv/roadmap.md`).
+
 **Two specs, each refined by two implementations.** The Raft spec is refined by raft-rs and by openraft (openraft works on a widened copy, and a spec-to-spec theorem shows the raft-rs spec refines it: `../openraft/roadmap.md` §0, O9); the new
 Multi-Paxos spec by our performant implementation and by omnipaxos. With Timely, five case studies need three
 specs and three safety proofs, of which Raft's exists. The shared specs are also the paper's answer to "was the

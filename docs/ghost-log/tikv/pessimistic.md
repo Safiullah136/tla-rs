@@ -340,7 +340,8 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
 
 ### 5.7 Candidates for later (reachability not established)
 
-- **P-1** `rollback_lock` panics when the transaction's own commit record exists (`check_txn_status.rs:311-322`). Under
+- **P-1** (T-3; **fixed in part 2026-11-01**, `fixes.md` §2: the acquire refuses a key its transaction committed, and a
+  commit at the primary over a bare pessimistic lock errs; the premise keeps its primary half) `rollback_lock` panics when the transaction's own commit record exists (`check_txn_status.rs:311-322`). Under
   `allow_lock_with_conflict`, an acquire that arrives after the transaction committed the key is granted (the commit is
   above the request's `for_update_ts`; no check that the newest record is the transaction's own), leaving a stale
   pessimistic lock over the transaction's own commit. `CheckTxnStatus` and `CheckSecondaryLocks` special-case such a
@@ -371,7 +372,7 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   transaction then removes that lock and replies success with nothing committed (found through the commit reply's
   IOMatch obligation, CS-3).
 - **P-2** `zip(pessimistic_actions)` drops mutations when the action list is shorter (`commands/mod.rs:188-194`).
-- **P-3** A pessimistic async-commit / one-phase prewrite computes its minimum from the *request's* `for_update_ts`, not
+- **P-3** (T-4; **fixed 2026-11-01**, `fixes.md` §1: the premise is gone) A pessimistic async-commit / one-phase prewrite computes its minimum from the *request's* `for_update_ts`, not
   from the converted lock's (2026-10-31, found at T4d-1/T4d-3: the spec's `PrewritePessimisticAsync` needs the minimum
   above `pess[k]`, which the Couple ties to the lock record's `for_update_ts`). In `write_lock` the record carries
   `for_update_ts_to_write = max(request, lock)`, but `async_commit_timestamps(.., self.txn_props.for_update_ts(), ..)`
@@ -398,7 +399,7 @@ replied at propose). `ResolveLockReadPhase` does not see the table; `scan_locks`
   **Run 2026-10-31 (findings.md T-4):** the TiKV side reproduces (async and 1PC: commit at `C2 - 1`, the key's latest
   value stays B's); through stock TiDB (a statement woken by the conflicting commit, `UPDATE` and `SELECT ... FOR UPDATE`)
   the commit lands at `C2 + 2`: TiDB takes a fresh `for_update_ts` after the conflict and keeps the contract.
-- **P-4** A pessimistic one-phase commit writes its records at the commit timestamp `c` without looking at the key's
+- **P-4** (T-6; not fixed) A pessimistic one-phase commit writes its records at the commit timestamp `c` without looking at the key's
   versions there (2026-10-31, found at T4d-5c: the one-phase history's `ResolveCommit` needs no version at `c` on each
   key). An optimistic one-phase prewrite checks every newer version (`check_for_newer_version`: none above the start), so
   nothing sits at `c > start`; a pessimistic prewrite with `DoPessimisticCheck` skips the check (`skip_constraint_check`

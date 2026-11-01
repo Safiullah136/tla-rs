@@ -1,5 +1,5 @@
-//! Independent classic optimistic 2PC model, not a port or a code certificate.
-//! Protocol source and abstraction boundaries: docs/ghost-log/tikv-2pc/model-plan.md.
+//! The Percolator transaction model: work/tikv-2pc's classic optimistic 2PC (its model-plan.md), with Collapse,
+//! async commit, GC and pessimistic transactions added (docs/ghost-log/tikv/roadmap.md); a spec, not a port.
 //! Timestamps identify transactions; values are represented by their writer.
 //! Primary decisions are logical commits; physical secondary installation is lazy.
 //! [T4] Pessimistic transactions: a key is locked during execution at a `for_update_ts` and its write conflicts are

@@ -32,10 +32,12 @@ Two caveats apply before posting:
   `BatchRollback`, as in 04. 05 is therefore drafted as a question about the intended contract, together with
   the inaccurate comment in `handle_1pc_locks`. Posting 05 is optional; posting 04 is low priority.
 
-Verified fixes (branch `tikv-fix`, 2026-11-01): 01, 03 and 04 carry a "Formally verified fix" section with a patch
-against TiKV master `2ee9caf` (`patches/`). Each patch is the change made in the Verus port, where it verifies with the
-corresponding gate row removed or narrowed (`docs/ghost-log/tikv/fixes.md`). TiKV's own tests have not been run with
-the patches. 02 (T-5), 05 (T-6) and 06 (T-1) have no fix yet.
+Verified fixes (branch `tikv-fix`, merged into `main` 2026-11-01): 01, 03 and 04 carry a "Formally verified fix"
+section with a patch against TiKV master `2ee9caf` (`patches/`). Each patch is the change made in the Verus port, where
+it verifies with the corresponding gate row removed or narrowed (`docs/ghost-log/tikv/fixes.md`). The patches were
+built into TiKV v8.5.8 and master with regression tests: the `storage::` tests pass, five existing tests were updated,
+and the witnesses rerun on a patched v8.5.8 show the fixed behaviour (`fixes.md` §3, `patches/test-logs/`). 02 (T-5),
+05 (T-6) and 06 (T-1) have no fix.
 
 Provenance:
 - **Programs.** Each draft's program is the witness under `scripts/exp/` (`p1-stale-lock`, `im1-stale-lock`,

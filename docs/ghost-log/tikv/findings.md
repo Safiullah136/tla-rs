@@ -1,7 +1,8 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-11-01 (T-4, T-5, T-6 added; T-3's second variant witnessed). On branch `tikv-fix`: T-4 fixed and
-T-3 fixed in part (the acquire's check and the commit's reply), both verified (`fixes.md`). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
+Status as of 2026-11-01 (T-4, T-5, T-6 added; T-3's second variant witnessed). On `main` since 2026-11-01 (merged from
+branch `tikv-fix`): T-4 fixed and T-3 fixed in part (the acquire's check and the commit's reply), both verified and
+tested against TiKV v8.5.8 and master (`fixes.md`). T-1, T-2, T-5 and T-6 have no fix in the port. Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
 `scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`). Upstream issue drafts (2026-11-01, not

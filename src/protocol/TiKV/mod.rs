@@ -1,5 +1,5 @@
-//! Independent classic optimistic 2PC model and safety proof.
-//! Model-only: implementation refinement and full API coverage are separate gates.
+//! The Percolator transaction spec and its safety proof: work/tikv-2pc's classic 2PC model, extended (model.rs's header).
+//! The ghost-log instance and the composition follow; src/ports/tikv refines it (docs/ghost-log/tikv/roadmap.md).
 pub mod model;
 pub mod safety;
 pub mod ghost_log; // [T0] the node log: projections, evidence labels, the local certificate (roadmap §3.1–§3.4)

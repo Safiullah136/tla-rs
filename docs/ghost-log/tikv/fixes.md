@@ -1,7 +1,8 @@
-# Fixes of the TiKV findings in the verified port (branch `tikv-fix`)
+# Fixes of the TiKV findings in the verified port
 
-This branch starts from `tikv-txn` `823c6ddd`, whose source tree is that of `a0807fd9` (gate-ts102 green). The port
-on `tikv-txn` stays a verbatim port: no logic change, only syntax that Verus rejects. Each fix here changes TiKV's logic
+The fixes were made on branch `tikv-fix`, from `tikv-txn` `823c6ddd` (the source tree of `a0807fd9`, gate-ts102
+green), and merged into `main` with the line on 2026-11-01. The port before them, `tikv-txn`'s, is a verbatim port: no
+logic change, only syntax that Verus rejects. Each fix here changes TiKV's logic
 on purpose. It is recorded with:
 - the original line it replaces;
 - the gate row it removes (`numbers/tikv.md` §6 on branch `paper-numbers`);
