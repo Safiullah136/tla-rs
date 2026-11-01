@@ -157,7 +157,8 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
 }
 
 /// The facts a store's projection carries, as the exec certificates use them: the spec invariant's (`store_facts_g`), and
-/// [CS-3] one the store keeps beyond the spec (`prim_lock_live`).
+/// [CS-3] one the store keeps beyond the spec (`prim_lock_live`). [fix T-3] The commit's success reply no longer reads it
+/// (`commit_outcome`: the transaction's commit record at the primary); the acquire keeps it through P-1's remaining half.
 pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
     &&& store_facts_g(cfg, i, s)
     &&& prim_lock_live(cfg, s)
@@ -166,8 +167,7 @@ pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
 /// [CS-3] A transaction holding its primary's lock is not aborted: every lock-taking action's local guard checks it at
 /// the primary (`Prewrite`, `PrewriteAsync`, a fresh `AcquirePessimistic` — the acquire's premise P-1 at the port), and the
 /// abort unlocks the primary. Not a spec invariant: the spec lets an aborted transaction lock its primary again once the
-/// rollback record is collapsed (findings.md T-3, the second variant, witnessed on TiKV). What a commit's success reply
-/// at the primary needs: the commit there is not the removal of a pessimistic lock (CS-3).
+/// rollback record is collapsed (findings.md T-3, the second variant, witnessed on TiKV).
 pub open spec fn prim_lock_live(cfg: TCfg, s: Proj) -> bool {
     forall|k: int| #[trigger] s.locks.dom().contains(k) && k == cfg.c[s.locks[k]].primary ==> !s.aborted.contains(s.locks[k])
 }
@@ -506,7 +506,10 @@ pub open spec fn commit_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, c
             // [T4c] the transaction's stale pessimistic lock: removed with no record (`commit.rs`: "rollback a pessimistic
             // lock when trying to commit", the client's `PessimisticRollback` lost or a stale acquire)
             &&& (is_pess_lock(lock) ==> rel.commit_ts == TimeStamp(0)
-                && crate::ports::tikv::storage::mvcc::appended_del(old, new, CF_LOCK, kb))
+                && crate::ports::tikv::storage::mvcc::appended_del(old, new, CF_LOCK, kb)
+                // [fix T-3] at the lock's primary, only for a transaction committed there
+                && (kb == crate::ports::tikv::surface::codec::enc_key(lock.primary@) ==>
+                    exists|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c)))
         },
         None => new == old && exists|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c),
     }
@@ -1473,6 +1476,7 @@ pub open spec fn acquire_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, fu
         &&& forall|c: int| #[trigger] has_version(v, kb, c) ==> c <= f.0
         &&& !rolls_back(v, kb, start_ts.0 as int)
         &&& (f == fut || (allow_lock_with_conflict && f.0 > fut.0))
+        &&& no_own_commit(v, kb, start_ts.0 as int) // [fix T-3] the transaction has not committed the key
     }
     ||| {
         &&& lock_at(v, kb) is Some && lock_at(v, kb).unwrap().ts == start_ts
@@ -1481,14 +1485,18 @@ pub open spec fn acquire_facts(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, fu
     }
 }
 
+/// [fix T-3] No commit record of `t` on `kb` (the acquire's check of the transaction's own commit, `get_txn_commit_record`).
+pub open spec fn no_own_commit(v: MvccView, kb: Seq<u8>, t: int) -> bool {
+    forall|c: int| !#[trigger] installs(v, kb, t, c)
+}
+
 /// [T4b] The P-1 premise (pessimistic.md §5.7): a fresh lock is acquired while its transaction is pending at the store —
-/// no record of `t` on the key, and on the primary `t` neither committed nor aborted. The acquire checks neither: its
-/// conflict check admits every record up to the request's `for_update_ts`, and under `allow_lock_with_conflict` any
-/// record (the lock is then taken at the newest one's commit timestamp, which may be `t`'s own commit); its rollback
-/// check reads the record at `t`, which a collapsed rollback no longer has. The certificate takes it from the request.
+/// on the primary `t` neither committed nor aborted. The acquire's rollback check reads the record at `t`, which a
+/// collapsed rollback no longer has. The certificate takes it from the request.
+/// [fix T-3] The other half, no record of `t` on the key, is gone: the acquire now refuses a transaction that committed
+/// the key (`no_own_commit`, from `get_txn_commit_record`), where it granted the lock over that commit before.
 pub open spec fn acquire_pending(cfg: TCfg, s: Proj, t: int, k: int) -> bool {
-    &&& !s.installed.dom().contains((t, k))
-    &&& (k == cfg.c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
+    k == cfg.c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t)
 }
 
 /// [T4c-H3l] The Couple's floor clause read at a key: a pessimistic lock record at a secondary of its transaction carries a
@@ -1542,6 +1550,8 @@ pub proof fn lemma_acquire_facts_same(v: MvccView, v2: MvccView, kb: Seq<u8>, st
     ensures acquire_facts(v2, kb, start_ts, fut, allow_lock_with_conflict, f),
 {
     assert(rolls_back(v2, kb, start_ts.0 as int) == rolls_back(v, kb, start_ts.0 as int));
+    // [fix T-3] the transaction's commit records on the key are the same
+    assert forall|c: int| #[trigger] installs(v2, kb, start_ts.0 as int, c) == installs(v, kb, start_ts.0 as int, c) by {}
 }
 
 /// [T4c-H3f] An acquire keeps the store's facts: its guard (a fresh lock: no record of the transaction on the key, no
@@ -1627,6 +1637,16 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
     let relock = lock_at(v, kb) is Some;
     assert(hosted(cfg, k) && home_of(cfg, k) == i);
     assert(s.locks.dom().contains(k) == relock);
+    // [fix T-3] a fresh lock: the transaction has no commit record on the key (the acquire's own check)
+    if !relock {
+        assert(no_own_commit(v, kb, t));
+        assert(!s.installed.dom().contains((t, k))) by {
+            if s.installed.dom().contains((t, k)) {
+                let c = choose|c: int| #[trigger] installs(v, kof(k), t, c);
+                assert(installs(v, kb, t, c));
+            }
+        }
+    }
     // --- the guard
     if relock {
         let l0 = lock_at(v, kb).unwrap();
@@ -2630,8 +2650,7 @@ pub proof fn lemma_prewrite_pess_async_keeps_facts(cfg: TCfg, i: int, s: Proj, k
 // (acceptance point 1, `coupling.md` §5)
 // ---------------------------------------------------------------------------------------------------
 
-/// `store_facts_g` of store `i` follows from the spec's `wf` on the composed state, through `global_chars` ([CS-3]
-/// `prim_lock_live` does not: the store keeps it).
+/// `store_facts_g` of store `i` follows from the spec's `wf` on the composed state, through `global_chars`.
 pub proof fn lemma_store_facts(cfg: TCfg, ds: DState, i: int)
     requires crate::protocol::TiKV::model::config_ok(cfg.c), partition_ok(cfg, ds), inv(cfg.c, global(cfg, ds)), 0 <= i < cfg.n, // [T3b-4 step 2] `config_ok`: the primary is a key
         global(cfg, ds).safe_point == 0, // [GC-3] no record collected yet (GC-4 maintains `store_facts` along the collections instead)

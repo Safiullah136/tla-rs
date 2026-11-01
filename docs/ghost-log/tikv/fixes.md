@@ -64,3 +64,57 @@ bound, and no longer P-3.
 
 **Not run:** TiKV's own test suite with the patch, and the witness (`scripts/exp/p3-pess-async-min/`) on a TiKV built
 with it.
+
+## 2. T-3: the acquire refuses a transaction that committed the key; a commit at the primary replies success only for a transaction committed there
+
+**The fixes.** Two local changes.
+- **(a) The acquire** (`storage/txn/actions/acquire_pessimistic_lock.rs`). After its rollback checks, on a key whose
+  newest record lies above the transaction's start, it looks up the transaction's own commit record
+  (`get_txn_commit_record`). If there is one, it refuses with `Committed`, where it used to lock the key over that
+  record:
+  - under `allow_lock_with_conflict`, at the commit's timestamp;
+  - otherwise, when the request's `for_update_ts` was at or above it.
+
+  The state of the first variant (a pessimistic lock beside the transaction's own commit) no longer arises, nor
+  does `rollback_lock`'s panic on it. Patch: `patches/01-acquire-refuses-own-commit.patch`.
+- **(b) The commit** (`storage/txn/actions/commit.rs`). On the transaction's pessimistic lock at the lock's primary
+  (`key.is_encoded_from(&lock.primary)`), it removes the lock and succeeds only if the transaction's commit record
+  is there. Otherwise it replies `TxnLockNotFound` and writes nothing. At a secondary the stale lock goes as before,
+  which is what resolve-lock needs. The second variant's harmful step, a success reply for a commit that did not
+  happen, is gone. Patch: `patches/04-commit-primary-pessimistic-lock.patch`.
+
+**The gate row narrowed.** P-1 (`acquire_pending`, §6 3b) keeps only its primary half: a fresh lock on a primary is
+of a transaction neither committed nor aborted. Its other half, no record of the transaction on the key, is now the
+acquire's own check (`no_own_commit` in `acquire_facts`, from which `lemma_acquire_cert` reads `!installed`).
+
+**What stays, and why.**
+- **The remaining state.** The primary half covers the second variant's state: an aborted transaction's
+  rollback record on its primary, unprotected (`BatchRollback` with no lock there) and collapsed by another
+  transaction's rollback, then the transaction's late acquire there. TiKV cannot see the abort once the record is
+  gone.
+- **Why the port needs the clause.** The Couple's clause "the lock on a transaction's primary is not an aborted
+  transaction's" (T1c) is what certifies `CommitPrimary`.
+- **The two ways out.**
+  - Protect the missing-lock rollback that `BatchRollback` writes. This is TiKV's performance choice ("the rollback
+    record needn't be protected").
+  - Move "not aborted" from the Couple into the commit request's evidence. This restructures the coupling.
+
+  Neither is done here.
+- **What the fix still removes.** With (b), the harm the witness shows (a success reply with nothing committed) is
+  gone. The state that remains is a stale pessimistic lock, which resolvers remove (`CheckTxnStatus`, then a
+  pessimistic rollback).
+
+**The proof changes.**
+- `acquire_facts` gains `no_own_commit(v, kb, t)`, and `acquire_pending` drops its first conjunct.
+- `get_txn_commit_record` (both readers) states its error contract (`ordinary_err`), which the acquire's needs.
+- `commit_outcome`'s pessimistic arm gains `kb == enc_key(lock.primary) ==> exists c. installs(v, kb, t, c)`. The
+  transfer lemma (`lemma_commit_outcome_stable_same`, `surface/abort.rs`) carries it.
+- `lemma_commit_reply` (`surface/replies.rs`) excludes the pessimistic lock at the primary by that record and
+  `store_facts` (a locker has no record on its key). It no longer reads `prim_lock_live`.
+- CS-3's `prim_lock_live` stays in `store_facts`, true by P-1's remaining half. Taking it out made three unrelated
+  proofs flaky (`onepc_fb`, `onepc_pess`), so it was kept.
+
+**Verified:** the 78 TiKV modules, 739 / 0 and 508 / 0, with `verus-1018`, together with T-4.
+
+**Not run:** TiKV's own test suite with the two patches, and the witnesses (`scripts/exp/p1-stale-lock/`,
+`p1-commit-reply/`) on a TiKV built with them.

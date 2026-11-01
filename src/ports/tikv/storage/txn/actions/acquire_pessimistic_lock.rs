@@ -25,7 +25,7 @@ use crate::ports::tikv::txn_types::{
 use crate::ports::tikv::storage::{
     Snapshot,
     mvcc::{
-        Error as MvccError, ErrorInner, MvccTxn, Result as MvccResult, SnapshotReader,
+        Error as MvccError, ErrorInner, MvccTxn, Result as MvccResult, SnapshotReader, TxnCommitRecord,
         metrics::{MVCC_CONFLICT_COUNTER, MVCC_DUPLICATE_CMD_COUNTER_VEC},
     },
     txn::{
@@ -288,6 +288,39 @@ pub fn acquire_pessimistic_lock<S: Snapshot>(
             }
         }
         proof { assert(!rolls_back(v, kb, reader.start_ts.0 as int)); } // [port, T4b] no rollback of the transaction at its start
+
+        // [fix T-3] A request of a transaction that has committed the key is a stale one (a retried or delayed copy that
+        // arrived after the commit): it is refused, not granted over the transaction's own commit record. A commit
+        // record of the transaction lies above its start, so only a key with a newer record needs the look-up.
+        if commit_ts > reader.start_ts {
+            match reader.get_txn_commit_record(&key)? {
+                TxnCommitRecord::SingleRecord { commit_ts: own_commit_ts, write: own_write } => {
+                    if own_write.write_type != WriteType::Rollback {
+                        return Err(ErrorInner::Committed {
+                            start_ts: reader.start_ts,
+                            commit_ts: own_commit_ts,
+                            key: key.into_raw()?,
+                        }
+                        .into());
+                    }
+                    proof { // a rollback record of the transaction sits at its start (`view_ok`), which was refused above
+                        crate::ports::tikv::surface::codec::axiom_with_ts(kb, own_commit_ts.0 as int);
+                        assert(write_at(v, kb, own_commit_ts.0 as int).unwrap().write_type == WriteType::Rollback);
+                        assert(own_commit_ts == reader.start_ts);
+                        assert(rolls_back(v, kb, reader.start_ts.0 as int));
+                        assert(false);
+                    }
+                }
+                _ => {}
+            }
+        }
+        proof { // [fix T-3] no commit record of the transaction on the key
+            assert forall|c: int| !#[trigger] crate::ports::tikv::surface::couple::installs(v, kb, reader.start_ts.0 as int, c) by {
+                if crate::ports::tikv::surface::couple::installs(v, kb, reader.start_ts.0 as int, c) {
+                    crate::ports::tikv::surface::codec::axiom_with_ts(kb, c);
+                }
+            }
+        }
 
         // Check data constraint when acquiring pessimistic lock.
         // [port, T4b, T3] `check_data_constraint(..).or_else(|e| { .. })?` as a `match` (a closure's result is opaque)

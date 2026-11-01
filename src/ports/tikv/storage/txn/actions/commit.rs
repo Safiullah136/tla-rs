@@ -124,6 +124,7 @@ pub fn commit<S: Snapshot>(
         }
     };
 
+    let ghost mut own_rec: int = 0; // [fix T-3] the transaction's commit record at its primary, when the check found it
     let (mut lock, shared_locks, commit) = match lock_state {
         Some(lock_or_shared) => {
             let (lock, shared_locks) = match lock_or_shared {
@@ -166,6 +167,26 @@ pub fn commit<S: Snapshot>(
             // WriteConflict). If the transaction is committed, we should remove the
             // pessimistic lock (like pessimistic_rollback) instead of committing.
             if lock.is_pessimistic_lock() {
+                // [fix T-3] At the transaction's primary the commit is the transaction's: without its commit record there
+                // the transaction is not committed, and removing its stale pessimistic lock is no commit to reply with
+                // (the original removes the lock and replies success). At a secondary the lock goes, as before (resolve-lock).
+                if key.is_encoded_from(&lock.primary) {
+                    match reader.get_txn_commit_record(&key)?.info() {
+                        // [port, fix T-3, T3] the record's commit timestamp is bound (`c` for `_`): the proof names the version
+                        Some((c, WriteType::Put)) | Some((c, WriteType::Delete)) | Some((c, WriteType::Lock)) => {
+                            proof { own_rec = c.0 as int; assert(installs(v, kb, start_ts.0 as int, own_rec)); }
+                        }
+                        _ => {
+                            return Err(ErrorInner::TxnLockNotFound {
+                                start_ts: reader.start_ts,
+                                commit_ts,
+                                key: key.into_raw()?,
+                            }
+                            .into());
+                        }
+                    }
+                }
+                proof { assert(key.0@ == crate::ports::tikv::surface::codec::enc_key(lock.primary@) ==> installs(v, kb, start_ts.0 as int, own_rec)); }
                 warn!(
                     "rollback a pessimistic lock when trying to commit";
                     "key" => %key,
@@ -185,6 +206,9 @@ pub fn commit<S: Snapshot>(
 
     let ghost lock0 = lock; // [port, T-slice] the lock as read, before its value is taken for the record
     if !commit {
+        proof { // [fix T-3] at the lock's primary the transaction's commit record is there (the check above)
+            assert(kb == crate::ports::tikv::surface::codec::enc_key(lock0.primary@) ==> installs(v, kb, start_ts.0 as int, own_rec));
+        }
         // Rollback a stale pessimistic lock (or remove a sub-lock from shared
         // locks). This function must be called by resolve-lock in this case.
         assert!(lock.is_pessimistic_lock());

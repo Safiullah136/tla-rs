@@ -123,6 +123,7 @@ impl<S: EngineSnapshot> SnapshotReader<S> {
         ensures
             rwf(self.reader), self.reader.snapshot == old(self).reader.snapshot, self.start_ts == old(self).start_ts,
             r is Ok ==> commit_record_result(self.reader.snapshot.mvcc_view(), key.0@, self.start_ts, r.unwrap()),
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [fix T-3] the acquire's error contract
     {
         self.reader.get_txn_commit_record(key, self.start_ts)
     }
@@ -872,6 +873,7 @@ impl<S: EngineSnapshot> MvccReader<S> {
         ensures
             rwf(*self), self.snapshot == old(self).snapshot,
             r is Ok ==> commit_record_result(self.snapshot.mvcc_view(), key.0@, start_ts, r.unwrap()),
+            r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [fix T-3] the acquire's error contract
     {
         let ghost v = self.snapshot.mvcc_view();
         let ghost k = key.0@;

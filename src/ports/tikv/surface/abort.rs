@@ -4032,6 +4032,10 @@ pub proof fn lemma_commit_outcome_stable_same(v: MvccView, v2: MvccView, kb: Seq
     if r is None {
         let c = choose|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c);
         assert(installs(v2, kb, start_ts.0 as int, c));
+    } else if is_pess_lock(lock_at(v, kb).unwrap()) && kb == crate::ports::tikv::surface::codec::enc_key(lock_at(v, kb).unwrap().primary@) {
+        // [fix T-3] the stale pessimistic lock at its primary: the transaction's commit record there, the same
+        let c = choose|c: int| #[trigger] installs(v, kb, start_ts.0 as int, c);
+        assert(installs(v2, kb, start_ts.0 as int, c));
     }
 }
 

@@ -1,0 +1,28 @@
+diff --git a/src/storage/txn/actions/commit.rs b/src/storage/txn/actions/commit.rs
+--- a/src/storage/txn/actions/commit.rs
++++ b/src/storage/txn/actions/commit.rs
+@@ -172,6 +172,24 @@
+             // WriteConflict). If the transaction is committed, we should remove the
+             // pessimistic lock (like pessimistic_rollback) instead of committing.
+             if lock.is_pessimistic_lock() {
++                // At the transaction's primary the commit is the transaction's: without its
++                // commit record there the transaction is not committed, and removing a
++                // stale pessimistic lock is no commit to report as one.
++                if key.is_encoded_from(&lock.primary) {
++                    match reader.get_txn_commit_record(&key)?.info() {
++                        Some((_, WriteType::Put))
++                        | Some((_, WriteType::Delete))
++                        | Some((_, WriteType::Lock)) => {}
++                        _ => {
++                            return Err(ErrorInner::TxnLockNotFound {
++                                start_ts: reader.start_ts,
++                                commit_ts,
++                                key: key.into_raw()?,
++                            }
++                            .into());
++                        }
++                    }
++                }
+                 warn!(
+                     "rollback a pessimistic lock when trying to commit";
+                     "key" => %key,

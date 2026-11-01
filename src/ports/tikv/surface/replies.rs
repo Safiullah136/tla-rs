@@ -2,17 +2,18 @@
 //! primary's store leaves the transaction committed there at the request's commit timestamp, so the reply's status is the
 //! store's (`store::Reply::Status`, recorded with its `ObserveStatus` segment by the hosts).
 //!
-//! The case that needs care is TiKV's commit meeting the transaction's own pessimistic lock: it removes the lock,
-//! commits nothing and returns success (`actions/commit.rs`). At the primary that lock is excluded by the store's
-//! `prim_lock_live` (its transaction is not aborted) and the spec's `pess_wf` (a ticketed, unaborted transaction holds no
-//! pessimistic lock on its keys, `run_wf_reply`) — findings.md T-3, the second variant, is TiKV where the first fails.
+//! The case that needs care is TiKV's commit meeting the transaction's own pessimistic lock: the original removes the
+//! lock, commits nothing and returns success (`actions/commit.rs`; findings.md T-3, the second variant). [fix T-3] At the
+//! primary the fixed commit removes it only for a transaction committed there (`commit_outcome`), and a locker has no
+//! record on its key (`store_facts`), so the case does not arise; before the fix it was excluded by the store's
+//! `prim_lock_live` and the spec's `pess_wf`.
 
 use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::{TCfg, Entry, replay, primary_home};
 use crate::protocol::TiKV::compose::tx_known;
 use crate::ports::tikv::surface::codec::{kid, kof, axiom_kid, axiom_kof};
 use crate::ports::tikv::surface::views::{MvccView, key_same, lock_at, write_at, has_version};
-use crate::ports::tikv::surface::couple::{couple, store_facts, prim_lock_live, view_after, commit_chain, commit_outcome, installs, mine,
+use crate::ports::tikv::surface::couple::{couple, store_facts, view_after, commit_chain, commit_outcome, installs, mine,
     is_pess_lock, lemma_commit_batch_view, commit_view, commit_bytes};
 use crate::ports::tikv::surface::store::store_inv;
 use crate::ports::tikv::surface::compose_bridge::{store_composed, lemma_run_wf, run_wf, run_wf_reply, lemma_run_wf_reply, authorized,
@@ -115,8 +116,9 @@ pub proof fn lemma_commit_reply(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView,
                 let lock = lock_at(v0, kb).unwrap();
                 assert(lock_at(vn, kb) == lock_at(v0, kb));
                 if is_pess_lock(lock) {
-                    // the transaction's own pessimistic lock at its primary: it is not aborted (`prim_lock_live`), so a
-                    // ticketed one holds none on its keys (`pess_wf`) — excluded
+                    // [fix T-3] the transaction's own pessimistic lock at its primary: the commit removes it only for a
+                    // transaction committed there (`commit_outcome`), and a locker has no record on its key
+                    // (`store_facts`) — excluded
                     assert(couple(cfg, si, vn, s0));
                     assert(lock_at(v0, kb) is Some && lock.ts == c.lock_ts);
                     assert(lock_at(vn, kof(p)) == Some(lock));
@@ -124,10 +126,12 @@ pub proof fn lemma_commit_reply(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView,
                     assert(s0.locks.dom().contains(p));
                     assert(s0.locks[p] == crate::ports::tikv::surface::couple::lock_txn(lock_at(vn, kof(p)).unwrap()));
                     assert(s0.locks[p] == t);
-                    assert(s0.pess.dom().contains(p));
-                    assert(prim_lock_live(cfg, s0));
-                    assert(!s0.aborted.contains(t));
-                    assert(run_wf_reply(cfg, si, h, env, others));
+                    assert(crate::ports::tikv::surface::codec::enc_key(lock.primary@) == kof(p));
+                    let c2 = choose|c2: int| #[trigger] installs(v0, kb, t, c2);
+                    assert(has_version(vn, kb, c2) && write_at(vn, kb, c2) == write_at(v0, kb, c2));
+                    assert(installs(vn, kof(p), t, c2));
+                    assert(s0.installed.dom().contains((t, p)));
+                    assert(store_facts(cfg, si, s0));
                     assert(false);
                 }
                 lemma_commit_batch_view(vn, states[0].modifies@, states[1].modifies@, kb, cts);
