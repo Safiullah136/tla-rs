@@ -274,12 +274,51 @@ claim a TiDB/client-go path. The state before the commit, a rolled-back transact
 primary, belongs to the tikv/tikv#7364 family. Its fix protects a primary's rollback only when the lock is
 present (`rollback_lock`'s `protected`), not on the missing-lock path that `BatchRollback` takes here.
 
-### Suggested fix
+### Fix
 
-On the pessimistic-lock branch of `commit`, when the key is the lock's primary, look up the transaction's
-commit record (`reader.get_txn_commit_record`).
-- If the transaction has committed, remove the lock and succeed, as now. This case arises when a stale lock
-  sits over a committed primary.
-- Otherwise, return an error such as `TxnLockNotFound` instead of success.
+On the pessimistic-lock branch of `commit`, when the key is the lock's primary
+(`key.is_encoded_from(&lock.primary)`), look up the transaction's commit record. If the transaction has
+committed, remove the lock and succeed, as now. Otherwise, return `TxnLockNotFound` and write nothing. On
+secondaries, the current behaviour is what resolve-lock needs and is kept.
 
-On secondaries, the current behaviour is what resolve-lock needs. We have not written or verified a patch.
+**Formally verified fix.** We made the change in our Verus port. Verus now proves that a successful `Commit` reply
+at a transaction's primary comes with the transaction's commit record there, without the assumption that
+the primary never holds a stale lock of the transaction. The state itself remains possible: TiKV cannot see
+an unprotected rollback record once another transaction's rollback has collapsed it. What the fix removes is
+the success reply. We have not run TiKV's test suite with the patch, or rerun the program above on a TiKV built
+with it.
+
+<details><summary>Patch against master 2ee9caf</summary>
+
+```diff
+diff --git a/src/storage/txn/actions/commit.rs b/src/storage/txn/actions/commit.rs
+--- a/src/storage/txn/actions/commit.rs
++++ b/src/storage/txn/actions/commit.rs
+@@ -172,6 +172,24 @@
+             // WriteConflict). If the transaction is committed, we should remove the
+             // pessimistic lock (like pessimistic_rollback) instead of committing.
+             if lock.is_pessimistic_lock() {
++                // At the transaction's primary the commit is the transaction's: without its
++                // commit record there the transaction is not committed, and removing a
++                // stale pessimistic lock is no commit to report as one.
++                if key.is_encoded_from(&lock.primary) {
++                    match reader.get_txn_commit_record(&key)?.info() {
++                        Some((_, WriteType::Put))
++                        | Some((_, WriteType::Delete))
++                        | Some((_, WriteType::Lock)) => {}
++                        _ => {
++                            return Err(ErrorInner::TxnLockNotFound {
++                                start_ts: reader.start_ts,
++                                commit_ts,
++                                key: key.into_raw()?,
++                            }
++                            .into());
++                        }
++                    }
++                }
+                 warn!(
+                     "rollback a pessimistic lock when trying to commit";
+                     "key" => %key,
+```
+
+</details>

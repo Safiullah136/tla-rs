@@ -263,12 +263,64 @@ Related:
 - tikv/tikv#19891 is the same panic from a different cause: a lock next to its transaction's commit after a
   RocksDB sequence-number regression.
 
-### Suggested fix
+### Fix
 
-We have not written or verified a patch for this one. Two local changes would each close part of the problem:
-- **Acquire.** On the `allow_lock_with_conflict` branch, before granting, look up the transaction's own
-  commit record on the key (`reader.get_txn_commit_record`, needed only on this conflict path). If the
-  transaction has committed the key, refuse the request instead of locking. This removes the state.
-- **Rollback.** In `rollback_lock`, return `Committed` when the record found is the transaction's commit, and
-  remove the pessimistic lock, instead of panicking. This removes the crash, for this cause and for causes
-  like tikv/tikv#19891.
+In `acquire_pessimistic_lock`, after the rollback checks, look up the transaction's own commit record on the key
+(`reader.get_txn_commit_record`) and refuse the request with `Committed` if there is one. Only a key whose newest
+record lies above the transaction's start needs the look-up, because a commit record of the transaction is above
+its start. This removes the state, so `rollback_lock`'s panic arm cannot be reached from it. A second,
+independent change would make `rollback_lock` return `Committed` instead of panicking. That would also cover the
+other causes, like tikv/tikv#19891, but we have not made it.
+
+**Formally verified fix.** We made the change in our Verus port of the transaction layer. Verus now proves that
+the acquire never grants a lock on a key where the same transaction has a commit record. Before the fix, the
+proof needed that as an assumption about the request, and this issue is the case where the assumption fails.
+`rollback_lock`'s panic arm is proved unreachable, as before. We have not run TiKV's test suite with the patch,
+or rerun the program above on a TiKV built with it.
+
+<details><summary>Patch against master 2ee9caf</summary>
+
+```diff
+diff --git a/src/storage/txn/actions/acquire_pessimistic_lock.rs b/src/storage/txn/actions/acquire_pessimistic_lock.rs
+--- a/src/storage/txn/actions/acquire_pessimistic_lock.rs
++++ b/src/storage/txn/actions/acquire_pessimistic_lock.rs
+@@ -12,6 +12,7 @@
+     Snapshot,
+     mvcc::{
+         Error as MvccError, ErrorInner, MvccTxn, Result as MvccResult, SnapshotReader,
++        TxnCommitRecord,
+         metrics::{MVCC_CONFLICT_COUNTER, MVCC_DUPLICATE_CMD_COUNTER_VEC},
+     },
+     txn::{
+@@ -221,6 +222,28 @@
+                         key: key.into_raw()?,
+                     }
+                     .into());
++                }
++            }
++        }
++
++        // A request of a transaction that has committed the key is a stale one (a
++        // retried or delayed copy that arrived after the commit): refuse it instead of
++        // locking the key over the transaction's own commit record. A commit record of
++        // the transaction lies above its start, so only a key with a newer record needs
++        // the look-up.
++        if commit_ts > reader.start_ts {
++            if let TxnCommitRecord::SingleRecord {
++                commit_ts: own_commit_ts,
++                write: own_write,
++            } = reader.get_txn_commit_record(&key)?
++            {
++                if own_write.write_type != WriteType::Rollback {
++                    return Err(ErrorInner::Committed {
++                        start_ts: reader.start_ts,
++                        commit_ts: own_commit_ts,
++                        key: key.into_raw()?,
++                    }
++                    .into());
+                 }
+             }
+         }
+```
+
+</details>

@@ -303,8 +303,34 @@ have not examined other clients (client-java, client-rust, client-c) or other Ti
 Related, but not the same: tikv/tikv#14311 (a replayed force-lock request, closed by `expected_for_update_ts`)
 and tikv/tikv#13298 (fair locking returns the actually locked timestamp to the client).
 
-### Suggested fix
+### Fix
 
-Pass `for_update_ts_to_write` instead of `self.txn_props.for_update_ts()` to `async_commit_timestamps`. That
-is a one-line change. Alternatively, refuse a prewrite whose `for_update_ts` is below the `for_update_ts` of a
-lock it converts. We have not written or verified a patch.
+Pass `for_update_ts_to_write` (the larger of the request's and the converted lock's `for_update_ts`, which the
+converted lock already records) to `async_commit_timestamps`, instead of `self.txn_props.for_update_ts()`. One
+line.
+
+**Formally verified fix.** We made the same change in our Verus port of the transaction layer. Verus now proves
+that every pessimistic async-commit or one-phase prewrite's minimum commit timestamp is above the
+`for_update_ts` of the lock it converts, without any assumption on the client's `for_update_ts`. Before the fix,
+the proof needed that assumption, and this issue is the case where it does not hold. The only assumption left
+is arithmetic: a lock's `for_update_ts` is below `u64::MAX`, which TSO timestamps satisfy and `.next()` asserts.
+We have not run TiKV's test suite with the patch, or rerun the program above on a TiKV built with it.
+
+<details><summary>Patch against master 2ee9caf</summary>
+
+```diff
+diff --git a/src/storage/txn/actions/prewrite.rs b/src/storage/txn/actions/prewrite.rs
+--- a/src/storage/txn/actions/prewrite.rs
++++ b/src/storage/txn/actions/prewrite.rs
+@@ -709,7 +709,7 @@
+                 &self.key,
+                 &mut lock,
+                 self.txn_props.start_ts,
+-                self.txn_props.for_update_ts(),
++                for_update_ts_to_write,
+                 self.txn_props.max_commit_ts(),
+                 txn,
+             );
+```
+
+</details>

@@ -32,6 +32,11 @@ Two caveats apply before posting:
   `BatchRollback`, as in 04. 05 is therefore drafted as a question about the intended contract, together with
   the inaccurate comment in `handle_1pc_locks`. Posting 05 is optional; posting 04 is low priority.
 
+Verified fixes (branch `tikv-fix`, 2026-11-01): 01, 03 and 04 carry a "Formally verified fix" section with a patch
+against TiKV master `2ee9caf` (`patches/`). Each patch is the change made in the Verus port, where it verifies with the
+corresponding gate row removed or narrowed (`docs/ghost-log/tikv/fixes.md`). TiKV's own tests have not been run with
+the patches. 02 (T-5), 05 (T-6) and 06 (T-1) have no fix yet.
+
 Provenance:
 - **Programs.** Each draft's program is the witness under `scripts/exp/` (`p1-stale-lock`, `im1-stale-lock`,
   `p3-pess-async-min`, `p1-commit-reply`, `p4-1pc-rollback`), copied verbatim with three kinds of change:
