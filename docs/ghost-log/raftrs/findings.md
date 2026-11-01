@@ -220,7 +220,7 @@ the log check instead of the shortcut when the commit index was advanced by a vo
 
 ## Finding 5: a leader that applies its own removal aborts on the next persisted entry
 
-**Status:** witnessed on upstream by the differential harness (2026-09-24); the port reproduces
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F5/F6, `fixes.md`; the gate row it needed is deleted). Before that: witnessed on upstream by the differential harness (2026-09-24); the port reproduces
 it byte for byte. Verifier-flagged 2026-09-27: once `apply_pre` admitted a node's own removal, the
 `unwrap()` below failed its precondition, and the precondition that discharges it lands on
 `RawNode::apply_conf_change_v2` (a leader does not apply its own removal: gate row B35, narrowed
@@ -253,7 +253,7 @@ removal was applied is still uncommitted, the next response reaches `maybe_commi
 
 ## Finding 6: a leader that applies its own removal aborts on the next commit
 
-**Status:** verifier-flagged 2026-09-27 (the same admission as Finding 5; the site is the
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F5/F6, `fixes.md`; the gate row it needed is deleted). Before that: verifier-flagged 2026-09-27 (the same admission as Finding 5; the site is the
 `unwrap()` the candidate list had named since 2026-09-22), witnessed on upstream. Not yet
 reported upstream.
 
@@ -276,7 +276,7 @@ neighbours do.
 
 ## Finding 7: a removed node asked to campaign aborts on winning
 
-**Status:** verifier-flagged at A2 (`hup` carries a port-added `requires promotable`, recorded as
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F7, `fixes.md`; the gate row it needed is deleted). Before that: verifier-flagged at A2 (`hup` carries a port-added `requires promotable`, recorded as
 a candidate "non-voter receiving MsgHup" since 2026-09-22 with no end-to-end path); reachable
 since 2026-09-27, when a follower's own removal came inside the gate; witnessed on upstream. The
 port refuses `MsgHup` at a non-promotable node in `valid_incoming` (gate row B36). Not yet
@@ -298,7 +298,7 @@ contract's way), applies it, is asked to `campaign()`, becomes a candidate, and 
 
 ## Finding 8: a campaign after a persisted, unapplied snapshot aborts
 
-**Status:** verifier-flagged at A10-2 (the port's `has_unapplied_conf_changes` needs its scan to start
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F8, `fixes.md`; the gate row it needed is deleted). Before that: verifier-flagged at A10-2 (the port's `has_unapplied_conf_changes` needs its scan to start
 inside the store's window: gate row B39); witnessed on upstream 2026-09-28. The port refuses `MsgHup` and
 `MsgTimeoutNow` at such a node in `valid_incoming` and asks `tick` / `campaign` for the applied snapshot
 (`snapshot_applied`). Not reported upstream (by decision).

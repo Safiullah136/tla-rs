@@ -6695,9 +6695,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     #[verifier::rlimit(60)] // [A10] the returned ConfState's contract (was 40)
     pub fn post_conf_change(&mut self) -> (cs: ConfState)
         requires old(self).inv_sans_promotable(),   // [A9] `promotable` lags the table until it is set below
-            // [A9] a leader or (pre-)candidate is still a voter after the change (`apply_pre`:
-            // a leader does not apply its own removal; a (pre-)candidate applies nothing)
-            old(self).r.state != StateRole::Follower ==> old(self).all_voters().contains(old(self).r.id),
+            // [A9] a (pre-)candidate is still a voter after the change (it applies nothing); [fix F5,
+            // F6] a leader need not be: it steps down below (B35 deleted)
+            (old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate)
+                ==> old(self).all_voters().contains(old(self).r.id),
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
             // [A10] a follower runs no follow-up: only `promotable` moves
@@ -6716,19 +6717,24 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let cs = self.prs.conf().to_conf_state();
         let is_voter = self.prs.conf().voters.contains(self.id);
         self.r.promotable = is_voter;
-        proof { assert(self.inv()); }
         if !is_voter && self.state == StateRole::Leader {
-            // This node is leader and was removed or demoted. We prevent demotions
-            // at the time writing but hypothetically we handle them the same way as
-            // removing the leader: stepping down into the next Term.
-            //
-            // TODO(tbg): step down (for sanity) and ask follower with largest Match
-            // to TimeoutNow (to avoid interruption). This might still drop some
-            // proposals but it's better than nothing.
-            //
-            // TODO(tbg): test this branch. It is untested at the time of writing.
+            // This node is leader and was removed or demoted, step down immediately
+            // so that heartbeats stop and remaining voters can elect a new leader.
+            // [fix F5, F6] LStepAside at its own term, in a group of its own (raft-rs kept such a
+            // leader in office without a progress of its own: it aborted on the next commit or persist)
+            let term = self.term;
+            self.open_tick_core();
+            let ghost s0 = replay(self.log@);
+            self.become_follower(term, INVALID_ID);
+            proof {
+                assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
+            }
+            self.close_seg(Ghost(ActionLabel::StepAside));
+            proof { assert(self.inv()); }
             return cs;
         }
+        proof { assert(self.inv()); }
 
         // The remaining steps only make sense if this node is the leader and there
         // are other nodes.
@@ -7186,13 +7192,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 if voters1.len() == 0 { voters1.lemma_len0_is_empty(); }
                 crate::ports::raftrs::coupling::lemma_idx_view_empty_iff(u, voters1);
             }
-            // a leader keeps its seat: the change is not its own removal or demotion, nor a leave
-            // it is not a voter after (`apply_pre`); on entering joint it is a voter of the outgoing half
-            if self.r.state == StateRole::Leader {
-                assert(pre.r.promotable);
-                assert(voters0.contains(pre.r.id) || out0.contains(pre.r.id));
-                assert(self.all_voters().contains(self.r.id));
-            }
+            // [fix F5, F6] a leader may lose its seat here; `post_conf_change` steps it down
             assert(log_conf_free(self.log_view(), i, self.conf_applied_floor())) by {
                         // [A10] the entry sits above the floor: everything up to the floor was applied
                         if i <= self.conf_applied_floor() { assert(s0.log[i - 1].change is NoChange); }

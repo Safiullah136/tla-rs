@@ -109,9 +109,9 @@ impl<T: Storage> Raft<T> {
                 && self.prs.progress@[id].pending_snapshot <= self.r.raft_log.spec_last_index()
         // confs-below-pending (invariant): a leader's configuration entries sit at or below `pending_conf_index` (raft-rs sets it to the last index on election, to the entry's index on a proposal): what makes "no pending change" mean "every one applied" [A9]
         &&& self.r.state == StateRole::Leader ==> log_conf_free(self.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())
-        // no-unapplied-conf-at-candidate (invariant): a (pre-)candidate found no committed configuration entry waiting to be applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down): the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the campaign's segment closes; stated from the applied configuration's index, so a snapshot's configuration counts as applied [A9, A10, B39]
+        // no-unapplied-conf-at-candidate (invariant): a (pre-)candidate found no committed configuration entry waiting to be applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down): the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the campaign's segment closes; stated from the applied configuration's index, so a snapshot's configuration counts as applied [A9, A10]
         &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==> log_conf_free(self.log_view(), self.conf_g(), self.r.raft_log.committed as int)
-        // leader-is-voter (feature): a leader is a voter of its configuration: it has not applied its own removal (raft-rs keeps such a leader in office without a progress of its own and aborts on the next commit or persist; findings.md 5 and 6). What the host promises through `apply_pre` [B35]
+        // leader-is-voter (invariant): a leader is a voter of its configuration: a leader that applies its own removal or demotion steps down in `post_conf_change` (fix F5, F6; until then raft-rs kept it in office without a progress of its own and it aborted on the next commit or persist, findings.md 5 and 6, gate row B35, deleted)
         &&& self.r.state == StateRole::Leader ==> self.r.promotable
     }
 }

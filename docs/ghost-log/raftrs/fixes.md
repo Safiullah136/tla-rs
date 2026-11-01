@@ -10,9 +10,10 @@
 | Finding | What was assumed before | Now |
 |---|---|---|
 | 7 (a removed node asked to campaign aborts on winning) | gate row B36: `MsgHup` only at a promotable node (`step_pre`, `valid_incoming`, `RawNode::campaign`, `hup`'s `requires`) | **proved without it**: B36 deleted (7a547448) |
-| 8 (a campaign after a persisted, unapplied snapshot aborts) | gate row B39: `MsgHup`, `MsgTimeoutNow`, `tick` and `campaign` only once the last snapshot is applied (`snapshot_applied`) | **proved without it**: B39 deleted, `snapshot_applied` removed |
+| 8 (a campaign after a persisted, unapplied snapshot aborts) | gate row B39: `MsgHup`, `MsgTimeoutNow`, `tick` and `campaign` only once the last snapshot is applied (`snapshot_applied`) | **proved without it**: B39 deleted, `snapshot_applied` removed (14cf3932) |
+| 5, 6 (a leader that applied its own removal aborts on the next persist or commit) | gate row B35: a leader does not apply its own removal or demotion, nor a leave it is not a voter after (`apply_pre`; `gate_role`'s `leader-is-voter` was a feature clause) | **proved without it**: the leader steps down (LStepAside); `apply_pre` lost both clauses, `leader-is-voter` is now an invariant the code keeps |
 
-Planned next: 5 and 6 (B35), then 9 (B31). Finding 1 (B49) is not planned: the spec has no state for
+Planned next: 9 (B31). Finding 1 (B49) is not planned: the spec has no state for
 an applied configuration past the commit index (`conf_index <= commit_index`), so its fix would be tested only. The
 TiKV side of Finding 9 is outside the verified code.
 
@@ -53,3 +54,22 @@ existing comment relies on for a pending snapshot.
 (`lo >= first_index`) now follows from the code, and the election guard from the existing floor
 `conf_applied_floor = max(applied, first_index - 1)`, which the scan's start now equals. `ports::raftrs::{raft,
 raw_node, coupling}`: 343 verified, 0 errors.
+
+### Findings 5 and 6: a removed or demoted leader steps down
+
+**Code** (`src/ports/raftrs/raft.rs`, `post_conf_change`; upstream patch
+`scripts/bench/raftrs/upstream_issue/patches/f5-f6-removed-leader-steps-down.patch`, the same source change as
+tikv/raft-rs#584 at 186842e4). When the applied configuration no longer counts the leader as a voter (in either
+half), it calls `become_follower(self.term, INVALID_ID)` and returns, instead of staying leader without a progress of
+its own.
+
+**Proof.** B35 is deleted: `apply_pre` no longer forbids a leader its own removal or demotion, or a leave it is not a
+voter after, and `post_conf_change` requires a seat only of a (pre-)candidate. The step-down is the spec's
+LStepAside at the leader's own term, in a Tick group of its own after the ApplyConfChange group (`open_tick_core`, a
+variant of `open_tick` that needs only `inv_core`: until it steps down, the leader is no longer promotable, so
+`gate_role` does not hold). The spec allows a leader to apply its own removal (`LApplyConfChange` has no guard on it),
+so the spec does not change. `gate_role`'s `leader-is-voter` clause is unchanged as an expression but is now an
+invariant the code keeps (`gate_schema.json`, regenerated `scope_gen.rs` and `gate.md`). `ports::raftrs::{raft,
+raw_node, coupling}`: 344 verified, 0 errors. With F7 and F8 in, every `ports::raftrs` module plus
+`ports::raftrs_compose_bridge` and `protocol::Raft::ghost_log_compose`: 878 verified, 0 errors, no auto-chosen
+trigger notes.

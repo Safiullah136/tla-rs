@@ -2405,6 +2405,29 @@ impl<T: Storage> Raft<T> {
         proof { self.lemma_wire_ok_push(l, GEntry::Tick); }
     }
 
+    /// [fix F5, F6] `open_tick` from `inv_core`: a leader that has just applied its own removal
+    /// is no longer promotable, so `gate_role` does not hold until it steps down.
+    pub fn open_tick_core(&mut self)
+        requires
+            old(self).inv_core(),
+            fully_closed(old(self).log@),
+        ensures
+            self.log@ == old(self).log@.push(GEntry::Tick),
+            log_inv(self.log@, self.c@),
+            log_wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_state(self.log@) == replay(old(self).log@),
+            seg_sends(self.log@) == Seq::<LRaftMessage>::empty(),
+            seg_trigger(self.log@) == Option::Some(GEntry::Tick),
+            self.coupled(),
+            self.inv_core(),
+            ghost_frame(old(self), self),
+    {
+        let ghost l = self.log@;
+        crate::protocol::ghost_log_node::open_group(self, Ghost(GEntry::Tick));
+        proof { self.lemma_wire_ok_push(l, GEntry::Tick); }
+    }
+
     /// Records one write to protocol state. Appended right after the
     /// port's own write; the caller re-establishes `coupled`.
     pub fn ghost_set(&mut self, Ghost(f): Ghost<LogField>, Ghost(v): Ghost<LogValue>)
@@ -3911,9 +3934,7 @@ impl<T: Storage> Raft<T> {
         &&& gated_cc(u, v)
         &&& exists|i: int| #[trigger] conf_entry_at(s, i) && self.conf_g() < i <= self.r.raft_log.committed
                 && no_conf_entry_in(s, self.conf_g(), i - 1) && s.log[i - 1].change == gated_cc_view(u, v)
-        &&& (simple_shape(v) && v.changes[0].change_type != ConfChangeType::AddNode && v.changes[0].node_id == self.r.id ==>
-                self.r.state != StateRole::Leader)   // its own removal or demotion
-        &&& (leave_shape(v) && self.r.state == StateRole::Leader ==> self.voters().contains(self.r.id))
+        // [fix F5, F6] a leader may apply its own removal or demotion: it steps down (B35 deleted)
     }
 
     /// [A9] What advancing the applied cursor asks of the host: every
