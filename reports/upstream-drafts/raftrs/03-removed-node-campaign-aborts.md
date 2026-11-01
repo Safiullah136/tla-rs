@@ -52,7 +52,7 @@ self.mut_prs().get_mut(id).unwrap().become_replicate();
   elects node 1, which panics:
 
 ```
-thread 'removed_node_asked_to_campaign_aborts_on_winning' panicked at src/raft.rs:1256:36:
+thread 'removed_node_asked_to_campaign_aborts_on_winning' (2840675) panicked at src/raft.rs:1256:36:
 called `Option::unwrap()` on a `None` value
 ```
 

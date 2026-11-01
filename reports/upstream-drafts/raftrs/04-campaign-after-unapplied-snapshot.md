@@ -52,8 +52,8 @@ persists the Ready (snapshot and hard state) and calls `advance_append`, intendi
 `advance_apply`:
 
 ```
-thread 'election_timeout_after_persisted_unapplied_snapshot_aborts' panicked at ...:
-error scanning unapplied entries [1, 6): Store(Compacted)
+thread 'election_timeout_after_persisted_unapplied_snapshot_aborts' (2841066) panicked at src/raft.rs:1606:13:
+error scanning unapplied entries [1, 6): Store(Compacted), raft_id: 1
 ```
 
 The second test calls `campaign()` at the same point and panics with the same message.

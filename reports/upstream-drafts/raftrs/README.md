@@ -32,11 +32,10 @@ The tests, compared with the witnesses in `scripts/bench/raftrs/origbench/tests/
 - `restart_applied_ahead.rs` is the first test of `witness_0b1.rs` and the second of `witness_a12.rs`, verbatim.
 - The TiKV module is `tikv_witness/test_read_index_ctx_reuse.rs`, whose header comment was rewritten.
 
-**Before posting**, run `scripts/bench/raftrs/upstream_issue/run.sh`. The new tests have not been run yet:
-`removed_node_campaign`, the timer test in `unapplied_snapshot_campaign` and the `on_persist_entries` test. The
-output blocks in 01, 03, 04, 05 and 06 show what the tests are expected to print; replace them with the actual
-output. The `line:column` of the panics in 03 and 05 come from the earlier witnesses, and 04's location is still
-blank.
+**Run on 2026-11-01** with `run.sh` on a fresh clone of upstream `ad13f3d` (rustc 1.98.1): all 9 tests pass, the
+new ones included, so every faulty behaviour reproduces. The output blocks in 01, 03, 04, 05 and 06 are copied
+from that run. The logs were in `~/raftrs-issue-tests/*.log`. The TiKV test (02) was not re-run; its numbers are
+from the 2026-10-07 run on `c61d92c2`.
 
 No draft claims a verified fix. The raft-rs port carries none of these fixes; it refuses the inputs at its
 boundary instead. 06's fix is untested.

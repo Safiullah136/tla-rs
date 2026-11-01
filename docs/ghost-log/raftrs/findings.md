@@ -838,4 +838,5 @@ are still unreported; TiKV master `2ee9caf3` has the same read path as `c61d92c2
 Findings 9 (raft-rs and TiKV), 7 and 8, the comment for #584 (Findings 5 and 6) and an optional one for
 Finding 1 are in `reports/upstream-drafts/raftrs/`, with their tests in `scripts/bench/raftrs/upstream_issue/`.
 Finding 7's test there replaces the witness above with three real nodes: the witness injected vote grants
-from a node whose real log would have refused. Not posted.
+from a node whose real log would have refused. All 9 tests reproduce on upstream `ad13f3d` (`run.sh`,
+2026-11-01, rustc 1.98.1), the new ones included. Not posted.

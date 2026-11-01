@@ -18,9 +18,9 @@ below reproduce both panics on master.
 itself comes from the verifier.
 
 ```
-thread 'removed_leader_aborts_in_maybe_commit_on_next_quorum' panicked at src/raft.rs:945:18:
+thread 'removed_leader_aborts_in_maybe_commit_on_next_quorum' (2840497) panicked at src/raft.rs:945:18:
 called `Option::unwrap()` on a `None` value
-thread 'removed_leader_aborts_in_on_persist_entries' panicked at src/raft.rs:1077:54:
+thread 'removed_leader_aborts_in_on_persist_entries' (2840498) panicked at src/raft.rs:1077:54:
 called `Option::unwrap()` on a `None` value
 ```
 

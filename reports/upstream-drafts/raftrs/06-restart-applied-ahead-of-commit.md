@@ -56,8 +56,10 @@ if idx > self.committed || idx < self.applied {
    loop does not tolerate that.
 
 ```
-panic: applied(3) is out of range [prev_applied(3), committed(2)]
-panic: applied(2) is out of range [prev_applied(2), committed(0)]
+thread 'first_advance_aborts_when_config_applied_exceeds_stored_commit' (2840863) panicked at src/raft_log.rs:329:13:
+applied(3) is out of range [prev_applied(3), committed(2)], raft_id: 1
+thread 'restart_after_applying_unpersisted_entries_aborts_first_advance' (2840864) panicked at src/raft_log.rs:329:13:
+applied(2) is out of range [prev_applied(2), committed(0)], raft_id: 1
 ```
 
 To run them, save the module as `tests/restart_applied_ahead.rs` and run
