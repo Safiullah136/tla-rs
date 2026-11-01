@@ -149,3 +149,7 @@ At `672dd94b` (the fixes, plus the audit-surface index regenerated and `[fix F<n
 lint and rolling pass (rolling: 7,211 verified, 0 errors, no trigger notes; the audit surfaces of raft-rs, kad and
 timely match their indexes). Format, test, mako (413/0) and drift passed at `578aba07`; the only code change since is
 a comment. Logs: `~/gate-logs/raftrs-reports-578aba07/`, `~/gate-logs/raftrs-reports-672dd94b/`.
+
+At `6012769a` (F9's index, the regression tests): format, test, lint (0 unregistered changes), rolling (7,215
+verified, 0 errors, no trigger notes; the audit surfaces of raft-rs, kad and timely match their indexes), mako
+(413/0) and drift pass. Logs: `~/gate-logs/raftrs-reports-6012769a/`.
