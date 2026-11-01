@@ -1,0 +1,274 @@
+# txn: a stale fair-locking PessimisticLock locks a key over its own transaction's commit, and a BatchRollback of that transaction then panics TiKV
+
+## Bug Report
+
+Under `allow_lock_with_conflict` (`WakeUpModeForceLock`, which TiDB's fair locking uses),
+`acquire_pessimistic_lock` treats any write newer than the request's `for_update_ts` as a conflict. It then
+locks the key at that write's `commit_ts`, even when the write is the requesting transaction's own commit.
+A lock request that arrives after its transaction has committed the key (a retried or delayed copy) therefore
+leaves a pessimistic lock of the transaction on top of the transaction's own commit record.
+
+`rollback_lock` assumes this state cannot happen. A later `BatchRollback` of the transaction on the key makes
+TiKV panic with `txn record found but not expected`, and the TiKV process exits. A `Cleanup` with
+`current_ts` 0, or a `ResolveLock` that rolls back, takes the same path. Without the stale lock, TiKV answers
+the same rollback with a `Committed` error.
+
+**How this was found.** This was found by formal verification, not by an LLM scan. We are verifying TiKV's
+transaction layer (`src/storage/txn/`) against an abstract Percolator model with
+[Verus](https://github.com/verus-lang/verus). The model forbids a new pessimistic lock on a key where the same
+transaction already has a commit record. For this code path, the verifier could not prove that the acquire
+never grants one. The program below reproduces the state on v8.5.8 and shows what a rollback then does.
+
+**LLM disclosure:** LLM tools helped us write the proof annotations, the client program and this text. The
+finding comes from the verification.
+
+### What version of TiKV are you using?
+
+v8.5.8 (`a1fdd6a`), from `tiup playground v8.5.8`. The code involved is unchanged on master `2ee9caf`
+(2026-10-28).
+
+### What operating system and CPU are you using?
+
+Ubuntu 24.04, Linux 6.8, x86_64 (AMD EPYC 7702P). The cluster is a single-node
+`tiup playground v8.5.8 --db 0 --kv 1 --pd 1 --tiflash 0 --without-monitor` with the default configuration.
+
+### Steps to reproduce
+
+The program below uses client-go: the version TiDB v8.5.8 pins, `c3b50791`. It sends single kvrpcpb requests
+to the key's Region leader and takes its timestamps from PD. It uses one fresh key `k` and one transaction
+`T` with start `S`:
+
+1. `PessimisticLock(k, primary k, S, for_update_ts S)`, in normal mode;
+2. `Prewrite(Put k, primary k, S, for_update_ts S, DO_PESSIMISTIC_CHECK)`;
+3. `Commit(k, S, C)`, with a fresh `C`;
+4. the stale request: step 1 again, in `WakeUpModeForceLock`, as a retried or delayed copy would arrive;
+5. `MvccGetByKey(k)`;
+6. `BatchRollback(k, S)`.
+
+To run it, start the playground, put `main.go` and the `go.mod` below in an empty directory, run
+`go mod tidy && go build -o repro .`, and then run `./repro 127.0.0.1:2379 rollback`. The program needs Go
+1.25; `GOTOOLCHAIN=auto` fetches it. The run crashes the TiKV node, so restart the playground before running
+it again.
+
+The `inspect` mode stops after step 5. The `check` mode sends, as step 6, what a resolver sends on meeting the
+lock: `CheckTxnStatus` with `resolving_pessimistic_lock`. That path handles the state correctly, as fixed for
+pingcap/tidb#43540.
+
+<details><summary>go.mod</summary>
+
+```
+module repro
+
+go 1.25.12
+
+require (
+	github.com/pingcap/kvproto v0.0.0-20260608025309-50b863799195
+	github.com/tikv/client-go/v2 v2.0.8-0.20260803075849-c3b50791b9fb
+)
+```
+
+</details>
+
+<details><summary>main.go</summary>
+
+```go
+// A pessimistic lock request of transaction T that reaches TiKV after T committed the key.
+// Usage: repro <pd-addr> <mode>   mode: inspect | check | rollback | cleanup
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/pingcap/kvproto/pkg/kvrpcpb"
+	"github.com/tikv/client-go/v2/oracle"
+	"github.com/tikv/client-go/v2/tikv"
+	"github.com/tikv/client-go/v2/tikvrpc"
+	"github.com/tikv/client-go/v2/txnkv"
+)
+
+func must(err error) {
+	if err != nil {
+		fmt.Println("FATAL:", err)
+		os.Exit(1)
+	}
+}
+
+func main() {
+	pd, mode := os.Args[1], os.Args[2]
+	client, err := txnkv.NewClient([]string{pd})
+	must(err)
+	store := client.KVStore
+	ctx := context.Background()
+	ts := func() uint64 {
+		t, err := store.GetOracle().GetTimestamp(ctx, &oracle.Option{TxnScope: oracle.GlobalTxnScope})
+		must(err)
+		return t
+	}
+	send := func(key []byte, req *tikvrpc.Request) *tikvrpc.Response {
+		bo := tikv.NewBackofferWithVars(ctx, 20000, nil)
+		loc, err := store.GetRegionCache().LocateKey(bo, key)
+		must(err)
+		resp, err := store.SendReq(bo, req, loc.Region, 10*time.Second)
+		must(err)
+		return resp
+	}
+	k := []byte(fmt.Sprintf("p1-%d", time.Now().UnixNano()))
+	t1 := ts()
+	fmt.Printf("key %q  T.start_ts=%d\n", k, t1)
+
+	lock := func(fut uint64, mode kvrpcpb.PessimisticLockWakeUpMode) *kvrpcpb.PessimisticLockResponse {
+		req := &kvrpcpb.PessimisticLockRequest{
+			Mutations:    []*kvrpcpb.Mutation{{Op: kvrpcpb.Op_PessimisticLock, Key: k}},
+			PrimaryLock:  k,
+			StartVersion: t1,
+			ForUpdateTs:  fut,
+			LockTtl:      3000,
+			WaitTimeout:  -1,
+			MinCommitTs:  fut + 1,
+			WakeUpMode:   mode,
+		}
+		return send(k, tikvrpc.NewRequest(tikvrpc.CmdPessimisticLock, req)).Resp.(*kvrpcpb.PessimisticLockResponse)
+	}
+	// 1. T locks k (normal mode), 2. prewrites it pessimistically, 3. commits it.
+	r1 := lock(t1, kvrpcpb.PessimisticLockWakeUpMode_WakeUpModeNormal)
+	fmt.Printf("1 acquire: errors=%v region_error=%v\n", r1.Errors, r1.RegionError)
+	pw := &kvrpcpb.PrewriteRequest{
+		Mutations:          []*kvrpcpb.Mutation{{Op: kvrpcpb.Op_Put, Key: k, Value: []byte("v1")}},
+		PrimaryLock:        k,
+		StartVersion:       t1,
+		LockTtl:            3000,
+		ForUpdateTs:        t1,
+		PessimisticActions: []kvrpcpb.PrewriteRequest_PessimisticAction{kvrpcpb.PrewriteRequest_DO_PESSIMISTIC_CHECK},
+		MinCommitTs:        t1 + 1,
+		TxnSize:            1,
+	}
+	r2 := send(k, tikvrpc.NewRequest(tikvrpc.CmdPrewrite, pw)).Resp.(*kvrpcpb.PrewriteResponse)
+	fmt.Printf("2 prewrite: errors=%v region_error=%v\n", r2.Errors, r2.RegionError)
+	t2 := ts()
+	cm := &kvrpcpb.CommitRequest{StartVersion: t1, Keys: [][]byte{k}, CommitVersion: t2}
+	r3 := send(k, tikvrpc.NewRequest(tikvrpc.CmdCommit, cm)).Resp.(*kvrpcpb.CommitResponse)
+	fmt.Printf("3 commit at %d: error=%v region_error=%v\n", t2, r3.Error, r3.RegionError)
+
+	// 4. T's lock request, late: the same for_update_ts as step 1, force-lock mode (allow_lock_with_conflict).
+	r4 := lock(t1, kvrpcpb.PessimisticLockWakeUpMode_WakeUpModeForceLock)
+	fmt.Printf("4 late acquire (force-lock): errors=%v results=%v region_error=%v\n", r4.Errors, r4.Results, r4.RegionError)
+
+	mvcc := func(tag string) {
+		r := send(k, tikvrpc.NewRequest(tikvrpc.CmdMvccGetByKey, &kvrpcpb.MvccGetByKeyRequest{Key: k})).Resp.(*kvrpcpb.MvccGetByKeyResponse)
+		fmt.Printf("%s mvcc: error=%q\n  lock=%v\n  writes=%v\n", tag, r.Error, r.Info.GetLock(), r.Info.GetWrites())
+	}
+	mvcc("5")
+
+	switch mode {
+	case "inspect":
+	case "check": // what a resolver does on meeting the lock: check T's status through the lock's primary
+		c := &kvrpcpb.CheckTxnStatusRequest{PrimaryKey: k, LockTs: t1, CallerStartTs: ts(), CurrentTs: ts(),
+			RollbackIfNotExist: true, ResolvingPessimisticLock: true, VerifyIsPrimary: true}
+		r := send(k, tikvrpc.NewRequest(tikvrpc.CmdCheckTxnStatus, c)).Resp.(*kvrpcpb.CheckTxnStatusResponse)
+		fmt.Printf("6 check_txn_status: error=%v action=%v commit_version=%d lock_ttl=%d\n", r.Error, r.Action, r.CommitVersion, r.LockTtl)
+		mvcc("7")
+	case "rollback": // a rollback of T on k (the client's BatchRollback)
+		r := send(k, tikvrpc.NewRequest(tikvrpc.CmdBatchRollback, &kvrpcpb.BatchRollbackRequest{StartVersion: t1, Keys: [][]byte{k}})).Resp.(*kvrpcpb.BatchRollbackResponse)
+		fmt.Printf("6 batch_rollback: error=%v region_error=%v\n", r.Error, r.RegionError)
+	case "cleanup": // Cleanup with current_ts 0 (no TTL check)
+		r := send(k, tikvrpc.NewRequest(tikvrpc.CmdCleanup, &kvrpcpb.CleanupRequest{Key: k, StartVersion: t1, CurrentTs: 0})).Resp.(*kvrpcpb.CleanupResponse)
+		fmt.Printf("6 cleanup: error=%v commit_version=%d region_error=%v\n", r.Error, r.CommitVersion, r.RegionError)
+	}
+}
+```
+
+</details>
+
+### What did you expect?
+
+Step 4 should not lock `k`. `T` has already committed `k`, so the request should be refused, as the
+normal-mode path refuses it with `WriteConflict`. Step 6 should fail with a `Committed` error, which is what
+TiKV returns for a rollback of a committed transaction when no stale lock is in the way.
+
+### What did happened?
+
+Step 4 succeeds with `LockResultLockedWithConflict`, and its `locked_with_conflict_ts` is `T`'s own commit.
+Step 5 then shows `T`'s pessimistic lock and `T`'s commit record on `k` together. Output of `rollback` mode on
+v8.5.8 (client-go's log lines removed):
+
+```
+key "p1-1793328750962379376"  T.start_ts=470110372084056066
+1 acquire: errors=[] region_error=<nil>
+2 prewrite: errors=[] region_error=<nil>
+3 commit at 470110372110270465: error=<nil> region_error=<nil>
+4 late acquire (force-lock): errors=[] results=[type:LockResultLockedWithConflict value:"v1" existence:true locked_with_conflict_ts:470110372110270465 ] region_error=<nil>
+5 mvcc: error=""
+  lock=type:PessimisticLock start_ts:470110372084056066 primary:"p1-1793328750962379376" last_change_ts:470110372110270465 versions_to_last_change:1
+  writes=[start_ts:470110372084056066 commit_ts:470110372110270465 short_value:"v1" ]
+6 batch_rollback: error=<nil> region_error=epoch_not_match:<>
+```
+
+TiKV's log, followed by the playground reporting `tikv-0 quit: exit status 1`:
+
+```
+[2026/10/30 02:52:31.914 +00:00] [FATAL] [lib.rs:479] ["txn record found but not expected: Write { write_type: Put, start_ts: TimeStamp(470110372084056066), short_value: \"7631\", has_overlapped_rollback: false, gc_fence: None, last_change: Unknown, txn_source: 0 } 470110372110270465 txn @470110372084056066 Lock { lock_type: Pessimistic, primary_key: 70312D31373933333238373530393632333739333736, start_ts: TimeStamp(470110372084056066), ttl: 3000, short_value: , for_update_ts: TimeStamp(470110372110270465), txn_size: 0, min_commit_ts: TimeStamp(470110372084056067), use_async_commit: false, secondaries: [], rollback_ts: [], last_change: Exist { last_change_ts: TimeStamp(470110372110270465), estimated_versions_to_last_change: 1 }, txn_source: 0, is_locked_with_conflict: true, generation: 0 } [region_id=4]"]
+```
+
+### Where
+
+`src/storage/txn/actions/acquire_pessimistic_lock.rs`, `acquire_pessimistic_lock`, lines 171–193 (the same
+on master):
+
+```rust
+if commit_ts > for_update_ts {
+    ...
+    if allow_lock_with_conflict {
+        conflict_info = Some(ConflictInfo {
+            conflict_start_ts: write.start_ts,
+            conflict_commit_ts: commit_ts,
+        });
+        for_update_ts = commit_ts;
+        need_load_value = true;
+    } else {
+        return Err(ErrorInner::WriteConflict { .. });
+```
+
+Nothing compares `write.start_ts` with `reader.start_ts`. The checks that follow (lines 196–224) look only
+for a rollback record of the transaction at its `start_ts`.
+
+`src/storage/txn/actions/check_txn_status.rs`, `rollback_lock`, lines 309–315 (the same on master):
+
+```rust
+let overlapped_write = match reader.get_txn_commit_record(&key)? {
+    TxnCommitRecord::None { overlapped_write } => overlapped_write,
+    TxnCommitRecord::SingleRecord { write, commit_ts }
+        if write.write_type != WriteType::Rollback =>
+    {
+        panic!(
+            "txn record found but not expected: {:?} {} {:?} {:?} [region_id={}]",
+```
+
+### Impact
+
+A client that can reach TiKV's gRPC port can bring a TiKV node down with five valid requests. The lock is
+replicated through Raft, so it stays on every peer after the crash. By the code, the same rollback sent again
+to the next leader takes the same path; we did not run that.
+
+TiDB and client-go do not send a `BatchRollback` for a committed transaction. Their resolvers go through
+`CheckTxnStatus`, which handles this state since the fix for pingcap/tidb#43540. The panic therefore needs a
+misbehaving client or a client bug. The state itself does not: TiKV's own comments expect stale
+force-locking requests (`actions/prewrite.rs:476-500`, the case behind tikv/tikv#14311).
+
+Related:
+- pingcap/tidb#43540 reports this state over a committed primary, with its atomicity harm. Its fix guarded
+  `CheckTxnStatus` and `CheckSecondaryLocks`, but not the acquire or the other callers of `rollback_lock`.
+- tikv/tikv#19891 is the same panic from a different cause: a lock next to its transaction's commit after a
+  RocksDB sequence-number regression.
+
+### Suggested fix
+
+We have not written or verified a patch for this one. Two local changes would each close part of the problem:
+- **Acquire.** On the `allow_lock_with_conflict` branch, before granting, look up the transaction's own
+  commit record on the key (`reader.get_txn_commit_record`, needed only on this conflict path). If the
+  transaction has committed the key, refuse the request instead of locking. This removes the state.
+- **Rollback.** In `rollback_lock`, return `Committed` when the record found is the transaction's commit, and
+  remove the pessimistic lock, instead of panicking. This removes the crash, for this cause and for causes
+  like tikv/tikv#19891.

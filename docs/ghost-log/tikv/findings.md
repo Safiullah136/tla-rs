@@ -3,7 +3,9 @@
 Status as of 2026-11-01 (T-4, T-5, T-6 added; T-3's second variant witnessed). Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
 `client-model.md` (C-1) and the roadmap rows of 2026-10-26/27. Reproduction artifacts:
-`scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`).
+`scripts/exp/gc-lease/` (the script, `README.md`, `results/<date>-<version>/`). Upstream issue drafts (2026-11-01, not
+posted): `reports/upstream-drafts/tikv/` (T-1 as a comment on pingcap/tidb#69833; T-3's two variants, T-4, T-5, T-6 as
+tikv/tikv issues; T-2 not drafted, fixed upstream).
 
 ## How a finding is made here, and what "found by verification" means
 
@@ -341,3 +343,15 @@ pessimistic one-phase path skips. Related, not the same: tikv/tikv#7364 (a colla
 transaction commit). Not shown: that stock TiDB / client-go send `U`'s late prewrite and commit (the experiment's client
 plays both), or how often `c = U.start` occurs under load. The fix is local: check the write at `(k, c)` in
 `handle_1pc_locks` (mark an overlapped rollback, as a two-phase commit does) or fall back when one is there.
+
+**Design note (2026-11-01, found while drafting the upstream report).** TiKV allows an *unprotected* rollback record
+to be overwritten: `mark_rollback_on_mismatching_lock` returns early for it ("A non-protected rollback record is ok to
+be overwritten", `mvcc/txn.rs:215-218`). TiKV keeps *protected* records by pushing `max_ts` before writing them:
+`Cleanup` ("It is not allowed for commit to overwrite a protected rollback. So we update max_ts", `commands/cleanup.rs:52-58`)
+and `CheckTxnStatus` (`max_ts` to at least `lock_ts`, `commands/check_txn_status.rs:88-95`). After such a push, a
+one-phase commit lands above `U.start`. The witness's record is `BatchRollback`'s, which is unprotected
+(`commands/rollback.rs:59-62`) and does not push `max_ts`. The harm therefore needs `U`'s client to commit after its
+own `BatchRollback`, the same client step as T-3's second variant. A resolver's rollback is protected and is not
+overwritten this way. The finding stands as a verification finding, because the spec's abort is final and TiKV's is
+final only for protected records. Upstream, it reads as a question about the intended contract, together with the
+inaccurate comment in `handle_1pc_locks` (`reports/upstream-drafts/tikv/05-…`).
