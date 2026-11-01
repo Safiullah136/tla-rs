@@ -16,3 +16,4 @@ pub(crate) mod outputs; // [port, K3-10] the application events against the spec
 pub mod couple;
 pub(crate) mod scope; // [A17] the host's premises of the swarm's and the handler's events (KG2, KG27)
 pub(crate) mod inputs; // [IOMatch-in] the record of the events handed in, and the packets the log consumed against it
+pub(crate) mod app; // [IOMatch-app] what the application's calls did, as the log records it

@@ -272,6 +272,11 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     /// [port, K4] The node's configuration (the model's).
     pub closed spec fn cfg_of(&self) -> spec::Config { self.gcfg@ }
 
+    /// [IOMatch-app] The node's own key (the routing table's local key, which `inv` makes the node's hash).
+    pub closed spec fn own_key(&self) -> spec::Key {
+        crate::ports::kad::surface::views::key_of_kb(kbucket::into_kb(self.kbuckets.spec_local_key()))
+    }
+
     /// [K4] THE PORT'S COMPOSITION: N behaviours (the unmodified rust-libp2p Kademlia code, ported), each with its
     /// invariant (which every verified entry point keeps), the identities the model's index space (KG1: the nodes'
     /// ranks are 0..N), one configuration, run under a schedule under which every consumed packet had been sent in
@@ -4067,9 +4072,12 @@ where
     ///
     /// If the routing table has been updated as a result of this operation,
     /// a [`Event::RoutingUpdated`] event is emitted.
-    pub fn add_address(&mut self, peer: &PeerId, address: Multiaddr) -> RoutingUpdate
+    pub fn add_address(&mut self, peer: &PeerId, address: Multiaddr) -> (r: RoutingUpdate)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [IOMatch-app] a pending result: the peer is its bucket's candidate. (A success is not bound: the bucket lookup
+            // that builds the event's range may apply a pending entry and evict the peer, as upstream does.)
+            r is Pending ==> crate::ports::kad::surface::app::pending_in_table(old(self).gid(), self.log_of(), peer_rank(*peer)),
     {
         // ensuring address is a fully-qualified /p2p multiaddr
         let Ok(address) = address.with_p2p(*peer) else {
@@ -4127,6 +4135,13 @@ where
                 proof { entry.0.bucket.lemma_keeps_keys(&mid); }
                 self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
                     Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
+                proof { // [IOMatch-app] the peer's bucket, as the log's table reads it
+                    crate::ports::kad::kbucket::axiom_asref_key(&key);
+                    crate::ports::kad::surface::views::axiom_rank_of_peer_kb(*peer);
+                    reveal(table_inv);
+                    assert(gl::replay(self.gid(), self.glog@) == self.node_view());
+                    lemma_bkt_table_of(gl::replay(self.gid(), self.glog@), self.gtouched(), self.gtab@, i);
+                }
                 RoutingUpdate::Pending
             }
             Some(kbucket::Entry::Absent(entry)) => {
@@ -4192,6 +4207,13 @@ where
                         self.queued_events.push_back(ToSwarm::Dial {
                             opts: DialOpts::peer_id(disconnected.into_preimage()).build(),
                         });
+                        proof { // [IOMatch-app] the peer's bucket, as the log's table reads it
+                            crate::ports::kad::kbucket::axiom_asref_key(&key);
+                            crate::ports::kad::surface::views::axiom_rank_of_peer_kb(*peer);
+                            reveal(table_inv);
+                            assert(gl::replay(self.gid(), self.glog@) == self.node_view());
+                            lemma_bkt_table_of(gl::replay(self.gid(), self.glog@), self.gtouched(), self.gtab@, i);
+                        }
                         RoutingUpdate::Pending
                     }
                 }
@@ -4214,9 +4236,10 @@ where
         &mut self,
         peer: &PeerId,
         address: &Multiaddr,
-    ) -> Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>
+    ) -> (r: Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            r is Some ==> crate::ports::kad::surface::app::out_of_table(old(self).gid(), self.log_of(), peer_rank(*peer)), // [IOMatch-app] the peer's entry is gone
     {
         let address = &address.to_owned().with_p2p(*peer).ok()?;
         let key = kbucket::Key::from(*peer);
@@ -4269,6 +4292,13 @@ where
         }
         self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()), Ghost(fin),
             Ghost(man0), Ghost(step));
+        proof { // [IOMatch-app] the peer's bucket, as the log's table reads it
+            crate::ports::kad::kbucket::axiom_asref_key(&key);
+            crate::ports::kad::surface::views::axiom_rank_of_peer_kb(*peer);
+            reveal(table_inv);
+            assert(gl::replay(self.gid(), self.glog@) == self.node_view());
+            lemma_bkt_table_of(gl::replay(self.gid(), self.glog@), self.gtouched(), self.gtab@, i);
+        }
         r
     }
 
@@ -4279,9 +4309,10 @@ where
     pub fn remove_peer(
         &mut self,
         peer: &PeerId,
-    ) -> Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>
+    ) -> (r: Option<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            r is Some ==> crate::ports::kad::surface::app::out_of_table(old(self).gid(), self.log_of(), peer_rank(*peer)), // [IOMatch-app] the peer's entry is gone
     {
         let key = kbucket::Key::from(*peer);
         self.catch_up(); // [port, K3, I]
@@ -4314,6 +4345,13 @@ where
         }
         self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()), Ghost(fin),
             Ghost(man0), Ghost(step));
+        proof { // [IOMatch-app] the peer's bucket, as the log's table reads it
+            crate::ports::kad::kbucket::axiom_asref_key(&key);
+            crate::ports::kad::surface::views::axiom_rank_of_peer_kb(*peer);
+            reveal(table_inv);
+            assert(gl::replay(self.gid(), self.glog@) == self.node_view());
+            lemma_bkt_table_of(gl::replay(self.gid(), self.glog@), self.gtouched(), self.gtab@, i);
+        }
         r
     }
 
@@ -4353,6 +4391,7 @@ where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::FindNode { key: crate::ports::kad::surface::app::target_key(key), count: 20 }), // [IOMatch-app]
     {
         // [port, K3, T9-call] `K_VALUE` -> the forward `k_value()` (the constant is outside `verus!`)
         self.get_closest_peers_inner(key, crate::ports::kad::query::k_value())
@@ -4369,6 +4408,8 @@ where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::FindNode { key: crate::ports::kad::surface::app::target_key(key), // [IOMatch-app]
+                count: if num_results.get() <= 20 { num_results.get() as nat } else { 20 } }),
     {
         // The inner code never expect higher than K_VALUE results to be returned.
         // And removing such cap will be tricky,
@@ -4385,6 +4426,7 @@ where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
         requires old(self).inv(), num_results.get() <= 20, // [port, K3] contract: at most `K_VALUE` results (the callers cap)
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::FindNode { key: crate::ports::kad::surface::app::target_key(key), count: num_results.get() as nat }), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
         // [port, K3, T9-call, KG23] the two conversions of the application's key, through forwards that state them
@@ -4467,6 +4509,7 @@ where
     pub fn get_record(&mut self, key: record::Key) -> (r: QueryId)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::Get { key: crate::ports::kad::surface::views::key_view(key) }), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
         let ghost kv = crate::ports::kad::surface::views::key_view(key);
@@ -4606,6 +4649,9 @@ where
     ) -> (r: Result<QueryId, store::Error>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [IOMatch-app] a publication of the record given, or none
+            r matches Ok(q) ==> crate::ports::kad::surface::app::started_put(old(self).gid(), old(self).log_of(), self.log_of(), q, crate::ports::kad::surface::views::key_view(record.key), crate::ports::kad::surface::views::value_of(record.value@), false),
+            r is Err ==> crate::ports::kad::surface::app::none_started(old(self).gid(), old(self).log_of(), self.log_of()),
     {
         self.catch_up(); // [port, K3, I]
         let ghost log0 = self.glog@;
@@ -4709,6 +4755,7 @@ where
         requires // [port, K3] contract
             old(self).inv(),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::app::started_put(old(self).gid(), old(self).log_of(), self.log_of(), r, crate::ports::kad::surface::views::key_view(record.key), crate::ports::kad::surface::views::value_of(record.value@), true), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
         // [fix, KAD-03] The quorum counts distinct destinations, as the query contacts each peer once: repeated peers
@@ -4811,6 +4858,8 @@ where
     pub fn remove_record(&mut self, key: &record::Key)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [IOMatch-app] the record under the key is removed, or nothing changes
+            crate::ports::kad::surface::app::removed_or_kept(old(self).gid(), old(self).log_of(), self.log_of(), crate::ports::kad::surface::views::key_view(*key)),
     {
         let ghost log0 = self.glog@; // [port, K3, I]
         let ghost v0 = self.node_view();
@@ -4873,6 +4922,9 @@ where
     pub fn bootstrap(&mut self) -> (r: Result<QueryId, NoKnownPeers>)
         requires old(self).inv(), // [port, K7-1] contract (coupling.md §15 B2)
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [IOMatch-app] a lookup of the node's own key, or no known peer and nothing started
+            r matches Ok(q) ==> crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), q, spec::QueryKind::FindNode { key: old(self).own_key(), count: 20 }),
+            r is Err ==> crate::ports::kad::surface::app::none_started(old(self).gid(), old(self).log_of(), self.log_of()),
     {
         self.catch_up(); // [port, K7-1, I]
         let local_key = *self.kbuckets.local_key();
@@ -4952,6 +5004,10 @@ where
     pub fn start_providing(&mut self, key: record::Key) -> (res: Result<QueryId, store::Error>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            // [IOMatch-app] the node provides the key and looks up its closest peers, or the store refused and nothing started
+            res matches Ok(q) ==> crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), q, spec::QueryKind::FindNode { key: crate::ports::kad::surface::views::key_view(key), count: old(self).cfg_of().replication })
+                && gl::replay(old(self).gid(), self.log_of()).provided.contains_key(crate::ports::kad::surface::views::key_view(key)),
+            res is Err ==> crate::ports::kad::surface::app::none_started(old(self).gid(), old(self).log_of(), self.log_of()),
     {
         self.catch_up(); // [port, K3, I]
         let ghost log0 = self.glog@;
@@ -5068,6 +5124,7 @@ where
         requires // [port, K3] contract
             old(self).inv(),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            !gl::replay(old(self).gid(), self.log_of()).provided.contains_key(crate::ports::kad::surface::views::key_view(*key)), // [IOMatch-app] the node no longer provides the key
     {
         let ghost log0 = self.glog@; // [port, K3, I]
         let ghost v0 = self.node_view();
@@ -5108,6 +5165,7 @@ where
     pub fn get_providers(&mut self, key: record::Key) -> (r: QueryId)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
+            crate::ports::kad::surface::app::started(old(self).gid(), old(self).log_of(), self.log_of(), r, spec::QueryKind::GetProviders { key: crate::ports::kad::surface::views::key_view(key) }), // [IOMatch-app]
     {
         self.catch_up(); // [port, K3, I]
         let ghost kv = crate::ports::kad::surface::views::key_view(key);
@@ -5126,6 +5184,7 @@ where
         while i < ps.len()
             invariant
                 self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), 0 <= i <= ps.len(), kv == crate::ports::kad::surface::views::key_view(key),
+                self.queries == old(self).queries, self.local_peer_id == old(self).local_peer_id, // [IOMatch-app] the query the call starts is the next one at entry
                 vstd::std_specs::hash::obeys_key_model::<PeerId>(),
                 vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>(),
                 self.gtab@ == self.kbuckets,
@@ -5199,6 +5258,7 @@ where
         proof { lemma_fresh_paths(self.queries.pool()[id]); } // [port, K7-2]
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::GetProviders { key: kv }), Ghost(0), Ghost(seeds));
+        let ghost vq = self.node_view().queries; // [IOMatch-app] the query started, as the spec reads it
 
         // No queries were actually done for the results yet.
         let stats = QueryStats::empty();
@@ -5242,6 +5302,11 @@ where
                 crate::ports::kad::surface::outputs::lemma_event_ok_witness(gev, self.glog@, log2.len() as int + 1, o);
                 lemma_queue_extend(qb, self.queued_events@, self.gid(), self.glog@, self.glog@);
             }
+        }
+        proof { // [IOMatch-app] the local report leaves the queries; the log reads as the node
+            assert(self.node_view().queries == vq);
+            assert(gl::replay(self.gid(), self.glog@) == self.node_view());
+            assert(vq.contains_key(id.idx()) && vq[id.idx()].kind == (spec::QueryKind::GetProviders { key: kv }));
         }
         id
     }
