@@ -1,6 +1,6 @@
 # smoltcp: performance of the verified port against the original
 
-> Started 2026-11-02 (branch `smoltcp-perf`, from the merge of `smoltcp-contracts` into `main`, `7711b6da`).
+> Started 2026-11-02 (branch `smoltcp-perf`, from the merge of `smoltcp-contracts` into `main`, `7711b6da`, now `main`).
 > **Status: plan; nothing measured yet.** The question: does
 > verification cost performance? The verified build is the port with every fix (`fixes.md`: N11's two batches) inside
 > smoltcp at the pin; the baseline is the original at the pin (`87b463f5`, `third_party/smoltcp.lock`), unchanged.

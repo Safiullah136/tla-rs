@@ -92,7 +92,12 @@ The witness re-run on upstream's new `main` was done in N11.
 **`smoltcp-contracts` merged into `main`** on 2026-11-02 (user's decision, before the performance study, which
 measures the port with every fix): the contract audit (`findings.md` §5, `coupling.md` §11), N11's second batch
 (TCP-05 to TCP-09 and TCP-12, `fixes.md` §4), P4 kept as a deliberate deviation, and the 2026-11-01 records of
-TCP-01, TCP-03, TCP-15 and TCP-16 as bugs of the socket's own code. No conflicts.
+TCP-01, TCP-03, TCP-15 and TCP-16 as bugs of the socket's own code. No conflicts. Gate at the merge `7711b6da`
+(reported as its GitHub statuses): format, lint, rolling (8,663 verified, 0 errors, 0 trigger notes), drift and
+Mako pass; test passes once the transpiler's release build is made first (the integration tests' parallel builds
+had lost two runs to rustc SIGBUS). `main` fast-forwarded to it; `smoltcp-contracts` deleted. Verifying the
+assembler module alone (`--verify-module`) runs `Assembler::add_at` past its rlimit, on `main` `743bf7ca` too;
+the whole crate, which the gate verifies, passes.
 
 **A18-2 (2026-10-30, branch `run-theorem`).** The composition's schedule-level premise (`net_contract`)
 is derived from per-call and per-packet contracts by the library's run theorem; the two-endpoint model
