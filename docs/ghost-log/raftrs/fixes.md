@@ -215,3 +215,7 @@ a comment. Logs: `~/gate-logs/raftrs-reports-578aba07/`, `~/gate-logs/raftrs-rep
 At `6012769a` (F9's index, the regression tests): format, test, lint (0 unregistered changes), rolling (7,215
 verified, 0 errors, no trigger notes; the audit surfaces of raft-rs, kad and timely match their indexes), mako
 (413/0) and drift pass. Logs: `~/gate-logs/raftrs-reports-6012769a/`.
+
+At `a500c412` (fixes F1, F2, F3; R4 decided not a defect): format, test, lint (0 unregistered changes), rolling
+(8,636 verified, 0 errors, no trigger notes; the audit surfaces of raft-rs, kad, timely and tikv match their
+indexes), mako (413/0) and drift pass. Logs: `~/gate-logs/raftrs-reports-a500c412/`.
