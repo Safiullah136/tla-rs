@@ -448,6 +448,11 @@ later phases; they will be added here.
 Every difference is attributed to a T/NT category, as Timely's P-1/P-2 were. A slowdown caused by a
 transformation is either fixed with verified code or recorded.
 
+**Performance study (2026-11-02, branch `smoltcp-perf`, [perf.md](perf.md)).** The port with every fix against the
+original at the pin, on a dedicated machine with repetitions and intervals: S1 the socket alone, S2 upstream's
+`loopback_benchmark`, S3 upstream's `benchmark` against the Linux stack over TAP (user's choice; the Cortex-M build
+and a many-connection latency study are not done).
+
 ## 9. End state
 
 A fork of smoltcp at the pin whose TCP socket is the verified port, usable without source changes by
