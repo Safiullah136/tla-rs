@@ -74,6 +74,11 @@ impl Engine {
         &&& forall|i: int, j: int| #![trigger p[i], p[j]] 0 <= i < j < p.len() ==> p[i].term <= p[j].term
         // [O8-3d] the snapshot's membership is the content's last configuration entry (or the initialization entry's)
         &&& crate::ports::openraft::coupling::member::snap_mem_ok(u, self.state.gc(), sn.meta.last_membership, p)
+        // [contract audit, K row 47] its log id is at most the snapshot's last (the state machine's applied
+        // membership), at term 0 at index 0 (the initialization entry)
+        &&& sn.meta.last_membership.log_id matches Some(m)
+                && <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&m, &x) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+                && (m.index == 0 ==> m.leader_id.term == 0)
     }
 
     /// [B row 47] The snapshot lies in one log with this node's ids: at or below the commit the order of log ids is
@@ -154,6 +159,7 @@ impl Engine {
             crate::ports::openraft::coupling::sends::lemma_sends_frame(pre.state.glog(), self.state.glog(), c);
             RaftState::lemma_tick_grows(old_self.state, self.state);   // [O10-13]
             Engine::lemma_resp_ok_step(pre, old_self, *self);
+            assert(self.state.snap_in() == pre.state.snap_in());   // the snapshot and purge targets are not ghost state
         }
     }
 }
@@ -518,6 +524,7 @@ impl Engine {
         ensures
             post.inv(),
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         broadcast use vstd::laws_cmp::group_laws_cmp;
@@ -547,6 +554,23 @@ impl Engine {
         }
         Engine::lemma_snap_logs(mid, e0, post, v, sn, installed, cc);
         Engine::lemma_snap_mem(mid, e0, q, v, sn);   // [O8-3d]
+        // [contract audit] the memberships' log ids: the snapshot's (at most its last id, K row 47), or kept from
+        // before, which happens only above the snapshot, so on a log that held it (a purge to it)
+        assert(q.mem_ids_in()) by {
+            let sm = sn.meta.last_membership;
+            let m = sm.log_id.unwrap();
+            let ea = (*st.membership_state.effective).log_id;
+            let ca = (*st.membership_state.committed).log_id;
+            assert(l1.purged == Some(x));
+            assert(crate::ports::openraft::coupling::member::id_in(l1, m));
+            if held {
+                assert(purged_by(l0, l1, x));
+                if let Some(y) = ea { crate::ports::openraft::coupling::purge::lemma_id_in_purge(st, l1, x, y); }
+                if let Some(y) = ca { crate::ports::openraft::coupling::purge::lemma_id_in_purge(st, l1, x, y); }
+            } else {
+                assert(q.gs.log_g@.len() == i);
+            }
+        }
         if !held { q.lemma_conf_of_log(); }
         assert(post.alpha() == replay(q.glog()));
         Engine::lemma_wire_ok_out(mid, post);

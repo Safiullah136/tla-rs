@@ -542,27 +542,27 @@ because its proof needs the log view or a construct Verus cannot follow here).
 
 | Row | Kind | Site | Fact |
 |---|---|---|---|
-| 1 | B | `LogHandler::purge_log` | a purge target past the log's last index lies above the last id (the snapshot's id) |
-| 2 | B | `LogHandler::schedule_policy_based_purge` | the policy's purge target is at or above the scheduled one |
+| 1 | B | `LogHandler::purge_log` | a purge target past the log's last index lies above the last id (the snapshot's id). **False** (F-O5); removed with the assertion it served on `openraft-fix` (2026-10-31) |
+| 2 | B | `LogHandler::schedule_policy_based_purge` | the policy's purge target is at or above the scheduled one. **False at the pin** (upstream d3e8d70e, 2026-10-18, found by upstream's turmoil fuzzer). On `openraft-fix` the upstream fix is ported (`[fix, B row 2]`: update only a target above the scheduled one) and the row is removed; without the fix and without the row, the verifier rejects `update_purge_upto`'s precondition (2026-10-31) |
 | 3 | B | `LogHandler::calc_purge_upto` | the log has an id at `purge_end - 1` |
 | 4 | B | `FollowingHandler::append_membership` | a membership entry from the leader lies above the effective one |
 | 5 | B | `FollowingHandler::install_full_snapshot` | a conflict's truncation point lies above the purged prefix and the committed membership |
 | 6 | B | `FollowingHandler::install_full_snapshot` | the snapshot's log io is at least the accepted io (proved in O4-5, 2026-10-08: the leader's vote is the vote, `RaftState::wf`) |
 | 7 | B | `FollowingHandler::install_full_snapshot` | the snapshot's id is at least the apply and snapshot cursors (proved in O4-5, 2026-10-08, from the entry's conditional cursor row: the snapshot is above the commit there) |
 | 8 | B | `FollowingHandler::install_full_snapshot` | a snapshot membership with the committed id is the committed membership |
-| 9 | B | `ReplicationHandler::append_membership` | it is called by the leader (`server_state == Leader`, `is_leader`) |
-| 10 | B | `ReplicationHandler::append_membership` | the leader's new membership entry lies above the effective one |
-| 11 | S | `update_matching`, `update_conflicting` sites | the progress updater keeps the entry's id (the updater is a returned `&mut` handle, §10.1) |
-| 12 | B | `ReplicationHandler::try_commit_quorum_accepted` | the quorum-accepted id obeys the commit rule (`commit_ok`) |
+| 9 | B | `ReplicationHandler::append_membership` | it is called by the leader (`server_state == Leader`, `is_leader`). **False** (2026-10-31): a leader the membership in force no longer contains reaches it (upstream #2169); now finding row 5 (`coupling.md` §10) |
+| 10 | B | `ReplicationHandler::append_membership` | the leader's new membership entry lies above the effective one. **Proved** (2026-10-31): `append_membership` requires the effective id below the entry (index, leader order); `leader_append_entries` requires `eff_below_vote`; the carrier proves it from `mem_ids_in` (`lemma_eff_below_vote`) |
+| 11 | S | `update_matching`, `update_conflicting` sites | the progress updater keeps the entry's id (the updater is a returned `&mut` handle, §10.1). **Proved** (2026-10-31): `new_updater`, `Updater::new` and the two updates are specified with Verus's prophecy operator `final` (`#[verifier::deprecated_postcondition_mut_ref_style(false)]`), so the caller sees what the handle wrote; S row 34 is proved the same way |
+| 12 | B | `ReplicationHandler::try_commit_quorum_accepted` | the quorum-accepted id obeys the commit rule (`commit_ok`). **Proved** (2026-10-31, `fcommit::lemma_commit_ok_here` from `lemma_commit_guard`'s new ensures and `mem_ids_in`) |
 | 13 | K | `ReplicationHandler::rebuild_replication_streams` | every progress target is a node of the effective membership |
-| 14 | B | `ReplicationHandler::initiate_replication` | a progress entry's `searching_end` is at most the log's next index |
-| 15 | B | `ReplicationHandler::initiate_replication` | `next_send` hands out a non-empty inflight (the probe range is non-empty) |
-| 16 | B | `update_at`, `reset_at` sites | the matching progress moves in the direction the vector's order expects |
+| 14 | B | `ReplicationHandler::initiate_replication` | a progress entry's `searching_end` is at most the log's next index. **Proved** (2026-10-31): a new clause of `Leader::wf`, `ends_ok`: every entry's window ends at most one past the leader's last log id. A fresh entry starts there (`Leader::new`, `rebuild_progresses`); an acknowledgement moves it to one past an id of the log (`lid_in`, K row 34); a conflict only lowers it; `reset_at`/`move_down` now state that they only reorder; `initiate_replication` requires the leader's last id to be the log's |
+| 15 | B | `ReplicationHandler::initiate_replication` | `next_send` hands out a non-empty inflight (the probe range is non-empty). **Proved** (2026-10-31): `start < end` by row 14 (`calc_mid` now states its bounds); both ends are log ids at or above the purge, and the log's leaders do not decrease. `RaftState::probe_ok` states the last two: upstream's `validate` check `last_purged_log_id <= purge_upto`, and the log order. The invariant gives it (`lemma_probe_ok`, from `snap_in`, `log_mono`, `log_ids_agree`), a leader's append keeps it (`lemma_probe_ok_append`), and `next_send`, `initiate_replication`, `append_membership`, `leader_append_entries` and the become-leader chain require it |
+| 16 | B | `update_at`, `reset_at` sites | the matching progress moves in the direction the vector's order expects. **Proved** (2026-10-31) with row 11: a conflict keeps the matching or resets it to the bottom |
 | 17 | K | `LeaderHandler::leader_append_entries` | a client batch holds at most one membership entry |
 | 18 | K | `LeaderHandler::heartbeat_is_allowed` | the quorum-loss probe interval is non-zero (a host check, `debug_assert_host!`) |
-| 19 | B | `Engine::trigger_purge_log` | the log has an id at the purge index |
-| 20 | B | `Engine::trigger_purge_log` | the requested purge target is at or above the scheduled one |
-| 21 | B | `RaftState::update_committed` | the cluster-committed id obeys the commit rule |
+| 19 | B | `Engine::trigger_purge_log` | the log has an id at the purge index. **Proved** (2026-10-31, `purge::lemma_purge_index`) from `snap_in`'s new clauses: the scheduled target is a log id of this log, nothing is purged before one is scheduled, and the target is at most the snapshot (upstream's `RaftState::validate`) |
+| 20 | B | `Engine::trigger_purge_log` | the requested purge target is at or above the scheduled one. **Proved** with row 19 |
+| 21 | B | `RaftState::update_committed` | the cluster-committed id obeys the commit rule. **Proved** (2026-10-31): `update_committed` requires it, and the carrier proves it (`lemma_learn_lc`, `lemma_commit_ok_here`) |
 | 22 | S | `Leader::update_clock` | the clock progress keeps its ids when it reorders |
 | 23 | K | the carrier's election, `VoteHandler::update_internal_server_state` | a voter is a node of the membership (openraft's membership validation) |
 | 24 | B | `Engine::handle_pre_vote_resp` | a node that reaches a pre-vote quorum is a member |
@@ -1030,3 +1030,17 @@ postcondition and one proof block; no code changed:
 | lifted `RaftCore::broadcast_heartbeat`: TO4 (`try_leader_handler` is the check, the leader read through a shared borrow), T3 (`progress.iter().filter().filter().map()` as a loop pushing the events), `pub(crate)` (private upstream), the ghost Engine passed to `broadcast` | `core/protocol.rs` | IOMatch for the heartbeat workers (coupling.md §2.14); not in `LIFTS`, so the fork keeps upstream's |
 | contract: `update_matching` requires the acknowledged id held in the shadow log (K row 34 in full); `ack_ok` states it | `replication_handler/mod.rs`, `coupling/commit.rs` | the leader invariant's new clause |
 
+## 18. `openraft-fix` (2026-10-31): the fixes of F-O1 and F-O3
+
+On this branch two sites are no longer upstream's code on purpose (`fixes.md`); every changed line carries
+`[fix, F-Ox]`. The seed tables were not updated, as for the O10 edits: the port files are the source of truth.
+
+| Change | Where | Why |
+|---|---|---|
+| fix: the commit read before the leader check, both reads through `verus_glue::read_commit_then_accepted` (T3: the watch receiver's guard), `leader_commit` taken from that read | lifted `next_request` (`replication/stream_protocol.rs`) | F-O1; upstream patch `f_o1_fix.patch` |
+| contract: `leader_changed` ensures `!r ==> accepted_io.io_vote_parts().0 == self.leader_vote.leader_id`; `IOId::leader_id`, `LogIOId::leader_id` ensure their value | `replication/replication_context.rs`, `raft_state/io_state/{io_id,log_io_id}.rs` | the check's meaning, for the commit obligation |
+| new port files: `InflightAppend` (verbatim, monomorphized, `C::now()` through the glue, `Display` external) and `InflightAppendQueue` (struct `external_body`; `push` and `drain_acked` take the lock and call the verified `push_queue` and `drain_acked_queue`, with the host's ghost stream; `new`, `drain_conflicted` upstream's, `external_body`) | `replication/inflight_append.rs`, `replication/inflight_append_queue.rs` | F-O3; upstream patches `upstream/f_o3_fix.patch` (main), `f_o3_fix.patch` (pin) |
+| fix: `InflightAppend::answered` (false when pushed); `drain_acked` marks the oldest unanswered request answered and credits its time if the response acknowledges it, then drops the answered requests at the front that `matching` covers. Replaces the first fix (e1e00652, `last_end`), which was wrong (`fixes.md` §2) | `inflight_append.rs`, `drain_acked_queue` | F-O3 |
+| fix: the debug assertion `Some(upto) > self.last()` in the purge past the last index removed; the precondition that served it removed from `LogIdList::purge` and `RaftState::purge_log`, and boundary row 1's call from `LogHandler::purge_log` | `engine/log_id_list.rs`, `raft_state/mod.rs`, `engine/handler/log_handler/mod.rs` | F-O5; upstream patch `upstream/f_o5_fix.patch` |
+| fix: upstream d3e8d70e ported: `schedule_policy_based_purge` updates the target only when it lies above the scheduled one (the let chain as a nested `if`, T3); boundary row 2 removed | `engine/handler/log_handler/mod.rs` | B row 2 (an upstream bug fixed after the pin) |
+| T3: `q.iter_mut().find(\|req\| !req.answered)` as an index loop; the update in place as `remove` then `insert` (vstd has no `&mut` through `VecDeque` indexing); `while let` as `loop` + `match` | `drain_acked_queue` | Verus |

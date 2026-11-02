@@ -65,7 +65,9 @@ impl LogIOId
         self.committed_vote.clone()
     }
 
-    pub(crate) fn leader_id(&self) -> &LeaderIdOf {
+    pub(crate) fn leader_id(&self) -> (r: &LeaderIdOf)
+        ensures *r == self.committed_vote.leader_id,   // [fix, F-O1]
+    {
         self.committed_vote.leader_id()
     }
 

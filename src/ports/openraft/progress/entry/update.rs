@@ -26,7 +26,10 @@ pub struct Updater<'a>
 
 impl<'a> Updater<'a>
 {
-    pub(crate) fn new(engine_config: &'a EngineConfig, entry: &'a mut ProgressEntry) -> Self {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]   // [contract audit, B rows 11/14] `final` names the entry the handle writes through to
+    pub(crate) fn new(engine_config: &'a EngineConfig, entry: &'a mut ProgressEntry) -> (r: Self)
+        ensures r.engine_config == engine_config, *r.entry == *old(entry), *final(r.entry) == *final(entry),   // [contract audit, B rows 11/14] the handle writes through to the entry
+    {
         Self { engine_config, entry }
     }
 
@@ -53,7 +56,14 @@ impl<'a> Updater<'a>
     /// by a quorum must never be withdrawn.
     ///
     /// [`Config::allow_log_reversion`]: `crate::ports::openraft::config::Config::allow_log_reversion`
-    pub(crate) fn update_conflicting(&mut self, conflict: u64, inflight_id: Option<InflightId>) {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]   // [contract audit, B rows 11/14] `final` names the entry the handle writes through to
+    pub(crate) fn update_conflicting(&mut self, conflict: u64, inflight_id: Option<InflightId>)
+        ensures   // [contract audit, B rows 11/14] the entry keeps its id; the search window only shrinks; matching stays or is reset
+            *final(final(self).entry) == *final(old(self).entry), final(self).engine_config == old(self).engine_config,
+            final(self).entry.id == old(self).entry.id,
+            final(self).entry.data.searching_end <= old(self).entry.data.searching_end,
+            final(self).entry.matching == old(self).entry.matching || final(self).entry.matching is None,
+    {
         crate::ports::openraft::shims::tracing::debug!(
             "update_conflict: current progress_entry: {}; conflict: {}",
             self.entry,
@@ -126,7 +136,16 @@ impl<'a> Updater<'a>
     /// If `inflight_id` is `Some`, the inflight state is acknowledged because the response
     /// corresponds to a replication request with log payload. If `None`, the response is from
     /// an RPC without payload (e.g., heartbeat), and inflight state is not modified.
-    pub(crate) fn update_matching(&mut self, matching: Option<LogIdOf>, inflight_id: Option<InflightId>) {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]   // [contract audit, B rows 11/14] `final` names the entry the handle writes through to
+    pub(crate) fn update_matching(&mut self, matching: Option<LogIdOf>, inflight_id: Option<InflightId>)
+        ensures   // [contract audit, B rows 11/14] the entry keeps its id; matching stays or moves up to `matching`, and the search window ends at most past it
+            *final(final(self).entry) == *final(old(self).entry), final(self).engine_config == old(self).engine_config,
+            final(self).entry.id == old(self).entry.id,
+            final(self).entry.matching == old(self).entry.matching
+                || (final(self).entry.matching == matching && crate::ports::openraft::coupling::quorum::p_gt(matching, old(self).entry.matching)),
+            final(self).entry.data.searching_end == old(self).entry.data.searching_end
+                || final(self).entry.data.searching_end == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&matching),
+    {
         crate::ports::openraft::shims::tracing::debug!(
             "update_matching: current progress_entry: {}; matching: {}",
             self.entry,

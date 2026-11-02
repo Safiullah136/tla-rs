@@ -361,6 +361,7 @@ impl RaftState
             self.log_ids.purged == old(self).log_ids.purged,   // [O4] the leaders at the indices
             self.log_ids.keeps_leaders(old(self).log_ids), self.log_ids.new_range_at(old(self).log_ids.last_index_view(), new_log_ids.last as int, new_log_ids.committed_leader_id),
             old(self).log_ids.last_spec() is Some ==> self.log_ids.at_view(0) == old(self).log_ids.at_view(0),   // [O4-4]
+            crate::ports::openraft::coupling::view::appended_view(old(self).log_ids, self.log_ids, crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last }),   // [contract audit, B row 15]
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend_from_same_leader(new_log_ids)
@@ -384,6 +385,9 @@ impl RaftState
     /// This method first updates the cluster committed log ID, then uses it to calculate and
     /// update the local committed log ID.
     pub(crate) fn update_committed(&mut self, cluster_committed: LogIOId)
+        requires   // [contract audit, B row 21] the new local commit obeys the commit rule (the carrier proves it)
+            crate::ports::openraft::coupling::quorum::p_gt(crate::ports::openraft::coupling::fcommit::local_commit_spec(crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed), old(self).io_state.log_progress.accepted), old(self).io_state.apply_progress.accepted)
+                ==> old(self).commit_ok(crate::ports::openraft::coupling::fcommit::local_commit_spec(crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed), old(self).io_state.log_progress.accepted)),
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).membership_state, self.membership_state), crate::ports::openraft::coupling::member::mem_commit_ok(old(self).membership_state, self.membership_state, self.io_state.apply_progress.accepted), // [O4-4] the cluster commit keeps the greater value; the local commit moves up to the computed one
             self.io_state.cluster_committed.value == crate::ports::openraft::coupling::fcommit::cc_after(old(self).io_state.cluster_committed.value, cluster_committed),
             self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted), old(self).io_state.apply_progress.accepted) { crate::ports::openraft::coupling::fcommit::local_commit_spec(self.io_state.cluster_committed.value, self.io_state.log_progress.accepted) } else { old(self).io_state.apply_progress.accepted }),
@@ -402,7 +406,6 @@ impl RaftState
 
         let local_committed = self.io_state.calculate_local_committed();
 
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(21, self.commit_ok(local_committed)); }   // [O3, B row 21]
         self.update_local_committed(&local_committed);
     }
 
@@ -415,7 +418,7 @@ impl RaftState
     /// This method updates the committed log id only if the input is greater than the current
     /// value.
     pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>)
-        requires self.commit_ok(*committed),
+        requires crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) ==> old(self).commit_ok(*committed),   // [contract audit] only a commit that moves
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).membership_state, self.membership_state), crate::ports::openraft::coupling::member::mem_commit_ok(old(self).membership_state, self.membership_state, self.io_state.apply_progress.accepted), // [O4-3] the local committed id moves up to `committed`, if greater; the log and the vote stay
             self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) { *committed } else { old(self).io_state.apply_progress.accepted }),
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,
@@ -507,7 +510,6 @@ impl RaftState
     }
 
     pub(crate) fn purge_log(&mut self, upto: &LogIdOf)
-        requires upto.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.log_ids.last_spec()) ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
         ensures self.gs == old(self).gs, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).membership_state, self.membership_state), self.membership_state == old(self).membership_state, self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto,
             *self == (RaftState { log_ids: self.log_ids, ..*old(self) }),   // [O4-5] only the log ids
             (old(self).log_ids.wf() && old(self).log_ids.last_index_view() < u64::MAX) ==> (
@@ -670,10 +672,16 @@ impl RaftState
         match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) }
     }
 
+    /// [fix, F-O2] The vote demoted in memory (`io_demoted`): see `verus_glue::io_demoted`.
+    pub open spec fn demoted_io(&self) -> bool {
+        crate::ports::openraft::shims::verus_glue::io_demoted(self.io_state.log_progress.accepted, self.vote.data)
+    }
+
     #[verifier::opaque]
     pub open spec fn wf(&self) -> bool {
         &&& self.log_ids.wf()
         &&& crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::of_vote_spec(self.vote.data))
+            || crate::ports::openraft::shims::verus_glue::io_demoted(self.io_state.log_progress.accepted, self.vote.data)   // [fix, F-O2] the accepted io above the demoted vote, by its commitment only
         &&& self.log_below_vote()
         &&& self.cc_le()   // [O4-4 (d)] the cluster commit's vote is at most the vote (every write is at the current vote, which only grows)
     }

@@ -350,6 +350,7 @@ impl Engine {
     /// [O4-3] A leader's batch of `k` entries keeps the invariant: the log ids grew by the batch at the leader's
     /// id (`leader_append_entries`), the shadow log by the batch's spec entries (`record_client_requests`), and no
     /// message was output.
+    #[verifier::spinoff_prover]
     pub(crate) proof fn lemma_append_coupled(&self, post: Engine, es: Seq<LLogEntry>, jm: Option<int>)
         requires
             self.inv_g(),
@@ -404,6 +405,7 @@ impl Engine {
                 &&& post.state.membership_state.committed == self.state.membership_state.effective
                 &&& (*post.state.membership_state.effective).log_id is Some
                 &&& post.state.eff_index() == self.state.gs.log_g@.len() + j + 1
+                &&& (*post.state.membership_state.effective).log_id.unwrap().leader_id == self.state.vote.data.leader_id   // [contract audit] the leader's own id
                 &&& mem_same(*l2.progress.quorum_set, m)
                 &&& mem_same(*l2.clock_progress.quorum_set, *l2.progress.quorum_set)
                 &&& (forall|p: Option<LogIdOf>| #[trigger] p_ge(p, l2.progress.quorum_accepted)) || l2.progress.qa_of_voter()
@@ -533,15 +535,23 @@ impl Engine {
         Engine::lemma_wire_ok_frame(*self, post);
         Engine::lemma_resp_ok_kept(*self, post);   // [O10-13]
         // [O4-5] the held ids stay: the snapshot and the purge target too
+        assert(post.state.log_ids.wf() && self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
         assert forall|j: int| #![trigger post.state.log_ids.at_view(j)] j <= self.state.commit_view()
             implies post.state.log_ids.at_view(j) == self.state.log_ids.at_view(j) by {
-            reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
+            reveal(crate::ports::openraft::engine::LogIdList::wf);
             if j >= 1 {
                 lemma_at_view_holds(self.state.log_ids, j);
                 lemma_at_view_holds(post.state.log_ids, j);
             }
         }
         lemma_snap_keep(self.state, post.state);
+        // [contract audit] the memberships' log ids stay this log's
+        lemma_append_mem_ids(self.state, post.state, self.state.vote.data.leader_id, jm is Some);
+        // [contract audit, B row 14] the invariant in three separate queries (one query over all of it runs out of
+        // resources once `Leader::wf` grew a clause)
+        assert(post.universe_ok() && post.state.log_ok() && fully_closed(post.state.glog()) && post.coupled() && post.state.log_ids_agree() && post.state.gate_log() && post.state.mem_ok() && post.state.mem_ids_in()) by {}
+        assert(post.state.grant_ok() && post.wire_ok() && post.roles_ok() && post.tally_ok() && post.qs_inv() && post.leader_ok() && post.state.log_mono() && post.state.commit_in()) by {}
+        assert(post.state.snap_in() && post.state.ctx_ok() && post.noop_e() && post.clock_ok() && post.acc_ok_e() && post.cc_e() && post.lead_cc_e() && post.resp_ok() && post.cc_vote_e(None) && post.noop_in()) by {}
     }
 }
 

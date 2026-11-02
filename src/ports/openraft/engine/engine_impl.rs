@@ -180,13 +180,13 @@ impl Engine
 
     pub(crate) fn startup(&mut self)
         requires self.wf(), self.state.has_room(),
-            self.config.enable_leader_restore,   // [K7] the gate: leader restore on
-            if self.resumes() { self.inv_resume() } else { self.inv() },   // [O4-6] after `ghost_restart` (or `ghost_init`)
-        ensures self.inv(), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+            self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (as `elect`'s)
+            // [fix, F-O2] after `ghost_restart` (or `ghost_init`): a former leader's invariant is the demoted Engine's
+            if self.state.is_leader_spec(self.config.id) { self.demoted().inv() } else { self.inv() },
+        ensures self.inv(),
     {
-        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
-        // Allows starting up as a leader.
-
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
+        proof { assert(vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>()); }
         crate::ports::openraft::shims::tracing::info!(
             "startup begin: state: {:?}, is_leader: {}, is_voter: {}",
             self.state,
@@ -194,29 +194,25 @@ impl Engine
             self.state.membership_state.effective().is_voter(&self.config.id)
         );
 
-        // TODO: replace all the following codes with one update_internal_server_state;
-        // Previously it is a leader. restore it as leader at once if leader restore enabled.
-        if self.state.is_leader(&self.config.id) {
-            if self.config.enable_leader_restore {
-                let ghost pre = *self;   // [O4-6]
-                VoteHandler::update_internal_server_state(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate);
-                self.ghost_resume(Ghost(pre));   // [O4-6] the restored leader's blank entry and eager sends
-                return;
-            } else {
-                // Demote the vote in memory only; do not persist it.
-                //
-                // Saving a non-committed vote would revert the vote value in storage
-                // (non-committed < committed for the same leader), breaking the
-                // monotonicity invariant of vote storage and of IO progress tracking.
-                //
-                // Keeping the committed vote in storage is safe: there is no vote `x`
-                // such that `(term, node, non-committed) < x < (term, node, committed)`,
-                // so any vote accepted later is also greater than the stored one and
-                // the next `SaveVote` automatically heals the divergence.
-                let uncommitted: VoteOf = self.state.vote.data.to_non_committed().into_vote();   // [O3, T3] `Deref` is external
-                self.state.vote.update(crate::ports::openraft::shims::verus_glue::now(), Duration::default(), uncommitted);
-                crate::ports::openraft::shims::verus_glue::debug_assert!(!self.state.is_leader(&self.config.id))
-            }
+        // [fix, F-O2] upstream #2236 (`fix: engine: re-elect former leaders during startup`): a former leader no longer
+        // restores leadership without a vote; it demotes its vote and, with leader restore on, campaigns in a higher term.
+        let was_leader = self.state.is_leader(&self.config.id);
+        if was_leader {
+            // Demote the vote in memory only; do not persist it.
+            //
+            // Saving a non-committed vote would revert the vote value in storage
+            // (non-committed < committed for the same leader), breaking the
+            // monotonicity invariant of vote storage and of IO progress tracking.
+            //
+            // Keeping the committed vote in storage is safe: there is no vote `x`
+            // such that `(term, node, non-committed) < x < (term, node, committed)`,
+            // so any vote accepted later is also greater than the stored one and
+            // the next `SaveVote` automatically heals the divergence.
+            let ghost pre = *self;   // [fix, F-O2]
+            let uncommitted: VoteOf = self.state.vote.data.to_non_committed().into_vote();   // [O3, T3] `Deref` is external
+            self.state.vote.update(crate::ports::openraft::shims::verus_glue::now(), Duration::default(), uncommitted);
+            proof { Engine::lemma_inv_vote_lease(pre.demoted(), *self); }   // [fix, F-O2] the Engine `ghost_restart` described
+            crate::ports::openraft::shims::verus_glue::debug_assert!(!self.state.is_leader(&self.config.id))
         }
 
         let server_state = if self.state.membership_state.effective().is_voter(&self.config.id) {
@@ -228,6 +224,12 @@ impl Engine
         let ghost pre_ss = *self;   // [O4-6]
         self.state.server_state = server_state;
         proof { Engine::lemma_inv_server_state(pre_ss, *self); }   // [O4-6] the server state is no part of the invariant
+
+        let restore_leader = was_leader && self.config.enable_leader_restore;   // [fix, F-O2] upstream #2236
+        let may_campaign = self.state.membership_state.is_voter_in_effective_or_committed(&self.config.id);   // [fix, F-O2] upstream's `is_campaigner_in_effective_or_committed`; at the pin, `is_voter_in_effective_or_committed`
+        if restore_leader && may_campaign {
+            self.elect();   // [fix, F-O2] a former leader is a member (`is_leader_spec`), and the membership did not change
+        }
 
         crate::ports::openraft::shims::tracing::info!(
             "startup done, id={}, target_state: {:?}",
@@ -322,6 +324,7 @@ impl Engine
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
         ensures self.inv(), self.state.has_room(),
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         let ghost pre = *self;   // [O4]
         // An election attempt supersedes any in-flight Pre-Vote round.
@@ -476,6 +479,7 @@ impl Engine
             // [O10-13] honest IOMatch: the host holds the reply until the vote's io flushes (`IOId::new(vote)`); by then it is raw-recorded, or it is owed by a ticket on that io now
             self.state.reply_bound(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data)), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -615,6 +619,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.vote_resp_ok(target, resp),   // [K row 32] a well-formed vote response from another node
         ensures self.inv(),
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!(
@@ -696,6 +701,7 @@ impl Engine
             self.vote_resp_ok(target, resp),   // [K row 32] a well-formed reply from another node
         ensures self.inv(),
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!(
@@ -843,6 +849,7 @@ impl Engine
             r is Ok ==> self.state.reply_bound(self.state.io_state.log_progress.accepted, crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, crate::ports::openraft::coupling::view::stream_of(r))),
             self.config == old(self).config, self.state.gs.universe == old(self).state.gs.universe, crate::ports::openraft::shims::verus_glue::is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, true, self.state.vote.data.leader_id, self.state.vote.data.committed)),   // [O4-4 (d)] the request's vote is at most the vote now
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4-4]
         let ghost seg = segment;   // [O4-4]
@@ -876,7 +883,7 @@ impl Engine
             }
         }
         let ghost o1 = self.output;   // [O4-4]
-        proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); } }   // [O3] the accepted io is at most the (committed) vote
+        proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); reveal(crate::ports::openraft::shims::verus_glue::io_demoted); } }   // [O3] the accepted io is at most the (committed) vote ([fix, F-O2] a committed vote is not demoted)
         FollowingHandler::append_entries(&leader_vote, &mut self.config, &mut self.state, &mut self.output, segment.prev_log_id, segment.entries);
         proof { Engine::lemma_out_frame_trans(mid.output, o1, self.output); }   // [O4-4]
         self.ghost_ae_accept(Ghost(mid), Ghost(*vote), Ghost(seg));   // [O4-4] LFollowerAppendEntries, one per entry in the view
@@ -897,6 +904,7 @@ impl Engine
             self.snap_req_ok(vote, snapshot),   // [O4-5, K row 47] a well-formed request; its content is the sender's log prefix
         ensures self.inv(), crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: vote: {}, snapshot: {}", func_name!(), vote, snapshot);
 
@@ -918,7 +926,7 @@ impl Engine
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(47, mid.snap_agree_ok(vote, sn)); }   // [O4-5, B row 47] the snapshot lies in one log with this node's ids
         proof { assert(mid.state.reader_ok()) by { reveal(RaftState::wf); } }   // [O8-3d] the membership contract of `install_full_snapshot` reads the log ids
         let leader_vote = self.following_leader_vote();
-        proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); } }   // [O3] the accepted io is at most the (committed) vote
+        proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); reveal(crate::ports::openraft::shims::verus_glue::io_demoted); } }   // [O3] the accepted io is at most the (committed) vote ([fix, F-O2] a committed vote is not demoted)
 
         // The condition to satisfy before running other command that depends on the snapshot.
         // In this case, the response can only be sent when the snapshot is installed.
@@ -966,6 +974,7 @@ impl Engine
             !(self.state.vote.data.committed && self.state.vote.data.leader_id.node_id == self.config.id && self.state.vote.data.leader_id.term == 0),
         ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}", func_name!(), self.config.id);
 
@@ -1114,12 +1123,14 @@ impl Engine
 
         // Safe unwrap: `index` is ensured to be present in the above code.
         let log_id_opt = self.state.get_log_id(index);   // [O3, T3] the result named for the boundary row
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(19, log_id_opt is Some); }   // [O3, B row 19]
+        proof {   // [contract audit, B rows 19 and 20, proved] the scheduled target is held and at most the snapshot (`snap_in`)
+            reveal(RaftState::wf);
+            crate::ports::openraft::coupling::purge::lemma_purge_index(self.state, index as int);
+        }
         let log_id = log_id_opt.unwrap_glue();
 
         crate::ports::openraft::shims::tracing::info!("{}: purge_upto: {}", func_name!(), log_id);
 
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(20, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.state.purge_upto, &Some(log_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)); }   // [O3, B row 20]
         proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); reveal(RaftState::wf); }
         LogHandler::update_purge_upto(&mut self.config, &mut self.state, &mut self.output, log_id);
         proof { Engine::lemma_inv_snap_change(pre, *self); }   // [O4-5] the target is this log's id within the snapshot
@@ -1214,11 +1225,13 @@ impl Engine
 {
     /// Vote is granted by a quorum, leader established.
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(30)]   // [fix, F-O2] the wider `wf` (the demoted vote's disjunct)
     fn establish_leader(&mut self)
         requires self.inv(), self.state.has_room(), self.candidate is Some,
             self.candidate.unwrap().progress.quorum_accepted == true,   // [O4-Q] called only once the tally's quorum value is `true`
         ensures self.inv(),
     {
+        proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!("{}", func_name!());
@@ -1227,7 +1240,10 @@ impl Engine
         let established = EstablishHandler::establish(&mut self.config, &mut self.leader, candidate);
 
         // There may already be a Leader with higher vote
-        if !established { return }
+        if !established {
+            proof { assert(self.state.snap_in() == pre.state.snap_in()); }   // [contract audit] the state is untouched
+            return
+        }
 
         // [O4] (ghost) the election is won: LBecomeLeader
         proof { pre.lemma_tally_quorum(); }   // [O4-Q] the tally's quorum is the spec's majority
@@ -1532,6 +1548,7 @@ impl Engine
             state.append_ok(crate::ports::openraft::log_id::LogId { leader_id: crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader.committed_vote.leader_id), index: <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) }),
             state.accept_vote_ok(leader.committed_vote),
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] a committed vote is not demoted
         reveal(RaftState::wf);
         crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
         broadcast use vstd::laws_cmp::group_laws_cmp;

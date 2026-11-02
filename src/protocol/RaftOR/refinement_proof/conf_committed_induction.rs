@@ -95,11 +95,12 @@ verus! {
                     ||| (s_.log == prefix && s_.commit_index == index && s_.conf_committed == (if c.conf_eager { last_conf_index(prefix) } else { s.conf_committed }))
                 })
             },
-            StepKind::Restart { .. } => {
+            StepKind::Restart { new_commit, .. } => {
                 &&& s_.log == s.log.take(s.durable_len)
                 &&& 0 <= s.durable_len <= s.log.len()
+                &&& 0 <= new_commit <= s.commit_index && new_commit <= s.durable_len
                 &&& s_.current_term == s.current_term
-                &&& s_.conf_committed == (if c.conf_eager { second_last_conf_index(s.log.take(s.durable_len)) } else { s.conf_committed })
+                &&& s_.conf_committed == (if c.conf_eager { restart_conf_committed(s.log.take(s.durable_len), new_commit) } else { s.conf_committed })
             },
             _ => s_.log == s.log && s_.conf_committed == s.conf_committed,
         }
@@ -280,14 +281,16 @@ verus! {
         assert(s_.current_term == t);
     }
 
-    /// A restart: the second-to-last configuration entry of the durable log was held together with the last
-    /// one, so it is committed (EagerCommitted for a leader's log, `lemma_server_conf_committed` otherwise).
+    /// A restart. The durable log's last configuration entry within the saved committed prefix is committed
+    /// (ServerCommitPrefix). Otherwise the second-to-last one was held together with the last one, so it is committed
+    /// (EagerCommitted for a leader's log, `lemma_server_conf_committed` otherwise).
     #[verifier::spinoff_prover]
     proof fn lemma_cc_restart(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st), cc_change_facts(ds, ds_, st), records_grow(ds, ds_), election_inv(ds), conf_eager_of(ds),
             st_c(ds, st).conf_eager,
             st.kind is Restart,
+            ServerCommitPrefix(ds),
             ds_.server_states[st.server_id].conf_committed > 0,
         ensures ({
             let s_ = ds_.server_states[st.server_id];
@@ -305,24 +308,34 @@ verus! {
         assert(s_.log == dlog && s_.current_term == t);
         let k = last_conf_index(dlog);
         let j1 = s_.conf_committed;
+        let nc = st.kind->Restart_new_commit;
         lemma_last_conf_index_facts(dlog);
-        assert(j1 == second_last_conf_index(dlog));
-        assert(k > 0) by { if k == 0 { assert(second_last_conf_index(dlog) == 0); assert(j1 == 0); } }
-        let pk = dlog.take(k - 1);
-        assert(j1 == last_conf_index(pk));
-        lemma_last_conf_index_facts(pk);
-        assert(is_conf_entry(pk, j1));
-        assert(pk[j1 - 1] == dlog[j1 - 1]);
-        assert(is_conf_entry(dlog, j1) && is_conf_entry(dlog, k) && j1 < k);
-        assert(dlog[j1 - 1] == s.log[j1 - 1] && dlog[k - 1] == s.log[k - 1]);
-        assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, k));
-        // the log held both: the earlier one is committed
-        assert(conf_committed_by(ds, t, s.log)) by {
-            if s.role is Leader {
-                lemma_leader_event_facts(ds, sid);
-                reveal(EagerCommitted);
-            } else {
-                lemma_server_conf_committed(ds, sid);
+        if k <= nc {
+            // [S9 §4f, widened 2026-10-31] the last configuration entry is within the saved committed prefix
+            assert(j1 == k && k > 0);
+            assert(is_conf_entry(dlog, k));
+            assert(dlog[k - 1] == s.log[k - 1]);
+            assert(is_conf_entry(s.log, k));
+            lemma_committed_within_commit(ds, sid, k);
+        } else {
+            assert(j1 == second_last_conf_index(dlog));
+            assert(k > 0) by { if k == 0 { assert(second_last_conf_index(dlog) == 0); assert(j1 == 0); } }
+            let pk = dlog.take(k - 1);
+            assert(j1 == last_conf_index(pk));
+            lemma_last_conf_index_facts(pk);
+            assert(is_conf_entry(pk, j1));
+            assert(pk[j1 - 1] == dlog[j1 - 1]);
+            assert(is_conf_entry(dlog, j1) && is_conf_entry(dlog, k) && j1 < k);
+            assert(dlog[j1 - 1] == s.log[j1 - 1] && dlog[k - 1] == s.log[k - 1]);
+            assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, k));
+            // the log held both: the earlier one is committed
+            assert(conf_committed_by(ds, t, s.log)) by {
+                if s.role is Leader {
+                    lemma_leader_event_facts(ds, sid);
+                    reveal(EagerCommitted);
+                } else {
+                    lemma_server_conf_committed(ds, sid);
+                }
             }
         }
         assert(committed_in(ds, t, s.log, j1));

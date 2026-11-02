@@ -400,6 +400,7 @@ impl Engine {
             lemma_prefix_trans(l0, l2, self.state.glog());
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_mem_keep(pre.state, self.state);   // [O8-3]
+            assert(self.state.snap_in() == pre.state.snap_in());   // [contract audit] the snapshot, the purge target, the log ids and the commit stay
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
             RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_tick_grows(old_self.state, st_a); RaftState::lemma_tick_grows(st_a, st_b); RaftState::lemma_tick_grows(st_b, st_c); RaftState::lemma_moved_same(st_c, self.state);   // [O10-13] the reply binding's transport
@@ -483,6 +484,7 @@ impl Engine {
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             pre.state.glog().is_prefix_of(self.state.glog()),
     {
+        proof { reveal(crate::ports::openraft::shims::verus_glue::io_demoted); }   // [fix, F-O2] the demoted vote's accepted io names no log id
         let ghost s = replay(pre.state.glog());
         let ghost c = pre.state.gc();
         let ghost n = s.log.len() as int;

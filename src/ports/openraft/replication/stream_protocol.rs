@@ -5,6 +5,10 @@
 //! (`LIFTS` in scripts/port_openraft_expansions.py) with `update_sent`. The carrier `StreamProtocol` holds the
 //! `StreamState` fields they touch; the log reader and the backoff consumer stay the host's, behind the host
 //! helpers below, whose contracts are host rows (coupling.md §2.12, §10).
+//!
+//! [fix, F-O1] On branch `openraft-fix` the body is no longer upstream's: the commit is read before the leader check
+//! (`verus_glue::read_commit_then_accepted`, K row 60), which discharges finding row 3 (`../../docs/ghost-log/openraft/
+//! fixes.md`). The same change is the upstream patch `scripts/bench/openraft/witness/f_o1_fix.patch`.
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::StorageError;
@@ -100,7 +104,10 @@ impl StreamProtocol {
             }
         };
 
-        let accepted_io: IOId = crate::ports::openraft::shims::verus_glue::read_accepted(&self.event_watcher.io_accepted_rx);   // [O4-8, T3]
+        // [fix, F-O1] The commit is read before the leader check (upstream reads it after, into the request). The
+        // core publishes a new leader's accepted io before that leader's first commit, so a commit read here that
+        // a later leader published fails the check below, and the request is dropped (K row 60).
+        let (leader_commit, accepted_io): (Option<LogIdOf>, IOId) = crate::ports::openraft::shims::verus_glue::read_commit_then_accepted(&mut self.event_watcher);   // [fix, F-O1; T3]
         if self.replication_context.leader_changed(&accepted_io) {
             return Ok(None);
         }
@@ -113,14 +120,13 @@ impl StreamProtocol {
             // Marking the commit as seen keeps the pending `committed_rx.changed()` from forcing a
             // second, entry-less request that carries this same commit. A commit that advances
             // after this read stays unseen and gets a request of its own.
-            leader_commit: crate::ports::openraft::shims::verus_glue::read_committed(&mut self.event_watcher.committed_rx),   // [O4-8, T3]
+            leader_commit,   // [fix, F-O1] read before the leader check
             entries,
         };
 
-        // [O4-8, finding row 3] the commit read off the channel is one the leader of the stream's vote published: the
-        // channel gives only that some vote's leader published it, and the leader check above read another channel
-        // earlier. F-O1 (findings.md) is a run where it fails: the node led again at a later vote and published there.
-        proof { crate::ports::openraft::shims::verus_glue::finding_row(3, crate::ports::openraft::coupling::stream::stream_commit_ok(self.replication_context.leader_vote.leader_id, payload.leader_commit)); }
+        // [fix, F-O1] the commit was read before the check, so it is one the leader of the accepted io published (K row
+        // 60), and the check passed, so that leader is the stream's: finding row 3 is discharged.
+        proof { assert(crate::ports::openraft::coupling::stream::stream_commit_ok(self.replication_context.leader_vote.leader_id, payload.leader_commit)); }
         // [O10-14, K row 57] the entries half: the values came from one state of the stream's leader; that the request's
         // components are sends it recorded is proved
         proof {

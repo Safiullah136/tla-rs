@@ -74,16 +74,21 @@ impl Engine {
         &&& self.leader is Some ==> match (st.acc_lid(), st.cc_lid()) { (Some(a), Some(y)) => st.agree_with(a, y), _ => true }
     }
 
-    /// [O4-4 (d)] The carrier's commit step: `pre` after `handle_append_entries`, `e1` after `update_committed`.
-    pub(crate) open spec fn learn_req(pre: Engine, e1: Engine, v: VoteOf, c: Option<LogIdOf>) -> bool {
-        let n = LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, log_id: c };
-        let lc = local_commit_spec(e1.state.io_state.cluster_committed.value, pre.state.io_state.log_progress.accepted);
+    /// [contract audit] The commit step's conditions on the state before it.
+    pub(crate) open spec fn learn_pre(pre: Engine, v: VoteOf, c: Option<LogIdOf>) -> bool {
         &&& pre.inv_owed(v)
         &&& v.committed
         &&& crate::ports::openraft::shims::verus_glue::is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, true, pre.state.vote.data.leader_id, pre.state.vote.data.committed))
         &&& v.leader_id.node_id != pre.config.id
         &&& pre.state.universe().contains(v.leader_id.node_id)
         &&& pre.commit_row_ok(v, c)
+    }
+
+    /// [O4-4 (d)] The carrier's commit step: `pre` after `handle_append_entries`, `e1` after `update_committed`.
+    pub(crate) open spec fn learn_req(pre: Engine, e1: Engine, v: VoteOf, c: Option<LogIdOf>) -> bool {
+        let n = LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, log_id: c };
+        let lc = local_commit_spec(e1.state.io_state.cluster_committed.value, pre.state.io_state.log_progress.accepted);
+        &&& Engine::learn_pre(pre, v, c)
         &&& e1.state.io_state.cluster_committed.value == cc_after(pre.state.io_state.cluster_committed.value, n)
         &&& e1.state.io_state.apply_progress.accepted == (if p_gt(lc, pre.state.io_state.apply_progress.accepted) { lc } else { pre.state.io_state.apply_progress.accepted })
         &&& e1.state.log_ids == pre.state.log_ids
@@ -98,32 +103,31 @@ impl Engine {
         &&& e1.output == pre.output
     }
 
-    /// [O4-4 (d)] The commit step's facts: the cluster commit after it keeps the invariant's clauses, and a new
-    /// commit is the smaller of the accepted and the cluster-committed log ids (one log), a log id of this log, of a
-    /// leader at most the current vote's (strictly below it at a leader).
+    /// [contract audit, B row 21] The commit step's facts on the state before it: a new commit is the smaller of the
+    /// accepted and the cluster-committed log ids (one log), a log id of this log at or above the commit, of a leader
+    /// at most the current vote's (strictly below it at a leader).
     #[verifier::spinoff_prover]
-    pub(crate) proof fn lemma_learn_facts(pre: Engine, e1: Engine, v: VoteOf, c: Option<LogIdOf>)
-        requires Engine::learn_req(pre, e1, v, c),
+    pub(crate) proof fn lemma_learn_lc(pre: Engine, v: VoteOf, c: Option<LogIdOf>)
+        requires Engine::learn_pre(pre, v, c),
         ensures ({
             let st0 = pre.state;
-            let st1 = e1.state;
             let u = st0.universe();
             let w = st0.vote.data.leader_id;
-            &&& st1.cc_le() && st1.cc_lid_le()
-            &&& match (st0.acc_lid(), st1.cc_lid()) { (Some(a), Some(y)) => st0.agree_with(a, y), _ => true }
-            &&& st1.io_state.apply_progress.accepted != st0.io_state.apply_progress.accepted ==> {
-                    let l = st1.io_state.apply_progress.accepted.unwrap();
-                    let cv = st1.io_state.cluster_committed.value.unwrap().committed_vote.leader_id;
-                    &&& st1.io_state.apply_progress.accepted is Some && st1.io_state.cluster_committed.value is Some
-                    &&& p_gt(st1.io_state.apply_progress.accepted, st0.io_state.apply_progress.accepted)
-                    &&& st0.lid_in(l)
-                    &&& (l.index >= 1 ==> st0.id_here(l))
-                    &&& (l.index as int) >= st0.commit_view()
-                    &&& (l.index as int == st0.commit_view() ==> l.index == 0)
-                    &&& enc(u, cv.term, cv.node_id) <= st0.term_view()
-                    &&& u.contains(cv.node_id)
-                    &&& (pre.leader is Some ==> enc(u, l.leader_id.term, l.leader_id.node_id) < st0.term_view())
-                }
+            let n = LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, log_id: c };
+            let cc1 = cc_after(st0.io_state.cluster_committed.value, n);
+            let lc = local_commit_spec(cc1, st0.io_state.log_progress.accepted);
+            p_gt(lc, st0.io_state.apply_progress.accepted) ==> {
+                let l = lc.unwrap();
+                let cv = cc1.unwrap().committed_vote.leader_id;
+                &&& lc is Some && cc1 is Some
+                &&& st0.lid_in(l)
+                &&& (l.index >= 1 ==> st0.id_here(l))
+                &&& (l.index as int) >= st0.commit_view()
+                &&& (l.index as int == st0.commit_view() ==> l.index == 0)
+                &&& enc(u, cv.term, cv.node_id) <= st0.term_view()
+                &&& u.contains(cv.node_id)
+                &&& (pre.leader is Some ==> enc(u, l.leader_id.term, l.leader_id.node_id) < st0.term_view())
+            }
         }),
     {
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
@@ -131,22 +135,22 @@ impl Engine {
         crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
         crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
         let st0 = pre.state;
-        let st1 = e1.state;
         let u = st0.universe();
         let w = st0.vote.data.leader_id;
         let wc = st0.vote.data.committed;
         let n = LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, log_id: c };
         let cc0 = st0.io_state.cluster_committed.value;
-        let cc1 = st1.io_state.cluster_committed.value;
+        let cc1 = cc_after(cc0, n);
         let l0 = st0.io_state.apply_progress.accepted;
-        let l1 = st1.io_state.apply_progress.accepted;
+        let lc0 = local_commit_spec(cc1, st0.io_state.log_progress.accepted);
+        let l1 = if p_gt(lc0, l0) { lc0 } else { l0 };
+        lemma_cc_after(cc0, n);
         assert(cc1 == cc0 || cc1 == Some(n));
         assert(st0.cc_le() && st0.cc_lid_le());
         // the cluster commit's vote is at most the current one; its log id is the old one's or the request's commit
         crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(v.leader_id, true);
         if let Some(x) = c { lemma_enc_order(u, x.leader_id.term, x.leader_id.node_id, v.leader_id.term, v.leader_id.node_id); }
-        assert(st1.cc_le() && st1.cc_lid_le());
-        if let (Some(a), Some(y)) = (st0.acc_lid(), st1.cc_lid()) {
+        if let (Some(a), Some(y)) = (st0.acc_lid(), (match cc1 { Some(x) => x.log_id, None => None })) {
             if cc1 == cc0 {
                 if pre.leader is None { assert(st0.cc_ok()); }
             }
@@ -227,9 +231,106 @@ impl Engine {
             }
         }
     }
+
+    /// [O4-4 (d)] The commit step's facts: the cluster commit after it keeps the invariant's clauses, and a new
+    /// commit is the smaller of the accepted and the cluster-committed log ids (one log), a log id of this log, of a
+    /// leader at most the current vote's (strictly below it at a leader).
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn lemma_learn_facts(pre: Engine, e1: Engine, v: VoteOf, c: Option<LogIdOf>)
+        requires Engine::learn_req(pre, e1, v, c),
+        ensures ({
+            let st0 = pre.state;
+            let st1 = e1.state;
+            let u = st0.universe();
+            let w = st0.vote.data.leader_id;
+            &&& st1.cc_le() && st1.cc_lid_le()
+            &&& match (st0.acc_lid(), st1.cc_lid()) { (Some(a), Some(y)) => st0.agree_with(a, y), _ => true }
+            &&& st1.io_state.apply_progress.accepted != st0.io_state.apply_progress.accepted ==> {
+                    let l = st1.io_state.apply_progress.accepted.unwrap();
+                    let cv = st1.io_state.cluster_committed.value.unwrap().committed_vote.leader_id;
+                    &&& st1.io_state.apply_progress.accepted is Some && st1.io_state.cluster_committed.value is Some
+                    &&& p_gt(st1.io_state.apply_progress.accepted, st0.io_state.apply_progress.accepted)
+                    &&& st0.lid_in(l)
+                    &&& (l.index >= 1 ==> st0.id_here(l))
+                    &&& (l.index as int) >= st0.commit_view()
+                    &&& (l.index as int == st0.commit_view() ==> l.index == 0)
+                    &&& enc(u, cv.term, cv.node_id) <= st0.term_view()
+                    &&& u.contains(cv.node_id)
+                    &&& (pre.leader is Some ==> enc(u, l.leader_id.term, l.leader_id.node_id) < st0.term_view())
+                }
+        }),
+    {
+        reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
+        broadcast use vstd::laws_cmp::group_laws_cmp;
+        crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
+        crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
+        let st0 = pre.state;
+        let st1 = e1.state;
+        let u = st0.universe();
+        let w = st0.vote.data.leader_id;
+        let wc = st0.vote.data.committed;
+        let n = LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, log_id: c };
+        let cc0 = st0.io_state.cluster_committed.value;
+        let cc1 = st1.io_state.cluster_committed.value;
+        let l0 = st0.io_state.apply_progress.accepted;
+        let l1 = st1.io_state.apply_progress.accepted;
+        assert(cc1 == cc0 || cc1 == Some(n));
+        assert(st0.cc_le() && st0.cc_lid_le());
+        // the cluster commit's vote is at most the current one; its log id is the old one's or the request's commit
+        crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(v.leader_id, true);
+        if let Some(x) = c { lemma_enc_order(u, x.leader_id.term, x.leader_id.node_id, v.leader_id.term, v.leader_id.node_id); }
+        assert(st1.cc_le() && st1.cc_lid_le());
+        if let (Some(a), Some(y)) = (st0.acc_lid(), st1.cc_lid()) {
+            if cc1 == cc0 {
+                if pre.leader is None { assert(st0.cc_ok()); }
+            }
+        }
+        Engine::lemma_learn_lc(pre, v, c);
+        if l1 != l0 {
+            let lc = local_commit_spec(cc1, st0.io_state.log_progress.accepted);
+            assert(p_gt(lc, l0) && l1 == lc);
+        }
+    }
 }
 
 pub open spec fn y_opt_of(cc: Option<LogIOId>) -> Option<LogIdOf> { match cc { Some(x) => x.log_id, None => None } }
+
+/// [contract audit, B rows 12 and 21] A new local commit that is a log id of this log, at its shadow log term, at or
+/// above the commit obeys the commit rule (`commit_ok`): at or above the effective membership in log-id order means at
+/// or above it by index. The effective membership's id is held (one log: the terms do not decrease), at or below the
+/// purged id (so at or below the commit), or at index 0 (`mem_ids_in`).
+pub proof fn lemma_commit_ok_here(st: RaftState, l: LogIdOf)
+    requires
+        st.mem_ids_in(), st.log_ids.wf(), st.log_ids_agree(), st.log_mono(), st.commit_in(), st.universe().finite(),
+        st.lid_in(l),
+        l.index >= 1 ==> (l.index as int) <= st.gs.log_g@.len() && st.gs.log_g@[l.index - 1].term == enc(st.universe(), l.leader_id.term, l.leader_id.node_id),
+        (l.index as int) >= st.commit_view(),
+    ensures st.commit_ok(Some(l)),
+{
+    reveal(crate::ports::openraft::engine::LogIdList::wf);
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
+    let u = st.universe();
+    let gl = st.gs.log_g@;
+    let ids = st.log_ids;
+    if let Some(e) = (*st.membership_state.effective).log_id {
+        crate::ports::openraft::shims::verus_glue::lemma_log_id_order(l, e);
+        if l.index < e.index && p_ge(Some(l), Some(e)) {
+            // not at or below the purged id: that is at or below the commit, so at or below `l`
+            if let Some(p) = ids.purged { assert((p.index as int) <= st.commit_view()); }
+            assert(ids.at_view(e.index as int) == Some(e));
+            lemma_at_view_holds(ids, e.index as int);
+            assert(gl[e.index - 1].term == enc(u, ids.leader_at(e.index as int).term, ids.leader_at(e.index as int).node_id));
+            assert(log_id_wf(u, Some(e)));
+            if l.index >= 1 {
+                lemma_lid_here_le(st, l, e);
+            } else {
+                lemma_enc_order(u, l.leader_id.term, l.leader_id.node_id, e.leader_id.term, e.leader_id.node_id);
+                lemma_lid_gt(u, e, l);
+            }
+        }
+    }
+}
 
 
 impl Engine {
@@ -337,6 +438,7 @@ impl Engine {
                 &&& e2.state.gc().conf_eager   // [O8-3c]
             },
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         Engine::lemma_learn_facts(pre, e1, v, c);

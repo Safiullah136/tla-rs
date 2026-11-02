@@ -22,7 +22,9 @@ pub trait LogStateReader<CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// Get previous log id, i.e., the log id at index - 1
-    fn prev_log_id(&self, index: u64) -> Option<LogId<CLID>> {
+    fn prev_log_id(&self, index: u64) -> (r: Option<LogId<CLID>>)
+        ensures (self.reader_ok() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>()) ==> r == (if index == 0 { None } else { self.ref_view((index - 1) as u64) }),   // [contract audit, B row 15]
+    {
         if index == 0 { None } else { self.get_log_id(index - 1) }
     }
 
