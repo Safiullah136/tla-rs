@@ -19,6 +19,7 @@ first. If its own election timer fires first, it panics on every restart.
 against an abstract Raft specification with [Verus](https://github.com/verus-lang/verus). `applied_to`'s check became
 the obligation `commit_since_index <= committed` in `RawNode`'s invariant, and the verifier could not prove that
 `RawNode::new` establishes it. The tests below reproduce the panic on master.
+
 **LLM disclosure:** LLM tools helped us write the proof annotations, the tests and this text. The finding itself
 comes from the verifier.
 

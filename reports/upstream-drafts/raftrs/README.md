@@ -16,7 +16,8 @@ since `c61d92c2`, where the TiKV test was run. Each draft carries its test modul
 | 05-comment-584-removed-leader-aborts.md | 5, 6 | comment on tikv/raft-rs#584 | a leader that applied its own removal panics in `maybe_commit` or `on_persist_entries` |
 | 06-restart-applied-ahead-of-commit.md | 1 | tikv/raft-rs, issue (optional) | the first `advance()` after a restart with `applied` above the stored commit index panics |
 
-Posting order: 01 first, then 02 (replace `NNN` with 01's issue number), then 03, 04 and 05. 06 is optional.
+Posting order: 01 first, then 02 (replace `NNN` with 01's issue number; then edit 01 to link 02 where its Impact
+section says it will), then 03, 04 and 05. 06 is optional.
 Maintainers may call it the host's duty, as etcd did for an analogous hazard (etcd-io/etcd#20055).
 
 The tests, compared with the witnesses in `scripts/bench/raftrs/origbench/tests/`:
@@ -46,7 +47,8 @@ Drafts 01, 03, 04 and 05 carry a formally verified fix (2026-11-01): the same ch
 the gate row the finding needed is deleted, and the proof goes through without it (`docs/ghost-log/raftrs/fixes.md`).
 Each patch (`scripts/bench/raftrs/upstream_issue/patches/`) was applied to upstream `ad13f3d` with `run_fix.sh`:
 raft-rs's `cargo test --all` passes (271 tests), and so do the regression tests of `upstream_issue/fixed/`, which
-assert the fixed behaviour and fail on unpatched `ad13f3d` (fixes.md §3). 01's fix needed the specification's read
+assert the fixed behaviour and fail on unpatched `ad13f3d` (fixes.md §3). Each draft carries its regression tests, the
+output with the patch and how they fail without it. 01's fix needed the specification's read
 to carry the requester's context as a separate tag (fixes.md, Finding 9); its proof assumes the per-term request
 counter does not overflow, as 01 says. 05's patch
 is PR #584's source change. 02's TiKV-side fix is neither verified (TiKV is outside the verified code) nor tested,

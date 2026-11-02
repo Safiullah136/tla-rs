@@ -10,6 +10,7 @@ against an abstract Raft specification with [Verus](https://github.com/verus-lan
 linearizable needs each read context to be used at most once per leader term, as raft-rs's `ReadState` docs also
 ask ("given a unique id as request_ctx"). Checking TiKV against that requirement found the retry below. The test
 below reproduces the stale read in TiKV's integration test framework.
+
 **LLM disclosure:** LLM tools helped us write the proof annotations, the test and this text. The finding itself
 comes from the verification.
 
