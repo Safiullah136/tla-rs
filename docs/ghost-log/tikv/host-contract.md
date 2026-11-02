@@ -232,3 +232,14 @@ writes no record (the own lock at a secondary goes as `ResolveAbort` then `Colla
 earlier rollback or stutters), certified without a premise. `cmd_overlap_free` keeps the commit arm alone
 (`!rolls_back` at the commit timestamp, 3b's). What took the premise's place at the primary is a clause of the
 Couple fed by the prewrite's client contract (§4: the request's primary is the transaction's).
+
+[PL-9a, 2026-11-02] The commit arm proved for a ticketed commit (its commit timestamp the TSO's ticket): a rollback
+record at `(k, commit_ts)` is a spec rollback or a fence of the transaction begun at `commit_ts` (the Couple; `run_wf`:
+their transactions began), and a ticket is never a begun transaction's start (`run_wf`, the TSO's uniqueness):
+`lemma_commit_overlap_free`. `CHost::run_next` now assumes `view_premise` — `cmd_view_ok` with the overlap freedom of
+a ticketed commit left out — and derives `cmd_view_ok` (`lemma_view_ok_of_premise`). What stays assumed of the arm: a
+commit at an async decision (its timestamp computed from the locks' minima, so possibly another transaction's start)
+and the resolvers' commit arms. TiKV's own answer there: a protected rollback is below every async minimum (the
+manager's fence, `Engine::rb_fenced`), an unprotected one may be overwritten ("a non-protected rollback record is ok
+to be overwritten", `mvcc/txn.rs:215-218`). `Host` keeps the whole premise as its `run_next` precondition (its caller
+states it).

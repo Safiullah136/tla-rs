@@ -2830,3 +2830,14 @@ unpipelined. Harness scenario AZ (the switch on): an acquire replies at its prop
 proposal is refused after it was made replies "locked" with no lock written, and its transaction's pessimistic prewrite
 amends the lock and prewrites; one refused before it was made replies the error (trace 650, the same on three runs). Verification: the 80 TiKV modules 705/0 + 926/0, no trigger notes; the
 audit index regenerated (948 items; the host trait's 34th method `proposal_refused`); manifest 335.
+
+### 4.134 [PL-9a] A ticketed commit's overlap freedom proved (2026-11-02)
+
+Port code unchanged but for the proof block of `CHost::run_next` (`storage/txn/scheduler.rs`): its `assume` of the
+snapshot premise narrows from `cmd_view_ok` to `view_premise` (`surface/ready.rs`), which leaves out a ticketed commit's
+overlap freedom; `lemma_view_ok_of_premise` gives `cmd_view_ok` back. `cmd_view_ok` is split (`cmd_view_bounds`, the
+resource bounds, beside `cmd_classic` and `cmd_overlap_free`; the same predicate). `lemma_commit_overlap_free`: a rollback
+record at a key's commit timestamp is a spec rollback or a fence (the Couple) of a begun transaction (`run_wf`), and a TSO
+ticket is never a begun transaction's start (`run_wf`) — so a commit at its ticket overwrites no rollback. Remaining of
+the premise's commit arm: a commit at an async decision and the resolvers' commit arms (host-contract.md §3.w). Verification:
+the 80 TiKV modules 705/0 + 928/0, no trigger notes; the audit index unchanged (948 items).

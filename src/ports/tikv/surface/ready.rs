@@ -96,7 +96,76 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
 
 /// The view-dependent premise of a gated command (read at its snapshot).
 pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
-    &&& match cmd {
+    &&& cmd_view_bounds(cmd, v)
+    &&& cmd_classic(cmd, v)
+    &&& cmd_overlap_free(cmd, v) // [T3b-5]
+}
+
+/// [PL-9] What the concurrent host still takes of `cmd_view_ok` at a snapshot (host-contract.md §3): the resource bounds
+/// and the classic premise, and the overlap freedom of every command but a ticketed commit, whose overlap freedom is
+/// proved (`lemma_commit_overlap_free`).
+pub open spec fn view_premise(env: Seq<Entry>, cmd: Command, v: MvccView) -> bool {
+    &&& cmd_view_bounds(cmd, v)
+    &&& cmd_classic(cmd, v)
+    &&& (ticketed_commit(env, cmd) || cmd_overlap_free(cmd, v))
+}
+
+/// [PL-9] A commit whose commit timestamp is its transaction's TSO ticket (not an async decision).
+pub open spec fn ticketed_commit(env: Seq<Entry>, cmd: Command) -> bool {
+    cmd is Commit && ticketed(env, cmd->Commit_0.lock_ts.0 as int, cmd->Commit_0.commit_ts.0 as int)
+}
+
+/// [PL-9] A ticketed commit's keys hold no rollback record at its commit timestamp: a record there is a spec rollback or
+/// a fence of the transaction begun at that timestamp (the Couple; `run_wf`), and a TSO ticket is never a begun
+/// transaction's start.
+pub proof fn lemma_commit_overlap_free(cfg: TCfg, si: int, h: Seq<Entry>, v: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, c: Commit)
+    requires
+        crate::ports::tikv::surface::store::store_inv(cfg, si, h, v),
+        crate::ports::tikv::surface::compose_bridge::store_composed(cfg, si, h, env, others, sch),
+        crate::ports::tikv::surface::segments::keys_hosted(cfg, si, c.keys@, c.lock_ts.0 as int),
+        ticketed(env, c.lock_ts.0 as int, c.commit_ts.0 as int),
+    ensures cmd_overlap_free(Command::Commit(c), v),
+{
+    crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h, env, others, sch);
+    let s = replay(h);
+    let ev = replay(env);
+    let t = c.lock_ts.0 as int;
+    let cts = c.commit_ts.0 as int;
+    assert forall|j: int| 0 <= j < c.keys@.len() implies !rolls_back(v, (#[trigger] c.keys@[j]).0@, cts) by {
+        let kb = c.keys@[j].0@;
+        let k = kid(kb);
+        assert(is_encoded(kb) && mine(cfg, si, k));
+        crate::ports::tikv::surface::codec::axiom_kid(kb);
+        if rolls_back(v, kb, cts) {
+            assert(rolls_back(v, kof(k), cts));
+            assert(s.rollback.contains((cts, k)) || s.fence.contains((cts, k))); // the Couple
+            assert(ev.initial_floor.dom().contains(cts)); // `run_wf`: a rollback's or a fence's transaction began
+            assert(ev.tickets.dom().contains(t) && ev.tickets[t] == cts);
+            assert(false); // `run_wf`: a ticket is never a begun transaction's start
+        }
+    }
+}
+
+/// [PL-9] The snapshot premise from the narrowed one: a ticketed commit's overlap freedom from the store's facts.
+pub proof fn lemma_view_ok_of_premise(cfg: TCfg, si: int, h: Seq<Entry>, v: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, cmd: Command)
+    requires
+        crate::ports::tikv::surface::store::store_inv(cfg, si, h, v),
+        crate::ports::tikv::surface::compose_bridge::store_composed(cfg, si, h, env, others, sch),
+        cmd_stable(cfg, si, h, env, others, cmd),
+        view_premise(env, cmd, v),
+    ensures cmd_view_ok(cmd, v),
+{
+    if ticketed_commit(env, cmd) {
+        let c = cmd->Commit_0;
+        assert(commit_static(cfg, si, c));
+        lemma_commit_overlap_free(cfg, si, h, v, env, others, sch, c);
+        assert(cmd == Command::Commit(c));
+    }
+}
+
+/// The resource bounds of a gated command at its snapshot.
+pub open spec fn cmd_view_bounds(cmd: Command, v: MvccView) -> bool {
+    match cmd {
         Command::CheckTxnStatus(c) => check_view_ok(c, v),
         // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
         Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
@@ -104,8 +173,6 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
         Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_view_ok(c, v), // [HB-4] room for the rewritten lock (a resource bound, like the check's)
         _ => true,
     }
-    &&& cmd_classic(cmd, v)
-    &&& cmd_overlap_free(cmd, v) // [T3b-5]
 }
 
 /// [fix T-4] A pessimistic request's view premise at its snapshot: its transaction's locks sit at a `for_update_ts` below the

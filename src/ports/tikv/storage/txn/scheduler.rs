@@ -5528,8 +5528,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 }
                 // [T9-premise] the check's byte bound at its snapshot (host-contract.md §3: the request fits the byte
                 // counter at the view it snapshots; the sequential host's `run_next` precondition, which no caller
-                // can state of the shared view)
-                proof { assume(cmd_view_ok(cmd, v)); }
+                // can state of the shared view); [PL-9] narrowed: a ticketed commit's overlap freedom is proved
+                proof {
+                    assume(crate::ports::tikv::surface::ready::view_premise(env0, cmd, v));
+                    crate::ports::tikv::surface::ready::lemma_view_ok_of_premise(cfg, si, h, v, env0, oth, sch0, cmd);
+                }
                 // [T2-4f] the gate at the snapshot, from the store's facts at it (the decision core will run off the lock)
                 proof {
                     let toks0 = tok.value()->Taken_2.unwrap();
