@@ -12,7 +12,7 @@ from collections import defaultdict
 
 MICRO = ["mode", "workload", "n", "q", "disjoint", "ms", "cpu_ms"]
 NET = ["mode", "nodes", "topo", "op", "ops", "concurrency", "disjoint", "alpha", "total_ms", "ok", "stalls", "p50", "p90",
-       "p99", "max", "mean_requests", "cpu_ms"]
+       "p99", "max", "mean_requests", "cpu_ms", "hung"]
 
 def boot_ci(xs, n=2000, seed=1):
     if len(xs) < 2:
@@ -52,8 +52,8 @@ def main():
             out.append("| build | median ms | ratio to %s [95%%] | CPU ms | reps |" % o.ref)
             out.append("|---|---:|---|---:|---:|")
         else:
-            out.append("| build | median total ms | ratio to %s [95%%] | done | stalls >1 s | stall rate | mean ms | p50 ms | p99 ms | max ms | requests/op | CPU ms | reps |" % o.ref)
-            out.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+            out.append("| build | median total ms | ratio to %s [95%%] | done | hung | stalls >1 s | stall rate | mean ms | p50 ms | p99 ms | max ms | requests/op | CPU ms | reps |" % o.ref)
+            out.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         ref = builds.get(o.ref, {})
         for b in sorted(builds, key=lambda x: (x != o.ref, x)):
             reps = builds[b]
@@ -72,10 +72,11 @@ def main():
                 ops = sum(int(reps[r]["ops"]) for r in reps)
                 ok = sum(int(reps[r]["ok"]) for r in reps)
                 stalls = sum(int(reps[r]["stalls"]) for r in reps)
+                hung = sum(int(reps[r].get("hung") or 0) for r in reps)
                 L = lats[ci][b]
                 req = st.mean(float(reps[r]["mean_requests"]) for r in reps)
-                out.append("| %s | %.0f | %s | %d/%d | %d | %.2f%% | %.1f | %.1f | %.1f | %.0f | %.1f | %.0f | %d |" % (
-                    b, st.median(vals), rs, ok, ops, stalls, 100.0 * stalls / max(ops, 1), st.mean(L) if L else float("nan"),
+                out.append("| %s | %.0f | %s | %d/%d | %d | %d | %.2f%% | %.1f | %.1f | %.1f | %.0f | %.1f | %.0f | %d |" % (
+                    b, st.median(vals), rs, ok, ops, hung, stalls, 100.0 * stalls / max(ops, 1), st.mean(L) if L else float("nan"),
                     pct(L, 0.5), pct(L, 0.99), max(L) if L else float("nan"), req, cpu, len(reps)))
     text = "\n".join(out) + "\n"
     print(text)

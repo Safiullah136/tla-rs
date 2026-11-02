@@ -7,9 +7,12 @@
 // MODE=net: NODES in-memory swarms, each in a task of its own; TOPO = ring (each knows its two neighbours) | random (each
 //   knows DEGREE others, SEED); then OPS operations, at most CONCURRENCY at a time, issued from the nodes in turn:
 //   OP = lookup (get_closest_peers of a random id) | putget (put_record with quorum 1, then get_record of the key from
-//   another node). DISJOINT=1 for disjoint paths; ALPHA the parallelism (default 3). Per operation: latency, outcome,
-//   requests sent (QueryStats). Summary: total time, completed, stalls (over 1 s), latency percentiles, mean requests,
-//   the process's CPU time.
+//   another node). DISJOINT=1 for disjoint paths; ALPHA the parallelism (default 3). WARMUP_MS (default 0): idle time
+//   before the first operation, for the automatic bootstrap every node starts 500 ms after its table first changes (a
+//   burst of queries that otherwise lands in the measured window, in every build alike). OP_TIMEOUT_MS (default 90,000,
+//   past kad's 60 s query timeout): an operation without an outcome by then is hung (kad checks its timeouts only when
+//   the swarm is polled, and nothing wakes an idle node). Per operation: latency, outcome, requests sent (QueryStats).
+//   Summary: total time, completed, stalls (over 1 s), latency percentiles, mean requests, the process's CPU time, hung.
 use std::{
     collections::HashMap,
     num::NonZeroUsize,
@@ -243,6 +246,7 @@ async fn net() {
     let disjoint = env_flag("DISJOINT");
     let alpha = env_u64("ALPHA", 3) as usize;
     let op = std::env::var("OP").unwrap_or_else(|_| "lookup".into());
+    let op_timeout = Duration::from_millis(env_u64("OP_TIMEOUT_MS", 90_000));
     let mut rng = Rng(env_u64("SEED", 1).max(1));
 
     let mut swarms: Vec<Swarm<Behaviour<MemoryStore>>> = Vec::new();
@@ -284,6 +288,7 @@ async fn net() {
         txs.push(tx);
     }
     let txs = Arc::new(txs);
+    tokio::time::sleep(Duration::from_millis(env_u64("WARMUP_MS", 0))).await;
 
     // for `putget`, the keys are put first (from the nodes in turn, CONCURRENCY at a time, not measured as gets)
     let keys: Arc<Vec<RecordKey>> = Arc::new((0..ops).map(|i| RecordKey::new(&format!("perf-key-{i}"))).collect());
@@ -308,15 +313,15 @@ async fn net() {
                     "lookup" => {
                         let (tx, rx) = oneshot::channel();
                         txs[from].send(Cmd::Lookup(PeerId::random(), tx)).ok();
-                        rx.await.ok()
+                        tokio::time::timeout(op_timeout, rx).await.ok().and_then(|r| r.ok())
                     }
                     _ => {
                         let (tx, rx) = oneshot::channel();
                         txs[from].send(Cmd::Put(keys[i].clone(), tx)).ok();
-                        let put = rx.await.ok();
+                        let put = tokio::time::timeout(op_timeout, rx).await.ok().and_then(|r| r.ok());
                         let (tx, rx) = oneshot::channel();
                         txs[(from + txs.len() / 2) % txs.len()].send(Cmd::Get(keys[i].clone(), tx)).ok();
-                        let get = rx.await.ok();
+                        let get = tokio::time::timeout(op_timeout, rx).await.ok().and_then(|r| r.ok());
                         match (put, get) {
                             (Some(p), Some(g)) => Some(Outcome {
                                 ok: p.ok && g.ok,
@@ -341,7 +346,7 @@ async fn net() {
     let cpu = cpu_seconds() - c0;
     results.sort_by_key(|(i, _)| *i);
     let mut lats: Vec<f64> = Vec::new();
-    let (mut ok, mut stalls, mut reqs) = (0usize, 0usize, 0u64);
+    let (mut ok, mut stalls, mut reqs, mut hung) = (0usize, 0usize, 0u64, 0usize);
     for (i, o) in &results {
         match o {
             Some(o) => {
@@ -352,13 +357,16 @@ async fn net() {
                 stalls += (ms > 1000.0) as usize;
                 reqs += o.requests as u64;
             }
-            None => println!("LAT,{i},-1,0,0,0"),
+            None => {
+                println!("LAT,{i},-1,0,0,0");
+                hung += 1;
+            }
         }
     }
     lats.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let pct = |q: f64| if lats.is_empty() { 0.0 } else { lats[((q * lats.len() as f64).ceil() as usize).clamp(1, lats.len()) - 1] };
     println!(
-        "CSV,net,{nodes},{topo},{op},{ops},{concurrency},{},{alpha},{:.1},{ok},{stalls},{:.3},{:.3},{:.3},{:.3},{:.2},{:.1}",
+        "CSV,net,{nodes},{topo},{op},{ops},{concurrency},{},{alpha},{:.1},{ok},{stalls},{:.3},{:.3},{:.3},{:.3},{:.2},{:.1},{hung}",
         disjoint as u8,
         total.as_secs_f64() * 1e3,
         pct(0.5),

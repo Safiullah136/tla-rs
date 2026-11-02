@@ -3,7 +3,7 @@
 of one configuration run back to back, their order rotated from one repetition to the next. Each run is pinned to CPUS
 (`taskset`) when given; the load average is recorded with it.
 
-  run_kad.py --plan k1|kad10|k2 --bins name=PATH[,name=PATH...] --out PREFIX [--reps 10] [--cpus 0-31]
+  run_kad.py --plan k1|kad10|kad10-cold|k2 --bins name=PATH[,name=PATH...] --out PREFIX [--reps 10] [--cpus 0-31]
 
 Writes PREFIX.csv (one row per run: build, rep, the harness's CSV fields, load, start time) and, for network plans,
 PREFIX-lat.csv (one row per operation: build, rep, configuration, index, latency, outcome, requests, found).
@@ -22,11 +22,15 @@ PLANS = {
     # KAD-10: sequential lookups with and without disjoint paths, ring (O-K1's) and random topologies
     # (600 lookups a run: in this harness, where every node runs in a task of its own, a stall hits a few lookups in a
     # thousand, each for the 10 s request timeout; O-K1's single-task harness, 60 lookups, hit it more often)
-    "kad10": [dict(MODE="net", TOPO="ring", NODES=n, OPS=600, CONCURRENCY=c, DISJOINT=d, ALPHA=3) for n in (30, 100) for c in (1, 8) for d in (0, 1)]
+    # (WARMUP_MS: the operations start after every node's automatic bootstrap; kad10-cold, without it, has that burst of
+    # queries about 0.5 s into every run)
+    "kad10": [dict(MODE="net", TOPO="ring", NODES=n, OPS=600, CONCURRENCY=c, DISJOINT=d, ALPHA=3, WARMUP_MS=3000) for n in (30, 100) for c in (1, 8) for d in (0, 1)]
+        + [dict(MODE="net", TOPO="random", DEGREE=5, NODES=100, OPS=600, CONCURRENCY=c, DISJOINT=d, ALPHA=3, WARMUP_MS=3000) for c in (1, 8) for d in (0, 1)],
+    "kad10-cold": [dict(MODE="net", TOPO="ring", NODES=n, OPS=600, CONCURRENCY=c, DISJOINT=d, ALPHA=3) for n in (30, 100) for c in (1, 8) for d in (0, 1)]
         + [dict(MODE="net", TOPO="random", DEGREE=5, NODES=100, OPS=600, CONCURRENCY=c, DISJOINT=d, ALPHA=3) for c in (1, 8) for d in (0, 1)],
     # K2: network size, concurrency, operation, disjoint paths
     "k2": grid(MODE=["net"], TOPO=["random"], DEGREE=[5], NODES=[30, 100, 300], OPS=[300], CONCURRENCY=[1, 8, 64],
-               OP=["lookup", "putget"], DISJOINT=[0, 1], ALPHA=[3]),
+               OP=["lookup", "putget"], DISJOINT=[0, 1], ALPHA=[3], WARMUP_MS=[3000]),
 }
 
 def main():
