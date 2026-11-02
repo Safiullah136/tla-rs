@@ -348,6 +348,7 @@ verus! {
     /// term ([S8-2] a resume cuts the log to its durable prefix, which holds the
     /// published one); its commit lies within the prefix.
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(120)]   // at the default limit's edge after main's F9 (`LReadReq.tag`) met K54's widened restart
     proof fn lemma_lotl_same_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_ok(ds, ds_, st),
