@@ -2810,3 +2810,23 @@ fair locking takes both locks at the holder's commit timestamp (`LockedWithConfl
 commit (trace 643, the same on three runs). Verification: the 80 TiKV modules 701/0 + 922/0, no trigger notes; the audit
 index regenerated (945 items: the forwarded arms and `extend_vec` join the trusted category); manifest 333 (+ the shared
 state's opaque type, `Option::replace`, `extend_vec` and the three arms; − the item's opaque type of PL-6a).
+
+### 4.133 [PL-7] Pipelined pessimistic locks in the concurrent host (2026-11-02)
+
+`storage/txn/scheduler.rs`, each change tagged `[port, PL-7, ..]`. `CHost::effect` follows upstream's `process_write` and
+`handle_async_write` for a pipelined command: `pipelined` as upstream computes it (`can_be_pipelined()` and the dynamic
+switch `pipelined_pessimistic_lock`, forwarded: `pipelined_for`, T9-call); [T3] the async write's event loop as its two
+stages in order — the proposal's reply (`ResponsePolicy::OnProposed` and pipelined: `take_task_cb`, `early_response`, the
+result taken out of `final_pr`), then the finish (`on_write_finished` with `final_pr`, the write's result and `pipelined`);
+the engine's write being one step, the reply goes out after it under the latches, which is upstream's order with respect
+to every other command (the latches are released at the finish). The proposal may be refused (the new host-trait method
+`Engine::proposal_refused`, host-contract.md §1): nothing is written (`refused_c`: the token `Done` with the store
+unchanged), the finish carries the error, and a pipelined command whose proposal was made has replied already.
+`CTxnSchedulerInner::take_task_cb` is upstream's (`get_mut(&cid).unwrap().cb.take()` as remove / insert on the slot, T3).
+`on_write_finished`'s branch for a callback already taken — upstream's `assert!(pipelined || async_apply_prewrite)`,
+before an unreachable helper — is now reachable and its assertion a precondition the token meets
+(`assert_cb_taken_early`). The ghost state: `Done(task, replied)` (coupling.md §4.40). The sequential `Host` stays
+unpipelined. Harness scenario AZ (the switch on): an acquire replies at its proposal and its lock is written; one whose
+proposal is refused after it was made replies "locked" with no lock written, and its transaction's pessimistic prewrite
+amends the lock and prewrites; one refused before it was made replies the error (trace 650, the same on three runs). Verification: the 80 TiKV modules 705/0 + 926/0, no trigger notes; the
+audit index regenerated (948 items; the host trait's 34th method `proposal_refused`); manifest 335.

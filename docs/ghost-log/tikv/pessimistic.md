@@ -283,7 +283,16 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   a transaction buffer per run of items of one transaction; its certificate is the acquire's chain with the request read
   per item, folded into one `AcquirePessimistic` segment per lock written (`surface/resumed.rs`). Both hosts admit it.
   The queues themselves stay a host contract (`host-contract.md` §3: one waiter per released key, so the items' keys
-  are distinct); waiting, wake-up order, deadlock detection and timeouts are liveness, not claimed. In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
+  are distinct); waiting, wake-up order, deadlock detection and timeouts are liveness, not claimed. [PL-7, 2026-11-02]
+  Pipelined locks (`pessimistic-txn.pipelined`, TiKV's default) in `CHost`: an acquire (and a resumed acquire, both
+  `can_be_pipelined` with `ResponsePolicy::OnProposed`) replies at its proposal (`early_response`) and finishes at the
+  write's end; a proposal may be refused (a host event, `Engine::proposal_refused`), after or before it was made. Refused
+  after: the client holds a reply for a lock that was never written. No spec action is needed for it: the store's history
+  records no acquire (the write did not happen), and the client's later prewrite with `DoPessimisticCheck` amends the
+  missing lock (`amend_pessimistic_lock`: refused on a newer write, else the lock taken then, the `AcquirePessimistic`
+  segment of the verified amend) — the harness shows it (scenario AZ). An acquire's reply is not part of IOMatch's output
+  (only a commit's status reply is), so the reply ahead of the write asks nothing of the refinement. `Host` stays
+  unpipelined. In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
   first cut takes `pessimistic-txn.pipelined = false` (every pessimistic lock in CF_LOCK, through Raft) and models the
   table afterwards. Shared locks are out (they are a separate type, excluded by the gate).
 

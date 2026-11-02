@@ -812,7 +812,8 @@ pub proof fn ghost_ctx_remove(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         old(slot_half)@[cid].toks_id == inv.constant().tok_id,
         old(slot_half)@[cid].toks.dom() == hash_set(old(slot_half)@[cid].lock.owned()),
         old(tok).value() is Taken || old(tok).value() is Done ==> old(slot_half)@[cid].task is None,
-        (old(tok).value() is Taken && old(tok).value()->Taken_2 is Some) || old(tok).value() is Done ==> old(slot_half)@[cid].owned && old(slot_half)@[cid].cb_some,
+        old(tok).value() is Taken && old(tok).value()->Taken_2 is Some ==> old(slot_half)@[cid].owned && old(slot_half)@[cid].cb_some,
+        old(tok).value() is Done ==> old(slot_half)@[cid].owned && old(slot_half)@[cid].cb_some == !old(tok).value()->Done_1, // [PL-7]
         old(tok).value() is Finishing ==> old(slot_half)@[cid].task is Some,
     opens_invariants [ inv.namespace() ]
 {
@@ -1198,6 +1199,54 @@ pub proof fn ghost_ctx_deadline(tracked inv: &SchedInv, tracked slot_half: &mut 
     });
 }
 
+/// [PL-7] A pipelined acquire's early reply: the executing thread, holding its `Done` token (its callback in its
+/// context), takes the callback out; the token records the reply. The store and every other context unchanged.
+pub proof fn ghost_ctx_reply(tracked inv: &SchedInv, tracked slot_half: &mut GhostVar<Map<u64, CtxView>>,
+    tracked tok: &mut CmdTok, cid: u64, tracked cred: OpenInvariantCredit)
+    requires
+        inv.constant().slot_ids.len() == TASKS_SLOTS_NUM,
+        old(slot_half).id() == inv.constant().slot_ids[id_index_spec(cid)],
+        old(tok).id() == inv.constant().cmd_id, old(tok).key() == cid,
+        old(tok).value() is Done, !old(tok).value()->Done_1,
+    ensures
+        old(slot_half)@.contains_key(cid), old(slot_half)@[cid].cb_some,
+        slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.insert(cid, CtxView { cb_some: false, ..old(slot_half)@[cid] }),
+        tok_is(*tok, inv.constant(), cid, CmdState::Done(old(tok).value()->Done_0, true)),
+    opens_invariants [ inv.namespace() ]
+{
+    let k = inv.constant();
+    let idx = id_index_spec(cid);
+    lemma_slots_num();
+    open_atomic_invariant_in_proof!(cred => inv => g => {
+        let ghost v0 = g.view(k);
+        g.slots.tracked_borrow(idx).agree(slot_half);
+        tok.agree(&g.cmd);
+        assert(v0.cmd.dom().contains(cid) && v0.cmd[cid] == tok.value());
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
+        assert(v0.slotted(cid));
+        let ghost c0 = v0.ctx_of(cid);
+        assert(slot_half@.contains_key(cid) && slot_half@[cid] == c0);
+        let ghost t = tok.value()->Done_0;
+        let ghost c1 = CtxView { cb_some: false, ..c0 };
+        let ghost m1 = slot_half@.insert(cid, c1);
+        let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), cmd: v0.cmd.insert(cid, CmdState::Done(t, true)), ..v0 };
+        SchedView::lemma_inv_ctx_reply(v0, v1, cid, c1);
+        g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
+        tok.update(&mut g.cmd, CmdState::Done(t, true));
+        assert(g.view(k).slots =~= v1.slots);
+        assert(g.view(k).cmd =~= v1.cmd);
+        assert(g.view(k) == v1);
+        assert forall|c: u64| #[trigger] g.parked.dom().contains(c) <==> (g.cmd@.dom().contains(c) && g.cmd@[c] == CmdState::Parked) by {}
+        assert(g.wf(k));
+        lemma_slot_update_frame(v0, v1, cid, m1);
+        let ghost ex = set![cid];
+        assert forall|c: u64| ex.contains(c) && (#[trigger] live_cmd(v1, c)) is Some implies live_cmd(v1, c) == live_cmd(v0, c) by {
+            assert(v1.cmd[cid] is Done);
+        }
+        lemma_store_ok_step(k.tok_id, v0, v1, g.sview(), ex);
+    });
+}
+
 // ---------------------------------------------------------------------------------------------------
 // [T2-4c] The store's steps (the executing thread's effect under the engine's lock; the environment's events)
 // ---------------------------------------------------------------------------------------------------
@@ -1223,7 +1272,7 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
     ensures
         old(slot_half)@.contains_key(cid),
         slot_half.id() == old(slot_half).id(), slot_half@ == old(slot_half)@.insert(cid, c1),
-        tok_is(*tok, inv.constant(), cid, CmdState::Done(old(tok).value()->Taken_0)),
+        tok_is(*tok, inv.constant(), cid, CmdState::Done(old(tok).value()->Taken_0, false)),
         st_half.id() == old(st_half).id(), st_half@ == st1,
         // what the thread learns of its context: its tokens are the ones recorded at its ownership
         old(slot_half)@[cid].toks == old(tok).value()->Taken_2.unwrap(),
@@ -1246,10 +1295,10 @@ pub proof fn ghost_ctx_effect(tracked inv: &SchedInv, tracked slot_half: &mut Gh
         let ghost t = tok.value()->Taken_0;
         assert(c0.toks == tok.value()->Taken_2.unwrap());
         let ghost m1 = slot_half@.insert(cid, c1);
-        let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), cmd: v0.cmd.insert(cid, CmdState::Done(t)), ..v0 };
+        let ghost v1 = SchedView { slots: v0.slots.update(idx, m1), cmd: v0.cmd.insert(cid, CmdState::Done(t, false)), ..v0 };
         SchedView::lemma_inv_ctx_effect(v0, v1, cid, c1);
         g.slots.tracked_borrow_mut(idx).update(slot_half, m1);
-        tok.update(&mut g.cmd, CmdState::Done(t));
+        tok.update(&mut g.cmd, CmdState::Done(t, false));
         let ghost log0 = g.store@.log;
         g.store.update(st_half, st1);
         lemma_io_out_extends(log0, st1.log, g.outs@); // [CS-3] the replies keep their records

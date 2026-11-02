@@ -177,6 +177,8 @@ mod mem_engine {
         pub trace: Vec<String>,
         /// [T2] the authority of the token map (the test double holds it beside the applied state; a new one per epoch)
         pub auth: Tracked<GhostIMapAuth<u64, HashSlice>>,
+        /// [PL-7] the next proposals to refuse, in order: each refused once, after its `Proposed` event when the flag is set
+        pub refuse: Vec<bool>,
     }
 
     impl MemEngine {
@@ -187,7 +189,7 @@ mod mem_engine {
         pub fn new_store(sid: u64) -> Self {
             MemEngine { lock: BTreeMap::new(), write: BTreeMap::new(), default: BTreeMap::new(),
                 cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), others: Ghost::assume_new(), sid, sched: Ghost::assume_new(), trace: Vec::new(),
-                auth: Tracked::assume_new() }
+                auth: Tracked::assume_new(), refuse: Vec::new() }
         }
         #[verifier::external_body]
         pub fn snap(&self) -> MemSnap { MemSnap { lock: self.lock.clone(), write: self.write.clone(), default: self.default.clone() } }
@@ -222,6 +224,15 @@ mod mem_engine {
         fn fresh_tokens(&mut self) -> Tracked<Toks> { self.note("fresh_tokens".to_string()); self.auth = Tracked::assume_new(); Tracked::assume_new() }
         #[verifier::external_body]
         fn agree(&self, toks: Tracked<&Toks>) {}
+        #[verifier::external_body]
+        fn proposal_refused(&mut self) -> Option<(crate::ports::tikv::storage::kv::Error, bool)> {
+            if self.refuse.is_empty() { return None; }
+            let proposed = self.refuse.remove(0);
+            self.note(format!("proposal refused (not leader){}", if proposed { " after its proposal" } else { "" }));
+            let mut header = crate::ports::tikv::shims::kvproto::errorpb::Error::default();
+            header.set_not_leader(crate::ports::tikv::shims::kvproto::errorpb::NotLeader { region_id: 1 });
+            Some((crate::ports::tikv::storage::kv::Error::from(crate::ports::tikv::storage::kv::ErrorInner::Request(header)), proposed))
+        }
         #[verifier::external_body]
         fn write_held(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, toks: Tracked<&mut Toks>) -> Ghost<Receipt> {
             let r = self.write(batch, log2, sched2);
@@ -1783,6 +1794,61 @@ mod scenarios {
             let locks_left = ["ly0", "ly1"].iter().filter(|k| cell.e.lock.get(&key(k).0).is_some()).count();
             h.release_write(cell);
             e.note(format!("AY lock waiting through the concurrent host: {} of 2 waiters re-locked by one resumed acquire at the holder's commit 12205; {} of 2 committed after the holder; {} locks left", relocked, committed, locks_left));
+        }
+        // AZ. [PL-7] pipelined pessimistic locks through the concurrent host (`pipelined_pessimistic_lock` on): an acquire's
+        //     reply goes out at its proposal, before the context and the latches go. (1) pz0: the write applies; the lock
+        //     is there. (2) pz1: the proposal is refused after it was made (a leader change dropped it): the client was
+        //     told the lock is held, none was written — a lost lock; its pessimistic prewrite (`DoPessimisticCheck`)
+        //     amends it (`amend_pessimistic_lock`: no write newer than the request's `for_update_ts`, so the lock is
+        //     taken then) and prewrites. (3) pz2: the proposal is refused before it was made: the reply is the error, no
+        //     lock.
+        {
+            use std::sync::Mutex as StdMutex;
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let replies: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+            let cb_ac = |name: &'static str| {
+                let rs = replies.clone();
+                StorageCallback::PessimisticLock(Box::new(move |r| rs.lock().unwrap().push(format!("{} {}", name, if r.is_ok() { "locked" } else { "failed" }))))
+            };
+            let cb_pw = |name: &'static str| {
+                let rs = replies.clone();
+                StorageCallback::Prewrite(Box::new(move |r| rs.lock().unwrap().push(format!("{} {}", name, match r {
+                    Ok(p) => if p.locks.iter().all(|l| l.is_ok()) { "prewritten".to_string() } else { "prewrite refused (a lock's error)".to_string() },
+                    Err(err) => format!("prewrite failed: {}", err),
+                }))))
+            };
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            host.sched.pipelined_pessimistic_lock.store(true, std::sync::atomic::Ordering::Relaxed);
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let refuse = |flags: Vec<bool>| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                cell.e.refuse = flags;
+                h.release_write(cell);
+            };
+            let mut stats = Statistics::default();
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("pz0", &["pz0"], 12300, 12300)), cb_ac("pz0@12300 acquire:"));
+            while host.work_once(&mut stats) {}
+            refuse(vec![true]);
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("pz1", &["pz1"], 12310, 12310)), cb_ac("pz1@12310 acquire:"));
+            while host.work_once(&mut stats) {}
+            refuse(vec![false]);
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("pz2", &["pz2"], 12320, 12320)), cb_ac("pz2@12320 acquire:"));
+            while host.work_once(&mut stats) {}
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["pz1"], 12310, 12310)), cb_pw("pz1@12310"));
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            e.note(format!("AZ locks: pz0 {}; pz1 {}; pz2 {}", lock_note(&cell.e, "pz0"), lock_note(&cell.e, "pz1"), lock_note(&cell.e, "pz2")));
+            for line in cell.e.trace.iter().filter(|l| l.starts_with("proposal refused")) { e.note(format!("AZ engine: {}", line)); }
+            h.release_write(cell);
+            for r in replies.lock().unwrap().iter() { e.note(format!("AZ reply {}", r)); }
         }
 
         e.trace

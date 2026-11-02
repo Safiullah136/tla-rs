@@ -1460,3 +1460,18 @@ TiKV states for `BatchRollback`.
 - **What changed besides.** The spec's `PushMin` admits an uncommitted transaction (aborted or not: TiKV pushes the lock
   it finds, and a converted late lock is such a lock); `prim_lock_live` left `store_facts`; `rollback_outcome` states
   that a rollback over the transaction's own lock on its primary writes a protected record (as `rollback_lock` does).
+
+### 4.40 [PL-7] The early reply in the scheduler's command states (2026-11-02)
+
+A pipelined acquire replies at its proposal and finishes (the context dequeued, the latches released) at the write's end.
+In the fine-grained invariant (§4.12) the executing thread's token goes `Taken(task, false, Some(toks))` → `Done(task)`
+at the effect and is consumed at the finish; `cmd_ok(Done)` required the context owned with its callback in it. The state
+now carries a flag: `Done(task, replied)`, with `cmd_ok` requiring `cb_some == !replied`. The early reply is one ghost
+step (`ghost_ctx_reply`, `SchedView::lemma_inv_ctx_reply`): the holder of `Done(task, false)` takes the callback out of its
+context, the token becomes `Done(task, true)`; nothing else changes, and the store layer is untouched (the command left
+the live set at its effect). `on_write_finished` admits the taken callback when the token says replied, and requires then
+that the command was pipelined (upstream's `assert!(pipelined || async_apply_prewrite)`, now a precondition met rather
+than an unreachable branch). A refused proposal (`Engine::proposal_refused`, host-contract.md §1) takes the same
+`Taken` → `Done` step with the store's value unchanged (`refused_c`): the command leaves the live set with no segment,
+so the coupling of the store's history to its view is untouched and every other live command keeps its readiness (the
+log frame of an empty step).

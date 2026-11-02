@@ -245,6 +245,16 @@ pub trait Engine: Sized + Send + 'static {
             toks.id() == old(toks).id(), toks@.dom() == old(toks)@.dom(),
             forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h);
 
+    /// [PL-7] A write's proposal refused (TiKV's `async_write` finishing with an error before the write applies: the
+    /// region's leader or epoch changed, the proposal dropped): the error, determined, and whether the proposal was made
+    /// first (its `Proposed` event fired); the engine's state unchanged. `None`: the write goes ahead (`write_held`).
+    fn proposal_refused(&mut self) -> (r: Option<(crate::ports::tikv::storage::kv::Error, bool)>)
+        ensures
+            r is Some ==> !crate::ports::tikv::surface::host_types::undetermined(r.unwrap().0),
+            self.log() == old(self).log(), self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(),
+            self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == old(self).sched(),
+            self.toks_id() == old(self).toks_id();
+
     /// A read's snapshot: the same, and the read's segment appended to the history when the view admits the read
     /// (the read's one-step window, roadmap §3.5). [T3b-6] The read hands the store its fence token: taken at the key
     /// for its timestamp (`cm_peek_key`: `max_ts` pushed to it, the slot read), the memory lock it saw letting it
