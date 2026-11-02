@@ -37,8 +37,10 @@ answered by its timeout as the release arrived, and only B was resumed); they ar
 **What it shows and what it does not.** Two transactions are told they hold a lock on `k`; only the last one woken does,
 and its lock is exclusive although both asked for a shared one. Both grants are legitimate for shared locks — the defect
 is that neither shared lock is recorded: A's protection is gone (a writer can take `k` once B finishes, while A proceeds
-as if it held a shared lock), and B's exclusive lock blocks the other shared requests. Not shown: that TiDB / client-go
-send shared pessimistic locks in force-lock (fair locking) mode; shared locks are TiKV's newer feature (the code carries
-`TODO(slock)` notes) and lie outside the port's gate.
+as if it held a shared lock), and B's exclusive lock blocks the other shared requests. Stock client-go never sends this
+combination: it leaves fair locking for a lock in share mode (`txn.go`, `exitAggressiveLockingIfInapplicable`), and
+TiKV's code marks force locking as not yet compatible with shared locks. So the witness's client is outside the client
+contract TiKV relies on; the server accepts the request and mishandles it. Shared locks are TiKV's newer feature and lie
+outside the port's gate.
 
 **Running it.** `go build -o sl1 .` here, the playground above, then `./sl1 127.0.0.1:2379 shared|exclusive|shared-normal`.
