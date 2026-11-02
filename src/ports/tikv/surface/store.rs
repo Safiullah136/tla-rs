@@ -275,6 +275,28 @@ pub trait Engine: Sized + Send + 'static {
                 && forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h),
             !r ==> *self == *old(self) && *toks == *old(toks);
 
+    /// [PL-8c] The peer's in-memory table's keys, in some order.
+    spec fn mem_seq(&self) -> Seq<Seq<u8>>;
+
+    /// [PL-8c] The host contract on the table (host-contract.md §1): its keys distinct, hosted here, encoded, each holding a
+    /// pessimistic lock in the effective column.
+    proof fn table_facts(&self)
+        ensures crate::ports::tikv::surface::mem_table::table_ok(self.cfg(), self.id(), self.view(), self.mem_seq());
+
+    /// [PL-8c] The table lost (a step-down, `clear_in_memory_pessimistic_locks`; a flashback): its locks leave the effective
+    /// column with nothing written, and the history becomes the given one (its obligation: `store_inv` of it at the lost
+    /// view, `store_composed`). Without tokens (the T1 interface, as `write`): it closes the tokens' epoch.
+    fn lose_mem_locks(&mut self, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>)
+        requires
+            extends(old(self).log(), log2@),
+            store_inv(old(self).cfg(), old(self).id(), log2@, crate::ports::tikv::surface::mem_table::lost_view(old(self).view(), old(self).mem_seq())),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
+        ensures
+            self.log() == log2@, self.view() == crate::ports::tikv::surface::mem_table::lost_view(old(self).view(), old(self).mem_seq()),
+            self.mem_seq() == Seq::<Seq<u8>>::empty(),
+            self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
+            self.sched() == sched2@;
+
     /// A read's snapshot: the same, and the read's segment appended to the history when the view admits the read
     /// (the read's one-step window, roadmap §3.5). [T3b-6] The read hands the store its fence token: taken at the key
     /// for its timestamp (`cm_peek_key`: `max_ts` pushed to it, the slot read), the memory lock it saw letting it

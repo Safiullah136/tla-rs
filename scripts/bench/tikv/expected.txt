@@ -655,3 +655,17 @@ BA after T's prewrite: table []; mb0 in CF_LOCK, mb1 in CF_LOCK, mb2 in CF_LOCK,
 BA engine: write in memory [table 6d62300000000000fa; table 6d62310000000000fa]
 BA engine: in-memory table full (2 + 2 > 3): through Raft
 BA in-memory locks through the concurrent host: 2 of 2 of T's keys committed at 12505
+write in memory [table 6d7a300000000000fa; table 6d7a310000000000fa]
+acquire_into_table ["mz0", "mz1"] @12700 fut 12700: in the table
+BB before the step-down: mz0 Pessimistic ts=12700 fut=12700 min=12701; mz1 Pessimistic ts=12700 fut=12700 min=12701; table 2 keys
+in-memory table lost [6d7a300000000000fa, 6d7a310000000000fa]
+BB after the step-down: mz0 no lock; mz1 no lock; table 0 keys
+prewrite_direct ["mz1"] @12710 ok rows=1
+write [put lock 6d7a310000000000fa => 50066d7a31a663b817760a766d7a314031323731307400000000000000016300000000000031a7]
+write [put write 6d7a310000000000faffffffffffffce54 => 50a663760a766d7a31403132373130; del lock 6d7a310000000000fa]
+read_snapshot key=6d7a310000000000fa ts=12720 (fenced)
+BB U commits mz1@12710->12715 then reads it@12720 -> read Some("vmz1@12710")
+write [put lock 6d7a300000000000fa => 50066d7a309c63b817760a766d7a3040313237303066000000000000319c74000000000000000163000000000000319d]
+BB T's pessimistic prewrite of mz0@12700 (its lock lost: the amend) -> ok
+BB T's pessimistic prewrite of mz1@12700 (its lock lost, U committed since) -> Err(pessimistic lock not found, start_ts:12700, key:6D7A31, reason: LockMissingAmendFail)
+BB mz0 Put ts=12700 fut=12700 min=12701; mz1 no lock; mz1 commits [12715]

@@ -2890,3 +2890,16 @@ asks); scenario BA (an acquire into the table, a read passing it, a full table f
 converting the locks and emptying the table; trace 657, the same on three runs). Verification (PL-8a and PL-8b): the 80 TiKV
 modules 706/0 + 933/0, no trigger notes; audit index 958 items (36 host-trait methods: `Snapshot::mem_keys`,
 `Engine::try_write_in_memory`); manifest 337.
+
+### 4.138 [PL-8c] The in-memory table lost (2026-11-02)
+
+Port code unchanged. `surface/mem_table.rs` (new): `table_ok` (the table's keys distinct, hosted, encoded, pessimistic
+locks in the effective column), `lose_view` / `lost_view`, `lose_log` (a `PessimisticRollback` of each lost lock's
+transaction at its key), `lemma_lose_segments` (each lost lock certified by `lemma_pess_rollback_cert` at the running
+view), `lemma_lose_composed`, `lemma_lose_view`. `surface/store.rs`: the host-trait methods `mem_seq`, `table_facts` (the
+contract) and `lose_mem_locks` (the T1 interface, as `write`). `surface/drivers.rs`: `drive_lose_mem_locks`. The
+concurrent host does not model the loss (host-contract.md §1). Harness: the test double's loss (`lose_mem_locks`), the
+helper `acquire_into_table`; scenario BB (two locks into the table, lost at a step-down, another transaction's commit at
+one key; the owner's prewrite amends the other and is refused there: `LockMissingAmendFail`); trace 671, the same on three
+runs. Verification: the 81 TiKV modules 712/0 + 934/0, no trigger notes; audit index 965 items (39
+host-trait methods; the driver a new entry point); manifest 337.

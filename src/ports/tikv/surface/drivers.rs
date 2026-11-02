@@ -1973,6 +1973,34 @@ pub fn drive_pess_rollback<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
     Ok(())
 }
 
+/// [PL-8c] The peer's in-memory table lost (a step-down): each lost lock is its transaction's pessimistic rollback at the
+/// key (`mem_table.rs`), and the run stays a behaviour of the spec.
+pub fn drive_lose_mem_locks<E: Engine>(e: &mut E)
+    requires run_ok(old(e)),
+    ensures run_ok(e), e.cfg() == old(e).cfg(), e.env() == old(e).env(), extends(old(e).log(), e.log()),
+{
+    let ghost cfg = e.cfg();
+    let ghost si = e.id();
+    let ghost h0 = e.log();
+    let ghost v0 = e.view();
+    let ghost env0 = e.env();
+    let ghost oth = e.others();
+    let ghost sch0 = e.sched();
+    proof { e.table_facts(); }
+    let ghost keys = e.mem_seq();
+    let ghost n = keys.len() as int;
+    let ghost log1 = crate::ports::tikv::surface::mem_table::lose_log(cfg, h0, v0, keys, n);
+    let ghost sch1 = crate::ports::tikv::surface::mem_table::lose_sched(sch0, n);
+    proof {
+        crate::ports::tikv::surface::mem_table::lemma_lose_segments(cfg, si, h0, v0, keys, n);
+        crate::ports::tikv::surface::mem_table::lemma_lose_composed(cfg, si, h0, env0, oth, sch0, v0, keys, n);
+        crate::ports::tikv::surface::mem_table::lemma_lose_view(v0, keys, n);
+        assert(keys.take(n) =~= keys);
+        assert(crate::ports::tikv::surface::mem_table::lose_view(v0, keys, n) == crate::ports::tikv::surface::mem_table::lost_view(v0, keys));
+    }
+    e.lose_mem_locks(Ghost(log1), Ghost(sch1));
+}
+
 /// [T1c] A lite resolve runs on the store: the keys committed (the commit chain, as `Commit`) or rolled back (the
 /// rollback chain, as `Rollback`), by the status the resolver carries.
 pub fn drive_resolve_lite<E: Engine, L: LockManager>(e: &mut E, c: ResolveLockLite, ctx: WriteContext<'_, L>) -> (r: Result<()>)

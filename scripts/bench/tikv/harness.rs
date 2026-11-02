@@ -258,6 +258,18 @@ mod mem_engine {
         fn fresh_tokens(&mut self) -> Tracked<Toks> { self.note("fresh_tokens".to_string()); self.auth = Tracked::assume_new(); Tracked::assume_new() }
         #[verifier::external_body]
         fn agree(&self, toks: Tracked<&Toks>) {}
+        /// [PL-8c] the table's keys (the double keeps no ghost of them: its contract is assumed)
+        uninterp spec fn mem_seq(&self) -> Seq<Seq<u8>>;
+        #[verifier::external_body]
+        proof fn table_facts(&self) {}
+        #[verifier::external_body]
+        fn lose_mem_locks(&mut self, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) {
+            let lost: Vec<String> = self.mem.keys().map(|k| hex(k)).collect();
+            for k in self.mem.keys() { self.lock.remove(k); }
+            self.mem.clear();
+            self.note(format!("in-memory table lost [{}]", lost.join(", ")));
+            self.log = log2; self.sched = sched2;
+        }
         #[verifier::external_body]
         fn try_write_in_memory(&mut self, batch: &WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, toks: Tracked<&mut Toks>) -> bool {
             if !self.mem_on || batch.modifies.iter().any(|m| !matches!(m, Modify::PessimisticLock(..))) { return false; }
@@ -390,6 +402,7 @@ mod scenarios {
         drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read,
         drive_prewrite_1pc};
     use crate::ports::tikv::surface::drivers::{drive_acquire, drive_prewrite_pess, drive_pess_rollback, drive_issue_commit, drive_other_step, drive_prewrite_pess_async}; // [T4c-H4]
+    use crate::ports::tikv::surface::drivers::drive_lose_mem_locks; // [PL-8c]
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -590,6 +603,22 @@ mod scenarios {
         }
     }
     /// [T4c-H4] An acquire outside the drivers (to set a scene for the concurrent host's prewrites).
+    /// [PL-8c] An acquire whose locks go into the engine's in-memory table (the table on, room enough).
+    fn acquire_into_table(e: &mut MemEngine, primary: &str, keys: &[&str], start_ts: u64, fut: u64) {
+        let lm = MockLockManager::new();
+        let mut stats = Statistics::default();
+        let cache = Arc::new(TxnStatusCache::new_for_test());
+        let snap = e.snapshot();
+        let r = <AcquirePessimisticLock as WriteCommand<_, MockLockManager>>::process_write(acquire_cmd(primary, keys, start_ts, fut), snap, ctx(&lm, &mut stats, &cache));
+        match r {
+            Ok(w) => {
+                let took = e.try_write_in_memory(&w.to_be_write, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new());
+                e.note(format!("acquire_into_table {:?} @{} fut {}: {}", keys, start_ts, fut, if took { "in the table" } else { "refused" }));
+            },
+            Err(err) => e.note(format!("acquire_into_table {:?} @{} err {}", keys, start_ts, err)),
+        }
+    }
+
     fn acquire_direct(e: &mut MemEngine, primary: &str, keys: &[&str], start_ts: u64, fut: u64) {
         let lm = MockLockManager::new();
         let mut stats = Statistics::default();
@@ -1972,6 +2001,33 @@ mod scenarios {
             h.release_write(cell);
             for l in trace { e.note(format!("BA engine: {}", l)); }
             e.note(format!("BA in-memory locks through the concurrent host: {} of 2 of T's keys committed at 12505", committed));
+        }
+
+        // BB. [PL-8c] the in-memory table lost at a step-down (sequential drivers): T (12700) locks mz0 and mz1 into the
+        //     table; the leader steps down and the table is gone with no write (`drive_lose_mem_locks`: a
+        //     `PessimisticRollback` of T at each key). U (12710) then writes mz1 and commits at 12715. T's pessimistic
+        //     prewrite amends mz0 (no newer version: the lock taken then) and is refused at mz1 (U's commit is newer than T's
+        //     `for_update_ts`: `WriteConflict`) — the lost lock costs T a retry, never a wrong commit.
+        {
+            fresh_cm_epoch();
+            e.mem_on = true;
+            e.mem_cap = 16;
+            acquire_into_table(&mut e, "mz0", &["mz0", "mz1"], 12700, 12700);
+            e.note(format!("BB before the step-down: mz0 {}; mz1 {}; table {} keys", lock_note(&e, "mz0"), lock_note(&e, "mz1"), e.mem.len()));
+            drive_lose_mem_locks(&mut e);
+            e.mem_on = false;
+            e.note(format!("BB after the step-down: mz0 {}; mz1 {}; table {} keys", lock_note(&e, "mz0"), lock_note(&e, "mz1"), e.mem.len()));
+            prewrite_direct(&mut e, &["mz1"], 12710);
+            let mut s0 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["mz1"], 12710, 12715), ctx(&lm, &mut s0, &cache), &shared_cm(), key("mz1"), TimeStamp::new(12720));
+            report("BB U commits mz1@12710->12715 then reads it@12720", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s1 = Statistics::default();
+            let r = drive_prewrite_pess(&mut e, prewrite_pess_cmd(&["mz0"], 12700, 12700), ctx(&lm, &mut s1, &cache));
+            report("BB T's pessimistic prewrite of mz0@12700 (its lock lost: the amend)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_prewrite_pess(&mut e, prewrite_pess_cmd(&["mz1"], 12700, 12700), ctx(&lm, &mut s2, &cache));
+            report("BB T's pessimistic prewrite of mz1@12700 (its lock lost, U committed since)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("BB mz0 {}; mz1 {}; mz1 commits {}", lock_note(&e, "mz0"), lock_note(&e, "mz1"), commit_ts_note(&e, "mz1")));
         }
 
         e.trace
