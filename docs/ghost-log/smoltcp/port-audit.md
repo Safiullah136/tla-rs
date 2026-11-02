@@ -637,6 +637,10 @@ code size, and the `server`/`client` examples, which need a tap device.
 
 ### 6.1 Performance
 
+Redone on 2026-11-02 with the current port and every fix, on a dedicated machine with 10 repetitions and
+intervals, through the whole stack and against Linux over TAP: [perf.md](perf.md). It reaches the same
+conclusions as below.
+
 **Setup** (`scripts/bench/smoltcp/perf/`, `run.sh`). One body (`bench_common.rs`) is compiled three
 times:
 - **original**: an unmodified copy of `third_party/smoltcp` at the pin, with one benchmark module

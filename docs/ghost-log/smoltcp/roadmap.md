@@ -457,6 +457,9 @@ transformation is either fixed with verified code or recorded.
 original at the pin, on a dedicated machine with repetitions and intervals: S1 the socket alone, S2 upstream's
 `loopback_benchmark`, S3 upstream's `benchmark` against the Linux stack over TAP (user's choice; the Cortex-M build
 and a many-connection latency study are not done).
+Measured 2026-11-02 on an AWS c7i.8xlarge (1,140 runs). No end-to-end figure is worse in the fork: S2 is within
+1.5%, S3 within its 2-5% resolution. The socket alone is 0-0.7% faster in throughput and 1-3% in round trips.
+`process` with 4 KiB buffers is 2-4% slower per call, which is code layout; it is recorded, not fixed (perf.md §5).
 
 ## 9. End state
 
