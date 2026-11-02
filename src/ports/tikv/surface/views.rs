@@ -85,6 +85,17 @@ pub open spec fn cf_of(v: MvccView, cf: CfName) -> Map<Seq<u8>, Seq<u8>> {
     if cf@ == CF_LOCK@ { v.lock } else if cf@ == CF_WRITE@ { v.write } else { v.default }
 }
 
+/// [PL-8] A column family as a direct read sees it: CF_LOCK without the keys the peer's in-memory pessimistic-lock table
+/// holds (`mem`: those locks are in the effective lock column `v.lock`, which `load_lock` reads, and not in CF_LOCK).
+pub open spec fn raw_cf(v: MvccView, mem: Set<Seq<u8>>, cf: CfName) -> Map<Seq<u8>, Seq<u8>> {
+    if cf@ == CF_LOCK@ { v.lock.remove_keys(mem) } else { cf_of(v, cf) }
+}
+
+/// [PL-8] The in-memory table's keys hold pessimistic locks in the effective lock column (the table holds nothing else).
+pub open spec fn mem_ok(v: MvccView, mem: Set<Seq<u8>>) -> bool {
+    forall|k: Seq<u8>| #[trigger] mem.contains(k) ==> lock_at(v, k) is Some && lock_at(v, k).unwrap().lock_type == crate::ports::tikv::txn_types::LockType::Pessimistic
+}
+
 /// An optional owned value reads as an optional byte string.
 pub open spec fn opt_bytes_eq(r: Option<Vec<u8>>, s: Option<Seq<u8>>) -> bool {
     &&& (r is Some <==> s is Some)

@@ -2857,3 +2857,36 @@ wrapper. `surface/abort.rs`: `rl_key_ok_of`, `lemma_rl_key_ok_of_fresh`; the res
 record at a commit's timestamp (host-contract.md §3.w). Verification: the 80 TiKV modules 705/0 + 932/0, no trigger
 notes; harness PASS 650; the audit index regenerated (950 items; the root `lemma_commit_fresh_from_view` replaced by
 `lemma_commit_marked_from_view` in `scripts/locality/audit_surface.py`).
+
+### 4.136 [PL-8a] The in-memory pessimistic-lock table: the read side (2026-11-02)
+
+The rely RL1 (the table holds nothing) replaced by the table's contract (host-contract.md §1). `storage/kv/mod.rs`: the
+`Snapshot` trait gains `mem_keys` (the table's keys); `get_cf` / `get_cf_opt` read `raw_cf` (CF_LOCK without those keys:
+the snapshot's `mvcc_view().lock` is the effective column, the table over CF_LOCK). `storage/kv/cursor.rs`: `cb_mem`
+carried by the builder, a cursor walks `raw_cf`. `storage/mvcc/reader/reader.rs`: `load_in_memory_pessimistic_lock`'s
+contract (still `external_body`, upstream's body): the effective lock at a table key, nothing elsewhere; `load_lock`
+verified unchanged (the table first, then CF_LOCK, which agrees off the table). `storage/mvcc/reader/point_getter.rs`:
+`pg_gate` gains `mem_ok` (the table holds pessimistic locks); `load_and_check_lock` reads CF_LOCK directly and misses a
+table lock, which lets the read through anyway (a pessimistic lock never blocks a read). `surface/store.rs`: the
+engine's snapshots ensure `mem_ok`. `surface/views.rs`: `raw_cf`, `mem_ok`. The harness's snapshot has no table yet
+(`mem_keys` empty): the write side is PL-8b. Port code unchanged.
+
+### 4.137 [PL-8b] The in-memory pessimistic-lock table: the write side (2026-11-02)
+
+`storage/txn/scheduler.rs` (frozen; each change tagged `[port, PL-8, ..]`): `IN_MEMORY_PESSIMISTIC_LOCK` and
+`PessimisticLockMode` carried verbatim, `pessimistic_lock_mode` carried onto the concurrent scheduler (upstream's body,
+`self.inner.<field>` as `self.<field>`: the port's `CTxnSchedulerInner` carries the fields), the file's "Not carried"
+header and `ITEM_SUBSETS` updated; `pipelined_for` now upstream's `can_be_pipelined() && pessimistic_lock_mode() ==
+Pipelined` (PL-7 had read the pipelined switch alone; the same while the in-memory switch was off); `in_memory_for`
+(upstream's check in `handle_non_persistent_write_result`, forwarded); `effect_mem_c` (`effect_c` through the engine's
+`try_write_in_memory`, nothing changed when the table refuses); `CHost::effect` tries the table first for the acquire
+kinds in `InMemory` mode, then the proposal and Raft. `surface/store.rs`: the host-trait method `try_write_in_memory`
+(`write_held`'s contract when it takes the batch). `shims/pd_client.rs`: `FeatureGate::can_enable` (the cluster is v8.5:
+every feature this gate is asked for is on). `shims/raftstore.rs`: `PeerPessimisticLocks::insert_entry` for the harness's
+table. The verified side is unchanged: whichever way the batch goes, the effective view is the batch's (the T-5 row of
+host-contract.md §1 is what TiKV's host breaks of that). Harness: the test double holds a table (its snapshot's
+`txn_ext`, a direct CF_LOCK read skipping its keys; a CF_LOCK write through Raft drops the key's entry, as the contract
+asks); scenario BA (an acquire into the table, a read passing it, a full table falling back to Raft, the prewrite
+converting the locks and emptying the table; trace 657, the same on three runs). Verification (PL-8a and PL-8b): the 80 TiKV
+modules 706/0 + 933/0, no trigger notes; audit index 958 items (36 host-trait methods: `Snapshot::mem_keys`,
+`Engine::try_write_in_memory`); manifest 337.

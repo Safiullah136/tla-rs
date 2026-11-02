@@ -27,3 +27,9 @@ impl Feature {
 /// [T2-3] The cluster feature gate the scheduler's struct names (never read here: `tls_can_enable` is the port's switch).
 #[derive(Default, Clone)]
 pub struct FeatureGate;
+
+impl FeatureGate {
+    /// [PL-8] Whether the cluster runs a version with the feature: the port's cluster is v8.5 throughout, so every feature
+    /// the scheduler asks this gate for (`IN_MEMORY_PESSIMISTIC_LOCK`, 6.0.0) is enabled.
+    pub fn can_enable(&self, _feature: Feature) -> bool { true }
+}

@@ -648,3 +648,10 @@ AZ reply pz0@12300 acquire: locked
 AZ reply pz1@12310 acquire: locked
 AZ reply pz2@12320 acquire: failed
 AZ reply pz1@12310 prewritten
+BA after T's acquire: table [6d62300000000000fa, 6d62310000000000fa]; mb0 in the table, mb1 in the table, mb2 unlocked, mb3 unlocked
+BA read mb0@12600: ok None
+BA after U's acquire: table [6d62300000000000fa, 6d62310000000000fa]; mb0 in the table, mb1 in the table, mb2 in CF_LOCK, mb3 in CF_LOCK
+BA after T's prewrite: table []; mb0 in CF_LOCK, mb1 in CF_LOCK, mb2 in CF_LOCK, mb3 in CF_LOCK
+BA engine: write in memory [table 6d62300000000000fa; table 6d62310000000000fa]
+BA engine: in-memory table full (2 + 2 > 3): through Raft
+BA in-memory locks through the concurrent host: 2 of 2 of T's keys committed at 12505

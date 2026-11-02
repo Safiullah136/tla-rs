@@ -49,6 +49,7 @@ storage/kv/cursor.rs:cb_cf                                 uninterp       the co
 storage/kv/cursor.rs:cb_lower                              uninterp       the lower bound chosen
 storage/kv/cursor.rs:cb_upper                              uninterp       the upper bound chosen
 storage/kv/cursor.rs:cb_prefix                             uninterp       whether prefix seek is on
+storage/kv/cursor.rs:cb_mem                        uninterp       [PL-8] the builder's snapshot's in-memory lock keys (a CF_LOCK cursor misses them, `raw_cf`)
 storage/kv/cursor.rs:new                                   external_body  a builder over a snapshot's column family
 storage/kv/cursor.rs:fill_cache                            external_body  a cache hint (no effect on the view)
 storage/kv/cursor.rs:prefix_seek                           external_body  sets prefix seek (`cb_prefix`)
@@ -362,7 +363,8 @@ storage/txn/scheduler.rs:unreachable_no_ctx                 external_body  the `
 storage/txn/scheduler.rs:panic_undetermined                 external_body  upstream's `panic!` on an undetermined engine error: unreachable under the host contract (`on_write_finished` requires determined outcomes)
 storage/txn/scheduler.rs:unreachable_cb_taken               external_body  upstream's `assert!(pipelined || async_apply_prewrite)` on a taken callback: unreachable under the host contract (the finishing path owns the callback)
 storage/txn/scheduler.rs:assert_cb_taken_early   external_body  [PL-7] upstream's `assert!(pipelined || async_apply_prewrite)` on a callback already taken: required, not assumed (the early reply's `Done` flag gives it)
-storage/txn/scheduler.rs:pipelined_for           external_body  [PL-7] `cmd.can_be_pipelined() && pipelined_pessimistic_lock.load(..)`: the command's property and the dynamic switch; decides only when the reply goes out (no certificate reads it)
+storage/txn/scheduler.rs:pipelined_for           external_body  [PL-7] `cmd.can_be_pipelined() && pessimistic_lock_mode() == Pipelined` ([PL-8] the mode: not in `InMemory`): the command's property and the dynamic switches; decides only when the reply goes out (no certificate reads it)
+storage/txn/scheduler.rs:in_memory_for           external_body  [PL-8] the acquire kinds in `InMemory` mode (`handle_non_persistent_write_result`'s check): decides only where the batch goes (the effect's contract is the same either way)
 storage/txn/scheduler.rs:take_map                           external_body  the slot map taken out of the vector (`mem::take`): the verifier's form of `&mut v[idx]`
 storage/txn/scheduler.rs:put_map                            external_body  the slot map put back (`v[idx] = m`)
 storage/txn/scheduler.rs:gen_id                            assume         [T2-4b] the cid allocator does not reach u64::MAX within a run (upstream's fetch_add wraps silently, which would repeat cids; host-contract.md §3.x)

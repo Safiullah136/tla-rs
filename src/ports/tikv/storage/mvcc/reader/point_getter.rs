@@ -41,6 +41,8 @@ pub open spec fn pg_gate<S: Snapshot>(pg: PointGetter<S>) -> bool {
     &&& forall|t: TimeStamp| !(#[trigger] ts_set_has(pg.bypass_locks, t))
     &&& forall|t: TimeStamp| !(#[trigger] ts_set_has(pg.access_locks, t))
     &&& cur_cf(pg.write_cursor) == pg.snapshot.mvcc_view().write && cur_prefix(pg.write_cursor)
+    // [PL-8] the in-memory table holds pessimistic locks alone (a read does not see them and need not: they let it through)
+    &&& crate::ports::tikv::surface::views::mem_ok(pg.snapshot.mvcc_view(), pg.snapshot.mem_keys())
 }
 
 /// The getter after a read: the same snapshot and parameters (the cursor moved, the statistics grew).
@@ -452,7 +454,19 @@ impl<S: Snapshot> PointGetter<S> {
         let ghost v = self.snapshot.mvcc_view();
         self.statistics.lock.get += 1;
         let lock_value = self.snapshot.get_cf(CF_LOCK, user_key)?;
-        proof { assert(CF_LOCK@ != CF_WRITE@ && CF_LOCK@ != CF_DEFAULT@); }
+        proof {
+            assert(CF_LOCK@ != CF_WRITE@ && CF_LOCK@ != CF_DEFAULT@);
+            // [PL-8] a direct CF_LOCK read: the effective lock column but for the in-memory table's keys, which hold
+            // pessimistic locks (`mem_ok`), and a pessimistic lock lets every read through
+            let mem = self.snapshot.mem_keys();
+            if mem.contains(user_key.0@) {
+                assert(lock_at(v, user_key.0@) is Some && lock_at(v, user_key.0@).unwrap().lock_type == LockType::Pessimistic);
+                assert(read_lock_ok(v, *user_key, self.ts, self.bypass_locks));
+                assert(!v.lock.remove_keys(mem).dom().contains(user_key.0@));
+            } else {
+                assert(v.lock.remove_keys(mem).get(user_key.0@) == v.lock.get(user_key.0@));
+            }
+        }
         if let Some(ref lock_value) = lock_value {
             let lock_or_shared_locks = crate::ports::tikv::txn_types::parse_lock(lock_value)?;
 

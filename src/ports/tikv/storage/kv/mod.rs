@@ -183,15 +183,20 @@ pub trait Snapshot: Sync + Send + Clone {
     type Iter: Iterator;
     type Ext<'a>: SnapshotExt where Self: 'a;
 
-    /// The state this snapshot reads: the three column families at one effect boundary.
+    /// The state this snapshot reads: the three column families at one effect boundary. [PL-8] Its lock column is the
+    /// effective one: the peer's in-memory pessimistic-lock table over CF_LOCK, as `load_lock` reads it.
     spec fn mvcc_view(&self) -> MvccView;
+
+    /// [PL-8] The keys whose lock the peer's in-memory table holds (reached through the snapshot's `txn_ext`): a direct
+    /// CF_LOCK read misses them (`raw_cf`; the table holds a key only where CF_LOCK has no lock, host-contract.md §1).
+    spec fn mem_keys(&self) -> Set<Seq<u8>>;
 
     fn get(&self, key: &Key) -> (r: Result<Option<Value>>)
         ensures r is Ok ==> opt_bytes_eq(r.unwrap(), self.mvcc_view().default.get(key.0@));
     fn get_cf(&self, cf: CfName, key: &Key) -> (r: Result<Option<Value>>)
-        ensures r is Ok ==> opt_bytes_eq(r.unwrap(), cf_of(self.mvcc_view(), cf).get(key.0@));
+        ensures r is Ok ==> opt_bytes_eq(r.unwrap(), crate::ports::tikv::surface::views::raw_cf(self.mvcc_view(), self.mem_keys(), cf).get(key.0@));
     fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> (r: Result<Option<Value>>)
-        ensures r is Ok ==> opt_bytes_eq(r.unwrap(), cf_of(self.mvcc_view(), cf).get(key.0@));
+        ensures r is Ok ==> opt_bytes_eq(r.unwrap(), crate::ports::tikv::surface::views::raw_cf(self.mvcc_view(), self.mem_keys(), cf).get(key.0@));
     fn iter(&self, cf: CfName, iter_opt: IterOptions) -> Result<Self::Iter>;
     #[inline]
     fn lower_bound(&self) -> Option<&[u8]> { None }

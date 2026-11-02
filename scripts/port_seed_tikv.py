@@ -452,6 +452,7 @@ ITEM_SUBSETS = {
     "src/storage/txn/scheduler.rs": dict(
         why="the synchronous parts around the latches; the worker pool, `execute`, `process`, the async write and the pessimistic-lock paths are the host's steps (roadmap §3.6 (a), §5 T2-3)",
         keep_items={"TASKS_SLOTS_NUM", "DEFAULT_EXECUTION_DURATION_LIMIT", "LAST_CHANGE_TS", "SVec", "CmdTimer", "Drop for CmdTimer",
+                    "IN_MEMORY_PESSIMISTIC_LOCK", "PessimisticLockMode",  # [PL-8] (the file is frozen: carried by hand)
                     "TaskContext", "SchedulerTaskCallback", "From for SchedulerTaskCallback", "TxnSchedulerInner", "id_index",
                     "TxnScheduler", "Send for TxnScheduler", "SchedulerDetails"},
         keep_members={

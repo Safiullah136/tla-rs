@@ -62,6 +62,17 @@ mod mem_engine {
         pub lock: Cf,
         pub write: Cf,
         pub default: Cf,
+        /// [PL-8] the peer's in-memory pessimistic-lock table at the snapshot: key -> the lock's record (also in `lock`,
+        /// the effective column; a direct CF_LOCK read skips these keys)
+        pub mem: Cf,
+        pub mem_g: Ghost<Set<Seq<u8>>>,
+    }
+
+    /// [PL-8] the snapshot's extension: the peer's `txn_ext`, its table built from the snapshot's
+    pub struct MemSnapExt { pub txn_ext: Option<std::sync::Arc<crate::ports::tikv::shims::raftstore::store::TxnExt>> }
+    impl crate::ports::tikv::storage::kv::SnapshotExt for MemSnapExt {
+        #[verifier::external_body]
+        fn get_txn_ext(&self) -> Option<&std::sync::Arc<crate::ports::tikv::shims::raftstore::store::TxnExt>> { self.txn_ext.as_ref() }
     }
 
     /// A materialised column family walked by position (`pos == entries.len()` is invalid). [1PC-4c] With `prefix`
@@ -136,31 +147,49 @@ mod mem_engine {
         fn cf(&self, cf: CfName) -> &Cf {
             if cf == CF_LOCK { &self.lock } else if cf == CF_WRITE { &self.write } else { &self.default }
         }
+        /// [PL-8] a direct read: CF_LOCK without the table's keys
+        #[verifier::external_body]
+        fn raw(&self, cf: CfName, k: &Vec<u8>) -> Option<Vec<u8>> {
+            if cf == CF_LOCK && self.mem.contains_key(k) { None } else { self.cf(cf).get(k).cloned() }
+        }
     }
 
     impl Snapshot for MemSnap {
         type Iter = MemIter;
-        type Ext<'a> = DummySnapshotExt;
+        type Ext<'a> = MemSnapExt;
 
         open spec fn mvcc_view(&self) -> MvccView {
             MvccView { lock: cf_view(self.lock), write: cf_view(self.write), default: cf_view(self.default) }
         }
+        /// [PL-8] the table's keys
+        open spec fn mem_keys(&self) -> Set<Seq<u8>> { self.mem_g@ }
 
         #[verifier::external_body]
         fn get(&self, key: &Key) -> KvResult<Option<Value>> { Ok(self.default.get(&key.0).cloned()) }
         #[verifier::external_body]
-        fn get_cf(&self, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.cf(cf).get(&key.0).cloned()) }
+        fn get_cf(&self, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.raw(cf, &key.0)) }
         #[verifier::external_body]
-        fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.cf(cf).get(&key.0).cloned()) }
+        fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.raw(cf, &key.0)) }
         #[verifier::external_body]
         fn iter(&self, cf: CfName, iter_opt: IterOptions) -> KvResult<MemIter> {
-            let entries: Vec<(Vec<u8>, Vec<u8>)> = self.cf(cf).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let entries: Vec<(Vec<u8>, Vec<u8>)> = self.cf(cf).iter().filter(|(k, _)| !(cf == CF_LOCK && self.mem.contains_key(*k))).map(|(k, v)| (k.clone(), v.clone())).collect(); // [PL-8] a direct read
             let pos = entries.len();
             let prefix = iter_opt.prefix_same_as_start && iter_opt.seek_mode == crate::ports::tikv::shims::engine_traits::SeekMode::Prefix;
             Ok(MemIter { entries, pos, prefix })
         }
         #[verifier::external_body]
-        fn ext(&self) -> DummySnapshotExt { DummySnapshotExt }
+        fn ext(&self) -> MemSnapExt {
+            use crate::ports::tikv::shims::raftstore::store::{TxnExt, PeerPessimisticLocks, RwLock};
+            let mut locks = PeerPessimisticLocks::default();
+            for (k, v) in self.mem.iter() {
+                if let Ok(l) = crate::ports::tikv::txn_types::Lock::parse(v) {
+                    locks.insert_entry(Key::from_encoded(k.clone()), crate::ports::tikv::txn_types::PessimisticLock {
+                        primary: l.primary.clone().into_boxed_slice(), start_ts: l.ts, ttl: l.ttl, for_update_ts: l.for_update_ts,
+                        min_commit_ts: l.min_commit_ts, last_change: l.last_change.clone(), is_locked_with_conflict: l.is_locked_with_conflict });
+                }
+            }
+            MemSnapExt { txn_ext: Some(std::sync::Arc::new(TxnExt { pessimistic_locks: RwLock::new(locks) })) }
+        }
     }
 
     /// The store: the applied state, and the run (history, environment log, schedule) as ghost state.
@@ -177,6 +206,11 @@ mod mem_engine {
         pub trace: Vec<String>,
         /// [T2] the authority of the token map (the test double holds it beside the applied state; a new one per epoch)
         pub auth: Tracked<GhostIMapAuth<u64, HashSlice>>,
+        /// [PL-8] the peer's in-memory pessimistic-lock table (key -> record; the record also in `lock`, the effective
+        /// column), whether it takes writes, and how many keys it holds at most
+        pub mem: Cf,
+        pub mem_on: bool,
+        pub mem_cap: usize,
         /// [PL-7] the next proposals to refuse, in order: each refused once, after its `Proposed` event when the flag is set
         pub refuse: Vec<bool>,
     }
@@ -189,10 +223,10 @@ mod mem_engine {
         pub fn new_store(sid: u64) -> Self {
             MemEngine { lock: BTreeMap::new(), write: BTreeMap::new(), default: BTreeMap::new(),
                 cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), others: Ghost::assume_new(), sid, sched: Ghost::assume_new(), trace: Vec::new(),
-                auth: Tracked::assume_new(), refuse: Vec::new() }
+                auth: Tracked::assume_new(), refuse: Vec::new(), mem: BTreeMap::new(), mem_on: false, mem_cap: 0 }
         }
         #[verifier::external_body]
-        pub fn snap(&self) -> MemSnap { MemSnap { lock: self.lock.clone(), write: self.write.clone(), default: self.default.clone() } }
+        pub fn snap(&self) -> MemSnap { MemSnap { lock: self.lock.clone(), write: self.write.clone(), default: self.default.clone(), mem: self.mem.clone(), mem_g: Ghost::assume_new() } }
         #[verifier::external_body]
         pub fn note(&mut self, s: String) { self.trace.push(s); }
         #[verifier::external_body]
@@ -224,6 +258,27 @@ mod mem_engine {
         fn fresh_tokens(&mut self) -> Tracked<Toks> { self.note("fresh_tokens".to_string()); self.auth = Tracked::assume_new(); Tracked::assume_new() }
         #[verifier::external_body]
         fn agree(&self, toks: Tracked<&Toks>) {}
+        #[verifier::external_body]
+        fn try_write_in_memory(&mut self, batch: &WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, toks: Tracked<&mut Toks>) -> bool {
+            if !self.mem_on || batch.modifies.iter().any(|m| !matches!(m, Modify::PessimisticLock(..))) { return false; }
+            let fresh = batch.modifies.iter().filter(|m| match m { Modify::PessimisticLock(k, _) => !self.mem.contains_key(&k.0), _ => false }).count();
+            if self.mem.len() + fresh > self.mem_cap {
+                self.note(format!("in-memory table full ({} + {} > {}): through Raft", self.mem.len(), fresh, self.mem_cap));
+                return false;
+            }
+            let mut lines = Vec::new();
+            for m in batch.modifies.iter() {
+                if let Modify::PessimisticLock(k, lock) = m {
+                    let v = lock.clone().into_lock().to_bytes();
+                    lines.push(format!("table {}", hex(&k.0)));
+                    self.mem.insert(k.0.clone(), v.clone());
+                    self.lock.insert(k.0.clone(), v);
+                }
+            }
+            self.note(format!("write in memory [{}]", lines.join("; ")));
+            self.log = log2; self.sched = sched2;
+            true
+        }
         #[verifier::external_body]
         fn proposal_refused(&mut self) -> Option<(crate::ports::tikv::storage::kv::Error, bool)> {
             if self.refuse.is_empty() { return None; }
@@ -258,10 +313,12 @@ mod mem_engine {
             let mut lines = Vec::new();
             for m in batch.modifies.into_iter() {
                 match m {
-                    Modify::Put(cf, k, v) => { lines.push(format!("put {} {} => {}", cf, hex(&k.0), hex(&v))); self.cf_mut(cf).insert(k.0, v); },
-                    Modify::Delete(cf, k) => { lines.push(format!("del {} {}", cf, hex(&k.0))); self.cf_mut(cf).remove(&k.0); },
+                    // [PL-8] a write to CF_LOCK through Raft drops the key's table entry (the host contract; TiKV drops it for
+                    // `Put` / `Delete` alone, findings.md T-5)
+                    Modify::Put(cf, k, v) => { lines.push(format!("put {} {} => {}", cf, hex(&k.0), hex(&v))); if cf == CF_LOCK { self.mem.remove(&k.0); } self.cf_mut(cf).insert(k.0, v); },
+                    Modify::Delete(cf, k) => { lines.push(format!("del {} {}", cf, hex(&k.0))); if cf == CF_LOCK { self.mem.remove(&k.0); } self.cf_mut(cf).remove(&k.0); },
                     // [T4b] the engine puts a pessimistic lock's record into CF_LOCK (`tikv_kv`: `lock.into_lock().to_bytes()`)
-                    Modify::PessimisticLock(k, lock) => { let v = lock.into_lock().to_bytes(); lines.push(format!("put lock {} => {}", hex(&k.0), hex(&v))); self.cf_mut(CF_LOCK).insert(k.0, v); },
+                    Modify::PessimisticLock(k, lock) => { let v = lock.into_lock().to_bytes(); lines.push(format!("put lock {} => {}", hex(&k.0), hex(&v))); self.mem.remove(&k.0); self.cf_mut(CF_LOCK).insert(k.0, v); },
                     _ => { lines.push("other".to_string()); },
                 }
             }
@@ -1849,6 +1906,72 @@ mod scenarios {
             for line in cell.e.trace.iter().filter(|l| l.starts_with("proposal refused")) { e.note(format!("AZ engine: {}", line)); }
             h.release_write(cell);
             for r in replies.lock().unwrap().iter() { e.note(format!("AZ reply {}", r)); }
+        }
+        // BA. [PL-8] in-memory pessimistic locks through the concurrent host (`pessimistic-txn.in-memory`, TiKV's default; the
+        //     mode `InMemory`, so no acquire is pipelined): T (12500) locks mb0 and mb1 into the peer's table, with no
+        //     proposal; a direct CF_LOCK read misses them, `load_lock` (the table first) finds them; a read at 12600 passes
+        //     them (pessimistic locks block no read). T prewrites (its locks converted through Raft: the table's entries
+        //     dropped) and commits. With the table full (one key left), U (12510) locks mb2 and mb3 through Raft.
+        {
+            let mut em = MemEngine::new();
+            em.mem_on = true;
+            em.mem_cap = 3;
+            fresh_cm_epoch();
+            let cb_ac = || StorageCallback::PessimisticLock(Box::new(|_r| {}));
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let cb_c = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            host.sched.pipelined_pessimistic_lock.store(true, std::sync::atomic::Ordering::Relaxed);
+            host.sched.in_memory_pessimistic_lock.store(true, std::sync::atomic::Ordering::Relaxed);
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let note_table = |e: &mut MemEngine, at: &str| {
+                let (cell, h) = host.e.acquire_write();
+                let table: Vec<String> = cell.e.mem.keys().map(|k| hex(k)).collect();
+                let raw: Vec<String> = ["mb0", "mb1", "mb2", "mb3"].iter().map(|k| format!("{} {}", k,
+                    if cell.e.mem.contains_key(&key(k).0) { "in the table" } else if cell.e.lock.contains_key(&key(k).0) { "in CF_LOCK" } else { "unlocked" })).collect();
+                h.release_write(cell);
+                e.note(format!("BA {}: table [{}]; {}", at, table.join(", "), raw.join(", ")));
+            };
+            let cm = shared_cm();
+            let read_at = |k: &str, ts: u64| -> Result<Option<Vec<u8>>, String> {
+                let kk = key(k);
+                let t = TimeStamp::new(ts);
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                host.env_snapshot_ts(&mut cell, Ghost::assume_new());
+                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                h.release_write(cell);
+                match s {
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Err(x) => Err(format!("{}", x)),
+                }
+            };
+            let mut stats = Statistics::default();
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("mb0", &["mb0", "mb1"], 12500, 12500)), cb_ac());
+            while host.work_once(&mut stats) {}
+            note_table(&mut e, "after T's acquire");
+            let r = read_at("mb0", 12600);
+            e.note(format!("BA read mb0@12600: {}", match r { Ok(v) => format!("ok {:?}", v.map(|x| String::from_utf8_lossy(&x).to_string())), Err(x) => format!("err {}", x) }));
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("mb2", &["mb2", "mb3"], 12510, 12510)), cb_ac());
+            while host.work_once(&mut stats) {}
+            note_table(&mut e, "after U's acquire");
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["mb0", "mb1"], 12500, 12500)), cb_pw());
+            while host.work_once(&mut stats) {}
+            note_table(&mut e, "after T's prewrite");
+            deliver(Command::Commit(commit_cmd(&["mb0", "mb1"], 12500, 12505)), cb_c());
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let committed = ["mb0", "mb1"].iter().filter(|k| commit_ts_of(&cell.e, k) == vec![12505]).count();
+            let trace: Vec<String> = cell.e.trace.iter().filter(|l| l.starts_with("write in memory") || l.starts_with("in-memory table full")).cloned().collect();
+            h.release_write(cell);
+            for l in trace { e.note(format!("BA engine: {}", l)); }
+            e.note(format!("BA in-memory locks through the concurrent host: {} of 2 of T's keys committed at 12505", committed));
         }
 
         e.trace

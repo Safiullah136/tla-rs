@@ -292,7 +292,12 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   missing lock (`amend_pessimistic_lock`: refused on a newer write, else the lock taken then, the `AcquirePessimistic`
   segment of the verified amend) — the harness shows it (scenario AZ). An acquire's reply is not part of IOMatch's output
   (only a commit's status reply is), so the reply ahead of the write asks nothing of the refinement. `Host` stays
-  unpipelined. In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
+  unpipelined. [PL-8, 2026-11-02] The in-memory table (TiKV's default): RL1 is gone. The snapshot's lock column is the
+  effective one (the table over CF_LOCK, what `load_lock` reads), a direct CF_LOCK read misses the table's keys
+  (`raw_cf`; a read passes a pessimistic lock either way), and an acquire's batch goes into the table when it can
+  (`try_write_in_memory`, `InMemory` mode, in which no acquire is pipelined). Two host-contract rows are 3b by the user's
+  decision: the table holds a key only where CF_LOCK has none, and a Raft write to CF_LOCK drops the key's entry
+  (findings.md T-5). The table's loss at a step-down is PL-8c. In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
   first cut takes `pessimistic-txn.pipelined = false` (every pessimistic lock in CF_LOCK, through Raft) and models the
   table afterwards. Shared locks are out (they are a separate type, excluded by the gate).
 

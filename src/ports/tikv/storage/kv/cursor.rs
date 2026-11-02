@@ -609,10 +609,13 @@ pub uninterp spec fn cb_cf<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> CfName;
 pub uninterp spec fn cb_lower<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> Option<Seq<u8>>;
 pub uninterp spec fn cb_upper<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> Option<Seq<u8>>;
 pub uninterp spec fn cb_prefix<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> bool;
+/// [PL-8] The snapshot's in-memory lock keys (a CF_LOCK cursor misses them, `raw_cf`).
+pub uninterp spec fn cb_mem<'a, S: Snapshot>(b: CursorBuilder<'a, S>) -> Set<Seq<u8>>;
 
 /// The builder's specification state is unchanged by a setter.
 pub open spec fn cb_same<'a, S: Snapshot>(a: CursorBuilder<'a, S>, b: CursorBuilder<'a, S>) -> bool {
     cb_view(a) == cb_view(b) && cb_cf(a)@ == cb_cf(b)@ && cb_lower(a) == cb_lower(b) && cb_upper(a) == cb_upper(b) && cb_prefix(a) == cb_prefix(b)
+        && cb_mem(a) == cb_mem(b) // [PL-8]
 }
 
 impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
@@ -620,6 +623,7 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     #[verifier::external_body] // [port, T-slice]
     pub fn new(snapshot: &'a S, cf: CfName) -> (r: Self)
         ensures cb_view(r) == snapshot.mvcc_view(), cb_cf(r)@ == cf@, cb_lower(r) is None, cb_upper(r) is None, !cb_prefix(r),
+            cb_mem(r) == snapshot.mem_keys(), // [PL-8]
     {
         CursorBuilder {
             snapshot,
@@ -659,6 +663,7 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     #[verifier::external_body] // [port, T-slice]
     pub fn prefix_seek(mut self, prefix_seek: bool) -> (r: Self)
         ensures cb_view(r) == cb_view(self), cb_cf(r)@ == cb_cf(self)@, cb_lower(r) == cb_lower(self), cb_upper(r) == cb_upper(self), cb_prefix(r) == prefix_seek,
+            cb_mem(r) == cb_mem(self), // [PL-8]
     {
         self.prefix_seek = prefix_seek;
         self
@@ -686,6 +691,7 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     #[verifier::external_body] // [port, T-slice]
     pub fn range(mut self, lower: Option<Key>, upper: Option<Key>) -> (r: Self)
         ensures cb_view(r) == cb_view(self), cb_cf(r)@ == cb_cf(self)@, cb_prefix(r) == cb_prefix(self),
+            cb_mem(r) == cb_mem(self), // [PL-8]
             cb_lower(r) == (if lower is Some { Some(lower.unwrap().0@) } else { None::<Seq<u8>> }),
             cb_upper(r) == (if upper is Some { Some(upper.unwrap().0@) } else { None::<Seq<u8>> }),
     {
@@ -755,7 +761,7 @@ impl<'a, S: 'a + Snapshot> CursorBuilder<'a, S> {
     pub fn build(self) -> (r: Result<Cursor<S::Iter>>)
         ensures r is Ok ==> {
             let c = r.unwrap();
-            &&& cur_cf(c) == restrict(cf_of(cb_view(self), cb_cf(self)), cb_lower(self), cb_upper(self))
+            &&& cur_cf(c) == restrict(crate::ports::tikv::surface::views::raw_cf(cb_view(self), cb_mem(self), cb_cf(self)), cb_lower(self), cb_upper(self)) // [PL-8] a direct read
             &&& cur_pos(c) is None
             &&& cur_prefix(c) == cb_prefix(self)
         },

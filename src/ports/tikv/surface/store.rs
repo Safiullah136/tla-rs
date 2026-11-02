@@ -210,7 +210,8 @@ pub trait Engine: Sized + Send + 'static {
 
     /// A snapshot: the applied view at one effect boundary (a certified prefix, with `store_inv`).
     fn snapshot(&self) -> (s: Self::Snap)
-        ensures s.mvcc_view() == self.view();
+        ensures s.mvcc_view() == self.view(),
+            crate::ports::tikv::surface::views::mem_ok(s.mvcc_view(), s.mem_keys()); // [PL-8] the in-memory table holds pessimistic locks alone
 
     /// [T2] A fresh token map: every hash's token, valued at the current view's slice. It opens a new epoch of the
     /// store's tokens (`toks_id` changes): tokens of an earlier epoch agree with nothing any more. The latches of a
@@ -255,6 +256,25 @@ pub trait Engine: Sized + Send + 'static {
             self.env() == old(self).env(), self.others() == old(self).others(), self.sched() == old(self).sched(),
             self.toks_id() == old(self).toks_id();
 
+    /// [PL-8] An acquire's write into the peer's in-memory pessimistic-lock table (TiKV's
+    /// `try_write_in_memory_pessimistic_locks`): when the table is writable at the request's term and epoch and the batch
+    /// — pessimistic locks alone — fits its memory limits, the locks go into the table instead of Raft (`true`), the
+    /// effective view and the history as `write_held`'s; otherwise nothing changes (`false`) and the batch goes through
+    /// Raft.
+    fn try_write_in_memory(&mut self, batch: &WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, Tracked(toks): Tracked<&mut Toks>) -> (r: bool)
+        requires
+            old(toks).id() == old(self).toks_id(), batch_held(batch.modifies@, old(toks)@.dom()),
+            extends(old(self).log(), log2@),
+            store_inv(old(self).cfg(), old(self).id(), log2@, view_after(old(self).view(), batch.modifies@)),
+            store_composed(old(self).cfg(), old(self).id(), log2@, old(self).env(), old(self).others(), sched2@),
+        ensures
+            r ==> self.log() == log2@ && self.view() == view_after(old(self).view(), batch.modifies@)
+                && self.cfg() == old(self).cfg() && self.id() == old(self).id() && self.env() == old(self).env() && self.others() == old(self).others()
+                && self.sched() == sched2@ && self.toks_id() == old(self).toks_id()
+                && toks.id() == old(toks).id() && toks@.dom() == old(toks)@.dom()
+                && forall|h: u64| toks@.dom().contains(h) ==> #[trigger] toks@[h] == slice_of(self.view(), h),
+            !r ==> *self == *old(self) && *toks == *old(toks);
+
     /// A read's snapshot: the same, and the read's segment appended to the history when the view admits the read
     /// (the read's one-step window, roadmap §3.5). [T3b-6] The read hands the store its fence token: taken at the key
     /// for its timestamp (`cm_peek_key`: `max_ts` pushed to it, the slot read), the memory lock it saw letting it
@@ -263,6 +283,7 @@ pub trait Engine: Sized + Send + 'static {
         requires f@.key == key.0@, f@.ts == ts.0 as int, f@.saw is Some ==> lets_through_unbypassed(f@.saw.unwrap(), *key, ts),
         ensures
             s.mvcc_view() == old(self).view(),
+            crate::ports::tikv::surface::views::mem_ok(s.mvcc_view(), s.mem_keys()), // [PL-8] the in-memory table holds pessimistic locks alone
             self.view() == old(self).view(), self.cfg() == old(self).cfg(), self.id() == old(self).id(), self.env() == old(self).env(), self.others() == old(self).others(),
             self.toks_id() == old(self).toks_id(),
             self.log() == read_log(old(self).cfg(), old(self).log(), old(self).view(), *key, ts),
