@@ -111,6 +111,19 @@ Every configuration, with medians and intervals: `perf-data/summary.md` (`summar
 Ratios are fork / original, with the bootstrap 95% interval; `**` marks an interval that excludes 1 in the fork's
 favour, `*` in the original's; an unmarked ratio is no difference.
 
+![Every configuration of S1-S3: the fork's performance relative to the original, with 95% intervals](perf-data/perf-ratios.png)
+
+*Figure* (`perf/plot.py`; also `perf-data/perf-ratios.pdf`).
+- **What is plotted:** each configuration's median ratio with its 95% interval.
+- **Orientation:** above 1 the fork is faster. Throughput is fork / original; a time (per segment, per round trip)
+  is original / fork.
+- **Encoding:** a filled mark means the interval excludes 1. Orange marks 4 KiB socket buffers.
+- **Order within a group:**
+  - S1: by buffer size, then IP MTU (576, 1500, 9000), then write size (64 B, 1,460 B, 64 KiB);
+  - S2: by buffer size, then congestion control (none, Reno, Cubic);
+  - S3: by MTU, then buffer size (16 KiB, 65,535 B, 1 MiB), then the netem paths (delay 1 ms, loss 0.1%, loss 1%).
+- **Not plotted:** S2's and S3's CPU per byte (§5.2, §5.3).
+
 **In short, verification costs nothing measurable.**
 - **End to end:** S2 and S3 are equal in every configuration. S2 is within 1.5%, and its three marked ratios favour
   the fork. S3 has no throughput interval that excludes 1, with medians between 0.981 and 1.022.
@@ -206,7 +219,8 @@ the same checksum.
 
 The whole stack runs here: the interface, Ethernet, IP and checksums are the same code in both builds. Six
 configurations show no difference. Three favour the fork by 0.4-1.5%, with CPU time per byte lower by the same
-amount.
+amount. CPU per byte adds nothing here: the thread is busy for the whole window (CPU time / window is 1.000 in
+every run), so it is the reciprocal of throughput.
 
 ### 5.3 S3, `benchmark` against Linux over TAP
 
@@ -231,7 +245,9 @@ amount.
 | writer | 1500 | 1 MiB | loss 0.1% | 10.99 | 10.93 | 0.994 [0.986, 1.008] | 0.995 [0.988, 1.010] |
 | writer | 1500 | 1 MiB | loss 1% | 8.743 | 8.654 | 0.990 [0.973, 1.007] | 1.008 [0.995, 1.010] |
 
-No throughput interval excludes 1, and only one CPU interval does (in the fork's favour). This experiment is the
+No throughput interval excludes 1, and only one CPU interval does (in the fork's favour). CPU per byte says something
+of its own only in `writer` mode, where the smoltcp thread is busy for 43-100% of the window; in `reader` mode it is
+busy for 85-100%, and mostly all of it. This experiment is the
 noisiest: the reader-mode intervals reach 2-5% on either side, so S3 rules out differences larger than that, not
 smaller ones. S1 and S2 bound the smaller ones. netem moves the absolute figures the same way for both builds:
 - in `reader` mode it drops Linux's acknowledgements, so loss hardly matters;
