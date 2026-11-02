@@ -158,5 +158,41 @@ favours the fork. Where progress tracking is all there is (group 2), the fork is
 worker than with 16, and the gap is extra instructions, most visibly in the `SmallVec` shim. Latency, which is
 progress tracking end to end (group 3), is 1.12 to 1.24 times the original's with 1 worker and grows with the
 workers, to 1.45 to 1.63 with 16, which the instruction counts of group 2 (1.09 with 16 workers) do not account for
-alone; the highest sustainable rate is unchanged. Not investigated yet: why the latency gap grows with the workers,
-and whether the `SmallVec` shim is the cause of group 2's.
+alone; the highest sustainable rate is unchanged. §6.5 attributes the gap.
+
+### 6.5 Where the gap comes from (2026-11-02, this machine)
+
+Three variants of the fork, each undoing one port cost (`scripts/bench/timely/perf/diag/make_variants.py`; not the
+port, they change verified code): **ms** hands `propagate_pointstamps`'s emptied `maybe_shutdown` buffer back after
+its loop; **sv** puts the `smallvec` crate behind the shim `SmallVec`'s interface (`diag/smallvec_crate.rs`); **sv2**
+does both. All three give the original's output on `barrier`, `pagerank` and `bfs` with 1 and 4 workers.
+
+Instructions of `barrier 20000 -w 1` (callgrind, `perf-results/2026-11-02/diag/`):
+
+| build | instructions | over the original |
+|---|---:|---:|
+| original | 226.2 M | |
+| fork | 270.5 M | +19.6% |
+| ms | 257.2 M | +13.7% |
+| sv | 241.5 M | +6.7% |
+| sv2 | 227.9 M | +0.7% |
+
+The two costs add up (fork − ms = 13.3 M, sv − sv2 = 13.6 M; fork − sv = 29.0 M, ms − sv2 = 29.3 M) and leave 0.7%:
+- **The `maybe_shutdown` buffer, about a third.** The original drains the vector with `drain(..)`, which keeps its
+  capacity; the port (D2, T3/T6) swaps it with a fresh `Vec::new()` and walks the taken one with an index loop, so
+  the buffer is freed at the end of every call and the next call's first pushes allocate and grow it again: one
+  `malloc`, one `realloc` and one `free` per scheduling of the scope (20,000 of each in this run; 10 M instructions in
+  `malloc.c` against 0.1 M in the original). Handing the emptied buffer back keeps the port's loop as it is.
+- **The `SmallVec` shim, about two thirds** (P-2's inline enum, `port-audit.md` §6.4). Per function, against the
+  crate (`diag/shim-functions.txt`): `push` 10.9 M (the match and the representation swap for the inline cases),
+  `retain_ext` 10.7 M (`retain_nonzero` on one- or two-element batches rebuilds the enum), `extend` 4.1 M (one
+  `push` per element, no reservation), `maintain_bounds` 4.2 M (not inlined: a call into `len`'s match), and the
+  representation dispatch inlined into `propagate_pointstamps` 5.8 M. D5 measured the same total (270 M against
+  226 M) and put half of it on the dispatch in `len` and `as_slice`; this attribution replaces that estimate.
+
+Latency (`diag/latency.py`, `openloop 16000000 3`, 3 repetitions, CPUs 40-55 with both hyperthreads idle; this
+machine is an AMD EPYC 7702P shared with other work, so the numbers are indicative only, `diag/latency-local.csv`).
+p50 as a ratio to the original: 1 worker fork 1.04, sv2 1.00; 4 workers fork 0.95, sv2 0.66; 16 workers fork 1.41,
+ms 1.29, sv 0.91, sv2 0.91. The 16-worker gap goes with the shim; the 1- and 4-worker gaps of §6.3 do not show on this
+machine (and p99 at 16 workers is 7 to 8 ms in every build here: interference). Open: confirming on the AWS machine,
+and a fix of each cost that keeps the proofs.
