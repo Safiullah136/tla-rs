@@ -277,7 +277,13 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
     async, the one-phase request runs through the hosts' effects).
   - T4d-6 harness scenarios; gate. Then the in-memory pessimistic locks (§5.6).
 - Scope: lock waiting stays the gate's shim (a conflict is an error; the resumed acquire after a wake-up is the
-  acquire again). In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
+  acquire again). [PL-6, 2026-11-02] The resumed acquire is ported and verified: `AcquirePessimisticLockResumed`, built by
+  the wait queues from the waiters a release wakes, runs each item's acquire (`allow_lock_with_conflict` set, so a waiter
+  whose `for_update_ts` is below the holder's commit takes the lock at that commit timestamp, `LockedWithConflict`) with
+  a transaction buffer per run of items of one transaction; its certificate is the acquire's chain with the request read
+  per item, folded into one `AcquirePessimistic` segment per lock written (`surface/resumed.rs`). Both hosts admit it.
+  The queues themselves stay a host contract (`host-contract.md` §3: one waiter per released key, so the items' keys
+  are distinct); waiting, wake-up order, deadlock detection and timeouts are liveness, not claimed. In-memory pessimistic locks (the default, §5.6) are a second lock table read before CF_LOCK; the
   first cut takes `pessimistic-txn.pipelined = false` (every pessimistic lock in CF_LOCK, through Raft) and models the
   table afterwards. Shared locks are out (they are a separate type, excluded by the gate).
 

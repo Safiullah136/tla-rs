@@ -5525,7 +5525,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
                     // [PL-3] an acquire's readiness is its stable part (P-1 withdrawn at PL-2)
-                    if cmdg is AcquirePessimisticLock {
+                    if cmdg is AcquirePessimisticLock || cmdg is AcquirePessimisticLockResumed { // [PL-6c] the resumed acquire's too
                         crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h, env0, oth, sch0);
                         crate::ports::tikv::surface::ready::lemma_ready_of_stable(cfg, si, h, env0, oth, v0, cmdg);
                     }

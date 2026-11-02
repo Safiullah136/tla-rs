@@ -297,6 +297,11 @@ mod scenarios {
     use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult, CheckSecondaryLocks};
     use crate::ports::tikv::storage::txn::commands::{AcquirePessimisticLock, PrewritePessimistic, PessimisticRollback}; // [T4c-H4] the pessimistic requests
     use crate::ports::tikv::storage::txn::commands::TxnHeartBeat; // [HB-5]
+    use crate::ports::tikv::storage::txn::commands::AcquirePessimisticLockResumed; // [PL-6c]
+    use crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::ResumedPessimisticLockItem; // [PL-6c]
+    use crate::ports::tikv::storage::types::PessimisticLockParameters; // [PL-6c]
+    use crate::ports::tikv::storage::lock_manager::LockWaitToken; // [PL-6c]
+    use crate::ports::tikv::storage::lock_manager::lock_wait_context::LockWaitContextSharedState; // [PL-6c]
     use crate::ports::tikv::surface::heartbeat::drive_heartbeat; // [HB-5]
     use crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestPessimisticAction;
     use crate::ports::tikv::txn_types::{Lock, LockType};
@@ -477,6 +482,16 @@ mod scenarios {
             start_ts: TimeStamp::new(start_ts), lock_ttl: 3000, for_update_ts: TimeStamp::new(fut), txn_size: keys.len() as u64,
             min_commit_ts: TimeStamp::new(fut + 1), max_commit_ts: TimeStamp::zero(), secondary_keys: None, try_one_pc: false,
             assertion_level: AssertionLevel::Off, for_update_ts_constraints: Vec::new() }
+    }
+    /// [PL-6c] A woken waiter's item: a fair-locking request (`allow_lock_with_conflict`) of one key, as the wait queues
+    /// hand it to `AcquirePessimisticLockResumed::from_lock_wait_entries`.
+    fn resumed_item(primary: &str, k: &str, start_ts: u64, fut: u64, token: u64) -> ResumedPessimisticLockItem {
+        let params = PessimisticLockParameters { pb_ctx: Context::default(), primary: primary.as_bytes().to_vec(),
+            start_ts: TimeStamp::new(start_ts), lock_ttl: 3000, for_update_ts: TimeStamp::new(fut), wait_timeout: None,
+            return_values: false, min_commit_ts: TimeStamp::new(fut + 1), check_existence: false, is_first_lock: false,
+            lock_only_if_exists: false, allow_lock_with_conflict: true };
+        ResumedPessimisticLockItem { key: key(k), should_not_exist: false, params, lock_wait_token: LockWaitToken(Some(token)),
+            req_states: Arc::new(LockWaitContextSharedState::new_dummy(LockWaitToken(Some(token)), key(k))) }
     }
     fn pess_rollback_cmd(keys: &[&str], start_ts: u64, fut: u64) -> PessimisticRollback {
         PessimisticRollback { ctx: Context::default(), deadline: deadline(), keys: keys.iter().map(|k| key(k)).collect(),
@@ -1715,6 +1730,59 @@ mod scenarios {
             let locks_left = (0..2 * n_txn).filter(|i| cell.e.lock.get(&key(&format!("px{}", i)).0).is_some()).count();
             h.release_write(cell);
             e.note(format!("AX whole pessimistic transactions through the concurrent host: {} of {} keys committed at their commit timestamp, {} locks left", committed, 2 * n_txn, locks_left));
+        }
+        // AY. [PL-6c] lock waiting through the concurrent host: a holder (12200) locks ly0 and ly1 and commits at 12205; the
+        //     two waiters (12201 on ly0, 12202 on ly1, begun before that commit and queued behind the holder's locks) are
+        //     woken together, as the wait queues do on release: one resumed acquire with an item of each transaction. Their
+        //     requests' `for_update_ts` is their start, below the holder's commit: fair locking takes the lock anyway, at the
+        //     conflict's commit timestamp (`LockedWithConflict`). Each waiter then prewrites and commits its key.
+        {
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let cb_ac = || StorageCallback::PessimisticLock(Box::new(|_r| {}));
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let cb_c = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let mut stats = Statistics::default();
+            let run = |stats: &mut Statistics| {
+                let workers: Vec<_> = (0..2).map(|_| spawn_worker(host.clone(), 2000)).collect();
+                for w in workers { let _ = w.join(); }
+                while host.work_once(stats) {}
+            };
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("ly0", &["ly0", "ly1"], 12200, 12200)), cb_ac());
+            run(&mut stats);
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["ly0", "ly1"], 12200, 12200)), cb_pw());
+            run(&mut stats);
+            deliver(Command::Commit(commit_cmd(&["ly0", "ly1"], 12200, 12205)), cb_c());
+            run(&mut stats);
+            let items = vec![resumed_item("ly0", "ly0", 12201, 12201, 1), resumed_item("ly1", "ly1", 12202, 12202, 2)];
+            deliver(Command::AcquirePessimisticLockResumed(AcquirePessimisticLockResumed { ctx: Context::default(), deadline: deadline(), items }), cb_ac());
+            run(&mut stats);
+            let (cell, h) = host.e.acquire_write();
+            e.note(format!("AY after the resumed acquire: ly0 {}; ly1 {}", lock_note(&cell.e, "ly0"), lock_note(&cell.e, "ly1")));
+            let relocked = ["ly0", "ly1"].iter().zip([12201u64, 12202]).filter(|(k, t)| match cell.e.lock.get(&key(k).0).map(|b| Lock::parse(b)) {
+                Some(Ok(l)) => l.lock_type == LockType::Pessimistic && l.ts.0 == *t && l.for_update_ts.0 == 12205,
+                _ => false,
+            }).count();
+            h.release_write(cell);
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["ly0"], 12201, 12205)), cb_pw());
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["ly1"], 12202, 12205)), cb_pw());
+            run(&mut stats);
+            deliver(Command::Commit(commit_cmd(&["ly0"], 12201, 12230)), cb_c());
+            deliver(Command::Commit(commit_cmd(&["ly1"], 12202, 12240)), cb_c());
+            run(&mut stats);
+            let (cell, h) = host.e.acquire_write();
+            let committed = ["ly0", "ly1"].iter().zip([12230u64, 12240]).filter(|(k, c)| commit_ts_of(&cell.e, k) == vec![*c, 12205]).count();
+            let locks_left = ["ly0", "ly1"].iter().filter(|k| cell.e.lock.get(&key(k).0).is_some()).count();
+            h.release_write(cell);
+            e.note(format!("AY lock waiting through the concurrent host: {} of 2 waiters re-locked by one resumed acquire at the holder's commit 12205; {} of 2 committed after the holder; {} locks left", relocked, committed, locks_left));
         }
 
         e.trace

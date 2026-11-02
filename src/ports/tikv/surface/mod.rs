@@ -40,4 +40,5 @@ pub mod onepc_pfb; // [T4d-5d] a pessimistic transaction's one-phase fallback
 pub mod onepc_pess_host; // [T4d-5e] a pessimistic transaction's one-phase command in the hosts
 pub mod heartbeat; // [HB-3] the heartbeat on the store (a stutter)
 pub mod replies; // [CS-3] a commit's success reply at the primary: the commit at its timestamp
+pub mod resumed; // [PL-6c] the resumed acquire (lock waiting): its chain as segments
 

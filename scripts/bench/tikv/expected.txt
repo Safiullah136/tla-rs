@@ -639,3 +639,5 @@ AV drive_check rp2@11710 not resolving (no lock, no record) -> ok
 AV rp2 records [11710]
 AV resolving checks through the concurrent host: 3 of 3 expired pessimistic primaries unlocked with no record; 3 of 3 live ones kept
 AX whole pessimistic transactions through the concurrent host: 12 of 12 keys committed at their commit timestamp, 0 locks left
+AY after the resumed acquire: ly0 Pessimistic ts=12201 fut=12205 min=12202; ly1 Pessimistic ts=12202 fut=12205 min=12203
+AY lock waiting through the concurrent host: 2 of 2 waiters re-locked by one resumed acquire at the holder's commit 12205; 2 of 2 committed after the holder; 0 locks left

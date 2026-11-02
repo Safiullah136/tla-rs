@@ -236,6 +236,10 @@ storage/txn/commands/acquire_pessimistic_lock.rs:results_waiting  external_body 
 storage/txn/commands/acquire_pessimistic_lock.rs:shrink_arm  external_body  [T4c-H3f] the `NotInShrinkMode` arm's body, forwarded whole: dead under the gate (proved: the action's error is never that variant)
 storage/txn/commands/acquire_pessimistic_lock.rs:no_wait_reply  external_body  [T4c-H3f] the reply when a lock was met and the request does not wait (`drain(..)`, `as_mut().unwrap()`): the reply alone
 storage/txn/commands/acquire_pessimistic_lock.rs:record_reply_size  external_body  [T4c-H3f] the reply-size metric (`record_network_out_bytes`)
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:extend_vec  external_body  [PL-6b] `v.extend(other)` with a vector: the elements appended in order (vstd does not specify `Extend::extend`)
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:waiting_arm  external_body  [PL-6b] the `KeyIsLocked` arm's body (the waiter's record `WriteResultLockInfo`, the reply list): the item waits again, no entry written
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:shrink_arm  external_body  [PL-6b] the `NotInShrinkMode` arm's body, forwarded whole: dead under the gate (proved: the action's error is never that variant)
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:failed_arm  external_body  [PL-6b] the error arm's body (the error converted to the reply's shared error): the item fails alone, no entry written
 storage/txn/actions/prewrite.rs:update_max_ts_prewrite     external_body  `cm.update_max_ts(ts, || format!(..))`: `max_ts` bumped, never read for a decision under the gate; the closure is the diagnostic label (no `format!` in the verifier); [F-WR] its error (`InvalidMaxTsUpdate`) is not `CommitTsTooLarge` or `NotInShrinkMode`
 storage/txn/actions/prewrite.rs:primary_to_vec             external_body  `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
 storage/txn/actions/prewrite.rs:last_change_ts_enabled     external_body  `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1); the feature constant lives outside `verus!`
@@ -264,6 +268,8 @@ storage/txn/commands/resolve_lock.rs:next_read_phase         external_body  the 
 storage/txn/commands/cleanup.rs:update_max_ts_cleanup      external_body  `cm.update_max_ts(ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate; the closure builds the label (T1c)
 storage/txn/sched_pool.rs:tls_can_enable                   external_body  the host's feature switch (an atomic): a host parameter, `features_enabled()` (H1)
 surface/codec.rs:axiom_lock_bytes_len                      admit          a lock record without secondaries or rollback timestamps encodes in at most 128 bytes plus its primary and short value (`Lock::to_bytes`)
+surface/host_types.rs:ExLockWaitContextSharedState      external_type  [PL-6b] a woken waiter's shared state (its callback, cancellation, error channel), carried by a resumed acquire's item; read by no decision
+surface/host_types.rs:replace                            assume_spec    [PL-6b] `Option::replace`: the old value returned, the new one in place (vstd specifies `take` only)
 surface/host_types.rs:take                                 assume_spec    `mem::take` returns the value; what it leaves is unspecified (never read by the slice)
 surface/host_types.rs:drop                                 assume_spec    `mem::drop` drops the value (`on_write_finished` drops the key-handle guards it was handed)
 surface/host_types.rs:features_enabled                     uninterp       the host's feature switch, as a spec constant (`gate.md` H1)

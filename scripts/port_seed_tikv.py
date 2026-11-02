@@ -59,6 +59,7 @@ FILES = [
     ("src/storage/txn/commands/pessimistic_rollback.rs", "storage/txn/commands/pessimistic_rollback.rs", "tikv"),  # [T4b]
     ("src/storage/txn/commands/pessimistic_rollback_read_phase.rs", "storage/txn/commands/pessimistic_rollback_read_phase.rs", "tikv"),  # [T4b]
     ("src/storage/txn/commands/txn_heart_beat.rs", "storage/txn/commands/txn_heart_beat.rs", "tikv"),  # [HB-1]
+    ("src/storage/txn/commands/acquire_pessimistic_lock_resumed.rs", "storage/txn/commands/acquire_pessimistic_lock_resumed.rs", "tikv"),  # [PL-6]
     ("src/storage/txn/actions/acquire_pessimistic_lock.rs", "storage/txn/actions/acquire_pessimistic_lock.rs", "tikv"),  # [T4b]
     ("src/storage/txn/actions/cleanup.rs", "storage/txn/actions/cleanup.rs", "tikv"),
     ("src/storage/txn/actions/check_txn_status.rs", "storage/txn/actions/check_txn_status.rs", "tikv"),
@@ -150,12 +151,11 @@ DROP_ATTR = re.compile(r"^\s*#\[(error)\(.*\)\]\s*$")
 # re-export, its `Command` variant, its request conversion and its dispatch arms are dropped, each counted.
 # T1b widens the slice by shortening this list and re-seeding; nothing else changes.
 EXCLUDED_COMMANDS = {
-    "acquire_pessimistic_lock_resumed": ["AcquirePessimisticLockResumed"],  # [T4b] acquire_pessimistic_lock is ported
     "atomic_store": ["RawAtomicStore"],  # [T3b-3] check_secondary_locks is ported
     "compare_and_swap": ["RawCompareAndSwap"], "flashback_to_version": ["FlashbackToVersion"],
     "flashback_to_version_read_phase": ["FlashbackToVersionReadPhase"], "flush": ["Flush"], "mvcc_by_key": ["MvccByKey"],
     "mvcc_by_start_ts": ["MvccByStartTs"], "pause": ["Pause"],  # [T4b] pessimistic_rollback(_read_phase) are ported
-}  # [HB-1] txn_heart_beat is ported  # [T1b] rollback, cleanup, check_txn_status, resolve_lock, resolve_lock_lite, resolve_lock_readphase are ported; [T3b-3] check_secondary_locks
+}  # [PL-6] acquire_pessimistic_lock_resumed is ported  # [HB-1] txn_heart_beat is ported  # [T1b] rollback, cleanup, check_txn_status, resolve_lock, resolve_lock_lite, resolve_lock_readphase are ported; [T3b-3] check_secondary_locks
 EXCLUDED_REQUESTS = ["PessimisticLockRequest", "CleanupRequest", "BatchRollbackRequest", "PessimisticRollbackRequest",
                      "TxnHeartBeatRequest", "CheckTxnStatusRequest", "CheckSecondaryLocksRequest", "ResolveLockRequest",
                      "MvccGetByKeyRequest", "MvccGetByStartTsRequest", "PrepareFlashbackToVersionRequest",

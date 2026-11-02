@@ -59,6 +59,9 @@ pub open spec fn cmd_ready(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>,
         Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_ready(cfg, si, c), // [HB-4] no evidence
         // [T4c-H3j] the acquire: its request contract and P-1 at the history, the transaction begun
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::drivers::acq_ready(cfg, si, log, c) && begun(env, c.start_ts.0 as int),
+        // [PL-6c] the resumed acquire: every item's request contract, the keys distinct, every item's transaction begun
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::surface::resumed::res_static(cfg, si, c.items@)
+            && crate::ports::tikv::surface::resumed::res_begun(env, c.items@),
         Command::Rollback(c) => rollback_ready(cfg, si, log, c) && abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_ready_log(cfg, si, log, env, c),
         Command::ResolveLockLite(c) => lite_ready_core(cfg, si, log, env, others, c), // [PL-2]
@@ -78,6 +81,7 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
         Command::PessimisticRollback(c) => c.keys@, // [T4c-H3f] (`gen_lock!(keys: multiple)`)
         Command::TxnHeartBeat(c) => seq![c.primary_key], // [HB-4] (`gen_lock!(primary_key)`)
         Command::AcquirePessimisticLock(c) => Seq::new(c.keys@.len(), |j: int| c.keys@[j].0), // [T4c-H3j] (`gen_lock!(keys: multiple(|x| &x.0))`)
+        Command::AcquirePessimisticLockResumed(c) => Seq::new(c.items@.len(), |j: int| c.items@[j].key), // [PL-6c] (`gen_lock!(items: multiple(|x| &x.key))`)
         Command::Rollback(c) => c.keys@,
         Command::CheckTxnStatus(c) => seq![c.primary_key],
         Command::ResolveLockLite(c) => c.resolve_keys@,
@@ -201,6 +205,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
         Command::PessimisticRollback(c) => t == c.start_ts.0 as int, // [T4c-H3f]
         Command::TxnHeartBeat(c) => t == c.start_ts.0 as int, // [HB-4]
         Command::AcquirePessimisticLock(c) => t == c.start_ts.0 as int, // [T4c-H3j]
+        Command::AcquirePessimisticLockResumed(c) => exists|j: int| 0 <= j < c.items@.len() && (#[trigger] c.items@[j]).params.start_ts.0 as int == t, // [PL-6c]
         Command::Rollback(c) => t == c.start_ts.0 as int,
         Command::CheckTxnStatus(c) => t == c.lock_ts.0 as int,
         Command::ResolveLockLite(c) => t == c.start_ts.0 as int,
@@ -854,6 +859,9 @@ pub open spec fn cmd_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
         // [T4c-H3j] the acquire's static premises ([PL-2] all its readiness: P-1 is withdrawn)
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::segments::acq_static(cfg, si, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts,
             c.min_commit_ts) && begun(env, c.start_ts.0 as int),
+        // [PL-6c] the resumed acquire's static premises (all its readiness, as the acquire's)
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::surface::resumed::res_static(cfg, si, c.items@)
+            && crate::ports::tikv::surface::resumed::res_begun(env, c.items@),
         Command::Rollback(c) => rollback_static(cfg, si, c) && abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, si, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, si, log, env, others, c),
@@ -886,6 +894,7 @@ pub open spec fn io_in(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, oth
         Command::Rollback(c) => abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
         Command::CheckSecondaryLocks(c) => begun(env, c.start_ts.0 as int),
         Command::AcquirePessimisticLock(c) => begun(env, c.start_ts.0 as int),
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::surface::resumed::res_begun(env, c.items@), // [PL-6c]
         Command::CheckTxnStatus(c) => begun(env, c.lock_ts.0 as int),
         Command::ResolveLockLite(c) => {
             let t = c.start_ts.0 as int;
@@ -959,7 +968,8 @@ pub proof fn lemma_pp_muts(c: crate::ports::tikv::storage::txn::commands::Prewri
 pub proof fn lemma_ready_of_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, v: MvccView, cmd: Command)
     requires
         run_wf(cfg, si, log, env, others), cmd_stable(cfg, si, log, env, others, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks
-            || cmd is AcquirePessimisticLock, // [PL-3] the acquire's too, with P-1 gone
+            || cmd is AcquirePessimisticLock // [PL-3] the acquire's too, with P-1 gone
+            || cmd is AcquirePessimisticLockResumed, // [PL-6c] the resumed acquire's (static, as the acquire's)
     ensures cmd_ready(cfg, si, log, env, others, cmd),
 {
     // [T3b-5 step 3c-i] the abort kinds' readiness is their stable part: no freshness of the projection (the overlapped

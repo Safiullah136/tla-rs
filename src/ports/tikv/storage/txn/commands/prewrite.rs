@@ -1416,7 +1416,7 @@ pub proof fn lemma_range_empty(v: MvccView, keys: Seq<Seq<u8>>)
 /// [port, T-slice, T9-call] `snapshot.clone()`: a snapshot's clone reads the same state (a host contract: `Snapshot:
 /// Clone`'s clone is the same snapshot; `gate.md` C3).
 #[verifier::external_body]
-fn snapshot_clone<S: Snapshot>(s: &S) -> (r: S)
+pub(super) fn snapshot_clone<S: Snapshot>(s: &S) -> (r: S) // [PL-6b, T9-vis] shared with the resumed acquire
     ensures r.mvcc_view() == s.mvcc_view()
 {
     s.clone()

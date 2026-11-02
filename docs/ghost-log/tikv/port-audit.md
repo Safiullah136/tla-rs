@@ -2759,3 +2759,54 @@ primary's store the status reply joins `outs` and the other live commands stay r
 `lemma_effect_done` takes the clause, `lemma_gone_live` the field's frame. Harness: the sequential host's four commits now
 append `ObserveStatus` (four `observe` lines; trace 640, the rest unchanged, the same on four runs). Verification: scheduler +
 effects + replies 124/0; the 78 modules 739/0 + 508/0, no trigger notes; the audit index unchanged (929 items); manifest 328.
+
+### 4.130 [PL-6a] `AcquirePessimisticLockResumed` seeded and wired (2026-11-02)
+
+Seeded by `scripts/port_seed_tikv.py` (the file mapped; `acquire_pessimistic_lock_resumed` out of `EXCLUDED_COMMANDS`):
+`storage/txn/commands/acquire_pessimistic_lock_resumed.rs` (474 lines, 9 mechanical rewrites: 4 re-anchors in the body —
+`kvproto`, `txn_types`, the storage root, `tikv_util` — and 5 in the tests module). Wiring in `storage/txn/commands/mod.rs`
+(frozen, hand-wired, each line tagged [PL-6]): the module declaration, the re-export, the `Command` variant, its arms in
+`command_ext`, `command_ext_mut`, `process_write` and `approximate_heap_size`. Shims: `lock_manager/lock_waiting_queue.rs`'s
+`LockWaitEntry` gains upstream's fields (the command is built from them, `from_lock_wait_entries`) and the one type of the
+`sync_wrapper` crate it names (`SyncWrapper`, a stand-in); `lock_manager/lock_wait_context.rs` gains upstream's `new_dummy`
+(`#[cfg(test)]` there) for the harness. `scripts/port_diff_tikv.sh`'s map gains the file.
+
+### 4.131 [PL-6b] The resumed acquire verified against its certificate (2026-11-02)
+
+The item (`ResumedPessimisticLockItem`) is declared to the verifier; `surface/host_types.rs` makes what it carries visible:
+`PessimisticLockParameters` and `LockWaitToken` transparent, `LockWaitContextSharedState` opaque (the item's opaque
+declaration of PL-6a gone), and `Option::replace` specified (`assume_specification`: the old value returned, the new one
+in place; vstd specifies `take` only). The command in `verus!`: `res_gate` (the widened view; each item's key encoded and
+its `for_update_ts` at or above its start; the keys distinct across the items, the queues' contract, `host-contract.md`
+§3); the certificate `res_chain`: the acquire's chain with the request read per item (`res_at`: `acquire_step` at the
+snapshot's view with the item's start, primary, TTL, `for_update_ts` and minimum, conflicts allowed), the batch the
+transactions' buffers concatenated in order (`buffered`; `lemma_step_behind`: a step is the same behind a prefix of the
+batch), the reply a lock result, no status learnt. Port changes, each tagged `[port, PL-6b, ..]`: the loop's iterator named
+for its invariant (`for item in it: ..`); `txn`'s type written (upstream's came from the closure's annotation); [T3]
+`txn.as_ref().is_none_or(|t| ..)` as a `match` (a closure's result is opaque); [T3] `let txn = txn.as_mut().unwrap();
+let reader = reader.as_mut().unwrap();` as moves out of the options, put back after the key; [T3] the action's result
+bound before the `match`; [T9-call] `Vec::extend` forwarded (`extend_vec`), `snapshot.clone()` as `snapshot_clone`
+(C3, shared with the prewrite), `OldValues::default()` as the acquire's `old_values_default`; [T9-call] the three error
+arms' bodies forwarded whole (`waiting_arm`; `shrink_arm`, dead under the gate: the action's error is never
+`NotInShrinkMode`; `failed_arm`), as the acquire's; [T9-vis] `snapshot_clone` and `old_values_default` made `pub(super)`.
+474 → 645 lines, 88.8 % verbatim (the acquire's: 88.2 %). Verification: the module 3/0, no trigger notes.
+
+### 4.132 [PL-6c] The resumed acquire on the store and in both hosts (2026-11-02)
+
+Port code unchanged. `surface/resumed.rs` (new): `item_static` (the acquire's `acq_static` read per item), `res_static`
+(every item's, the keys distinct), `res_begun`; `res_log` (an `AcquirePessimistic` segment per lock written, at the item's
+transaction and the lock's `for_update_ts`); `lemma_res_segments`, `lemma_res_log_composed`, `lemma_res_chain_held`,
+`lemma_res_chain_stable_same` (the acquire's `lemma_acq_*` with the request read per item; the per-key certificate
+`lemma_acquire_cert` unchanged); `lemma_effect_certify_res` (the effect: chain re-read at the effect's view, folded,
+composed, held, framed). The command's arms: `cmd_gate`, `effect_cert`, `run_effect_exec` (the unreachable arm of PL-6a
+replaced by the call), `lemma_effect_certify` (`effects.rs`); `cmd_ready` and `cmd_stable` (`res_static` and
+`res_begun`), `cmd_keys` (the items' keys: `gen_lock!(items: multiple(|x| &x.key))`), `cmd_has_txn` (any item's
+transaction), `io_in` (`res_begun`), `lemma_ready_of_stable` (`ready.rs`); `lemma_stable_env_grows`
+(`sched_store.rs`); `lemma_cmd_gate` (the gate from the items' static premises); `CHost::effect` derives its readiness
+from the stable part, as the acquire's (`scheduler.rs`); `run_effect`'s and `lemma_effect_certify`'s premise "an acquire
+is ready" covers it. Harness scenario AY (lock waiting through the concurrent host): a holder locks two keys and commits;
+two waiters begun before that commit are woken together into one resumed acquire with an item of each transaction, and
+fair locking takes both locks at the holder's commit timestamp (`LockedWithConflict`: `fut=12205`); both then prewrite and
+commit (trace 643, the same on three runs). Verification: the 80 TiKV modules 701/0 + 922/0, no trigger notes; the audit
+index regenerated (945 items: the forwarded arms and `extend_vec` join the trusted category); manifest 333 (+ the shared
+state's opaque type, `Option::replace`, `extend_vec` and the three arms; − the item's opaque type of PL-6a).

@@ -186,6 +186,7 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::PessimisticRollback(c) => crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_gate(c.keys@, v) && c.scan_key is None, // [T4c-H3f]
         Command::TxnHeartBeat(c) => crate::ports::tikv::storage::txn::commands::txn_heart_beat::hb_gate(c.primary_key, c.start_ts, c.advise_ttl, v), // [HB-4]
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_gate(c.keys@, c.start_ts, c.for_update_ts, v), // [T4c-H3j]
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::res_gate(c.items@, v), // [PL-6c]
         Command::Rollback(c) => rollback_gate(c.keys@, c.start_ts, v),
         Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, c.force_sync_commit, v),
         Command::ResolveLockLite(c) => lite_gate(c.resolve_keys@, c.start_ts, c.commit_ts, v),
@@ -259,6 +260,14 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
                     #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v0, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts, c.min_commit_ts,
                         c.allow_lock_with_conflict, states, outs)
                     && wr.to_be_write.modifies@ == states.last()
+            &&& wr.pr is PessimisticLockRes
+            &&& wr.known_txn_status@.len() == 0
+        },
+        // [PL-6c] the chain of every item's acquire, the transactions' buffers in order; no status learnt
+        Command::AcquirePessimisticLockResumed(c) => {
+            &&& exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(crate::ports::tikv::storage::PessimisticLockKeyResult, OldValue)>>|
+                #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::res_chain(v0, c.items@, states, outs)
+                && wr.to_be_write.modifies@ == states.last()
             &&& wr.pr is PessimisticLockRes
             &&& wr.known_txn_status@.len() == 0
         },
@@ -433,6 +442,14 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env
                 crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_of(cfg, si, kl, st, v0);
                 assert(resolve_gate(kl, st, v0));
         },
+        Command::AcquirePessimisticLockResumed(c) => { // [PL-6c] the gate from the items' static premises at the well-formed view
+            let its = c.items@;
+            assert forall|j: int| 0 <= j < its.len() implies is_encoded((#[trigger] its[j]).key.0@)
+                && its[j].params.for_update_ts.0 >= its[j].params.start_ts.0 by {
+                assert(crate::ports::tikv::surface::resumed::item_static(cfg, si, its[j]));
+            }
+            assert(crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::res_gate(its, v0));
+        },
         Command::Prewrite(c) => {
             // [T2-4g] the request's shape is the stable part's; the view is well formed
             assert(cmd_gate(cmdg, v0));
@@ -527,6 +544,11 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
             rc
         },
         Command::PessimisticRollbackReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::AcquirePessimisticLockResumed(c) => { // [PL-6c]
+            let rc = <crate::ports::tikv::storage::txn::commands::AcquirePessimisticLockResumed as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
         Command::TxnHeartBeat(c) => { // [HB-4]
             let rc = <crate::ports::tikv::storage::txn::commands::TxnHeartBeat as WriteCommand<S, L>>::process_write(c, snap, ctx);
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
@@ -558,7 +580,7 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
         cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr)
             && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
-        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, si, h, env, others, cmd), // [T4c-H3j] the acquire's premises ([PL-2] P-1 gone: all static)
+        cmd is AcquirePessimisticLock || cmd is AcquirePessimisticLockResumed ==> cmd_ready(cfg, si, h, env, others, cmd), // [T4c-H3j] the acquire's premises ([PL-2] P-1 gone: all static); [PL-6c] the resumed acquire's
         crate::ports::tikv::surface::ready::cmd_not_given_up(cmd, replay(h)), // [PL-2] the client contract at the effect
         // [T4d-4b] a pessimistic async prewrite: the store's fence for its key guards, the fallback's record, the fence over
         // the protected rollbacks ([fix T-4] no client contract P-3)
@@ -627,6 +649,9 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
         },
         Command::AcquirePessimisticLock(c) => { // [T4c-H3j] (its own lemma: the arm's size, MS-1)
             lemma_effect_certify_acq(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
+        },
+        Command::AcquirePessimisticLockResumed(c) => { // [PL-6c] (its own lemma, `resumed.rs`)
+            crate::ports::tikv::surface::resumed::lemma_effect_certify_res(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
         },
         Command::PrewritePessimistic(c) => { // [T4c-H3k] (its own lemma)
             lemma_effect_certify_pp(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
@@ -1326,7 +1351,7 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
         ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
         // [T4c-H3j] an acquire's P-1 at the current history (`Host`'s readiness: no code check gives it, findings T-3)
-        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, e.id(), h, env, others, cmd),
+        cmd is AcquirePessimisticLock || cmd is AcquirePessimisticLockResumed ==> cmd_ready(cfg, e.id(), h, env, others, cmd), // [PL-6c] the resumed acquire's too
     ensures r is Ok ==> effect_ok(cfg, e.id(), h, vn, env, others, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
         // [CS-3] a commit naming keys at its transaction's primary's store: committed there at the request's timestamp
         // (what its status reply says, `replies::lemma_commit_reply`)
