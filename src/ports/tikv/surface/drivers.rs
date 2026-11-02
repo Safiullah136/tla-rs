@@ -1756,7 +1756,7 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
     ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        c.for_update_ts_constraints@.len() == 0,
+        crate::ports::tikv::storage::txn::commands::prewrite::constraints_in_range(c), // [PL-5] (was: no constraint)
         c.secondary_keys is None, // [T4d-2] two-phase until T4d-4
         !c.try_one_pc, // [T4d-5b] (`drive_prewrite_pess_1pc` runs a one-phase request, T4d-5e)
         forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
@@ -1827,7 +1827,7 @@ pub fn drive_prewrite_pess<E: Engine, L: LockManager>(e: &mut E, c: crate::ports
 pub fn drive_prewrite_pess_async<E: Engine, L: LockManager>(e: &mut E, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic, ctx: WriteContext<'_, L>) -> (r: Result<()>)
     requires
         run_ok(old(e)),
-        c.for_update_ts_constraints@.len() == 0,
+        crate::ports::tikv::storage::txn::commands::prewrite::constraints_in_range(c), // [PL-5] (was: no constraint)
         c.secondary_keys is Some,
         forall|pw: crate::ports::tikv::storage::txn::commands::prewrite::Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
             prewriter_gate(pw, old(e).view(), ctx.facts())

@@ -136,7 +136,6 @@ surface/host_types.rs:ExEngineTraitsError                  external_type  the en
 surface/host_types.rs:ExProtobufError                      external_type  protobuf's error (host)
 surface/host_types.rs:ExInvalidMaxTsUpdate                 external_type  the concurrency manager's error (host; async commit is outside the gate)
 surface/host_types.rs:ExWaitForEntry                       external_type  a deadlock-detector message (host)
-surface/host_types.rs:ExPrewriteRequestForUpdateTsConstraint external_type  a pessimistic prewrite's constraint (outside the gate; a command field)
 surface/host_types.rs:ExTxnStatusCache                     external_type  the status cache (a cache of stable facts, T1c); opaque in the write context
 surface/host_types.rs:ExWriteResultLockInfo                external_type  a pessimistic command's lock-wait info (outside the gate; a write-result field)
 surface/host_types.rs:ExMvccInfo                           external_type  the debug read's payload (outside the slice; a process-result variant)

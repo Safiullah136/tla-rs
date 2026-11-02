@@ -929,7 +929,7 @@ pub open spec fn noop_facts() -> crate::ports::tikv::storage::txn::commands::Con
 /// prewriter the request becomes (`matches_p`), the gate at every well-formed view (the gate reads the view's `view_ok`
 /// alone).
 pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic) -> bool {
-    &&& c.for_update_ts_constraints@.len() == 0
+    &&& crate::ports::tikv::storage::txn::commands::prewrite::constraints_in_range(c) // [PL-5] (was: no constraint)
     // [T4d-4b] an async request (its secondaries listed) is not a one-phase transaction's (the client contract, as
     // `prewrite_static`'s)
     &&& c.secondary_keys is Some ==> !cfg.one_pc.contains(c.start_ts.0 as int)
@@ -949,7 +949,7 @@ pub proof fn lemma_pp_muts(c: crate::ports::tikv::storage::txn::commands::Prewri
     ensures muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@) == pp_muts(c),
 {
     assert forall|j: int| 0 <= j < c.mutations@.len() implies #[trigger] muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@)[j] == pp_muts(c)[j] by {
-        assert(pw.mutations@[j] == (crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation { mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: None }));
+        assert(pw.mutations@[j] == (crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation { mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: crate::ports::tikv::storage::txn::commands::prewrite::expected_of(c.for_update_ts_constraints@, j) })); // [PL-5]
     }
     assert(muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@) =~= pp_muts(c));
 }

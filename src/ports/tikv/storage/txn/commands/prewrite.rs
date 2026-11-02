@@ -581,11 +581,27 @@ verus! {
 pub open spec fn matches_p(c: PrewritePessimistic, pw: Prewriter<Pessimistic>) -> bool {
     &&& pw.kind == (Pessimistic { for_update_ts: c.for_update_ts })
     &&& pw.mutations@.len() == c.mutations@.len()
+    // [PL-5] a mutation's expected `for_update_ts` is the last constraint naming its index (fair locking's)
     &&& forall|j: int| 0 <= j < c.mutations@.len() ==> #[trigger] pw.mutations@[j] == (PessimisticMutation {
-            mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: None })
+            mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: expected_of(c.for_update_ts_constraints@, j) })
     &&& pw.start_ts == c.start_ts && pw.txn_size == c.txn_size && pw.primary == c.primary && pw.try_one_pc == c.try_one_pc
     &&& pw.secondary_keys == c.secondary_keys && pw.lock_ttl == c.lock_ttl && pw.min_commit_ts == c.min_commit_ts
     &&& pw.max_commit_ts == c.max_commit_ts && pw.assertion_level == c.assertion_level && pw.ctx == c.ctx
+}
+
+/// [PL-5] The expected `for_update_ts` the constraints give mutation `j`: the last constraint naming `j` (the loop of
+/// `into_prewriter` overwrites), none if no constraint names it.
+pub open spec fn expected_of(cs: Seq<PrewriteRequestForUpdateTsConstraint>, j: int) -> Option<TimeStamp>
+    decreases cs.len(),
+{
+    if cs.len() == 0 { None }
+    else if cs.last().index as int == j { Some(TimeStamp(cs.last().expected_for_update_ts)) }
+    else { expected_of(cs.drop_last(), j) }
+}
+
+/// [PL-5] Every constraint names a mutation of the request (TiDB's: the indices of the keys it locked with conflict).
+pub open spec fn constraints_in_range(c: PrewritePessimistic) -> bool {
+    forall|i: int| 0 <= i < c.for_update_ts_constraints@.len() ==> (#[trigger] c.for_update_ts_constraints@[i]).index < c.mutations@.len()
 }
 
 impl PrewritePessimistic {
@@ -594,7 +610,7 @@ impl PrewritePessimistic {
     // original
     #[verifier::external_body]
     fn into_prewriter(self) -> (r: Result<Prewriter<Pessimistic>>)
-        ensures self.for_update_ts_constraints@.len() == 0 ==> r is Ok && matches_p(self, r.unwrap()),
+        ensures constraints_in_range(self) ==> r is Ok && matches_p(self, r.unwrap()), // [PL-5] (was: no constraint)
     {
         let mut mutations: Vec<PessimisticMutation> =
             self.mutations.into_iter().map(Into::into).collect();
@@ -629,10 +645,10 @@ impl PrewritePessimistic {
 }
 
 impl<S: Snapshot, L: LockManager> WriteCommand<S, L> for PrewritePessimistic {
-    /// [T4c-H3g] The gate: no `for_update_ts` constraint (the first cut), and the prewriter's gate of the prewriter the
-    /// request becomes (a pessimistic transaction's two-phase request: `kind_ok`).
+    /// [T4c-H3g] The gate: [PL-5] the `for_update_ts` constraints name the request's mutations (was: none), and the
+    /// prewriter's gate of the prewriter the request becomes (a pessimistic transaction's two-phase request: `kind_ok`).
     open spec fn gate(&self, snapshot: S, ctx: ContextFacts) -> bool {
-        &&& self.for_update_ts_constraints@.len() == 0
+        &&& constraints_in_range(*self)
         &&& forall|pw: Prewriter<Pessimistic>| #[trigger] matches_p(*self, pw) ==> prewriter_gate(pw, snapshot.mvcc_view(), ctx)
     }
 

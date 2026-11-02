@@ -53,8 +53,7 @@ pub trait ExCommandExt: std::fmt::Display {
     type ExternalTraitSpecificationFor: crate::ports::tikv::storage::txn::commands::CommandExt;
 }
 
-#[verifier::external_type_specification]
-#[verifier::external_body]
+#[verifier::external_type_specification] // [PL-5] transparent: the prewrite reads its two fields (index, expected `for_update_ts`)
 pub struct ExPrewriteRequestForUpdateTsConstraint(crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestForUpdateTsConstraint);
 
 // ---- std functions vstd does not specify (used on dead paths of the slice; the specs say only what is safe) ----

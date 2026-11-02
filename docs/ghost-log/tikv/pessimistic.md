@@ -306,7 +306,10 @@ The request is pessimistic iff its `for_update_ts != 0`.
   `for_update_ts` is `PessimisticLockNotFound{NonLockKeyConflict}`, `:594-631`).
 - `DoConstraintCheck`: a record above the start is `WriteConflict{LazyUniquenessCheck}`.
 - `for_update_ts_constraints`: the lock's `for_update_ts` must equal the expected one (`:477`; the request's doc says
-  "not greater than").
+  "not greater than"). [PL-5, 2026-11-02] Admitted: the request's constraints name its mutations (`constraints_in_range`,
+  the request shape TiDB sends); each mutation's expected value is the last constraint naming it (`expected_of`, the
+  conversion's trusted contract, `into_prewriter`); the check itself (`check_lock`) was verified already and refuses
+  with an ordinary error, which the chain takes as a stutter.
 - Conversion: the pessimistic lock overwritten by the prewrite lock, `for_update_ts := max(request, lock)`
   (`:650-770`). One-phase: the pending tuple's third field marks a converted pessimistic lock, which
   `handle_1pc_locks` deletes. Async: `min_commit_ts = max(max_ts, start, request for_update_ts) + 1` (`:662-667`).

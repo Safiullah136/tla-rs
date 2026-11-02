@@ -192,8 +192,8 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::ResolveLock(c) => resolve_gate(c.key_locks@, c.txn_status@, v),
         // [T2-4g] the prewrite's gate, with the write context's facts the hosts use (`ExtraOp::Noop`; the gate reads nothing else of them)
         Command::Prewrite(c) => prewriter_gate(c.spec_prewriter(arbitrary()), v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }),
-        // [T4c-H3k] the pessimistic prewrite's: no constraint, the gate of the prewriter it becomes
-        Command::PrewritePessimistic(c) => c.for_update_ts_constraints@.len() == 0
+        // [T4c-H3k] the pessimistic prewrite's: [PL-5] the constraints name its mutations, the gate of the prewriter it becomes
+        Command::PrewritePessimistic(c) => crate::ports::tikv::storage::txn::commands::prewrite::constraints_in_range(c)
             && (forall|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
                 prewriter_gate(pw, v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false })),
         _ => false,
