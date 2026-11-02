@@ -234,3 +234,12 @@ its third run. The first two failed in `test_phase_38_10_4_a_shadow_compare_cli_
 integration tests: two tests build the DPOR checker at once and race on its `target/debug/deps` (missing `.rmeta` /
 `.rlib`), the known race of O10-11. The branch changes no transpiler file. The rolling job's verification is the
 whole-crate run above, run directly rather than through the job.
+
+**Merged into `main` (2026-11-02, `d1ea1b26`).** The merge of `openraft-fix` with `main` (`85e43c46`, then main's
+raft-rs fixes) needed two rlimits at the default limit's edge: `lemma_lotl_same_leader` (RaftOR's log induction,
+rlimit 120: main's F9 spec change met K54's widened restart) and `lemma_append_coupled` (rlimit 30: F-O2's wider
+`wf`), `29202445`. Gate at `d1ea1b26` (`scripts/ci_local.sh`, `VERUS_ROLLING=verus-1018`, jobs run one at a time):
+rolling 8,655 verified, 0 errors, no trigger notes, the raft-rs and kad audit surfaces match their indexes;
+format, lint and drift pass; test: every test passes except the two transpiler shadow-compare tests, which build
+the DPOR checker at once and race on its `target` (rustc SIGBUS); run on one thread they pass. The branch changes
+no transpiler file.
