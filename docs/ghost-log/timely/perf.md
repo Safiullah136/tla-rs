@@ -1,0 +1,162 @@
+# Timely: performance of the verified progress core against the original
+
+The question: does running timely on the verified port cost performance? The port changes no logic
+(`port-audit.md` §2), but its rewrites (iterator chains as index loops, the shim containers, `SmallVec` as an
+inline-or-heap enum, T10/T34) and its contracts' shape can cost time. The ghost code is erased by the compiler.
+This file is the plan, the method and the results of the measurement made on 2026-11-02, after the D5 runs of
+2026-10-08/09 (`port-audit.md` §6.4), which were taken on a shared machine.
+
+## 1. The two builds
+
+- **Original:** timely at the pin of `third_party/timely.lock` (`9efd0107`, v0.31.0 + 6).
+- **Fork:** the same tree with its `progress` and `order` modules replaced by the port
+  (`scripts/bench/timely/fork/make_fork.sh`, `port-audit.md` §6.4): every progress-tracking path of every
+  operator runs the verified code (the tracker, the subgraph's scheduling step, the change batches, the
+  antichains, the progress channel). Everything else is timely's own: the worker, communication, scheduling and
+  the operator library. The D6 copy of `dataflow/` (the counters and capabilities) is not part of the fork.
+  Since R2 the instance uses the common ghost-log library (`protocol::ghost_log_*`); `make_fork.sh` mounts it
+  (2026-11-02; the fork had stopped building).
+
+Both are release builds of timely's examples with the same toolchain (`fork/env.sh`: rustc 1.98.1) and the same
+profile. The port is measured at `timely-iomatch` `c4b62388` (R9 and R10 add ghost code only, and one
+`clone_of`).
+
+**Same behaviour first (2026-11-02, this machine):** timely's test suite (`cargo test -p timely --tests`, debug,
+as timely's CI runs it) passes on both, the same 32 tests: 11 unit tests, 3 `barrier`, 1 `gh_523`, 12
+`shape_scaling` (six through a `region`, up to 100,000 inputs), 5 `stamps`. `fork/examples.sh`: 54 of 54 runs
+of 16 examples with 1, 2 and 4 workers give the same output (timings removed) and the same exit status (the
+three latency examples by status only).
+
+## 2. Workloads: three groups, each answering one question
+
+| Group | Question | Benchmarks | Varied |
+|---|---|---|---|
+| 1. Data-bound | Does an ordinary timely program run as fast on the verified core? Its time is in the data path, which the port does not touch | `exchange 1000000 200`, `pagerank 50000 500000`, `bfs 10000000 100000000`, `hashjoin 100000 4000000 10000`, `unionfind 1000000 10000000 100000` (D5's arguments, `bfs` ×10 and `hashjoin` ×4 so that 16 workers do not run for only 50 ms) | workers 1, 2, 4, 8, 16 |
+| 2. Progress-bound | What does the verified core cost where it is all there is? The upper bound, and how it grows with workers and with the dataflow's size | `barrier 1000000` (a loop that only tracks progress); `event_driven D L` (D dataflows, each a chain of L operators inside a `region`, a nested scope; one round advances one dataflow) | `barrier`: workers 1–16. `event_driven`: D ∈ {1, 100, 1000} × L ∈ {1, 10, 100}, workers 1 and 4, and D=100, L=10 with a record per round |
+| 3. Latency | Is the latency, the tail especially, higher under load, and is the highest sustainable rate lower? | `openloop RATE 5`: records at an offered rate into a dataflow that drops them; the latency of a record is the time until the probe's frontier passes it, i.e. progress tracking end to end | offered rate 1M, 4M, 16M, 64M, 128M, 256M, 512M, 1G records/s × workers 1, 4, 16 |
+
+A fourth group (several processes over TCP, several machines) is planned, not run.
+
+## 3. What is measured
+
+Per run (`scripts/bench/timely/perf/run_bench.py`): the wall time; the CPU time (user + system) and the peak RSS
+of the child (`wait4`); the load average before the run. Per example: `event_driven`'s rounds per second over a
+window (from its own "round R complete" lines, every 1,000 rounds, after 2 s of an 8 s run) and the time to
+build its D dataflows; `openloop`'s latency distribution, which worker 0 prints (p50, p99, p99.9). An `openloop`
+run that does not finish within 3 × its duration + 10 s is recorded as overloaded.
+
+## 4. Method
+
+The two builds of one configuration run back to back, in alternating order from one repetition to the next;
+every run is pinned with `taskset` to CPUs 0–15 (one hardware thread per physical core). Repetitions: 10 for
+groups 1 and `barrier`, 5 for `event_driven` and `openloop`. `scripts/bench/timely/perf/summarize.py` puts every
+measure as a time (wall time, time per round, latency) and gives per configuration the median of each build and
+the slowdown fork / original, paired by repetition, with a bootstrap 95% interval of the median slowdown. Above 1
+the fork is slower; a difference counts only when its interval excludes 1.
+
+Code layout moves wall times with no change in the work done (D5: `exchange` with one worker 0.74 s against
+1.04 s, with the same instruction count, and 0.85 against 0.97 s when both builds align loops to 64 bytes).
+Both builds are compiled the default way, as a user would; a difference that matters is checked against
+instruction counts before it is read as the port's.
+
+Machine: one AWS c7i.8xlarge (Intel Xeon Platinum 8488C, 16 cores, 32 threads, one NUMA node, Ubuntu 24.04),
+us-east-2a, on demand, nothing else running (2026-11-02). The binaries are built here (glibc 2.39) and run there
+unchanged.
+
+## 5. Running it
+
+1. `make_fork.sh OUT/fork`; a copy of `third_party/timely` as `OUT/orig/timely`; in both,
+   `source fork/env.sh; cargo build --release --examples`.
+2. `perf/package.sh OUT/orig/timely OUT/fork/timely tperf.tgz`: the 16 binaries, the scripts, the two commits.
+3. On the machine: unpack, `./machine.sh > machine.txt`, then
+   `scripts/run_bench.py --orig orig --fork fork --out runs.csv --cpus 0-15 --groups 1,2,3` and
+   `scripts/summarize.py runs.csv --md results.md --curves curves.csv`.
+4. Instruction counts and profile (§6.1, §6.2), on the machine with `kernel.perf_event_paranoid=1`:
+   `taskset -c 0-15 perf stat -x, -e instructions:u,cycles:u BUILD/EXAMPLE ARGS -w W`, 3 repetitions per build; and
+   `taskset -c 0 perf record -e instructions:u BUILD/barrier 1000000 -w 1`, then
+   `perf report --no-children --sort symbol`.
+
+## 6. Results (AWS, 2026-11-02)
+
+The builds: the original at the pin and the fork of `timely-iomatch` `c4b62388`, packaged at `timely-perf`
+`b3f6aee8`. One c7i.8xlarge in us-east-2a (§4), 20:50 to 22:05 UTC, 1,040 runs, nothing else on the machine (the
+load average before a run, up to 15.9, is the previous run's 16 workers). Data, the full per-configuration tables
+(`results.md`), the latency curves (`curves.csv`), the instruction counts and the profiles:
+`perf-results/2026-11-02/`. Every entry below is fork / original, the median of the paired ratios, with the bootstrap
+95% interval; "equal" means the interval contains 1.
+
+### 6.1 Group 1: data-bound programs
+
+| example | 1 worker | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| `exchange` | 0.81 [0.80, 0.82] | 0.87 | 0.93 | 0.94 | 0.95 [0.94, 0.98] |
+| `pagerank` | 1.01 (equal) | 1.00 (equal) | 1.00 (equal) | 1.025 [1.017, 1.034] | 1.02 (equal) |
+| `bfs` | 0.975 [0.972, 0.983] | 0.99 (equal) | 0.99 [0.987, 0.994] | 1.01 (equal) | 1.00 (equal) |
+| `hashjoin` | 1.00 (equal) | 0.97 (equal) | 0.982 [0.963, 0.999] | 1.00 (equal) | 1.02 (equal) |
+| `unionfind` | 0.96 [0.95, 0.99] | 0.97 | 0.98 | 0.98 | 1.00 (equal) |
+
+A ratio given without an interval excludes 1. Wall times of the original: 0.27 s (`hashjoin`, 16 workers) to 4.6 s
+(`hashjoin`, 1 worker). CPU time follows the wall time (the same ratios within 0.01); peak RSS is equal (0.994 to
+1.004).
+
+Instruction counts (`perf stat`, user space, 3 repetitions, `insn.csv`): `exchange` with 1 worker runs the same
+instructions in both builds (0.997) in 0.81 of the cycles, the code-layout effect D5 saw on the same example; with
+16 workers 1.034 of the instructions in 0.95 of the cycles. `pagerank` with 8 workers (the one slower cell, 2.5%):
+1.006 of the instructions, 1.008 of the cycles. `bfs` and `unionfind` with 1 worker: 1.000 and 1.002 of the
+instructions. So the faster cells are layout, not less work, and the work is the same within 1% except for
+`exchange` at 16 workers.
+
+### 6.2 Group 2: progress tracking alone
+
+`barrier 1000000`, wall time: 1.24 [1.238, 1.243] with 1 worker, 1.17 with 2, 1.12 with 4, 1.11 with 8, 1.07
+[1.057, 1.072] with 16 (original: 0.89 s to 14.8 s). The fork executes 1.196 of the original's instructions with 1
+worker and 1.093 with 16, in 1.244 and 1.126 of the cycles: the gap is work, not layout.
+
+`event_driven D L`, time per round:
+
+| dataflows × length | 1 worker | 4 workers |
+|---|---|---|
+| 1 × 1, 1 × 10, 1 × 100 | 1.20 to 1.21 | 1.12 to 1.14 |
+| 100 × 1, 100 × 10, 100 × 100 | 1.16 to 1.19 | 1.08 to 1.10 |
+| 1000 × 1, 1000 × 10, 1000 × 100 | 1.09 to 1.25 | 1.08 to 1.10 |
+| 100 × 10, a record per round | 1.04 [1.02, 1.08] | 1.20 [1.09, 1.32] |
+
+Every cell's interval excludes 1. A round takes 1.3 µs (one dataflow, 1 worker) to 11 µs (1,000 dataflows of
+length 100, 4 workers) in the original. The time to build the dataflows is within 6% (0.94 to 1.06 where the
+build takes over 1 ms).
+
+Where the extra instructions go (`barrier`, 1 worker, `perf record` on `instructions:u`, top 30 symbols,
+`barrier-profile-*.txt`): the largest difference is the `SmallVec` shim (T10/T34): its `push`, `retain_ext` and
+`extend` take 2.2 G instructions of the fork's 13.5 G, against 0.2 G for the `smallvec` crate's `extend` in the
+original's 11.3 G (the crate's `push` is inlined into its callers there); `realloc` (0.25 G) and the shim's
+`sort_unstable_dedup` (0.2 G) appear only in the fork. The tracker's own functions (`propagate_all`, the heap, the
+`ChangeBatch` compaction, the antichains) are within ±1.2 G of the original and not uniformly higher, so inlining
+moved work between them. This locates the gap; it does not prove its cause (the check would be the fork with the
+`smallvec` crate in place of the shim).
+
+### 6.3 Group 3: latency under offered load
+
+`openloop`, p50 / p99 (fork / original) at the offered rates where neither build is overloaded:
+
+| workers | p50 original | p50 | p99 original | p99 | rates |
+|---:|---:|---|---:|---|---|
+| 1 | 4.1 to 7.7 µs | 1.12 to 1.20 | 8.7 to 17 µs | 1.17 to 1.24 | 1M to 128M records/s |
+| 4 | 13 to 20 µs | 1.26 to 1.54 | 24 to 32 µs | 1.21 to 1.39 | 1M to 256M |
+| 16 | 35 to 49 µs | 1.45 to 1.59 | 51 to 70 µs | 1.47 to 1.63 | 1M to 1G |
+
+Every interval excludes 1 except at 16 workers and 256M, where one original run took 3.4 ms (p50 1.45, interval
+[0.02, 1.55]). p99.9 follows p99. The highest sustainable rate is the same for both: with 1 worker both are
+overloaded from 256M records/s (5 of 5 runs from 512M; at 256M 3 of 5 original runs and 1 of 5 fork runs), with 4
+workers both reach 1G but jump to about 300 µs from 512M (there the fork is not slower: 0.84 [0.68, 0.90] and 1.00),
+with 16 workers neither saturates up to 1G.
+
+### 6.4 Reading
+
+A timely program whose time is in its data (group 1) runs as fast on the verified core: no cell is more than 2.5%
+slower, with the same instructions within 1% (3.4% for `exchange` with 16 workers), and faster where code layout
+favours the fork. Where progress tracking is all there is (group 2), the fork is 7 to 24% slower, more with one
+worker than with 16, and the gap is extra instructions, most visibly in the `SmallVec` shim. Latency, which is
+progress tracking end to end (group 3), is 1.12 to 1.24 times the original's with 1 worker and grows with the
+workers, to 1.45 to 1.63 with 16, which the instruction counts of group 2 (1.09 with 16 workers) do not account for
+alone; the highest sustainable rate is unchanged. Not investigated yet: why the latency gap grows with the workers,
+and whether the `SmallVec` shim is the cause of group 2's.
