@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-11-01 (T-4, T-5, T-6 added; T-3's second variant witnessed). On `main` since 2026-11-01 (merged from
+Status as of 2026-11-02 (T-7 added, contract-exposed, witnessed; 2026-11-01: T-4, T-5, T-6 added; T-3's second variant witnessed). On `main` since 2026-11-01 (merged from
 branch `tikv-fix`): T-4 fixed and T-3 fixed in part (the acquire's check and the commit's reply), both verified and
 tested against TiKV v8.5.8 and master (`fixes.md`). T-1, T-2, T-5 and T-6 have no fix in the port. Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
@@ -366,3 +366,23 @@ inaccurate comment in `handle_1pc_locks` (`reports/upstream-drafts/tikv/05-…`)
 transaction's unprotected rollback record the same way (the decision is a maximum of minima, not a TSO ticket; a protected
 record there is marked on the lock and survives as the commit's flag, which the port now proves). The port keeps it as the
 residual premise of the commit arms (`commit_overlap_ok`, host-contract.md §3.w); not witnessed, not separately counted.
+
+## Finding T-7 — shared-lock waiters woken together are re-locked exclusively in one resumed command: each is told it holds the key, only the last one's lock remains, and it is exclusive (contract-exposed; witnessed; outside the gate; not searched upstream)
+
+| | |
+|---|---|
+| status | **witnessed** on v8.5.8, 2026-11-02 (`scripts/exp/sl1-shared-wakeup/`, `results/2026-11-02-v8.5.8/`, three runs of each mode), with a client that sends the requests directly. Found at PL-6: the verified resumed acquire needs its items' keys distinct (`res_gate`; items on one key would each lock it at the same snapshot), the port states that as a host contract on the lock-wait queues (host-contract.md §3), and the queues' code does not keep it for shared-lock waiters — a contract-exposed finding (the premise checked against unverified code), not a verification finding. Outside the gate (shared locks are excluded). Not reported upstream (the user decides); upstream not searched yet |
+| effect | two transactions waiting for a shared lock on a key are both answered with success when the blocking lock is released; the key then holds one lock, the last woken transaction's, and it is **exclusive**. The other transaction holds nothing: its pessimistic prewrite of the key fails (`PessimisticLockNotFound`, `LockTsMismatch`), and the protection a shared lock gives (no writer while it is held) is gone once the other transaction finishes; the exclusive lock blocks later shared requests |
+| where | `src/storage/lock_manager/lock_waiting_queue.rs` (`pop_for_waking_up_impl`: after the first entry, every following entry with `is_shared_lock` is popped too); `src/storage/txn/scheduler.rs:2130` (`is_shared_lock` is the waiter's own request's flag, though the field's comment says the blocking lock's), `:1130-1200` (`on_release_locks`: the resumable entries go into one `AcquirePessimisticLockResumed`); `src/storage/txn/commands/acquire_pessimistic_lock_resumed.rs` (each item acquired with `is_shared_lock_req = false` on the same snapshot); `src/storage/txn/commands/mod.rs:216-231` (a shared lock request in force-lock mode is accepted) |
+| trigger | two or more shared pessimistic lock requests on one key in force-lock wake-up mode (`WakeUpModeForceLock`, fair locking), waiting behind an exclusive lock, woken by its release within their wait timeout |
+
+**The witness.** H locks `k` exclusively; A and B request shared locks on `k` in force-lock mode and wait; H rolls back.
+A and B are answered with success at the same instant; `k` holds B's exclusive pessimistic lock; A's pessimistic prewrite
+fails. The controls: with exclusive requests one waiter is woken (the other answered `KeyIsLocked` naming the new holder
+at its timeout); with shared requests in the normal wake-up mode both are answered `WriteConflict` and nothing is locked.
+
+**Classification.** A locking defect in TiKV's shared-lock feature (newer; the code carries `TODO(slock)` notes, e.g. the
+resumed command's `NotInShrinkMode` arm). Not shown: that stock TiDB or client-go sends shared pessimistic locks in
+force-lock mode. The fix is local: the resumed command could keep the item's shared flag (acquire as shared), or the
+queue could hand out shared waiters to the legacy path only.
+

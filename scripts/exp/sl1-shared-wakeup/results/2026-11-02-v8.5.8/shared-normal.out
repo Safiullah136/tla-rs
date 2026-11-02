@@ -1,0 +1,36 @@
+== run 1
+H exclusive lock (start 470196982382329858): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196982382329858 for_update_ts=0
+A (start 470196982382329859) and B (start 470196982382329860) sent at +0ms and +200ms: op=SharedPessimisticLock wake_up_mode=WakeUpModeNormal
+H's release sent at +401ms
+H releases (pessimistic rollback): errors=[]
+A answered at +402ms (after the release); B answered at +402ms (after the release)
+A (start 470196982382329859): region_error=<nil> errors=[retryable:"Error(Txn(Error(Mvcc(Error(WriteConflict { start_ts: TimeStamp(470196982382329859), conflict_start_ts: TimeStamp(470196982382329858), conflict_commit_ts: TimeStamp(0), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 51, 48, 49, 49, 54, 55, 49, 50, 56, 56, 45, 107], primary: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 51, 48, 49, 49, 54, 55, 49, 50, 56, 56, 45, 107], reason: PessimisticRetry })))))" conflict:<start_ts:470196982382329859 conflict_ts:470196982382329858 key:"sl1-1793659143011671288-k" primary:"sl1-1793659143011671288-k" reason:PessimisticRetry > ] results=[]
+B (start 470196982382329860): region_error=<nil> errors=[retryable:"Error(Txn(Error(Mvcc(Error(WriteConflict { start_ts: TimeStamp(470196982382329860), conflict_start_ts: TimeStamp(470196982382329858), conflict_commit_ts: TimeStamp(0), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 51, 48, 49, 49, 54, 55, 49, 50, 56, 56, 45, 107], primary: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 51, 48, 49, 49, 54, 55, 49, 50, 56, 56, 45, 107], reason: PessimisticRetry })))))" conflict:<start_ts:470196982382329860 conflict_ts:470196982382329858 key:"sl1-1793659143011671288-k" primary:"sl1-1793659143011671288-k" reason:PessimisticRetry > ] results=[]
+after the wake-up: k has no lock (error="")
+A's pessimistic prewrite of k: region_error=<nil> errors=[]
+after A's prewrite: k lock type=Put start_ts=470196982382329859 for_update_ts=0
+== run 2
+H exclusive lock (start 470196982972153858): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196982972153858 for_update_ts=0
+A (start 470196982972153860) and B (start 470196982972153861) sent at +0ms and +200ms: op=SharedPessimisticLock wake_up_mode=WakeUpModeNormal
+H's release sent at +400ms
+H releases (pessimistic rollback): errors=[]
+A answered at +402ms (after the release); B answered at +401ms (after the release)
+A (start 470196982972153860): region_error=<nil> errors=[retryable:"Error(Txn(Error(Mvcc(Error(WriteConflict { start_ts: TimeStamp(470196982972153860), conflict_start_ts: TimeStamp(470196982972153858), conflict_commit_ts: TimeStamp(0), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 53, 50, 53, 51, 51, 48, 56, 57, 50, 57, 45, 107], primary: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 53, 50, 53, 51, 51, 48, 56, 57, 50, 57, 45, 107], reason: PessimisticRetry })))))" conflict:<start_ts:470196982972153860 conflict_ts:470196982972153858 key:"sl1-1793659145253308929-k" primary:"sl1-1793659145253308929-k" reason:PessimisticRetry > ] results=[]
+B (start 470196982972153861): region_error=<nil> errors=[retryable:"Error(Txn(Error(Mvcc(Error(WriteConflict { start_ts: TimeStamp(470196982972153861), conflict_start_ts: TimeStamp(470196982972153858), conflict_commit_ts: TimeStamp(0), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 53, 50, 53, 51, 51, 48, 56, 57, 50, 57, 45, 107], primary: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 53, 50, 53, 51, 51, 48, 56, 57, 50, 57, 45, 107], reason: PessimisticRetry })))))" conflict:<start_ts:470196982972153861 conflict_ts:470196982972153858 key:"sl1-1793659145253308929-k" primary:"sl1-1793659145253308929-k" reason:PessimisticRetry > ] results=[]
+after the wake-up: k has no lock (error="")
+A's pessimistic prewrite of k: region_error=<nil> errors=[]
+after A's prewrite: k lock type=Put start_ts=470196982972153860 for_update_ts=0
+== run 3
+H exclusive lock (start 470196983548870658): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196983548870658 for_update_ts=0
+A (start 470196983562240001) and B (start 470196983562240002) sent at +0ms and +200ms: op=SharedPessimisticLock wake_up_mode=WakeUpModeNormal
+H's release sent at +400ms
+H releases (pessimistic rollback): errors=[]
+A answered at +402ms (after the release); B answered at +402ms (after the release)
+A (start 470196983562240001): region_error=<nil> errors=[retryable:"Error(Txn(Error(Mvcc(Error(WriteConflict { start_ts: TimeStamp(470196983562240001), conflict_start_ts: TimeStamp(470196983548870658), conflict_commit_ts: TimeStamp(0), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 55, 52, 57, 53, 50, 52, 57, 57, 48, 52, 45, 107], primary: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 55, 52, 57, 53, 50, 52, 57, 57, 48, 52, 45, 107], reason: PessimisticRetry })))))" conflict:<start_ts:470196983562240001 conflict_ts:470196983548870658 key:"sl1-1793659147495249904-k" primary:"sl1-1793659147495249904-k" reason:PessimisticRetry > ] results=[]
+B (start 470196983562240002): region_error=<nil> errors=[retryable:"Error(Txn(Error(Mvcc(Error(WriteConflict { start_ts: TimeStamp(470196983562240002), conflict_start_ts: TimeStamp(470196983548870658), conflict_commit_ts: TimeStamp(0), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 55, 52, 57, 53, 50, 52, 57, 57, 48, 52, 45, 107], primary: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 55, 52, 57, 53, 50, 52, 57, 57, 48, 52, 45, 107], reason: PessimisticRetry })))))" conflict:<start_ts:470196983562240002 conflict_ts:470196983548870658 key:"sl1-1793659147495249904-k" primary:"sl1-1793659147495249904-k" reason:PessimisticRetry > ] results=[]
+after the wake-up: k has no lock (error="")
+A's pessimistic prewrite of k: region_error=<nil> errors=[]
+after A's prewrite: k lock type=Put start_ts=470196983562240001 for_update_ts=0
