@@ -63,6 +63,16 @@ alternating order, pinned with `taskset`; per configuration the median of each b
 ratio paired by repetition, with a bootstrap 95% interval of the median ratio. A difference counts only when its
 interval excludes 1. Timed figures on one dedicated AWS machine; instruction counts here (deterministic).
 
+**Machine** (2026-11-02): one AWS c7i.8xlarge in us-east-2a (us-east-1's vCPU quota was taken by openraft's W4;
+the same instance type and CPU as openraft's W1-W3): Intel Xeon Platinum 8488C, 16 cores, 32 threads, Ubuntu
+24.04, kernel 7.0.0-1014-aws, nothing else running. The binaries are built here (`build.sh` at `81107ddb`, glibc
+2.39) and copied. S1 and S2 are pinned to CPU 2; S3's two threads (smoltcp, and Linux's side through `std::net`)
+to CPUs 2 and 3, two physical cores. The TAP as upstream's README sets it: `tap0`, Linux at 192.168.69.100/24,
+smoltcp at 192.168.69.1. 10 repetitions per configuration; the grids run one after the other, S1, S2, S3.
+
+Pilot on that machine (3 s windows, not a result): `reader` 5.1 / 5.0 Gb/s (original / fork), `writer` 7.6 /
+7.7 Gb/s, with 64 KiB buffers (upstream's README: 3.7 and 7.9 Gb/s on a laptop); MTU 9000 and netem work.
+
 ## 4. Fidelity before measuring
 
 The fork changed since N6 (N10's shared library, A18, the fixes). Before measuring: the fork builds; smoltcp's
