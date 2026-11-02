@@ -2129,6 +2129,10 @@ where
                 self.temp_active.push(Reverse(child_index));
             }
         }
+        // [port, T6, perf 2026-11-02] the emptied buffer goes back, as `drain(..)` keeps its capacity
+        // (without this every call allocated, grew and freed it: perf.md §6.5)
+        maybe_shutdown.clear();
+        core::mem::swap(&mut self.maybe_shutdown, &mut maybe_shutdown);
 
         // Extract child zero frontier changes and report as internal capability changes.
         // [port, D2, T3] the iterator chain (`drain().map(..).filter_through(..).for_each(..)`) as a loop

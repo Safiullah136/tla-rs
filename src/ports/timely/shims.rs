@@ -963,6 +963,7 @@ pub mod smallvec {
     impl<'a, A: Array> Iterator for Drain<'a, A> {
         type Item = A::Item;
         #[verifier::external_body]
+        #[inline]
         fn next(&mut self) -> (ret: Option<A::Item>) {
             self.inner.next()
         }
@@ -990,6 +991,7 @@ pub mod smallvec {
     impl<A: Array> Iterator for IntoIter<A> {
         type Item = A::Item;
         #[verifier::external_body]
+        #[inline]
         fn next(&mut self) -> (ret: Option<A::Item>) {
             self.inner.next()
         }
@@ -1047,8 +1049,11 @@ pub mod smallvec {
             }
         }
 
-        /// Appends `x`: inline while there are at most two elements.
-        #[inline]
+        /// Appends `x`: inline while there are at most two elements. [perf 2026-11-02] The heap,
+        /// empty and one-element cases are inlined at the caller; the spill of two inline elements
+        /// to the heap (an allocation) is out of line (`spill`), so that the common cases cost a
+        /// few instructions and no call (perf.md §6.6).
+        #[inline(always)]
         pub fn push(&mut self, x: A::Item)
             ensures self@ == old(self)@.push(x),
         {
@@ -1057,27 +1062,37 @@ pub mod smallvec {
             // smallvec's growth: capacity four)
             if let Repr::Heap(v) = &mut self.repr { v.push(x); return; }
             if let Repr::Empty = &self.repr { self.repr = Repr::One(x); return; }
-            let mut r = Repr::Empty;
-            core::mem::swap(&mut self.repr, &mut r);
-            self.repr = match r {
-                Repr::Empty => Repr::One(x),
-                Repr::One(a) => {
+            if let Repr::One(_) = &self.repr {
+                let mut r = Repr::Empty;
+                core::mem::swap(&mut self.repr, &mut r);
+                if let Repr::One(a) = r {
                     let arr = [a, x];
                     proof { assert(arr@ =~= seq![a].push(x)); }
-                    Repr::Two(arr)
+                    self.repr = Repr::Two(arr);
                 }
-                Repr::Two(arr) => {
-                    let ghost a0 = arr@;
-                    let (a, b) = split2(arr);
-                    let mut v = Vec::with_capacity(4);
-                    v.push(a);
-                    v.push(b);
-                    v.push(x);
-                    proof { assert(v@ =~= a0.push(x)); }
-                    Repr::Heap(v)
-                }
-                Repr::Heap(mut v) => { v.push(x); Repr::Heap(v) }
-            };
+                return;
+            }
+            self.spill(x);
+        }
+
+        /// [perf 2026-11-02] Two inline elements and `x` move to the heap, at capacity four.
+        #[inline(never)]
+        fn spill(&mut self, x: A::Item)
+            requires old(self).repr is Two,
+            ensures self@ == old(self)@.push(x),
+        {
+            let mut r = Repr::Empty;
+            core::mem::swap(&mut self.repr, &mut r);
+            if let Repr::Two(arr) = r {
+                let ghost a0 = arr@;
+                let (a, b) = split2(arr);
+                let mut v = Vec::with_capacity(4);
+                v.push(a);
+                v.push(b);
+                v.push(x);
+                proof { assert(v@ =~= a0.push(x)); }
+                self.repr = Repr::Heap(v);
+            }
         }
 
         /// Empties the vector (a heap buffer keeps its capacity).
@@ -1449,6 +1464,7 @@ pub mod smallvec {
     }
 
     impl<'a, T> DrainInner<'a, T> {
+        #[inline]
         fn next(&mut self) -> Option<T> {
             match self {
                 DrainInner::Inline(a, b) => if a.is_some() { a.take() } else { b.take() },
@@ -1463,6 +1479,7 @@ pub mod smallvec {
     }
 
     impl<T> IntoIterInner<T> {
+        #[inline]
         fn next(&mut self) -> Option<T> {
             match self {
                 IntoIterInner::Inline(a, b) => if a.is_some() { a.take() } else { b.take() },
@@ -1482,20 +1499,27 @@ pub mod smallvec {
         }
 
         fn retain_ext<F: FnMut(&A::Item) -> bool>(&mut self, mut f: F) {
-            if let Repr::Heap(v) = &mut self.repr { v.retain(|x| f(x)); return; }
-            match std::mem::replace(&mut self.repr, Repr::Empty) {
-                Repr::Empty => {}
-                Repr::One(a) => { if f(&a) { self.repr = Repr::One(a); } }
-                Repr::Two([a, b]) => {
-                    self.repr = match (f(&a), f(&b)) {
-                        (true, true) => Repr::Two([a, b]),
-                        (true, false) => Repr::One(a),
-                        (false, true) => Repr::One(b),
-                        (false, false) => Repr::Empty,
-                    };
+            // [perf 2026-11-02] the predicate is asked once per element, in order, by reference;
+            // the inline representation is rebuilt only when an element goes (perf.md §6.6)
+            let (k0, k1) = match &mut self.repr {
+                Repr::Heap(v) => { v.retain(|x| f(x)); return; }
+                Repr::Empty => return,
+                Repr::One(a) => { if f(a) { return; } (false, false) }
+                Repr::Two(arr) => {
+                    let k0 = f(&arr[0]);
+                    let k1 = f(&arr[1]);
+                    if k0 && k1 { return; }
+                    (k0, k1)
                 }
-                Repr::Heap(mut v) => { v.retain(|x| f(x)); self.repr = Repr::Heap(v); }
-            }
+            };
+            self.repr = match std::mem::replace(&mut self.repr, Repr::Empty) {
+                Repr::Two([a, b]) => match (k0, k1) {
+                    (true, false) => Repr::One(a),
+                    (false, true) => Repr::One(b),
+                    _ => Repr::Empty,
+                },
+                _ => Repr::Empty,
+            };
         }
     }
 

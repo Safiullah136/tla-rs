@@ -196,3 +196,22 @@ p50 as a ratio to the original: 1 worker fork 1.04, sv2 1.00; 4 workers fork 0.9
 ms 1.29, sv 0.91, sv2 0.91. The 16-worker gap goes with the shim; the 1- and 4-worker gaps of §6.3 do not show on this
 machine (and p99 at 16 workers is 7 to 8 ms in every build here: interference). Open: confirming on the AWS machine,
 and a fix of each cost that keeps the proofs.
+
+### 6.6 The fixes (2026-11-02)
+
+Both costs are fixed in the port with the proofs unchanged (`shims` and `subgraph` re-verified at the default
+rlimit: 97 items, 0 errors, no trigger notes):
+- **`maybe_shutdown`:** the emptied buffer is swapped back after the loop (`port-audit.md`, T3 row).
+- **`SmallVec` shim:** `push` inlines the heap, empty and one-element cases at the caller and moves the spill of two
+  inline elements to the heap (the allocation) out of line, into a verified `spill`; `retain_ext` (behind the trusted
+  `retain*`) asks the predicate by reference and rebuilds an inline representation only when an element goes; the
+  iterators' `next` carry `#[inline]` (`port-audit.md`, shims row).
+
+Instructions of `barrier 20000 -w 1` (callgrind): original 226.2 M; fork before 270.5 M (+19.6%); the buffer fixed
+257.2 M (+13.7%); both fixes 243.2 M (+7.5%); for reference, the crate in place of the shim (sv2) 227.9 M (+0.7%).
+So the buffer's cost is gone and about half of the shim's: what is left is the representation's dispatch on every
+access, spread over the callers (`propagate_pointstamps` +4.8 M against sv2, `maintain_bounds` +4.2 M, no longer
+inlined into `update`, `recv` +2.9 M, `propagate_all` +2.5 M). Tried and dropped: `#[inline(always)]` on `len`,
+`is_empty`, `as_slice` and `deref` (no change), `#[inline]` on `maintain_bounds` (244.6 M), an explicit `u8` tag on
+the enum (251.0 M). On the fixed fork timely's test suite passes (the same 32 tests), `fork/examples.sh`
+gives 54 of 54, and the audit surface is unchanged (`audit_surface_check.sh`: timely 468 items, as indexed).
