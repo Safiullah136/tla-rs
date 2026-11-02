@@ -1,0 +1,14 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..e86c871 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -1964,6 +1964,9 @@ impl<'a> Socket<'a> {
+             (State::SynReceived, TcpControl::Rst) if self.listen_endpoint.port != 0 => {
+                 tcp_trace!("received RST");
+                 self.tuple = None;
++                // The aborted attempt's last ACK and window must not carry over to the next SYN.
++                self.remote_last_ack = None;
++                self.remote_last_win = 0;
+                 self.set_state(State::Listen);
+                 return None;
+             }

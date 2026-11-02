@@ -1,0 +1,17 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..31b0391 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -1943,7 +1943,11 @@ impl<'a> Socket<'a> {
+ 
+         // If a FIN is received at the end of the current segment, but
+         // we have a hole in the assembler before the current segment, disregard this FIN.
+-        if control == TcpControl::Fin && window_start < segment_start {
++        // Disregard it also when its text does not fit: the window cuts the segment short, or
++        // out-of-order text past the FIN is buffered.
++        let fin_fits = matches!(self.state, State::Listen | State::SynSent)
++            || (segment_end <= window_end && self.assembler.is_empty());
++        if control == TcpControl::Fin && (window_start < segment_start || !fin_fits) {
+             tcp_trace!(
+                 "ignoring FIN because we don't have full data yet. window_start={} segment_start={}",
+                 window_start,

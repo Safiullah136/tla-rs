@@ -673,3 +673,42 @@ no record. Since A18-2b (`port-audit.md` §5.20) the record is appended before `
 `Err` (ghost code, plus `?` spelled out as a `match`): at every point of a run the log holds the record of
 every segment on the wire, and a record whose packet never left reads as a lost packet. C2 holds at every
 point, not only at call boundaries.
+
+## 11. The external contracts, audited (2026-10-31)
+
+Every contract the proof places on the code outside the verified region, checked against that code on the
+pin `87b463f5` and on upstream `master` `24bda3b4`: the interface (`iface/interface/`), the device
+documentation (`phy/mod.rs`), the `Instant` helpers (`time.rs`), the ring buffer, Cubic, and what the public
+API lets an application do. Four outcomes: **held** (the outside meets it, by its code or its documented
+contract; the row stays trusted and is true), **eliminated** (the contract is gone from the proof),
+**broken** (a legitimate outside does not meet it; a finding of the audit, `findings.md` §5, with a witness), and
+**scope** (a stated limit of the theorems, not a claim about the outside).
+
+| Contract | Where in the proof | Outcome | Why |
+|---|---|---|---|
+| `spec_accepts(ip_repr, repr)` | `process` requires | held | the interface calls `accepts` and then `process` with the same arguments (`iface/interface/tcp.rs`) |
+| `repr_ok`: window scale ≤ 14, payload ≤ 65535 (NG-codec) | `process`, `rst_reply` | held | `Repr::parse` replaces a scale above 14 by 14 (`wire/tcp.rs`); the IP length fields bound the payload |
+| `ctx_ok`: IP MTU and device MTU in 68..65535 | every entry point with a context | held, under the device's documented contract | `DeviceCapabilities::max_transmission_unit` is documented as an IP MTU of at least 576 (IPv4) or 1280 (IPv6) and at most 9216. Nothing checks it, and `DeviceCapabilities::default()` has 0 |
+| `ctx_ok`: the clock reading is in 0..2^62 µs | as above | held with `std`; elimination deferred | `Instant::now()` panics before the Unix epoch (`From<SystemTime>`'s `expect`), so a `std` host never passes a negative reading. Upstream documents negative instants as valid ("a value less than 0 indicates a time before the starting point"), so a host with its own timer may pass one. No theorem needs the lower bound: shifting the spec's time by a constant removes it. Tried (`now_min()` = −2^60, spec time `micros − now_min()`): every function verifies except `dispatch_send`, which then exceeds its rlimit of 120, also in its own solver. Its profile puts the cost in a fuel axiom (196k instantiations) and the `From`/`Into` trait bounds (47k each), not in the clock arithmetic, and unrelated edits of the same size tip it over too. Deferred rather than raising the rlimit |
+| NG-clock: the clock does not go back (`log_now() <= cx.now`) | `process`, `dispatch` | **broken: TCP-17** | `Instant` is documented as monotonic, but `Instant::now()` is the wall clock |
+| `axiom_rtt_sample_bounded` (NG-clock): an RTT sample is at most 2^29 ms | `RttEstimator::on_ack` | **broken: TCP-01** | the sample is a clock difference truncated to `u32`; a host suspension or a clock step makes it anything |
+| NG-config: receive buffer at most 1 GiB | `Socket::new` | held | upstream panics on a larger receive buffer |
+| (the same row, its consequence) the advertised shift is at most 14 | `lemma_view_agree`, the composition | **broken: TCP-15** | at exactly 1 GiB the shift is 15 |
+| NG-config: transmit buffer at most 1 GiB (needed: at most 2^31 − 1 octets queued) | `Socket::new` | **broken: TCP-03** | nothing bounds the transmit buffer |
+| NG-app: the receive buffer starts empty | `Socket::new` | **broken: TCP-16** | `Socket::new` takes any buffer, and `may_recv` is true in any state with octets buffered |
+| NG-app: a `send(f)` / `recv(f)` closure returns at most its slice's length | `send`, `recv` (outside the gate) | held, enforced | `enqueue_many_with` / `dequeue_many_with` `assert!` it |
+| `hop_limit != Some(0)` | `set_hop_limit` | held, enforced | upstream panics on 0 |
+| `peek_slice`: `data.len() <= isize::MAX` | `peek_slice` requires | **eliminated** | `RingBuffer::read_allocated` now requires only `offset <= isize::MAX`: the octets it reads are within the buffer, so `offset + read` cannot pass the buffer's bound. `ring_buffer` and `socket::tcp` verify with 0 errors |
+| NG-host: `emit` takes any packet, keeps the context in range, and records on the wire exactly what it sends | `dispatch` | held | the interface's `respond` returns `Exhausted` when the device has no token and `Dispatch` when the neighbour is unresolved, and `Ok` only after handing the packet to the device; it changes neither the clock nor the MTU |
+| `Context::has_ip_addr`, `get_source_address` (NG-host) | `listen`, `connect`, `accepts` | held | the interface returns an address of the destination's version, as the stubs state |
+| NG-cubic: Cubic only decides how much to send | `congestion/cubic.rs`, `external_body` | **broken: TCP-18** | its arithmetic overflows on a 32-bit target; the trust covered what Cubic decides, not that it runs without panicking |
+| the timestamp generator (NT1), NG-rand | `wire/tcp.rs`, `connect` | held | no contract: any value |
+| T7 specifications of std (`unsigned_abs`, `div_ceil`, `unwrap_or`, `fill`, `leading_zeros`) and the time orders | `shims.rs`, `time.rs` | held | they state std's documented behaviour; `leading_zeros`' is the 64-bit one, as the crate's `global size_of usize == 8` |
+| NG-net (MSL, under 2^31 octets apart, no forged segments), C2, one incarnation per socket | S1–S3, `theorem_port_run` | scope | the network assumptions of TCP itself; R1–R4 need none of them |
+| 64-bit `usize` (`global size_of usize == 8`) | the whole crate | scope | smoltcp's main targets are 32-bit; TCP-18 is the first 32-bit-only defect found, by a witness, outside the proof |
+
+**The premises on code violations** (not contracts on the outside, for completeness): after the two batches of
+fixes (`fixes.md`), only `ng_tw` (P4, a documented constant) is left, kept by decision as a deliberate deviation (`fixes.md` §4.4). `ng_syn_window`, `ng_synack_window`,
+`ng_fin_edge`, `ng_fin_text` and `ng_send` were removed by the fixes TCP-05 to TCP-09 and TCP-12; the window
+relation in `wf` was widened to what the fixed code keeps (RCV.NXT up to one past the right edge, one more after
+a FIN, read as an empty window by `process`).
