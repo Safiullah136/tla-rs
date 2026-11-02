@@ -6,15 +6,18 @@
 > upstream's code at the two fixed sites: each fix changes the code on purpose, and the same change is the patch the
 > issue proposes.
 
-## 0. Status (2026-10-31)
+## 0. Status (2026-11-02)
 
-F-O1, F-O3 and F-O5 are fixed in the port, and the verifier proves the property the finding broke:
+F-O1, F-O3, F-O5, F-O4 and #2169 are fixed in the port (F-O4 and #2169 by porting upstream's fixes), and the verifier proves the property the finding broke:
 
 | Finding | What was assumed or flagged before | Now |
 |---|---|---|
 | F-O1 (the stream's commit from a later term) | finding row 3: the commit a request carries is one the leader of the request's vote shares; false in F-O1's run | **proved**: finding row 3 deleted; `next_request` ensures `stream_commit_ok` from the reads in the fixed order (K row 60, a host fact about the order the core publishes in) |
 | F-O3 (an acknowledgement credited with a later request's sending time) | K row 49 (the credited time is that of the RPC the follower answered), false for a pipelined stream | **proved across calls**: `push_queue` and `drain_acked_queue` keep `queue_ok`, the queue's correspondence with the stream's sent requests and the responses received, and the k-th response credits the k-th request. Not yet connected to the theorem: the lock-taking `push` and `drain_acked` are `external_body` with no contract (they pass an arbitrary ghost stream), the replication task that calls them is not ported, and the read path still assumes K row 49 as before. Connecting them would leave K row 49 with only what the replication task and the transport do. The first fix (e1e00652) was wrong and is replaced (§2) |
 | F-O5 (a snapshot below a newer term's uncommitted tail fails a debug assertion) | boundary row 1: a purge past the log's last index lies above the last log id (a B row, trusted at `LogHandler::purge_log`); false in F-O5's state | **proved without it**: the assertion is removed, `LogIdList::purge` and `RaftState::purge_log` lose the precondition it needed, and row 1's call is deleted |
+| F-O4 (`change_membership` without the own-term barrier; fixed upstream by #2194) | finding row 4: the proposed configuration refines the active one's quorums or an entry of the leader's term is committed | **proved** (2026-11-02): upstream's fix ported, finding row 4 deleted, the clause from `lemma_barrier` |
+| #2169 (a removed leader's `append_membership` fails a debug assertion; fixed upstream by #2196) | finding row 5 (was B row 9): `append_membership` runs on a leader in its membership | **gone** (2026-11-02): upstream's fix ported, the assertions and finding row 5 deleted |
+| F-O2 (a restored leader reuses log ids; fixed upstream by #2236) | finding rows 1, 2 at `ghost_restart`'s resume | **open**: porting #2236 (a restarted leader demotes its vote in memory and campaigns) needs `acc_ok` widened for the demoted vote, which the stored, committed one no longer equals until the next vote change |
 
 Negative controls: with upstream's code at the same site and the same contract, the verifier rejects both (§3).
 Upstream checks on `main` 1aa68b0 with both patches: §4.
@@ -75,6 +78,29 @@ gives the index order that the purge needs, so the assertion is removed.
 **Proof.** `LogIdList::purge` and `RaftState::purge_log` had a precondition that only served this assertion, and
 `LogHandler::purge_log` met it with boundary row 1. All three go. The snapshot-install path verifies without them;
 the rest of that proof is unchanged.
+
+### F-O4: take the own-term barrier on `change_membership` (upstream #2194, ported)
+
+**Code** (`core/protocol.rs`, `change_membership`), as upstream's fix #2194 (merged 2026-10-20): the path checks
+for a writable leader (`ensure_writable_leader_handler`, as `append_membership`), reads the own-term barrier
+(`ensure_leader_log_committed`) before the preconditions and reports it after them, and fails with
+`ChangeMembershipError` while the leader's blank entry is not committed. The barrier's documentation follows
+upstream's.
+
+**Proof.** Finding row 4 (S9's proposal guard `refines_or_barrier`: the new configuration refines the active
+one's quorums, or an entry of the leader's term is committed) is deleted. The barrier passed, so
+`Engine::lemma_barrier` gives `committed_at_current_term`, as on `append_membership`'s path. `core::protocol`: 22
+verified, 0 errors.
+
+### #2169: a removed leader appends a membership entry (upstream #2196, ported)
+
+**Code** (`engine/handler/replication_handler/mod.rs`, `append_membership`), as upstream's fix #2196 (merged
+2026-10-21): the two debug assertions that only a leader calls `append_membership` are removed, and with them the
+unused `ServerState` import. A leader that the membership in force no longer contains still appends one
+(upstream #2169, found by others; our contract audit had made the assertions' condition finding row 5).
+
+**Proof.** Finding row 5 is deleted; nothing after the assertions used it. `engine::handler::replication_handler`:
+14 verified, 0 errors.
 
 ### F-O3: credit the answered request
 

@@ -262,15 +262,24 @@ impl CoreProtocol
         ensures self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
-        if let Err(e) = self.ensure_leader_handler() {
+        if let Err(e) = self.ensure_writable_leader_handler() {   // [fix, F-O4] upstream #2194: a writable leader, as `append_membership()`
             crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ForwardToLeader(e)));
             return;
         }
+
+        // Report the barrier after the preconditions, in the same order as `append_membership()`.
+        let leader_log_committed = Self::ensure_leader_log_committed(&self.engine.state, match self.engine.leader.as_ref() { Some(l) => &**l, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } });   // [fix, F-O4] upstream #2194; [TO4]
 
         if let Err(e) = self.ensure_preconditions_satisfied(preconditions) {
             crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(e.into()));
             return;
         }
+
+        if let Err(e) = leader_log_committed {   // [fix, F-O4] upstream #2194
+            crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ChangeMembershipError(e.into())));
+            return;
+        }
+        proof { self.engine.lemma_barrier(); }   // [fix, F-O4] the barrier passed: an entry of this leader's term is committed, so F-O4's clause holds (finding row 4 is gone)
 
         let res = apply_membership_to_payload(&self.engine.state.membership_state, changes, retain, payloads);
         let payload = match res {
@@ -281,7 +290,6 @@ impl CoreProtocol
             }
         };
 
-        proof { crate::ports::openraft::shims::verus_glue::finding_row(4, payload is Membership ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payload))); }   // [O8-3d, finding row 4] F-O4: this path takes no own-term barrier, and S9's guard needs the new configuration to refine the active one's quorums, which two children of a joint parent need not (findings.md)
         self.write_entries(
             vec![payload],
             vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
@@ -346,18 +354,19 @@ impl CoreProtocol
 
     /// Ensure the leader has committed a log entry proposed in its own term.
     ///
-    /// A direct membership append needs this barrier on top of a valid leader lease. Without it,
-    /// two configurations proposed in different terms from the same committed parent can both
-    /// become committed, even when their quorums do not intersect. See [`UncommittedLeaderLog`]
-    /// for a run that loses a committed membership this way.
+    // [fix, F-O4] upstream #2194 rewrites the two paragraphs below: the barrier is for every membership change.
+    /// Every membership change needs this barrier. Without it, two configurations proposed in
+    /// different terms from the same committed parent can both become committed, even when their
+    /// quorums do not intersect. See [`UncommittedLeaderLog`] for a run that loses a committed
+    /// membership this way.
     ///
     /// A valid lease does not imply the barrier. The lease reads the quorum acknowledgement clock,
     /// which the heartbeat worker advances even when a follower reports a log conflict, so the
     /// lease proves a quorum still sees this leader but not that a quorum stored the blank log.
     ///
-    /// [`Raft::change_membership()`] deliberately does not take this barrier: its two proposals
-    /// share an exact constituent voter set, so every pair of quorums intersects through the two
-    /// strict majorities of that set.
+    /// [`Raft::change_membership()`] needs the barrier too. Each of its proposals shares a voter
+    /// set with the parent, but two proposals from one parent may share none: from the committed
+    /// joint `[c0, c1]`, one leader may propose `[c0]` and a later leader `[c1]`.
     ///
     /// [`Raft::change_membership()`]: crate::ports::openraft::raft::Raft::change_membership
     fn ensure_leader_log_committed(
