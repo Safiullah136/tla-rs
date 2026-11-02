@@ -18,8 +18,9 @@ DIR is a directory holding the example binaries. --perf adds `perf stat` (instru
 """
 import argparse, csv, os, re, signal, subprocess, sys, tempfile, threading, time
 
-DATA = [('exchange', '1000000 200'), ('pagerank', '50000 500000'), ('bfs', '1000000 10000000'),
-        ('hashjoin', '100000 1000000 10000'), ('unionfind', '1000000 10000000 100000')]
+# D5's arguments, bfs x10 and hashjoin x4: at 16 workers they ran for about 50 ms on a c7i.8xlarge, start-up territory
+DATA = [('exchange', '1000000 200'), ('pagerank', '50000 500000'), ('bfs', '10000000 100000000'),
+        ('hashjoin', '100000 4000000 10000'), ('unionfind', '1000000 10000000 100000')]
 WORKERS = [1, 2, 4, 8, 16]
 ED = [(d, l, rec) for d in (1, 100, 1000) for l in (1, 10, 100) for rec in ('',)] + [(100, 10, 'record')]
 ED_WORKERS = [1, 4]
