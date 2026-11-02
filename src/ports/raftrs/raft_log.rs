@@ -813,12 +813,16 @@ impl<T: Storage> RaftLog<T> {
     finalize a configuration change. This will become internal API in future versions."]
     pub fn applied_to(&mut self, idx: u64)
         requires old(self).wf(),
-            // [0b-0] raft-rs's contract: applied advances monotonically and never past commit
-            old(self).applied <= idx, idx <= old(self).committed,
+            // [0b-0] raft-rs's contract: applied advances monotonically and never past commit;
+            // [fix F1] or stays where it is (after a restart it may sit above commit)
+            old(self).applied <= idx, idx <= old(self).committed || idx == old(self).applied,
         ensures self.wf(), *self == (RaftLog { applied: self.applied, ..*old(self) }),
             self.applied == (if idx == 0 { old(self).applied } else { idx }), // [0b-0]
     {
-        if idx == 0 {
+        // [fix F1] applying the applied index again changes nothing. After a restart the applied
+        // index may lie above the commit index (`Config::applied`), and the first `advance`
+        // passes it back.
+        if idx == 0 || idx == self.applied {
             return;
         }
         // NOTE: here we must use `commmitted` instead of `min(committed, perssited + max_apply_unpersisted_log_limit)`

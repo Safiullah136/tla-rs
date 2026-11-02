@@ -1,0 +1,20 @@
+diff --git a/src/raft.rs b/src/raft.rs
+index 1af7a7b..5a26017 100644
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -1516,6 +1516,15 @@ impl<T: Storage> Raft<T> {
+                     }
+                 } else {
+                     self.log_vote_reject(&m);
++                    // A node at term 0 has not joined a term: it has no term to refuse
++                    // with (term 0 marks a local message, and `send` panics on it). Only a
++                    // pre-vote reaches here at term 0 (a vote request moves the term first),
++                    // so the refusal is not sent and the pre-candidate treats it as a lost
++                    // reply. Such a node holds no entry of a non-zero term, so it has no
++                    // commit position to learn either.
++                    if self.term == 0 {
++                        return Ok(());
++                    }
+                     let mut to_send =
+                         new_message(m.from, vote_resp_msg_type(m.get_msg_type()), None);
+                     to_send.reject = true;

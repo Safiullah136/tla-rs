@@ -1883,7 +1883,9 @@ impl<T: Storage> Raft<T> {
     pub open spec fn snap_kept(pre: &Raft<T>, post: &Raft<T>) -> bool {
         post.r.raft_log.unstable.snapshot is Some ==>
             (post.r.raft_log.unstable.snapshot == pre.r.raft_log.unstable.snapshot
-             || post.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index >= pre.r.raft_log.committed)
+             || (post.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index >= pre.r.raft_log.committed
+                 // [fix F1] and at or above the applied index (`restore` declines one below it)
+                 && post.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index >= pre.r.raft_log.applied))
     }
 
     /// The role-independent core of `inv_mid`: what every inner mutator

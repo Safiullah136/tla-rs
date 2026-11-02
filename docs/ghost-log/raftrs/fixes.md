@@ -13,10 +13,12 @@
 | 8 (a campaign after a persisted, unapplied snapshot aborts) | gate row B39: `MsgHup`, `MsgTimeoutNow`, `tick` and `campaign` only once the last snapshot is applied (`snapshot_applied`) | **proved without it**: B39 deleted, `snapshot_applied` removed (14cf3932) |
 | 5, 6 (a leader that applied its own removal aborts on the next persist or commit) | gate row B35: a leader does not apply its own removal or demotion, nor a leave it is not a voter after (`apply_pre`; `gate_role`'s `leader-is-voter` was a feature clause) | **proved without it**: the leader steps down (LStepAside); `apply_pre` lost both clauses, `leader-is-voter` is now an invariant the code keeps |
 | 9 (a reused read context lets a late echo answer a read at a deposed leader) | gate row B31: a read context is never reused within a leader term (`read_ctx_fresh`, a `requires` of `RawNode::read_index` and `step_checked`) | **proved without it**: B31 deleted; the spec's read carries the requester's tag (below) |
+| 2 (a `MsgReadIndex` without entries aborts the leader; tikv/raft-rs#595) | an unnumbered `step_pre` clause: a `MsgReadIndex` carries an entry | **proved without it**: the clause deleted (2026-11-02) |
+| 3 (a term-0 node that refuses a pre-vote aborts; tikv/raft-rs#511) | gate row B25: a term-0 node is not asked a pre-vote it would refuse (`prevote_refused_at_term0`) | **proved without it**: B25 deleted (2026-11-02) |
+| 1 (the first `advance()` after a restart with the applied index above the stored commit index aborts; and, found while fixing it, `ready()` aborts on a snapshot below the applied index) | gate row B49: a restart's applied index is at most the stored commit index (`restart_store_ok`) | **proved without it** when the store holds the applied entries: B49 deleted, replaced by B50 (a correct leader's append overwrites nothing at or below the applied index) and the unnumbered "the store holds the applied entries" (2026-11-02) |
 
-Finding 1 (B49) is not planned: the spec has no state for
-an applied configuration past the commit index (`conf_index <= commit_index`), so its fix would be tested only. The
-TiKV side of Finding 9 is outside the verified code.
+Finding 4 (B26) is not a defect (decided 2026-11-02): B26 stays as the spec's scope. The TiKV side of Finding 9 is
+outside the verified code.
 
 ## 1. What a fix is here
 
@@ -129,6 +131,57 @@ Upstream (`run_fix.sh` on `ad13f3d`): raft-rs's `cargo test --all` passes with t
 answers no read at the deposed leader (`read states after the late echo: []`); without the patch it answers Y at
 index 1. The issue test no longer asserts which context the held echo carries (the setup assertion the fix changes).
 
+### Finding 2: a leader drops a `MsgReadIndex` without entries
+
+**Code** (`src/ports/raftrs/raft.rs`, `step_leader_read_index`, the leader's `MsgReadIndex` arm; upstream patch
+`scripts/bench/raftrs/upstream_issue/patches/f2-read-index-without-entries.patch`, the same source change as
+tikv/raft-rs#596). The request context is the first entry; a request without entries is logged and dropped, as a
+follower already does with a malformed `MsgReadIndexResp`. A follower forwards a `MsgReadIndex` unchanged (a
+message the model does not see), so the leader's check covers the forwarded case.
+
+**Proof.** The `step_pre` clause `MsgReadIndex ⟹ entries.len() > 0` is deleted, and so is its check in
+`valid_incoming`; B32's non-empty context now applies when there is an entry.
+
+### Finding 3: a node at term 0 does not send its refusal of a pre-vote
+
+**Code** (`src/ports/raftrs/raft.rs`, `handle_vote_request`'s refusal branch; upstream patch
+`scripts/bench/raftrs/upstream_issue/patches/f3-term0-prevote-refusal-not-sent.patch`). A node at term 0 has no term
+to refuse with: a message with term 0 is a local one, and `send` aborts on it. Only a pre-vote reaches the refusal
+at term 0 (a vote request moves the term first), so the refusal is not sent and the pre-candidate treats it as a
+lost reply. Such a node holds no entry of a non-zero term, so `maybe_commit_by_vote`, skipped with it, would learn
+nothing. tikv/raft-rs#513 (open since 2023) proposes a different fix: reject term 0 at construction once the
+configuration is non-empty, which changes how nodes start.
+
+**Proof.** B25 is deleted: `prevote_refused_at_term0` is gone from `step_pre` and `valid_incoming`. The skipped reply
+is the spec's lost message; the request's group is dropped by `settle`, as for a granted pre-vote, whose reply the
+model does not see either.
+
+### Finding 1: a restart with the applied index above the commit index
+
+**Code** (upstream patch `scripts/bench/raftrs/upstream_issue/patches/f1-restart-applied-above-commit.patch`). Two
+changes, one per abort:
+- `RaftLog::applied_to` (`src/ports/raftrs/raft_log.rs`) returns at once when the index is the applied index. The
+  first `advance()` after such a restart passes the applied index back; nothing is handed out until the commit
+  index passes it, as the comment in `Raft::new` intends.
+- `Raft::restore` (`src/ports/raftrs/raft.rs`) declines a snapshot below the applied index, after the
+  fast-forward of the commit index to a matching snapshot and before the log is replaced: restoring it would take
+  the application back, and `RawNode::ready` asserts that a snapshot it hands out is not below the apply cursor.
+  The second abort was found while proving the first fix (`findings.md`, Finding 1, "Second abort").
+
+**Proof.** B49 is deleted from `restart_store_ok`; in its place the store must hold the applied entries
+(`Config::applied` at most the store's last index; a store that lost them, as a leader that applied unpersisted
+entries leaves, stays outside: the certificate cannot describe an application ahead of its log). The gate
+invariant `applied-le-committed` became `applied-in-log` (`applied <= last_index`), `RawNode::wf`'s apply cursor is
+at most the commit index or at the applied index, `applied_to` and `commit_apply` accept the applied index again,
+and `snap_kept` says a new pending snapshot is at or above the applied index too (from `restore`'s new check). One
+proof used `applied <= committed`: a truncation in `handle_append_entries` keeps every applied configuration entry.
+It now uses B50, a new boundary condition of the §5.2 kind: an append overwrites nothing at or below the applied
+index (a correct leader holds every applied entry, since applied entries are committed); `valid_incoming` decides
+it (`append_keeps_applied`).
+
+Verified (Verus 0.2026.10.18, default rlimit), F1 to F3 with F5 to F9: every `ports::raftrs` module plus
+`ports::raftrs_compose_bridge` and `protocol::Raft::ghost_log_compose`: 888 verified, 0 errors, no auto-chosen trigger notes.
+
 ## 3. Upstream checks
 
 On `ad13f3d` with each patch (`run_fix.sh`, 2026-11-01, after review): raft-rs's `cargo test --all` passes (271
@@ -140,8 +193,17 @@ behaviour (the script fails when either does):
   commit's acknowledgements, persisting an entry accepted before the removal) run through on the follower.
 - F9 (4, with the index): a late echo answers no read at a deposed leader, with the context reused and with a fresh
   one; at a live leader a reused context is answered again, and a context pending twice is answered once.
-On unpatched `ad13f3d` the seven tests of the faulty behaviour fail; F9's control and its two tests of preserved
-behaviour pass there too, as they should.
+- F2 (2): a single-node and a three-node leader drop a `MsgReadIndex` without entries and still answer a
+  well-formed read.
+- F3 (1): in a fresh cluster with pre-vote and distinct priorities, the term-0 nodes refuse a lower-priority
+  pre-vote without replying, and the highest-priority node is then elected.
+- F1 (4): the first `advance()` after a restart with the applied index above the commit index hands out nothing
+  and does not abort, after a plain restart and after a leader that applied unpersisted entries restarts; a
+  snapshot below the applied index is declined (the reply names the commit index); one above it is restored.
+On unpatched `ad13f3d` the tests of the faulty behaviour fail (seven for F5 to F9; F2's two at `raft.rs:2170` and
+`raft.rs:2905`; F3's at `raft.rs:643`, "term should be set"; three of F1's, two at `raft_log.rs:329` and one
+restoring the snapshot below the applied index); F9's control, its two tests of preserved behaviour and F1's
+restored snapshot pass there too, as they should. F2, F3 and F1 were run on 2026-11-02.
 
 ## 4. Gate
 
@@ -153,3 +215,7 @@ a comment. Logs: `~/gate-logs/raftrs-reports-578aba07/`, `~/gate-logs/raftrs-rep
 At `6012769a` (F9's index, the regression tests): format, test, lint (0 unregistered changes), rolling (7,215
 verified, 0 errors, no trigger notes; the audit surfaces of raft-rs, kad and timely match their indexes), mako
 (413/0) and drift pass. Logs: `~/gate-logs/raftrs-reports-6012769a/`.
+
+At `a500c412` (fixes F1, F2, F3; R4 decided not a defect): format, test, lint (0 unregistered changes), rolling
+(8,636 verified, 0 errors, no trigger notes; the audit surfaces of raft-rs, kad, timely and tikv match their
+indexes), mako (413/0) and drift pass. Logs: `~/gate-logs/raftrs-reports-a500c412/`.
