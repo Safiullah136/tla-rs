@@ -55,3 +55,22 @@ interval excludes 1. Timed figures on one dedicated AWS machine; instruction cou
 The fork changed since N6 (N10's shared library, A18, the fixes). Before measuring: the fork builds; smoltcp's
 own tests on the fork (the tests a fix changes on purpose are listed, as in the upstream patches); in every
 benchmark run both builds move the same bytes.
+
+**The fork builds again** (2026-11-02, `7711b6da`). It had stopped building after N10. Two changes to the fork's
+scripts, none to the port:
+- `fork_layout.py` mounts the ghost-log library the port and the spec name (`protocol::ghost_log_*`, which
+  imports only itself), as openraft's fork does;
+- the import of N10's wire record (`WireSeg`, `wire_of`, named only in specifications and defined in the port's
+  own `Context` stub) is guarded like `wrap32`'s.
+
+**smoltcp's tests on the fork**, under the port's feature set: 435 passed, 0 failed, as on the original. This
+needs the eight test edits the fixes call for, made exactly as the upstream patches make them
+(`upstream-patches/`; `fork_layout.py`'s `fixed_tests`):
+- TCP-13's seven fixtures set the new SND.MAX field (`remote_max_seq`) wherever they set SND.NXT
+  (`remote_last_seq`) directly: these are all seven sites in the test module that set it (`tcp13.patch`);
+- TCP-10's `test_syn_received_close` expects the socket to stay in SYN-RECEIVED with the close pending
+  (`tcp10.patch`).
+
+Without the edits 57 tests fail, nearly all because a fixture that leaves SND.MAX at zero makes every
+acknowledgement look like one for data never sent (TCP-13's check), which draws a challenge ACK. No other patch
+touches a test.
