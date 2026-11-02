@@ -552,18 +552,6 @@ impl<T: Storage> Raft<T> {
         &&& self.index_headroom()
     }
 
-    /// [A7 B25] raft-rs #511, recorded as a host assumption: a node still at term 0
-    /// answers a pre-vote it refuses with term 0, which `send` aborts on. The refusal
-    /// happens iff the candidate's log is not up to date or, at an equal last index,
-    /// its priority is lower. The certificate covers term-0 nodes only for pre-votes
-    /// they would grant; `valid_incoming` decides the condition and drops the rest.
-    pub open spec fn prevote_refused_at_term0(&self, m: Message) -> bool {
-        let last = self.r.raft_log.spec_last_index();
-        let my_last_term: int = if last == 0 { 0int } else { self.r.raft_log.spec_term_at(last) };
-        let up_to_date = m.log_term as int > my_last_term || (m.log_term as int == my_last_term && m.index as int >= last);
-        !(up_to_date && (m.index as int > last || self.r.priority as int <= spec_get_priority(m)))
-    }
-
     /// [A7 B26] raft-rs consumes the commit position a PreVote carries even when the
     /// request's term is above the node's: `maybe_commit_by_vote` runs in the refusal
     /// branch, and a PreVote never moves the term. The request reads as a CommitInfo
@@ -612,7 +600,7 @@ impl<T: Storage> Raft<T> {
         // [A8 B32] a read request names a non-empty context (raft-rs never answers an
         // empty one: its heartbeats carry it as "no context") and comes from a voter or
         // is local (its answer is addressed to the sender)
-        &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@[0].data@.len() > 0 && m.term == 0
+        &&& m.msg_type == MessageType::MsgReadIndex ==> (m.entries@.len() > 0 ==> m.entries@[0].data@.len() > 0) && m.term == 0
             && (m.from == INVALID_ID || self.prs.progress@.contains_key(m.from))   // [A9-2] a tracked node: a learner forwards reads too
         // [fix F9] a leader names fewer than 2^64 reads in a term (its request ids); B31,
         // the caller's fresh context, is deleted: the leader names its reads itself
@@ -672,8 +660,7 @@ impl<T: Storage> Raft<T> {
         &&& (m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject) ==> m.commit == 0 && m.commit_term == 0
         &&& (m.msg_type == MessageType::MsgRequestPreVoteResponse && self.r.state == StateRole::PreCandidate)
             ==> self.headroom() && self.singleton_persisted()
-        // [A7 B25] raft-rs #511: a term-0 node must not be asked a pre-vote it would refuse
-        &&& (m.msg_type == MessageType::MsgRequestPreVote && self.r.term == 0) ==> !self.prevote_refused_at_term0(m)
+        // [fix F3] B25 deleted: a term-0 node does not send the refusal of a pre-vote (raft-rs #511)
         // [A7 B26] a PreVote asked from above this node's term carries no commit position
         // this node would adopt (its asker is at `m.term - 1`)
         &&& (m.msg_type == MessageType::MsgRequestPreVote && m.term > self.r.term + 1) ==> !self.would_commit_by_vote(m)
@@ -699,8 +686,8 @@ impl<T: Storage> Raft<T> {
             // compacted position (a store keeps the term of its snapshot's position only)
             && (m.index >= self.r.raft_log.committed && self.r.raft_log.committed >= self.r.raft_log.spec_first_index()
                 ==> self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) <= m.log_term)
-        // a read-index request carries its context as the single entry (raft-rs indexes it)
-        &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@.len() > 0
+        // [fix F2] a read-index request without entries is dropped by the leader (its context is
+        // the first entry): no condition
     }
 
     /// Creates a new raft for use on the node.
@@ -3275,7 +3262,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
 
     pub fn valid_incoming(&self, m: &Message) -> (r: bool)
         requires
-            self.inv(), // [A7] the B25 / B26 checks read the log under the gate
+            self.inv(), // [A7] the B26 check reads the log under the gate
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
                 ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(self.universe(), self.c@, m.snapshot.unwrap()),
@@ -3340,17 +3327,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 && (m.index < self.raft_log.committed || self.raft_log.committed < self.raft_log.first_index()
                     || (match self.raft_log.term(self.raft_log.committed) { Ok(t) => t <= m.log_term, Err(_) => false })),
             // [A8 B32] (B31, the context's freshness, is the caller's: `requires`)
-            MessageType::MsgReadIndex => m.entries.len() > 0 && m.entries[0].get_data().len() > 0 && m.term == 0
+            MessageType::MsgReadIndex => (m.entries.len() == 0 || m.entries[0].get_data().len() > 0) && m.term == 0 // [fix F2] no entries: dropped by the leader
                 && (self.state != StateRole::Leader || self.read_only.next_id < u64::MAX) // [fix F9] // [port, T3] `.len()` through the `Arc` has no spec
                 && (m.from == INVALID_ID || self.prs.progress.contains_key(&m.from)),
-            // [A7 B25] raft-rs #511: at term 0 only a pre-vote this node would grant;
             // [A7 B26] asked from above this node's term, only one whose commit position this
-            // node would not adopt
+            // node would not adopt ([fix F3] B25 deleted)
             MessageType::MsgRequestPreVote =>
-                (self.term != 0
-                    || (self.raft_log.is_up_to_date(m.index, m.log_term)
-                        && (m.index > last || self.priority <= get_priority(m))))
-                && (m.term - 1 <= self.term
+                (m.term - 1 <= self.term
                     || !(m.commit != 0 && m.commit_term != 0 && m.commit > self.raft_log.committed
                         && self.state != StateRole::Leader && self.raft_log.match_term(m.commit, m.commit_term))),
             MessageType::MsgHeartbeat => m.commit <= last,
@@ -3730,6 +3713,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // request's group is dropped by `settle` below
         } else {
             self.log_vote_reject(&m);
+            // [fix F3] A node at term 0 has not joined a term: it has no term to refuse
+            // with (term 0 marks a local message, and `send` aborts on it). Only a pre-vote
+            // reaches here at term 0 (a vote request moves the term first), so the refusal
+            // is not sent and the pre-candidate treats it as a lost reply. Such a node holds
+            // no entry of a non-zero term, so it has no commit position to learn either.
+            if self.term == 0 {
+                return;
+            }
             let mut to_send =
                 new_message(m.from, vote_resp_msg_type(m.get_msg_type()), None);
             to_send.reject = true;
@@ -4931,6 +4922,16 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
     {
+        // [fix F2] the context is the first entry: a request without entries is dropped
+        if m.entries.len() == 0 {
+            error!(
+                self.logger,
+                "invalid format of MsgReadIndex from {}",
+                m.from;
+                "entries count" => m.entries.len(),
+            );
+            return;
+        }
         if !self.commit_to_current_term() {
             // Reject read only request when this leader has not committed any log entry
             // in its term.
