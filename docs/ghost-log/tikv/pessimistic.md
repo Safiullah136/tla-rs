@@ -468,3 +468,57 @@ Modeling note. The port keeps `process_write` and the async write path as host s
 not enter `async fn`), and the table's decision and marking code live there. A model of the table in the port states
 what the host must do — the effective lock view (the table over CF_LOCK) after each write — and checking TiKV's host code
 against that contract exposes IM-1: a contract-exposed finding, not a verification finding.
+
+### 5.9 PL-1: an aborted transaction's lock at its primary (2026-11-02)
+
+The question of the PL plan's first step (`roadmap.md` §5): P-1 keeps the Couple's T1c clause ("the lock on a
+transaction's primary is not an aborted transaction's") true across the acquire, and TiKV does not check it. What
+TiKV does instead, and what a proof without P-1 needs.
+
+**Where such a lock comes from (TiKV v8.5.8).**
+- A rollback over a lock that names the key as its primary always writes a protected record
+  (`rollback_lock`: "The primary key of any transaction needs to be protected", `actions/check_txn_status.rs:332`).
+  A protected record is never collapsed, and the acquire refuses after it (the exact seek at `start_ts`).
+- A rollback that finds the primary's lock missing writes a protected record from `CheckTxnStatus` and `Cleanup`
+  (`MissingLockAction::ProtectedRollback`), and an unprotected one from `cleanup(.., protect_rollback = false)`:
+  `BatchRollback` (`commands/rollback.rs:59-62`, "Rollback is called only if the transaction is known to fail. Under
+  the circumstances, the rollback record needn't be protected."), `ResolveLock` and `ResolveLockLite`. The resolvers
+  roll back only after the primary's status check, which has left a protected record or found one.
+- So an unprotected record at a pessimistic transaction's primary is written by its own client's `BatchRollback`
+  while the primary's lock is missing: typically while the acquire of the primary is still in flight. Another
+  transaction's rollback of the key may collapse it; the late acquire is then granted (T-3's second variant), and a
+  late pessimistic prewrite converts that lock (the conversion checks no rollback).
+
+**What the spec says.** The spec already admits this state: `acquire_ok` asks for no rollback record of `t` at the
+primary, not for `pending`, and `PrewritePessimistic` / `PrewritePessimisticAsync` ask only for `t`'s own pessimistic
+lock. What it forbids is a later step that treats `t` as live: `CommitPrimary`, `DecideAsync` and `PushMin` require
+`pending`.
+
+**Each command over such a lock, and what excludes the forbidden step.**
+
+| Command | What TiKV does | Spec step | Excluded by |
+|---|---|---|---|
+| The client's `Commit` at the primary | commits a converted lock; [fix T-3] errs on a bare pessimistic one | `CommitPrimary` | Only a new client contract: no commit request for a transaction after the client's own rollback of it. This is TiKV's stated assumption above. The present contracts admit the client's primary rollback with `begun` alone, and TiDB does roll back after taking a commit timestamp (e.g. the schema check failing before the commit is sent), so `Cancel` cannot stand for it |
+| `CheckTxnStatus`, lock alive | pushes the lock's `min_commit_ts` past the caller (`:192-200`, pessimistic locks included) | `PushMin` (needs `pending`) | Nothing in TiKV. A spec widening fits: pushing an uncommitted, aborted transaction's floor changes nothing that can still commit (`PushMin` for `lower.dom().contains(t) && !commits.dom().contains(t)`) |
+| The conversion at the primary (a late pessimistic prewrite) | converts, raising the record's minimum | `PrewritePessimistic(Async)` then `PushMin` | The conversion is admitted already; the push as the row above |
+| `CheckTxnStatus`, lock expired | rolls the lock back (protected), or with `resolving_pessimistic_lock` unlocks it | `AbortPrimary` again / `PessimisticRollback` | Admitted already (`AbortPrimary` needs no `pending`) |
+| `CheckSecondaryLocks` and the resolver's async commit | commits if every key holds an async lock | `DecideAsync` (needs `!cancelled`) | The present client contract `decide_fresh` (category 2). Not established: whether client-go's resolver can meet a given-up transaction whose keys were all locked again by late async prewrites after their rollbacks collapsed (each key needs its own collapse and a late request) |
+| A one-phase prewrite | commits directly | `DecideAsync` | The present 1PC contract (host-contract §3.v: a client does not give up while a one-phase request may execute) |
+| `TxnHeartBeat`, `PessimisticRollback`, reads | extend the TTL; unlock; a converted lock blocks a read until resolved | no step / `PessimisticRollback` / the read's resolution | Admitted already |
+
+**The design for PL-2 (needs the user's decision on two points).**
+1. *The client contract.* A commit request for `t` is sent only if the client has not rolled `t` back (TiKV's stated
+   assumption; category 2, kept by TiDB by construction: client-go cleans up only when `!committed && !undetermined`
+   and does not commit afterwards). It replaces P-1's primary half, a 3b row, so the gate loses its last 3b row of T-3.
+2. *The spec widening.* `PushMin` for an uncommitted transaction rather than a pending one. Shuai's model is unchanged
+   otherwise; the safety proof is re-run for the invariants that read `lower`.
+
+The port's side:
+- the client's `Rollback` at a primary records the give-up (a ghost fact of the store's log);
+- the T1c clause is weakened to "the lock on an aborted transaction's primary is that of a transaction its client gave
+  up, its primary's record collapsed", and `prim_lock_live` with it;
+- the commit certificate reads `!aborted` from the lock (the weakened clause) and the new contract;
+- `acquire_pending` is withdrawn, and the acquire's readiness is then stable, which PL-3 needs for `CHost`.
+
+Estimate 3–5 days, more than the plan's first guess: the give-up has to be recorded in the store's log, and the
+certificates that read the clause (commit, conversion, `lemma_installed_below_commit`, the CS-3 replies) change with it.
