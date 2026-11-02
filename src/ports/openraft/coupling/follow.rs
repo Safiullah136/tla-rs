@@ -201,6 +201,7 @@ impl Engine {
             self.state.gs.c == pre.state.gs.c,   // [O8-4] the constants (the initial configuration is no longer a function of the universe)
             self.state.gs.log_g == pre.state.gs.log_g,
     {
+        proof { reveal(crate::ports::openraft::shims::verus_glue::io_demoted); }   // [fix, F-O2] the demoted vote's accepted io names no log id
         let ghost u = pre.state.universe();
         let ghost c = pre.state.gc();
         let ghost s = replay(pre.state.glog());
@@ -768,6 +769,7 @@ impl Engine {
         ensures
             post.acc_ok(),
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         let st = mid.state;
         let p = seg.prev_log_id.unwrap();
@@ -2775,6 +2777,7 @@ impl Engine {
         ensures
             post.acc_ok(),
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf);
         broadcast use vstd::laws_cmp::group_laws_cmp;
         crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
@@ -2879,6 +2882,7 @@ impl Engine {
         ensures
             post.cc_ok(),
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(RaftState::cc_agree_at); reveal(RaftState::cc_prev_at);
         reveal(crate::ports::openraft::engine::LogIdList::wf); reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf);
         broadcast use vstd::laws_cmp::group_laws_cmp;

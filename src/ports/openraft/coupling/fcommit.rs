@@ -438,6 +438,7 @@ impl Engine {
                 &&& e2.state.gc().conf_eager   // [O8-3c]
             },
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(crate::ports::openraft::raft_state::RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         Engine::lemma_learn_facts(pre, e1, v, c);

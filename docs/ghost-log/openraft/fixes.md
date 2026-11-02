@@ -8,7 +8,7 @@
 
 ## 0. Status (2026-11-02)
 
-F-O1, F-O3, F-O5, F-O4 and #2169 are fixed in the port (F-O4 and #2169 by porting upstream's fixes), and the verifier proves the property the finding broke:
+F-O1, F-O3, F-O5, F-O4, #2169 and F-O2 are fixed in the port (F-O4, #2169 and F-O2 by porting upstream's fixes), and the verifier proves the property the finding broke:
 
 | Finding | What was assumed or flagged before | Now |
 |---|---|---|
@@ -17,7 +17,7 @@ F-O1, F-O3, F-O5, F-O4 and #2169 are fixed in the port (F-O4 and #2169 by portin
 | F-O5 (a snapshot below a newer term's uncommitted tail fails a debug assertion) | boundary row 1: a purge past the log's last index lies above the last log id (a B row, trusted at `LogHandler::purge_log`); false in F-O5's state | **proved without it**: the assertion is removed, `LogIdList::purge` and `RaftState::purge_log` lose the precondition it needed, and row 1's call is deleted |
 | F-O4 (`change_membership` without the own-term barrier; fixed upstream by #2194) | finding row 4: the proposed configuration refines the active one's quorums or an entry of the leader's term is committed | **proved** (2026-11-02): upstream's fix ported, finding row 4 deleted, the clause from `lemma_barrier` |
 | #2169 (a removed leader's `append_membership` fails a debug assertion; fixed upstream by #2196) | finding row 5 (was B row 9): `append_membership` runs on a leader in its membership | **gone** (2026-11-02): upstream's fix ported, the assertions and finding row 5 deleted |
-| F-O2 (a restored leader reuses log ids; fixed upstream by #2236) | finding rows 1, 2 at `ghost_restart`'s resume | **open**: porting #2236 (a restarted leader demotes its vote in memory and campaigns) needs `acc_ok` widened for the demoted vote, which the stored, committed one no longer equals until the next vote change |
+| F-O2 (a restored leader reuses log ids; fixed upstream by #2236) | finding rows 1, 2 at `ghost_restart`'s resume (the resume guard: what was sent is durable, the commit is the old one), and the gate K7 (leader restore on) | **proved** (2026-11-02): upstream's fix ported; no node resumes as leader; finding rows 1, 2 and K7 deleted; the invariant allows the demoted vote below the stored one |
 
 Negative controls: with upstream's code at the same site and the same contract, the verifier rejects both (§3).
 Upstream checks on `main` 1aa68b0 with both patches: §4.
@@ -101,6 +101,39 @@ unused `ServerState` import. A leader that the membership in force no longer con
 
 **Proof.** Finding row 5 is deleted; nothing after the assertions used it. `engine::handler::replication_handler`:
 14 verified, 0 errors.
+
+### F-O2: re-elect former leaders during startup (upstream #2236, ported)
+
+**Code** (`engine/engine_impl.rs`, `startup`), as upstream's fix #2236 (merged 2026-10-30), at the pin's names:
+a node whose vote names it as committed leader no longer restores leadership without a vote. It demotes the vote in
+memory only (`to_non_committed().into_vote()`; the stored vote stays committed, as upstream explains: no vote lies
+strictly between the two), takes the following state (`Follower` or `Learner`, the pin's `is_voter` test, where
+upstream calls `calc_following_state`), and, if leader restore is on and it may campaign
+(`is_voter_in_effective_or_committed`, the pin's form of upstream's `is_campaigner_in_effective_or_committed`),
+calls `elect()`. Upstream's expectations for the startup tests are ported to `engine/tests/startup_test.rs` (a
+former leader becomes a candidate in the next term and emits `SaveVote` and `SendVote`; with restore off, or
+removed from both memberships, it stays a follower or learner with the demoted vote).
+
+**Proof.**
+- `ghost_restart` records `LRestart` with `resume` false for every node (the spec's follower restart): finding
+  rows 1 and 2 (the resume guard) are deleted, and so are the gate K7 (leader restore on), the precondition that a
+  resuming vote is above term 0, `restart_ok`'s resume clause, and the resume machinery (`resumes`, `inv_resume`,
+  `ghost_resume`, `lemma_restart_leader`, `lemma_resume_inv`). For a former leader it ensures the invariant of the
+  Engine with its vote demoted (`Engine::demoted`, `lemma_restart_demoted`); `startup` produces exactly that Engine
+  (`lemma_inv_vote_lease`: the vote's lease is no part of the invariant) and may then call `elect()`, whose
+  membership precondition `is_leader_spec` gives. `startup` gains `elect()`'s K row that the term does not
+  saturate, and loses its output-frame postcondition (it may now send vote requests).
+- The invariant: after the demotion the accepted io is the stored vote's, `(L, committed)`, above the in-memory vote
+  `(L, uncommitted)`. `RaftState::wf` (the accepted io at most the vote's) and `acc_ok` (the accepted io of the
+  current vote) each allow that one state, `verus_glue::io_demoted` (opaque): the vote uncommitted, the accepted io
+  of the same leader id, committed, naming no log id. It lasts until the next vote change: any vote above the
+  demoted one is at or above the stored one, because the leader ids are totally ordered (`lemma_io_demoted_le`),
+  and accepting its io either replaces the stored vote's or (the stored vote itself) keeps the same io
+  (`lemma_io_demoted_accept`). Nine proofs needed the new case (`VoteHandler::update_vote` and `become_leader`,
+  `ghost_ae_vote`, `ghost_become_leader`, `lemma_conflict_acc`, `lemma_acc_acc`, `lemma_acc_cc`,
+  `lemma_learn_post`, `lemma_snap_post`, three `accept_vote_ok` sites); `establish_leader` takes `rlimit(30)`.
+- The spec does not change. The whole openraft port: 149 modules, 1,140 verified, 0 errors, no trigger notes
+  (rolling Verus 0.2026.10.18).
 
 ### F-O3: credit the answered request
 

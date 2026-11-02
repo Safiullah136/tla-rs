@@ -149,6 +149,10 @@ durable (`LRestart`'s `sent_len <= durable_len`). `ghost_restart` verifies only 
 (`sent_len <= durable_len`) and finding row 2 (the rebuilt commit is the old one); removing either makes the
 `LRestart` guard fail. Row 1 is the witnessed defect.
 
+**Fixed in the port (branch `openraft-fix`, 2026-11-02).** Upstream's fix #2236 is ported: a former leader demotes
+its vote in memory and campaigns in a higher term; no node resumes as leader, and finding rows 1 and 2 are gone
+(`fixes.md`, F-O2).
+
 **Reproduce.** `scripts/bench/openraft/witness/run.sh` (copies `third_party/openraft`, applies
 `memstore_lossy.patch`, runs the witness and the control).
 

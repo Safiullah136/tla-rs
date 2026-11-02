@@ -128,7 +128,7 @@ the carrier.
 | B55, B56 | B | the proposed membership is well formed; its quorums meet the active one's | holds (K1 aside) | holds for the default type | |
 | B59 | B | the leader's cluster commit lies within its local commit | derived (F-O1, leader variant) | same | |
 | K60 | K | the fixed stream reads the commit first | the premise is F-O1 | same | |
-| finding rows 1, 2 | | the restored leader's sent and committed entries are durable | violated (F-O2) | holds (#2236) | |
+| finding rows 1, 2 | | the restored leader's sent and committed entries are durable | violated (F-O2) | holds (#2236) | deleted on `openraft-fix` (2026-11-02): #2236 ported, no resume |
 | finding row 3 | | the stream commit is the stream leader's | violated (F-O1) | same | deleted on `openraft-fix` |
 | finding row 4 | | `change_membership` refines or has the barrier | violated (F-O4) | holds (#2194) | |
 
@@ -144,7 +144,7 @@ the carrier.
 | K3s | a snapshot install is reported only once durable | open | open | the trait asks only that the snapshot be "saved" |
 | K5 | the replication stream (retired; now K53/57/58/60) | commit clause violated (F-O1) | same | |
 | K6 | a monotone clock | holds | holds | |
-| K7, K8 | `enable_leader_restore` on; `allow_log_reversion` off | scope restriction (defaults inside) | same | main replaced the direct resume (#2236) |
+| K7, K8 | `enable_leader_restore` on; `allow_log_reversion` off | scope restriction (defaults inside) | same | main replaced the direct resume (#2236); K7 dropped on `openraft-fix` (2026-11-02) with #2236 ported |
 | K9 | LeaseRead out of scope | scope restriction | same | LeaseRead is a supported policy |
 | K10 | a transfer-induced election checks voter status | holds in practice | the voter wording fails | a learner target campaigns on main |
 | K11 | SaveVote finishes before the next command | holds | holds | the executor enforces it given the storage contract; the old "nothing enforces it" note is corrected |

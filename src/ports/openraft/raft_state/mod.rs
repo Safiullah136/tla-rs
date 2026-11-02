@@ -672,10 +672,16 @@ impl RaftState
         match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) }
     }
 
+    /// [fix, F-O2] The vote demoted in memory (`io_demoted`): see `verus_glue::io_demoted`.
+    pub open spec fn demoted_io(&self) -> bool {
+        crate::ports::openraft::shims::verus_glue::io_demoted(self.io_state.log_progress.accepted, self.vote.data)
+    }
+
     #[verifier::opaque]
     pub open spec fn wf(&self) -> bool {
         &&& self.log_ids.wf()
         &&& crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::of_vote_spec(self.vote.data))
+            || crate::ports::openraft::shims::verus_glue::io_demoted(self.io_state.log_progress.accepted, self.vote.data)   // [fix, F-O2] the accepted io above the demoted vote, by its commitment only
         &&& self.log_below_vote()
         &&& self.cc_le()   // [O4-4 (d)] the cluster commit's vote is at most the vote (every write is at the current vote, which only grows)
     }

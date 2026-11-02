@@ -573,6 +573,81 @@ pub open spec fn order_eq_is_eq<T: PartialOrd>() -> bool {
 }
 
 /// The accepted IO's vote does not go backwards (`RaftState::accept_log_io`'s run-time check).
+/// [fix, F-O2] The vote demoted in memory (upstream #2236's `startup`): a restarted former leader's vote `v` is its
+/// stored, committed vote made uncommitted, and the accepted io `cur` is still the stored vote's (the same leader id,
+/// committed, naming no log id) until the next vote change. Upstream keeps the committed vote in storage on purpose:
+/// no vote lies strictly between the two (the leader ids are totally ordered), so the next vote is above both.
+/// Opaque: most proofs only carry it.
+#[verifier::opaque]
+pub open spec fn io_demoted(cur: Option<IOId>, v: crate::ports::openraft::type_config::alias::VoteOf) -> bool {
+    &&& !v.committed
+    &&& cur is Some
+    &&& cur.unwrap().io_vote_parts() == (v.leader_id, true)
+    &&& cur.unwrap().last_log_id_spec() is None
+}
+
+/// [fix, F-O2] A vote above the demoted vote (strictly, or committed) is at or above the stored one: the io of the
+/// stored vote is at most the io of such a vote.
+pub proof fn lemma_io_demoted_le(cur: Option<IOId>, v: crate::ports::openraft::type_config::alias::VoteOf, b: LeaderIdOf, bc: bool)
+    requires
+        io_demoted(cur, v),
+        crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(b, bc, v.leader_id, false) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
+        bc || crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(b, bc, v.leader_id, false) == Some(core::cmp::Ordering::Greater),
+    ensures
+        cur is Some, crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(cur.unwrap().io_vote_parts().0, cur.unwrap().io_vote_parts().1, b, bc) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
+{
+    reveal(io_demoted);
+    let a = v.leader_id;
+    lemma_clid_ok_adv();
+    lemma_ref_vote_ge_leader(b, bc, a, false);
+    lemma_ref_vote_order(b, bc, a, false);
+    lemma_ref_vote_order(a, true, b, bc);
+    if <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Equal) {
+        assert(b == a);
+        assert(bc);
+    } else {
+        assert(<LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Greater));
+        assert(<LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Less));
+    }
+}
+
+/// [fix, F-O2] Accepting the io of a vote above the demoted vote: the new io is above the stored vote's, or (the new
+/// vote is the stored one, committed) it is the same io.
+pub proof fn lemma_io_demoted_accept(cur: Option<IOId>, v: crate::ports::openraft::type_config::alias::VoteOf, nv: crate::ports::openraft::type_config::alias::VoteOf)
+    requires
+        io_demoted(cur, v),
+        crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(nv.leader_id, nv.committed, v.leader_id, false) == Some(core::cmp::Ordering::Greater),
+    ensures
+        <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(IOId::of_vote_spec(nv)), &cur) == Some(core::cmp::Ordering::Greater)
+            || cur == Some(IOId::of_vote_spec(nv)),
+{
+    reveal(io_demoted);
+    let a = v.leader_id;
+    let b = nv.leader_id;
+    lemma_clid_ok_adv();
+    lemma_ref_vote_ge_leader(b, nv.committed, a, false);
+    lemma_ref_vote_order(b, nv.committed, a, false);
+    let io = cur.unwrap();
+    if <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Equal) {
+        assert(b == a);
+        assert(nv.committed);
+        match io {
+            IOId::Log(l) => {
+                assert(l.committed_vote.leader_id == a);
+                assert(l.log_id is None);
+                assert(l == LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: b }, log_id: None });
+            },
+            IOId::Vote(_) => { assert(false); },
+        }
+        assert(cur == Some(IOId::of_vote_spec(nv)));
+    } else {
+        assert(<LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Greater));
+        assert(IOId::of_vote_spec(nv).io_vote_parts() == (b, nv.committed));
+        assert(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(b, nv.committed, a, true) == Some(core::cmp::Ordering::Greater));
+        assert(<IOId as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&IOId::of_vote_spec(nv), &io) == Some(core::cmp::Ordering::Greater));
+    }
+}
+
 pub open spec fn io_vote_le(cur: Option<IOId>, new: IOId) -> bool {
     match cur {
         None => true,

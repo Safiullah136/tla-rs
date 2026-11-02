@@ -469,7 +469,7 @@ host contract, as raft-rs's B rows):
 | K4 | `handle_local_io` receives a flush only after the storage callback | host contract |
 | K5 | The replication task (`replication/stream_state.rs`, async) sends, for each request, the leader's vote, a `prev_log_id` immediately before the first entry, exactly the leader's log entries in (prev, last], and a `leader_commit` no larger than the leader's committed index; in pipeline mode it also picks the next range itself from the submitted log id | host contract for the whole first cut (user, 2026-10-05); #1795 lives here, so it stays outside the claim |
 | K6 | The leader's clock is monotonic (read-queue clock progress) | host assumption |
-| K7 | `enable_leader_restore` on (default); restart closes `LRestart` and resume-as-leader must meet its guard (§2.1) | inside the gate since 2026-10-05. The **candidate finding** (a restarted leader reissues log ids that followers hold with other payloads) is expected to surface as an unprovable obligation at `startup` |
+| K7 | ~~`enable_leader_restore` on (default); restart closes `LRestart` and resume-as-leader must meet its guard (§2.1)~~ [fix, F-O2, branch `openraft-fix`, 2026-11-02] dropped with upstream #2236 ported: no resume (`fixes.md`) | inside the gate since 2026-10-05. The **candidate finding** (a restarted leader reissues log ids that followers hold with other payloads) is expected to surface as an unprovable obligation at `startup` |
 | K8 | `allow_log_reversion = false` | gate |
 | K9 | LeaseRead out of scope | permanent (as raft-rs's B33) |
 | K10 | A transfer-induced election checks voter status | to decide in O4 |

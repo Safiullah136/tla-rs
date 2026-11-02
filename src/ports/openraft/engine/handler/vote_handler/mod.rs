@@ -180,10 +180,12 @@ impl VoteHandler<'_>
             proof {   // [O3] the accepted IO's vote stays at most the (greater) new vote
                 assert(crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(*vote))) by {
                     reveal(RaftState::wf);
-                    if let Some(acc) = state.io_state.log_progress.accepted { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_le_trans(acc.io_vote_parts().0, acc.io_vote_parts().1, old(state).vote.data.leader_id, old(state).vote.data.committed, vote.leader_id, vote.committed); }
+                    if crate::ports::openraft::shims::verus_glue::io_demoted(old(state).io_state.log_progress.accepted, old(state).vote.data) {   // [fix, F-O2] above the demoted vote is at or above the stored one
+                        crate::ports::openraft::shims::verus_glue::lemma_io_demoted_le(old(state).io_state.log_progress.accepted, old(state).vote.data, vote.leader_id, vote.committed);
+                    } else if let Some(acc) = state.io_state.log_progress.accepted { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_le_trans(acc.io_vote_parts().0, acc.io_vote_parts().1, old(state).vote.data.leader_id, old(state).vote.data.committed, vote.leader_id, vote.committed); }
                 }
             }
-            proof { if let Some(acc) = state.io_state.log_progress.accepted { assert(crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(old(state).vote.data))) by { reveal(RaftState::wf); } crate::ports::openraft::shims::verus_glue::lemma_ref_vote_gt_trans(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed, acc.io_vote_parts().0, acc.io_vote_parts().1); } }   // [O4-4] the new vote's io is the greater
+            proof { if crate::ports::openraft::shims::verus_glue::io_demoted(old(state).io_state.log_progress.accepted, old(state).vote.data) { crate::ports::openraft::shims::verus_glue::lemma_io_demoted_accept(old(state).io_state.log_progress.accepted, old(state).vote.data, *vote); } else if let Some(acc) = state.io_state.log_progress.accepted { assert(crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(old(state).vote.data))) by { reveal(RaftState::wf); } crate::ports::openraft::shims::verus_glue::lemma_ref_vote_gt_trans(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed, acc.io_vote_parts().0, acc.io_vote_parts().1); } }   // [O4-4] the new vote's io is the greater
             state.accept_log_io(IOId::new(vote));
             output.push_command(Command::SaveVote { vote: vote.clone() });
         } else {
@@ -279,6 +281,7 @@ impl VoteHandler<'_>
         // It's a different leader that creates this vote.
         // Re-create a new Leader instance.
 
+        proof { reveal(crate::ports::openraft::shims::verus_glue::io_demoted); }   // [fix, F-O2] a leader's vote is committed, so not demoted
         let new_leader = state.new_leader();
         let ghost p0 = new_leader.progress;   // [O4-6]
         let leader_vote = new_leader.committed_vote_ref().clone();

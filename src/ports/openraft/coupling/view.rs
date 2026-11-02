@@ -808,7 +808,7 @@ impl RaftState {
         match self.io_state.log_progress.accepted {
             None => self.gs.accepted_g@ == 0,
             Some(io) => {
-                &&& io.io_vote_parts() == (self.vote.data.leader_id, self.vote.data.committed)
+                &&& io.io_vote_parts() == (self.vote.data.leader_id, self.vote.data.committed) || crate::ports::openraft::shims::verus_glue::io_demoted(self.io_state.log_progress.accepted, self.vote.data)   // [fix, F-O2] or the stored vote's io above the demoted vote
                 &&& match io.last_log_id_spec() {
                         None => self.gs.accepted_g@ == 0,
                         Some(a) => {
@@ -1852,6 +1852,24 @@ impl Engine {
         requires
             pre.inv(),
             post == (Engine { state: RaftState { server_state: post.state.server_state, ..pre.state }, ..pre }),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        reveal(RaftState::wf);
+        assert(post.alpha() == pre.alpha());
+        Engine::lemma_out_frame_refl(pre.output);
+        Engine::lemma_wire_ok_frame(pre, post);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_kept(pre, post);
+    }
+
+    /// [fix, F-O2] The vote's lease (its timestamp, its duration) is no part of the invariant: only its data is read.
+    pub(crate) proof fn lemma_inv_vote_lease(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { state: RaftState { vote: crate::ports::openraft::utime::Leased { data: pre.state.vote.data, ..post.state.vote }, ..pre.state }, ..pre }),
         ensures
             post.inv(),
     {

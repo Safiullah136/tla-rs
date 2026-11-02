@@ -524,6 +524,7 @@ impl Engine {
         ensures
             post.inv(),
     {
+        reveal(crate::ports::openraft::shims::verus_glue::io_demoted);   // [fix, F-O2] the demoted vote's accepted io names no log id
         reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
         reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf);
         broadcast use vstd::laws_cmp::group_laws_cmp;
