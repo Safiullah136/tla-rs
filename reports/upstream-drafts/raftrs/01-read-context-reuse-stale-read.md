@@ -3,8 +3,8 @@
 `ReadOnly` matches heartbeat echoes to reads by context alone. Once a context has been answered, the same leader
 accepts it again, and a late echo from the first round is credited to the new request. `advance` then confirms
 that request and every request queued before it, including reads queued after the leader was deposed. They are
-answered at the deposed leader's commit index, below an index the new leader had already committed: a stale
-read.
+answered at the deposed leader's commit index, below an entry the new leader committed before they were
+requested: a stale read.
 
 etcd/raft had the same code and bug (etcd-io/raft#392). It fixed it in etcd-io/raft#397, which makes heartbeat
 contexts per-leader sequence numbers, and documented the restriction in etcd-io/raft#398. raft-rs still has the
@@ -247,7 +247,7 @@ TiKV's follower read retries reuse the context (`Peer::retry_pending_reads`; we 
 it here). In a controlled run in TiKV's integration tests (scripted delays, forced election), the deposed leader
 answered a read-index `Get` with the value from before a write the new leader had acknowledged, in 12 of 12 runs. It
 then renewed its lease from that read, so a following lease read was stale too. We have not reproduced this with
-natural election timing and do not expect it to be common in production.
+natural election timing.
 
 **Fix.** Queue a read under an id the leader assigns, not under the requester's context. Heartbeats carry the id,
 and an echo confirms the request it names and every request queued before it, as now. A late echo of an earlier
