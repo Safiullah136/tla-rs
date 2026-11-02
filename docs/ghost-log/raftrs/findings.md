@@ -36,7 +36,9 @@ recorded boundary assumption rather than hidden.
 
 ## Finding 1: first `advance()` aborts when the applied index is ahead of the stored commit index
 
-**Status:** verifier-flagged, witnessed on upstream. Not yet reported upstream.
+**Status:** verifier-flagged, witnessed on upstream. Not yet reported upstream. **Fixed and verified
+2026-11-02 (fix F1, `fixes.md`)**, together with a second abort the fix work found in the same state
+(below, "Second abort").
 
 **Site.** `RawNode::advance` → `advance_apply_to(commit_since_index)` → `Raft::commit_apply` →
 `RaftLog::applied_to` (upstream `raft_log.rs:322-336`), which aborts with
@@ -104,6 +106,17 @@ the `advance` loop does not tolerate it. The certificate refuses such a store (B
 modeling the state: with the applied configuration possibly past the persisted commit index, the spec
 has no state to read it as.
 
+**Second abort (found 2026-11-02, while proving fix F1).** In the same state, a snapshot whose index
+lies between the commit index and the applied index is restored (`restore` refuses only snapshots below
+the commit index), and the next `ready()` aborts on `assert!(self.commit_since_index <=
+rd.snapshot.get_metadata().index)` (`raw_node.rs:528`): the apply cursor starts at the applied index. It
+needs a store that lacks the entry at the snapshot's position (otherwise `restore` only fast-forwards the
+commit index), which is what a leader that applied unpersisted entries leaves. Witness on upstream
+`ad13f3d`: `scripts/bench/raftrs/upstream_issue/restart_snapshot_below_applied.rs` (entries 1 and 2
+stored, commit 2, applied 5, a snapshot at 4 from the new leader). The verifier found it as the
+`RawNode` invariant "the apply cursor is at most a pending snapshot's index", once the restart allowed the
+applied index above the commit index.
+
 **Suggested fix.** Make an apply to the current applied index a no-op (`applied_to` returning before
 its range check when `idx == applied`, or `advance` skipping `advance_apply_to` when nothing was handed
 out): `next_entries_since` hands out nothing until `committed` catches up, so the node waits, as the
@@ -114,7 +127,8 @@ would contradict the comment and the apply-unpersisted feature.
 
 ## Finding 2: a `MsgReadIndex` without entries aborts the leader
 
-**Status:** verifier-flagged (at A2, record R2c), witnessed on upstream. Robustness-class; a
+**Status:** verifier-flagged (at A2, record R2c), witnessed on upstream. **Fixed and verified
+2026-11-02 (fix F2, `fixes.md`; the same change as PR #596).** Robustness-class; a
 report should present it as an unvalidated-input crash, not a protocol bug. Reported independently
 upstream as tikv/raft-rs#595 (2026-09-28, not by us), with fix PR #596 (open); our witness is from
 2026-09-22 but was not published.
@@ -149,7 +163,9 @@ with no entries at the top of `step`, as is already done for other malformed cas
 
 ## Finding 3: a term-0 node that refuses a pre-vote sends a message with term 0 and aborts
 
-**Status:** verifier-flagged 2026-09-22 (when pre-vote and priority entered the gate). Reachability
+**Status:** **Fixed and verified 2026-11-02 (fix F3, `fixes.md`)**; the regression test
+`fixed/f3_term0_prevote_refusal.rs` is also the first witness on upstream (it panics on `ad13f3d`).
+Verifier-flagged 2026-09-22 (when pre-vote and priority entered the gate). Reachability
 is established by upstream issue tikv/raft-rs#511 (reported by GuyLewin in 2023, still open; Specula
 lists it as previously known); no new witness
 test was written. Recorded in the port as boundary assumption B25.
@@ -170,14 +186,20 @@ grant (the refusal condition transcribed as a spec, `prevote_refused_at_term0`);
 never reaches the abort. The certificate therefore covers term-0 nodes only for pre-votes they
 grant.
 
-**Suggested fix.** Answer a refused pre-vote with `max(self.term, 1)`, or skip the term assertion
-for pre-vote responses, as etcd does (etcd sends `m.Term = r.Term` and its `send` does not assert
-on term 0 for `MsgPreVoteResp`).
+**Suggested fix.** *Corrected 2026-11-02:* this entry earlier claimed that etcd's `send` does not
+assert on term 0 for `MsgPreVoteResp`. It does (`raft.go`, "term should be set when sending"), and etcd
+also refuses with `Term: r.Term`; etcd is not exposed because bootstrapping puts every node at term 1
+(`bootstrap.go`: `becomeFollower(1, None)`). The fix made (F3): a node at term 0 does not send the
+refusal, which the pre-candidate treats as a lost reply. Answering with `max(self.term, 1)` would hand
+the pre-candidate a term it never reached, and a refused pre-vote at a higher term makes it step down to
+that term. Upstream's #513 instead rejects term 0 at construction once the configuration is non-empty.
 
 ## Finding 4: commit-by-vote from a higher-term pre-vote undermines the stale-append shortcut
 
 **Status:** verifier-flagged at the spec level 2026-09-22; not a panic, no witness test. Analysed
 by hand as not a safety violation; excluded from the certificate as boundary assumption B26.
+**Decided 2026-11-02 (the author): not a defect.** The spec is stricter than raft-rs needs, so B26 is
+the spec's scope (category 3a), not a gate on a known bug; lifting it is the proof project below.
 2026-09-24: the spec's pre-vote machinery was replaced by a general `CommitInfo` message
 (`LShareCommit` / `LLearnCommit`); the guard now reads `info_term <= current_term` on
 `LLearnCommit`, where a pre-vote request's `info_term` is the asker's own term (`m.term - 1`), so

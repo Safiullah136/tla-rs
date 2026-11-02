@@ -425,8 +425,11 @@ impl<T: Storage> RawNode<T> {
         &&& self.raft.inv()
         &&& self.commit_since_index < u64::MAX
         // [0b-0] the apply cursor sits between what is applied and what is committed:
-        // `advance_apply` hands it to `commit_apply`, which aborts outside that range
-        &&& self.raft.r.raft_log.applied <= self.commit_since_index <= self.raft.r.raft_log.committed
+        // `advance_apply` hands it to `commit_apply`, which aborts outside that range;
+        // [fix F1] or, after a restart with the applied index above the commit index, at the
+        // applied index (handing it back is a no-op)
+        &&& self.raft.r.raft_log.applied <= self.commit_since_index
+        &&& (self.commit_since_index <= self.raft.r.raft_log.committed || self.commit_since_index == self.raft.r.raft_log.applied)
         &&& self.raft.r.raft_log.unstable.snapshot is Some ==>
                 self.commit_since_index <= self.raft.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index
     }
@@ -767,7 +770,8 @@ impl<T: Storage> RawNode<T> {
     /// [A11 B46] What the restart constructor decides in exec of the store: the hard
     /// state's term fits; a persisted commit index lies inside the stored log, at or
     /// after the window's start; a never-persisted hard state comes with a fresh
-    /// store; the configured applied index is at most the commit index, and is given
+    /// store; the configured applied index is inside the stored log ([fix F1]: it may lie above the
+    /// commit index), and is given
     /// when the store was compacted (raft-rs's `RawNode::new` would otherwise start
     /// its apply cursor below the applied index).
     pub open spec fn restart_store_ok(c: Config, store: T) -> bool {
@@ -775,7 +779,10 @@ impl<T: Storage> RawNode<T> {
         &&& hs.term < u64::MAX
         &&& (hs != (HardState { term: 0, vote: 0, commit: 0 }) ==> store.spec_first_index() - 1 <= hs.commit && hs.commit <= store.spec_last_index())
         &&& (hs == (HardState { term: 0, vote: 0, commit: 0 }) ==> store.spec_first_index() == 1)
-        &&& c.applied as int <= Self::start_commit(store)
+        // [fix F1] B49 deleted: the applied index may lie above the commit index; the store
+        // holds the applied entries (a store that lost them is outside: the spec has no state for
+        // an application ahead of the log it restarts from)
+        &&& c.applied as int <= store.spec_last_index()
         &&& (c.applied == 0 ==> store.spec_first_index() == 1)
     }
 
@@ -942,8 +949,7 @@ impl<T: Storage> RawNode<T> {
         if fresh && first != 1 {
             return Err(Error::StoreInvalid);
         }
-        let start_commit = if fresh { first - 1 } else { hs.commit };
-        if config.applied > start_commit {
+        if config.applied > last { // [fix F1] (B49 deleted: was `config.applied > start_commit`)
             return Err(Error::StoreInvalid);
         }
         if config.applied == 0 && first != 1 {

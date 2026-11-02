@@ -62,7 +62,7 @@ hand-written explanation of it (read the expression, use the explanation).
 | `voters-nonempty` | any | `self.voters().len() > 0` | the configuration is never empty (raft-rs refuses to remove the last voter, `apply_pre`); this node itself may have left it | A9 |
 | `log-universe` | any | `self.r.raft_log.universe@ == self.universe()` | the log reads its entries in the same universe |  |
 | `conf-index-committed` | any | `0 <= self.conf_g() <= self.r.raft_log.committed` | the applied configuration index (`conf_g`, the spec's `conf_index`) is a committed position | A9 |
-| `applied-le-committed` | any | `self.r.raft_log.applied <= self.r.raft_log.committed` | raft-rs's `applied_to` contract |  |
+| `applied-in-log` | any | `self.r.raft_log.applied <= self.r.raft_log.spec_last_index()` | the applied entries are in the log: at or below the commit index, or, after a restart with `Config::applied` above the stored commit index, at or below the log's end [fix F1] |  |
 | `confs-applied` | any | `log_conf_free(self.log_view(), self.conf_g(), self.conf_applied_floor())` | every configuration entry up to the applied cursor, or up to the snapshot the log was last restored from, has been applied (the host applies them in log order, `apply_conf_change`, before it advances `applied`: `apply_ok`) | A9, A10 |
 | `initial-conf` | any | `(self.conf_g() == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())` | until the first configuration entry is applied, the configuration is the initial one, and stable | A9-2 |
 | `reads-ok` | any | `self.reads_ok()` | the read bookkeeping names voters and answers by quorum (`bindings.rs`) | A8 |

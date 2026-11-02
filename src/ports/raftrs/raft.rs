@@ -686,6 +686,14 @@ impl<T: Storage> Raft<T> {
             // compacted position (a store keeps the term of its snapshot's position only)
             && (m.index >= self.r.raft_log.committed && self.r.raft_log.committed >= self.r.raft_log.spec_first_index()
                 ==> self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) <= m.log_term)
+            // [fix F1 B50] an append overwrites nothing at or below the applied index (the applied
+            // entries are committed, and a correct leader holds them); it binds only after a restart
+            // with the applied index above the commit index, where the stale-append shortcut does
+            // not cover the applied entries
+            && (m.index >= self.r.raft_log.committed ==>
+                forall|i: int| 0 <= i < m.entries@.len() && m.entries@[i].index <= self.r.raft_log.applied
+                    ==> #[trigger] m.entries@[i].index <= self.r.raft_log.spec_last_index()
+                        && self.r.raft_log.spec_match_term(m.entries@[i].index as int, m.entries@[i].term as int))
         // [fix F2] a read-index request without entries is dropped by the leader (its context is
         // the first entry): no condition
     }
@@ -2065,7 +2073,8 @@ impl<T: Storage> Raft<T> {
             old(self).inv(),
             // the automatic joint-config leave appends an entry (confchange gate)
             old(self).prs.conf.auto_leave && old(self).r.state == StateRole::Leader ==> old(self).index_headroom(),
-            old(self).r.raft_log.applied <= applied && applied <= old(self).r.raft_log.committed, // [0b-0]
+            old(self).r.raft_log.applied <= applied, // [0b-0]
+            applied <= old(self).r.raft_log.committed || applied == old(self).r.raft_log.applied, // [fix F1] a repeat is a no-op
             old(self).apply_ok(applied as int), // [A9]
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
@@ -2093,9 +2102,11 @@ impl<T: Storage> Raft<T> {
             // [0b-0] raft-rs's two checks: a non-zero initial applied index, and otherwise a
             // monotone apply that never runs past commit
             skip_check ==> applied > 0,
-            !skip_check ==> old(self).r.raft_log.applied <= applied && applied <= old(self).r.raft_log.committed,
-            // [A9] the init path (`Raft::new`, outside the gate's construction): a follower, inside the commit
-            skip_check ==> old(self).r.state == StateRole::Follower && applied <= old(self).r.raft_log.committed,
+            !skip_check ==> old(self).r.raft_log.applied <= applied
+                && (applied <= old(self).r.raft_log.committed || applied == old(self).r.raft_log.applied), // [fix F1]
+            // [A9] the init path (`Raft::new`, outside the gate's construction): a follower, inside the log
+            // ([fix F1] possibly above the commit index: `Config::applied`)
+            skip_check ==> old(self).r.state == StateRole::Follower && applied <= old(self).r.raft_log.spec_last_index(),
             old(self).apply_ok(applied as int), // [A9] every configuration entry up to `applied` was applied
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
@@ -3260,6 +3271,42 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         true
     }
 
+    /// [fix F1 B50] `step_pre`'s applied clause, decided: every entry of the append at or below
+    /// the applied index is one this log holds, with the same term.
+    fn append_keeps_applied(&self, m: &Message) -> (r: bool)
+        requires self.inv(),
+        ensures r ==> forall|i: int| 0 <= i < m.entries@.len() && m.entries@[i].index <= self.r.raft_log.applied
+            ==> #[trigger] m.entries@[i].index <= self.r.raft_log.spec_last_index()
+                && self.r.raft_log.spec_match_term(m.entries@[i].index as int, m.entries@[i].term as int),
+    {
+        let first = self.raft_log.first_index();
+        let last = self.raft_log.last_index();
+        let n = m.entries.len();
+        let mut i: usize = 0;
+        while i < n
+            invariant
+                0 <= i <= n, n == m.entries@.len(), self.inv(),
+                first as int == self.r.raft_log.spec_first_index(), last as int == self.r.raft_log.spec_last_index(),
+                forall|j: int| 0 <= j < i && m.entries@[j].index <= self.r.raft_log.applied
+                    ==> #[trigger] m.entries@[j].index <= self.r.raft_log.spec_last_index()
+                        && self.r.raft_log.spec_match_term(m.entries@[j].index as int, m.entries@[j].term as int),
+            decreases n - i,
+        {
+            let e = &m.entries[i];
+            if e.index <= self.raft_log.applied {
+                if e.index < first || e.index > last {
+                    return false;
+                }
+                match self.raft_log.term(e.index) {
+                    Ok(t) => { if t != e.term { return false; } }
+                    Err(_) => { return false; }
+                }
+            }
+            i += 1;
+        }
+        true
+    }
+
     pub fn valid_incoming(&self, m: &Message) -> (r: bool)
         requires
             self.inv(), // [A7] the B26 check reads the log under the gate
@@ -3325,7 +3372,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 append_msg_ok(m) && (m.index == 0 || m.log_term > 0) && (m.index != 0 || m.log_term == 0)
                 // [A10 B38] the committed entry's term is at most the prev's (or prev is below commit)
                 && (m.index < self.raft_log.committed || self.raft_log.committed < self.raft_log.first_index()
-                    || (match self.raft_log.term(self.raft_log.committed) { Ok(t) => t <= m.log_term, Err(_) => false })),
+                    || (match self.raft_log.term(self.raft_log.committed) { Ok(t) => t <= m.log_term, Err(_) => false }))
+                && (m.index < self.raft_log.committed || self.append_keeps_applied(m)), // [fix F1 B50]
             // [A8 B32] (B31, the context's freshness, is the caller's: `requires`)
             MessageType::MsgReadIndex => (m.entries.len() == 0 || m.entries[0].get_data().len() > 0) && m.term == 0 // [fix F2] no entries: dropped by the leader
                 && (self.state != StateRole::Leader || self.read_only.next_id < u64::MAX) // [fix F9] // [port, T3] `.len()` through the `Arc` has no spec
@@ -5971,6 +6019,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // [A10 B38] the reject scan stops at the commit index at the latest
             (m.index >= old(self).r.raft_log.committed && old(self).r.raft_log.committed >= old(self).r.raft_log.spec_first_index()
                 ==> old(self).r.raft_log.spec_term_at(old(self).r.raft_log.committed as int) <= m.log_term),
+            // [fix F1 B50] the append overwrites nothing at or below the applied index
+            m.index >= old(self).r.raft_log.committed ==>
+                forall|i: int| 0 <= i < m.entries@.len() && m.entries@[i].index <= old(self).r.raft_log.applied
+                    ==> #[trigger] m.entries@[i].index <= old(self).r.raft_log.spec_last_index()
+                        && old(self).r.raft_log.spec_match_term(m.entries@[i].index as int, m.entries@[i].term as int),
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -6043,11 +6096,19 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                             assert(1 <= idx + 1 + j <= rl0.spec_last_index() && rl0.log_view_over(self.base())[idx + j].term == e.term as int);
                         }
                     }
-                    // [A10] the floor (the applied cursor or a pending snapshot's end) sits at or below the commit index
-                    assert(self.conf_applied_floor() <= rl0.committed as int);
+                    // [A10] the floor (the applied cursor or the window's start) sits below the conflict:
+                    // the window starts at or below the commit index, and [fix F1 B50] the entries at
+                    // or below the applied index match (after a restart it may lie above the commit index)
+                    assert(conflict > rl0.applied) by {
+                        if conflict <= rl0.applied {
+                            let j = conflict - m.index - 1;
+                            assert(m.entries@[j].index == conflict);
+                            assert(rl0.spec_match_term(m.entries@[j].index as int, m.entries@[j].term as int));
+                        }
+                    }
+                    assert(self.conf_applied_floor() < conflict);
                     assert forall|k: int| self.conf_g() < k <= self.conf_applied_floor() && 1 <= k <= log1.len() implies k <= log0.len() && #[trigger] log1[k - 1] == log0[k - 1] by {
-                        // the floor <= committed (the gate) < conflict; the commit index sits inside the old log
-                        assert(rl0.applied <= rl0.committed);
+                        // the floor < conflict; the commit index sits inside the old log
                         assert(rl0.committed < conflict);
                         assert(rl0.committed <= rl0.spec_last_index());
                         assert(k <= log0.len());
@@ -6442,6 +6503,27 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.lemma_seg_dsts_ok_to(src, label);
                 assert(self.gate_base());
                 assert(self.inv_mid());
+            }
+            self.close_seg(Ghost(label));
+            proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
+            return false;
+        }
+
+        // [fix F1] A snapshot below the applied index would take the application back. A node
+        // restarted with its applied index above the commit index (`Config::applied`) declines it.
+        if snap_index < self.raft_log.applied {
+            info!(
+                self.logger,
+                "declined snapshot below the applied index";
+                "applied" => self.raft_log.applied,
+                "snapshot_index" => snap_index,
+            );
+            // outcome (i): declined
+            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            proof {
+                assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
+                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_to(src, label);
             }
             self.close_seg(Ghost(label));
             proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
