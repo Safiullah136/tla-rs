@@ -243,11 +243,10 @@ the read was sent. The trigger is a context reused at one leader and an echo del
 pattern behind etcd's report, an Antithesis stale-read finding (etcd-io/etcd#20418) with partial partitions,
 stalled connections and paused processes.
 
-TiKV's follower read retries reuse the context (`Peer::retry_pending_reads`; we will file this in tikv/tikv and link
-it here). In a controlled run in TiKV's integration tests (scripted delays, forced election), the deposed leader
-answered a read-index `Get` with the value from before a write the new leader had acknowledged, in 12 of 12 runs. It
-then renewed its lease from that read, so a following lease read was stale too. We have not reproduced this with
-natural election timing.
+TiKV's follower read retries reuse the context (`Peer::retry_pending_reads`). In a controlled run in TiKV's
+integration tests (scripted delays, forced election), the deposed leader answered a read-index `Get` with the value
+from before a write the new leader had acknowledged, in 12 of 12 runs. It then renewed its lease from that read, so
+a following lease read was stale too. We have not reproduced this with natural election timing.
 
 **Fix.** Queue a read under an id the leader assigns, not under the requester's context. Heartbeats carry the id,
 and an echo confirms the request it names and every request queued before it, as now. A late echo of an earlier

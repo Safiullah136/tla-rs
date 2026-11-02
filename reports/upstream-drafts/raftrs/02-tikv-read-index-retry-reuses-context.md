@@ -1,7 +1,7 @@
 # raftstore: a follower's read-index retry reuses its context, letting a late heartbeat echo confirm a stale read at a deposed leader
 
 `Peer::retry_pending_reads` re-sends a follower's pending read index with the same `read.id`, and raft-rs matches
-heartbeat echoes to reads by context alone (tikv/raft-rs#NNN). If a first-round echo reaches a deposed leader
+heartbeat echoes to reads by context alone (tikv/raft-rs#600). If a first-round echo reaches a deposed leader
 after the retry, it confirms the retry and every read queued before it. One of those reads returns a value older
 than a write the new leader had already acknowledged. A fresh `Uuid` per retry avoids this on TiKV's side.
 
@@ -401,6 +401,6 @@ delivering it.
 **Fix.** Give each retry a fresh `Uuid`, mapped to the same pending read in `ReadIndexQueue::contexts`. Keep the
 earlier ids: an answer to an earlier round is still valid for the read, which was invoked before it.
 `ReadIndexQueue` assumes one id per read, so response matching and the cleanup of all retry ids must change too.
-The raft-rs fix proposed in tikv/raft-rs#NNN (a read queued under an id the leader assigns) would make reused
+The raft-rs fix proposed in tikv/raft-rs#600 (a read queued under an id the leader assigns) would make reused
 contexts harmless for every caller: the retry is queued under a new id, so the late echo confirms nothing. We have
 not run the TiKV test against it.

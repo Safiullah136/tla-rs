@@ -1,6 +1,6 @@
 # raft-rs issue drafts (2026-11-01)
 
-Drafts for tikv/raft-rs and tikv/tikv. **Not posted.** Each draft corresponds to one of our findings
+Drafts for tikv/raft-rs and tikv/tikv. **Posted: 01 only, as tikv/raft-rs#600 (2026-11-02); the rest not yet.** Each draft corresponds to one of our findings
 (`docs/ghost-log/raftrs/findings.md`) and was re-checked against upstream master on 2026-11-01. raft-rs master is
 `ad13f3d`, the same commit as our pin. TiKV master is `2ee9caf3`, and the files on its read path are unchanged
 since `c61d92c2`, where the TiKV test was run. Each draft carries its test module verbatim, taken from
@@ -9,15 +9,15 @@ since `c61d92c2`, where the TiKV test was run. Each draft carries its test modul
 
 | File | Finding | Target | What breaks |
 |---|---|---|---|
-| 01-read-context-reuse-stale-read.md | 9 | tikv/raft-rs, issue | a stale read: when a read context is reused, a late heartbeat echo confirms reads at a deposed leader |
+| 01-read-context-reuse-stale-read.md | 9 | tikv/raft-rs, issue: **#600** | a stale read: when a read context is reused, a late heartbeat echo confirms reads at a deposed leader |
 | 02-tikv-read-index-retry-reuses-context.md | 9, TiKV side | tikv/tikv, issue | TiKV's follower read retry reuses its context and so triggers 01; the deposed leader's lease is renewed from the stale read |
 | 03-removed-node-campaign-aborts.md | 7 | tikv/raft-rs, issue | a removed node asked to campaign wins and panics in `become_leader` |
 | 04-campaign-after-unapplied-snapshot.md | 8 | tikv/raft-rs, issue | an election timeout between `advance_append` and `advance_apply` of a snapshot panics |
 | 05-comment-584-removed-leader-aborts.md | 5, 6 | comment on tikv/raft-rs#584 | a leader that applied its own removal panics in `maybe_commit` or `on_persist_entries` |
 | 06-restart-applied-ahead-of-commit.md | 1 | tikv/raft-rs, issue (optional) | the first `advance()` after a restart with `applied` above the stored commit index panics |
 
-Posting order: 01 first, then 02 (replace `NNN` with 01's issue number; then edit 01 to link 02 where its Impact
-section says it will), then 03, 04 and 05. 06 is optional.
+Posting order: 01 first (posted, #600), then 02 (its `NNN` is now #600; once posted, edit #600's Impact section to
+link it), then 03, 04 and 05. 06 is optional.
 Maintainers may call it the host's duty, as etcd did for an analogous hazard (etcd-io/etcd#20055).
 
 The tests, compared with the witnesses in `scripts/bench/raftrs/origbench/tests/`:
