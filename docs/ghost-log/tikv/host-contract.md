@@ -243,3 +243,20 @@ and the resolvers' commit arms. TiKV's own answer there: a protected rollback is
 manager's fence, `Engine::rb_fenced`), an unprotected one may be overwritten ("a non-protected rollback record is ok
 to be overwritten", `mvcc/txn.rs:215-218`). `Host` keeps the whole premise as its `run_next` precondition (its caller
 states it).
+
+[PL-9(i), 2026-11-02] The commit arms narrowed for every commit (the client's, the lite resolve's, the resolve's
+committed locks): `commit_overlap_ok` asks only that where the commit writes (its transaction's prewrite lock, the
+minimum at or below the timestamp) a rollback at the timestamp is a protected one over an async lock. That case is
+proved: the lock's marks name it (`lock_marks_ok`'s M2', in `view_ok`), the commit flags its record
+(`has_overlapped_rollback`) and the rollback survives as the flag (`lemma_commit_marked_from_view`; the folds take
+`commit_key_ok` — no installed record at the timestamp, a rollback there marked — instead of the classic freshness,
+`lemma_commit_segments_m`, `lemma_commit_log_composed_m`, the resolve's `rl_key_ok_of`). What stays assumed: an
+**unprotected** rollback record at a commit's timestamp where the commit writes (and a protected one over a lock without
+the async flag, which a ticketed commit never meets and a decided one should not). TiKV overwrites such a record ("a
+non-protected rollback record is ok to be overwritten", `mvcc/txn.rs:215-218`) — the overwrite findings.md T-6 describes
+for a pessimistic one-phase commit, here at an async decision. It is not modeled as a `Collapse` before the commit: the
+Couple's abort clause ("an aborted transaction keeps its rollback record on its primary, or a version above its start")
+would have to admit a version *at* the start, and with it the prewrite certificate would lose "not aborted" at the
+primary — TiKV indeed accepts the rolled-back transaction's late prewrite after the overwrite, which the spec's final
+abort does not. Harmless under the client contract of §4 (PL-2: no commit after the client's own rollback), but outside
+the spec as it stands: the residual premise names it.

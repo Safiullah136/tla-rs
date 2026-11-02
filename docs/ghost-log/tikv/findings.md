@@ -361,3 +361,8 @@ own `BatchRollback`, the same client step as T-3's second variant. A resolver's 
 overwritten this way. The finding stands as a verification finding, because the spec's abort is final and TiKV's is
 final only for protected records. Upstream, it reads as a question about the intended contract, together with the
 inaccurate comment in `handle_1pc_locks` (`reports/upstream-drafts/tikv/05-…`).
+
+**Same overwrite elsewhere (2026-11-02, PL-9(i)).** An async-commit transaction's commit at its decision can land on another
+transaction's unprotected rollback record the same way (the decision is a maximum of minima, not a TSO ticket; a protected
+record there is marked on the lock and survives as the commit's flag, which the port now proves). The port keeps it as the
+residual premise of the commit arms (`commit_overlap_ok`, host-contract.md §3.w); not witnessed, not separately counted.

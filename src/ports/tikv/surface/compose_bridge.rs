@@ -1057,6 +1057,33 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env:
         !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract
     ensures
         store_composed(cfg, si, commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j), env, others, commit_sched(sched, outs, j)),
+{
+    // [PL-9] the classic freshness gives what the general composition needs (`lemma_marked_of_fresh`)
+    assert forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some implies
+        crate::ports::tikv::surface::segments::commit_key_ok(replay(log), v, (#[trigger] keys[j2]).0@, cts.0 as int) by {
+        assert(is_encoded(keys[j2].0@) && mine(cfg, si, kid(keys[j2].0@)));
+        crate::ports::tikv::surface::couple::lemma_marked_of_fresh(cfg, si, v, replay(log), keys[j2].0@, cts.0 as int);
+    }
+    lemma_commit_log_composed_m(cfg, si, log, env, others, sched, v, keys, start_ts, cts, states, outs, j);
+}
+
+pub proof fn lemma_commit_log_composed_m(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, sched: Seq<int>, v: MvccView, keys: Seq<Key>,
+    start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int)
+    requires
+        store_composed(cfg, si, log, env, others, sched),
+        view_ok(v), couple(cfg, si, v, replay(log)), store_facts(cfg, si, replay(log)),
+        commit_chain(v, keys, start_ts, cts, states, outs),
+        keys_hosted(cfg, si, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        // [T2-4e] the committed keys' freshness (as `lemma_commit_segments_m`: [PL-9] as a commit needs it)
+        forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> crate::ports::tikv::surface::segments::commit_key_ok(replay(log), v, (#[trigger] keys[j2]).0@, cts.0 as int),
+        start_ts.0 < cts.0,
+        begun(env, start_ts.0 as int), commit_evidence_at(cfg, si, log, env, others, start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b]
+        forall|j2: int| 0 <= j2 < keys.len() && kid((#[trigger] keys[j2]).0@) != cfg.c[start_ts.0 as int].primary ==>
+            prim_authorized(cfg, si, log, env, others, start_ts.0 as int, cts.0 as int), // [MS-1c]
+        0 <= j <= keys.len(),
+        !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract
+    ensures
+        store_composed(cfg, si, commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j), env, others, commit_sched(sched, outs, j)),
     decreases j,
 {
     let t = start_ts.0 as int;
@@ -1064,22 +1091,22 @@ pub proof fn lemma_commit_log_composed(cfg: TCfg, si: int, log: Seq<Entry>, env:
     lemma_env_cert(cfg, si, log, env, others, sched);
     lemma_decided_commit_of_evidence(cfg, si, log, env, others, sched, t, c); // [T3b-4 step 2b]
     if j > 0 {
-        lemma_commit_log_composed(cfg, si, log, env, others, sched, v, keys, start_ts, cts, states, outs, j - 1);
+        lemma_commit_log_composed_m(cfg, si, log, env, others, sched, v, keys, start_ts, cts, states, outs, j - 1);
         let l = commit_log(cfg, log, keys, t, c, outs, j - 1);
         let sc = commit_sched(sched, outs, j - 1);
         if outs[j - 1] is Some && outs[j - 1].unwrap().commit_ts.0 == 0 {
             // [T4c] a stale pessimistic lock's rollback: no evidence
             let kb = keys[j - 1].0@;
             let label = crate::ports::tikv::surface::couple::pess_rollback_label(kid(kb), t);
-            lemma_commit_segments(cfg, si, log, v, keys, start_ts, cts, states, outs, j - 1);
-            lemma_commit_segments(cfg, si, log, v, keys, start_ts, cts, states, outs, j);
+            crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, log, v, keys, start_ts, cts, states, outs, j - 1);
+            crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, log, v, keys, start_ts, cts, states, outs, j);
             assert(commit_log(cfg, log, keys, t, c, outs, j) == action_seg(cfg, l, label));
             lemma_store_segment(cfg, si, l, env, others, sc, label);
         } else if outs[j - 1] is Some {
             let kb = keys[j - 1].0@;
             let label = commit_label(cfg, replay(l), kid(kb), t, c);
-            lemma_commit_segments(cfg, si, log, v, keys, start_ts, cts, states, outs, j - 1);
-            lemma_commit_segments(cfg, si, log, v, keys, start_ts, cts, states, outs, j);
+            crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, log, v, keys, start_ts, cts, states, outs, j - 1);
+            crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, log, v, keys, start_ts, cts, states, outs, j);
             assert(commit_log(cfg, log, keys, t, c, outs, j) == action_seg(cfg, l, label));
             assert(replay(l).commit_auth == replay(log).commit_auth);
             assert(replay(l).decided == replay(log).decided); // [T3b-4 step 2b] the evidence's decision, framed
@@ -1583,7 +1610,7 @@ pub proof fn lemma_resolve_chain_composed(cfg: TCfg, si: int, log: Seq<Entry>, e
         view_ok(v), couple(cfg, si, v, replay(log)), store_facts(cfg, si, replay(log)),
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, si, key_locks, statuses),
-        rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e]
+        crate::ports::tikv::surface::abort::rl_key_ok_of(replay(log), v, key_locks, statuses, outs, 0), // [T2-4e] [PL-9]
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
             decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int), // [T3b-4 step 2b]
         resolve_evidence(cfg, si, log, env, others, key_locks, statuses, key_locks.len() as int),

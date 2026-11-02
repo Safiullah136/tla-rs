@@ -23,7 +23,7 @@ use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, comm
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, csl_known, SecondaryLockStatus}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments, lemma_csl_chain_stable_same, lemma_csl_chain_held};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_resolve_fresh_from_view};
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_resolve_fresh_from_view};
 use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at, lemma_decided_commit_of_evidence};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
@@ -606,13 +606,17 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                             assert(cmd_keys(cmdg)[j] == keys[j]);
                         }
                         lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
-                        // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
+                        // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view; [PL-9] as a
+                        // commit needs them: a rollback at the commit timestamp marked on the lock (`commit_overlap_ok`, M2')
                         crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, si, h, env, others, sch); // [T4c]
-                        lemma_commit_fresh_from_view(cfg, si, h, vn, env, others, keys, cg.lock_ts, cg.commit_ts, sB, oB);
+                        assert forall|j: int| 0 <= j < keys.len() implies crate::ports::tikv::surface::ready::commit_overlap_ok(vn, (#[trigger] keys[j]).0@, cg.lock_ts.0 as int, cg.commit_ts.0 as int) by {
+                            assert(cmd_overlap_free(cmdg, vn));
+                        }
+                        crate::ports::tikv::surface::ready::lemma_commit_marked_from_view(cfg, si, h, vn, env, others, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         lemma_decided_commit_of_evidence(cfg, si, h, env, others, sch, cg.lock_ts.0 as int, cg.commit_ts.0 as int); // [T3b-4 step 2b]
-                        lemma_commit_segments(cfg, si, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
+                        crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
-                        lemma_commit_log_composed(cfg, si, h, env, others, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
+                        crate::ports::tikv::surface::compose_bridge::lemma_commit_log_composed_m(cfg, si, h, env, others, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         assert(sB.last() == sB[n]);
                         lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
@@ -792,15 +796,15 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                         let log1 = commit_log(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
                         let sch1 = commit_sched(sch, oC, nk);
                                                     lemma_commit_chain_stable_same(v0, vn, ks, ts, cts, sC, oC);
-                            assert forall|j: int| 0 <= j < ks.len() implies !rolls_back(vn, (#[trigger] ks[j]).0@, cts.0 as int) by {
+                            assert forall|j: int| 0 <= j < ks.len() implies crate::ports::tikv::surface::ready::commit_overlap_ok(vn, (#[trigger] ks[j]).0@, ts.0 as int, cts.0 as int) by {
                                 assert(cmd_overlap_free(cmdg, vn));
-                            } // [T3b-5]
+                            } // [T3b-5] [PL-9]
                             crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, si, h, env, others, sch); // [T4c]
-                            lemma_commit_fresh_from_view(cfg, si, h, vn, env, others, ks, ts, cts, sC, oC); // [T2-4e]
+                            crate::ports::tikv::surface::ready::lemma_commit_marked_from_view(cfg, si, h, vn, env, others, ks, ts, cts, sC, oC); // [T2-4e] [PL-9]
                             lemma_decided_commit_of_evidence(cfg, si, h, env, others, sch, ts.0 as int, cts.0 as int); // [T3b-4 step 2b]
-                            lemma_commit_segments(cfg, si, h, vn, ks, ts, cts, sC, oC, nk);
+                            crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, h, vn, ks, ts, cts, sC, oC, nk);
                             lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
-                            lemma_commit_log_composed(cfg, si, h, env, others, sch, vn, ks, ts, cts, sC, oC, nk);
+                            crate::ports::tikv::surface::compose_bridge::lemma_commit_log_composed_m(cfg, si, h, env, others, sch, vn, ks, ts, cts, sC, oC, nk);
                             assert(sC.last() == sC[nk]);
                             lemma_commit_chain_held(vn, ks, ts, cts, sC, oC, dom, nk);
                             if nk == 0 { assert(log1 == h); }

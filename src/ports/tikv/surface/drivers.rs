@@ -2084,6 +2084,7 @@ pub fn drive_resolve<E: Engine, L: LockManager>(e: &mut E, c: ResolveLock, ctx: 
     let ghost sch1 = resolve_sched(sch0, v0, kl, st, sR, oR, done);
     proof {
         lemma_rl_fresh_of(replay(h0), kl, st, oR); // [T2-4e]
+        crate::ports::tikv::surface::abort::lemma_rl_key_ok_of_fresh(cfg, si, v0, replay(h0), kl, st, oR); // [PL-9] as a commit needs it
         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status (`resolve_evidence_at`, `run_wf`)
         assert forall|j: int| 0 <= j < kl.len() && rl_cts(st, kl, j).0 != 0 implies
             crate::ports::tikv::surface::couple::decided_commit(replay(h0), (#[trigger] rl_txn(kl, j)).0 as int, rl_cts(st, kl, j).0 as int) by {

@@ -4299,6 +4299,34 @@ pub open spec fn rl_fresh_of(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map
         else { true } // [T3b-5 step 3c-i] a rollback needs no freshness of the projection
     }
 }
+/// [PL-9] The resolve's committed locks as a commit needs them (`commit_key_ok`: no installed record at the status's
+/// commit timestamp, a rollback there marked on the lock), from the `from`-th on.
+pub open spec fn rl_key_ok_of(s: Proj, v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, outs: Seq<Option<ReleasedLock>>, from: int) -> bool {
+    forall|j: int| from <= j < key_locks.len() ==> {
+        let kb = #[trigger] rl_key(key_locks, j);
+        rl_cts(statuses, key_locks, j).0 != 0 && outs[j] is Some ==>
+            crate::ports::tikv::surface::segments::commit_key_ok(s, v, kb, rl_cts(statuses, key_locks, j).0 as int)
+    }
+}
+
+/// [PL-9] The classic freshness gives the commit-ready form (`lemma_marked_of_fresh`).
+pub proof fn lemma_rl_key_ok_of_fresh(cfg: TCfg, i: int, v: MvccView, s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, outs: Seq<Option<ReleasedLock>>)
+    requires view_ok(v), couple(cfg, i, v, s), rl_hosted(cfg, i, key_locks, statuses), rl_fresh_of(s, key_locks, statuses, outs, 0),
+    ensures rl_key_ok_of(s, v, key_locks, statuses, outs, 0),
+{
+    assert forall|j: int| 0 <= j < key_locks.len() implies ({
+        let kb = #[trigger] rl_key(key_locks, j);
+        rl_cts(statuses, key_locks, j).0 != 0 && outs[j] is Some ==>
+            crate::ports::tikv::surface::segments::commit_key_ok(s, v, kb, rl_cts(statuses, key_locks, j).0 as int)
+    }) by {
+        let kb = rl_key(key_locks, j);
+        if rl_cts(statuses, key_locks, j).0 != 0 && outs[j] is Some {
+            assert(is_encoded(kb) && mine(cfg, i, kid(kb)));
+            lemma_marked_of_fresh(cfg, i, v, s, kb, rl_cts(statuses, key_locks, j).0 as int);
+        }
+    }
+}
+
 /// The uniform freshness implies the chain's.
 pub proof fn lemma_rl_fresh_of(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>, outs: Seq<Option<ReleasedLock>>)
     requires rl_fresh(s, key_locks, statuses, 0),
@@ -4391,7 +4419,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
         resolve_chain(v, key_locks, statuses, states, outs, done),
         rl_hosted(cfg, i, key_locks, statuses),
-        rl_fresh_of(replay(log), key_locks, statuses, outs, 0), // [T2-4e] the committed locks' freshness alone
+        rl_key_ok_of(replay(log), v, key_locks, statuses, outs, 0), // [T2-4e] the committed locks' freshness alone ([PL-9] as a commit needs it)
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 == 0 && kid(#[trigger] rl_key(key_locks, j2)) == cfg.c[rl_txn(key_locks, j2).0 as int].primary
             && async_own(v, rl_key(key_locks, j2), rl_txn(key_locks, j2).0 as int) ==> !replay(log).decided.dom().contains(rl_txn(key_locks, j2).0 as int), // [T3b-4 step 2b-3]
         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status
@@ -4412,7 +4440,7 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         view_ok(rb_run_view(v, states, j)),
         store_facts(cfg, i, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j))),
         extends(log, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
-        rl_fresh_of(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), key_locks, statuses, outs, j),
+        rl_key_ok_of(replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), v, key_locks, statuses, outs, j), // [PL-9]
         forall|j2: int| j <= j2 < key_locks.len() ==> untouched(states[j].modifies@, #[trigger] rl_key(key_locks, j2)),
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).commit_auth == replay(log).commit_auth,
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).abort_auth == replay(log).abort_auth,
@@ -4503,20 +4531,25 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                     crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(old, new, kb, rl_key(key_locks, j2));
                 }
                 assert forall|j2: int| j <= j2 < key_locks.len() implies ({
-                    let k2 = kid(#[trigger] rl_key(key_locks, j2));
-                    if rl_cts(statuses, key_locks, j2).0 != 0 { outs[j2] is Some ==> fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
-                    else { true }
+                    let kb2 = #[trigger] rl_key(key_locks, j2);
+                    rl_cts(statuses, key_locks, j2).0 != 0 && outs[j2] is Some ==>
+                        crate::ports::tikv::surface::segments::commit_key_ok(replay(l2), v, kb2, rl_cts(statuses, key_locks, j2).0 as int)
                 }) by {
                     assert(rl_key(key_locks, j2) != kb);
                     lemma_kid_distinct(rl_key(key_locks, j2), kb);
                 }
                 assert(rl_step_kept(s, replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)), tt)); // [T4c-H3i]
             } else if r is Some {
-                assert(fresh_at(s, k, c));
                 let lock = lock_at(vv, kb).unwrap();
                 let b = commit_bytes(old.modifies@, new.modifies@);
                 let label = commit_label(cfg, s, k, tt, c);
-                lemma_marked_of_fresh(cfg, i, vv, s, kb, c); // [T3b-5 step 3b]
+                // [PL-9] the key as the commit needs it: no installed record at `c` (carried), a rollback there marked on
+                // the lock (read at the chain's view: the key is untouched so far)
+                assert(crate::ports::tikv::surface::segments::commit_key_ok(s, v, kb, c));
+                lemma_untouched(v, old.modifies@, kb);
+                assert(lock_at(v, kb) == Some(lock) && !crate::ports::tikv::surface::couple::is_pess_lock(lock));
+                assert(rolls_back(vv, kb, c) == rolls_back(v, kb, c));
+                assert(crate::ports::tikv::surface::couple::commit_marked(vv, kb, c));
                 assert(decided_commit(s, tt, c)); // [T3b-4 step 2b] the frame at the previous stage
                 assert(r.unwrap().commit_ts == cts);
                 lemma_commit_cert(cfg, i, vv, s, kb, lock, t, c, b);
@@ -4565,9 +4598,9 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                     lemma_commit_keeps_untouched(old.modifies@, new.modifies@, kb, c, rl_key(key_locks, j2));
                 }
                 assert forall|j2: int| j <= j2 < key_locks.len() implies ({
-                    let k2 = kid(#[trigger] rl_key(key_locks, j2));
-                    if rl_cts(statuses, key_locks, j2).0 != 0 { outs[j2] is Some ==> fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
-                    else { true }
+                    let kb2 = #[trigger] rl_key(key_locks, j2);
+                    rl_cts(statuses, key_locks, j2).0 != 0 && outs[j2] is Some ==>
+                        crate::ports::tikv::surface::segments::commit_key_ok(replay(l2), v, kb2, rl_cts(statuses, key_locks, j2).0 as int)
                 }) by {
                     assert(rl_key(key_locks, j2) != kb);
                     lemma_kid_distinct(rl_key(key_locks, j2), kb);
@@ -4610,19 +4643,17 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 lemma_cleanup_keeps_untouched(v, kb, t, false, old, new, r, rl_key(key_locks, j2));
             }
             assert forall|j2: int| j <= j2 < key_locks.len() implies ({
-                let k2 = kid(#[trigger] rl_key(key_locks, j2));
-                if rl_cts(statuses, key_locks, j2).0 != 0 { outs[j2] is Some ==> fresh_at(replay(l2), k2, rl_cts(statuses, key_locks, j2).0 as int) }
-                else { true }
+                let kb2 = #[trigger] rl_key(key_locks, j2);
+                rl_cts(statuses, key_locks, j2).0 != 0 && outs[j2] is Some ==>
+                    crate::ports::tikv::surface::segments::commit_key_ok(replay(l2), v, kb2, rl_cts(statuses, key_locks, j2).0 as int)
             }) by {
                 let k2 = kid(rl_key(key_locks, j2));
                 assert(rl_key(key_locks, j2) != kb);
                 lemma_kid_distinct(rl_key(key_locks, j2), kb);
                 assert(replay(l2).installed == replay(l).installed);
-                assert(replay(l2).fence == replay(l).fence); // [T3b-3]
                 if rl_cts(statuses, key_locks, j2).0 != 0 && outs[j2] is Some {
                     let c2 = rl_cts(statuses, key_locks, j2).0 as int;
-                    assert(fresh_at(s, k2, c2));
-                    assert(!replay(l2).rollback.contains((c2, k2)));
+                    assert(crate::ports::tikv::surface::segments::commit_key_ok(s, v, rl_key(key_locks, j2), c2));
                 }
             }
             // [T2-3d] the frame, through this lock's rollback segment(s)

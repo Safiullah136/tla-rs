@@ -2841,3 +2841,19 @@ record at a key's commit timestamp is a spec rollback or a fence (the Couple) of
 ticket is never a begun transaction's start (`run_wf`) — so a commit at its ticket overwrites no rollback. Remaining of
 the premise's commit arm: a commit at an async decision and the resolvers' commit arms (host-contract.md §3.w). Verification:
 the 80 TiKV modules 705/0 + 928/0, no trigger notes; the audit index unchanged (948 items).
+
+### 4.135 [PL-9(i)] The commit arms narrowed to the unprotected overwrite (2026-11-02)
+
+Port code unchanged. `surface/ready.rs`: the commit arms of `cmd_overlap_free` (the client's commit, the lite resolve's
+commit, the resolve's committed locks) read `commit_overlap_ok` — where the commit writes, a rollback at its timestamp
+is a protected one over an async lock — instead of "no rollback at the timestamp"; `lemma_commit_overlap_ok_same`;
+`lemma_commit_marked_from_view` (replacing `lemma_commit_fresh_from_view`, deleted): the committed keys hold no installed
+record at the timestamp (the lock order) and a rollback there is marked on the lock (M2'; a commit record there would be
+an installed version). `surface/segments.rs`: `commit_key_ok`; the commit fold `lemma_commit_segments_m` takes it and
+carries `fresh_installed` (and the rollbacks unchanged), `lemma_commit_segments` keeps its classic-freshness interface as
+a wrapper (the drivers' callers unchanged). `surface/compose_bridge.rs`: `lemma_commit_log_composed_m` likewise, with the
+wrapper. `surface/abort.rs`: `rl_key_ok_of`, `lemma_rl_key_ok_of_fresh`; the resolve fold carries the commit-ready form.
+`surface/effects.rs`: the commit and lite-resolve effects use the marked fold. Remaining assumed: an unprotected rollback
+record at a commit's timestamp (host-contract.md §3.w). Verification: the 80 TiKV modules 705/0 + 932/0, no trigger
+notes; harness PASS 650; the audit index regenerated (950 items; the root `lemma_commit_fresh_from_view` replaced by
+`lemma_commit_marked_from_view` in `scripts/locality/audit_surface.py`).
