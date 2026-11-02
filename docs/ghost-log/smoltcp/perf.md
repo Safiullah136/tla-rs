@@ -26,22 +26,35 @@ socket; S1 removes them to give the worst case.
 
 ## 2. Experiments
 
-- **S1, the socket alone** (`perf/bench_common.rs`, N6's body): two sockets driven directly through `accepts`,
-  `process` and `dispatch`, each emitted segment copied to the other; no interface, no device, clock fixed.
-  Varied: MSS (536, 1460, 8960), socket buffers (4 KiB, 64 KiB, 1 MiB; 1 MiB uses window scaling), the
-  application's write size (64 B, 1460 B, 64 KiB); bulk transfer, and request/response of 64 B, 1 KiB, 16 KiB.
-  Measured: throughput, ns per `process` and per `dispatch` call, ns per round trip; segments emitted and a
-  checksum of the stream read (same work on both sides). Instruction counts per segment (callgrind) separate
-  extra work from code layout.
-- **S2, upstream's `loopback_benchmark`**: two sockets in one process over a loopback device, through the whole
-  stack (interface, Ethernet, IP, checksums). Varied: socket buffers (4 KiB, 64 KiB, 1 MiB), congestion control
-  (none, Reno, Cubic), frame loss through upstream's own `--drop-chance` (0, 1%). Measured: Gb/s, CPU time per
-  byte.
-- **S3, upstream's `benchmark`** (the figure in smoltcp's README): smoltcp against the Linux TCP stack over a TAP
-  device, `reader` (smoltcp sends) and `writer` (smoltcp receives). Varied: direction, socket buffers (16 KiB,
-  64 KiB, 1 MiB), the TAP's MTU (1500, 9000), and the path: none; `tc netem` delay 1 ms; loss 0.1% and 1%
-  (netem on the TAP for the kernel's segments, `--drop-chance` for smoltcp's). Measured: Gb/s, CPU time of the
-  smoltcp process per byte.
+The programs are built by `perf/build.sh` (six binaries: the three below, for each build) and run by
+`perf/run_grid.py --exp S1|S2|S3`; `perf/summarize.py` gives the tables.
+
+- **S1, the socket alone** (`perf/s1.rs`: N6's body, `bench_common.rs`, made configurable; with `env_orig.rs` it is
+  a child module of `socket::tcp` in both builds). Two sockets driven directly through `accepts`, `process` and
+  `dispatch`, each emitted segment copied to the other; no interface, no device, the clock fixed (no timer fires).
+  - Bulk: the IP MTU 576, 1500 or 9000 (MSS 536, 1460, 8960) x socket buffers 4 KiB, 64 KiB or 1 MiB (1 MiB uses
+    window scaling) x the application's `send_slice` size 64 B, 1460 B or 64 KiB; 1 GiB per run (256 MiB with
+    64-byte writes). Measured: MB/s, ns per `process` and per `dispatch` call.
+  - Request/response, Nagle off: 64 B, 1 KiB, 16 KiB messages, MTU 1500, 64 KiB buffers. Measured: ns per round
+    trip.
+  - Same work: every run reports the segments emitted and a checksum of the stream read; `summarize.py` checks
+    that the two builds agree.
+  - Instruction counts per segment (callgrind, deterministic) separate extra work from code layout.
+- **S2, upstream's `loopback_benchmark`** (made configurable by `perf/patch_examples.py`): two sockets in one
+  process over a loopback device, through the whole stack (interface, Ethernet, IP, checksums). Socket buffers
+  4 KiB, 64 KiB or 1 MiB x congestion control none, Reno or Cubic. Measured over 8 s after 2 s of warm-up: Gb/s,
+  CPU ns per byte (the thread's CPU time, `/proc/thread-self/schedstat`). Frame loss (upstream's `--drop-chance`,
+  whole percents only) is left out: at 1% the loopback run stalls on the retransmission timer (smoke test: 0.0007
+  against 0.0022 Gb/s), which measures the timer, not the code.
+- **S3, upstream's `benchmark`** (the figure in smoltcp's README; patched likewise): smoltcp against the Linux TCP
+  stack over a TAP device, `reader` (smoltcp sends) and `writer` (smoltcp receives). The TAP's MTU 1500 or 9000 x
+  socket buffers 16 KiB, 64 KiB or 1 MiB; and with 1 MiB buffers at MTU 1500, the path through `tc netem` on the
+  TAP: delay 1 ms, loss 0.1%, loss 1%. netem acts on what Linux sends to smoltcp: the data in `writer` mode, the
+  acknowledgements in `reader` mode. Measured over 8 s after 2 s of warm-up (the client thread times the window):
+  Gb/s, CPU ns per byte of the thread that runs smoltcp.
+
+Every program sets the congestion controller on every socket (`CC`, Cubic unless S2 varies it), so the two
+builds run the same one.
 
 ## 3. Method
 
