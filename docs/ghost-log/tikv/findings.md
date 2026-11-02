@@ -245,6 +245,10 @@ primary a transaction committed or aborted. The acquire's certificate (`lemma_ac
 discharge those clauses from TiKV's acquire and holds only under the premise `acquire_pending` (port-audit §4.82): the
 acquire grants a lock over the transaction's own records. Two variants come out of the obligation: over the
 transaction's own commit (this finding's witness), and on an aborted transaction's primary past a collapsed rollback.
+[2026-11-02] The first variant is fixed (fixes.md §2). The second variant's state is now admitted by the proof (PL-2,
+pessimistic.md §5.9): P-1 is withdrawn, and its harm, a commit of the given-up transaction, is excluded by the client
+contract TiKV states for `BatchRollback` (no commit after the client's own rollback). The acquire's certificate no
+longer needs a premise.
 Order of events, as a fact: the candidate had been listed in the survey (pessimistic.md §5.7, P-1) before the
 certificate was written; the experiment established the TiKV side; the upstream search found the state's report.
 

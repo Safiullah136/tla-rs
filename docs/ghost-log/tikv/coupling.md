@@ -101,7 +101,8 @@ the Couple's abort clause becomes one-way plus a cover (§2), and `Prewrite`'s l
 `t`). `CommitPrimary`'s guard reads `!aborted` from a port invariant the Couple carries: the lock on a
 transaction's primary is not an aborted transaction's (§2; true of TiKV, which refuses a prewrite after the
 transaction's rollback by the record, or by the newer version that collapsed it; the spec does not state it, and
-need not: `pending` guards the commit). An earlier form (2026-10-21, withdrawn the same day) put "a lock's
+need not: `pending` guards the commit). [PL-2] It held only under P-1: a late acquire is granted once the client's own
+rollback record is collapsed; §4.39 gives the clauses that replace it. An earlier form (2026-10-21, withdrawn the same day) put "a lock's
 transaction is above every version of its key" into `view_ok`; that is false of TiKV: another transaction's
 rollback record is written under a lock on `cleanup`'s missing-lock path.
 
@@ -1433,3 +1434,29 @@ output half to the hosts' actual reply path; the obligation it met — a commit'
 needed the store to keep `prim_lock_live` (TiKV's commit removes the transaction's own pessimistic lock and replies
 success: findings.md T-3, the second variant). The reply still leaves through the scheduler's callback (`execute`, a host
 call outside the verified region): what is verified is that the reply it carries (`wr.pr`, the certificate's) has its record.
+
+### 4.39 [PL-2] The aborted transaction's lock at its primary: the give-up (2026-11-02)
+
+The T1c port invariant of §1.3 ("the lock on a transaction's primary is not an aborted transaction's") held only under
+P-1: TiKV grants a late acquire on a primary once the transaction's rollback record there has been collapsed, and
+only the client's own `BatchRollback` with the primary's lock missing leaves a record that can be collapsed
+(pessimistic.md §5.9). PL-2 replaces the invariant by what does hold, and moves the rest into the client contract
+TiKV states for `BatchRollback`.
+
+- **The give-up.** The primary's store records a transaction its client gave up (`Proj::gave_up`, written by an
+  `AbortPrimary` whose evidence says so, `Ev::gave_up`). It is set when the rollback is unprotected and finds the
+  transaction's lock missing (`abort::rb_gives_up`), for a transaction not aborted before. Not a spec field: the
+  abstraction (`global`) drops it.
+- **The Couple's clauses** (`couple.rs`). `giveup_lock`: the lock on an aborted transaction's primary is a given-up
+  transaction's. `giveup_plain`: an unprotected rollback record on a primary is a given-up transaction's. `giveup_gone`:
+  an aborted transaction whose primary record is gone was given up. `push_held`: a pushed transaction holds its primary
+  with a prewrite lock, or committed, or has a protected record there. The first replaces the T1c invariant; the other
+  three keep it: the acquire refuses while any rollback record of the transaction stands, so a fresh lock on an aborted
+  transaction's primary needs the record gone, hence collapsed, hence unprotected, hence the client's.
+- **What reads them.** `CommitPrimary`'s `!aborted` comes from `giveup_lock` and the client contract at the commit (no
+  commit of a given-up transaction: `ready::cmd_not_given_up`). The fresh acquire's new local guard (on the primary,
+  `t` neither committed nor pushed) comes from `push_held`, `giveup_gone` and the acquire's own checks; it replaces the
+  guard's old "neither aborted nor committed", which was P-1's shadow.
+- **What changed besides.** The spec's `PushMin` admits an uncommitted transaction (aborted or not: TiKV pushes the lock
+  it finds, and a converted late lock is such a lock); `prim_lock_live` left `store_facts`; `rollback_outcome` states
+  that a rollback over the transaction's own lock on its primary writes a protected record (as `rollback_lock` does).

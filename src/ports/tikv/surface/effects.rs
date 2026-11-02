@@ -544,7 +544,7 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
 /// `vn`, which agrees with the snapshot on the command's keys — the latches): the segments the batch explains, the
 /// composed history, the frame — `effect_ok`. The re-basing of framework §9.6: whatever took effect between the
 /// snapshot and the write wrote other keys, so the certificate computed at the snapshot explains the batch at `h`.
-#[verifier::rlimit(80)]
+#[verifier::rlimit(250)] // [PL-2] was 80: the client contract's premise and its uses, the Couple's new clauses
 pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, dom: ISet<u64>,
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
@@ -558,7 +558,8 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
         cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr)
             && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
-        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, si, h, env, others, cmd), // [T4c-H3j] P-1 at the history the effect extends
+        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, si, h, env, others, cmd), // [T4c-H3j] the acquire's premises ([PL-2] P-1 gone: all static)
+        crate::ports::tikv::surface::ready::cmd_not_given_up(cmd, replay(h)), // [PL-2] the client contract at the effect
         // [T4d-4b] a pessimistic async prewrite: the store's fence for its key guards, the fallback's record, the fence over
         // the protected rollbacks ([fix T-4] no client contract P-3)
         cmd is PrewritePessimistic ==> crate::ports::tikv::surface::pess_async::pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr)
@@ -1106,6 +1107,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
         cmd is PrewritePessimistic,
         crate::ports::tikv::surface::pess_async::pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr), // [T4d-4b]
         crate::ports::tikv::surface::onepc_pess_host::pp1_premises(cmd->PrewritePessimistic_0, v0, wr), // [T4d-5e]
+        crate::ports::tikv::surface::ready::cmd_not_given_up(cmd, replay(h)), // [PL-2] the client contract at the effect
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -1195,6 +1197,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
 /// (`lemma_onepc_write`: its fence off the key guards, `guards_fenced`), after one the classic records
 /// (`lemma_onepc_fb_write`: the fallback's record, `prewrite_1pc_fallback_wrote`).
 #[verifier::spinoff_prover]
+#[verifier::rlimit(30)] // [PL-2] the Couple's new clauses
 pub proof fn lemma_effect_certify_1pc(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, dom: ISet<u64>,
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
@@ -1365,6 +1368,7 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
                     crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_rb(cmdg->PrewritePessimistic_0, v0, wr);
                     crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fresh(cmdg->PrewritePessimistic_0, v0, wr);
                 }
+                crate::ports::tikv::surface::ready::premise_not_given_up(cmdg, replay(h)); // [PL-2] the client contract at the effect
                 let p = lemma_effect_certify(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr);
                 log1 = p.0;
                 sch1 = p.1;

@@ -82,6 +82,11 @@ pub struct Proj {
     /// transactions; `commits` holds them too). The decision is the client's or the resolver's, told to the primary.
     pub decided: Map<int, int>,
     pub aborted: Set<int>,
+    /// [PL-2] The transactions whose own client rolled them back here (`BatchRollback` on the primary, an `AbortPrimary`
+    /// whose evidence says so): TiKV leaves that record unprotected ("called only if the transaction is known to fail"),
+    /// so it may be collapsed and the transaction's late acquire granted (pessimistic.md §5.9). Not a spec field: the
+    /// client contract that no commit follows the client's own rollback reads it.
+    pub gave_up: Set<int>,
     /// The minimum `PushMin` has raised the transaction to; absent until the first push.
     pub pushed: Map<int, int>,
     pub commit_auth: Map<int, int>,
@@ -102,7 +107,7 @@ pub open spec fn proj_init() -> Proj {
     Proj {
         locks: Map::empty(), installed: Map::empty(), rollback: Set::empty(), reads: Set::empty(),
         lock_min: Map::empty(), mins: Map::empty(), fence: Set::empty(), pess: Map::empty(), cp: Map::empty(),
-        commits: Map::empty(), decided: Map::empty(), aborted: Set::empty(), pushed: Map::empty(),
+        commits: Map::empty(), decided: Map::empty(), aborted: Set::empty(), gave_up: Set::empty(), pushed: Map::empty(),
         commit_auth: Map::empty(), abort_auth: Set::empty(),
         clock: 0, snapshots: Set::empty(), tickets: Map::empty(), cancelled: Set::empty(),
         bypass: Set::empty(), initial_floor: Map::empty(),
@@ -129,6 +134,8 @@ pub enum Field {
     /// [T3b-4] `txn`: an async decision (its commit timestamp)
     Decided(int),
     Aborted(int),
+    /// [PL-2] `txn`: its client rolled it back on its primary
+    GaveUp(int),
     Pushed(int),
     CommitAuth(int),
     AbortAuth(int),
@@ -191,6 +198,7 @@ pub open spec fn apply_set(s: Proj, f: Field, v: Value) -> Proj {
             None => Proj { decided: s.decided.remove(t), ..s },
         },
         Field::Aborted(t) => Proj { aborted: s.aborted.insert(t), ..s },
+        Field::GaveUp(t) => Proj { gave_up: s.gave_up.insert(t), ..s }, // [PL-2]
         Field::Pushed(t) => match v {
             Some(m) => Proj { pushed: s.pushed.insert(t, m), ..s },
             None => s,
@@ -317,13 +325,16 @@ pub struct Ev {
     /// it stands) and the commit timestamp above `t`'s conflict points (the prewrite replies, and the TSO's order
     /// over the `for_update_ts` the client locked at)
     pub cp_ok: bool,
+    /// [PL-2] `AbortPrimary` by the transaction's own client (`BatchRollback` with the primary's lock missing: the record
+    /// it leaves is unprotected); recorded for a transaction not aborted before
+    pub gave_up: bool,
 }
 
 pub open spec fn no_ev() -> Ev {
     Ev { begun: false, decided_against: false, ticket: None, commit: None, snapshot: false,
          pending: false, all_locked: false, lower_ok: false, ticket_ok: false, fallen_back: false,
          mins_ok: false, not_all_mins: false, no_mins: false, not_cancelled: false, all_mins: false, max_min: false, fenced: false, locks_above: false, safe_point: None, above_sp: false,
-         cp_ok: false }
+         cp_ok: false, gave_up: false }
 }
 
 /// The label of a closed segment: the spec action and the evidence.
@@ -510,12 +521,13 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& ev.decided_against
             &&& (k != c[t].primary || s.aborted.contains(t))
         },
-        // [T1c] the primary's store raises `t`'s floor: `t` pending and holding its primary (its own fields); the
-        // new floor at least the lock record's minimum, which is `lower[t]` on the primary (`lock_min_ok`)
+        // [T1c] the primary's store raises `t`'s floor: `t` uncommitted ([PL-2] aborted or not) and holding its primary
+        // (its own fields); the new floor at least the lock record's minimum, which is `lower[t]` on the primary
+        // (`lock_min_ok`)
         Action::PushMin { txn: t, lower } => {
             &&& !is_env(cfg, i) && c.dom().contains(t) && primary_home(cfg, t) == i
             &&& ev.begun
-            &&& !s.commits.dom().contains(t) && !s.aborted.contains(t)
+            &&& !s.commits.dom().contains(t)
             &&& s.locks.dom().contains(c[t].primary) && s.locks[c[t].primary] == t
             &&& !s.pess.dom().contains(c[t].primary) // [T4b] a push on a pessimistic lock is physical only (pessimistic.md §4)
             &&& s.lock_min.dom().contains(c[t].primary) && lower >= s.lock_min[c[t].primary]
@@ -595,14 +607,17 @@ pub open spec fn local_guard(cfg: TCfg, i: int, s: Proj, ev: Ev, a: Action) -> b
             &&& ev.above_sp // [GC] P-GC1
             &&& ev.begun
             &&& (!s.locks.dom().contains(k) || (s.locks[k] == t && s.pess.dom().contains(k)))
-            // a fresh lock: `Prewrite`'s record checks, and on the primary `t` neither aborted nor committed (its own
-            // fields); [T4b] a re-lock makes none (TiKV checks nothing there; the spec's clauses follow from `wf` on
-            // the composed state, the lock being `t`'s)
+            // a fresh lock: `Prewrite`'s record checks; [T4b] a re-lock makes none (TiKV checks nothing there; the spec's
+            // clauses follow from `wf` on the composed state, the lock being `t`'s). [PL-2] On the primary no more: the
+            // spec's `acquire_ok` asks nothing of `t`'s status (TiKV grants a late acquire once the client's rollback record
+            // is collapsed, pessimistic.md §5.9)
             &&& (!s.locks.dom().contains(k) ==> {
                 &&& !s.installed.dom().contains((t, k))
                 &&& !s.rollback.contains((t, k)) // [T4c] TiKV refuses after the transaction's rollback at the key (`PessimisticLockRolledBack`)
                 &&& !s.fence.contains((t, k))
-                &&& (k == c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t))
+                // [PL-2] on the primary: not committed and not pushed (the store's own fields: a pushed transaction holds its
+                // primary, or committed, or was aborted over its lock, which leaves a protected record the acquire refuses)
+                &&& (k == c[t].primary ==> !s.commits.dom().contains(t) && !s.pushed.dom().contains(t))
                 // [T4c] every installed version at or below the lock's `for_update_ts`; a re-lock's from `lock_order`
                 &&& forall|u: int| s.installed.dom().contains((u, k)) ==> #[trigger] s.installed[(u, k)] <= f
             })
@@ -708,10 +723,13 @@ pub open spec fn local_apply(cfg: TCfg, s: Proj, ev: Ev, a: Action) -> Proj {
         Action::ReadKey { read: r } => Proj { reads: s.reads.insert(r), ..s },
         Action::AbortPrimary { txn: t } => {
             let p = c[t].primary;
+            // [PL-2] the client's own rollback with the primary's lock missing is recorded, for a transaction not aborted
+            // before (with the lock there, the record is protected: nothing to record)
             if s.locks.dom().contains(p) && s.locks[p] == t {
                 Proj { locks: s.locks.remove(p), lock_min: s.lock_min.remove(p), mins: s.mins.remove(p), pess: s.pess.remove(p), aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
             } else {
-                Proj { aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), ..s }
+                let g = if ev.gave_up && !s.aborted.contains(t) { s.gave_up.insert(t) } else { s.gave_up };
+                Proj { aborted: s.aborted.insert(t), rollback: s.rollback.insert((t, p)), gave_up: g, ..s }
             }
         },
         Action::ResolveAbort { txn: t, key: k } => {
@@ -801,7 +819,9 @@ pub open spec fn local_sets(cfg: TCfg, s: Proj, label: TLabel) -> Seq<(Field, Va
             if s.locks.dom().contains(p) && s.locks[p] == t {
                 seq![(Field::Lock(p), None), (Field::LockMin(p), None), (Field::Aborted(t), Some(0int)), (Field::Rollback(t, p), Some(0int))]
             } else {
-                seq![(Field::Aborted(t), Some(0int)), (Field::Rollback(t, p), Some(0int))]
+                // [PL-2] the client's own rollback with the lock missing writes its give-up last
+                let g: Seq<(Field, Value)> = if ev.gave_up && !s.aborted.contains(t) { seq![(Field::GaveUp(t), Some(0int))] } else { Seq::empty() };
+                seq![(Field::Aborted(t), Some(0int)), (Field::Rollback(t, p), Some(0int))] + g
             }
         },
         Action::ResolveAbort { txn: t, key: k } => {
@@ -954,7 +974,7 @@ proof fn lemma_push_sets(cfg: TCfg, i: int, log: Seq<Entry>, fs: Seq<(Field, Val
     }
 }
 
-/// Four writes in a row (the longest segment): their fold, spelled out.
+/// Four writes in a row: their fold, spelled out.
 proof fn lemma_apply_sets_4(s: Proj, fs: Seq<(Field, Value)>)
     requires fs.len() == 4,
     ensures apply_sets(s, fs) == apply_set(apply_set(apply_set(apply_set(s, fs[0].0, fs[0].1), fs[1].0, fs[1].1), fs[2].0, fs[2].1), fs[3].0, fs[3].1),
@@ -1094,7 +1114,7 @@ pub proof fn lemma_local_sets(cfg: TCfg, i: int, s: Proj, label: TLabel)
             if s.locks.dom().contains(p) && s.locks[p] == t {
                 lemma_apply_sets_4(s, fs);
             } else {
-                lemma_apply_sets_2(s, fs);
+                if label.ev.gave_up && !s.aborted.contains(t) { lemma_apply_sets_3(s, fs); } else { lemma_apply_sets_2(s, fs); }
             }
         },
         Action::ResolveAbort { txn: t, key: k } => {

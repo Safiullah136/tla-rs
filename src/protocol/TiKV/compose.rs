@@ -2643,8 +2643,7 @@ proof fn lemma_compose_push_min(cfg: TCfg, ds: DState, i: int, label: TLabel, s_
     assert(c[t].keys.contains(p));
     assert(hosted(cfg, p) && home_of(cfg, p) == i);
     assert(g.lower.dom().contains(t));
-    assert(!g.commits.dom().contains(t) && !g.aborted.contains(t));
-    assert(pending(g, t));
+    assert(!g.commits.dom().contains(t)); // [PL-2] uncommitted, aborted or not
     assert(ds.stores[home_of(cfg, p)].locks.dom().contains(p) && ds.stores[home_of(cfg, p)].locks[p] == t);
     assert(g.locks.dom().contains(p));
     assert(owns(g, t, p));

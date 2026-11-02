@@ -634,6 +634,8 @@ pub proof fn lemma_raised_swap_p(cfg: TCfg, i: int, w: MvccView, s: Proj, kb: Se
             assert(has_version(v2, p2, c));
         }
     }
+    crate::ports::tikv::surface::couple::lemma_giveup_keep_writes(cfg, i, v, s, v2, s); // [PL-2]
+    crate::ports::tikv::surface::couple::lemma_push_keep_writes(cfg, i, v, s, v2, s); // [PL-2]
     assert(couple(cfg, i, v2, s));
     // `view_ok`: the two-phase record's clauses at the key, the rest as in the twin's view
     assert forall|q: Seq<u8>| #[trigger] v2.lock.dom().contains(q) implies is_encoded(q) && {

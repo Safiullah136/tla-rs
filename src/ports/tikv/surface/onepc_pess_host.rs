@@ -363,6 +363,7 @@ pub proof fn lemma_pp1_effect(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, e
         cmd is PrewritePessimistic, cmd->PrewritePessimistic_0.try_one_pc, wr.to_be_write.modifies@.len() > 0,
         guards_fenced(h, wr.lock_guards@), pp_futs(cmd->PrewritePessimistic_0, v0), // [fix T-4] the bound at the snapshot (was P-3)
         pp1_premises(cmd->PrewritePessimistic_0, v0, wr),
+        crate::ports::tikv::surface::ready::cmd_not_given_up(cmd, replay(h)), // [PL-2] the client contract at the effect
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;

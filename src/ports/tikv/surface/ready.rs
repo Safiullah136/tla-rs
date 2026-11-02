@@ -22,7 +22,8 @@ use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 s
 use crate::ports::tikv::surface::compose_bridge::{run_wf_cp, proj_cpt}; // [T4c]
 use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, resolver_abort_evidence_keys}; // [T3b-4 step 2b-3]
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
-use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
+use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready,
+    commit_ready_core, lite_ready_core, resolve_ready_core}; // [PL-2]
 use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock, Prewrite, CheckSecondaryLocks};
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_keys_cost; // [T3b-3]
 use crate::ports::tikv::surface::abort::csl_hosted;
@@ -51,7 +52,7 @@ verus! {
 /// the transaction's status at the store, to be framed per transaction: a follow-up), nor the kinds outside the gate.
 pub open spec fn cmd_ready(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command) -> bool {
     match cmd {
-        Command::Commit(c) => commit_ready(cfg, si, log, c) && commit_evidence(cfg, si, log, env, others, c),
+        Command::Commit(c) => commit_ready_core(cfg, si, log, c) && commit_evidence(cfg, si, log, env, others, c), // [PL-2] the contract at the effect
         Command::Cleanup(c) => cleanup_ready(cfg, si, log, c) && abort_evidence(cfg, si, log, env, others, c),
         Command::CheckSecondaryLocks(c) => csl_ready(cfg, si, log, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, si, c), // [T4c-H3f] no evidence
@@ -60,9 +61,9 @@ pub open spec fn cmd_ready(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>,
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::drivers::acq_ready(cfg, si, log, c) && begun(env, c.start_ts.0 as int),
         Command::Rollback(c) => rollback_ready(cfg, si, log, c) && abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_ready_log(cfg, si, log, env, c),
-        Command::ResolveLockLite(c) => lite_ready(cfg, si, log, env, others, c),
+        Command::ResolveLockLite(c) => lite_ready_core(cfg, si, log, env, others, c), // [PL-2]
         // a resolve within the write-size bound (`MAX_TXN_WRITE_SIZE`): it resolves every lock and chains no read phase
-        Command::ResolveLock(c) => resolve_ready(cfg, si, log, env, others, c) && c.scan_key is None
+        Command::ResolveLock(c) => resolve_ready_core(cfg, si, log, env, others, c) && c.scan_key is None // [PL-2]
             && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,
     }
@@ -292,8 +293,40 @@ pub open spec fn eff_ex_start(cmd: Command, x: int) -> bool {
     }
 }
 
+/// [PL-2] A resolve's committed locks are not of transactions their clients gave up (the resolver's status is a commit,
+/// which a given-up transaction never has).
+pub open spec fn rl_not_given_up(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>) -> bool {
+    forall|j: int| 0 <= j < key_locks.len() && crate::ports::tikv::surface::abort::rl_cts(statuses, key_locks, j).0 != 0 ==>
+        !s.gave_up.contains((#[trigger] crate::ports::tikv::surface::abort::rl_txn(key_locks, j)).0 as int)
+}
+
+/// [PL-2] The client contract at a command's effect (pessimistic.md §5.9): a commit, a resolver's commit and a one-phase
+/// write are not of a transaction its client gave up (`BatchRollback` with the primary's lock missing). TiKV's stated
+/// assumption ("Rollback is called only if the transaction is known to fail"); the client does not commit after its own
+/// rollback, and a resolver commits only on a commit status.
+pub open spec fn cmd_not_given_up(cmd: Command, s: Proj) -> bool {
+    match cmd {
+        Command::Commit(c) => !s.gave_up.contains(c.lock_ts.0 as int),
+        Command::ResolveLockLite(c) => c.commit_ts.0 != 0 ==> !s.gave_up.contains(c.start_ts.0 as int),
+        Command::ResolveLock(c) => rl_not_given_up(s, c.key_locks@, c.txn_status@),
+        Command::Prewrite(c) => c.try_one_pc ==> !s.gave_up.contains(c.start_ts.0 as int),
+        Command::PrewritePessimistic(c) => c.try_one_pc ==> !s.gave_up.contains(c.start_ts.0 as int),
+        _ => true,
+    }
+}
+
+/// [PL-2] The client contract at an effect (host-contract.md §4; pessimistic.md §5.9), read by both scheduler hosts as
+/// the T9 premises are (`premise_pess_1pc_fresh`): TiKV's stated assumption that a client does not commit a transaction
+/// after its own rollback ("Rollback is called only if the transaction is known to fail"), and that a resolver commits
+/// only on a commit status. Category 2: the client's to keep.
+#[verifier::external_body]
+pub proof fn premise_not_given_up(cmd: Command, s: Proj)
+    ensures cmd_not_given_up(cmd, s),
+{
+}
+
 /// [T4c-H3i] A transaction's status and records as an effect leaves them: no commit, no abort and no installed record of `t`
-/// appears (what keeps P-1, `acquire_pending`, across the other transactions' effects).
+/// appears.
 pub open spec fn txn_kept(s0: Proj, s1: Proj, t: int) -> bool {
     &&& s1.commits.dom().contains(t) ==> s0.commits.dom().contains(t)
     &&& s1.aborted.contains(t) ==> s0.aborted.contains(t)
@@ -503,7 +536,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
             assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_at(s1, kid((#[trigger] c.keys@[j]).0@), cts) by {
                 assert(fresh_at(s0, kid(c.keys@[j].0@), cts));
             }
-            assert(commit_ready(cfg, si, log1, c));
+            assert(commit_ready_core(cfg, si, log1, c));
             assert(commit_evidence(cfg, si, log1, env, others, c));
         },
         Command::Cleanup(c) => {
@@ -519,10 +552,6 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
             assert(cmd_has_txn(x, t));
             assert(!cmd_has_txn(e, t));
             assert(txn_kept(s0, s1, t));
-            assert forall|j: int| 0 <= j < c.keys@.len() implies crate::ports::tikv::surface::couple::acquire_pending(cfg, s1, t, kid((#[trigger] c.keys@[j]).0.0@)) by {
-                assert(crate::ports::tikv::surface::couple::acquire_pending(cfg, s0, t, kid(c.keys@[j].0.0@)));
-            }
-            assert(crate::ports::tikv::surface::segments::acq_pending_keys(cfg, log1, c.keys@, t));
             assert(crate::ports::tikv::surface::drivers::acq_ready(cfg, si, log1, c));
         },
         Command::Rollback(c) => {
@@ -549,7 +578,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
                 lemma_evidence_kept_frame(cfg, si, log0, log1, env, others, t, 0); // [MS-1c]
                 assert(resolver_abort_evidence_keys(cfg, si, log1, env, others, c.resolve_keys@, t));
             }
-            assert(lite_ready(cfg, si, log1, env, others, c));
+            assert(lite_ready_core(cfg, si, log1, env, others, c));
         },
         Command::ResolveLock(c) => {
             let kl = c.key_locks@;
@@ -583,7 +612,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
             }
             lemma_resolve_evidence_frame(cfg, si, log0, log1, env, others, kl, st, kl.len() as int);
             assert(resolve_evidence(cfg, si, log1, env, others, kl, st, kl.len() as int));
-            assert(resolve_ready(cfg, si, log1, env, others, c));
+            assert(resolve_ready_core(cfg, si, log1, env, others, c));
         },
         _ => {},
     }
@@ -605,6 +634,7 @@ pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v:
         replay(log).locks.dom().contains(k), replay(log).locks[k] == t, t < c,
         commit_evidence_at(cfg, i, log, env, others, t, c),
         k != cfg.c[t].primary ==> prim_authorized(cfg, i, log, env, others, t, c), // [MS-1c] the primary's store's authority
+        k == cfg.c[t].primary ==> !replay(log).gave_up.contains(t), // [PL-2] the client contract
     ensures forall|u: int| #[trigger] replay(log).installed.dom().contains((u, k)) ==> replay(log).installed[(u, k)] < c,
 {
     let s = replay(log);
@@ -613,7 +643,9 @@ pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v:
         assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == i);
         assert(prim_log(cfg, i, log, env, others, t) == log);
         assert(s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t);
-        assert(!s.aborted.contains(t)); // the Couple: the lock on a transaction's primary is not an aborted transaction's
+        // [PL-2] the Couple: the lock on an aborted transaction's primary is a given-up transaction's; the contract excludes it
+        assert(!s.gave_up.contains(t));
+        assert(!s.aborted.contains(t));
         assert(!pp.aborted.contains(t));
     } else {
         assert(pp.commit_auth.dom().contains(t)); // `prim_authorized`
@@ -652,6 +684,7 @@ pub proof fn lemma_commit_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v:
         forall|j: int| 0 <= j < keys.len() && kid((#[trigger] keys[j]).0@) != cfg.c[start_ts.0 as int].primary ==>
             prim_authorized(cfg, i, log, env, others, start_ts.0 as int, cts.0 as int), // [MS-1c]
         forall|j: int| 0 <= j < keys.len() ==> !rolls_back(v, (#[trigger] keys[j]).0@, cts.0 as int), // [T3b-5] `cmd_overlap_free`
+        !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract
     ensures forall|j: int| 0 <= j < keys.len() && outs[j] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j].0@), cts.0 as int),
 {
     let s = replay(log);
@@ -1005,6 +1038,7 @@ pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v
         rl_hosted(cfg, i, key_locks, statuses),
         resolve_evidence(cfg, i, log, env, others, key_locks, statuses, key_locks.len() as int),
         rl_overlap_free(v, key_locks, statuses), crate::ports::tikv::surface::views::view_ok(v), // [T3b-5]
+        rl_not_given_up(replay(log), key_locks, statuses), // [PL-2]
     ensures rl_fresh_of(replay(log), key_locks, statuses, outs, 0),
 {
     let s = replay(log);

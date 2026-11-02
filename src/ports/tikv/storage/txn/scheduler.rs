@@ -5525,6 +5525,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
                     assert(!(cmdg is AcquirePessimisticLock)); // [T4c-H3j] the concurrent host admits no acquire (`fine_stable`)
+                    crate::ports::tikv::surface::ready::premise_not_given_up(cmdg, replay(h)); // [PL-2] the client contract at the effect
                     let p = lemma_effect_certify(cfg, si, h, vn, env0, oth, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;

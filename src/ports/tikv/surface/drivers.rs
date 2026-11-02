@@ -95,6 +95,14 @@ broadcast use axiom_kid, axiom_kof;
 /// with room in the byte counter, the commit timestamp fresh at each key (the evidence and the `wf` facts,
 /// `coupling.md` §5).
 pub open spec fn commit_ready(cfg: TCfg, i: int, log: Seq<Entry>, c: Commit) -> bool {
+    &&& commit_ready_core(cfg, i, log, c)
+    // [PL-2] the client contract: no commit of a transaction its client gave up (pessimistic.md §5.9)
+    &&& !replay(log).gave_up.contains(c.lock_ts.0 as int)
+}
+
+/// [PL-2] `commit_ready` without the client contract: what the scheduler hosts keep from the arrival (the contract is read at
+/// the effect, `ready::premise_not_given_up`).
+pub open spec fn commit_ready_core(cfg: TCfg, i: int, log: Seq<Entry>, c: Commit) -> bool {
     &&& keys_hosted(cfg, i, c.keys@, c.lock_ts.0 as int) && tx_known(cfg, c.lock_ts.0 as int)
     &&& c.lock_ts.0 < c.commit_ts.0
     &&& commit_keys_cost(c.keys@) <= usize::MAX
@@ -195,6 +203,13 @@ pub open spec fn pr_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn
 /// evidence over the keys (begun, ticketed; a secondary's commit authorized by the primary's reply); without one,
 /// the rollback's premises and evidence.
 pub open spec fn lite_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: ResolveLockLite) -> bool {
+    &&& lite_ready_core(cfg, i, log, env, others, c)
+    // [PL-2] the resolver's status is a commit: never a given-up transaction's
+    &&& (c.commit_ts.0 != 0 ==> !replay(log).gave_up.contains(c.start_ts.0 as int))
+}
+
+/// [PL-2] `lite_ready` without the contract (the scheduler hosts read it at the effect).
+pub open spec fn lite_ready_core(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: ResolveLockLite) -> bool {
     let t = c.start_ts.0 as int;
     let cts = c.commit_ts.0 as int;
     &&& keys_hosted(cfg, i, c.resolve_keys@, t) && tx_known(cfg, t) && c.start_ts.0 > 0
@@ -214,6 +229,12 @@ pub open spec fn lite_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>,
 /// transaction known with a status in the map (a commit status above the start timestamp), no pessimistic lock,
 /// each key fresh for its action, room in the byte counter; the evidence per lock.
 pub open spec fn resolve_ready(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: ResolveLock) -> bool {
+    &&& resolve_ready_core(cfg, i, log, env, others, c)
+    &&& crate::ports::tikv::surface::ready::rl_not_given_up(replay(log), c.key_locks@, c.txn_status@) // [PL-2]
+}
+
+/// [PL-2] `resolve_ready` without the contract (the scheduler hosts read it at the effect).
+pub open spec fn resolve_ready_core(cfg: TCfg, i: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, c: ResolveLock) -> bool {
     &&& rl_hosted(cfg, i, c.key_locks@, c.txn_status@)
     &&& forall|j: int| 0 <= j < c.key_locks@.len() ==> (#[trigger] c.key_locks@[j]).1.lock_type != LockType::Pessimistic
     &&& rl_fresh(replay(log), c.key_locks@, c.txn_status@, 0)
@@ -836,6 +857,7 @@ pub open spec fn keys_of_txn(cfg: TCfg, si: int, tkeys: Seq<Key>, t: int) -> boo
 /// lock and asks the TSO for `t`'s commit timestamp (`issue_commit`); `cp` commits the primary and takes effect,
 /// the store replies (`observe`); `cs` commits the secondaries and takes effect. Every step composed: the run
 /// is a behaviour of the spec (`theorem_run`).
+#[verifier::rlimit(30)] // [PL-2] the client contract's frame across the run
 pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteContext<'_, L>, tkeys: Vec<Key>,
     cp: Commit, ccp: WriteContext<'_, L>, cs: Commit, ccs: WriteContext<'_, L>) -> (r: Result<()>)
     requires
@@ -937,6 +959,7 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
         // the prewrite installs and rolls back nothing, decides nothing
         assert(replay(log1).installed == replay(h0).installed && replay(log1).rollback == replay(h0).rollback);
         assert(replay(log1).commits == replay(h0).commits && replay(log1).aborted == replay(h0).aborted && replay(log1).pushed == replay(h0).pushed);
+        assert(replay(log1).gave_up == replay(h0).gave_up); // [PL-2]
         assert(replay(log1).commit_auth == replay(h0).commit_auth);
     }
     // ---- the client checks the locks, then asks the TSO for the commit timestamp
@@ -1069,6 +1092,9 @@ pub fn drive_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: WriteCo
             assert(fresh_at(replay(log2), k, cts.0 as int));
             assert(replay(log3).installed == replay(log2).installed && replay(log3).rollback == replay(log2).rollback);
         }
+        // [PL-2] the give-ups as they were: the prewrite, the primary's commit and the reply touch none
+        assert(replay(log2).gave_up == replay(log1).gave_up);
+        assert(replay(log3).gave_up == replay(log2).gave_up);
         assert(commit_ready(cfg, si, log3, csg));
         lemma_commit_gate(cfg, si, log3, csg, v2);
     }
@@ -2437,6 +2463,7 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         // the transaction's status: not yet committed, aborted, ticketed or cancelled
         !replay(old(e).log()).commits.dom().contains(p.start_ts.0 as int), !replay(old(e).log()).aborted.contains(p.start_ts.0 as int),
         !replay(old(e).env()).tickets.dom().contains(p.start_ts.0 as int), !replay(old(e).env()).cancelled.contains(p.start_ts.0 as int),
+        !replay(old(e).log()).gave_up.contains(p.start_ts.0 as int), // [PL-2] the client contract (the commits below)
         primary_home(old(e).cfg(), p.start_ts.0 as int) == old(e).id(),
         // a fresh run: no rollback or fence record at a key of `t` (the commits' freshness is then the lock order's)
         forall|c: int, k: int| #![trigger replay(old(e).log()).rollback.contains((c, k))] #![trigger replay(old(e).log()).fence.contains((c, k))]
@@ -2544,6 +2571,7 @@ pub fn drive_async_run<E: Engine, L: LockManager>(e: &mut E, p: Prewrite, cp_: W
         // the prewrite installs, rolls back, decides and commits nothing
         assert(replay(log1).installed == replay(h0).installed && replay(log1).rollback == replay(h0).rollback && replay(log1).fence == replay(h0).fence);
         assert(replay(log1).commits == replay(h0).commits && replay(log1).aborted == replay(h0).aborted && replay(log1).decided == replay(h0).decided);
+        assert(replay(log1).gave_up == replay(h0).gave_up); // [PL-2]
     }
     // ---- the client reads the minima off the locks and decides their maximum
     let snap_c = e.snapshot();

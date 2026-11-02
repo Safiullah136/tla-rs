@@ -327,6 +327,8 @@ pub open spec fn rollback_outcome(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp,
             && del_val == (lock.short_value is None && lock.lock_type == LockType::Put)
             && (collapsed is Some ==> collapse && rolls_back(v, kb, collapsed.unwrap()) && collapsed.unwrap() < t && plain_rollback(v, kb, collapsed.unwrap()))
             && rb_put_ok(v, kb, t, rollback_batch_bytes(old.modifies@, new.modifies@, del_val)) // [T3b-5 step 3c]
+            // [PL-2] a record at a free slot is protected iff the lock names the key as its primary (or is a pipelined one's)
+            && (!has_version(v, kb, t) ==> (protected_write(write_of(rollback_batch_bytes(old.modifies@, new.modifies@, del_val)).unwrap()) <==> own_protected(v, kb)))
     }
 }
 
@@ -624,6 +626,12 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> ev.fenced || ev.not_all_mins || ev.decided_against, // [C-2] or the authority
         kid(kb) == cfg.c[t].primary && async_own(v, kb, t) ==> !s.decided.dom().contains(t), // (a fenced or authorized transaction is not decided; the chains derive it)
         kid(kb) == cfg.c[t].primary && ev.decided_against ==> s.abort_auth.contains(t), // [C-2] the claim is the store's own field
+        // [PL-2] an unprotected rollback record written on the primary of a transaction not aborted before is the client's
+        // give-up (`rb_gives_up`: the missing lock's unprotected path)
+        kid(kb) == cfg.c[t].primary && record && write_of(b).unwrap().write_type == WriteType::Rollback
+            && !protected_write(write_of(b).unwrap()) && !s.aborted.contains(t) ==> ev.gave_up && !ev.decided_against,
+        // [PL-2] over the transaction's own lock on its primary the record is protected (the lock names its primary)
+        kid(kb) == cfg.c[t].primary && unlock && record ==> !(write_of(b).unwrap().write_type == WriteType::Rollback && !protected_write(write_of(b).unwrap())),
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev)), abort_label(cfg, kid(kb), t, ev)),
         couple(cfg, i, abort_view(mark_view_opt(v, kb, mark), kb, t, b, record, unlock, del_val), local_apply(cfg, s, ev, abort_action(cfg, kid(kb), t, ev))),
@@ -847,7 +855,7 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {
         assert(s.locks.dom().contains(cfg.c[t2].primary) && s.locks[cfg.c[t2].primary] == t2);
         if t2 == t && prim { assert(unlock); assert(!s_.locks.dom().contains(k)); }
     }
@@ -856,6 +864,43 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {
         assert(s.locks.dom().contains(k2));
         if k2 == k { assert(!unlock); }
+    }
+    // [PL-2] the record clauses: `gave_up` and `aborted` grow, a written record is `t`'s at `kb`; an unprotected one on `t`'s
+    // primary is the client's give-up (the premise), or `t` was aborted before with its record gone (`giveup_gone`)
+    assert(s.gave_up.subset_of(s_.gave_up) && s.aborted.subset_of(s_.aborted));
+    assert(prim && !ev.decided_against ==> s_.aborted.contains(t));
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] plain_rollback(v_, kof(cfg.c[t2].primary), t2)
+        implies s_.gave_up.contains(t2) by {
+        let p2 = kof(cfg.c[t2].primary);
+        if record && with_ts(p2, t2) == p {
+            assert(p2 == kb && t2 == t);
+            assert(cfg.c[t].primary == k);
+            assert(write_at(v_, kb, t) == write_of(b));
+            if s.aborted.contains(t) {
+                assert(!rolls_back(v, kb, t));
+                assert(crate::ports::tikv::surface::couple::giveup_gone(cfg, i, v, s));
+            } else {
+                assert(ev.gave_up && !ev.decided_against);
+            }
+        } else {
+            assert(write_at(v_, p2, t2) == write_at(vm, p2, t2));
+            assert(plain_rollback(v, p2, t2));
+        }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.aborted.contains(t2)
+        && !rolls_back(v_, kof(cfg.c[t2].primary), t2) implies s_.gave_up.contains(t2) by {
+        let p2 = kof(cfg.c[t2].primary);
+        if t2 == t && prim {
+            // the record is there: written, or it stood
+            if record { assert(write_at(v_, kb, t) == write_of(b)); assert(rolls_back(v_, kb, t)); }
+            else { assert(rolls_back(v, kb, t)); assert(has_version(v_, kb, t) && write_at(v_, kb, t) == write_at(v, kb, t)); }
+        } else {
+            assert(s.aborted.contains(t2));
+            if rolls_back(v, p2, t2) {
+                assert(with_ts(p2, t2) != p || (record && rolls_back(v_, p2, t2)));
+                assert(rolls_back(v_, p2, t2));
+            }
+        }
     }
     assert forall|t2: int, k2: int, c2: int| mine(cfg, i, k2) && tx_known(cfg, t2) && #[trigger] installs(v_, kof(k2), t2, c2) implies
         (is_data_write(write_at(v_, kof(k2), c2).unwrap()) <==> cfg.c[t2].data_keys.contains(k2)) by {
@@ -985,6 +1030,23 @@ pub proof fn lemma_abort_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             }
         }
     }
+    // [PL-2] the pushed transactions: only `t`'s own lock leaves the key, over a protected record on its primary
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] rolls_back(v, kb2, t2) && !plain_rollback(v, kb2, t2) implies rolls_back(v_, kb2, t2) && !plain_rollback(v_, kb2, t2) by {
+        if record && with_ts(kb2, t2) == p { assert(kb2 == kb && t2 == t); }
+        else { assert(write_at(v_, kb2, t2) == write_at(v, kb2, t2)); }
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s.pushed.dom().contains(t2)
+        && s.locks.dom().contains(cfg.c[t2].primary) && s.locks[cfg.c[t2].primary] == t2 && !s.pess.dom().contains(cfg.c[t2].primary) implies
+        (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && !s_.pess.dom().contains(cfg.c[t2].primary))
+        || s_.commits.dom().contains(t2)
+        || (rolls_back(v_, kof(cfg.c[t2].primary), t2) && !plain_rollback(v_, kof(cfg.c[t2].primary), t2)) by {
+        if cfg.c[t2].primary == k && unlock {
+            assert(t2 == t && prim);
+            if record { assert(write_at(v_, kb, t) == write_of(b)); }
+            else { assert(rolls_back(v, kb, t)); }
+        }
+    }
+    crate::ports::tikv::surface::couple::lemma_push_keep(cfg, i, v, s, v_, s_);
 }
 
 /// [T3b-5 step 3c (C)] The certificate of a rollback that writes no record: the transaction's own lock at a secondary
@@ -1122,7 +1184,7 @@ pub proof fn lemma_abort_norec_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s2.locks.dom().contains(cfg.c[t2].primary)
-        && s2.locks[cfg.c[t2].primary] == t2 implies !s2.aborted.contains(t2) by {
+        && s2.locks[cfg.c[t2].primary] == t2 && s2.aborted.contains(t2) implies s2.gave_up.contains(t2) by {
         assert(s.locks.dom().contains(cfg.c[t2].primary) && s.locks[cfg.c[t2].primary] == t2);
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s2.locks.dom().contains(k2) && tx_known(cfg, s2.locks[k2])
@@ -1188,6 +1250,11 @@ pub proof fn lemma_abort_norec_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb:
             assert(has_version(v_, user_of(q), c2) && write_at(v_, user_of(q), c2) == write_at(v, user_of(q), c2));
         }
     }
+    // [PL-2] a secondary's rollback without a record: the write column as it was, `aborted` and `gave_up` too
+    crate::ports::tikv::surface::couple::lemma_giveup_keep_writes(cfg, i, v, s, abort_view(v, kb, t, b, false, true, del_val),
+        local_apply(cfg, local_apply(cfg, s, ev, Action::ResolveAbort { txn: t, key: kid(kb) }), no_ev(), Action::Collapse { txn: t, key: kid(kb) }));
+    crate::ports::tikv::surface::couple::lemma_push_keep_writes(cfg, i, v, s, abort_view(v, kb, t, b, false, true, del_val),
+        local_apply(cfg, local_apply(cfg, s, ev, Action::ResolveAbort { txn: t, key: kid(kb) }), no_ev(), Action::Collapse { txn: t, key: kid(kb) }));
 }
 
 /// The certificate of a collapse (roadmap §3.4): the rollback record at `(kb, c)` is deleted while a later
@@ -1450,7 +1517,7 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {}
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {}
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2])
         && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {}
@@ -1559,6 +1626,22 @@ pub proof fn lemma_fence_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u
             }
         }
     }
+    // [PL-2] the fence's record is protected (or the overlapped write flagged): every rollback kept, no unprotected one added
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] rolls_back(v, kb2, t2) implies rolls_back(v_, kb2, t2) by {
+        axiom_with_ts(kb2, t2); axiom_with_ts(kb, t);
+        if with_ts(kb2, t2) == with_ts(kb, t) { assert(kb2 == kb && t2 == t); }
+    }
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] plain_rollback(v_, kb2, t2) implies plain_rollback(v, kb2, t2) by {
+        axiom_with_ts(kb2, t2); axiom_with_ts(kb, t);
+        if with_ts(kb2, t2) == with_ts(kb, t) { assert(kb2 == kb && t2 == t); assert(write_at(v_, kb, t) == write_of(b)); }
+    }
+    crate::ports::tikv::surface::couple::lemma_giveup_keep(cfg, i, v, s, v_, s_);
+    // [PL-2] the fence keeps every record; the locks and `pushed` as they were
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] rolls_back(v, kb2, t2) && !plain_rollback(v, kb2, t2) implies rolls_back(v_, kb2, t2) && !plain_rollback(v_, kb2, t2) by {
+        axiom_with_ts(kb2, t2); axiom_with_ts(kb, t);
+        if with_ts(kb2, t2) == with_ts(kb, t) { assert(kb2 == kb && t2 == t); }
+    }
+    crate::ports::tikv::surface::couple::lemma_push_keep(cfg, i, v, s, v_, s_);
 }
 
 /// [T3b-3] The fence's reading of its batch: the collapsed record, if any.
@@ -2239,7 +2322,7 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {}
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {}
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2])
         && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {}
@@ -2295,6 +2378,30 @@ pub proof fn lemma_collapse_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
         assert(fence_target(v, user_of(q), ts_of(q).unwrap(), c2));
         assert(with_ts(user_of(q), c2) != p);
     }
+    // [PL-2] the collapsed record is unprotected: on a transaction's primary it is its client's give-up (`giveup_plain`)
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] plain_rollback(v_, kof(cfg.c[t2].primary), t2)
+        implies s_.gave_up.contains(t2) by {
+        let p2 = kof(cfg.c[t2].primary);
+        axiom_with_ts(p2, t2);
+        assert(with_ts(p2, t2) != p);
+        assert(v_.write[with_ts(p2, t2)] == v.write[with_ts(p2, t2)]);
+        assert(has_version(v, p2, t2) && write_at(v_, p2, t2) == write_at(v, p2, t2));
+        assert(plain_rollback(v, p2, t2));
+    }
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.aborted.contains(t2)
+        && !rolls_back(v_, kof(cfg.c[t2].primary), t2) implies s_.gave_up.contains(t2) by {
+        let p2 = kof(cfg.c[t2].primary);
+        axiom_with_ts(p2, t2);
+        if with_ts(p2, t2) == p { assert(p2 == kb && t2 == c); assert(plain_rollback(v, p2, t2)); }
+        else { assert(has_version(v_, p2, t2) == has_version(v, p2, t2) && write_at(v_, p2, t2) == write_at(v, p2, t2)); }
+    }
+    // [PL-2] a protected record is not collapsed; the locks and `pushed` as they were
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] rolls_back(v, kb2, t2) && !plain_rollback(v, kb2, t2) implies rolls_back(v_, kb2, t2) && !plain_rollback(v_, kb2, t2) by {
+        axiom_with_ts(kb2, t2);
+        if with_ts(kb2, t2) == p { assert(kb2 == kb && t2 == c); }
+        else { assert(v_.write[with_ts(kb2, t2)] == v.write[with_ts(kb2, t2)]); }
+    }
+    crate::ports::tikv::surface::couple::lemma_push_keep(cfg, i, v, s, v_, s_);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -2455,8 +2562,7 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
     assert(s.locks[k] == t);
     assert(s.lock_min.dom().contains(k) && s.lock_min[k] == lock_floor(lock));
     assert(!s.installed.dom().contains((t, k)));
-    assert(!s.commits.dom().contains(t));
-    assert(!s.aborted.contains(t));
+    assert(!s.commits.dom().contains(t)); // [PL-2] uncommitted is all the push asks (aborted or not)
     assert(!s.pess.dom().contains(k)); // [T4b-3c] the guard's: not a pessimistic lock (the Couple's mark)
     // --- the guard and the effect
     assert(local_guard(cfg, i, s, ev, a));
@@ -2513,7 +2619,7 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {}
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {}
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2])
         && !is_pess_lock(lock_at(v_, kof(k2)).unwrap()) implies // [T4b] a prewrite record's kind
         (is_data_lock(lock_at(v_, kof(k2)).unwrap()) <==> cfg.c[s_.locks[k2]].data_keys.contains(k2)) by {
@@ -2562,6 +2668,19 @@ pub proof fn lemma_push_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8
             assert(v.lock.dom().contains(q));
             assert(key_same(v, v_, q));
             lemma_lock_marks_of_key_same(v, v_, q);
+        }
+    }
+    crate::ports::tikv::surface::couple::lemma_giveup_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
+    // [PL-2] the pushed transaction holds its primary with the pushed (prewrite) lock; the others as they were
+    assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.pushed.dom().contains(t2) implies
+        (s_.locks.dom().contains(cfg.c[t2].primary) && s_.locks[cfg.c[t2].primary] == t2 && !s_.pess.dom().contains(cfg.c[t2].primary))
+        || s_.commits.dom().contains(t2)
+        || (rolls_back(v_, kof(cfg.c[t2].primary), t2) && !plain_rollback(v_, kof(cfg.c[t2].primary), t2)) by {
+        if t2 != t {
+            assert(s.pushed.dom().contains(t2));
+            assert(v_.write == v.write);
+            assert(rolls_back(v_, kof(cfg.c[t2].primary), t2) == rolls_back(v, kof(cfg.c[t2].primary), t2));
+            assert(plain_rollback(v_, kof(cfg.c[t2].primary), t2) == plain_rollback(v, kof(cfg.c[t2].primary), t2));
         }
     }
 }
@@ -2931,9 +3050,19 @@ pub open spec fn async_own(v: MvccView, kb: Seq<u8>, t: int) -> bool {
 /// [C-2] At the primary, the store's abort authority (`decided_against`: `CheckTxnStatus` wrote or found the rollback
 /// record — the resolver's evidence that survives the transaction's own late async prewrite) makes the rollback a
 /// `ResolveAbort`; the fence claim is made only without it.
-pub open spec fn abort_ev(cfg: TCfg, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, t: int) -> Ev {
+/// [PL-2] `g`: the rollback is an unprotected one over a missing lock (`cleanup(.., protect_rollback = false)` without
+/// the transaction's lock: `rb_gives_up`), the only one that leaves an unprotected record on a primary. Its
+/// `AbortPrimary` records that the client gave the transaction up (`Ev::gave_up`) when the transaction was not aborted
+/// before: the resolvers roll a primary back only after its abort, or over its lock (a protected record).
+pub open spec fn abort_ev(cfg: TCfg, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, t: int, g: bool) -> Ev {
     let auth = replay(log).abort_auth.contains(t);
-    if kid(kb) == cfg.c[t].primary { Ev { begun: true, decided_against: auth, fenced: async_own(v, kb, t) && !auth, above_sp: true, ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } } // [GC] at the primary: above the safe point (`begun`)
+    if kid(kb) == cfg.c[t].primary { Ev { begun: true, decided_against: auth, fenced: async_own(v, kb, t) && !auth, above_sp: true, gave_up: g, ..no_ev() } } else { Ev { decided_against: true, ..no_ev() } } // [GC] at the primary: above the safe point (`begun`)
+}
+
+/// [PL-2] A rollback of `start_ts` at `kb` gives the transaction up: unprotected (`collapse_missing`, the
+/// `cleanup(.., false)` callers) and over a missing lock.
+pub open spec fn rb_gives_up(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, collapse_missing: bool) -> bool {
+    collapse_missing && !cu_own(v, kb, start_ts)
 }
 
 /// The lock on `kb` is the transaction's own.
@@ -3025,7 +3154,7 @@ pub open spec fn rb_log(cfg: TCfg, log: Seq<Entry>, v: MvccView, kb: Seq<u8>, st
     let k = kid(kb);
     let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
     let norec = rb_norec(v, kb, start_ts, collapse_missing);
-    let la = action_seg(cfg, log, abort_label(cfg, k, t, abort_ev(cfg, log, v, kb, t)));
+    let la = action_seg(cfg, log, abort_label(cfg, k, t, abort_ev(cfg, log, v, kb, t, rb_gives_up(v, kb, start_ts, collapse_missing))));
     let l1 = if norec && !cu_own(v, kb, start_ts) { action_seg(cfg, log, collapse_label(k, w.1.unwrap())) }
         else if norec { action_seg(cfg, la, collapse_label(k, t)) }
         else { la };
@@ -3080,6 +3209,9 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
                 rb_mark_of(v, kb, start_ts, collapse_own, collapse_missing, old, new))
             &&& !cu_own(v, kb, start_ts) && !has_version(v, kb, t) ==>
                 (protected_write(write_of(rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new)).unwrap()) <==> !collapse_missing)
+            // [PL-2] over the transaction's own lock: protected iff the lock names the key as its primary
+            &&& cu_own(v, kb, start_ts) && !has_version(v, kb, t) ==>
+                (protected_write(write_of(rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new)).unwrap()) <==> own_protected(v, kb))
         }
     }),
 {
@@ -3111,6 +3243,8 @@ pub proof fn lemma_rb_witness(v: MvccView, kb: Seq<u8>, start_ts: TimeStamp, col
         let j = n + (if w.0 { 1int } else { 0int });
         assert(is_put_rollback(new.modifies@[j], kb, t));
         assert(rb_put_ok(v, kb, t, rollback_batch_bytes(old.modifies@, new.modifies@, w.0)));
+        // [PL-2] the outcome's protection clause, at the witness (the deletion flag is the lock's)
+        assert(!has_version(v, kb, t) ==> (protected_write(write_of(rollback_batch_bytes(old.modifies@, new.modifies@, w.0)).unwrap()) <==> own_protected(v, kb)));
     } else {
         assert(!(has_version(v, kb, t) && collapse_missing));
         assert(exists|collapsed: Option<int>| #[trigger] rollback_put(old.modifies@, new.modifies@, kb, t, collapsed)
@@ -3152,6 +3286,9 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // [T4c-H3i] an abort appears for `start_ts` alone (the transaction frame)
         forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).aborted.contains(t2)
             ==> replay(log).aborted.contains(t2),
+        // [PL-2] and a give-up likewise
+        forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).gave_up.contains(t2)
+            ==> replay(log).gave_up.contains(t2),
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
         mins_shrink(replay(log), replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j))), // [T3b-4 step 2b-3]
         replay(rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, j)).commits == replay(log).commits,
@@ -3171,13 +3308,13 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         // first is the rollback's segment followed by its entry's collapse (the own lock) or the earlier rollback's
         // collapse alone (a missing lock)
         j >= 1 && !rb_norec(v, kb, start_ts, collapse_missing) ==> rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
-            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int, rb_gives_up(v, kb, start_ts, collapse_missing)))),
         j >= 1 && rb_norec(v, kb, start_ts, collapse_missing) && cu_own(v, kb, start_ts) ==>
             rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
-            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int, rb_gives_up(v, kb, start_ts, collapse_missing)))),
                 collapse_label(kid(kb), start_ts.0 as int))
-            && log_inv(cfg, i, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))))
-            && fully_closed(action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int)))), // the pair's first segment certified
+            && log_inv(cfg, i, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int, rb_gives_up(v, kb, start_ts, collapse_missing)))))
+            && fully_closed(action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int, rb_gives_up(v, kb, start_ts, collapse_missing))))), // the pair's first segment certified
         j >= 1 && rb_norec(v, kb, start_ts, collapse_missing) && !cu_own(v, kb, start_ts) ==>
             rb_log(cfg, log, v, kb, start_ts, collapse_own, collapse_missing, old, new, 1)
             == action_seg(cfg, log, collapse_label(kid(kb), rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new).1.unwrap())),
@@ -3193,7 +3330,7 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
     let record = !rolls_back(v, kb, t);
     let w = rb_witness(v, kb, start_ts, collapse_own, collapse_missing, old, new);
     let b = rb_bytes(v, kb, start_ts, collapse_own, collapse_missing, old, new);
-    let ev = abort_ev(cfg, log, v, kb, t);
+    let ev = abort_ev(cfg, log, v, kb, t, rb_gives_up(v, kb, start_ts, collapse_missing));
     let norec = rb_norec(v, kb, start_ts, collapse_missing); // [T3b-5 step 3c (C)]
     assert(kof(k) == kb);
     lemma_lock_consistent_of(cfg, i, v, s, kb);
@@ -3285,6 +3422,28 @@ pub proof fn lemma_rollback_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
                 assert(!protected_write(write_of(b).unwrap()));
             }
         } else { assert(mk is None); }
+        // [PL-2] an unprotected record on the primary of a transaction not aborted before is the client's give-up: over the
+        // transaction's own lock the record is protected (the lock names its primary, the Couple); without it the record is
+        // unprotected only under the unprotected action (`rb_gives_up`), and the authority is of aborted transactions
+        if k == cfg.c[t].primary && record && write_of(b).unwrap().write_type == WriteType::Rollback
+            && !protected_write(write_of(b).unwrap()) && !s.aborted.contains(t) {
+            assert(!has_version(v, kb, t)) by {
+                if has_version(v, kb, t) { assert(rb_put_ok(v, kb, t, b)); }
+            }
+            if own {
+                lemma_own_protected_of_couple(cfg, i, v, s, kb, start_ts);
+                assert(protected_write(write_of(b).unwrap()));
+            }
+            assert(collapse_missing);
+            assert(rb_gives_up(v, kb, start_ts, collapse_missing));
+            assert(!s.abort_auth.contains(t));
+        }
+        // [PL-2] over the transaction's own lock on its primary the record is protected, or the overlapped write flagged
+        if k == cfg.c[t].primary && own && record {
+            lemma_own_protected_of_couple(cfg, i, v, s, kb, start_ts);
+            if has_version(v, kb, t) { assert(rb_put_ok(v, kb, t, b)); }
+            else { assert(protected_write(write_of(b).unwrap())); }
+        }
         lemma_abort_cert(cfg, i, v, s, kb, t, ev, b, record, own, w.0, mk);
         lemma_action_seg(cfg, i, log, label);
         let l1 = action_seg(cfg, log, label);
@@ -3421,6 +3580,9 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         // [T4c-H3i] an abort appears for `start_ts` alone (the transaction frame)
         forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).aborted.contains(t2)
             ==> replay(log).aborted.contains(t2),
+        // [PL-2] and a give-up likewise
+        forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).gave_up.contains(t2)
+            ==> replay(log).gave_up.contains(t2),
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
         mins_shrink(replay(log), replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j))), // [T3b-4 step 2b-3]
         replay(cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, j)).commits == replay(log).commits,
@@ -3438,9 +3600,9 @@ pub proof fn lemma_cleanup_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccV
         // [T3b-5 step 3c (C)] the first stage's segments: the rollback's (with a record), the rollback's and its entry's
         // collapse (the own lock without a record), the earlier rollback's collapse (a missing lock without a record)
         j >= 1 && !rb_norec(v, kb, start_ts, !protect) ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
-            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int, rb_gives_up(v, kb, start_ts, !protect)))),
         j >= 1 && rb_norec(v, kb, start_ts, !protect) && cu_own(v, kb, start_ts) ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
-            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int))),
+            == action_seg(cfg, action_seg(cfg, log, abort_label(cfg, kid(kb), start_ts.0 as int, abort_ev(cfg, log, v, kb, start_ts.0 as int, rb_gives_up(v, kb, start_ts, !protect)))),
                 collapse_label(kid(kb), start_ts.0 as int)),
         j >= 1 && rb_norec(v, kb, start_ts, !protect) && !cu_own(v, kb, start_ts) ==> cleanup_log(cfg, log, v, kb, start_ts, protect, old, new, 1)
             == action_seg(cfg, log, collapse_label(kid(kb), cu_witness(v, kb, start_ts, protect, old, new).1.unwrap())),
@@ -3947,6 +4109,9 @@ pub proof fn lemma_rollback_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v
         // [T4c-H3i] an abort appears for `start_ts` alone (the transaction frame)
         forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).aborted.contains(t2)
             ==> replay(log).aborted.contains(t2),
+        // [PL-2] and a give-up likewise
+        forall|t2: int| t2 != start_ts.0 as int && #[trigger] replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).gave_up.contains(t2)
+            ==> replay(log).gave_up.contains(t2),
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).fence == replay(log).fence, // [T3b-3] the frame on the fences
         mins_shrink(replay(log), replay(rollback_log(cfg, log, v, keys, start_ts, states, j))), // [T3b-4 step 2b-3]
         replay(rollback_log(cfg, log, v, keys, start_ts, states, j)).commits == replay(log).commits,
@@ -4232,8 +4397,14 @@ pub proof fn lemma_resolve_chain_segments(cfg: TCfg, i: int, log: Seq<Entry>, v:
         // [T3b-4 step 2b] a committed lock's transaction, if decided, is decided and committed at the status
         forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
             decided_commit(replay(log), (#[trigger] rl_txn(key_locks, j2)).0 as int, rl_cts(statuses, key_locks, j2).0 as int),
+        // [PL-2] a committed lock's transaction is not given up (the resolver's contract, `resolve_evidence_at`)
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
+            !replay(log).gave_up.contains((#[trigger] rl_txn(key_locks, j2)).0 as int),
         0 <= j <= done,
     ensures
+        // [PL-2] and stays so: the chain gives up only the transactions it rolls back
+        forall|j2: int| 0 <= j2 < key_locks.len() && rl_cts(statuses, key_locks, j2).0 != 0 ==>
+            !replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).gave_up.contains((#[trigger] rl_txn(key_locks, j2)).0 as int),
         replay(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
         log_inv(cfg, i, resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),
         fully_closed(resolve_log(cfg, log, v, key_locks, statuses, states, outs, j)),

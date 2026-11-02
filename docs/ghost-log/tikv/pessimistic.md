@@ -522,3 +522,15 @@ The port's side:
 
 Estimate 3–5 days, more than the plan's first guess: the give-up has to be recorded in the store's log, and the
 certificates that read the clause (commit, conversion, `lemma_installed_below_commit`, the CS-3 replies) change with it.
+
+**Implemented, PL-2 (2026-11-02; the user approved both points).** The record: `Proj::gave_up`, written by an
+`AbortPrimary` over a missing primary lock for a transaction not aborted before (`Ev::gave_up` from `abort::rb_gives_up`).
+The Couple's T1c clause became `giveup_lock`, kept by `giveup_plain`, `giveup_gone` and `push_held` (coupling.md §4.39).
+The acquire's local guard on the primary asks "not committed, not pushed" instead of P-1's "neither aborted nor
+committed"; the certificate proves it from `push_held` and the acquire's rollback check. The contract enters where a
+commit, a resolver's commit or a one-phase write takes effect (`ready::cmd_not_given_up`): the drivers carry it in their
+readiness, and both scheduler hosts read it through one trusted premise (`ready::premise_not_given_up`, manifest 328).
+`PushMin` admits an uncommitted transaction in the spec (Shuai's safety proof re-verified unchanged otherwise).
+`acquire_pending` and `prim_lock_live` are gone. Verification: the protocol modules 172 / 0, the port's modules
+684 / 0 and 921 / 0; the audit index 939 items. Six proofs unrelated to the change needed `spinoff_prover`, a split
+assertion or more rlimit (the projection and the Couple grew); each is marked `[PL-2]`.

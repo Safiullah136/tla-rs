@@ -138,11 +138,13 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         #[trigger] s.aborted.contains(t)
     &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.aborted.contains(t) ==>
         rolls_back(v, kof(cfg.c[t].primary), t) || exists|c: int| #[trigger] has_version(v, kof(cfg.c[t].primary), c) && c > t
-    // [T1c] the lock on a transaction's primary is not an aborted transaction's: an invariant of the port the
-    // certificates keep (TiKV refuses a prewrite after the transaction's rollback: by the record, or by the newer
-    // version that collapsed it), from which `CommitPrimary`'s guard reads `!aborted`; the spec does not state it
-    &&& forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.locks.dom().contains(cfg.c[t].primary)
-        && s.locks[cfg.c[t].primary] == t ==> !s.aborted.contains(t)
+    // [T1c] [PL-2] the lock on a transaction's primary is an aborted transaction's only if its client gave it up
+    // (`giveup_lock`), with the two clauses that keep it (`giveup_plain`, `giveup_gone`)
+    &&& giveup_lock(cfg, i, s)
+    &&& giveup_plain(cfg, i, v, s)
+    &&& giveup_gone(cfg, i, v, s)
+    // [PL-2] a pushed transaction keeps its primary, or its commit, or a protected record there (`push_held`)
+    &&& push_held(cfg, i, v, s)
     // the client contract: a lock's / a record's kind says whether the key is one the transaction writes
     &&& forall|k: int| mine(cfg, i, k) && #[trigger] s.locks.dom().contains(k) && tx_known(cfg, s.locks[k])
         && !is_pess_lock(lock_at(v, kof(k)).unwrap()) ==> // [T4b] a prewrite record's kind
@@ -156,20 +158,131 @@ pub open spec fn couple(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
         crate::ports::tikv::surface::codec::enc_key(lock_at(v, kof(k)).unwrap().primary@) == kof(k)
 }
 
-/// The facts a store's projection carries, as the exec certificates use them: the spec invariant's (`store_facts_g`), and
-/// [CS-3] one the store keeps beyond the spec (`prim_lock_live`). [fix T-3] The commit's success reply no longer reads it
-/// (`commit_outcome`: the transaction's commit record at the primary); the acquire keeps it through P-1's remaining half.
-pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
-    &&& store_facts_g(cfg, i, s)
-    &&& prim_lock_live(cfg, s)
+/// [T1c] [PL-2] The lock on a transaction's primary is an aborted transaction's only if its client gave it up. TiKV refuses
+/// a prewrite after the rollback (by the record, or by the newer version that collapsed it) and an acquire while the
+/// record stands; only the client's own rollback leaves a record that can be collapsed (pessimistic.md §5.9).
+/// `CommitPrimary`'s `!aborted` is read from this and the client contract (no commit after the client's own rollback).
+/// The spec does not state it.
+pub open spec fn giveup_lock(cfg: TCfg, i: int, s: Proj) -> bool {
+    forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.locks.dom().contains(cfg.c[t].primary)
+        && s.locks[cfg.c[t].primary] == t && s.aborted.contains(t) ==> s.gave_up.contains(t)
 }
 
-/// [CS-3] A transaction holding its primary's lock is not aborted: every lock-taking action's local guard checks it at
-/// the primary (`Prewrite`, `PrewriteAsync`, a fresh `AcquirePessimistic` — the acquire's premise P-1 at the port), and the
-/// abort unlocks the primary. Not a spec invariant: the spec lets an aborted transaction lock its primary again once the
-/// rollback record is collapsed (findings.md T-3, the second variant, witnessed on TiKV).
-pub open spec fn prim_lock_live(cfg: TCfg, s: Proj) -> bool {
-    forall|k: int| #[trigger] s.locks.dom().contains(k) && k == cfg.c[s.locks[k]].primary ==> !s.aborted.contains(s.locks[k])
+/// [PL-2] An unprotected rollback record of a transaction on its primary is its client's: `BatchRollback` with the lock
+/// missing (with the lock the record is protected; the resolvers roll a primary back only after its abort).
+pub open spec fn giveup_plain(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
+    forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] plain_rollback(v, kof(cfg.c[t].primary), t)
+        ==> s.gave_up.contains(t)
+}
+
+/// [PL-2] An aborted transaction whose record on its primary is gone (collapsed: only an unprotected record is) was given
+/// up by its client.
+pub open spec fn giveup_gone(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
+    forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.aborted.contains(t)
+        && !rolls_back(v, kof(cfg.c[t].primary), t) ==> s.gave_up.contains(t)
+}
+
+/// [PL-2] A pushed transaction holds its primary with a prewrite lock (`PushMin` pushes the transaction's own lock there), or
+/// committed, or was rolled back over that lock: a protected record (the lock names its primary), which nothing collapses.
+/// What makes a fresh acquire on a primary one of an unpushed transaction (the acquire refuses after any rollback record).
+pub open spec fn push_held(cfg: TCfg, i: int, v: MvccView, s: Proj) -> bool {
+    forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.pushed.dom().contains(t) ==>
+        (s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t && !s.pess.dom().contains(cfg.c[t].primary))
+        || s.commits.dom().contains(t)
+        || (rolls_back(v, kof(cfg.c[t].primary), t) && !plain_rollback(v, kof(cfg.c[t].primary), t))
+}
+
+/// [PL-2] `push_held` across a step that leaves `pushed` as it was, commits nothing away, keeps every protected record, and
+/// keeps each pushed transaction's prewrite lock on its primary (or commits the transaction).
+pub proof fn lemma_push_keep(cfg: TCfg, i: int, v: MvccView, s: Proj, v_: MvccView, s_: Proj)
+    requires
+        push_held(cfg, i, v, s),
+        // `pushed` as it was, or a push of a transaction holding its primary with a prewrite lock (an async prewrite's)
+        forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s_.pushed.dom().contains(t) ==> s.pushed.dom().contains(t)
+            || (s_.locks.dom().contains(cfg.c[t].primary) && s_.locks[cfg.c[t].primary] == t && !s_.pess.dom().contains(cfg.c[t].primary)),
+        s.commits.dom().subset_of(s_.commits.dom()),
+        forall|kb: Seq<u8>, t: int| #[trigger] rolls_back(v, kb, t) && !plain_rollback(v, kb, t) ==> rolls_back(v_, kb, t) && !plain_rollback(v_, kb, t),
+        forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.pushed.dom().contains(t)
+            && s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t && !s.pess.dom().contains(cfg.c[t].primary) ==>
+            (s_.locks.dom().contains(cfg.c[t].primary) && s_.locks[cfg.c[t].primary] == t && !s_.pess.dom().contains(cfg.c[t].primary))
+            || s_.commits.dom().contains(t)
+            || (rolls_back(v_, kof(cfg.c[t].primary), t) && !plain_rollback(v_, kof(cfg.c[t].primary), t)),
+    ensures push_held(cfg, i, v_, s_),
+{
+    assert forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s_.pushed.dom().contains(t) implies
+        (s_.locks.dom().contains(cfg.c[t].primary) && s_.locks[cfg.c[t].primary] == t && !s_.pess.dom().contains(cfg.c[t].primary))
+        || s_.commits.dom().contains(t)
+        || (rolls_back(v_, kof(cfg.c[t].primary), t) && !plain_rollback(v_, kof(cfg.c[t].primary), t)) by {
+        if s.pushed.dom().contains(t) && rolls_back(v, kof(cfg.c[t].primary), t) && !plain_rollback(v, kof(cfg.c[t].primary), t) {
+            assert(rolls_back(v_, kof(cfg.c[t].primary), t) && !plain_rollback(v_, kof(cfg.c[t].primary), t));
+        }
+    }
+}
+
+/// [PL-2] `push_held` across a lock-only step (the write column as it was) that leaves `pushed` as it was and keeps each pushed
+/// transaction's prewrite lock on its primary.
+pub proof fn lemma_push_keep_writes(cfg: TCfg, i: int, v: MvccView, s: Proj, v_: MvccView, s_: Proj)
+    requires
+        push_held(cfg, i, v, s),
+        forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s_.pushed.dom().contains(t) ==> s.pushed.dom().contains(t)
+            || (s_.locks.dom().contains(cfg.c[t].primary) && s_.locks[cfg.c[t].primary] == t && !s_.pess.dom().contains(cfg.c[t].primary)),
+        s.commits.dom().subset_of(s_.commits.dom()),
+        v_.write == v.write,
+        forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s.pushed.dom().contains(t)
+            && s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t && !s.pess.dom().contains(cfg.c[t].primary) ==>
+            s_.locks.dom().contains(cfg.c[t].primary) && s_.locks[cfg.c[t].primary] == t && !s_.pess.dom().contains(cfg.c[t].primary),
+    ensures push_held(cfg, i, v_, s_),
+{
+    assert forall|kb: Seq<u8>, t: int| #[trigger] rolls_back(v, kb, t) && !plain_rollback(v, kb, t) implies rolls_back(v_, kb, t) && !plain_rollback(v_, kb, t) by {
+        assert(has_version(v_, kb, t) == has_version(v, kb, t));
+    }
+    lemma_push_keep(cfg, i, v, s, v_, s_);
+}
+
+/// [PL-2] The two record clauses carried across a step that keeps every rollback record (`rolls_back`), adds no unprotected
+/// one, and leaves `aborted` and `gave_up` as they were (or `gave_up` larger).
+pub proof fn lemma_giveup_keep(cfg: TCfg, i: int, v: MvccView, s: Proj, v_: MvccView, s_: Proj)
+    requires
+        giveup_plain(cfg, i, v, s), giveup_gone(cfg, i, v, s),
+        s_.aborted == s.aborted, s.gave_up.subset_of(s_.gave_up),
+        forall|kb: Seq<u8>, t: int| #[trigger] rolls_back(v, kb, t) ==> rolls_back(v_, kb, t),
+        forall|kb: Seq<u8>, t: int| #[trigger] plain_rollback(v_, kb, t) ==> plain_rollback(v, kb, t),
+    ensures giveup_plain(cfg, i, v_, s_), giveup_gone(cfg, i, v_, s_),
+{
+    assert forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] plain_rollback(v_, kof(cfg.c[t].primary), t)
+        implies s_.gave_up.contains(t) by {
+        assert(plain_rollback(v, kof(cfg.c[t].primary), t));
+    }
+    assert forall|t: int| tx_known(cfg, t) && primary_home(cfg, t) == i && #[trigger] s_.aborted.contains(t)
+        && !rolls_back(v_, kof(cfg.c[t].primary), t) implies s_.gave_up.contains(t) by {
+        if rolls_back(v, kof(cfg.c[t].primary), t) { assert(rolls_back(v_, kof(cfg.c[t].primary), t)); }
+    }
+}
+
+/// [PL-2] The same for a step that leaves the write column as it was (the lock-only steps: prewrite, acquire, the
+/// pessimistic rollback, the push, the conversion).
+pub proof fn lemma_giveup_keep_writes(cfg: TCfg, i: int, v: MvccView, s: Proj, v_: MvccView, s_: Proj)
+    requires
+        giveup_plain(cfg, i, v, s), giveup_gone(cfg, i, v, s),
+        s_.aborted == s.aborted, s.gave_up.subset_of(s_.gave_up),
+        v_.write == v.write,
+    ensures giveup_plain(cfg, i, v_, s_), giveup_gone(cfg, i, v_, s_),
+{
+    assert forall|kb: Seq<u8>, t: int| #[trigger] rolls_back(v, kb, t) implies rolls_back(v_, kb, t) by {
+        assert(has_version(v_, kb, t) == has_version(v, kb, t));
+    }
+    assert forall|kb: Seq<u8>, t: int| #[trigger] plain_rollback(v_, kb, t) implies plain_rollback(v, kb, t) by {
+        assert(has_version(v_, kb, t) == has_version(v, kb, t));
+    }
+    lemma_giveup_keep(cfg, i, v, s, v_, s_);
+}
+
+/// The facts a store's projection carries, as the exec certificates use them: the spec invariant's (`store_facts_g`).
+/// [PL-2] CS-3's `prim_lock_live` (a transaction holding its primary's lock is not aborted) is gone: it held only under
+/// P-1, and TiKV grants a late acquire on a primary whose client's rollback record was collapsed (findings.md T-3, the
+/// second variant). The Couple's T1c clause says what holds instead (the client gave the transaction up).
+pub open spec fn store_facts(cfg: TCfg, i: int, s: Proj) -> bool {
+    &&& store_facts_g(cfg, i, s)
 }
 
 /// The facts of the spec's invariant a store's projection carries (`model.rs`, `wf`), as the exec certificates use
@@ -262,6 +375,8 @@ pub proof fn lemma_couple_marked(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
             assert(has_version(v2, p2, c));
         }
     }
+    lemma_giveup_keep_writes(cfg, i, v, s, v2, s); // [PL-2]
+    lemma_push_keep_writes(cfg, i, v, s, v2, s); // [PL-2]
 }
 
 /// [T3b-4 step 2b-3] The minima-shrink frame composes.
@@ -669,6 +784,8 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts,
         !is_pess_lock(lock), // [T4b] a prewrite lock
         decided_commit(s, start_ts.0 as int, cts), // [T3b-4 step 2b] a decided transaction: decided and committed at `cts`
+        // [PL-2] the client contract: no commit of a transaction its client gave up (`BatchRollback`, pessimistic.md §5.9)
+        kid(kb) == cfg.c[start_ts.0 as int].primary && !s.decided.dom().contains(start_ts.0 as int) ==> !s.gave_up.contains(start_ts.0 as int),
     ensures
         local_guard(cfg, i, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int)),
         s.locks.dom().contains(kid(kb)) && s.locks[kid(kb)] == start_ts.0 as int,
@@ -688,8 +805,10 @@ pub proof fn lemma_commit_guard(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         assert(primary_home(cfg, t) == i);
         assert(!s.commits.dom().contains(t));
         assert(!s.rollback.contains((t, k)));
-        // not aborted: the lock on `t`'s primary is `t`'s (the Couple's invariant)
+        // not aborted: the lock on `t`'s primary is `t`'s, and an aborted transaction's would be one its client gave up
+        // (the Couple's T1c clause), which the client contract excludes
         assert(s.locks.dom().contains(cfg.c[t].primary));
+        assert(!s.gave_up.contains(t));
         assert(!s.aborted.contains(t));
     }
 }
@@ -707,6 +826,8 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
         decided_commit(s, start_ts.0 as int, cts),
         lock_at(v, kb) == Some(lock), lock.ts == start_ts, lock.min_commit_ts.0 <= cts, start_ts.0 < cts <= u64::MAX,
         !is_pess_lock(lock), // [T4b] a prewrite lock is committed (a pessimistic one is not: TiKV deletes it, T4c)
+        // [PL-2] the client contract (`lemma_commit_guard`)
+        kid(kb) == cfg.c[start_ts.0 as int].primary && !s.decided.dom().contains(start_ts.0 as int) ==> !s.gave_up.contains(start_ts.0 as int),
         write_of(b) is Some, write_matches(write_of(b).unwrap(), commit_record(lock, start_ts, cts)),
     ensures
         local_cert(cfg, i, s, local_apply(cfg, s, commit_ev(cts), commit_action(cfg, s, kid(kb), start_ts.0 as int)),
@@ -949,9 +1070,22 @@ pub proof fn lemma_commit_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<
     }
     // the lock on a primary is not an aborted transaction's: the locks after are a subset, `aborted` is as it was
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {
         assert(s.locks.dom().contains(cfg.c[t2].primary));
     }
+    // [PL-2] the commit's record keeps every rollback (the overlapped flag) and adds no unprotected one
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] rolls_back(v, kb2, t2) implies rolls_back(v_, kb2, t2) by {
+        if with_ts(kb2, t2) == p { assert(kb2 == kb && t2 == cts) by { crate::ports::tikv::surface::codec::axiom_with_ts(kb2, t2); crate::ports::tikv::surface::codec::axiom_with_ts(kb, cts); } }
+    }
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] plain_rollback(v_, kb2, t2) implies plain_rollback(v, kb2, t2) by {
+        if with_ts(kb2, t2) == p { assert(kb2 == kb && t2 == cts) by { crate::ports::tikv::surface::codec::axiom_with_ts(kb2, t2); crate::ports::tikv::surface::codec::axiom_with_ts(kb, cts); } }
+    }
+    lemma_giveup_keep(cfg, i, v, s, v_, s_);
+    // [PL-2] the pushed transactions: a pushed one's primary lock leaves only by its commit
+    assert forall|kb2: Seq<u8>, t2: int| #[trigger] rolls_back(v, kb2, t2) && !plain_rollback(v, kb2, t2) implies rolls_back(v_, kb2, t2) && !plain_rollback(v_, kb2, t2) by {
+        if with_ts(kb2, t2) == p { assert(kb2 == kb && t2 == cts) by { crate::ports::tikv::surface::codec::axiom_with_ts(kb2, t2); crate::ports::tikv::surface::codec::axiom_with_ts(kb, cts); } }
+    }
+    lemma_push_keep(cfg, i, v, s, v_, s_);
 }
 
 
@@ -1140,13 +1274,15 @@ pub proof fn lemma_prewrite_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Se
     }
     // the lock on a primary is not an aborted transaction's: the new lock is `t`'s, not aborted on its primary
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {
         if cfg.c[t2].primary == k {
             assert(t2 == t);
         } else {
             assert(s.locks.dom().contains(cfg.c[t2].primary));
         }
     }
+    lemma_giveup_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
+    lemma_push_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
 }
 
 
@@ -1341,13 +1477,15 @@ pub proof fn lemma_prewrite_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, 
     }
     // the lock on a primary is not an aborted transaction's: the new lock is `t`'s, not aborted on its primary
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {
         if cfg.c[t2].primary == k {
             assert(t2 == t);
         } else {
             assert(s.locks.dom().contains(cfg.c[t2].primary));
         }
     }
+    lemma_giveup_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
+    lemma_push_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1490,15 +1628,6 @@ pub open spec fn no_own_commit(v: MvccView, kb: Seq<u8>, t: int) -> bool {
     forall|c: int| !#[trigger] installs(v, kb, t, c)
 }
 
-/// [T4b] The P-1 premise (pessimistic.md §5.7): a fresh lock is acquired while its transaction is pending at the store —
-/// on the primary `t` neither committed nor aborted. The acquire's rollback check reads the record at `t`, which a
-/// collapsed rollback no longer has. The certificate takes it from the request.
-/// [fix T-3] The other half, no record of `t` on the key, is gone: the acquire now refuses a transaction that committed
-/// the key (`no_own_commit`, from `get_txn_commit_record`), where it granted the lock over that commit before.
-pub open spec fn acquire_pending(cfg: TCfg, s: Proj, t: int, k: int) -> bool {
-    k == cfg.c[t].primary ==> !s.aborted.contains(t) && !s.commits.dom().contains(t)
-}
-
 /// [T4c-H3l] The Couple's floor clause read at a key: a pessimistic lock record at a secondary of its transaction carries a
 /// floor at most the transaction's.
 pub proof fn lemma_pess_floor(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq<u8>)
@@ -1610,8 +1739,6 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         // what the action established (`acquire_step`'s entry; the feature switch off, `gate.md` H1)
         acquire_facts(v, kb, start_ts, fut, allow_lock_with_conflict, pl.for_update_ts),
         pl.start_ts == start_ts, pl.last_change == LastChange::Unknown,
-        // P-1: a fresh lock's transaction is pending at the store
-        lock_at(v, kb) is None ==> acquire_pending(cfg, s, start_ts.0 as int, kid(kb)),
         // [T4c-H3l] the client contract: the request's minimum puts a floor at most the transaction's (`floor_of`)
         (if pl.min_commit_ts.0 as int > start_ts.0 as int + 1 { pl.min_commit_ts.0 as int } else { start_ts.0 as int + 1 })
             <= cfg.c[start_ts.0 as int].initial_floor,
@@ -1670,6 +1797,19 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
             assert(s.installed[(u, k)] == c);
             assert(has_version(v, kb, c));
         }
+    }
+    // [PL-2] a fresh lock on the primary: `t` neither committed (no record of it there, and a decided one holds the primary)
+    // nor pushed (`push_held`: a pushed one holds its primary, committed, or has a rollback record there, which the acquire
+    // refuses)
+    if !relock && k == cfg.c[t].primary {
+        assert(primary_home(cfg, t) == i);
+        assert(!rolls_back(v, kb, t));
+        assert(!s.installed.dom().contains((t, k))) by {
+            if s.installed.dom().contains((t, k)) { let c = choose|c: int| #[trigger] installs(v, kof(k), t, c); assert(installs(v, kb, t, c)); }
+        }
+        if s.decided.dom().contains(t) { assert(s.locks.dom().contains(k)); assert(false); }
+        assert(!s.commits.dom().contains(t));
+        assert(!s.pushed.dom().contains(t));
     }
     assert(local_guard(cfg, i, s, acquire_ev(), a));
     // --- the projection after
@@ -1766,13 +1906,15 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
             assert(has_version(v_, p2, c));
         }
     }
-    // the lock on a primary is not an aborted transaction's: a re-lock's stood already; a fresh one is of a pending
-    // transaction (P-1)
+    // [PL-2] the lock on a primary is an aborted transaction's only if its client gave it up: a re-lock's stood already;
+    // a fresh one is taken with no rollback record of `t` on the key (the acquire refuses after one), so an aborted `t`'s
+    // record was collapsed: its client's (`giveup_gone`). P-1 is not needed
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {
         if cfg.c[t2].primary == k {
             assert(t2 == t);
             if relock { assert(s.locks.dom().contains(cfg.c[t2].primary)); }
+            else { assert(!rolls_back(v, kb, t)); assert(s.aborted.contains(t)); assert(giveup_gone(cfg, i, v, s)); }
         } else {
             assert(s.locks.dom().contains(cfg.c[t2].primary));
         }
@@ -1782,6 +1924,8 @@ pub proof fn lemma_acquire_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: Seq
         if k2 != k { assert(s.locks.dom().contains(k2)); }
     }
     // the primary-store fields: unchanged
+    lemma_giveup_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
+    lemma_push_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
     assert(couple(cfg, i, v_, s_));
     // --- the view stays well formed
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies is_encoded(q) && {
@@ -2087,13 +2231,15 @@ pub proof fn lemma_pess_rollback_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, k
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] s_.locks.dom().contains(cfg.c[t2].primary)
-        && s_.locks[cfg.c[t2].primary] == t2 implies !s_.aborted.contains(t2) by {
+        && s_.locks[cfg.c[t2].primary] == t2 && s_.aborted.contains(t2) implies s_.gave_up.contains(t2) by {
         assert(s.locks.dom().contains(cfg.c[t2].primary));
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] s_.locks.dom().contains(k2) && tx_known(cfg, s_.locks[k2]) && k2 == cfg.c[s_.locks[k2]].primary implies
         crate::ports::tikv::surface::codec::enc_key(lock_at(v_, kof(k2)).unwrap().primary@) == kof(k2) by {
         assert(s.locks.dom().contains(k2));
     }
+    lemma_giveup_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
+    lemma_push_keep_writes(cfg, i, v, s, v_, s_); // [PL-2]
     assert(couple(cfg, i, v_, s_));
     // --- the view stays well formed: the other locks as they were
     assert forall|q: Seq<u8>| #[trigger] v_.lock.dom().contains(q) implies lock_marks_ok(v_, q) by {
@@ -2171,8 +2317,10 @@ pub proof fn lemma_couple_pess_record(cfg: TCfg, i: int, v: MvccView, s: Proj, s
         couple(cfg, i, v, s), is_encoded(kb), mine(cfg, i, kid(kb)), tx_known(cfg, l.ts.0 as int),
         lock_at(v, kb) is None || (lock_at(v, kb).unwrap().ts == l.ts && is_pess_lock(lock_at(v, kb).unwrap())),
         lock_of(b) == Some(l), !is_pess_lock(l),
+        // [PL-2] at the primary: an aborted transaction's record only if its client gave it up
         kid(kb) == cfg.c[l.ts.0 as int].primary ==>
-            crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb && !s.aborted.contains(l.ts.0 as int),
+            crate::ports::tikv::surface::codec::enc_key(l.primary@) == kb
+            && (s.aborted.contains(l.ts.0 as int) ==> s.gave_up.contains(l.ts.0 as int)),
         is_data_lock(l) <==> cfg.c[l.ts.0 as int].data_keys.contains(kid(kb)),
         sf.locks == s.locks.insert(kid(kb), l.ts.0 as int),
         sf.lock_min == s.lock_min.insert(kid(kb), lock_floor(l)),
@@ -2182,7 +2330,9 @@ pub proof fn lemma_couple_pess_record(cfg: TCfg, i: int, v: MvccView, s: Proj, s
         forall|p: (int, int)| p.1 != kid(kb) ==> (#[trigger] sf.cp.dom().contains(p) == s.cp.dom().contains(p))
             && (s.cp.dom().contains(p) ==> sf.cp[p] == s.cp[p]),
         sf.installed == s.installed, sf.rollback == s.rollback, sf.fence == s.fence,
-        sf.commits == s.commits, sf.aborted == s.aborted, sf.decided == s.decided,
+        sf.commits == s.commits, sf.aborted == s.aborted, sf.decided == s.decided, sf.gave_up == s.gave_up, // [PL-2]
+        // [PL-2] `pushed` as it was, or the record's transaction pushed at its primary (the conversion's `PushMin`)
+        forall|u: int| #[trigger] sf.pushed.dom().contains(u) ==> s.pushed.dom().contains(u) || (u == l.ts.0 as int && kid(kb) == cfg.c[u].primary),
     ensures couple(cfg, i, prewrite_view(v, kb, b), sf),
 {
     let k = kid(kb);
@@ -2263,13 +2413,15 @@ pub proof fn lemma_couple_pess_record(cfg: TCfg, i: int, v: MvccView, s: Proj, s
         }
     }
     assert forall|t2: int| tx_known(cfg, t2) && primary_home(cfg, t2) == i && #[trigger] sf.locks.dom().contains(cfg.c[t2].primary)
-        && sf.locks[cfg.c[t2].primary] == t2 implies !sf.aborted.contains(t2) by {
+        && sf.locks[cfg.c[t2].primary] == t2 && sf.aborted.contains(t2) implies sf.gave_up.contains(t2) by {
         if cfg.c[t2].primary == k { assert(t2 == t); } else { assert(s.locks.dom().contains(cfg.c[t2].primary)); }
     }
     assert forall|k2: int| mine(cfg, i, k2) && #[trigger] sf.locks.dom().contains(k2) && tx_known(cfg, sf.locks[k2]) && k2 == cfg.c[sf.locks[k2]].primary implies
         crate::ports::tikv::surface::codec::enc_key(lock_at(v_, kof(k2)).unwrap().primary@) == kof(k2) by {
         if k2 != k { assert(s.locks.dom().contains(k2)); }
     }
+    lemma_giveup_keep_writes(cfg, i, v, s, v_, sf); // [PL-2]
+    lemma_push_keep_writes(cfg, i, v, s, v_, sf); // [PL-2]
 }
 
 /// [T4c-5b] The certificate of a conversion on `kb`: the transaction's own pessimistic lock overwritten by its prewrite
@@ -2320,8 +2472,9 @@ pub proof fn lemma_conversion_cert(cfg: TCfg, i: int, v: MvccView, s: Proj, kb: 
     assert(!raised_classic(cfg, k, l)) by {
         if raised_classic(cfg, k, l) { assert(k != cfg.c[t].primary); }
     }
-    // the lock on the primary is not an aborted transaction's (the Couple's)
-    if k == cfg.c[t].primary { assert(primary_home(cfg, t) == i); assert(!s.aborted.contains(t)); }
+    // [PL-2] the lock on the primary is an aborted transaction's only if its client gave it up (the Couple's: the
+    // transaction's own pessimistic lock stands there)
+    if k == cfg.c[t].primary { assert(primary_home(cfg, t) == i); assert(s.locks.dom().contains(k) && s.locks[k] == t); }
     lemma_view_ok_record(v, kb, b, l);
     if !conv_pushed(cfg, l) {
         assert(s.locks.insert(k, t) =~= s.locks);
@@ -2526,8 +2679,9 @@ pub proof fn lemma_conversion_async_cert(cfg: TCfg, i: int, v: MvccView, s: Proj
     assert(!s.mins.dom().contains(k)) by { assert(!has_min(cfg, k, l0)); }
     assert(min == l.min_commit_ts.0 as int);
     assert(local_guard(cfg, i, s, ev, a));
-    // the lock on the primary is not an aborted transaction's (the Couple's)
-    if k == cfg.c[t].primary { assert(primary_home(cfg, t) == i); assert(!s.aborted.contains(t)); }
+    // [PL-2] the lock on the primary is an aborted transaction's only if its client gave it up (the Couple's: the
+    // transaction's own pessimistic lock stands there)
+    if k == cfg.c[t].primary { assert(primary_home(cfg, t) == i); assert(s.locks.dom().contains(k) && s.locks[k] == t); }
     lemma_view_ok_async_record(v, kb, b, l);
     assert(has_min(cfg, k, l));
     assert(s.locks.insert(k, t) =~= s.locks);
