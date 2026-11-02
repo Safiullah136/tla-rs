@@ -9,7 +9,11 @@ os.rename(K + "/src/mod.rs", K + "/src/lib.rs")
 # the spec as `kspec` (the kad crate has a `protocol` module of its own)
 os.makedirs(K + "/src/kspec", exist_ok=True)
 shutil.copytree(SPEC, K + "/src/kspec/Kademlia")
-open(K + "/src/kspec/mod.rs", "w").write("#[allow(non_snake_case)] pub mod Kademlia;\n")
+# [perf] with the ghost-log library the spec and the port name (`protocol::ghost_log_*`, self-contained), also under `kspec`
+LIB = sorted(f[:-3] for f in os.listdir(os.path.dirname(SPEC)) if f.startswith("ghost_log_") and f.endswith(".rs"))
+for m in LIB:
+    shutil.copy(os.path.join(os.path.dirname(SPEC), m + ".rs"), K + "/src/kspec/" + m + ".rs")
+open(K + "/src/kspec/mod.rs", "w").write("#[allow(non_snake_case)] pub mod Kademlia;\n" + "".join("pub mod %s;\n" % m for m in LIB))
 # the one spec item borrowed from the raft-rs port (a key-model axiom, ghost)
 os.makedirs(K + "/src/ports/raftrs", exist_ok=True)
 open(K + "/src/ports/mod.rs", "w").write("pub mod raftrs;\n")
@@ -27,7 +31,7 @@ n = 0
 for root, _, fs in os.walk(K + "/src"):
     for f in fs:
         if not f.endswith(".rs"): continue
-        p = os.path.join(root, f); s = open(p).read(); t = s.replace("crate::ports::kad::", "crate::").replace("crate::protocol::Kademlia", "crate::kspec::Kademlia")
+        p = os.path.join(root, f); s = open(p).read(); t = s.replace("crate::ports::kad::", "crate::").replace("crate::protocol::Kademlia", "crate::kspec::Kademlia").replace("crate::protocol::ghost_log_", "crate::kspec::ghost_log_")
         if t != s: open(p, "w").write(t); n += 1
 lib = K + "/src/lib.rs"; s = open(lib).read()
 s = s.replace("pub(crate) mod shims;", "pub(crate) mod shims;\n// [K5 fork] the spec the port refines, and the raft-rs port's axiom it borrows\n#[allow(non_snake_case)] pub mod kspec;\npub mod ports;", 1)
