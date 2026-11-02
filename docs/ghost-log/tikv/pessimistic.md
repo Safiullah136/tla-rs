@@ -244,7 +244,8 @@ state, a pessimistic primary is never pushed there, so the restriction never bit
   `CHost` admits none, §4.102). H-3k (the pessimistic prewrite in `CHost`, which runs the prewrites, §4.103). H-3l (a
   secondary's pessimistic floor in the Couple, from the acquire's request contract; no view premise left, §4.104). H4
   (harness scenarios AJ–AP, §4.105). T4c complete. No scheduler host runs a whole pessimistic transaction yet (`Host` runs no prewrite,
-  `CHost` no acquire); the drivers do.
+  `CHost` no acquire); the drivers do. [PL-3, 2026-11-02] `CHost` runs the acquire (P-1 withdrawn at PL-2, its readiness is
+  static): a whole pessimistic transaction runs through the concurrent host (harness scenario AX).
 - **T4d** a pessimistic transaction's async-commit and one-phase prewrites (TiDB's default: pessimistic mode with async
   commit and 1PC on). The spec has had `PrewritePessimisticAsync` since T4a (guard: the minimum above the lock's
   conflict point `pess[k]`, the start and the lock's own minimum, and above every read served at a data key unless the

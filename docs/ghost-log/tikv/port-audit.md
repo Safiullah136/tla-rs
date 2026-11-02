@@ -2153,7 +2153,7 @@ request becomes at every well-formed view, as the gate reads the view's `view_ok
 (`cmd_stable`, with `begun`) and fits the concurrent host's fine invariant. Its keys are the mutations' (`gen_lock!`),
 its transaction the start's, its gate the command's (no constraint; the prewriter's gate) and its certificate the
 command's (`matches_p` and `prewriter_cert`); the dispatch calls the verified `process_write`.
-
+ [PL-3, 2026-11-02] Withdrawn: P-1 is gone (PL-2), the acquire's readiness is its static part, and `fine_stable` is `cmd_stable`.
 - (Superseded by §4.104: the floor is the Couple's, and no view premise remains.) The floor premise (`pp_floor`, the
   view clause of `pp_premises` named by the request alone) is `cmd_view_ok`'s:
   read at the snapshot (the concurrent host's listed assumption, host-contract §3.y), turned into the gate there

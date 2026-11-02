@@ -638,3 +638,4 @@ write [put write 7270320000000000faffffffffffffd241 => 52be5b760170]
 AV drive_check rp2@11710 not resolving (no lock, no record) -> ok
 AV rp2 records [11710]
 AV resolving checks through the concurrent host: 3 of 3 expired pessimistic primaries unlocked with no record; 3 of 3 live ones kept
+AX whole pessimistic transactions through the concurrent host: 12 of 12 keys committed at their commit timestamp, 0 locks left

@@ -5524,7 +5524,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fresh(cmdg->PrewritePessimistic_0, v0, wrg);
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
-                    assert(!(cmdg is AcquirePessimisticLock)); // [T4c-H3j] the concurrent host admits no acquire (`fine_stable`)
+                    // [PL-3] an acquire's readiness is its stable part (P-1 withdrawn at PL-2)
+                    if cmdg is AcquirePessimisticLock {
+                        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h, env0, oth, sch0);
+                        crate::ports::tikv::surface::ready::lemma_ready_of_stable(cfg, si, h, env0, oth, v0, cmdg);
+                    }
                     crate::ports::tikv::surface::ready::premise_not_given_up(cmdg, replay(h)); // [PL-2] the client contract at the effect
                     let p = lemma_effect_certify(cfg, si, h, vn, env0, oth, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;

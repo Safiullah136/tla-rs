@@ -1667,6 +1667,55 @@ mod scenarios {
             h.release_write(cell);
             e.note(format!("AV resolving checks through the concurrent host: {} of {} expired pessimistic primaries unlocked with no record; {} of {} live ones kept", unlocked, n_txn / 2, kept, n_txn / 2));
         }
+        // AX. [PL-3] whole pessimistic transactions through the concurrent host `CHost`: six transactions acquire their two
+        //     keys, prewrite them and commit them, each phase delivered to three workers (the acquire admitted since PL-3).
+        //     Interleaving-free summary: every key carries its transaction's commit record at the commit timestamp and no
+        //     lock is left.
+        {
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            let cb_ac = || StorageCallback::PessimisticLock(Box::new(|_r| {}));
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let cb_c = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let names: Vec<(String, String)> = (0..n_txn).map(|i| (format!("px{}", 2 * i), format!("px{}", 2 * i + 1))).collect();
+            let start = |i: usize| 12000 + 10 * i as u64;
+            let mut stats = Statistics::default();
+            for (i, (a, b)) in names.iter().enumerate() {
+                deliver(Command::AcquirePessimisticLock(acquire_cmd(a.as_str(), &[a.as_str(), b.as_str()], start(i), start(i))), cb_ac());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            while host.work_once(&mut stats) {}
+            for (i, (a, b)) in names.iter().enumerate() {
+                deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&[a.as_str(), b.as_str()], start(i), start(i))), cb_pw());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            while host.work_once(&mut stats) {}
+            for (i, (a, b)) in names.iter().enumerate() {
+                deliver(Command::Commit(commit_cmd(&[a.as_str(), b.as_str()], start(i), start(i) + 5)), cb_c());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let committed = (0..2 * n_txn).filter(|i| {
+                let k = format!("px{}", i);
+                commit_ts_of(&cell.e, &k) == vec![start(i / 2) + 5]
+            }).count();
+            let locks_left = (0..2 * n_txn).filter(|i| cell.e.lock.get(&key(&format!("px{}", i)).0).is_some()).count();
+            h.release_write(cell);
+            e.note(format!("AX whole pessimistic transactions through the concurrent host: {} of {} keys committed at their commit timestamp, {} locks left", committed, 2 * n_txn, locks_left));
+        }
 
         e.trace
     }

@@ -851,7 +851,7 @@ pub open spec fn cmd_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
         Command::CheckSecondaryLocks(c) => csl_static(cfg, si, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, si, c), // [T4c-H3f] static: it reads no history
         Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_ready(cfg, si, c), // [HB-4] static: it reads no history
-        // [T4c-H3j] the acquire's static premises (P-1 is the readiness kept across the effects, `lemma_ready_kept`)
+        // [T4c-H3j] the acquire's static premises ([PL-2] all its readiness: P-1 is withdrawn)
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::segments::acq_static(cfg, si, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts,
             c.min_commit_ts) && begun(env, c.start_ts.0 as int),
         Command::Rollback(c) => rollback_static(cfg, si, c) && abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
@@ -958,11 +958,13 @@ pub proof fn lemma_pp_muts(c: crate::ports::tikv::storage::txn::commands::Prewri
 /// (`cmd_overlap_free`: a free slot at the start timestamp) through the Couple.
 pub proof fn lemma_ready_of_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, v: MvccView, cmd: Command)
     requires
-        run_wf(cfg, si, log, env, others), cmd_stable(cfg, si, log, env, others, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks,
+        run_wf(cfg, si, log, env, others), cmd_stable(cfg, si, log, env, others, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks
+            || cmd is AcquirePessimisticLock, // [PL-3] the acquire's too, with P-1 gone
     ensures cmd_ready(cfg, si, log, env, others, cmd),
 {
     // [T3b-5 step 3c-i] the abort kinds' readiness is their stable part: no freshness of the projection (the overlapped
-    // write is admitted; the view premise `cmd_overlap_free` is read at the effect)
+    // write is admitted; the view premise `cmd_overlap_free` is read at the effect); [PL-3] the acquire's is its static
+    // premises and `begun` (`acq_premises` is `acq_static` since PL-2)
 }
 
 /// [MS-3] The stable part of readiness is kept across another store's step: it reads the other stores' evidence alone,
