@@ -5,7 +5,8 @@ of one configuration run back to back, their order rotated from one repetition t
 
   run_kad.py --plan k1|kad10|kad10-cold|k2 --bins name=PATH[,name=PATH...] --out PREFIX [--reps 10] [--cpus 0-31]
 
-Writes PREFIX.csv (one row per run: build, rep, the harness's CSV fields, load, start time) and, for network plans,
+Writes PREFIX.csv (one row per run: build, rep, the harness's CSV fields, load, start time, the routing tables'
+mean,min,max size when the operations start) and, for network plans,
 PREFIX-lat.csv (one row per operation: build, rep, configuration, index, latency, outcome, requests, found).
 """
 import argparse, csv, itertools, os, subprocess, time
@@ -45,7 +46,7 @@ def main():
     with open(o.out + ".csv", "a", newline="") as fh, open(o.out + "-lat.csv", "a", newline="") as fl:
         w = csv.writer(fh); wl = csv.writer(fl)
         if new:
-            w.writerow(["build", "rep", "conf", "env", "fields", "load1", "started"])
+            w.writerow(["build", "rep", "conf", "env", "fields", "load1", "started", "table"])
             wl.writerow(["build", "rep", "conf", "index", "ms", "ok", "requests", "found"])
         for rep in range(o.reps):
             order = builds[rep % len(builds):] + builds[:rep % len(builds)]
@@ -65,7 +66,8 @@ def main():
                     if not line:
                         print("FAILED %s rep %d conf %d (%s)" % (name, rep, ci, env_s), flush=True)
                         continue
-                    w.writerow([name, rep, ci, env_s, line[-1][4:], load1, started]); fh.flush()
+                    table = [l[6:] for l in out if l.startswith("TABLE,")]  # routing tables at the start: mean,min,max
+                    w.writerow([name, rep, ci, env_s, line[-1][4:], load1, started, table[-1] if table else ""]); fh.flush()
                     for l in out:
                         if l.startswith("LAT,"):
                             wl.writerow([name, rep, ci] + l[4:].split(","))

@@ -167,6 +167,7 @@ enum Cmd {
     Lookup(PeerId, oneshot::Sender<Outcome>),
     Put(RecordKey, oneshot::Sender<Outcome>),
     Get(RecordKey, oneshot::Sender<Outcome>),
+    Table(oneshot::Sender<usize>),
 }
 
 struct Outcome {
@@ -201,6 +202,9 @@ async fn node_task(mut swarm: Swarm<Behaviour<MemoryStore>>, mut rx: mpsc::Unbou
                 Some(Cmd::Get(key, tx)) => {
                     let id = swarm.behaviour_mut().get_record(key);
                     pending.insert(id, (Instant::now(), tx));
+                }
+                Some(Cmd::Table(tx)) => {
+                    let _ = tx.send(swarm.behaviour_mut().kbuckets().map(|b| b.num_entries()).sum());
                 }
             },
             ev = swarm.select_next_some() => {
@@ -289,6 +293,19 @@ async fn net() {
     }
     let txs = Arc::new(txs);
     tokio::time::sleep(Duration::from_millis(env_u64("WARMUP_MS", 0))).await;
+    // the routing tables the operations start from (a line of its own, not in the summary)
+    let mut sizes = Vec::new();
+    for tx in txs.iter() {
+        let (t, r) = oneshot::channel();
+        tx.send(Cmd::Table(t)).ok();
+        sizes.push(r.await.unwrap_or(0));
+    }
+    println!(
+        "TABLE,{:.2},{},{}",
+        sizes.iter().sum::<usize>() as f64 / sizes.len().max(1) as f64,
+        sizes.iter().min().unwrap_or(&0),
+        sizes.iter().max().unwrap_or(&0)
+    );
 
     // for `putget`, the keys are put first (from the nodes in turn, CONCURRENCY at a time, not measured as gets)
     let keys: Arc<Vec<RecordKey>> = Arc::new((0..ops).map(|i| RecordKey::new(&format!("perf-key-{i}"))).collect());

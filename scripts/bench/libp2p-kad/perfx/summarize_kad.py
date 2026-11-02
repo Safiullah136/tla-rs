@@ -2,7 +2,8 @@
 """[perf] Summary of a run_kad.py result (PREFIX.csv, PREFIX-lat.csv): per configuration, each build's median and its ratio
 to the reference build, paired by repetition, with a bootstrap 95% interval of the median ratio. Network configurations
 also get the pooled per-operation latencies (p50, p99, max), the stalls (operations over 1 s, summed over the
-repetitions), the completed share and the mean requests per operation. With --plot, a latency CDF per network
+repetitions), the completed share, the hung operations, the mean requests per operation and the mean routing-table
+size when the operations start. With --plot, a latency CDF per network
 configuration (every build on one figure).
 
   summarize_kad.py PREFIX [--ref upstream] [--md OUT.md] [--plot DIR]
@@ -34,6 +35,7 @@ def main():
     for r in csv.DictReader(open(o.prefix + ".csv")):
         f = r["fields"].split(",")
         d = dict(zip(MICRO if f[0] == "micro" else NET, f))
+        d["table"] = (r.get("table") or "").split(",")[0]
         runs[int(r["conf"])][r["build"]][int(r["rep"])] = d
         envs[int(r["conf"])] = r["env"]
     lats = defaultdict(lambda: defaultdict(list))  # conf -> build -> [ms]
@@ -52,8 +54,8 @@ def main():
             out.append("| build | median ms | ratio to %s [95%%] | CPU ms | reps |" % o.ref)
             out.append("|---|---:|---|---:|---:|")
         else:
-            out.append("| build | median total ms | ratio to %s [95%%] | done | hung | stalls >1 s | stall rate | mean ms | p50 ms | p99 ms | max ms | requests/op | CPU ms | reps |" % o.ref)
-            out.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+            out.append("| build | median total ms | ratio to %s [95%%] | done | hung | stalls >1 s | stall rate | mean ms | p50 ms | p99 ms | max ms | requests/op | table | CPU ms | reps |" % o.ref)
+            out.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         ref = builds.get(o.ref, {})
         for b in sorted(builds, key=lambda x: (x != o.ref, x)):
             reps = builds[b]
@@ -75,9 +77,11 @@ def main():
                 hung = sum(int(reps[r].get("hung") or 0) for r in reps)
                 L = lats[ci][b]
                 req = st.mean(float(reps[r]["mean_requests"]) for r in reps)
-                out.append("| %s | %.0f | %s | %d/%d | %d | %d | %.2f%% | %.1f | %.1f | %.1f | %.0f | %.1f | %.0f | %d |" % (
+                tabs = [float(reps[r]["table"]) for r in reps if reps[r]["table"]]
+                tab = "%.1f" % st.mean(tabs) if tabs else "-"
+                out.append("| %s | %.0f | %s | %d/%d | %d | %d | %.2f%% | %.1f | %.1f | %.1f | %.0f | %.1f | %s | %.0f | %d |" % (
                     b, st.median(vals), rs, ok, ops, hung, stalls, 100.0 * stalls / max(ops, 1), st.mean(L) if L else float("nan"),
-                    pct(L, 0.5), pct(L, 0.99), max(L) if L else float("nan"), req, cpu, len(reps)))
+                    pct(L, 0.5), pct(L, 0.99), max(L) if L else float("nan"), req, tab, cpu, len(reps)))
     text = "\n".join(out) + "\n"
     print(text)
     if o.md:
