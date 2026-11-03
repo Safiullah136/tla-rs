@@ -6,8 +6,8 @@
 > (`4c083786`, libp2p-kad 0.49.0, `third_party/libp2p-kad.lock`). The earlier measurements (port-audit §6, K5 and
 > P-K2; fixes.md) used a shared machine and one network workload; this study adds a grid on a dedicated machine.
 >
-> Status (2026-11-03): K1, the KAD-10 grids (cold start and steady state) and K2 done (§7 sums up). K3 (public
-> IPFS) and K4 (multi-machine) not started.
+> Status (2026-11-03): K1, the KAD-10 grids (cold start and steady state) and K2 done (§7 sums up). K3a (the public
+> IPFS DHT) and K3b (several machines with WAN latency) are planned in §9 and not run yet (the user, 2026-11-03).
 
 ## 1. The builds
 
@@ -276,3 +276,59 @@ python3 scripts/bench/libp2p-kad/perfx/summarize_kad.py PREFIX [--ref upstream-k
 AWS: one c7i.8xlarge, 2026-11-02 22:24 to 2026-11-03 02:45 UTC, terminated. `perf-results/2026-11-02/superseded/` keeps
 the runs that §6 corrected: the first K1 (three builds), the first
 cold and warm KAD-10 grids (fork before P-K3), the 3-build warm grid after it, and the query sweep of §6.1.
+
+## 9. Planned, not run yet
+
+The user stopped the study after K2 (2026-11-03): the two real-network experiments are recorded here to run later.
+Both keep this study's method (§4: builds alternated per repetition, paired ratios with bootstrap intervals) and its
+lessons: a behaviour-matched baseline (upstream-k10k17) next to plain upstream, cold start apart from steady state
+(§6.2), and hung operations counted, not waited for (§6.3).
+
+### 9.1 K3a: the public IPFS DHT
+
+- **What it shows.** The verified kad crate against upstream's among real remote peers (mostly go-libp2p-kad-dht
+  servers), the closest to a deployment. Expected: equal within the network's noise; it is an equivalence check,
+  not a speed claim.
+- **Tool.** `real/ipfs_kad.sh` (K8-1): rust-libp2p's `ipfs-kad` example built from a tree, one process per
+  operation; it bootstraps from the IPFS bootnodes, then runs `get-peers` (a lookup of a random peer id) or
+  `put-pk-record` (a record PUT, quorum 3). The example runs kad alone (no identify), in client mode, with a 5-minute
+  query timeout and disjoint paths off. To add: a driver that alternates the builds within each repetition and
+  writes CSV (build, repetition, operation, wall time, bootstrap time, outcome, peers found); printing the query's
+  `QueryStats` (requests, successes, failures) from the example; a `--disjoint` switch, so that KAD-10 can be seen in
+  the wild.
+- **Builds.** upstream, upstream-k10k17, fork (upstream-kad10 optional).
+- **Varied.** Operation (get-peers, put-pk-record); disjoint paths off and on; time of day (runs spread over a day,
+  each slot alternating the builds).
+- **Measured.** Per operation: wall time, bootstrap time apart, success (put: quorum reached), peers returned,
+  requests, failures; stalls (> 10 s) and hung operations.
+- **Size.** About 50 repetitions per build and operation and disjoint setting (≈ 600 runs at 10–60 s each, 4–8
+  hours of machine time). Medians with bootstrap intervals; a Mann-Whitney test per pair, since the noise is not
+  paired across builds.
+- **Machine.** This machine or one small cloud instance with a public address (outbound TCP); no new AWS quota.
+- **Development.** 2–3 hours (driver, `QueryStats` printing, the disjoint switch).
+
+### 9.2 K3b: several machines with WAN latency
+
+- **What it shows.** K2's comparison over real TCP with noise and yamux, between processes on separate machines,
+  with wide-area delays, cold start and churn: where KAD-10's stall would hit a deployment (a young network, nodes
+  that join).
+- **Setup.** 4 machines (c6i.4xlarge or c7i.4xlarge, one placement group), 75 node processes each (300 nodes), plus a
+  driver. Each machine is one "region": `tc netem` on its interface adds 20–150 ms RTT toward the others (a matrix
+  from public inter-region latencies), none inside the machine. One node binary per build (TCP + noise + yamux +
+  identify + kad, a control port for operations), built like `perfx`; a driver like openraft's W4 (`run_w4.py`:
+  ssh, a fresh network per run, builds alternated).
+- **Builds.** upstream, upstream-k10k17, fork (upstream-kad10 for the KAD-10 rows).
+- **Varied.** Operation (lookup, put-then-get); concurrency 1, 8, 64; disjoint paths off and on; cold start (a fresh
+  network, the operations start at once), steady state (after the bootstrap settles; at 300 nodes ≥ 10 s), churn
+  (10% of nodes leave and new ones join during the run).
+- **Measured.** As K2 (total time, latency percentiles, stalls, hung, requests per operation, routing-table size,
+  CPU per node), plus bytes sent per operation.
+- **Size and cost.** About 3 hours of runs on 4 machines (≈ $2.7/h, $8–10), within the 64-vCPU quota.
+- **Development.** 1–1.5 days (node binary, driver, netem setup).
+
+### 9.3 Before merging this branch
+
+P-K3 changed the verified port (`src/ports/kad/query/peers/closest.rs`): the module verifies (82, 0 errors) and the
+fork passes upstream's suite, but the full gate (`scripts/ci_local.sh --report format test lint rolling drift mako`
+on the pushed tree) has not run on `kad-perf`.
+
