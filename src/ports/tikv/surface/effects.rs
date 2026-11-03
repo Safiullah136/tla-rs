@@ -23,7 +23,7 @@ use crate::ports::tikv::surface::drivers::{lemma_commit_gate, commit_ready, comm
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::{csl_gate, csl_chain, csl_status_ok, csl_known, SecondaryLockStatus}; // [T3b-3]
 use crate::ports::tikv::surface::abort::{csl_log, csl_sched, lemma_csl_chain_segments, lemma_csl_chain_stable_same, lemma_csl_chain_held};
 use crate::ports::tikv::surface::compose_bridge::lemma_csl_chain_composed;
-use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_commit_fresh_from_view, lemma_resolve_fresh_from_view};
+use crate::ports::tikv::surface::ready::{cmd_ready, cmd_stable, cmd_view_ok, cmd_classic, cmd_overlap_free, lemma_overlap_free_same, cmd_keys, log_frame, eff_ex_at, eff_ex_start, lemma_ready_of_stable, lemma_resolve_fresh_from_view};
 use crate::ports::tikv::surface::compose_bridge::{lemma_run_wf, resolve_evidence_at, lemma_decided_commit_of_evidence};
 use crate::ports::tikv::surface::abort::{resolve_chain, resolve_log, resolve_sched, lemma_resolve_chain_segments, lemma_resolve_chain_view,
     lemma_resolve_chain_stable_same, lemma_resolve_chain_held, rl_key, rl_txn, rl_cts, resolve_keys_cost,
@@ -186,14 +186,15 @@ pub open spec fn cmd_gate(cmd: Command, v: MvccView) -> bool {
         Command::PessimisticRollback(c) => crate::ports::tikv::storage::txn::commands::pessimistic_rollback::pr_gate(c.keys@, v) && c.scan_key is None, // [T4c-H3f]
         Command::TxnHeartBeat(c) => crate::ports::tikv::storage::txn::commands::txn_heart_beat::hb_gate(c.primary_key, c.start_ts, c.advise_ttl, v), // [HB-4]
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_gate(c.keys@, c.start_ts, c.for_update_ts, v), // [T4c-H3j]
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::res_gate(c.items@, v), // [PL-6c]
         Command::Rollback(c) => rollback_gate(c.keys@, c.start_ts, v),
         Command::CheckTxnStatus(c) => check_gate(c.primary_key, c.lock_ts, c.resolving_pessimistic_lock, c.force_sync_commit, v),
         Command::ResolveLockLite(c) => lite_gate(c.resolve_keys@, c.start_ts, c.commit_ts, v),
         Command::ResolveLock(c) => resolve_gate(c.key_locks@, c.txn_status@, v),
         // [T2-4g] the prewrite's gate, with the write context's facts the hosts use (`ExtraOp::Noop`; the gate reads nothing else of them)
         Command::Prewrite(c) => prewriter_gate(c.spec_prewriter(arbitrary()), v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false }),
-        // [T4c-H3k] the pessimistic prewrite's: no constraint, the gate of the prewriter it becomes
-        Command::PrewritePessimistic(c) => c.for_update_ts_constraints@.len() == 0
+        // [T4c-H3k] the pessimistic prewrite's: [PL-5] the constraints name its mutations, the gate of the prewriter it becomes
+        Command::PrewritePessimistic(c) => crate::ports::tikv::storage::txn::commands::prewrite::constraints_in_range(c)
             && (forall|pw: Prewriter<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>| #[trigger] crate::ports::tikv::storage::txn::commands::prewrite::matches_p(c, pw) ==>
                 prewriter_gate(pw, v, ContextFacts { extra_op: ExtraOp::Noop, async_apply_prewrite: false })),
         _ => false,
@@ -259,6 +260,14 @@ pub open spec fn effect_cert(cmd: Command, v0: MvccView, wr: WriteResult) -> boo
                     #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock::acq_chain(v0, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts, c.min_commit_ts,
                         c.allow_lock_with_conflict, states, outs)
                     && wr.to_be_write.modifies@ == states.last()
+            &&& wr.pr is PessimisticLockRes
+            &&& wr.known_txn_status@.len() == 0
+        },
+        // [PL-6c] the chain of every item's acquire, the transactions' buffers in order; no status learnt
+        Command::AcquirePessimisticLockResumed(c) => {
+            &&& exists|states: Seq<Seq<Modify>>, outs: Seq<MvccResult<(crate::ports::tikv::storage::PessimisticLockKeyResult, OldValue)>>|
+                #[trigger] crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::res_chain(v0, c.items@, states, outs)
+                && wr.to_be_write.modifies@ == states.last()
             &&& wr.pr is PessimisticLockRes
             &&& wr.known_txn_status@.len() == 0
         },
@@ -433,6 +442,14 @@ pub proof fn lemma_cmd_gate(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env
                 crate::ports::tikv::storage::txn::commands::resolve_lock::lemma_resolve_gate_of(cfg, si, kl, st, v0);
                 assert(resolve_gate(kl, st, v0));
         },
+        Command::AcquirePessimisticLockResumed(c) => { // [PL-6c] the gate from the items' static premises at the well-formed view
+            let its = c.items@;
+            assert forall|j: int| 0 <= j < its.len() implies is_encoded((#[trigger] its[j]).key.0@)
+                && its[j].params.for_update_ts.0 >= its[j].params.start_ts.0 by {
+                assert(crate::ports::tikv::surface::resumed::item_static(cfg, si, its[j]));
+            }
+            assert(crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::res_gate(its, v0));
+        },
         Command::Prewrite(c) => {
             // [T2-4g] the request's shape is the stable part's; the view is well formed
             assert(cmd_gate(cmdg, v0));
@@ -527,6 +544,11 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
             rc
         },
         Command::PessimisticRollbackReadPhase(c) => { proof { assert(false); } Err(unreachable_kind_error()) },
+        Command::AcquirePessimisticLockResumed(c) => { // [PL-6c]
+            let rc = <crate::ports::tikv::storage::txn::commands::AcquirePessimisticLockResumed as WriteCommand<S, L>>::process_write(c, snap, ctx);
+            proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
+            rc
+        },
         Command::TxnHeartBeat(c) => { // [HB-4]
             let rc = <crate::ports::tikv::storage::txn::commands::TxnHeartBeat as WriteCommand<S, L>>::process_write(c, snap, ctx);
             proof { if rc is Ok { assert(effect_cert(cmdg, v0, rc.unwrap())); } }
@@ -544,7 +566,7 @@ pub fn run_effect_exec<S: Snapshot, L: LockManager>(cmd: Command, snap: S, ctx: 
 /// `vn`, which agrees with the snapshot on the command's keys — the latches): the segments the batch explains, the
 /// composed history, the frame — `effect_ok`. The re-basing of framework §9.6: whatever took effect between the
 /// snapshot and the write wrote other keys, so the certificate computed at the snapshot explains the batch at `h`.
-#[verifier::rlimit(80)]
+#[verifier::rlimit(250)] // [PL-2] was 80: the client contract's premise and its uses, the Couple's new clauses
 pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, dom: ISet<u64>,
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
@@ -558,7 +580,8 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
         cmd is Prewrite ==> guards_fenced(h, wr.lock_guards@) && prewrite_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr)
             && prewrite_1pc_fallback_wrote(cmd->Prewrite_0.spec_prewriter(arbitrary()), v0, wr), // [1PC-4c]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
-        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, si, h, env, others, cmd), // [T4c-H3j] P-1 at the history the effect extends
+        cmd is AcquirePessimisticLock || cmd is AcquirePessimisticLockResumed ==> cmd_ready(cfg, si, h, env, others, cmd), // [T4c-H3j] the acquire's premises ([PL-2] P-1 gone: all static); [PL-6c] the resumed acquire's
+        crate::ports::tikv::surface::ready::cmd_not_given_up(cmd, replay(h)), // [PL-2] the client contract at the effect
         // [T4d-4b] a pessimistic async prewrite: the store's fence for its key guards, the fallback's record, the fence over
         // the protected rollbacks ([fix T-4] no client contract P-3)
         cmd is PrewritePessimistic ==> crate::ports::tikv::surface::pess_async::pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr)
@@ -583,13 +606,17 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                             assert(cmd_keys(cmdg)[j] == keys[j]);
                         }
                         lemma_commit_chain_stable_same(v0, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB);
-                        // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view
+                        // [T2-4e] the committed keys are fresh: the transaction's lock is on them at the current view; [PL-9] as a
+                        // commit needs them: a rollback at the commit timestamp marked on the lock (`commit_overlap_ok`, M2')
                         crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, si, h, env, others, sch); // [T4c]
-                        lemma_commit_fresh_from_view(cfg, si, h, vn, env, others, keys, cg.lock_ts, cg.commit_ts, sB, oB);
+                        assert forall|j: int| 0 <= j < keys.len() implies crate::ports::tikv::surface::ready::commit_overlap_ok(vn, (#[trigger] keys[j]).0@, cg.lock_ts.0 as int, cg.commit_ts.0 as int) by {
+                            assert(cmd_overlap_free(cmdg, vn));
+                        }
+                        crate::ports::tikv::surface::ready::lemma_commit_marked_from_view(cfg, si, h, vn, env, others, keys, cg.lock_ts, cg.commit_ts, sB, oB);
                         lemma_decided_commit_of_evidence(cfg, si, h, env, others, sch, cg.lock_ts.0 as int, cg.commit_ts.0 as int); // [T3b-4 step 2b]
-                        lemma_commit_segments(cfg, si, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
+                        crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, h, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         lemma_commit_log_extends(cfg, h, keys, cg.lock_ts.0 as int, cg.commit_ts.0 as int, oB, n);
-                        lemma_commit_log_composed(cfg, si, h, env, others, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
+                        crate::ports::tikv::surface::compose_bridge::lemma_commit_log_composed_m(cfg, si, h, env, others, sch, vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, n);
                         assert(sB.last() == sB[n]);
                         lemma_commit_chain_held(vn, keys, cg.lock_ts, cg.commit_ts, sB, oB, dom, n);
                         lemma_mins_frame_of_shrink(replay(h), replay(log1), cmdg); // [T3b-6c-2]
@@ -626,6 +653,9 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
         },
         Command::AcquirePessimisticLock(c) => { // [T4c-H3j] (its own lemma: the arm's size, MS-1)
             lemma_effect_certify_acq(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
+        },
+        Command::AcquirePessimisticLockResumed(c) => { // [PL-6c] (its own lemma, `resumed.rs`)
+            crate::ports::tikv::surface::resumed::lemma_effect_certify_res(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
         },
         Command::PrewritePessimistic(c) => { // [T4c-H3k] (its own lemma)
             lemma_effect_certify_pp(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr)
@@ -766,15 +796,15 @@ pub proof fn lemma_effect_certify(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccVie
                         let log1 = commit_log(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
                         let sch1 = commit_sched(sch, oC, nk);
                                                     lemma_commit_chain_stable_same(v0, vn, ks, ts, cts, sC, oC);
-                            assert forall|j: int| 0 <= j < ks.len() implies !rolls_back(vn, (#[trigger] ks[j]).0@, cts.0 as int) by {
+                            assert forall|j: int| 0 <= j < ks.len() implies crate::ports::tikv::surface::ready::commit_overlap_ok(vn, (#[trigger] ks[j]).0@, ts.0 as int, cts.0 as int) by {
                                 assert(cmd_overlap_free(cmdg, vn));
-                            } // [T3b-5]
+                            } // [T3b-5] [PL-9]
                             crate::ports::tikv::surface::compose_bridge::lemma_run_wf_cp(cfg, si, h, env, others, sch); // [T4c]
-                            lemma_commit_fresh_from_view(cfg, si, h, vn, env, others, ks, ts, cts, sC, oC); // [T2-4e]
+                            crate::ports::tikv::surface::ready::lemma_commit_marked_from_view(cfg, si, h, vn, env, others, ks, ts, cts, sC, oC); // [T2-4e] [PL-9]
                             lemma_decided_commit_of_evidence(cfg, si, h, env, others, sch, ts.0 as int, cts.0 as int); // [T3b-4 step 2b]
-                            lemma_commit_segments(cfg, si, h, vn, ks, ts, cts, sC, oC, nk);
+                            crate::ports::tikv::surface::segments::lemma_commit_segments_m(cfg, si, h, vn, ks, ts, cts, sC, oC, nk);
                             lemma_commit_log_extends(cfg, h, ks, ts.0 as int, cts.0 as int, oC, nk);
-                            lemma_commit_log_composed(cfg, si, h, env, others, sch, vn, ks, ts, cts, sC, oC, nk);
+                            crate::ports::tikv::surface::compose_bridge::lemma_commit_log_composed_m(cfg, si, h, env, others, sch, vn, ks, ts, cts, sC, oC, nk);
                             assert(sC.last() == sC[nk]);
                             lemma_commit_chain_held(vn, ks, ts, cts, sC, oC, dom, nk);
                             if nk == 0 { assert(log1 == h); }
@@ -1106,6 +1136,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
         cmd is PrewritePessimistic,
         crate::ports::tikv::surface::pess_async::pp_async_premises(h, cmd->PrewritePessimistic_0, v0, wr), // [T4d-4b]
         crate::ports::tikv::surface::onepc_pess_host::pp1_premises(cmd->PrewritePessimistic_0, v0, wr), // [T4d-5e]
+        crate::ports::tikv::surface::ready::cmd_not_given_up(cmd, replay(h)), // [PL-2] the client contract at the effect
     ensures effect_ok(cfg, si, h, vn, env, others, sch, dom, cmd, wr, r.0, r.1),
 {
     let cmdg = cmd;
@@ -1195,6 +1226,7 @@ pub proof fn lemma_effect_certify_pp(cfg: TCfg, si: int, h: Seq<Entry>, vn: Mvcc
 /// (`lemma_onepc_write`: its fence off the key guards, `guards_fenced`), after one the classic records
 /// (`lemma_onepc_fb_write`: the fallback's record, `prewrite_1pc_fallback_wrote`).
 #[verifier::spinoff_prover]
+#[verifier::rlimit(30)] // [PL-2] the Couple's new clauses
 pub proof fn lemma_effect_certify_1pc(cfg: TCfg, si: int, h: Seq<Entry>, vn: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, dom: ISet<u64>,
     cmd: Command, v0: MvccView, wr: WriteResult) -> (r: (Seq<Entry>, Seq<int>))
     requires
@@ -1323,7 +1355,7 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
         ctx.facts().extra_op == ExtraOp::Noop, // [T2-4g]
         onepc_prims_ok(cfg, replay(h)), // [1PC-4c]
         // [T4c-H3j] an acquire's P-1 at the current history (`Host`'s readiness: no code check gives it, findings T-3)
-        cmd is AcquirePessimisticLock ==> cmd_ready(cfg, e.id(), h, env, others, cmd),
+        cmd is AcquirePessimisticLock || cmd is AcquirePessimisticLockResumed ==> cmd_ready(cfg, e.id(), h, env, others, cmd), // [PL-6c] the resumed acquire's too
     ensures r is Ok ==> effect_ok(cfg, e.id(), h, vn, env, others, sch, dom, cmd, r.unwrap().0, r.unwrap().1@, r.unwrap().2@),
         // [CS-3] a commit naming keys at its transaction's primary's store: committed there at the request's timestamp
         // (what its status reply says, `replies::lemma_commit_reply`)
@@ -1365,6 +1397,7 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
                     crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_rb(cmdg->PrewritePessimistic_0, v0, wr);
                     crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fresh(cmdg->PrewritePessimistic_0, v0, wr);
                 }
+                crate::ports::tikv::surface::ready::premise_not_given_up(cmdg, replay(h)); // [PL-2] the client contract at the effect
                 let p = lemma_effect_certify(cfg, si, h, vn, env, others, sch, dom, cmdg, v0, wr);
                 log1 = p.0;
                 sch1 = p.1;

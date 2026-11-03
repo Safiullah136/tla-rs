@@ -4,7 +4,7 @@
 //! docs/ghost-log/tikv/port-audit.md.
 
 // [port, T2, T9-exclude] An item subset of the original (scripts/port_seed_tikv.py ITEM_SUBSETS): the synchronous parts around the latches; the worker pool, `execute`, `process`, the async write and the pessimistic-lock paths are the host's steps (roadmap §3.6 (a), §5 T2-3).
-// Not carried (32 items, 2098 lines): const IN_MEMORY_PESSIMISTIC_LOCK, TxnSchedulerInner::too_busy, TxnSchedulerInner::dump_wait_for_entries, TxnSchedulerInner::scale_pool_size, TxnScheduler::new, TxnScheduler::dump_wait_for_entries, TxnScheduler::scale_pool_size, TxnScheduler::memory_quota_capacity, TxnScheduler::set_memory_quota_capacity, TxnScheduler::fail_with_busy, TxnScheduler::apply_admission_control, TxnScheduler::schedule_after_admission_delay, TxnScheduler::run_cmd, TxnScheduler::execute, TxnScheduler::on_wait_for_lock, TxnScheduler::on_release_locks, TxnScheduler::wake_up_legacy_pessimistic_locks, TxnScheduler::process, TxnScheduler::process_read, TxnScheduler::handle_task, TxnScheduler::handle_non_persistent_write_result, TxnScheduler::handle_flow_control, TxnScheduler::handle_async_write, TxnScheduler::process_write, TxnScheduler::try_write_in_memory_pessimistic_locks, TxnScheduler::pessimistic_lock_mode, TxnScheduler::make_lock_waiting, TxnScheduler::make_lock_waiting_after_resuming, TxnScheduler::on_wait_for_lock_after_resuming, fn get_raw_ext, enum PessimisticLockMode, mod tests.
+// Not carried (29 items, 2098 lines; [PL-8] `IN_MEMORY_PESSIMISTIC_LOCK`, `PessimisticLockMode` and `pessimistic_lock_mode` carried since, the last on the concurrent scheduler): TxnSchedulerInner::too_busy, TxnSchedulerInner::dump_wait_for_entries, TxnSchedulerInner::scale_pool_size, TxnScheduler::new, TxnScheduler::dump_wait_for_entries, TxnScheduler::scale_pool_size, TxnScheduler::memory_quota_capacity, TxnScheduler::set_memory_quota_capacity, TxnScheduler::fail_with_busy, TxnScheduler::apply_admission_control, TxnScheduler::schedule_after_admission_delay, TxnScheduler::run_cmd, TxnScheduler::execute, TxnScheduler::on_wait_for_lock, TxnScheduler::on_release_locks, TxnScheduler::wake_up_legacy_pessimistic_locks, TxnScheduler::process, TxnScheduler::process_read, TxnScheduler::handle_task, TxnScheduler::handle_non_persistent_write_result, TxnScheduler::handle_flow_control, TxnScheduler::handle_async_write, TxnScheduler::process_write, TxnScheduler::try_write_in_memory_pessimistic_locks, TxnScheduler::make_lock_waiting, TxnScheduler::make_lock_waiting_after_resuming, TxnScheduler::on_wait_for_lock_after_resuming, fn get_raw_ext, mod tests.
 // Stubbed (signature kept, `unreachable!` body): TxnScheduler::schedule_awakened_pessimistic_locks.
 
 // Copyright 2016 TiKV Project Authors. Licensed under Apache-2.0.
@@ -75,7 +75,7 @@ use crate::ports::tikv::surface::compose_bridge::{begun, ticketed, lemma_env_beg
 use crate::protocol::TiKV::ghost_log::action_seg;
 use crate::ports::tikv::surface::effects::{run_effect, run_effect_exec, lemma_effect_certify, cmd_gate, lemma_cmd_gate, effect_ok, effect_cert, keys_carried};
 use vstd::pervasive::proof_from_false;
-use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_ctx_own, ghost_ctx_deadline, ghost_ctx_effect, ghost_store_facts, ghost_exec_facts, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
+use super::sched_ghost::{SchedK, SchedGhost, SchedInv, FinePred, k_matches, ghost_gen_id, ghost_issued_unslotted, ghost_ctx_insert, ghost_ctx_take_task, ghost_ctx_remove, ghost_ctx_own, ghost_ctx_deadline, ghost_ctx_effect, ghost_ctx_reply, ghost_store_facts, ghost_exec_facts, ghost_pool_push, ghost_pool_pop, ghost_woken_facts, AcqClient, RelClient, lemma_acq_ctx_exec, lemma_collect_ctx_exec, lemma_wakes_of_members, ctx_after_steps, CmdTok, tok_is};
 use super::clatch::{wakes_of, acq_steps};
 use super::clatch::LatchClient;
 use super::clatch::PreKind;
@@ -165,6 +165,7 @@ pub const TASKS_SLOTS_NUM: usize = 1 << 12; // [port, T2-3b, T9-vis] read by the
 // `max_exectuion_duration` will not be aborted unexpectedly.
 pub const DEFAULT_EXECUTION_DURATION_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 pub const LAST_CHANGE_TS: Feature = Feature::require(6, 5, 0);
+const IN_MEMORY_PESSIMISTIC_LOCK: Feature = Feature::require(6, 0, 0); // [PL-8] carried
 
 type SVec<T> = SmallVec<T>; // [port, T2-3a, T9-syntax] the alias the seed keeps for the `SmallVec` shim
 
@@ -231,6 +232,15 @@ fn unreachable_cb_taken()
     requires false,
 {
     unreachable!("the callback was taken by another path")
+}
+
+/// [port, PL-7, T9-call] upstream's `assert!(pipelined || async_apply_prewrite)` on a callback already taken, in the
+/// concurrent scheduler: the early reply of a pipelined acquire took it (the `Done` token's flag says so)
+#[verifier::external_body]
+fn assert_cb_taken_early(pipelined: bool, async_apply_prewrite: bool)
+    requires pipelined || async_apply_prewrite,
+{
+    assert!(pipelined || async_apply_prewrite);
 }
 
 // It stores context of a task.
@@ -4110,7 +4120,8 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             r.0.lock.wf(), !r.0.parked@, r.0.woken_up_resumable_lock_requests.0@.len() == 0,
             r.0.toks@.id() == self.k().tok_id, r.0.toks@@.dom() == hash_set(r.0.lock.owned()),
             tok.value() is Taken || tok.value() is Done ==> r.0.task is None,
-            (tok.value() is Taken && tok.value()->Taken_2 is Some) || tok.value() is Done ==> r.0.cb is Some,
+            tok.value() is Taken && tok.value()->Taken_2 is Some ==> r.0.cb is Some,
+            tok.value() is Done ==> (r.0.cb is Some) == !tok.value()->Done_1, // [PL-7] an early reply took it
             tok.value() is Finishing ==> r.0.task is Some,
     {
         proof { lemma_slots_num(); }
@@ -4144,6 +4155,66 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
         self.sub_running_write_bytes(tctx.write_bytes);
         (tctx, Tracked(tok))
+    }
+
+    /// [PL-7] `take_task_cb` by the executing thread of a pipelined acquire, after its effect (its `Done` token in hand):
+    /// the callback out of the context, for the early reply; the token records it.
+    /// [port, PL-7, T9-ghost] the token in and out; [port, PL-7, T3] `get_mut(&cid).unwrap().cb.take()` as remove / insert
+    fn take_task_cb(&self, cid: u64, Tracked(tok): Tracked<&mut CmdTok>) -> (r: Option<SchedulerTaskCallback>)
+        requires
+            self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
+            old(tok).value() is Done, !old(tok).value()->Done_1,
+        ensures
+            r is Some,
+            tok_is(*tok, self.k(), cid, CmdState::Done(old(tok).value()->Done_0, true)),
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof {
+            lemma_slot_view(m0);
+            ghost_ctx_reply(self.inv.borrow(), &mut half, tok, cid, cred);
+            assert(m0.dom().contains(cid));
+        }
+        let mut tctx = slot.remove(&cid).unwrap();
+        proof { assert(ctx_view(tctx) == h0[cid]); }
+        let r = tctx.cb.take();
+        slot.insert(cid, tctx);
+        proof {
+            lemma_slot_view(slot@);
+            assert(slot@ =~= m0.insert(cid, tctx));
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                if k != cid { assert(half@[k] == h0[k]); assert(slot@[k] == m0[k]); }
+                else { assert(slot_view(slot@)[k] == ctx_view(tctx)); }
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        r
+    }
+
+    /// [port, PL-7, T9-call] upstream's `task.cmd().can_be_pipelined() && self.pessimistic_lock_mode() == PessimisticLockMode::Pipelined`
+    /// (`process_write`), forwarded: the command's property and the dynamic switches (atomics the verifier does not read).
+    /// [PL-8] the mode, not the pipelined switch alone: in `InMemory` mode an acquire is not pipelined.
+    #[verifier::external_body]
+    fn pipelined_for(&self, cmd: &Command) -> bool {
+        cmd.can_be_pipelined() && self.pessimistic_lock_mode() == PessimisticLockMode::Pipelined
+    }
+
+    /// [port, PL-8, T9-call] upstream's `handle_non_persistent_write_result` check before `try_write_in_memory_pessimistic_locks`:
+    /// an acquire (or a resumed one) in `InMemory` mode, no shared lock involved (`is_shared_lock_cmd`, `update_shared_lock`:
+    /// never under the gate), forwarded.
+    #[verifier::external_body]
+    fn in_memory_for(&self, tag: CommandKind) -> bool {
+        (tag == CommandKind::acquire_pessimistic_lock || tag == CommandKind::acquire_pessimistic_lock_resumed)
+            && self.pessimistic_lock_mode() == PessimisticLockMode::InMemory
     }
 
     /// `acquire_lock_on_wakeup` (the woken command `cid`, its `Woken` token in hand): its deadline checked first
@@ -4453,6 +4524,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             !(pr is NextCommand),
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
             (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some) || tok.value() is Done,
+            tok.value() is Done ==> !tok.value()->Done_1, // [PL-7] a read replies at its finish
     {
         SCHED_STAGE_COUNTER_VEC.get(tag).read_finish.inc();
         debug!("read command finished"; "cid" => cid);
@@ -4496,8 +4568,10 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             self.wf(), tok.id() == self.k().cmd_id, tok.key() == cid,
             (tok.value() is Taken && !tok.value()->Taken_1 && tok.value()->Taken_2 is Some) || tok.value() is Done,
             result is Err ==> !undetermined(result->Err_0),
-            // [T2-3c] no reply is parked in the context under the gate: a successful write brings its result
-            result is Ok ==> pr is Some,
+            // [T2-3c] no reply is parked in the context under the gate: a successful write brings its result, [PL-7] or
+            // it went out early (a pipelined acquire: the callback taken, the result with it)
+            result is Ok ==> pr is Some || (tok.value() is Done && tok.value()->Done_1),
+            tok.value() is Done && tok.value()->Done_1 ==> pipelined, // [PL-7] only a pipelined command replies early
             // [T2-4c] no chained command (`effect_ok`): a chained request would need its arrival token
             pr is Some ==> !(pr.unwrap() is NextCommand),
     {
@@ -4534,6 +4608,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 k += 1;
             }
         }
+        let ghost tv = tok.value(); // [PL-7] the token as handed in (an early reply recorded in it)
         let (tctx, Tracked(rel)) = self.dequeue_task_context(cid, Tracked(tok));
         let TaskContext { lock, cb, pr: tctx_pr, woken_up_resumable_lock_requests, toks, .. } = tctx;
         let mut do_wake_up = !woken_up_resumable_lock_requests.is_empty();
@@ -4572,7 +4647,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                 cb.execute(pr);
             }
         } else {
-            unreachable_cb_taken();
+            assert_cb_taken_early(pipelined, async_apply_prewrite); // [port, PL-7, T9-call] upstream's `assert!`
         }
         self.on_acquired_locks_finished(request_source, metadata, new_acquired_locks);
         if do_wake_up {
@@ -4968,7 +5043,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             e.log() == log1, e.view() == view_after(old(e).view(), batch.modifies@),
             e.cfg() == old(e).cfg(), e.id() == old(e).id(), e.env() == old(e).env(), e.others() == old(e).others(), e.sched() == sch1, e.toks_id() == old(e).toks_id(),
             r@.log == log1, r@.view == e.view(),
-            tok_is(*tok, self.k(), cid, CmdState::Done(old(tok).value()->Taken_0)),
+            tok_is(*tok, self.k(), cid, CmdState::Done(old(tok).value()->Taken_0, false)),
             st_half.id() == old(st_half).id(), st_half@ == st_of(e),
     {
         proof { lemma_slots_num(); }
@@ -5008,6 +5083,108 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         }
         handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
         r
+    }
+
+    /// [PL-8] The effect through the peer's in-memory table (`effect_c` with `try_write_in_memory`): when the table takes
+    /// the batch, as `effect_c`; otherwise nothing changed and the caller writes through Raft.
+    pub(crate) fn effect_mem_c<E: Engine>(&self, e: &mut E, cid: u64, Tracked(tok): Tracked<&mut CmdTok>, Tracked(st_half): Tracked<&mut GhostVar<StoreSt>>,
+        batch: &WriteData, Ghost(log1): Ghost<Seq<Entry>>, Ghost(sch1): Ghost<Seq<int>>) -> (r: bool)
+        requires
+            self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
+            old(tok).value() is Taken, !old(tok).value()->Taken_1, old(tok).value()->Taken_2 is Some,
+            old(st_half).id() == self.k().st_id, old(st_half)@ == st_of(old(e)),
+            batch_held(batch.modifies@, old(tok).value()->Taken_2.unwrap().dom()),
+            extends(old(e).log(), log1),
+            store_inv(old(e).cfg(), old(e).id(), log1, view_after(old(e).view(), batch.modifies@)),
+            store_composed(old(e).cfg(), old(e).id(), log1, old(e).env(), old(e).others(), sch1),
+            log_frame(replay(old(e).log()), replay(log1), old(tok).value()->Taken_0.spec_cmd()),
+            crate::ports::tikv::surface::onepc::onepc_prims_ok(old(e).cfg(), replay(log1)), // [1PC-4c]
+        ensures
+            r ==> e.log() == log1 && e.view() == view_after(old(e).view(), batch.modifies@)
+                && e.cfg() == old(e).cfg() && e.id() == old(e).id() && e.env() == old(e).env() && e.others() == old(e).others() && e.sched() == sch1 && e.toks_id() == old(e).toks_id()
+                && tok_is(*tok, self.k(), cid, CmdState::Done(old(tok).value()->Taken_0, false))
+                && st_half.id() == old(st_half).id() && st_half@ == st_of(e),
+            !r ==> *e == *old(e) && *tok == *old(tok) && *st_half == *old(st_half),
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: mut slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof {
+            lemma_slot_view(m0);
+            ghost_exec_facts(self.inv.borrow(), &half, tok, st_half, cid, cred0);
+            assert(m0.dom().contains(cid));
+        }
+        // [port, T2-3c, T3] `get_mut(&cid)` as remove / insert on the slot
+        let mut tctx = slot.remove(&cid).unwrap();
+        proof { assert(ctx_view(tctx) == h0[cid]); }
+        // [PL-8] the table's write (`try_write_in_memory`): the effect when it takes the batch, nothing otherwise
+        let r = e.try_write_in_memory(batch, Ghost(log1), Ghost(sch1), Tracked(tctx.toks.borrow_mut()));
+        let ghost c1 = ctx_view(tctx);
+        proof {
+            if r {
+                assert(c1 == (CtxView { toks: c1.toks, ..h0[cid] }));
+                ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, c1, st_of(e), cred);
+            } else {
+                assert(c1 == h0[cid]);
+            }
+        }
+        slot.insert(cid, tctx);
+        proof {
+            lemma_slot_view(slot@);
+            assert(slot@ =~= m0.insert(cid, tctx));
+            assert forall|k: u64| half@.dom().contains(k) implies #[trigger] half@[k] == slot_view(slot@)[k] by {
+                if k != cid { assert(half@[k] == h0[k]); assert(slot@[k] == m0[k]); }
+                else { assert(slot_view(slot@)[k] == ctx_view(tctx)); }
+            }
+            assert(half@ =~= slot_view(slot@));
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
+        r
+    }
+
+    /// [PL-7] A refused proposal (`Engine::proposal_refused`: nothing written): the token `Done` as after an effect, the
+    /// store's value and the context unchanged — the command leaves the live set with no segment.
+    pub(crate) fn refused_c<E: Engine>(&self, e: &E, cid: u64, Tracked(tok): Tracked<&mut CmdTok>, Tracked(st_half): Tracked<&mut GhostVar<StoreSt>>)
+        requires
+            self.wf(), old(tok).id() == self.k().cmd_id, old(tok).key() == cid,
+            old(tok).value() is Taken, !old(tok).value()->Taken_1, old(tok).value()->Taken_2 is Some,
+            old(st_half).id() == self.k().st_id, old(st_half)@ == st_of(e),
+        ensures
+            tok_is(*tok, self.k(), cid, CmdState::Done(old(tok).value()->Taken_0, false)),
+            st_half.id() == old(st_half).id(), st_half@ == old(st_half)@,
+    {
+        proof { lemma_slots_num(); }
+        let idx = id_index(cid);
+        let (cell, handle) = self.task_slots[idx].acquire_write();
+        let ghost spred = self.task_slots@[idx as int].pred();
+        proof { lemma_task_slot_inv(spred, cell); }
+        let TaskSlotCell { map: slot, half: Tracked(mut half) } = cell;
+        let Tracked(cred0) = create_open_invariant_credit();
+        let Tracked(cred) = create_open_invariant_credit();
+        let ghost m0 = slot@;
+        let ghost h0 = half@;
+        proof {
+            lemma_slot_view(m0);
+            ghost_exec_facts(self.inv.borrow(), &half, tok, st_half, cid, cred0);
+            let ghost st0 = st_half@;
+            let ghost s0 = replay(st0.log);
+            crate::ports::tikv::surface::segments::lemma_extends_refl(st0.log);
+            assert forall|t: int| !(#[trigger] crate::ports::tikv::surface::ready::cmd_has_txn(tok.value()->Taken_0.spec_cmd(), t))
+                implies crate::ports::tikv::surface::ready::txn_kept(s0, s0, t) by {}
+            assert(log_frame(s0, s0, tok.value()->Taken_0.spec_cmd()));
+            ghost_ctx_effect(self.inv.borrow(), &mut half, tok, st_half, cid, h0[cid], st0, cred);
+            assert(half@ =~= h0);
+            lemma_task_slot_inv(spred, TaskSlotCell { map: slot, half: Tracked(half) });
+        }
+        handle.release_write(TaskSlotCell { map: slot, half: Tracked(half) });
     }
 }
 
@@ -5286,6 +5463,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
             cell.e.view() == old(cell).e.view(), cell.e.env() == old(cell).e.env(), cell.e.cfg() == old(cell).e.cfg(),
             cell.e.toks_id() == old(cell).e.toks_id(),
             r is Ok ==> r.unwrap().mvcc_view() == old(cell).e.view() && crate::ports::tikv::surface::views::view_ok(r.unwrap().mvcc_view())
+                && crate::ports::tikv::surface::views::mem_ok(r.unwrap().mvcc_view(), r.unwrap().mem_keys()) // [PL-8]
                 && cell.e.log() == crate::ports::tikv::surface::store::read_log(old(cell).e.cfg(), old(cell).e.log(), old(cell).e.view(), *key, ts),
             r is Err ==> cell.e.log() == old(cell).e.log(),
     {
@@ -5354,6 +5532,7 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     /// `KeyIsLocked` when the record in CF_LOCK blocks the read (`PointGetter::get`).
     pub(crate) fn read_get(snap: E::Snap, key: &crate::ports::tikv::txn_types::Key, ts: TimeStamp) -> (r: crate::ports::tikv::storage::txn::Result<Option<crate::ports::tikv::txn_types::Value>>)
         requires crate::ports::tikv::surface::views::view_ok(snap.mvcc_view()), crate::ports::tikv::surface::codec::is_encoded(key.0@), ts.0 < 0xffff_ffff_ffff_ffffu64, // `u64::MAX` (this module's `u64` is the legacy module: the literal)
+            crate::ports::tikv::surface::views::mem_ok(snap.mvcc_view(), snap.mem_keys()), // [PL-8] the snapshot's in-memory table holds pessimistic locks
         ensures r is Ok ==> crate::ports::tikv::surface::store::read_out(snap.mvcc_view(), *key, ts, r.unwrap()), // [CS-2] IOMatch's output half
     {
         let ghost v0 = snap.mvcc_view();
@@ -5427,8 +5606,11 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                 }
                 // [T9-premise] the check's byte bound at its snapshot (host-contract.md §3: the request fits the byte
                 // counter at the view it snapshots; the sequential host's `run_next` precondition, which no caller
-                // can state of the shared view)
-                proof { assume(cmd_view_ok(cmd, v)); }
+                // can state of the shared view); [PL-9] narrowed: a ticketed commit's overlap freedom is proved
+                proof {
+                    assume(crate::ports::tikv::surface::ready::view_premise(env0, cmd, v));
+                    crate::ports::tikv::surface::ready::lemma_view_ok_of_premise(cfg, si, h, v, env0, oth, sch0, cmd);
+                }
                 // [T2-4f] the gate at the snapshot, from the store's facts at it (the decision core will run off the lock)
                 proof {
                     let toks0 = tok.value()->Taken_2.unwrap();
@@ -5464,6 +5646,8 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
         let tracked mut tok = tok;
         let ghost toks0 = tok.value()->Taken_2.unwrap();
         let ghost toks_dom = toks0.dom();
+        // [PL-7] upstream's `let pipelined = task.cmd().can_be_pipelined() && self.inner.pipelined_pessimistic_lock.load(..)`
+        let pipelined = self.sched.pipelined_for(&cmd);
         // [T2-4f] the decision core on the snapshot, off the engine's lock (as TiKV's `process_write`): its certificate at the snapshot's view
         let rc = run_effect_exec::<E::Snap, L>(cmd, snap, ctx);
         match rc {
@@ -5524,14 +5708,30 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         crate::ports::tikv::surface::onepc_pess_host::premise_pess_1pc_fresh(cmdg->PrewritePessimistic_0, v0, wrg);
                     }
                     assert(crate::ports::tikv::surface::onepc::onepc_prims_ok(cfg, replay(h))); // [1PC-4c] the store's invariant
-                    assert(!(cmdg is AcquirePessimisticLock)); // [T4c-H3j] the concurrent host admits no acquire (`fine_stable`)
+                    // [PL-3] an acquire's readiness is its stable part (P-1 withdrawn at PL-2)
+                    if cmdg is AcquirePessimisticLock || cmdg is AcquirePessimisticLockResumed { // [PL-6c] the resumed acquire's too
+                        crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h, env0, oth, sch0);
+                        crate::ports::tikv::surface::ready::lemma_ready_of_stable(cfg, si, h, env0, oth, v0, cmdg);
+                    }
+                    crate::ports::tikv::surface::ready::premise_not_given_up(cmdg, replay(h)); // [PL-2] the client contract at the effect
                     let p = lemma_effect_certify(cfg, si, h, vn, env0, oth, sch0, toks_dom, cmdg, v0, wrg);
                     log1 = p.0;
                     sch1 = p.1;
                     assert(effect_ok(cfg, si, h, vn, env0, oth, sch0, toks_dom, cmdg, wrg, log1, sch1));
                 }
-                let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
-                let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));
+                let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, response_policy, .. } = wr;
+                // [PL-8] upstream's `handle_non_persistent_write_result`: an acquire's locks go into the peer's in-memory
+                // table when it takes them (`try_write_in_memory_pessimistic_locks`), with no proposal; otherwise Raft
+                let in_mem = self.sched.in_memory_for(tag)
+                    && self.sched.effect_mem_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), &batch, Ghost(log1), Ghost(sch1));
+                // [PL-7] the proposal may be refused (upstream's `async_write` finishing with an error): nothing written
+                let refused = if in_mem { None } else { e.proposal_refused() };
+                let proposed_first = match &refused { None => true, Some(r) => r.1 };
+                let result: crate::ports::tikv::storage::kv::Result<()> = match refused {
+                    None => {
+                if !in_mem {
+                    let _receipt = self.sched.effect_c(&mut e, cid, Tracked(&mut tok), Tracked(&mut st_half), batch, Ghost(log1), Ghost(sch1));
+                }
                 // [CS-3] the commit's status reply, under the engine's lock with the write: at the transaction's primary's
                 // store the `ObserveStatus` record joins the history, and the reply (the transaction committed at the
                 // request's timestamp: `lemma_commit_reply`) joins the replies sent, matched (IOMatch's output half)
@@ -5556,9 +5756,26 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
                         }
                     }
                 }
+                Ok(())
+                    },
+                    Some((err, _)) => {
+                        self.sched.refused_c(&e, cid, Tracked(&mut tok), Tracked(&mut st_half));
+                        Err(err)
+                    },
+                };
                 wh.release_write(ECell { e, st_half: Tracked(st_half), out_half: Tracked(out_half) });
+                // [PL-7] upstream's `handle_async_write`: a pipelined command's `OnProposed` policy subscribes the proposal,
+                // whose event replies at once (`early_response`); the context and the latches go at the write's finish
+                // (`on_write_finished`, with no result left). [port, PL-7, T3] the event loop as the write's two stages
+                // in order (the proposal's reply after the write, under the latches: the engine's write is one step)
+                let mut final_pr = Some(pr);
+                let proposed = match response_policy { ResponsePolicy::OnProposed => pipelined && proposed_first, _ => false };
+                if proposed {
+                    let cb = self.sched.take_task_cb(cid, Tracked(&mut tok));
+                    TxnScheduler::<E, L>::early_response(cid, cb.unwrap(), final_pr.take().unwrap(), tag, CommandStageKind::pipelined_write);
+                }
                 let details = SchedulerDetails::new(tracker);
-                self.sched.on_write_finished(cid, Some(pr), Ok(()), lock_guards, false, false, new_acquired_locks, known_txn_status,
+                self.sched.on_write_finished(cid, final_pr, result, lock_guards, pipelined, false, new_acquired_locks, known_txn_status,
                     tag, wctx.request_source.as_str(), metadata, &details, Tracked(tok));
             }
         }
@@ -5629,3 +5846,36 @@ pub(crate) fn spawn_worker<E: Engine + Sync, L: LockManager>(host: Arc<CHost<E, 
 }
 
 } // verus!
+
+// [PL-8] carried: upstream's lock mode, the concurrent scheduler's (upstream reads `self.inner.<field>`: here `self.<field>`,
+// the port's `CTxnSchedulerInner` carrying the fields itself)
+#[derive(Debug, PartialEq)]
+enum PessimisticLockMode {
+    // Return success only if the pessimistic lock is persisted.
+    Sync,
+    // Return success after the pessimistic lock is proposed successfully.
+    Pipelined,
+    // Try to store pessimistic locks only in the memory.
+    InMemory,
+}
+
+impl<L: LockManager> CTxnSchedulerInner<L> {
+    fn pessimistic_lock_mode(&self) -> PessimisticLockMode {
+        let pipelined = self
+            .pipelined_pessimistic_lock
+            .load(Ordering::Relaxed);
+        let in_memory = self
+            .in_memory_pessimistic_lock
+            .load(Ordering::Relaxed)
+            && self
+                .feature_gate
+                .can_enable(IN_MEMORY_PESSIMISTIC_LOCK);
+        if pipelined && in_memory {
+            PessimisticLockMode::InMemory
+        } else if pipelined {
+            PessimisticLockMode::Pipelined
+        } else {
+            PessimisticLockMode::Sync
+        }
+    }
+}

@@ -132,7 +132,7 @@ fn multi_key_conflict_error() -> Error {
 
 /// [port, T4c-H3f, T9-call] `OldValues::default()` (a `HashMap`'s), forwarded.
 #[verifier::external_body]
-fn old_values_default() -> OldValues {
+pub(super) fn old_values_default() -> OldValues { // [PL-6b, T9-vis] shared with the resumed acquire
     OldValues::default()
 }
 

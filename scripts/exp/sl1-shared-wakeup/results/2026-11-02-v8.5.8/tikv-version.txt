@@ -1,0 +1,2 @@
+        "version": "8.5.8",
+        "git_hash": "a1fdd6a59bb9c8a282c15677e1894501a52425cf",

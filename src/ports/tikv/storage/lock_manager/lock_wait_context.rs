@@ -39,6 +39,22 @@ pub struct LockWaitContextSharedState {
     external_error_rx: Mutex<Option<mpsc::Receiver<StorageError>>>,
 }
 
+impl LockWaitContextSharedState {
+    /// [PL-6] Upstream's `new_dummy` (`#[cfg(test)]` there): a waiter's shared state with no callback, for the harness's
+    /// resumed acquires.
+    pub fn new_dummy(lock_wait_token: LockWaitToken, key: Key) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            ctx_inner: Mutex::new(None),
+            key,
+            lock_wait_token,
+            is_canceled: AtomicBool::new(false),
+            external_error_tx: Mutex::new(Some(tx)),
+            external_error_rx: Mutex::new(Some(rx)),
+        }
+    }
+}
+
 impl std::fmt::Debug for LockWaitContextSharedState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LockWaitContextSharedState")

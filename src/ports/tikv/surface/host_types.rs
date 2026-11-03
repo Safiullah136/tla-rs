@@ -53,8 +53,23 @@ pub trait ExCommandExt: std::fmt::Display {
     type ExternalTraitSpecificationFor: crate::ports::tikv::storage::txn::commands::CommandExt;
 }
 
+// [PL-6b] what the resumed acquire's items (`ResumedPessimisticLockItem`, declared to the verifier) carry: the request's
+// parameters and the wait token transparent (the certificate reads the parameters), the waiter's shared state opaque
+#[verifier::external_type_specification]
+pub struct ExPessimisticLockParameters(crate::ports::tikv::storage::types::PessimisticLockParameters);
+
+#[verifier::external_type_specification]
+pub struct ExLockWaitToken(crate::ports::tikv::storage::lock_manager::LockWaitToken);
+
 #[verifier::external_type_specification]
 #[verifier::external_body]
+pub struct ExLockWaitContextSharedState(crate::ports::tikv::storage::lock_manager::lock_wait_context::LockWaitContextSharedState);
+
+/// [PL-6b] `Option::replace`: the old value returned, the new one in its place (vstd specifies `take`, not `replace`).
+pub assume_specification<T>[ Option::<T>::replace ](option: &mut Option<T>, value: T) -> (r: Option<T>)
+    ensures r == *old(option), *option == Some(value);
+
+#[verifier::external_type_specification] // [PL-5] transparent: the prewrite reads its two fields (index, expected `for_update_ts`)
 pub struct ExPrewriteRequestForUpdateTsConstraint(crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestForUpdateTsConstraint);
 
 // ---- std functions vstd does not specify (used on dead paths of the slice; the specs say only what is safe) ----

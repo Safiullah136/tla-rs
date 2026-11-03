@@ -1,6 +1,6 @@
 # Findings in TiKV's transaction layer from the verified port
 
-Status as of 2026-11-01 (T-4, T-5, T-6 added; T-3's second variant witnessed). On `main` since 2026-11-01 (merged from
+Status as of 2026-11-02 (T-7 added, contract-exposed, witnessed; 2026-11-01: T-4, T-5, T-6 added; T-3's second variant witnessed). On `main` since 2026-11-01 (merged from
 branch `tikv-fix`): T-4 fixed and T-3 fixed in part (the acquire's check and the commit's reply), both verified and
 tested against TiKV v8.5.8 and master (`fixes.md`). T-1, T-2, T-5 and T-6 have no fix in the port. Pins: TiKV `a1fdd6a` (v8.5.8, `third_party/tikv`), TiDB `release-8.5`, client-go
 `tidb-8.5` (gc.md's header). The survey and the proof steps behind each finding are in `gc.md` (GC-1..3, §9),
@@ -245,6 +245,10 @@ primary a transaction committed or aborted. The acquire's certificate (`lemma_ac
 discharge those clauses from TiKV's acquire and holds only under the premise `acquire_pending` (port-audit §4.82): the
 acquire grants a lock over the transaction's own records. Two variants come out of the obligation: over the
 transaction's own commit (this finding's witness), and on an aborted transaction's primary past a collapsed rollback.
+[2026-11-02] The first variant is fixed (fixes.md §2). The second variant's state is now admitted by the proof (PL-2,
+pessimistic.md §5.9): P-1 is withdrawn, and its harm, a commit of the given-up transaction, is excluded by the client
+contract TiKV states for `BatchRollback` (no commit after the client's own rollback). The acquire's certificate no
+longer needs a premise.
 Order of events, as a fact: the candidate had been listed in the survey (pessimistic.md §5.7, P-1) before the
 certificate was written; the experiment established the TiKV side; the upstream search found the state's report.
 
@@ -357,3 +361,33 @@ own `BatchRollback`, the same client step as T-3's second variant. A resolver's 
 overwritten this way. The finding stands as a verification finding, because the spec's abort is final and TiKV's is
 final only for protected records. Upstream, it reads as a question about the intended contract, together with the
 inaccurate comment in `handle_1pc_locks` (`reports/upstream-drafts/tikv/05-…`).
+
+**Same overwrite elsewhere (2026-11-02, PL-9(i)).** An async-commit transaction's commit at its decision can land on another
+transaction's unprotected rollback record the same way (the decision is a maximum of minima, not a TSO ticket; a protected
+record there is marked on the lock and survives as the commit's flag, which the port now proves). The port keeps it as the
+residual premise of the commit arms (`commit_overlap_ok`, host-contract.md §3.w); not witnessed, not separately counted.
+
+## Finding T-7 — shared-lock waiters woken together are re-locked exclusively in one resumed command: each is told it holds the key, only the last one's lock remains, and it is exclusive (contract-exposed; witnessed; outside the gate; unreachable from stock client-go, which never sends the combination; not found upstream)
+
+| | |
+|---|---|
+| status | **witnessed** on v8.5.8, 2026-11-02 (`scripts/exp/sl1-shared-wakeup/`, `results/2026-11-02-v8.5.8/`, three runs of each mode), with a client that sends the requests directly. Found at PL-6: the verified resumed acquire needs its items' keys distinct (`res_gate`; items on one key would each lock it at the same snapshot), the port states that as a host contract on the lock-wait queues (host-contract.md §3), and the queues' code does not keep it for shared-lock waiters — a contract-exposed finding (the premise checked against unverified code), not a verification finding. Outside the gate (shared locks are excluded). Not reported upstream (the user decides). Upstream (2026-11-02): no issue or PR found (tikv/tikv searches for shared lock / force lock / wake-up / resumed; the feature's tracking issue tikv/tikv#19087 lists fair-locking compatibility as done); TiKV master `29448fd` has the same code |
+| effect | two transactions waiting for a shared lock on a key are both answered with success when the blocking lock is released; the key then holds one lock, the last woken transaction's, and it is **exclusive**. The other transaction holds nothing: its pessimistic prewrite of the key fails (`PessimisticLockNotFound`, `LockTsMismatch`), and the protection a shared lock gives (no writer while it is held) is gone once the other transaction finishes; the exclusive lock blocks later shared requests |
+| where | `src/storage/lock_manager/lock_waiting_queue.rs` (`pop_for_waking_up_impl`: after the first entry, every following entry with `is_shared_lock` is popped too); `src/storage/txn/scheduler.rs:2130` (`is_shared_lock` is the waiter's own request's flag, though the field's comment says the blocking lock's), `:1130-1200` (`on_release_locks`: the resumable entries go into one `AcquirePessimisticLockResumed`); `src/storage/txn/commands/acquire_pessimistic_lock_resumed.rs` (each item acquired with `is_shared_lock_req = false` on the same snapshot); `src/storage/txn/commands/mod.rs:216-231` (a shared lock request in force-lock mode is accepted) |
+| trigger | two or more shared pessimistic lock requests on one key in force-lock wake-up mode (`WakeUpModeForceLock`, fair locking), waiting behind an exclusive lock, woken by its release within their wait timeout |
+
+**The witness.** H locks `k` exclusively; A and B request shared locks on `k` in force-lock mode and wait; H rolls back.
+A and B are answered with success at the same instant; `k` holds B's exclusive pessimistic lock; A's pessimistic prewrite
+fails. The controls: with exclusive requests one waiter is woken (the other answered `KeyIsLocked` naming the new holder
+at its timeout); with shared requests in the normal wake-up mode both are answered `WriteConflict` and nothing is locked.
+
+**Classification.** TiKV relies on a client contract its own client keeps: client-go leaves fair locking for a lock in
+share mode (`txn.go`, `exitAggressiveLockingIfInapplicable`: `len(keys) > 1 || lockCtx.InShareMode`), so a stock
+TiDB / client-go never sends a shared pessimistic lock in force-lock mode, and TiKV's own comment marks the combination as
+unsupported ("this assertion need to be changed when force locking is compatible with shared locks",
+`make_lock_waiting_after_resuming`). The server neither rejects the combination (`commands/mod.rs:216-231` accepts it) nor
+handles it: a client outside that contract (the witness's) gets two grants and one exclusive lock. In the gate taxonomy
+a category-2 contract (the client's to keep) that the owner's client keeps; a hardening issue on the server side, not a
+defect reachable from stock TiDB. The fix is local: reject a shared lock request in force-lock mode, or have the resumed
+command keep the item's shared flag.
+

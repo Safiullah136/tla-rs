@@ -21,7 +21,7 @@ pub(crate) mod acquire_pessimistic_lock; // [T4b]
 pub(crate) mod pessimistic_rollback; // [T4b]
 mod pessimistic_rollback_read_phase; // [T4b]
 pub(crate) mod txn_heart_beat; // [HB-1]
-// [port, T9-mod] pub(crate) mod acquire_pessimistic_lock_resumed;  (not ported; its items come from the shims)
+pub(crate) mod acquire_pessimistic_lock_resumed; // [PL-6]
 // [port, T9-mod] pub(crate) mod atomic_store;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod check_txn_status;  (not ported; its items come from the shims)
 // [port, T9-mod] pub(crate) mod cleanup;  (not ported; its items come from the shims)
@@ -58,6 +58,7 @@ pub use acquire_pessimistic_lock::AcquirePessimisticLock; // [T4b]
 pub use pessimistic_rollback::PessimisticRollback; // [T4b]
 pub use pessimistic_rollback_read_phase::PessimisticRollbackReadPhase; // [T4b]
 pub use txn_heart_beat::TxnHeartBeat; // [HB-1]
+pub use acquire_pessimistic_lock_resumed::AcquirePessimisticLockResumed; // [PL-6]
 pub use resolve_lock::{RESOLVE_LOCK_BATCH_SIZE, ResolveLock}; // [T1b]
 pub use resolve_lock_lite::ResolveLockLite; // [T1b]
 pub use resolve_lock_readphase::ResolveLockReadPhase; // [T1b]
@@ -109,6 +110,7 @@ pub enum Command {
     PessimisticRollback(PessimisticRollback), // [T4b]
     PessimisticRollbackReadPhase(PessimisticRollbackReadPhase), // [T4b]
     TxnHeartBeat(TxnHeartBeat), // [HB-1]
+    AcquirePessimisticLockResumed(AcquirePessimisticLockResumed), // [PL-6]
 }
 } // verus!
 
@@ -554,6 +556,7 @@ impl Command {
             Command::PessimisticRollback(t) => t, // [T4b]
             Command::PessimisticRollbackReadPhase(t) => t, // [T4b]
             Command::TxnHeartBeat(t) => t, // [HB-1]
+            Command::AcquirePessimisticLockResumed(t) => t, // [PL-6]
         }
     }
 
@@ -573,6 +576,7 @@ impl Command {
             Command::PessimisticRollback(t) => t, // [T4b]
             Command::PessimisticRollbackReadPhase(t) => t, // [T4b]
             Command::TxnHeartBeat(t) => t, // [HB-1]
+            Command::AcquirePessimisticLockResumed(t) => t, // [PL-6]
         }
     }
 
@@ -606,6 +610,7 @@ impl Command {
             Command::AcquirePessimisticLock(t) => t.process_write(snapshot, context), // [T4b]
             Command::PessimisticRollback(t) => t.process_write(snapshot, context), // [T4b]
             Command::TxnHeartBeat(t) => t.process_write(snapshot, context), // [HB-1]
+            Command::AcquirePessimisticLockResumed(t) => t.process_write(snapshot, context), // [PL-6]
             _ => panic!("unsupported write command"),
         }
     }
@@ -706,6 +711,7 @@ impl HeapSize for Command {
                 Command::PessimisticRollback(t) => t.approximate_heap_size(), // [T4b]
                 Command::PessimisticRollbackReadPhase(t) => t.approximate_heap_size(), // [T4b]
                 Command::TxnHeartBeat(t) => t.approximate_heap_size(), // [HB-1]
+                Command::AcquirePessimisticLockResumed(t) => t.approximate_heap_size(), // [PL-6]
             }
     }
 }

@@ -315,7 +315,10 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
         Action::ResolveAbort { txn: t, key: k } =>
             (s.abort_auth.contains(t) || s.cancelled.contains(t) || fenced(c, s, t))
                 && c[t].keys.contains(k) && (k != c[t].primary || s.aborted.contains(t)),
-        Action::PushMin { txn: t, lower } => pending(s, t)
+        // [PL-2] an uncommitted transaction, not only a pending one: TiKV pushes the lock it finds on a primary, and an
+        // aborted transaction's lock can stand there again once its client's rollback record is collapsed (pessimistic.md
+        // §5.9); raising an aborted transaction's floor changes nothing that can still commit
+        Action::PushMin { txn: t, lower } => s.lower.dom().contains(t) && !s.commits.dom().contains(t)
             && owns(s, t, c[t].primary) && lower >= s.lower[t],
         Action::ObserveStatus { txn: t } => s.lower.dom().contains(t),
         Action::AuthorizeBypass { txn: t, snapshot: r } =>

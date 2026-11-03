@@ -9,10 +9,10 @@
 
 use vstd::prelude::*;
 use crate::protocol::TiKV::ghost_log::{TCfg, Entry, Proj, replay};
-use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, axiom_kid};
+use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, axiom_kid, lock_of};
 use crate::ports::tikv::surface::views::MvccView;
 use crate::ports::tikv::surface::couple::{fresh_at, fresh_start, couple, store_facts, commit_chain, commit_outcome, mine, lock_txn, rolls_back};
-use crate::ports::tikv::surface::views::{lock_at, key_same};
+use crate::ports::tikv::surface::views::{lock_at, key_same, has_version, write_at, view_ok};
 use crate::ports::tikv::surface::segments::keys_hosted;
 use crate::ports::tikv::txn_types::{Key, TimeStamp};
 use crate::ports::tikv::storage::mvcc::{MvccTxn, ReleasedLock};
@@ -22,7 +22,8 @@ use crate::ports::tikv::surface::compose_bridge::commit_evidence_at; // [T3b-4 s
 use crate::ports::tikv::surface::compose_bridge::{run_wf_cp, proj_cpt}; // [T4c]
 use crate::ports::tikv::surface::compose_bridge::{fenced_at, async_own_proj, resolver_abort_evidence_keys}; // [T3b-4 step 2b-3]
 use crate::ports::tikv::surface::couple::decided_at; // [T3b-4 step 2b]
-use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready};
+use crate::ports::tikv::surface::drivers::{commit_ready, commit_evidence, cleanup_ready, abort_evidence, rollback_ready, check_ready_log, check_view_ok, lite_ready, resolve_ready,
+    commit_ready_core, lite_ready_core, resolve_ready_core}; // [PL-2]
 use crate::ports::tikv::storage::txn::commands::{Command, Commit, Cleanup, Rollback, CheckTxnStatus, ResolveLockLite, ResolveLock, Prewrite, CheckSecondaryLocks};
 use crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_keys_cost; // [T3b-3]
 use crate::ports::tikv::surface::abort::csl_hosted;
@@ -51,18 +52,21 @@ verus! {
 /// the transaction's status at the store, to be framed per transaction: a follow-up), nor the kinds outside the gate.
 pub open spec fn cmd_ready(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command) -> bool {
     match cmd {
-        Command::Commit(c) => commit_ready(cfg, si, log, c) && commit_evidence(cfg, si, log, env, others, c),
+        Command::Commit(c) => commit_ready_core(cfg, si, log, c) && commit_evidence(cfg, si, log, env, others, c), // [PL-2] the contract at the effect
         Command::Cleanup(c) => cleanup_ready(cfg, si, log, c) && abort_evidence(cfg, si, log, env, others, c),
         Command::CheckSecondaryLocks(c) => csl_ready(cfg, si, log, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, si, c), // [T4c-H3f] no evidence
         Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_ready(cfg, si, c), // [HB-4] no evidence
         // [T4c-H3j] the acquire: its request contract and P-1 at the history, the transaction begun
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::drivers::acq_ready(cfg, si, log, c) && begun(env, c.start_ts.0 as int),
+        // [PL-6c] the resumed acquire: every item's request contract, the keys distinct, every item's transaction begun
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::surface::resumed::res_static(cfg, si, c.items@)
+            && crate::ports::tikv::surface::resumed::res_begun(env, c.items@),
         Command::Rollback(c) => rollback_ready(cfg, si, log, c) && abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_ready_log(cfg, si, log, env, c),
-        Command::ResolveLockLite(c) => lite_ready(cfg, si, log, env, others, c),
+        Command::ResolveLockLite(c) => lite_ready_core(cfg, si, log, env, others, c), // [PL-2]
         // a resolve within the write-size bound (`MAX_TXN_WRITE_SIZE`): it resolves every lock and chains no read phase
-        Command::ResolveLock(c) => resolve_ready(cfg, si, log, env, others, c) && c.scan_key is None
+        Command::ResolveLock(c) => resolve_ready_core(cfg, si, log, env, others, c) && c.scan_key is None // [PL-2]
             && resolve_keys_cost(c.key_locks@, c.txn_status@, c.key_locks@.len() as int) < crate::ports::tikv::storage::mvcc::MAX_TXN_WRITE_SIZE as int,
         _ => false,
     }
@@ -77,6 +81,7 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
         Command::PessimisticRollback(c) => c.keys@, // [T4c-H3f] (`gen_lock!(keys: multiple)`)
         Command::TxnHeartBeat(c) => seq![c.primary_key], // [HB-4] (`gen_lock!(primary_key)`)
         Command::AcquirePessimisticLock(c) => Seq::new(c.keys@.len(), |j: int| c.keys@[j].0), // [T4c-H3j] (`gen_lock!(keys: multiple(|x| &x.0))`)
+        Command::AcquirePessimisticLockResumed(c) => Seq::new(c.items@.len(), |j: int| c.items@[j].key), // [PL-6c] (`gen_lock!(items: multiple(|x| &x.key))`)
         Command::Rollback(c) => c.keys@,
         Command::CheckTxnStatus(c) => seq![c.primary_key],
         Command::ResolveLockLite(c) => c.resolve_keys@,
@@ -91,7 +96,76 @@ pub open spec fn cmd_keys(cmd: Command) -> Seq<crate::ports::tikv::txn_types::Ke
 
 /// The view-dependent premise of a gated command (read at its snapshot).
 pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
-    &&& match cmd {
+    &&& cmd_view_bounds(cmd, v)
+    &&& cmd_classic(cmd, v)
+    &&& cmd_overlap_free(cmd, v) // [T3b-5]
+}
+
+/// [PL-9] What the concurrent host still takes of `cmd_view_ok` at a snapshot (host-contract.md §3): the resource bounds
+/// and the classic premise, and the overlap freedom of every command but a ticketed commit, whose overlap freedom is
+/// proved (`lemma_commit_overlap_free`).
+pub open spec fn view_premise(env: Seq<Entry>, cmd: Command, v: MvccView) -> bool {
+    &&& cmd_view_bounds(cmd, v)
+    &&& cmd_classic(cmd, v)
+    &&& (ticketed_commit(env, cmd) || cmd_overlap_free(cmd, v))
+}
+
+/// [PL-9] A commit whose commit timestamp is its transaction's TSO ticket (not an async decision).
+pub open spec fn ticketed_commit(env: Seq<Entry>, cmd: Command) -> bool {
+    cmd is Commit && ticketed(env, cmd->Commit_0.lock_ts.0 as int, cmd->Commit_0.commit_ts.0 as int)
+}
+
+/// [PL-9] A ticketed commit's keys hold no rollback record at its commit timestamp: a record there is a spec rollback or
+/// a fence of the transaction begun at that timestamp (the Couple; `run_wf`), and a TSO ticket is never a begun
+/// transaction's start.
+pub proof fn lemma_commit_overlap_free(cfg: TCfg, si: int, h: Seq<Entry>, v: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, c: Commit)
+    requires
+        crate::ports::tikv::surface::store::store_inv(cfg, si, h, v),
+        crate::ports::tikv::surface::compose_bridge::store_composed(cfg, si, h, env, others, sch),
+        crate::ports::tikv::surface::segments::keys_hosted(cfg, si, c.keys@, c.lock_ts.0 as int),
+        ticketed(env, c.lock_ts.0 as int, c.commit_ts.0 as int),
+    ensures cmd_overlap_free(Command::Commit(c), v),
+{
+    crate::ports::tikv::surface::compose_bridge::lemma_run_wf(cfg, si, h, env, others, sch);
+    let s = replay(h);
+    let ev = replay(env);
+    let t = c.lock_ts.0 as int;
+    let cts = c.commit_ts.0 as int;
+    assert forall|j: int| 0 <= j < c.keys@.len() implies !rolls_back(v, (#[trigger] c.keys@[j]).0@, cts) by {
+        let kb = c.keys@[j].0@;
+        let k = kid(kb);
+        assert(is_encoded(kb) && mine(cfg, si, k));
+        crate::ports::tikv::surface::codec::axiom_kid(kb);
+        if rolls_back(v, kb, cts) {
+            assert(rolls_back(v, kof(k), cts));
+            assert(s.rollback.contains((cts, k)) || s.fence.contains((cts, k))); // the Couple
+            assert(ev.initial_floor.dom().contains(cts)); // `run_wf`: a rollback's or a fence's transaction began
+            assert(ev.tickets.dom().contains(t) && ev.tickets[t] == cts);
+            assert(false); // `run_wf`: a ticket is never a begun transaction's start
+        }
+    }
+}
+
+/// [PL-9] The snapshot premise from the narrowed one: a ticketed commit's overlap freedom from the store's facts.
+pub proof fn lemma_view_ok_of_premise(cfg: TCfg, si: int, h: Seq<Entry>, v: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>, sch: Seq<int>, cmd: Command)
+    requires
+        crate::ports::tikv::surface::store::store_inv(cfg, si, h, v),
+        crate::ports::tikv::surface::compose_bridge::store_composed(cfg, si, h, env, others, sch),
+        cmd_stable(cfg, si, h, env, others, cmd),
+        view_premise(env, cmd, v),
+    ensures cmd_view_ok(cmd, v),
+{
+    if ticketed_commit(env, cmd) {
+        let c = cmd->Commit_0;
+        assert(commit_static(cfg, si, c));
+        lemma_commit_overlap_free(cfg, si, h, v, env, others, sch, c);
+        assert(cmd == Command::Commit(c));
+    }
+}
+
+/// The resource bounds of a gated command at its snapshot.
+pub open spec fn cmd_view_bounds(cmd: Command, v: MvccView) -> bool {
+    match cmd {
         Command::CheckTxnStatus(c) => check_view_ok(c, v),
         // [T3b-5 step 3c-ii] room in the byte counter for the marks of the keys' async locks (a resource bound, like the check's)
         Command::CheckSecondaryLocks(c) => csl_keys_cost(c.keys@) + crate::ports::tikv::storage::txn::commands::check_secondary_locks::csl_marks_cost(c.keys@, v) <= usize::MAX,
@@ -99,8 +173,6 @@ pub open spec fn cmd_view_ok(cmd: Command, v: MvccView) -> bool {
         Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_view_ok(c, v), // [HB-4] room for the rewritten lock (a resource bound, like the check's)
         _ => true,
     }
-    &&& cmd_classic(cmd, v)
-    &&& cmd_overlap_free(cmd, v) // [T3b-5]
 }
 
 /// [fix T-4] A pessimistic request's view premise at its snapshot: its transaction's locks sit at a `for_update_ts` below the
@@ -119,15 +191,91 @@ pub open spec fn pp_futs(c: crate::ports::tikv::storage::txn::commands::Prewrite
 /// uniqueness, which a decided timestamp (T3b-4) breaks.
 pub open spec fn cmd_overlap_free(cmd: Command, v: MvccView) -> bool {
     match cmd {
-        Command::Commit(c) => forall|j: int| 0 <= j < c.keys@.len() ==> !rolls_back(v, (#[trigger] c.keys@[j]).0@, c.commit_ts.0 as int),
+        // [PL-9] narrowed: where the commit writes, a rollback at its timestamp is a protected one over an async lock
+        Command::Commit(c) => forall|j: int| 0 <= j < c.keys@.len() ==> commit_overlap_ok(v, (#[trigger] c.keys@[j]).0@, c.lock_ts.0 as int, c.commit_ts.0 as int),
         // [T3b-5 step 3c (C)] the abort side carries no premise: a protected rollback over another transaction's record is the
         // flag, an unprotected one writes nothing
         Command::ResolveLockLite(c) => forall|j: int| 0 <= j < c.resolve_keys@.len() ==> {
             let kb = (#[trigger] c.resolve_keys@[j]).0@;
-            if c.commit_ts.0 != 0 { !rolls_back(v, kb, c.commit_ts.0 as int) } else { true }
+            if c.commit_ts.0 != 0 { commit_overlap_ok(v, kb, c.start_ts.0 as int, c.commit_ts.0 as int) } else { true } // [PL-9]
         },
         Command::ResolveLock(c) => rl_overlap_free(v, c.key_locks@, c.txn_status@),
         _ => true,
+    }
+}
+
+/// [PL-9] What a commit still asks of the view at its timestamp: where it writes (its transaction's prewrite lock, the
+/// minimum at or below the timestamp), a rollback record at the timestamp is a protected one, over an async lock — the
+/// lock's marks then name it (`lock_marks_ok`'s M2') and the commit flags its record. An unprotected record there is what
+/// remains assumed: TiKV overwrites it ("a non-protected rollback record is ok to be overwritten", `mvcc/txn.rs`).
+pub open spec fn commit_overlap_ok(v: MvccView, kb: Seq<u8>, t: int, cts: int) -> bool {
+    lock_at(v, kb) is Some && lock_txn(lock_at(v, kb).unwrap()) == t
+        && !crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, kb).unwrap())
+        && lock_at(v, kb).unwrap().min_commit_ts.0 <= cts && rolls_back(v, kb, cts)
+        ==> !crate::ports::tikv::surface::views::plain_rollback(v, kb, cts) && lock_at(v, kb).unwrap().use_async_commit
+}
+
+/// [PL-9] The committed keys as a commit's fold needs them (`commit_key_ok`), from the view: no installed record at the
+/// commit timestamp (the lock order), and a rollback there marked on the lock (`commit_overlap_ok`, M2').
+pub proof fn lemma_commit_marked_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>,
+    keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
+    requires
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(cfg, i, log, env, others),
+        start_ts.0 < cts.0,
+        commit_chain(v, keys, start_ts, cts, states, outs),
+        keys_hosted(cfg, i, keys, start_ts.0 as int),
+        run_wf_cp(cfg, i, log, env, others), tx_known(cfg, start_ts.0 as int), commit_evidence_at(cfg, i, log, env, others, start_ts.0 as int, cts.0 as int),
+        forall|j: int| 0 <= j < keys.len() && kid((#[trigger] keys[j]).0@) != cfg.c[start_ts.0 as int].primary ==>
+            prim_authorized(cfg, i, log, env, others, start_ts.0 as int, cts.0 as int), // [MS-1c]
+        forall|j: int| 0 <= j < keys.len() ==> commit_overlap_ok(v, (#[trigger] keys[j]).0@, start_ts.0 as int, cts.0 as int),
+        !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract
+    ensures
+        forall|j: int| 0 <= j < keys.len() && outs[j] is Some ==>
+            crate::ports::tikv::surface::segments::commit_key_ok(replay(log), v, (#[trigger] keys[j]).0@, cts.0 as int),
+{
+    let s = replay(log);
+    let t = start_ts.0 as int;
+    let c = cts.0 as int;
+    assert forall|j: int| 0 <= j < keys.len() && outs[j] is Some implies
+        crate::ports::tikv::surface::segments::commit_key_ok(s, v, (#[trigger] keys[j]).0@, c) by {
+        let kb = keys[j].0@;
+        let k = kid(kb);
+        assert(commit_outcome(v, kb, start_ts, cts, states[j], states[j + 1], outs[j]));
+        let lock = lock_at(v, kb).unwrap();
+        assert(lock_at(v, kb) is Some && lock.ts == start_ts && lock.min_commit_ts.0 <= c);
+        assert(mine(cfg, i, k) && is_encoded(kb));
+        axiom_kid(kb);
+        assert(kof(k) == kb);
+        assert(lock_at(v, kof(k)) is Some);
+        assert(s.locks.dom().contains(k) <==> lock_at(v, kof(k)) is Some);
+        assert(s.locks.dom().contains(k));
+        assert(s.locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
+        assert(lock_txn(lock) == t);
+        assert(s.locks[k] == t);
+        assert(!s.installed.dom().contains((t, k)));
+        assert(cfg.c[t].keys.contains(k));
+        lemma_installed_below_commit(cfg, i, log, v, env, others, k, t, c);
+        assert(crate::ports::tikv::surface::couple::fresh_installed(s, k, c));
+        if !crate::ports::tikv::surface::couple::is_pess_lock(lock) && rolls_back(v, kb, c) {
+            assert(commit_overlap_ok(v, kb, t, c));
+            assert(!crate::ports::tikv::surface::views::plain_rollback(v, kb, c) && lock.use_async_commit);
+            // the record at `c` is a rollback record: a commit record there would be an installed version at `c`
+            let w = write_at(v, kb, c).unwrap();
+            if w.write_type != crate::ports::tikv::txn_types::WriteType::Rollback {
+                let u = w.start_ts.0 as int;
+                assert(crate::ports::tikv::surface::couple::installs(v, kof(k), u, c));
+                assert(s.installed.dom().contains((u, k)) && s.installed[(u, k)] == c); // the Couple
+                assert(false); // `fresh_installed`
+            }
+            assert(crate::ports::tikv::txn_types::protected_write(w));
+            // M2': a protected rollback at or above an async lock's minimum is marked on it
+            assert(v.lock.dom().contains(kb));
+            assert(lock == lock_of(v.lock[kb]).unwrap());
+            assert(crate::ports::tikv::surface::views::lock_marks_ok(v, kb));
+            assert(has_version(v, kb, c) && c >= lock.min_commit_ts.0);
+            let jj = choose|jj: int| 0 <= jj < lock.rollback_ts@.len() && (#[trigger] lock.rollback_ts@[jj]).0 as int == c;
+            assert(crate::ports::tikv::surface::views::rb_marked(lock.rollback_ts@, c));
+        }
     }
 }
 /// [T3b-5] The resolve's, lock by lock: a commit's key holds no rollback at the commit timestamp, a rollback's key no
@@ -135,10 +283,21 @@ pub open spec fn cmd_overlap_free(cmd: Command, v: MvccView) -> bool {
 pub open spec fn rl_overlap_free(v: MvccView, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>) -> bool {
     forall|j: int| 0 <= j < key_locks.len() ==> {
         let kb = #[trigger] rl_key(key_locks, j);
-        if rl_cts(statuses, key_locks, j).0 != 0 { !rolls_back(v, kb, rl_cts(statuses, key_locks, j).0 as int) }
+        if rl_cts(statuses, key_locks, j).0 != 0 { commit_overlap_ok(v, kb, rl_txn(key_locks, j).0 as int, rl_cts(statuses, key_locks, j).0 as int) } // [PL-9]
         else { true } // [T3b-5 step 3c (C)]
     }
 }
+/// [PL-9] `commit_overlap_ok` reads the key alone.
+pub proof fn lemma_commit_overlap_ok_same(v0: MvccView, v1: MvccView, kb: Seq<u8>, t: int, cts: int)
+    requires commit_overlap_ok(v0, kb, t, cts), key_same(v0, v1, kb),
+    ensures commit_overlap_ok(v1, kb, t, cts),
+{
+    assert(lock_at(v1, kb) == lock_at(v0, kb));
+    assert(has_version(v1, kb, cts) == has_version(v0, kb, cts) && write_at(v1, kb, cts) == write_at(v0, kb, cts));
+    assert(rolls_back(v1, kb, cts) == rolls_back(v0, kb, cts));
+    assert(crate::ports::tikv::surface::views::plain_rollback(v1, kb, cts) == crate::ports::tikv::surface::views::plain_rollback(v0, kb, cts));
+}
+
 /// [T3b-5] The premise reads the command's keys alone: the same at a view agreeing on them.
 pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
     requires cmd_overlap_free(cmd, v0), forall|j: int| 0 <= j < cmd_keys(cmd).len() ==> key_same(v0, v1, (#[trigger] cmd_keys(cmd)[j]).0@),
@@ -146,16 +305,18 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
 {
     match cmd {
         Command::Commit(c) => {
-            assert forall|j: int| 0 <= j < c.keys@.len() implies !rolls_back(v1, (#[trigger] c.keys@[j]).0@, c.commit_ts.0 as int) by {
+            assert forall|j: int| 0 <= j < c.keys@.len() implies commit_overlap_ok(v1, (#[trigger] c.keys@[j]).0@, c.lock_ts.0 as int, c.commit_ts.0 as int) by {
                 assert(cmd_keys(cmd)[j] == c.keys@[j]);
+                lemma_commit_overlap_ok_same(v0, v1, c.keys@[j].0@, c.lock_ts.0 as int, c.commit_ts.0 as int);
             }
         },
         Command::ResolveLockLite(c) => {
             assert forall|j: int| 0 <= j < c.resolve_keys@.len() implies ({
                 let kb = (#[trigger] c.resolve_keys@[j]).0@;
-                if c.commit_ts.0 != 0 { !rolls_back(v1, kb, c.commit_ts.0 as int) } else { true }
+                if c.commit_ts.0 != 0 { commit_overlap_ok(v1, kb, c.start_ts.0 as int, c.commit_ts.0 as int) } else { true }
             }) by {
                 assert(cmd_keys(cmd)[j] == c.resolve_keys@[j]);
+                if c.commit_ts.0 != 0 { lemma_commit_overlap_ok_same(v0, v1, c.resolve_keys@[j].0@, c.start_ts.0 as int, c.commit_ts.0 as int); }
             }
         },
         Command::ResolveLock(c) => {
@@ -163,10 +324,11 @@ pub proof fn lemma_overlap_free_same(cmd: Command, v0: MvccView, v1: MvccView)
             let st = c.txn_status@;
             assert forall|j: int| 0 <= j < kl.len() implies ({
                 let kb = #[trigger] rl_key(kl, j);
-                if rl_cts(st, kl, j).0 != 0 { !rolls_back(v1, kb, rl_cts(st, kl, j).0 as int) } else { true }
+                if rl_cts(st, kl, j).0 != 0 { commit_overlap_ok(v1, kb, rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int) } else { true }
             }) by {
                 assert(cmd_keys(cmd)[j] == kl[j].0);
                 assert(rl_key(kl, j) == kl[j].0.0@);
+                if rl_cts(st, kl, j).0 != 0 { lemma_commit_overlap_ok_same(v0, v1, rl_key(kl, j), rl_txn(kl, j).0 as int, rl_cts(st, kl, j).0 as int); }
             }
         },
         _ => {},
@@ -200,6 +362,7 @@ pub open spec fn cmd_has_txn(cmd: Command, t: int) -> bool {
         Command::PessimisticRollback(c) => t == c.start_ts.0 as int, // [T4c-H3f]
         Command::TxnHeartBeat(c) => t == c.start_ts.0 as int, // [HB-4]
         Command::AcquirePessimisticLock(c) => t == c.start_ts.0 as int, // [T4c-H3j]
+        Command::AcquirePessimisticLockResumed(c) => exists|j: int| 0 <= j < c.items@.len() && (#[trigger] c.items@[j]).params.start_ts.0 as int == t, // [PL-6c]
         Command::Rollback(c) => t == c.start_ts.0 as int,
         Command::CheckTxnStatus(c) => t == c.lock_ts.0 as int,
         Command::ResolveLockLite(c) => t == c.start_ts.0 as int,
@@ -292,8 +455,40 @@ pub open spec fn eff_ex_start(cmd: Command, x: int) -> bool {
     }
 }
 
+/// [PL-2] A resolve's committed locks are not of transactions their clients gave up (the resolver's status is a commit,
+/// which a given-up transaction never has).
+pub open spec fn rl_not_given_up(s: Proj, key_locks: Seq<(Key, Lock)>, statuses: Map<TimeStamp, TimeStamp>) -> bool {
+    forall|j: int| 0 <= j < key_locks.len() && crate::ports::tikv::surface::abort::rl_cts(statuses, key_locks, j).0 != 0 ==>
+        !s.gave_up.contains((#[trigger] crate::ports::tikv::surface::abort::rl_txn(key_locks, j)).0 as int)
+}
+
+/// [PL-2] The client contract at a command's effect (pessimistic.md §5.9): a commit, a resolver's commit and a one-phase
+/// write are not of a transaction its client gave up (`BatchRollback` with the primary's lock missing). TiKV's stated
+/// assumption ("Rollback is called only if the transaction is known to fail"); the client does not commit after its own
+/// rollback, and a resolver commits only on a commit status.
+pub open spec fn cmd_not_given_up(cmd: Command, s: Proj) -> bool {
+    match cmd {
+        Command::Commit(c) => !s.gave_up.contains(c.lock_ts.0 as int),
+        Command::ResolveLockLite(c) => c.commit_ts.0 != 0 ==> !s.gave_up.contains(c.start_ts.0 as int),
+        Command::ResolveLock(c) => rl_not_given_up(s, c.key_locks@, c.txn_status@),
+        Command::Prewrite(c) => c.try_one_pc ==> !s.gave_up.contains(c.start_ts.0 as int),
+        Command::PrewritePessimistic(c) => c.try_one_pc ==> !s.gave_up.contains(c.start_ts.0 as int),
+        _ => true,
+    }
+}
+
+/// [PL-2] The client contract at an effect (host-contract.md §4; pessimistic.md §5.9), read by both scheduler hosts as
+/// the T9 premises are (`premise_pess_1pc_fresh`): TiKV's stated assumption that a client does not commit a transaction
+/// after its own rollback ("Rollback is called only if the transaction is known to fail"), and that a resolver commits
+/// only on a commit status. Category 2: the client's to keep.
+#[verifier::external_body]
+pub proof fn premise_not_given_up(cmd: Command, s: Proj)
+    ensures cmd_not_given_up(cmd, s),
+{
+}
+
 /// [T4c-H3i] A transaction's status and records as an effect leaves them: no commit, no abort and no installed record of `t`
-/// appears (what keeps P-1, `acquire_pending`, across the other transactions' effects).
+/// appears.
 pub open spec fn txn_kept(s0: Proj, s1: Proj, t: int) -> bool {
     &&& s1.commits.dom().contains(t) ==> s0.commits.dom().contains(t)
     &&& s1.aborted.contains(t) ==> s0.aborted.contains(t)
@@ -503,7 +698,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
             assert forall|j: int| 0 <= j < c.keys@.len() implies fresh_at(s1, kid((#[trigger] c.keys@[j]).0@), cts) by {
                 assert(fresh_at(s0, kid(c.keys@[j].0@), cts));
             }
-            assert(commit_ready(cfg, si, log1, c));
+            assert(commit_ready_core(cfg, si, log1, c));
             assert(commit_evidence(cfg, si, log1, env, others, c));
         },
         Command::Cleanup(c) => {
@@ -519,10 +714,6 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
             assert(cmd_has_txn(x, t));
             assert(!cmd_has_txn(e, t));
             assert(txn_kept(s0, s1, t));
-            assert forall|j: int| 0 <= j < c.keys@.len() implies crate::ports::tikv::surface::couple::acquire_pending(cfg, s1, t, kid((#[trigger] c.keys@[j]).0.0@)) by {
-                assert(crate::ports::tikv::surface::couple::acquire_pending(cfg, s0, t, kid(c.keys@[j].0.0@)));
-            }
-            assert(crate::ports::tikv::surface::segments::acq_pending_keys(cfg, log1, c.keys@, t));
             assert(crate::ports::tikv::surface::drivers::acq_ready(cfg, si, log1, c));
         },
         Command::Rollback(c) => {
@@ -549,7 +740,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
                 lemma_evidence_kept_frame(cfg, si, log0, log1, env, others, t, 0); // [MS-1c]
                 assert(resolver_abort_evidence_keys(cfg, si, log1, env, others, c.resolve_keys@, t));
             }
-            assert(lite_ready(cfg, si, log1, env, others, c));
+            assert(lite_ready_core(cfg, si, log1, env, others, c));
         },
         Command::ResolveLock(c) => {
             let kl = c.key_locks@;
@@ -583,7 +774,7 @@ pub proof fn lemma_ready_kept(cfg: TCfg, si: int, log0: Seq<Entry>, log1: Seq<En
             }
             lemma_resolve_evidence_frame(cfg, si, log0, log1, env, others, kl, st, kl.len() as int);
             assert(resolve_evidence(cfg, si, log1, env, others, kl, st, kl.len() as int));
-            assert(resolve_ready(cfg, si, log1, env, others, c));
+            assert(resolve_ready_core(cfg, si, log1, env, others, c));
         },
         _ => {},
     }
@@ -605,6 +796,7 @@ pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v:
         replay(log).locks.dom().contains(k), replay(log).locks[k] == t, t < c,
         commit_evidence_at(cfg, i, log, env, others, t, c),
         k != cfg.c[t].primary ==> prim_authorized(cfg, i, log, env, others, t, c), // [MS-1c] the primary's store's authority
+        k == cfg.c[t].primary ==> !replay(log).gave_up.contains(t), // [PL-2] the client contract
     ensures forall|u: int| #[trigger] replay(log).installed.dom().contains((u, k)) ==> replay(log).installed[(u, k)] < c,
 {
     let s = replay(log);
@@ -613,7 +805,9 @@ pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v:
         assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == i);
         assert(prim_log(cfg, i, log, env, others, t) == log);
         assert(s.locks.dom().contains(cfg.c[t].primary) && s.locks[cfg.c[t].primary] == t);
-        assert(!s.aborted.contains(t)); // the Couple: the lock on a transaction's primary is not an aborted transaction's
+        // [PL-2] the Couple: the lock on an aborted transaction's primary is a given-up transaction's; the contract excludes it
+        assert(!s.gave_up.contains(t));
+        assert(!s.aborted.contains(t));
         assert(!pp.aborted.contains(t));
     } else {
         assert(pp.commit_auth.dom().contains(t)); // `prim_authorized`
@@ -631,58 +825,6 @@ pub proof fn lemma_installed_below_commit(cfg: TCfg, i: int, log: Seq<Entry>, v:
                 assert(s.cp[(t, k)] < pp.decided[t]);
             }
         }
-    }
-}
-
-/// A key the commit's certificate commits (`commit_outcome Some`: the transaction's lock is on it) is fresh for the
-/// commit timestamp in the coupled history: the transaction installed nothing at it (`store_facts`: a locked key has
-/// no installed record of its locker), no other transaction's record carries this timestamp (an installed value is
-/// its transaction's ticket, tickets are injective, and this timestamp is `t`'s ticket), and no rollback sits at
-/// the timestamp (a rollback's transaction began, and a ticket is never a begun transaction's timestamp). So the
-/// freshness `lemma_commit_segments` needs is read off the view at the effect, not carried from the arrival.
-pub proof fn lemma_commit_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, env: Seq<Entry>, others: Seq<Seq<Entry>>,
-    keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp, states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>)
-    requires
-        couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)), run_wf(cfg, i, log, env, others),
-        start_ts.0 < cts.0, // [T3b-4 step 2b] the order alone (a ticket's by `run_wf`, a decision's too; `commit_static`)
-        commit_chain(v, keys, start_ts, cts, states, outs),
-        keys_hosted(cfg, i, keys, start_ts.0 as int),
-        // [T4c] the commit's evidence (a converted lock's conflict point is below the commit timestamp)
-        run_wf_cp(cfg, i, log, env, others), tx_known(cfg, start_ts.0 as int), commit_evidence_at(cfg, i, log, env, others, start_ts.0 as int, cts.0 as int),
-        forall|j: int| 0 <= j < keys.len() && kid((#[trigger] keys[j]).0@) != cfg.c[start_ts.0 as int].primary ==>
-            prim_authorized(cfg, i, log, env, others, start_ts.0 as int, cts.0 as int), // [MS-1c]
-        forall|j: int| 0 <= j < keys.len() ==> !rolls_back(v, (#[trigger] keys[j]).0@, cts.0 as int), // [T3b-5] `cmd_overlap_free`
-    ensures forall|j: int| 0 <= j < keys.len() && outs[j] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j].0@), cts.0 as int),
-{
-    let s = replay(log);
-    let e = replay(env);
-    let t = start_ts.0 as int;
-    let c = cts.0 as int;
-    assert forall|j: int| 0 <= j < keys.len() && outs[j] is Some implies fresh_at(s, kid(#[trigger] keys[j].0@), c) by {
-        let kb = keys[j].0@;
-        let k = kid(kb);
-        assert(commit_outcome(v, kb, start_ts, cts, states[j], states[j + 1], outs[j]));
-        let lock = lock_at(v, kb).unwrap();
-        assert(lock_at(v, kb) is Some && lock.ts == start_ts);
-        assert(mine(cfg, i, k));
-        assert(is_encoded(kb));
-        axiom_kid(kb);
-        assert(kof(k) == kb);
-        assert(lock_at(v, kof(k)) is Some);
-        assert(replay(log).locks.dom().contains(k) <==> lock_at(v, kof(k)) is Some);
-        assert(replay(log).locks.dom().contains(k));
-        assert(replay(log).locks[k] == lock_txn(lock_at(v, kof(k)).unwrap()));
-        assert(lock_txn(lock) == t);
-        assert(s.locks.dom().contains(k) && s.locks[k] == t);
-        assert(!s.installed.dom().contains((t, k)));
-        // [T3b-5] the lock order: every installed version of the key is at or below the locker's conflict point, below its
-        // ticket ([T4c] `lemma_installed_below_commit`)
-        assert(cfg.c[t].keys.contains(k));
-        lemma_installed_below_commit(cfg, i, log, v, env, others, k, t, c);
-        // no rollback at the commit timestamp (`cmd_overlap_free`; through the Couple a rollback or a fence is a record)
-        assert(!rolls_back(v, kb, c));
-        if s.rollback.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }
-        if s.fence.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }
     }
 }
 
@@ -818,9 +960,12 @@ pub open spec fn cmd_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>
         Command::CheckSecondaryLocks(c) => csl_static(cfg, si, c) && begun(env, c.start_ts.0 as int), // [T3b-3]
         Command::PessimisticRollback(c) => crate::ports::tikv::surface::drivers::pr_ready(cfg, si, c), // [T4c-H3f] static: it reads no history
         Command::TxnHeartBeat(c) => crate::ports::tikv::surface::heartbeat::hb_ready(cfg, si, c), // [HB-4] static: it reads no history
-        // [T4c-H3j] the acquire's static premises (P-1 is the readiness kept across the effects, `lemma_ready_kept`)
+        // [T4c-H3j] the acquire's static premises ([PL-2] all its readiness: P-1 is withdrawn)
         Command::AcquirePessimisticLock(c) => crate::ports::tikv::surface::segments::acq_static(cfg, si, c.keys@, c.start_ts, c.primary@, c.lock_ttl, c.for_update_ts,
             c.min_commit_ts) && begun(env, c.start_ts.0 as int),
+        // [PL-6c] the resumed acquire's static premises (all its readiness, as the acquire's)
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::surface::resumed::res_static(cfg, si, c.items@)
+            && crate::ports::tikv::surface::resumed::res_begun(env, c.items@),
         Command::Rollback(c) => rollback_static(cfg, si, c) && abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
         Command::CheckTxnStatus(c) => check_static(cfg, si, env, c),
         Command::ResolveLockLite(c) => lite_static(cfg, si, log, env, others, c),
@@ -853,6 +998,7 @@ pub open spec fn io_in(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, oth
         Command::Rollback(c) => abort_evidence_keys(cfg, si, log, env, others, c.keys@, c.start_ts.0 as int),
         Command::CheckSecondaryLocks(c) => begun(env, c.start_ts.0 as int),
         Command::AcquirePessimisticLock(c) => begun(env, c.start_ts.0 as int),
+        Command::AcquirePessimisticLockResumed(c) => crate::ports::tikv::surface::resumed::res_begun(env, c.items@), // [PL-6c]
         Command::CheckTxnStatus(c) => begun(env, c.lock_ts.0 as int),
         Command::ResolveLockLite(c) => {
             let t = c.start_ts.0 as int;
@@ -896,7 +1042,7 @@ pub open spec fn noop_facts() -> crate::ports::tikv::storage::txn::commands::Con
 /// prewriter the request becomes (`matches_p`), the gate at every well-formed view (the gate reads the view's `view_ok`
 /// alone).
 pub open spec fn pp_ready(cfg: TCfg, i: int, c: crate::ports::tikv::storage::txn::commands::PrewritePessimistic) -> bool {
-    &&& c.for_update_ts_constraints@.len() == 0
+    &&& crate::ports::tikv::storage::txn::commands::prewrite::constraints_in_range(c) // [PL-5] (was: no constraint)
     // [T4d-4b] an async request (its secondaries listed) is not a one-phase transaction's (the client contract, as
     // `prewrite_static`'s)
     &&& c.secondary_keys is Some ==> !cfg.one_pc.contains(c.start_ts.0 as int)
@@ -916,7 +1062,7 @@ pub proof fn lemma_pp_muts(c: crate::ports::tikv::storage::txn::commands::Prewri
     ensures muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@) == pp_muts(c),
 {
     assert forall|j: int| 0 <= j < c.mutations@.len() implies #[trigger] muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@)[j] == pp_muts(c)[j] by {
-        assert(pw.mutations@[j] == (crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation { mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: None }));
+        assert(pw.mutations@[j] == (crate::ports::tikv::storage::txn::commands::prewrite::PessimisticMutation { mutation: c.mutations@[j].0, pessimistic_action: c.mutations@[j].1, expected_for_update_ts: crate::ports::tikv::storage::txn::commands::prewrite::expected_of(c.for_update_ts_constraints@, j) })); // [PL-5]
     }
     assert(muts::<crate::ports::tikv::storage::txn::commands::prewrite::Pessimistic>(pw.mutations@) =~= pp_muts(c));
 }
@@ -925,11 +1071,14 @@ pub proof fn lemma_pp_muts(c: crate::ports::tikv::storage::txn::commands::Prewri
 /// (`cmd_overlap_free`: a free slot at the start timestamp) through the Couple.
 pub proof fn lemma_ready_of_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, v: MvccView, cmd: Command)
     requires
-        run_wf(cfg, si, log, env, others), cmd_stable(cfg, si, log, env, others, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks,
+        run_wf(cfg, si, log, env, others), cmd_stable(cfg, si, log, env, others, cmd), cmd is Cleanup || cmd is Rollback || cmd is CheckTxnStatus || cmd is CheckSecondaryLocks
+            || cmd is AcquirePessimisticLock // [PL-3] the acquire's too, with P-1 gone
+            || cmd is AcquirePessimisticLockResumed, // [PL-6c] the resumed acquire's (static, as the acquire's)
     ensures cmd_ready(cfg, si, log, env, others, cmd),
 {
     // [T3b-5 step 3c-i] the abort kinds' readiness is their stable part: no freshness of the projection (the overlapped
-    // write is admitted; the view premise `cmd_overlap_free` is read at the effect)
+    // write is admitted; the view premise `cmd_overlap_free` is read at the effect); [PL-3] the acquire's is its static
+    // premises and `begun` (`acq_premises` is `acq_static` since PL-2)
 }
 
 /// [MS-3] The stable part of readiness is kept across another store's step: it reads the other stores' evidence alone,
@@ -1005,14 +1154,15 @@ pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v
         rl_hosted(cfg, i, key_locks, statuses),
         resolve_evidence(cfg, i, log, env, others, key_locks, statuses, key_locks.len() as int),
         rl_overlap_free(v, key_locks, statuses), crate::ports::tikv::surface::views::view_ok(v), // [T3b-5]
-    ensures rl_fresh_of(replay(log), key_locks, statuses, outs, 0),
+        rl_not_given_up(replay(log), key_locks, statuses), // [PL-2]
+    ensures crate::ports::tikv::surface::abort::rl_key_ok_of(replay(log), v, key_locks, statuses, outs, 0), // [PL-9]
 {
     let s = replay(log);
     let e = replay(env);
     assert forall|j: int| 0 <= j < key_locks.len() implies ({
-        let k = kid(#[trigger] rl_key(key_locks, j));
-        if rl_cts(statuses, key_locks, j).0 != 0 { outs[j] is Some ==> fresh_at(s, k, rl_cts(statuses, key_locks, j).0 as int) }
-        else { true }
+        let kb = #[trigger] rl_key(key_locks, j);
+        rl_cts(statuses, key_locks, j).0 != 0 && outs[j] is Some ==>
+            crate::ports::tikv::surface::segments::commit_key_ok(s, v, kb, rl_cts(statuses, key_locks, j).0 as int)
     }) by {
         let kb = rl_key(key_locks, j);
         let k = kid(kb);
@@ -1040,9 +1190,25 @@ pub proof fn lemma_resolve_fresh_from_view(cfg: TCfg, i: int, log: Seq<Entry>, v
                 // [T3b-5] the lock order ([T4c] at the conflict point), and no rollback at the commit timestamp (`rl_overlap_free`)
                 assert(tx_known(cfg, t) && cfg.c[t].keys.contains(k));
                 lemma_installed_below_commit(cfg, i, log, v, env, others, k, t, c);
-                assert(!rolls_back(v, kb, c));
-                if s.rollback.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }
-                if s.fence.contains((c, k)) { assert(rolls_back(v, kof(k), c)); }
+                assert(crate::ports::tikv::surface::couple::fresh_installed(s, k, c));
+                // [PL-9] a rollback at `c` where the resolve commits: protected, over an async lock (`commit_overlap_ok`),
+                // so marked on it (M2'); a commit record there would be an installed version at `c`
+                if !crate::ports::tikv::surface::couple::is_pess_lock(lock) && rolls_back(v, kb, c) {
+                    assert(commit_overlap_ok(v, kb, t, c));
+                    let w = write_at(v, kb, c).unwrap();
+                    if w.write_type != crate::ports::tikv::txn_types::WriteType::Rollback {
+                        let u = w.start_ts.0 as int;
+                        assert(crate::ports::tikv::surface::couple::installs(v, kof(k), u, c));
+                        assert(s.installed.dom().contains((u, k)) && s.installed[(u, k)] == c);
+                        assert(false);
+                    }
+                    assert(v.lock.dom().contains(kb));
+                    assert(lock == lock_of(v.lock[kb]).unwrap());
+                    assert(crate::ports::tikv::surface::views::lock_marks_ok(v, kb));
+                    assert(has_version(v, kb, c) && c >= lock.min_commit_ts.0);
+                    let jj = choose|jj: int| 0 <= jj < lock.rollback_ts@.len() && (#[trigger] lock.rollback_ts@[jj]).0 as int == c;
+                    assert(crate::ports::tikv::surface::views::rb_marked(lock.rollback_ts@, c));
+                }
             }
         } else {
             // [T3b-5 step 3c-i] a rollback needs no freshness of the projection

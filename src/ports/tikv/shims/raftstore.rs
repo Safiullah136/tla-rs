@@ -30,6 +30,8 @@ pub mod store {
 
     impl PeerPessimisticLocks {
         pub fn get(&self, key: &Key) -> Option<&(PessimisticLock, bool)> { self.map.get(key) }
+        /// [PL-8] one entry put in (upstream's `insert` without its memory accounting): the harness's table
+        pub fn insert_entry(&mut self, key: Key, lock: PessimisticLock) { self.map.insert(key, (lock, false)); }
         pub fn is_empty(&self) -> bool { self.map.is_empty() }
         pub fn len(&self) -> usize { self.map.len() }
         /// The locks in `[start, end)` passing `filter`, at most `limit` of them, and whether more remain.

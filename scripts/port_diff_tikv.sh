@@ -48,6 +48,7 @@ storage/txn/commands/acquire_pessimistic_lock.rs:src/storage/txn/commands/acquir
 storage/txn/commands/pessimistic_rollback.rs:src/storage/txn/commands/pessimistic_rollback.rs
 storage/txn/commands/pessimistic_rollback_read_phase.rs:src/storage/txn/commands/pessimistic_rollback_read_phase.rs
 storage/txn/commands/txn_heart_beat.rs:src/storage/txn/commands/txn_heart_beat.rs
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:src/storage/txn/commands/acquire_pessimistic_lock_resumed.rs
 storage/txn/actions/cleanup.rs:src/storage/txn/actions/cleanup.rs
 storage/txn/actions/check_txn_status.rs:src/storage/txn/actions/check_txn_status.rs
 storage/txn/actions/mod.rs:src/storage/txn/actions/mod.rs

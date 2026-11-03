@@ -477,6 +477,8 @@ pub proof fn lemma_raised_swap(cfg: TCfg, i: int, w: MvccView, s: Proj, kb: Seq<
             assert(has_version(v2, p2, c));
         }
     }
+    crate::ports::tikv::surface::couple::lemma_giveup_keep_writes(cfg, i, v, s, v2, s); // [PL-2]
+    crate::ports::tikv::surface::couple::lemma_push_keep_writes(cfg, i, v, s, v2, s); // [PL-2]
     assert(couple(cfg, i, v2, s));
     // `view_ok`: the classic record's clauses at the key, the rest as in the twin's view
     assert forall|q: Seq<u8>| #[trigger] v2.lock.dom().contains(q) implies is_encoded(q) && {
@@ -739,6 +741,11 @@ pub proof fn lemma_onepc_fb_fstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
                 if seg_among(cfg, t, b, n, kb) { let y = choose|y: int| 0 <= y < n && fb_seg(cfg, t, #[trigger] b[y]) && b[y]->Put_1.0@ == kb; assert(seg_among(cfg, t, b, n + 1, kb)); }
             }
         }
+        // [PL-2] the clauses spelled out (the context grew with the Couple's give-up clauses)
+        assert(w.write == w1.write);
+        assert forall|y: int| 0 <= y < n + 1 && fb_seg(cfg, t, #[trigger] b[y]) implies w.lock.dom().contains(b[y]->Put_1.0@) && w.lock[b[y]->Put_1.0@] == b[y]->Put_2@ by {
+            assert(y < n);
+        }
         assert(finv_view(cfg, w1, w, b, t, n + 1));
     } else {
         let kb = m->Put_1.0@;
@@ -823,6 +830,11 @@ pub proof fn lemma_onepc_fb_fstep(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         }
         assert(finv_view(cfg, w1, w_, b, t, n + 1));
     }
+    // [PL-2] the pushed-floor frame spelled out (flaky since `prim_lock_live` left `store_facts`, as at fix T-3)
+    let l2n = fb_log(cfg, prim_log(cfg, log, b, start_ts.0 as int), b, start_ts.0 as int, n + 1);
+    assert forall|t2: int| t2 != start_ts.0 as int implies (#[trigger] replay(l2n).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
+        && (replay(log).pushed.dom().contains(t2) ==> replay(l2n).pushed[t2] == replay(log).pushed[t2]) by {}
+    assert(crate::ports::tikv::surface::onepc::pinv_pushed(replay(log), replay(l2n), start_ts.0 as int));
 }
 
 /// The fold.

@@ -585,10 +585,14 @@ impl<S: EngineSnapshot> MvccReader<S> {
     }
 
     /// [port, T-slice] RL1 (`gate.md`): under the classic gate the peer's in-memory pessimistic-lock table holds
-    /// nothing, so a successful lookup finds no lock (the term / epoch check may still fail).
+    /// nothing, so a successful lookup finds no lock (the term / epoch check may still fail). [PL-8] RL1 replaced: the
+    /// table is the snapshot's (`mem_keys`), its lock the effective lock column's at the key (host-contract.md §1).
     #[verifier::external_body]
     fn load_in_memory_pessimistic_lock(&self, key: &Key) -> (r: Result<Option<Lock>>)
-        ensures r is Ok ==> r.unwrap() is None,
+        ensures
+            r is Ok && r.unwrap() is Some ==> self.snapshot.mem_keys().contains(key.0@)
+                && lock_at(self.snapshot.mvcc_view(), key.0@) == r.unwrap(),
+            r is Ok && r.unwrap() is None ==> !self.snapshot.mem_keys().contains(key.0@),
             r is Err ==> crate::ports::tikv::storage::mvcc::ordinary_err(r->Err_0), // [T4c-H3f, F-WR] the term / epoch check's `Kv` error
     {
         if let Some(txn_ext) = self.snapshot.ext().get_txn_ext() {

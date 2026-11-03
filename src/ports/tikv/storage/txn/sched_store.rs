@@ -81,14 +81,12 @@ pub ghost struct StoreView {
     pub arr: IMap<nat, Command>,
 }
 
-/// [T4c-H3j] What the concurrent host (`CHost`) admits: the stable part of a command's readiness, and no acquire. An
-/// acquire's P-1 (`acquire_pending`: its transaction pending at the store) reads the history and is not kept here — two
-/// commands of one transaction may be in flight together (a resolver's status check rolling the transaction back), and
-/// TiKV's acquire checks neither clause (findings T-3). The sequential host (`Host`) keeps it: its live commands act
-/// for distinct transactions (`lemma_ready_kept`).
+/// [T4c-H3j] What the concurrent host (`CHost`) admits: the stable part of a command's readiness. [PL-3] The acquire too:
+/// until PL-2 it was excluded, its P-1 (`acquire_pending`) reading the history, which the concurrent host cannot keep
+/// across another command of the same transaction; P-1 is withdrawn (the client's give-up, pessimistic.md §5.9), and the
+/// acquire's readiness is its static part.
 pub open spec fn fine_stable(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<Entry>, others: Seq<Seq<Entry>>, cmd: Command) -> bool {
-    &&& cmd_stable(cfg, si, log, env, others, cmd)
-    &&& !(cmd is AcquirePessimisticLock)
+    cmd_stable(cfg, si, log, env, others, cmd)
 }
 
 /// The store layer of the fine invariant: the run is a behaviour of the spec; the latches' tokens are the store's;
@@ -346,6 +344,11 @@ pub proof fn lemma_stable_env_grows(cfg: TCfg, si: int, log: Seq<Entry>, env0: S
         }
         Command::CheckSecondaryLocks(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T3b-3]
         Command::AcquirePessimisticLock(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T4c-H3j]
+        Command::AcquirePessimisticLockResumed(c) => { // [PL-6c]
+            assert forall|j: int| 0 <= j < c.items@.len() implies begun(env1, (#[trigger] c.items@[j]).params.start_ts.0 as int) by {
+                assert(begun(env0, c.items@[j].params.start_ts.0 as int));
+            }
+        }
         Command::PrewritePessimistic(c) => { assert(begun(env1, c.start_ts.0 as int)); } // [T4c-H3k]
         Command::Rollback(c) => {
             let t = c.start_ts.0 as int;

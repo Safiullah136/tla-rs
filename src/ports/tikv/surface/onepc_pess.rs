@@ -637,6 +637,7 @@ pub proof fn lemma_onepc_p_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Se
     requires
         store_composed(cfg, si, log, env, others, sched), onepc_p_pre(cfg, si, log, v, pend, start_ts, primary),
         begun(env, start_ts.0 as int), !replay(env).cancelled.contains(start_ts.0 as int),
+        !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract: a one-phase write is not of a given-up transaction
         onepc_cover(cfg, v, pend, start_ts.0 as int), onepc_max(cfg, v, pend, start_ts.0 as int, c),
         recs_ok(pend, recs, start_ts, c), c <= u64::MAX,
         forall|j: int| 0 <= j < pend.len() ==> !has_version(v, (#[trigger] pend[j]).0.0@, c),
@@ -680,6 +681,7 @@ pub proof fn lemma_onepc_p_composed(cfg: TCfg, si: int, log: Seq<Entry>, env: Se
         assert(s0.locks[cfg.c[t].primary] == lock_txn(lock_at(v, kof(cfg.c[t].primary)).unwrap()));
         assert(lock_txn(lock_at(v, kbp).unwrap()) == t);
         assert(s0.locks.dom().contains(cfg.c[t].primary) && s0.locks[cfg.c[t].primary] == t);
+        assert(!s0.gave_up.contains(t)); // [PL-2] the contract; the Couple: an aborted transaction's primary lock is a given-up one's
         assert(!s0.aborted.contains(t));
         assert(!s0.installed.dom().contains((t, cfg.c[t].primary)));
         assert(!has_min(cfg, cfg.c[t].primary, lock_at(v, kbp).unwrap()));
@@ -1366,6 +1368,7 @@ pub proof fn lemma_onepc_p_write(cfg: TCfg, si: int, log: Seq<Entry>, env: Seq<E
         forall|q: int| 0 <= q < pends.last().len() && (#[trigger] pends.last()[q]).2 ==>
             !rolls_back(v, pends.last()[q].0.0@, fmax(outs, ms.len() as int)),
         begun(env, start_ts.0 as int), !replay(env).cancelled.contains(start_ts.0 as int),
+        !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract
     ensures ({
         let t = start_ts.0 as int;
         let pend = pends.last();
