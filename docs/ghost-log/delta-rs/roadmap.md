@@ -66,20 +66,24 @@ Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step)
 
 - **#3665** (open; both halves fixed on `main` by 2026-09-23, `python-v1.6.3` and earlier carry both): a
   re-injection target for property 4.
-- **D1, ambiguous conditional PUT** (read, not run). The committer maps `AlreadyExists` to a conflict without
-  checking whether the existing entry is its own. A blind append then commits again at the next version and
-  duplicates its rows; an operation that removes files reports a conflict for a commit that landed. Writers with a
-  `txn` app id are protected. The released `rust-v1.1.2` has the same mapping (`logstore/mod.rs:897`,
-  `default_logstore.rs:88`), so D1 likely affects a release too.
-- **D2, the version-0 race** (read, not run). After losing the race to create version 0, the loop continues from
-  the latest snapshot and runs no conflict check against versions 1..latest. Harm not yet established.
+- **D1, ambiguous conditional PUT: witnessed** (`findings.md` D1, W1–W4, at the pin and on `rust-v1.1.2`). The
+  committer treats `AlreadyExists` as another writer's win, and `object_store`'s retries give that answer when the
+  writer's own PUT landed. Phase 0 expected duplicated rows from the append alone. In fact log replay keeps one add
+  per path, so the snapshot is unchanged and only by-version readers see the rows twice (W1). The real damage needs a
+  concurrent writer in the retry window: with OPTIMIZE the rows are duplicated (W2), with DELETE deleted rows return
+  (W3). A landed DELETE is reported as a conflict (W4).
+- **D2, the version-0 race: witnessed** (`findings.md` D2, W5–W6). A creator that loses the race for version 0
+  commits its Protocol and Metadata on top of the other writer's table with no check. "Create if not exists" and
+  `ErrorIfExists` both succeed and replace the table's id, schema and properties (`delta.appendOnly` dropped).
 
 ## 5. Phase 1 (two to three days)
 
-1. **Witness D1** at the pin and on `rust-v1.1.2`: an `ObjectStore` wrapper whose create-only PUT lands and then
-   reports `AlreadyExists`, as a retried request does. Expected: duplicated rows for a blind append, a false
-   conflict error for a delete.
-2. **Witness D2**, or establish that it is harmless.
+1. **Witness D1** at the pin and on `rust-v1.1.2`. Done 2026-11-03 at the commit-API level (`findings.md` D1).
+   Still to do before any report: end-to-end runs with real writes, OPTIMIZE and DELETE (feature `datafusion`)
+   against an S3-compatible server behind a proxy that answers 503 after forwarding a create-only PUT, so that
+   `object_store`'s own retry produces the `AlreadyExists`.
+2. **Witness D2.** Done 2026-11-03 (`findings.md` D2). Still to do: the `write_deltalake`-to-a-new-path variant
+   (#3505's scenario) end to end.
 3. **Spec draft** in `src/protocol/` (name to choose): the log as a map from version to commit, writer reads and
    attempts, the register with three outcomes, and the conflict predicate over abstract file sets and opaque
    predicates; properties 1–5 stated.
@@ -94,4 +98,5 @@ Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step)
 
 | Date | Step | Commit | Note |
 |---|---|---|---|
-| 2026-11-03 | Case taken (user: "你就负责delta-rs吧"); branch `delta-rs`, pin recorded | – | Phase 1 starts |
+| 2026-11-03 | Case taken (user: "你就负责delta-rs吧"); branch `delta-rs`, pin recorded | `ba275d83` | Phase 1 starts |
+| 2026-11-03 | Phase 1 steps 1–2: D1 (W1–W4) and D2 (W5–W6) witnessed on the pin and on `rust-v1.1.2`; no upstream report found | this commit | Harness `scripts/bench/delta-rs/witness/`, outputs `evidence/` |

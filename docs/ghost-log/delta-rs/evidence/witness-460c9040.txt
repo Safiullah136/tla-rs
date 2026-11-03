@@ -1,0 +1,42 @@
+delta-rs @ 460c9040 (460c9040), cargo 1.96.0 (30a34c682 2026-05-25)
+test d1_w1_blind_append_commits_twice ...   [store] create-only PUT of _delta_log/00000000000000000001.json landed; the caller will see AlreadyExists
+  writer A was told: Ok(2)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["f.parquet"] remove []
+  log v2: WRITE    add ["f.parquet"] remove []
+WITNESS D1-W1: one append, reported Ok(2), its add is in versions [1, 2]
+test d1_w2_append_vs_optimize_duplicates_rows ...   [store] create-only PUT of _delta_log/00000000000000000003.json landed; the caller will see AlreadyExists
+  optimize B committed at v4
+  writer A was told: Ok(5)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["g2.parquet"] remove []
+  log v3: WRITE    add ["f.parquet"] remove []
+  log v4: OPTIMIZE add ["c.parquet"] remove ["g1.parquet", "g2.parquet", "f.parquet"]
+  log v5: WRITE    add ["f.parquet"] remove []
+WITNESS D1-W2: live files {"c.parquet", "f.parquet"} (c holds f's rows; f is live again)
+test d1_w3_append_vs_delete_resurrects_rows ...   [store] create-only PUT of _delta_log/00000000000000000002.json landed; the caller will see AlreadyExists
+  delete B committed at v3
+  writer A was told: Ok(4)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["f.parquet"] remove []
+  log v3: DELETE   add ["f2.parquet"] remove ["f.parquet"]
+  log v4: WRITE    add ["f.parquet"] remove []
+WITNESS D1-W3: live files {"f.parquet", "f2.parquet", "g1.parquet"} (f2 is f without the deleted rows; f is live again)
+test d1_w4_landed_delete_reported_as_conflict ...   [store] create-only PUT of _delta_log/00000000000000000002.json landed; the caller will see AlreadyExists
+  writer A was told: Err(Transaction { source: CommitConflict(ConcurrentDeleteRead) })
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: DELETE   add [] remove ["g1.parquet"]
+WITNESS D1-W4: reported Err(Transaction { source: CommitConflict(ConcurrentDeleteRead) }); v2 = (2, "DELETE", [], ["g1.parquet"]); live files {}
+test d2_w5_create_if_not_exists_replaces_table_metadata ...   [store] create-only PUT of _delta_log/00000000000000000000.json held before it reaches the store
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: CREATE TABLE add [] remove []
+WITNESS D2-W5: table was ("7831e79e-ca14-4329-b78c-0b5f71f2d812", ["name", "value"], Some("true"), (1, 2)), is now ("edd07770-bd11-4a9c-9bbb-0765cf1ea64f", ["id"], None, (1, 2)); live files {"g1.parquet"}
+test d2_w6_error_if_exists_succeeds_after_losing_the_race ...   [store] create-only PUT of _delta_log/00000000000000000000.json held before it reaches the store
+  log v0: CREATE TABLE add [] remove []
+  log v1: CREATE TABLE add [] remove []
+WITNESS D2-W6: ErrorIfExists returned Ok(Some(1)); the log has 2 versions
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
