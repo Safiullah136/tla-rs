@@ -10,7 +10,10 @@
   cluster.py run --bins DIR --out results.csv [--builds b0,b1core] [--reps 3]
       per repetition, the builds in rotated order: the build's tikv-server swapped in (tiup cluster patch, offline:
       TiKV stopped, patched, started, on the same data), a warm-up, then every configuration; one CSV row per run in
-      the columns of the other studies (build, rep, exp, config, fields, values, load1, started)
+      the columns of the other studies (build, rep, exp, config, fields, values, load1, started). With as many
+      repetitions as builds (or a multiple) the rotation is a Latin square: every build in every position equally
+      often. Each row also carries the TiKV processes' CPU over the run (`tikv_cpu_s`, the three nodes' sum of user +
+      system time, read before and after from /proc over ssh).
 
 DIR holds <build>/tikv-server. go-ycsb at ~/go-ycsb, sysbench and the mysql client installed, tiup at ~/.tiup.
 """
@@ -33,6 +36,25 @@ def sh(cmd, check=True, **kw):
 
 def pd_of(o):
     return open(os.path.expanduser("~/tkperf-pd")).read().strip()
+
+
+def tikv_hosts():
+    """The TiKV hosts of the deployed topology (deploy writes it)."""
+    lines = open(os.path.expanduser("~/tkperf-topology.yaml")).read().split("tikv_servers:")[1].splitlines()
+    return [l.split("host:")[1].strip() for l in lines if "host:" in l]
+
+
+def tikv_cpu_s(hosts, key="~/.ssh/id_ed25519"):
+    """The TiKV processes' cumulative user + system CPU seconds, summed over the hosts (one ssh per host, in parallel)."""
+    cmd = "for p in $(pgrep -x tikv-server); do awk '{print $14+$15}' /proc/$p/stat; done; getconf CLK_TCK"
+    procs = [subprocess.Popen(["ssh", "-i", os.path.expanduser(key), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                               h, cmd], stdout=subprocess.PIPE, text=True) for h in hosts]
+    total = 0.0
+    for p in procs:
+        out = p.communicate(timeout=30)[0].split()
+        if len(out) >= 2:
+            total += sum(float(x) for x in out[:-1]) / float(out[-1])
+    return total
 
 
 def deploy(o):
@@ -94,22 +116,25 @@ def ycsb(pd, w, threads, secs):
     return m
 
 
-def sysbench(pd, w, threads, secs):
+def sysbench(pd, w, threads, secs, hosts):
     # sysbench 1.0.20 (Ubuntu 24.04's) has no --warmup-time: a separate SB_WARM-second run first, its result dropped
     base = ("sysbench %s --mysql-host=%s --mysql-port=4000 --mysql-user=root --mysql-db=sbtest --tables=%d --table-size=%d "
             "--threads=%d --report-interval=0 --percentile=99 --mysql-ignore-errors=all" % (w, pd, TABLES, ROWS, threads))
     sh(base + " --time=%d run" % SB_WARM, check=False, capture_output=True)
+    c0 = tikv_cpu_s(hosts)   # the measured run's CPU only (not the warm-up's)
     r = sh(base + " --time=%d run" % secs, check=False, capture_output=True)
+    cpu = tikv_cpu_s(hosts) - c0
     out = r.stdout
     get = lambda rx: (re.search(rx, out) or [None, "0"])[1]
     return {"tps": get(r"transactions:\s+\d+\s+\(([\d.]+) per sec"), "qps": get(r"queries:\s+\d+\s+\(([\d.]+) per sec"),
             "lat_avg_ms": get(r"avg:\s+([\d.]+)"), "lat_p99_ms": get(r"99th percentile:\s+([\d.]+)"),
-            "errors": get(r"ignored errors:\s+(\d+)"), "exit": str(r.returncode)}
+            "errors": get(r"ignored errors:\s+(\d+)"), "exit": str(r.returncode), "tikv_cpu_s": "%.2f" % cpu}
 
 
 def run(o):
     pd = pd_of(o)
     builds = o.builds.split(",")
+    hosts = tikv_hosts()
     new = not os.path.exists(o.out)
     with open(o.out, "a", newline="") as fh:
         w = csv.writer(fh)
@@ -121,14 +146,16 @@ def run(o):
                 ycsb(pd, "workloadc", 64, 60)   # warm-up: the block cache starts cold after the restart
                 for wl, t in YCSB_GRID:
                     started = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    c0 = tikv_cpu_s(hosts)
                     m = ycsb(pd, wl, t, SECS)
+                    m["tikv_cpu_s"] = "%.2f" % (tikv_cpu_s(hosts) - c0)
                     w.writerow([build, rep, "YCSB", "%s threads=%d" % (wl, t), ",".join(m), ",".join(m.values()),
                                 open("/proc/loadavg").read().split()[0], started]); fh.flush()
                     print("%s rep %d %s t=%d: %s ops/s, p99 %s us, errors %s" % (build, rep, wl, t, m.get("total_ops"),
                           m.get("total_p99_us"), m.get("errors_incl_stop")), flush=True)
                 for wl, t in SB_GRID:
                     started = time.strftime("%Y-%m-%dT%H:%M:%S")
-                    m = sysbench(pd, wl, t, SECS)
+                    m = sysbench(pd, wl, t, SECS, hosts)
                     w.writerow([build, rep, "SB", "%s threads=%d" % (wl, t), ",".join(m), ",".join(m.values()),
                                 open("/proc/loadavg").read().split()[0], started]); fh.flush()
                     print("%s rep %d %s t=%d: %s tps, p99 %s ms, errors %s" % (build, rep, wl, t, m["tps"], m["lat_p99_ms"],

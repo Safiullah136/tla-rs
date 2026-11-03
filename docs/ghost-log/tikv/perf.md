@@ -173,17 +173,18 @@ place of `parking_lot::Mutex`, and its task slots are not cache-padded. The pool
 every enqueue and dequeue. These are costs of the verified code and are measured as such (§6).
 
 **Checks.** `cargo check -p tikv-server` passes; step core still does after the step's script changes. TiKV's unit
-tests of `storage::txn` and `storage::mvcc` (debug, rustc 1.99.1) give **307 passed, 5 failed, 1 ignored, 1 aborting
-the run**:
+tests of `storage::txn` and `storage::mvcc` (debug, rustc 1.99.1) give **308 passed, 5 failed, 1 ignored**, as at
+step core, once the defect below is fixed (before it: 307 passed and one test aborting the run):
 - The five failures are step core's five (the fixes' changed behaviour).
-- TiKV's scheduler tests run on the glue, eight of nine pass: the latches per command kind, the deadline while
-  parked, the precheck's early reply (`test_schedule_command_with_fail_fast_mode`), the pool's deadline, flow
-  control, the lock modes, the in-memory shared-lock case, the memory quota.
+- TiKV's nine scheduler tests run on the glue and pass: the latches per command kind, the deadline while parked, the
+  precheck's early reply (`test_schedule_command_with_fail_fast_mode`), the pool's deadline, flow control, the
+  expired queue (`test_accumulate_many_expired_commands`, after the fix), the lock modes, the in-memory shared-lock
+  case, the memory quota.
 - TiKV's four latch tests run against the port's concurrent latches (`fork/clatch_tests.rs`, TiKV's tests over a thin
   wrapper) and pass, the partial releases with `keep_latches_for_next_cmd` included. The merged `latch.rs`'s own tests
   are the sequential latches', which the fork does not run, and are compiled out.
-- **`test_accumulate_many_expired_commands` overflows the stack and aborts the test process.** It passes at step
-  core, on TiKV's scheduler.
+- Before the fix, **`test_accumulate_many_expired_commands` overflowed the stack and aborted the test process**. It
+  passes at step core, on TiKV's scheduler.
 
 **A defect of the port, found by this step.** The test queues 65,536 commands behind one held latch, lets their
 deadlines pass, and releases the latch. TiKV's `try_to_wake_up` spawns the error finish of a woken command whose
@@ -194,11 +195,15 @@ which wakes the next, so the chain is one recursion `release_latches` → `try_t
 `release_latches` as deep as the queue. A hot key with a long queue of expired commands aborts TiKV.
 
 The proof does not cover it. The recursive group carries `exec_allows_no_decreases_clause` and is verified for partial
-correctness only (port-audit.md, the "(proof)" row), and stack depth is not in Verus's model. Not yet fixed. The fix
-is TiKV's shape: the woken command's finish handed to the pool, as a third queue of the pool cell beside the ready
-tasks and the parked commands, with its `Finishing` token in the cell, and the glue spawning one future per entry.
-That changes the verified code (the pool cell's predicate and the two methods), so it is the user's decision when.
-The benchmarks of §6 do not reach it: their commands' deadlines are far.
+correctness only (port-audit.md, the "(proof)" row), and stack depth is not in Verus's model.
+
+**Fixed (2026-11-03, the user's call: fix before measuring; port-audit.md §4.139).** TiKV's shape: the woken command's
+error finish goes to the pool. The port's pool cell gains a third queue beside the ready tasks and the parked
+commands, the deferred finishes, with their `Finishing` tokens in the cell. `try_to_wake_up` queues the finish
+(`defer_finish`) instead of running it; a pool thread takes it (`next_finish`) and runs `finish_with_err` from its own
+stack. In the verified concurrent host that is `CHost`'s worker; in the fork it is the glue's `drain`, one spawned
+future per entry, as TiKV spawns one. Both new methods are verified: the scheduler module is 115 verified, 0 errors
+(113 before). The cell holds each command's only token, so entries stay distinct (`GhostIPointsTo::disjoint`).
 
 **Release build and smoke (2026-11-03).** B1 builds in release (`build_tikv.sh`, the same profile and features as B0
 and B1-core). On one machine (`smoke.sh`: a playground with B1's `tikv-server`, go-ycsb A/B/C/F, sysbench

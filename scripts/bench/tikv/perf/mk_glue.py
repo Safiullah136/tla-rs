@@ -194,14 +194,30 @@ rep("""        TxnScheduler {
         })
     }
 
-    /// [fork, sched] The joint to TiKV's pool. The port models the pool as a queue in its pool cell: its `execute`
-    /// queues a task whose latches are acquired, its `fail_fast_or_check_deadline` notes a parked command. After each
-    /// call into the port's scheduler that can schedule or wake a command, the calling thread moves the ready tasks
-    /// onto TiKV's pool (TiKV's `execute`, one spawned future per task, as TiKV spawns one per `execute`) and, when
-    /// the call can park one (`parked`), spawns TiKV's precheck and deadline wait for each parked command.
+    /// [fork, sched] The joint to TiKV's pool. The port models the pool as queues in its pool cell: its `execute`
+    /// queues a task whose latches are acquired, its `try_to_wake_up` the error finish of a woken command whose
+    /// deadline passed, its `fail_fast_or_check_deadline` notes a parked command. After each call into the port's
+    /// scheduler that can schedule or wake a command, the calling thread moves the ready tasks onto TiKV's pool
+    /// (TiKV's `execute`, one spawned future per task, as TiKV spawns one per `execute`), spawns each deferred finish
+    /// (as TiKV's `try_to_wake_up` does), and, when the call can park one (`parked`), spawns TiKV's precheck and
+    /// deadline wait for each parked command.
     fn drain(&self, parked: bool) {
         while let Some((task, _tok)) = self.inner.next_ready() {
             self.execute(task);
+        }
+        while let Some((cid, request_source, pri, err, _tok)) = self.inner.next_finish() {
+            let this = self.clone();
+            self.get_sched_pool()
+                .spawn(
+                    &request_source,
+                    TaskMetadata::default(),
+                    pri,
+                    async move {
+                        this.finish_with_err(cid, err, None);
+                    },
+                    0,
+                )
+                .unwrap();
         }
         if parked {
             let (mut cell, handle) = self.inner.sched_worker_pool.acquire_write();

@@ -1,5 +1,5 @@
 --- a/src/storage/txn/scheduler.rs	2026-11-03 18:11:51.775592434 +0000
-+++ b/src/storage/txn/scheduler.rs	2026-11-03 18:18:00.381028678 +0000
++++ b/src/storage/txn/scheduler.rs	2026-11-03 18:53:07.901221958 +0000
 @@ -22,6 +22,14 @@
  //! commands, therefore conflicts may happen at transaction level. Transaction
  //! semantics is ensured by the transaction protocol implemented in the client
@@ -425,7 +425,7 @@
              resource_manager: resource_manager.clone(),
              control_mutex: Arc::new(tokio::sync::Mutex::new(false)),
              lock_mgr,
-@@ -497,16 +212,84 @@
+@@ -497,16 +212,100 @@
          );
          TxnScheduler {
              inner,
@@ -484,14 +484,30 @@
 +        })
 +    }
 +
-+    /// [fork, sched] The joint to TiKV's pool. The port models the pool as a queue in its pool cell: its `execute`
-+    /// queues a task whose latches are acquired, its `fail_fast_or_check_deadline` notes a parked command. After each
-+    /// call into the port's scheduler that can schedule or wake a command, the calling thread moves the ready tasks
-+    /// onto TiKV's pool (TiKV's `execute`, one spawned future per task, as TiKV spawns one per `execute`) and, when
-+    /// the call can park one (`parked`), spawns TiKV's precheck and deadline wait for each parked command.
++    /// [fork, sched] The joint to TiKV's pool. The port models the pool as queues in its pool cell: its `execute`
++    /// queues a task whose latches are acquired, its `try_to_wake_up` the error finish of a woken command whose
++    /// deadline passed, its `fail_fast_or_check_deadline` notes a parked command. After each call into the port's
++    /// scheduler that can schedule or wake a command, the calling thread moves the ready tasks onto TiKV's pool
++    /// (TiKV's `execute`, one spawned future per task, as TiKV spawns one per `execute`), spawns each deferred finish
++    /// (as TiKV's `try_to_wake_up` does), and, when the call can park one (`parked`), spawns TiKV's precheck and
++    /// deadline wait for each parked command.
 +    fn drain(&self, parked: bool) {
 +        while let Some((task, _tok)) = self.inner.next_ready() {
 +            self.execute(task);
++        }
++        while let Some((cid, request_source, pri, err, _tok)) = self.inner.next_finish() {
++            let this = self.clone();
++            self.get_sched_pool()
++                .spawn(
++                    &request_source,
++                    TaskMetadata::default(),
++                    pri,
++                    async move {
++                        this.finish_with_err(cid, err, None);
++                    },
++                    0,
++                )
++                .unwrap();
 +        }
 +        if parked {
 +            let (mut cell, handle) = self.inner.sched_worker_pool.acquire_write();
@@ -512,7 +528,7 @@
      }
  
      pub fn memory_quota_capacity(&self) -> usize {
-@@ -561,15 +344,14 @@
+@@ -561,15 +360,14 @@
              let mut guard = rm.delay_slot_guard();
              futures_timer::Delay::new(delay).await;
              guard.release();
@@ -530,7 +546,7 @@
              .spawn_opt(
                  &request_source,
                  metadata,
-@@ -590,7 +372,7 @@
+@@ -590,7 +388,7 @@
          // TODO: Consider deprecating this write flow control. Reasons being:
          // 1) The flow_controller accomplishes the same task, and
          // 2) The "admission control" functionality has been superseded by memory quota.
@@ -539,7 +555,7 @@
              Self::fail_with_busy(tag, callback.into());
              return;
          }
-@@ -607,7 +389,7 @@
+@@ -607,7 +405,7 @@
              }
              _ => {}
          }
@@ -548,7 +564,7 @@
          if let Ok(task) = Task::allocate(cid, cmd, self.inner.memory_quota.clone()) {
              self.schedule_command(
                  task,
-@@ -619,77 +401,63 @@
+@@ -619,77 +417,63 @@
          }
      }
  
@@ -669,7 +685,7 @@
                      // The task is not processing or finished currently. It's safe
                      // to response early here. In the future, the task will be waked up
                      // and it will finished with DeadlineExceeded error.
-@@ -715,55 +483,21 @@
+@@ -715,55 +499,21 @@
                          .compat()
                          .await
                          .unwrap();
@@ -730,7 +746,7 @@
      fn schedule_awakened_pessimistic_locks(
          &self,
          specified_cid: Option<u64>,
-@@ -776,7 +510,7 @@
+@@ -776,7 +526,7 @@
              .collect();
  
          let cmd = commands::AcquirePessimisticLockResumed::from_lock_wait_entries(awakened_entries);
@@ -739,7 +755,7 @@
          let task = Task::force_create(cid, cmd.into());
          // TODO: Make flow control take effect on this thing.
          self.schedule_command(
-@@ -788,10 +522,12 @@
+@@ -788,10 +538,12 @@
  
      // pub for test
      pub fn get_sched_pool(&self) -> &SchedPool {
@@ -753,7 +769,7 @@
      fn execute(&self, mut task: Task) {
          set_tls_tracker_token(task.tracker_token());
          let sched = self.clone();
-@@ -830,13 +566,7 @@
+@@ -830,13 +582,7 @@
                      SCHED_STAGE_COUNTER_VEC.get(tag).snapshot_ok.inc();
                      let term = snapshot.ext().get_term();
                      let extra_op = snapshot.ext().get_txn_extra_op();
@@ -768,7 +784,7 @@
                          sched.finish_with_err(
                              task.cid(),
                              StorageErrorInner::DeadlineExceeded,
-@@ -890,63 +620,26 @@
+@@ -890,63 +636,26 @@
              .unwrap();
      }
  
@@ -843,7 +859,7 @@
      fn on_write_finished(
          &self,
          cid: u64,
-@@ -962,112 +655,22 @@
+@@ -962,112 +671,22 @@
          metadata: TaskMetadata<'_>,
          sched_details: &SchedulerDetails,
      ) {
@@ -971,7 +987,7 @@
      }
  
      /// Event handler for the request of waiting for lock
-@@ -1201,38 +804,6 @@
+@@ -1201,38 +820,6 @@
          resumable_wake_up_list
      }
  
@@ -1010,7 +1026,7 @@
      fn wake_up_legacy_pessimistic_locks(
          &self,
          request_source: &str,
-@@ -1577,9 +1148,7 @@
+@@ -1577,9 +1164,7 @@
          };
  
          if !woken_up_resumable_entries.is_empty() {
@@ -1021,7 +1037,7 @@
          }
  
          if to_be_write.modifies.is_empty() {
-@@ -1853,7 +1422,7 @@
+@@ -1853,7 +1438,7 @@
                      if WriteEvent::subscribed_committed(subscribed) && early_return {
                          // Currently, the only case that response is returned after finishing
                          // commit is async applying prewrites for async commit transactions.
@@ -1030,7 +1046,7 @@
                          Self::early_response(
                              cid,
                              cb.unwrap(),
-@@ -1879,7 +1448,7 @@
+@@ -1879,7 +1464,7 @@
                          // proposed phase is pipelined pessimistic lock.
                          // TODO: Unify the code structure of pipelined pessimistic lock and
                          // async apply prewrite.
@@ -1039,7 +1055,7 @@
                          Self::early_response(
                              cid,
                              cb.unwrap(),
-@@ -2088,34 +1657,22 @@
+@@ -2088,34 +1673,22 @@
          task: &Task,
          sched_details: Option<&SchedulerDetails>,
      ) -> bool {
@@ -1083,7 +1099,7 @@
      }
  
      fn make_lock_waiting(
-@@ -2124,21 +1681,22 @@
+@@ -2124,21 +1697,22 @@
          lock_wait_token: LockWaitToken,
          lock_info: WriteResultLockInfo,
      ) -> (LockWaitContext<L>, Box<LockWaitEntry>, kvrpcpb::LockInfo) {
@@ -1120,7 +1136,7 @@
  
          assert!(lock_info.req_states.is_none());
  
-@@ -2200,7 +1758,7 @@
+@@ -2200,7 +1774,7 @@
              _ => unreachable!(),
          };
  
@@ -1129,7 +1145,7 @@
          let task_ctx = slot.get_mut(&cid).unwrap();
          let cbs = match task_ctx.cb {
              Some(SchedulerTaskCallback::LockKeyCallbacks(ref mut v)) => v,
-@@ -2242,7 +1800,8 @@
+@@ -2242,7 +1816,8 @@
          assert_eq!(results.len(), cbs.len());
  
          // Release the mutex in the latch slot.
@@ -1139,7 +1155,7 @@
  
          // Add to the lock waiting queue.
          // TODO: the request may be canceled from lock manager at this time. If so, it
-@@ -2254,17 +1813,6 @@
+@@ -2254,17 +1829,6 @@
          }
      }
  
@@ -1157,7 +1173,7 @@
      pub fn get_txn_status_cache(&self) -> Arc<TxnStatusCache> {
          self.inner.txn_status_cache.clone()
      }
-@@ -2307,52 +1855,6 @@
+@@ -2307,52 +1871,6 @@
      Ok(None)
  }
  
@@ -1210,7 +1226,7 @@
  #[cfg(test)]
  mod tests {
      use std::thread;
-@@ -2383,9 +1885,20 @@
+@@ -2383,9 +1901,20 @@
              commands::TypedCommand,
              flow_controller::{EngineFlowController, FlowController},
              latch::*,
@@ -1231,7 +1247,7 @@
      #[derive(Clone)]
      struct DummyReporter;
  
-@@ -2526,20 +2039,20 @@
+@@ -2526,20 +2055,20 @@
                  .into(),
          ];
  
@@ -1255,7 +1271,7 @@
          }
  
          // acquire/release locks one by one.
-@@ -2547,9 +2060,9 @@
+@@ -2547,9 +2076,9 @@
          for (id, mut lock) in write_locks.into_iter().enumerate() {
              let id = id as u64;
              if id != 0 {
@@ -1267,7 +1283,7 @@
              if id == max_id {
                  assert!(unlocked.is_empty());
              } else {
-@@ -2563,8 +2076,8 @@
+@@ -2563,8 +2092,8 @@
          let (scheduler, _) = new_test_scheduler();
  
          let mut lock = Lock::new(&[Key::from_raw(b"b")]);
@@ -1278,7 +1294,7 @@
  
          let mut req = BatchRollbackRequest::default();
          req.mut_context().max_execution_duration_ms = 100;
-@@ -2582,7 +2095,7 @@
+@@ -2582,7 +2111,7 @@
              block_on(f).unwrap(),
              Err(StorageError(box StorageErrorInner::DeadlineExceeded))
          ));
@@ -1287,7 +1303,7 @@
  
          // A new request should not be blocked.
          let mut req = BatchRollbackRequest::default();
-@@ -2612,8 +2125,8 @@
+@@ -2612,8 +2141,8 @@
  
          // Acquire the latch, so that next command(req2) can't require all latches.
          let mut lock = Lock::new(&[Key::from_raw(b"d")]);
@@ -1298,7 +1314,7 @@
  
          engine.trigger_not_leader();
  
-@@ -2634,10 +2147,11 @@
+@@ -2634,10 +2163,11 @@
          ));
          // The task context should be owned, and it's cb should be taken.
          let cid2 = cid + 1; // Hack: get the cid of req2.
@@ -1314,7 +1330,7 @@
      }
  
      #[test]
-@@ -2720,8 +2234,8 @@
+@@ -2720,8 +2250,8 @@
          let (scheduler, _) = new_test_scheduler();
  
          let mut lock = Lock::new(&[Key::from_raw(b"b")]);
@@ -1325,7 +1341,7 @@
  
          // Push lots of requests in the queue.
          for _ in 0..65536 {
-@@ -2740,7 +2254,7 @@
+@@ -2740,7 +2270,7 @@
  
          // When releasing the lock, the queuing tasks should be all waken up without
          // stack overflow.
@@ -1334,7 +1350,7 @@
  
          // A new request should not be blocked.
          let mut req = BatchRollbackRequest::default();
-@@ -2937,10 +2451,10 @@
+@@ -2937,10 +2467,10 @@
          };
          let (scheduler, _) = new_test_scheduler_with_config(config);
  
@@ -1349,7 +1365,7 @@
  
          // Run SecondaryLocksStatus requests.
          let mut requests = vec![];
-@@ -2961,8 +2475,8 @@
+@@ -2961,8 +2491,8 @@
          }
  
          // Release latches, unblock CheckSecondaryLocks.

@@ -605,7 +605,7 @@ model (roadmap §5 T2-3), so what the original shares behind mutexes and atomics
 | tag | edit | why |
 |---|---|---|
 | T9-syntax | `TxnScheduler { inner: TxnSchedulerInner }` (no `Arc`); every method `&self` → `&mut self`; `task_slots: Vec<HashMap<u64, TaskContext>>` (no per-slot `Mutex`), `id_alloc: u64`, `running_write_bytes: usize`, `owned: bool` (no atomics), `latches: Latches` (no mutex), `get_sched_pool(&mut self) -> &mut SchedPool`; the derived `Clone` of the shared handle not carried | the slot mutexes, the atomics and the shared handle are the host's concurrency; T2-4 puts the locks back inside |
-| T3 | `fetch_add` / `fetch_sub` as read-then-add (`gen_id`, `new_task_context`, `dequeue_task_context`); the `compare_exchange(false, true)` of `try_own` as test-and-set; `task_slot.entry(cid).or_insert_with(..)` as "the context built first, inserted if the slot has none for the cid" (the cids are fresh); the slot as a field borrow where the latches are borrowed beside it; `task.cmd().deadline()` copied out before the pre-check hook; the spawned error reply of `try_to_wake_up` run inline (a stack-depth matter: **not equivalent**, see `perf.md` §3.3, 2026-11-03: a chain of expired waiters recurses as deep as the queue, and TiKV's `test_accumulate_many_expired_commands` overflows the stack on the port's scheduler); `finish_with_err`'s generic error as `StorageError` (callers convert) | equivalent forms the borrow checker and the verifier accept |
+| T3 | `fetch_add` / `fetch_sub` as read-then-add (`gen_id`, `new_task_context`, `dequeue_task_context`); the `compare_exchange(false, true)` of `try_own` as test-and-set; `task_slot.entry(cid).or_insert_with(..)` as "the context built first, inserted if the slot has none for the cid" (the cids are fresh); the slot as a field borrow where the latches are borrowed beside it; `task.cmd().deadline()` copied out before the pre-check hook; the spawned error reply of `try_to_wake_up` run inline (a stack-depth matter: **not equivalent**, see `perf.md` §3.3, 2026-11-03: a chain of expired waiters recurses as deep as the queue, and TiKV's `test_accumulate_many_expired_commands` overflows the stack on the port's concurrent scheduler; fixed there in §4.139, the finish handed to the pool as upstream does); `finish_with_err`'s generic error as `StorageError` (callers convert) | equivalent forms the borrow checker and the verifier accept |
 | T9-hook | `fail_fast_or_check_deadline(cid, deadline)`: the parked command noted for the host (`SchedPool::note_parked`); `host_deadline_exceeded(cid)`: the host's deadline event (the callback taken and answered `DeadlineExceeded`) | upstream spawns the pre-check and the deadline wait on the pool: the host's asynchronous events (the original body: the pinned `scheduler.rs:682-737`) |
 | T9-ghost | `TaskContext.toks: Tracked<Toks>`; `TaskContext::new(.., toks)`; `release_latches(.., toks)`; the latch calls take the context's tokens (`Tracked::assume_new()` until (iii) wires `Tracked(&mut tctx.toks)`) | the tokens of T2-1 travel with the lock |
 
@@ -2903,3 +2903,30 @@ helper `acquire_into_table`; scenario BB (two locks into the table, lost at a st
 one key; the owner's prewrite amends the other and is refused there: `LockMissingAmendFail`); trace 671, the same on three
 runs. Verification: the 81 TiKV modules 712/0 + 934/0, no trigger notes; audit index 965 items (39
 host-trait methods; the driver a new entry point); manifest 337.
+
+### 4.139 [fix 2026-11-03] The error finish of an expired woken command handed to the pool (found by the TiKV perf fork)
+
+Found by TiKV's own test `test_accumulate_many_expired_commands` on the B1 fork (`perf.md` §3.3): the port's concurrent
+`try_to_wake_up` ran the error finish of a woken command whose deadline passed inline, where TiKV spawns it on the
+pool "to avoid stack overflow when many queuing tasks fail successively". The T3 row of §4.20 listed the inline run as an
+equivalent form, and §4.30 carried it to the concurrent scheduler ("as the sequential one"); it is not. Each expired waiter's finish releases its latches and wakes the next, so
+a queue of them is one recursion `release_latches` → `try_to_wake_up` → `finish_with_err` → `release_latches` as deep
+as the queue, and the test (65,536 expired commands behind one latch) overflows the stack. The proof does not see it:
+the group carries `exec_allows_no_decreases_clause` (partial correctness, the "(proof)" row of §4.30) and stack depth
+is not in Verus's model.
+
+The fix, upstream's shape:
+
+| tag | edit | why |
+|---|---|---|
+| T9-ghost | `PoolCell` gains `fin` (the deferred finishes: cid, the spawn's request source and priority, the error) and `ftoks` (their `Finishing` tokens, by cid); `pool_cell_ok` gains three conjuncts: each entry's token in the cell, `Finishing`; no other token; one entry per command | the pool's queue of spawned finishes, with the tokens the finish needs |
+| T3 | `try_to_wake_up`'s `Err` arm: `self.defer_finish(cid, request_source, pri, err, ftok)` in place of `self.finish_with_err(cid, err, None, ftok)` | upstream's spawn onto the pool (the spawn's resource metadata is not carried: its lifetime is the command's) |
+| (new) | `defer_finish` (verified): the entry and its token into the cell; the token is the command's only one (`GhostIPointsTo::disjoint` against a token already in the cell), so the entries stay distinct | the spawn |
+| (new) | `next_finish` (verified, `pub(crate)`): the front entry with its token, `tok_is(.., Finishing)` | the pool thread taking the spawned finish |
+| T3 | `CHost::work_once`: a deferred finish first (`next_finish`, then `finish_with_err` from the worker's stack) | the pool thread running it |
+
+The sequential scheduler (§4.20–4.22) keeps the inline run: it is the model whose atomic steps prove the group's
+termination, and stack depth is outside it. The fork's glue drains the queue onto TiKV's pool, one spawned future per
+entry, as TiKV spawns one. Verification: `ports::tikv::storage::txn::scheduler` 115 verified, 0 errors (113 before; the
+two new functions), at the default rlimit, no trigger notes. `surface/trusted.txt`: the `PoolCell` `unsafe impl Sync`
+note now names the deferred errors (the claim is unchanged: the cell is taken with `acquire_write` only).
