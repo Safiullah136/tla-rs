@@ -78,12 +78,11 @@ Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step)
 
 ## 5. Phase 1 (two to three days)
 
-1. **Witness D1** at the pin and on `rust-v1.1.2`. Done 2026-11-03 at the commit-API level (`findings.md` D1).
-   Still to do before any report: end-to-end runs with real writes, OPTIMIZE and DELETE (feature `datafusion`)
-   against an S3-compatible server behind a proxy that answers 503 after forwarding a create-only PUT, so that
-   `object_store`'s own retry produces the `AlreadyExists`.
-2. **Witness D2.** Done 2026-11-03 (`findings.md` D2). Still to do: the `write_deltalake`-to-a-new-path variant
-   (#3505's scenario) end to end.
+1. **Witness D1.** Done 2026-11-03: at the commit-API level on the pin and on `rust-v1.1.2`, and end to end with
+   PyPI `deltalake` 1.6.6, real data, moto's S3 server and a proxy that answers 503 after the server applied the
+   PUT (`findings.md` D1).
+2. **Witness D2.** Done 2026-11-03, at both levels (`findings.md` D2). Not run: the `write_deltalake`-to-a-new-path
+   variant (#3505's scenario).
 3. **Spec draft** in `src/protocol/` (name to choose): the log as a map from version to commit, writer reads and
    attempts, the register with three outcomes, and the conflict predicate over abstract file sets and opaque
    predicates; properties 1–5 stated.
@@ -100,3 +99,4 @@ Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step)
 |---|---|---|---|
 | 2026-11-03 | Case taken (user: "你就负责delta-rs吧"); branch `delta-rs`, pin recorded | `ba275d83` | Phase 1 starts |
 | 2026-11-03 | Phase 1 steps 1–2: D1 (W1–W4) and D2 (W5–W6) witnessed on the pin and on `rust-v1.1.2`; no upstream report found | this commit | Harness `scripts/bench/delta-rs/witness/`, outputs `evidence/` |
+| 2026-11-03 | D1 and D2 witnessed end to end with PyPI `deltalake` 1.6.6 (W2: 40 rows of 30; W3: deleted rows back; W5: B's rows read as null) | this commit | `witness/e2e/` (moto S3 + fault proxy) |

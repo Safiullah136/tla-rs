@@ -1,0 +1,50 @@
+  [proxy] listening on 127.0.0.1:18732, upstream 127.0.0.1:18731
+deltalake 1.6.6, pyarrow 26.0.1
+--- w1: One append whose PUT of v1 is applied but answered 503.
+  [proxy] create-only PUT /witness/w1/_delta_log/00000000000000000001.json applied (200); answering 503
+  writer A was told: ('ok', 2)
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: WRITE        add [('snappy.parquet', 10)] remove []
+  log v2: WRITE        add [('snappy.parquet', 10)] remove []
+WITNESS D1-W1 (e2e): A told ('ok', 2); log has 3 versions; snapshot 20 rows; rows delivered to a by-version reader 30 (committed 20)
+--- w2: Append vs OPTIMIZE in the retry window: rows duplicated.
+  [proxy] create-only PUT /witness/w2/_delta_log/00000000000000000002.json applied (200); holding the answer
+  [proxy] create-only PUT /witness/w2/_delta_log/00000000000000000002.json applied (200); answering 503
+  OPTIMIZE (writer B): 3 files removed, 1 added
+  writer A was told: ('ok', 4)
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: WRITE        add [('snappy.parquet', 10)] remove []
+  log v2: WRITE        add [('snappy.parquet', 10)] remove []
+  log v3: OPTIMIZE     add [('0.zstd.parquet', 30)] remove ['snappy.parquet', 'snappy.parquet', 'snappy.parquet']
+  log v4: WRITE        add [('snappy.parquet', 10)] remove []
+WITNESS D1-W2 (e2e): A told ('ok', 4); table has 40 rows (30 written); duplicated ids [100, 101, 102, 103, 104, 105, 106, 107, 108, 109]
+--- w3: Append vs DELETE in the retry window: deleted rows return.
+  [proxy] create-only PUT /witness/w3/_delta_log/00000000000000000001.json applied (200); holding the answer
+  [proxy] create-only PUT /witness/w3/_delta_log/00000000000000000001.json applied (200); answering 503
+  DELETE id >= 105 (writer B): 5 rows deleted
+  writer A was told: ('ok', 3)
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: WRITE        add [('snappy.parquet', 10)] remove []
+  log v2: DELETE       add [('0.zstd.parquet', 5)] remove ['snappy.parquet']
+  log v3: WRITE        add [('snappy.parquet', 10)] remove []
+WITNESS D1-W3 (e2e): A told ('ok', 3); table has 25 rows (expected 15); rows the DELETE removed that are present: [105, 106, 107, 108, 109]
+--- w4: A DELETE whose PUT is applied but answered 503.
+  [proxy] create-only PUT /witness/w4/_delta_log/00000000000000000001.json applied (200); answering 503
+  writer A was told: ('err', "CommitFailedError: Failed to commit transaction: Commit failed: a concurrent transaction deleted data this operation read.\nHelp: This transaction's query must be rerun to exclude the removed data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation.")
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: DELETE       add [] remove ['snappy.parquet']
+WITNESS D1-W4 (e2e): A told ('err', "CommitFailedError: Failed to commit transaction: Commit failed: a concurrent transaction deleted data this operation read.\nHelp: This transaction's query must be rerun to exclude the removed data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation."); v1 is DELETE; table has 0 rows
+--- w5: Two 'create if not exists' (mode='ignore'); B wins and writes data.
+  [proxy] create-only PUT /witness/w5/_delta_log/00000000000000000000.json held before it reaches the server
+  writer A was told: ('ok', None)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE        add [('snappy.parquet', 3)] remove []
+  log v2: CREATE TABLE add [] remove []
+WITNESS D2-W5 (e2e): A told ('ok', None); table was ('d1da6246-861a-42cb-ad45-4f5e3c69d7ef', ['name', 'value'], 'true'), is now ('8de0708f-264b-4043-b9e0-3dd16e1e7e78', ['id'], None); rows read back [{'id': None}, {'id': None}, {'id': None}]
+--- w6: Two creates with mode='error'.
+  [proxy] create-only PUT /witness/w6/_delta_log/00000000000000000000.json held before it reaches the server
+  writer A was told: ('ok', None)
+  log v0: CREATE TABLE add [] remove []
+  log v1: CREATE TABLE add [] remove []
+WITNESS D2-W6 (e2e): mode='error' told ('ok', None); the log has 2 CREATE TABLE versions
+SUMMARY w1=witnessed w2=witnessed w3=witnessed w4=witnessed w5=witnessed w6=witnessed

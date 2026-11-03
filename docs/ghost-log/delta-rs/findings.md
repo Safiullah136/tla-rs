@@ -10,17 +10,24 @@ revision, which `git archive` exports. The witness is copied in as a new integra
 resolved locks are kept next to the harness (`Cargo.lock.<sha8>`). The toolchain is rustc 1.96.0, since delta-rs
 pins 1.95.0 and 1.95.0 is not installed here. Outputs are in `evidence/`.
 
-**Level of the witnesses.** The scenarios commit explicit `Add` and `Remove` actions through `CommitBuilder`
-on an in-memory object store. No Parquet files exist, so the claims concern the table's file set, metadata and log;
-rows follow from which files are live. A store wrapper (`AmbiguousPut`) gives the answers described below. End-to-end
-witnesses, with real writes, OPTIMIZE and DELETE (feature `datafusion`) against an S3-compatible server behind a
-fault-injecting proxy, are still to be done (`roadmap.md` §5).
+**Two levels of witnesses.**
+- **Commit API** (`commit_witness.rs`). The scenarios commit explicit `Add` and `Remove` actions through
+  `CommitBuilder` on an in-memory object store. No Parquet files exist, so the claims concern the table's file set,
+  metadata and log. A store wrapper (`AmbiguousPut`) gives the answers described below.
+- **End to end** (`e2e/`). The released Python package `deltalake` 1.6.6 from PyPI writes real Parquet data through
+  its own S3 client to moto's S3 server (versions in `e2e/requirements.txt`). It uses `write_deltalake`,
+  `optimize.compact`, `delete` and `DeltaTable.create`.
+  - Writer A goes through `e2e/fault_proxy.py`, which forwards everything unchanged. For W1–W4 it answers 503 to one
+    create-only PUT after the server applied it, and `object_store`'s own retry produces the `AlreadyExists`. For
+    W5–W6 it only holds one creator's PUT of v0 until the other has created the table.
+  - Writer B goes to the server directly.
+  - Run with `e2e/run_e2e.sh <venv>`; output in `evidence/e2e-python-deltalake-1.6.6.txt`.
 
 | Revision | What it is | Result |
 |---|---|---|
 | `460c9040` | `main`, 2026-11-03 (the pin; `deltalake-core` 2.0.0, unreleased) | W1–W6 witnessed (`evidence/witness-460c9040.txt`) |
 | `rust-v1.1.2` (`9308b125`) | latest Rust release, 2026-10-17 | W1–W6 witnessed (`evidence/witness-rust-v1.1.2.txt`) |
-| `python-v1.6.6` | latest Python release, 2026-09-24 | same code paths by reading (`logstore/mod.rs:897`, `default_logstore.rs:88`, `kernel/transaction/mod.rs:840`); not run |
+| `python-v1.6.6` | latest Python release, 2026-09-24 (PyPI `deltalake` 1.6.6) | W1–W6 witnessed end to end with real data (`evidence/e2e-python-deltalake-1.6.6.txt`) |
 
 ## D1. A commit that landed is retried as if another writer had won
 
@@ -47,6 +54,14 @@ commits there; in a real run that window is the backoff plus the retry's round t
 | W2 | As W1 at v3; before A's retry, an OPTIMIZE that read v3 compacts `g1`, `g2`, `f` into `c` (v4) | `c` live, `f` not | A commits `f` again at v5; live files `{c, f}`, so `f`'s rows are in the table twice |
 | W3 | As W1 at v2; before A's retry, a DELETE that read v2 rewrites `f` as `f2` without the deleted rows (v3) | `{g1, f2}` | A commits `f` again at v4; live files `{g1, f, f2}`, so the deleted rows are back |
 | W4 | A DELETE that removes `g1`; its PUT of v2 lands, the answer is `AlreadyExists` | `Ok(2)` | `Err(CommitConflict(ConcurrentDeleteRead))`, yet v2 holds A's remove and `g1` is gone |
+
+**End to end (`deltalake` 1.6.6, real data).**
+- W1: A is told version 2; the log has three versions of 10 rows each. The snapshot has 20 rows, but a reader that
+  consumes the log by version receives 30.
+- W2: 30 rows were written and the table has 40; ids 100–109 appear twice.
+- W3: the table has 25 rows instead of 15; the five rows the DELETE removed are present.
+- W4: `CommitFailedError: ... a concurrent transaction deleted data this operation read`. There was no concurrent
+  transaction, and the table is empty.
 
 **Why the checker lets W2 and W3 through.** A blind append reads nothing. Its read set is the files of its read
 snapshot, and `f` is not among them, because `f` is the append's own file. So DELETE's removal of `f` does not touch
@@ -95,6 +110,11 @@ interleaving of two writers.
 |---|---|---|---|
 | W5 | Two `CreateBuilder`s with `SaveMode::Ignore` ("create if not exists"). B creates the table (columns `name`, `value`; `delta.appendOnly = true`) and appends `g1`; then A's PUT of v0 meets B's | A returns B's table untouched | A returns `Ok` and commits its definition at v2. The table id changed, the schema is now `[id]`, `delta.appendOnly` is gone, and `g1` (written under B's schema) is still live |
 | W6 | Two `CreateBuilder`s with `SaveMode::ErrorIfExists` | A fails: table already exists | A returns `Ok`; v1 is a second CREATE TABLE |
+
+**End to end (`deltalake` 1.6.6).** W5: A's `DeltaTable.create(mode="ignore")` returns normally. The table id
+changed, the schema is now `[id]` and `delta.appendOnly` is gone. B's three rows (`name`, `value`) read back as
+`{'id': None}` three times, so B's data is no longer visible. W6: `mode="error"` returns normally; the log holds two
+CREATE TABLE versions.
 
 **Consequences.**
 - Pipelines whose workers each "create if not exists" at start-up silently replace the table's schema, id and
