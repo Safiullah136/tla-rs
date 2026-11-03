@@ -11,7 +11,8 @@ use crate::protocol::Timely::graph::Dataflow;
 use crate::protocol::Timely::exchange_ext::Ext;
 use crate::ports::timely::progress::timestamp::Timestamp;
 use crate::ports::timely::refine::{LView, LAction, local_step, local_run, RecvRec, batch_msg, recv_views, recv_actions};
-pub use crate::protocol::Timely::ghost_log::{sends_of, lemma_sends_of_push, lemma_sends_of_action_seg, lemma_sends_of_marks, LField, LMark, action_after_marks, action_seg, actions_of, env_marks_after, env_ok, fully_closed, lemma_action_after_marks_prefix, lemma_action_seg, lemma_action_seg_closed, lemma_empty_log, lemma_env_marks_keep, lemma_env_marks_refl, lemma_env_marks_trans, lemma_env_ok_action_seg, lemma_env_ok_extend, lemma_env_ok_marks, lemma_local_run_of_log, lemma_marks_keep, lemma_marks_keep_closed, lemma_marks_only_log, lemma_push_mark, lemma_rep_mark_env, lemma_told_action_seg, lemma_told_at_push, lemma_told_at_wf, lemma_told_env_marks, log_inv, marks_after, opener_of, rep_mark, replay, told_at, told_of, views_of};
+pub use crate::protocol::Timely::ghost_log::{sends_of, lemma_sends_of_push, lemma_sends_of_action_seg, lemma_sends_of_marks,
+    recv_msgs_of, lemma_recv_msgs_of_push, lemma_recv_msgs_of_action_seg, lemma_recv_msgs_of_marks, LField, LMark, action_after_marks, action_seg, actions_of, env_marks_after, env_ok, fully_closed, lemma_action_after_marks_prefix, lemma_action_seg, lemma_action_seg_closed, lemma_empty_log, lemma_env_marks_keep, lemma_env_marks_refl, lemma_env_marks_trans, lemma_env_ok_action_seg, lemma_env_ok_extend, lemma_env_ok_marks, lemma_local_run_of_log, lemma_marks_keep, lemma_marks_keep_closed, lemma_marks_only_log, lemma_push_mark, lemma_rep_mark_env, lemma_told_action_seg, lemma_told_at_push, lemma_told_at_wf, lemma_told_env_marks, log_inv, marks_after, opener_of, rep_mark, replay, told_at, told_of, views_of};
 
 /// The instance at the port's timestamps: the summary type is the trait's.
 pub type TimelyP<T> = crate::protocol::Timely::ghost_log::TimelyP<T, <T as Timestamp>::Summary>;
@@ -137,6 +138,30 @@ pub broadcast proof fn lemma_sends_of_recv_segs<T: Timestamp>(log: Seq<Entry<T>>
         let rest = recv_segs(log, me, g, e, v0, shape, recs.drop_last());
         let r = recs.last();
         lemma_sends_of_action_seg(rest, me, LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) }, recv_views(g, e, v0, shape, recs).last());
+    }
+}
+
+/// [IOMatch-in] A received batch as the transport's record reads it: per message, the sender, the FIFO
+/// position and the spec's multiset.
+pub open spec fn recs_msgs<T: Timestamp>(shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>) -> Seq<(int, int, ZMset<(int, T)>)> {
+    recs.map_values(|r: RecvRec<T>| (r.from, r.seq, batch_msg(shape, r.msg)))
+}
+
+/// [IOMatch-in] A batch of receives consumes exactly its messages, in order.
+pub broadcast proof fn lemma_recv_msgs_of_recv_segs<T: Timestamp>(log: Seq<Entry<T>>, me: int, g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>,
+                                                              shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
+    ensures #[trigger] recv_msgs_of(recv_segs(log, me, g, e, v0, shape, recs)) == recv_msgs_of(log) + recs_msgs(shape, recs),
+    decreases recs.len(),
+{
+    if recs.len() > 0 {
+        lemma_recv_msgs_of_recv_segs(log, me, g, e, v0, shape, recs.drop_last());
+        let rest = recv_segs(log, me, g, e, v0, shape, recs.drop_last());
+        let r = recs.last();
+        lemma_recv_msgs_of_action_seg(rest, me, LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) }, recv_views(g, e, v0, shape, recs).last());
+        assert(recs_msgs(shape, recs) =~= recs_msgs(shape, recs.drop_last()).push((r.from, r.seq, batch_msg(shape, r.msg))));
+        assert(recv_msgs_of(log) + recs_msgs(shape, recs) =~= (recv_msgs_of(log) + recs_msgs(shape, recs.drop_last())).push((r.from, r.seq, batch_msg(shape, r.msg))));
+    } else {
+        assert(recv_msgs_of(log) + recs_msgs(shape, recs) =~= recv_msgs_of(log));
     }
 }
 

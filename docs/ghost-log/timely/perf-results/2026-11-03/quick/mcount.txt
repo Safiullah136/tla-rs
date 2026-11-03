@@ -1,0 +1,6 @@
+orig 0 MCOUNT malloc=11796018 free=16354416 realloc=3008059 calloc=4558061 memalign=320
+fork 0 MCOUNT malloc=12201586 free=17563266 realloc=3131029 calloc=5361343 memalign=320
+o1sv 0 MCOUNT malloc=11610069 free=16258650 realloc=2890453 calloc=4648244 memalign=320
+orig 1 MCOUNT malloc=11448433 free=15964674 realloc=2863358 calloc=4515904 memalign=320
+fork 1 MCOUNT malloc=11848926 free=16949792 realloc=2996496 calloc=5100529 memalign=320
+o1sv 1 MCOUNT malloc=11036769 free=15540978 realloc=2737787 calloc=4503872 memalign=320

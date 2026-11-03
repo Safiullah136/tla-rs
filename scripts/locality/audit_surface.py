@@ -84,7 +84,7 @@ CASES = {
             + [p for p in by if re.search(r'^lib::ports::timely::progress::subgraph::impl&%\d+::(lemma_worker_cert_e|logs)$', p)],
         names=[
             ('scope', r'^gate$|laws_hold|acyclic|tables_ok|tables_exact|exact$|view_exact|out_flags|guarded|obeys_summary_spec'),
-            ('bindings', r'told|outputs_ok|scope_out|out_pending|sent|sends_of|spec_sent|out_view|outs_since|pushed'),
+            ('bindings', r'told|outputs_ok|scope_out|out_pending|sent|sends_of|spec_sent|received|out_view|outs_since|pushed'),
             ('coupling', r'logs_core|^logs$|init_ready|refines|reachable|records|init_lview|consts'),
             ('structural', r'^wf$|_wf$|wf_at|wf_ord|well_formed|bounded|shape|frame_parts|same_view|loc_ok|^structural$|distinct_|frame_ok|source_ok|target_ok|node0_rows_empty|obeys_order_spec|^bound$|exposes|count_inv|nonzero_delta|key_in|keys_subset|^remaining$|will_return_none|^decrease$|^batch$'),
             ('views', r'view|pconfig_of|dataflow_of|zmset_of|batch_msg|reloc|loc_index|loc_of_index|num_locations|node_offset|ext_of|worklist|pending|frontier|image|ent_img|summaries|conn|tables_of|stash|builder'

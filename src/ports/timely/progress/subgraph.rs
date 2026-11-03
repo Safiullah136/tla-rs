@@ -37,7 +37,7 @@ use crate::ports::timely::refine::{LAction, LView, local_step, local_run, lemma_
     lemma_image_empty_zmset, lemma_image_single_zmset, lemma_cm_all_add, lemma_cm_all_empty, lemma_cm_all_wf, lemma_pconfig_entries_wf,
     lemma_pconfig_shape_ok, lemma_add_sub_round, lemma_zmset_of_empty, structural, lemma_add_empty_right, lemma_pending_view_wf, lemma_image_wf};
 use crate::protocol::Timely::combined::{cm_all, msg_at, cri_po, propagate_all as spec_propagate_all};
-use crate::protocol::Timely::zmset::{ZMset, lemma_add_assoc, lemma_add_comm, lemma_add_empty, lemma_add_wf, lemma_from_counts_wf};
+use crate::protocol::Timely::zmset::{ZMset, lemma_add_assoc, lemma_add_comm, lemma_add_empty, lemma_add_wf, lemma_from_counts_wf, lemma_add_sub_cancel};
 use crate::protocol::Timely::image::{image, image_count};
 use crate::ports::timely::shims::ghost::clone_of;
 use crate::ports::timely::refine::lemma_prefix_trans;
@@ -278,6 +278,7 @@ where
 verus! {
 
 broadcast use crate::protocol::Timely::ghost_log::lemma_sends_of_action_seg, crate::ports::timely::glog::lemma_sends_of_recv_segs, // [R8] the sends projection
+    crate::protocol::Timely::ghost_log::lemma_recv_msgs_of_action_seg, crate::ports::timely::glog::lemma_recv_msgs_of_recv_segs, // [IOMatch-in] the receives projection
     crate::protocol::Timely::ghost_log::lemma_told_at_push, crate::protocol::Timely::ghost_log::lemma_told_action_seg, crate::ports::timely::glog::lemma_told_recv_segs, // [R3] what is told, read off the log
     crate::protocol::Timely::ghost_log::lemma_env_ok_action_seg, crate::ports::timely::glog::lemma_env_ok_recv_segs; // [R5b] environment marks stay at closed points
 
@@ -678,11 +679,15 @@ where
             &&& gl::replay(self.init_lview(), self.log_of()) == self.lview()
             // [R8] the output binding: what the transport was handed is what the log's `Send` records say
             &&& self.spec_sent() == gl::sends_of(self.log_of())
+            // [IOMatch-in] the input binding: what the transport delivered is what the log's `RecvUpd` segments consumed
+            &&& self.spec_received() == gl::recv_msgs_of(self.log_of())
         }
     }
 
     /// [R8] What the worker has handed its transport (the progcaster's record), for contracts.
     pub closed spec fn spec_sent(&self) -> Seq<ZMset<(int, TInner)>> { self.progcaster.sent() }
+    /// [IOMatch-in] What the transport has delivered to the worker (the progcaster's record), for contracts.
+    pub closed spec fn spec_received(&self) -> Seq<(int, int, ZMset<(int, TInner)>)> { self.progcaster.received() }
 
     /// [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the
     /// frontier each child has been told at an input (`told`: the sum of the changes handed to its
@@ -743,6 +748,7 @@ where
             gl::env_ok(self.log_of()),
             gl::replay(self.init_lview(), self.log_of()) == self.lview(),
             self.spec_sent() == gl::sends_of(self.log_of()), // [R8] the output binding
+            self.spec_received() == gl::recv_msgs_of(self.log_of()), // [IOMatch-in] the input binding
     {
     }
 
@@ -1017,8 +1023,9 @@ where
         tables_ok: Ghost<bool>,
     ) -> (r: Self)
         ensures r.wf(),
-            // [D3, G13] trusted: the log starts empty at the scope's initial view; [R8] the progcaster
-            // passed in is fresh (`build`), so it has handed the transport nothing (`logs` says so)
+            // [D3, G13] trusted: the log starts empty at the scope's initial view; [R8, IOMatch-in] the
+            // progcaster passed in is fresh (`build`), so it has handed the transport nothing and been
+            // delivered nothing (`logs` says so)
             r.logs(), r.log_of().len() == 0, r.spec_exact(),
             // [D3] the scope's dataflow is its tracker's (the field is stored as given)
             r.dataflow() == dataflow_of(pointstamp_tracker),
@@ -1264,6 +1271,12 @@ where
             // `extract_progress`), then the PerformOp segment
             gl::action_after_marks(old(self).log@, self.log@, old(self).me(), LAction::PerformOp { child: child_index as int, delta: self.lview().temp.sub(old(self).lview().temp) }, self.lview()),
             old(self).logs() ==> self.logs(),
+            // [IOMatch] the PerformOp's delta is the report the child exposed at this activation
+            // (drained from its shared cell by `extract_progress`), as pointstamp changes
+            laws_hold::<TInner>() && self.gate() && self.view_exact() ==> exists|r: ChildReport<TInner>|
+                old(self).children@[child_index as int].report_shaped(r)
+                && self.lview().temp.sub(old(self).lview().temp)
+                    == #[trigger] batch_msg(old(self).pointstamp_tracker.shape(), old(self).children@[child_index as int].report_upds(r)),
     {
         let ghost shape = self.pointstamp_tracker.shape();
         proof { self.pointstamp_tracker.lemma_shape_len(); }
@@ -1301,18 +1314,27 @@ where
         }
 
         // Extract progress statements into either pre- or post-exchange buffers.
+        // [IOMatch] `rep`: the report drained (what the pre-exchange buffer gained, when local)
+        let ghost mut rep = ChildReport::<TInner> { consumeds: Seq::empty(), internals: Seq::empty(), produceds: Seq::empty() };
         if child.local {
             let ghost before = self.local_pointstamp@;
             let ghost queued = self.temp_active@;
-            let l1 = child.extract_progress(&mut self.local_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
-            self.log = l1;
-            proof { Self::lemma_extract_keeps_range(*child, child_index as int, shape, before, self.local_pointstamp@, queued, self.temp_active@); }
+            let out = child.extract_progress(&mut self.local_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = Ghost(out@.0);
+            proof {
+                rep = out@.1;
+                Self::lemma_extract_keeps_range(*child, child_index as int, shape, before, self.local_pointstamp@, queued, self.temp_active@);
+                // the child keeps its shape (`same_shape`), so the report reads as at the start
+                assert(before == s0.local_pointstamp@);
+                assert(child.report_upds(rep) == s0.children@[child_index as int].report_upds(rep));
+                assert(child.report_shaped(rep) == s0.children@[child_index as int].report_shaped(rep));
+            }
         }
         else {
             let ghost before = self.final_pointstamp@;
             let ghost queued = self.temp_active@;
-            let l1 = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
-            self.log = l1;
+            let out = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = Ghost(out@.0);
             proof { Self::lemma_extract_keeps_range(*child, child_index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@); }
         }
         // [D3] the PerformOp step of the log: the buffer's view gained the child's change
@@ -1346,6 +1368,26 @@ where
                 lemma_add_sub_round(self.lview().temp, v0.temp);
                 assert(local_step(self.dataflow(), self.ext(), v0, LAction::PerformOp { child: child_index as int, delta }, self.lview()));
                 gl::lemma_action_seg(self.consts(), self.init_lview(), l1, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()); // [R2]
+            }
+        }
+        // [IOMatch] inside the gate the child is local: the delta is the report drained, as changes
+        proof {
+            if lh && self.gate() && self.view_exact() {
+                assert(self.children@[child_index as int].local);
+                reveal(laws_hold);
+                lemma_key_laws_location();
+                lemma_key_laws_pair::<Location, TInner>();
+                let c0 = s0.children@[child_index as int];
+                let z = zmset_of(c0.report_upds(rep));
+                let z0 = zmset_of(s0.local_pointstamp@);
+                let f = reloc_loc::<TInner>(shape);
+                assert(zmset_of(self.local_pointstamp@) == z0.add(z));
+                lemma_image_add_zmset(f, z0, z);
+                lemma_add_comm(image(f, z0), image(f, z));
+                lemma_image_wf(f, z);
+                lemma_add_sub_cancel(image(f, z), image(f, z0));
+                assert(delta == batch_msg(shape, c0.report_upds(rep)));
+                assert(c0.report_shaped(rep));
             }
         }
         self.log = Ghost(gl::action_seg(self.log@, self.me(), LAction::PerformOp { child: child_index as int, delta }, self.lview()));
@@ -1656,8 +1698,8 @@ where
             let ghost before = self.final_pointstamp@;
             let ghost queued = self.temp_active@;
             let ghost lb = self.log@;
-            let l1 = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
-            self.log = l1;
+            let out = child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active, Ghost(shape), self.log);
+            self.log = Ghost(out@.0);
             proof {
                 Self::lemma_extract_keeps_range(*child, index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@);
                 gl::lemma_env_marks_trans(s0.log@, lb, self.log@);
@@ -2087,6 +2129,10 @@ where
                 self.temp_active.push(Reverse(child_index));
             }
         }
+        // [port, T6, perf 2026-11-02] the emptied buffer goes back, as `drain(..)` keeps its capacity
+        // (without this every call allocated, grew and freed it: perf.md §6.5)
+        maybe_shutdown.clear();
+        core::mem::swap(&mut self.maybe_shutdown, &mut maybe_shutdown);
 
         // Extract child zero frontier changes and report as internal capability changes.
         // [port, D2, T3] the iterator chain (`drain().map(..).filter_through(..).for_each(..)`) as a loop
@@ -2595,6 +2641,72 @@ fn build_tracker<T: Timestamp>(
     (tracker, scope_summary, Ghost(b), Ghost(flag))
 }
 
+/// [IOMatch] A child's progress report as one activation drains it from the child's shared cell
+/// (what each batch's `drain()` yields): per input the consumed counts, per output the internal
+/// capability changes and the produced counts.
+pub struct ChildReport<T> {
+    pub consumeds: Seq<Seq<(T, i64)>>,
+    pub internals: Seq<Seq<(T, i64)>>,
+    pub produceds: Seq<Seq<(T, i64)>>,
+}
+
+/// [IOMatch] `-d` as the port computes it (`wrapping_neg_i64`: `i64::MIN` is its own negation).
+pub open spec fn neg_wrap(d: i64) -> i64 {
+    if d > i64::MIN { (-d) as i64 } else { d }
+}
+
+/// [IOMatch] One batch as pointstamp changes at one location, negated or not.
+pub open spec fn at_loc<T>(k: Location, s: Seq<(T, i64)>, neg: bool) -> Seq<((Location, T), i64)> {
+    s.map_values(|e: (T, i64)| ((k, e.0), if neg { neg_wrap(e.1) } else { e.1 }))
+}
+
+/// [IOMatch] One produced count at every target of its output's edges, in the edges' order.
+pub open spec fn at_targets<T>(targets: Seq<Target>, e: (T, i64)) -> Seq<((Location, T), i64)> {
+    targets.map_values(|tg: Target| ((Location { node: tg.node, port: Port::Target(tg.port) }, e.0), e.1))
+}
+
+/// [IOMatch] A produced batch at the targets of its output's edges.
+pub open spec fn at_edges<T>(targets: Seq<Target>, s: Seq<(T, i64)>) -> Seq<((Location, T), i64)>
+    decreases s.len(),
+{
+    if s.len() == 0 { Seq::empty() } else { at_edges(targets, s.drop_last()) + at_targets(targets, s.last()) }
+}
+
+/// [IOMatch] The consumed batches of node `n`'s inputs `0..cs.len()`, negated at those inputs.
+pub open spec fn consumed_upds<T>(n: usize, cs: Seq<Seq<(T, i64)>>) -> Seq<((Location, T), i64)>
+    decreases cs.len(),
+{
+    if cs.len() == 0 { Seq::empty() } else {
+        consumed_upds(n, cs.drop_last()) + at_loc(Location { node: n, port: Port::Target((cs.len() - 1) as usize) }, cs.last(), true)
+    }
+}
+
+/// [IOMatch] The internal batches of node `n`'s outputs `0..xs.len()`, at those outputs.
+pub open spec fn internal_upds<T>(n: usize, xs: Seq<Seq<(T, i64)>>) -> Seq<((Location, T), i64)>
+    decreases xs.len(),
+{
+    if xs.len() == 0 { Seq::empty() } else {
+        internal_upds(n, xs.drop_last()) + at_loc(Location { node: n, port: Port::Source((xs.len() - 1) as usize) }, xs.last(), false)
+    }
+}
+
+/// [IOMatch] The produced batches of outputs `0..ps.len()`, at their edges' targets.
+pub open spec fn produced_upds<T>(edges: Seq<Vec<Target>>, ps: Seq<Seq<(T, i64)>>) -> Seq<((Location, T), i64)>
+    decreases ps.len(),
+{
+    if ps.len() == 0 { Seq::empty() } else {
+        produced_upds(edges, ps.drop_last()) + at_edges(edges[ps.len() - 1]@, ps.last())
+    }
+}
+
+/// [IOMatch] One more update in the buffer is one more entry in the gained multiset.
+proof fn lemma_gain_step<K>(base: ZMset<K>, before: ZMset<K>, acc: Seq<(K, i64)>, e: (K, i64))
+    requires before == base.add(zmset_of(acc)),
+    ensures crate::ports::timely::alpha::zmset_step(before, e) == base.add(zmset_of(acc.push(e))),
+{
+    lemma_zmset_of_push(acc, e);
+    lemma_add_assoc(base, zmset_of(acc), ZMset::single(e.0, e.1 as int));
+}
 
 /// [port, D2, G7] A child's optional logger, opaque to the verifier (used inside the trusted
 /// `schedule` / `shut_down` only).
@@ -2658,6 +2770,20 @@ impl<T: Timestamp> PerOperatorState<T> {
     spec fn activates(&self, c: usize) -> bool {
         exists|o: int, j: int| 0 <= o < self.edges@.len() && 0 <= j < self.edges@[o]@.len()
             && c == (#[trigger] self.edges@[o]@[j]).node
+    }
+
+    /// [IOMatch] A report of this child's shape: one batch per input, two per output.
+    spec fn report_shaped(&self, r: ChildReport<T>) -> bool {
+        &&& r.consumeds.len() == self.shared_progress.inputs()
+        &&& r.internals.len() == self.shared_progress.outputs()
+        &&& r.produceds.len() == self.shared_progress.outputs()
+    }
+
+    /// [IOMatch] The pointstamp changes a report makes, in the order `extract_progress` applies
+    /// them: consumed counts negated at the child's inputs, internal changes at its outputs,
+    /// produced counts at every target of the output's edges.
+    spec fn report_upds(&self, r: ChildReport<T>) -> Seq<((Location, T), i64)> {
+        consumed_upds(self.index, r.consumeds) + internal_upds(self.index, r.internals) + produced_upds(self.edges@, r.produceds)
     }
 
     proof fn lemma_emits_ok_loc_ok(&self, n: int, shape: Seq<(int, int)>, k: Location)
@@ -2755,21 +2881,40 @@ impl<T: Timestamp> PerOperatorState<T> {
     // [R5b] The two ghost arguments and the ghost result are the scope's log (T35): the consumed
     // counts the child reports are the `RecvCap` events of the Combined model, recorded here by a
     // trusted hook before the `PerformOp` the caller closes.
+    // [IOMatch] The ghost result also carries the report drained (`ChildReport`: the entries each
+    // batch's `drain()` yields, collected as the loops take them): the buffer gains exactly that
+    // report as pointstamp changes (`report_upds`).
     fn extract_progress(&self, pointstamps: &mut ChangeBatch<(Location, T)>, temp_active: &mut BinaryHeap<Reverse<usize>>,
-                        Ghost(shape): Ghost<Seq<(int, int)>>, Ghost(log0): Ghost<Seq<gl::Entry<T>>>) -> (log1: Ghost<Seq<gl::Entry<T>>>)
+                        Ghost(shape): Ghost<Seq<(int, int)>>, Ghost(log0): Ghost<Seq<gl::Entry<T>>>) -> (out: Ghost<(Seq<gl::Entry<T>>, ChildReport<T>)>)
         requires old(pointstamps).wf() && old(pointstamps).wf_ord(), self.edges@.len() == self.shared_progress.outputs(),
         ensures pointstamps.wf() && pointstamps.wf_ord(),
-            gl::env_marks_after(log0, log1@), // [R5b] the RecvCap marks of the consumed messages
+            gl::env_marks_after(log0, out@.0), // [R5b] the RecvCap marks of the consumed messages
             pointstamps.exact() ==> old(pointstamps).exact(),
             forall|i: int| 0 <= i < pointstamps@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
             forall|i: int| 0 <= i < temp_active@.len() ==> old(temp_active)@.contains(#[trigger] temp_active@[i]) || self.activates(temp_active@[i].0),
+            // [IOMatch] the buffer gained the report drained, as pointstamp changes
+            self.report_shaped(out@.1),
+            pointstamps.exact() && key_laws::<(Location, T)>() ==>
+                zmset_of(pointstamps@) == zmset_of(old(pointstamps)@).add(zmset_of(self.report_upds(out@.1))),
     {
         // [port, D2, T3 / T13] `&mut *self.shared_progress.borrow_mut()`, then `iter_mut().enumerate()`
         // over each of the three batch lists, as the cell's guard and index loops.
         let mut shared_progress = self.shared_progress.borrow_mut();
         let ghost mut log: Seq<gl::Entry<T>> = log0;
         proof { gl::lemma_env_marks_refl(log0); }
+        // [IOMatch] the batches drained so far (per input / output), the updates applied so far
+        let ghost kl = key_laws::<(Location, T)>();
+        let ghost base = zmset_of(old(pointstamps)@);
+        let ghost mut rc: Seq<Seq<(T, i64)>> = Seq::empty();
+        let ghost mut ri: Seq<Seq<(T, i64)>> = Seq::empty();
+        let ghost mut rp: Seq<Seq<(T, i64)>> = Seq::empty();
+        let ghost mut acc: Seq<((Location, T), i64)> = Seq::empty();
+        proof {
+            lemma_zmset_of_empty::<(Location, T)>();
+            crate::ports::timely::alpha::lemma_zmset_of_wf(old(pointstamps)@);
+            lemma_add_empty_right(base);
+        }
 
         // Record consumed messages.
         let n_in = shared_progress.consumeds.len();
@@ -2780,15 +2925,31 @@ impl<T: Timestamp> PerOperatorState<T> {
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                 temp_active@ == old(temp_active)@,
                 gl::env_marks_after(log0, log),
+                kl == key_laws::<(Location, T)>(), base == zmset_of(old(pointstamps)@),
+                rc.len() == input, ri.len() == 0, rp.len() == 0,
+                acc == consumed_upds(self.index, rc),
+                pointstamps.exact() && kl ==> zmset_of(pointstamps@) == base.add(zmset_of(acc)),
         {
             let target = Location::new_target(self.index, input);
+            // [IOMatch] `ys`: the entries drained from this batch so far
+            let ghost a0 = acc;
+            let ghost mut ys: Seq<(T, i64)> = Seq::empty();
+            proof { assert(a0 + at_loc(target, ys, true) =~= a0); }
             for (time, delta) in shared_progress.consumeds[input].drain()
                 invariant pointstamps.wf() && pointstamps.wf_ord(), pointstamps.exact() ==> old(pointstamps).exact(), input < self.shared_progress.inputs(),
                     target == (Location { node: self.index, port: Port::Target(input) }),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                     gl::env_marks_after(log0, log),
+                    kl == key_laws::<(Location, T)>(), base == zmset_of(old(pointstamps)@),
+                    acc == a0 + at_loc(target, ys, true),
+                    pointstamps.exact() && kl ==> zmset_of(pointstamps@) == base.add(zmset_of(acc)),
             {
+                // [IOMatch] the entry drained, as the update it makes
+                let ghost e = ((target, time), neg_wrap(delta));
+                let ghost before = zmset_of(pointstamps@);
+                let ghost y0 = ys;
+                proof { ys = ys.push((time, delta)); }
                 // [R5b, trusted hook] `delta` messages reached the child at `(target, time)`, each
                 // carrying that capability: the Combined model's `RecvCap`, one per message, recorded
                 // before the `PerformOp` that consumes them (G5's consumeds clause). A zero or negative
@@ -2801,49 +2962,109 @@ impl<T: Timestamp> PerOperatorState<T> {
                 }
                 // [port, D2, T8] `-delta` wraps as the original's does in release (finding D2-1).
                 pointstamps.update((target, time), crate::ports::timely::shims::num::wrapping_neg_i64(delta));
+                proof {
+                    if pointstamps.exact() && kl { lemma_gain_step(base, before, acc, e); }
+                    assert(at_loc(target, ys, true) =~= at_loc(target, y0, true).push(e));
+                    acc = acc.push(e);
+                    assert(acc =~= a0 + at_loc(target, ys, true));
+                }
+            }
+            proof {
+                assert(rc.push(ys).drop_last() =~= rc);
+                rc = rc.push(ys);
+                assert(acc == consumed_upds(self.index, rc));
             }
         }
 
         // Record internal capability changes.
         let n_out = shared_progress.internals.len();
+        proof { assert(acc + internal_upds(self.index, ri) =~= acc); }
         for output in 0..n_out
             invariant pointstamps.wf() && pointstamps.wf_ord(), pointstamps.exact() ==> old(pointstamps).exact(), n_out == self.shared_progress.outputs(),
                 shared_progress.inputs() == self.shared_progress.inputs(), shared_progress.outputs() == self.shared_progress.outputs(),
                 forall|i: int| 0 <= i < pointstamps@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                 temp_active@ == old(temp_active)@,
+                gl::env_marks_after(log0, log),
+                kl == key_laws::<(Location, T)>(), base == zmset_of(old(pointstamps)@),
+                rc.len() == self.shared_progress.inputs(), ri.len() == output, rp.len() == 0,
+                acc == consumed_upds(self.index, rc) + internal_upds(self.index, ri),
+                pointstamps.exact() && kl ==> zmset_of(pointstamps@) == base.add(zmset_of(acc)),
         {
             let source = Location::new_source(self.index, output);
+            // [IOMatch] `ys`: the entries drained from this batch so far
+            let ghost a0 = acc;
+            let ghost mut ys: Seq<(T, i64)> = Seq::empty();
+            proof { assert(a0 + at_loc(source, ys, false) =~= a0); }
             for (time, delta) in shared_progress.internals[output].drain()
                 invariant pointstamps.wf() && pointstamps.wf_ord(), pointstamps.exact() ==> old(pointstamps).exact(), output < self.shared_progress.outputs(),
                     source == (Location { node: self.index, port: Port::Source(output) }),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
+                    kl == key_laws::<(Location, T)>(), base == zmset_of(old(pointstamps)@),
+                    acc == a0 + at_loc(source, ys, false),
+                    pointstamps.exact() && kl ==> zmset_of(pointstamps@) == base.add(zmset_of(acc)),
             {
+                // [IOMatch] the entry drained, as the update it makes
+                let ghost e = ((source, time), delta);
+                let ghost before = zmset_of(pointstamps@);
+                let ghost y0 = ys;
+                proof { ys = ys.push((time, delta)); }
                 pointstamps.update((source, time), delta);
+                proof {
+                    if pointstamps.exact() && kl { lemma_gain_step(base, before, acc, e); }
+                    assert(at_loc(source, ys, false) =~= at_loc(source, y0, false).push(e));
+                    acc = acc.push(e);
+                    assert(acc =~= a0 + at_loc(source, ys, false));
+                }
+            }
+            proof {
+                assert(ri.push(ys).drop_last() =~= ri);
+                ri = ri.push(ys);
+                assert(internal_upds(self.index, ri) == internal_upds(self.index, ri.drop_last()) + at_loc(source, ys, false));
+                assert(acc =~= consumed_upds(self.index, rc) + internal_upds(self.index, ri));
             }
         }
 
         // Translate output produced reports into message updates.
+        proof { assert(acc + produced_upds(self.edges@, rp) =~= acc); }
         for output in 0..n_out
             invariant pointstamps.wf() && pointstamps.wf_ord(), pointstamps.exact() ==> old(pointstamps).exact(), n_out == self.shared_progress.outputs(), n_out == self.edges@.len(),
                 shared_progress.inputs() == self.shared_progress.inputs(), shared_progress.outputs() == self.shared_progress.outputs(),
                 forall|i: int| 0 <= i < pointstamps@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                 forall|i: int| 0 <= i < temp_active@.len() ==> old(temp_active)@.contains(#[trigger] temp_active@[i]) || self.activates(temp_active@[i].0),
+                kl == key_laws::<(Location, T)>(), base == zmset_of(old(pointstamps)@),
+                rc.len() == self.shared_progress.inputs(), ri.len() == self.shared_progress.outputs(), rp.len() == output,
+                acc == consumed_upds(self.index, rc) + internal_upds(self.index, ri) + produced_upds(self.edges@, rp),
+                pointstamps.exact() && kl ==> zmset_of(pointstamps@) == base.add(zmset_of(acc)),
         {
+            // [IOMatch] `ys`: the entries drained from this batch so far
+            let ghost a0 = acc;
+            let ghost all = self.edges@[output as int]@;
+            let ghost mut ys: Seq<(T, i64)> = Seq::empty();
+            proof { assert(a0 + at_edges(all, ys) =~= a0); }
             for (time, delta) in shared_progress.produceds[output].drain()
                 invariant pointstamps.wf() && pointstamps.wf_ord(), pointstamps.exact() ==> old(pointstamps).exact(), output < self.edges@.len(),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                     forall|i: int| 0 <= i < temp_active@.len() ==> old(temp_active)@.contains(#[trigger] temp_active@[i]) || self.activates(temp_active@[i].0),
+                    kl == key_laws::<(Location, T)>(), base == zmset_of(old(pointstamps)@),
+                    all == self.edges@[output as int]@,
+                    acc == a0 + at_edges(all, ys),
+                    pointstamps.exact() && kl ==> zmset_of(pointstamps@) == base.add(zmset_of(acc)),
             {
+                // [IOMatch] the entry drained, as the updates it makes (one per edge target)
+                let ghost t = time;
+                let ghost a1 = acc;
+                let ghost y0 = ys;
+                proof { ys = ys.push((time, delta)); }
                 // Each produced message is a pointstamp at every edge target; the last target
                 // takes the time by value.
                 if let Some((last, rest)) = self.edges[output].split_last() {
-                    let ghost all = self.edges@[output as int]@;
                     assert(rest@ == all.take(all.len() - 1));
                     assert(*last == all[all.len() - 1]);
+                    proof { assert(a1 + at_targets(all.take(0), (t, delta)) =~= a1); }
                     // [port, D2, T3] `for target in rest` as an index loop.
                     for k in 0..rest.len()
                         invariant pointstamps.wf() && pointstamps.wf_ord(), pointstamps.exact() ==> old(pointstamps).exact(), output < self.edges@.len(),
@@ -2851,19 +3072,55 @@ impl<T: Timestamp> PerOperatorState<T> {
                             forall|i: int| 0 <= i < pointstamps@.len() ==>
                                 ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                             forall|i: int| 0 <= i < temp_active@.len() ==> old(temp_active)@.contains(#[trigger] temp_active@[i]) || self.activates(temp_active@[i].0),
+                            kl == key_laws::<(Location, T)>(), base == zmset_of(old(pointstamps)@),
+                            t == time,
+                            acc == a1 + at_targets(all.take(k as int), (t, delta)),
+                            pointstamps.exact() && kl ==> zmset_of(pointstamps@) == base.add(zmset_of(acc)),
                     {
                         let target = rest[k];
                         assert(target == all.take(all.len() - 1)[k as int]);
                         assert(target == self.edges@[output as int]@[k as int]);
-                        pointstamps.update((Location::from(target), time.clone()), delta);
+                        let ghost e = ((Location { node: target.node, port: Port::Target(target.port) }, t), delta);
+                        let ghost before = zmset_of(pointstamps@);
+                        // [port, D2, T16] `.clone()` as the shim `clone_of` (G10: the clone is the value)
+                        pointstamps.update((Location::from(target), clone_of(&time)), delta);
+                        proof {
+                            if pointstamps.exact() && kl { lemma_gain_step(base, before, acc, e); }
+                            assert(at_targets(all.take(k + 1), (t, delta)) =~= at_targets(all.take(k as int), (t, delta)).push(e));
+                            acc = acc.push(e);
+                            assert(acc =~= a1 + at_targets(all.take(k + 1), (t, delta)));
+                        }
                         temp_active.push(Reverse(target.node));
                     }
+                    let ghost e = ((Location { node: last.node, port: Port::Target(last.port) }, t), delta);
+                    let ghost before = zmset_of(pointstamps@);
                     pointstamps.update((Location::from(*last), time), delta);
+                    proof {
+                        if pointstamps.exact() && kl { lemma_gain_step(base, before, acc, e); }
+                        assert(at_targets(all, (t, delta)) =~= at_targets(all.take(all.len() - 1), (t, delta)).push(e));
+                        acc = acc.push(e);
+                        assert(acc =~= a1 + at_targets(all, (t, delta)));
+                    }
                     temp_active.push(Reverse(last.node));
                 }
+                proof {
+                    // no edges: nothing was added
+                    if all.len() == 0 { assert(a1 + at_targets(all, (t, delta)) =~= a1); }
+                    assert(ys.drop_last() =~= y0);
+                    assert(at_edges(all, ys) == at_edges(all, y0) + at_targets(all, (t, delta)));
+                    assert(acc =~= a0 + at_edges(all, ys));
+                }
+            }
+            proof {
+                assert(rp.push(ys).drop_last() =~= rp);
+                rp = rp.push(ys);
+                assert(produced_upds(self.edges@, rp) == produced_upds(self.edges@, rp.drop_last()) + at_edges(all, ys));
+                assert(acc =~= consumed_upds(self.index, rc) + internal_upds(self.index, ri) + produced_upds(self.edges@, rp));
             }
         }
-        Ghost(log)
+        let ghost rep = ChildReport { consumeds: rc, internals: ri, produceds: rp };
+        proof { assert(acc == self.report_upds(rep)); }
+        Ghost((log, rep))
     }
 
     // [port, D2, G7] The debug validator (D8 replays #654 through it); trusted, outside the proof.

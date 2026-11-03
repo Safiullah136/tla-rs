@@ -50,6 +50,10 @@ impl<T: Timestamp> ProgressChannel<T> {
     /// (`Subgraph::logs_core`) is stated against; the composition's FIFO queues are fed by the
     /// same `Send` records (G2).
     pub uninterp spec fn sent(&self) -> Seq<ZMset<(int, T)>>;
+    /// [IOMatch-in] The transport's record of what it delivered: the messages taken out of the puller so far,
+    /// in order, each as its sender, its sequence number and the spec's multiset of its batch. The model of
+    /// the channel the input binding (`Subgraph::logs_core`) is stated against.
+    pub uninterp spec fn received(&self) -> Seq<(int, int, ZMset<(int, T)>)>;
 
     /// `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot.
     #[verifier::external_body]
@@ -60,6 +64,7 @@ impl<T: Timestamp> ProgressChannel<T> {
             // [R8] a pushed batch is appended to the record; nothing else changes it
             to_push is Some ==> self.sent() == old(self).sent().push(batch_msg(self.shape(), to_push.unwrap().payload.2@)),
             to_push is None ==> self.sent() == old(self).sent(),
+            self.received() == old(self).received(), // [IOMatch-in] pushing changes nothing on the receive side
     {
         let mut to_push = to_push;
         self.pusher.push(&mut to_push);
@@ -75,6 +80,10 @@ impl<T: Timestamp> ProgressChannel<T> {
         ensures
             self.shape() == old(self).shape(),
             self.sent() == old(self).sent(), // [R8] pulling changes nothing on the send side
+            // [IOMatch-in] a delivered message is appended to the record; nothing else changes it
+            r is Some ==> self.received() == old(self).received().push((r.unwrap().payload.0 as int, r.unwrap().payload.1 as int,
+                batch_msg(self.shape(), r.unwrap().payload.2@))),
+            r is None ==> self.received() == old(self).received(),
             r is Some ==> r.unwrap().payload.2.wf() && r.unwrap().payload.2.wf_ord(),
             r is Some ==> forall|i: int| 0 <= i < r.unwrap().payload.2@.len()
                 ==> Tracker::<T>::loc_ok(self.shape(), (#[trigger] r.unwrap().payload.2@[i]).0.0),
@@ -203,6 +212,8 @@ impl<T:Timestamp+Send> Progcaster<T> {
 
     /// [R8] What this caster has handed the transport (the channel's record).
     pub closed spec fn sent(&self) -> Seq<ZMset<(int, T)>> { self.channel.sent() }
+    /// [IOMatch-in] What the transport has delivered to this worker (the channel's record).
+    pub closed spec fn received(&self) -> Seq<(int, int, ZMset<(int, T)>)> { self.channel.received() }
 
     /// Sends pointstamp changes to all workers.
     // [R8] Returns (ghost) whether a batch went out: the transport receives the compacted buffer
@@ -213,6 +224,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
         requires old(changes).wf() && old(changes).wf_ord(),
         ensures changes.wf() && changes.wf_ord(), changes@.len() == 0, self.shape() == old(self).shape(),
             !pushed@ ==> self.sent() == old(self).sent(),
+            self.received() == old(self).received(), // [IOMatch-in]
             old(changes).exact() && key_laws::<(Location, T)>() ==> {
                 &&& pushed@ ==> self.sent() == old(self).sent().push(batch_msg(self.shape(), old(changes)@))
                 &&& !pushed@ ==> zmset_of(old(changes)@) == ZMset::<(Location, T)>::empty()
@@ -260,6 +272,8 @@ impl<T:Timestamp+Send> Progcaster<T> {
         requires old(changes).wf() && old(changes).wf_ord(),
         ensures changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(),
             self.sent() == old(self).sent(), // [R8]
+            // [IOMatch-in] the records returned are the messages the transport delivered, in order
+            self.received() == old(self).received() + crate::ports::timely::glog::recs_msgs(self.shape(), recs@),
             // every key is an old key or a location of this dataflow
             forall|i: int| 0 <= i < changes@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
@@ -271,12 +285,15 @@ impl<T:Timestamp+Send> Progcaster<T> {
     {
         let ghost mut recs: Seq<RecvRec<T>> = Seq::empty();
         proof {
+            // [IOMatch-in] nothing taken yet
+            assert(old(self).received() + crate::ports::timely::glog::recs_msgs(self.shape(), recs) =~= old(self).received());
             lemma_zmset_of_wf(old(changes)@);
             lemma_add_empty(zmset_of(old(changes)@));
         }
         while let Some(message) = self.channel.pull()
             invariant
                 changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(), self.sent() == old(self).sent(),
+                self.received() == old(self).received() + crate::ports::timely::glog::recs_msgs(self.shape(), recs), // [IOMatch-in]
                 forall|i: int| 0 <= i < changes@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
                     || Tracker::<T>::loc_ok(self.shape(), changes@[i].0.0),
@@ -326,6 +343,9 @@ impl<T:Timestamp+Send> Progcaster<T> {
                 }
                 let recs0 = recs;
                 recs = recs.push(rec);
+                // [IOMatch-in] the transport's record gained this message
+                assert(crate::ports::timely::glog::recs_msgs(shape, recs) =~= crate::ports::timely::glog::recs_msgs(shape, recs0).push((rec.from, rec.seq, batch_msg(shape, rec.msg))));
+                assert(self.received() =~= old(self).received() + crate::ports::timely::glog::recs_msgs(shape, recs));
                 assert forall|k: int, i: int| 0 <= k < recs.len() && 0 <= i < recs[k].msg.len()
                     implies Tracker::<T>::loc_ok(self.shape(), (#[trigger] recs[k].msg[i]).0.0) by {
                     if k < recs0.len() {
