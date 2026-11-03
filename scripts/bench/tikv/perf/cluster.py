@@ -74,9 +74,11 @@ def switch(o, build):
 
 
 def ycsb(pd, w, threads, secs):
-    r = sh("%s run tikv -P %s/%s -p tikv.pd=%s:2379 -p tikv.type=txn -p recordcount=%d -p operationcount=1000000000 "
-           "-p threadcount=%d -p maxexecutiontime=%d" % (YCSB, WL, w, pd, RECORDS, threads, secs), check=False,
-           capture_output=True)
+    # go-ycsb ignores `maxexecutiontime` here (a 60 s warm-up ran for 1 h 46 min, 2026-11-03): the run is bounded from
+    # outside; on SIGINT it stops and prints its usual final summary ("Run finished")
+    r = sh("timeout -s INT %d %s run tikv -P %s/%s -p tikv.pd=%s:2379 -p tikv.type=txn -p recordcount=%d "
+           "-p operationcount=1000000000 -p threadcount=%d" % (secs, YCSB, WL, w, pd, RECORDS, threads), check=False,
+           capture_output=True, timeout=secs + 120)
     out = r.stdout + r.stderr
     final = out.split("Run finished")[-1] if "Run finished" in out else out
     m = {}
