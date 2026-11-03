@@ -3,7 +3,7 @@
 of one configuration run back to back, their order rotated from one repetition to the next. Each run is pinned to CPUS
 (`taskset`) when given; the load average is recorded with it.
 
-  run_kad.py --plan k1|kad10|kad10-cold|k2 --bins name=PATH[,name=PATH...] --out PREFIX [--reps 10] [--cpus 0-31]
+  run_kad.py --plan k1|kad10|kad10-cold|k2|k2-300 --bins name=PATH[,name=PATH...] --out PREFIX [--reps 10] [--cpus 0-31]
 
 Writes PREFIX.csv (one row per run: build, rep, the harness's CSV fields, load, start time, the routing tables'
 mean,min,max size when the operations start) and, for network plans,
@@ -32,6 +32,10 @@ PLANS = {
     # K2: network size, concurrency, operation, disjoint paths
     "k2": grid(MODE=["net"], TOPO=["random"], DEGREE=[5], NODES=[30, 100, 300], OPS=[300], CONCURRENCY=[1, 8, 64],
                OP=["lookup", "putget"], DISJOINT=[0, 1], ALPHA=[3], WARMUP_MS=[3000]),
+    # K2's 300-node part again: at 300 nodes the bootstrap is still running after 3 s, and its queries overlap the
+    # measured window (perf.md §6.2)
+    "k2-300": grid(MODE=["net"], TOPO=["random"], DEGREE=[5], NODES=[300], OPS=[300], CONCURRENCY=[1, 8, 64],
+                   OP=["lookup", "putget"], DISJOINT=[0, 1], ALPHA=[3], WARMUP_MS=[10000]),
 }
 
 def main():

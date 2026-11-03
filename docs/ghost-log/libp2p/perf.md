@@ -6,8 +6,8 @@
 > (`4c083786`, libp2p-kad 0.49.0, `third_party/libp2p-kad.lock`). The earlier measurements (port-audit §6, K5 and
 > P-K2; fixes.md) used a shared machine and one network workload; this study adds a grid on a dedicated machine.
 >
-> Status (2026-11-03): K1 and the KAD-10 grid (steady state) done; K2 and the cold-start KAD-10 grid with the final
-> builds running. K3 (public IPFS) and K4 (multi-machine) not started.
+> Status (2026-11-03): K1, the KAD-10 grids (cold start and steady state) and K2 at 30 and 100 nodes done; K2 at
+> 300 nodes rerunning with a longer warm-up. K3 (public IPFS) and K4 (multi-machine) not started.
 
 ## 1. The builds
 
@@ -94,21 +94,24 @@ on 6,000 iterators' trees, where data placement moves the time by a few percent.
 
 ### 5.2 KAD-10
 
-*Cold start* (no warm-up; the grid of the first run, fork before P-K3, which does not change a lookup's behaviour;
-[superseded/kad10-cold-prepk3.md](perf-results/2026-11-02/superseded/kad10-cold-prepk3.md); the run with the final
-builds is pending). Per configuration, 10 runs of 600 lookups:
+*Cold start* (no warm-up, the four final builds; [kad10cold.md](perf-results/2026-11-02/kad10cold.md)). Per
+configuration, 10 runs of 600 disjoint lookups; total time is the median run's:
 
-| Disjoint lookups | upstream: total (median) | stalls (of 6,000) | max | KAD-10 fixed (upstream-kad10 / fork): total | stalls |
-|---|---:|---:|---:|---|---:|
-| 30-node ring, sequential | 966 ms | 5 | 10.2 s | 930 / 942 ms | 0 |
-| 30-node ring, 8 at a time | 10.5 s | 10 | 10.5 s | 0.23 / 0.24 s | 0 |
-| 100-node ring, sequential | 12.0 s | 14 | 10.8 s | 1.73 / 1.81 s | 0 |
-| 100-node ring, 8 at a time | 10.9 s | 55 (0.92%) | 11.3 s | 0.39 / 0.41 s | 0 |
-| 100-node random, sequential | 12.4 s | 8 | 11.4 s | 1.74 / 1.81 s | 0 |
-| 100-node random, 8 at a time | 10.9 s | 18 + 1 hung run | 11.0 s | 0.40 / 0.42 s | 0 |
+| Disjoint lookups | upstream: total | stalls / hung (of 6,000) | mean latency | max | fork: total | mean latency | upstream-kad10 / upstream-k10k17: total |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 30-node ring, sequential | 956 ms | 5 / 0 | 10.0 ms | 10.5 s | 937 ms | 1.5 ms | 938 / 947 ms |
+| 30-node ring, 8 at a time | 234 ms | 8 / 0 | 16.7 ms | 10.5 s | 235 ms | 3.0 ms | 232 / 234 ms |
+| 100-node ring, sequential | 11.9 s | 14 / 0 | 26.2 ms | 10.8 s | 1.80 s | 2.8 ms | 1.73 / 1.74 s |
+| 100-node ring, 8 at a time | 10.9 s | 59 / 0 | 109.5 ms | 19.4 s | 0.40 s | 5.1 ms | 0.39 / 0.40 s |
+| 100-node random, sequential | 12.5 s | 10 / 0 | 20.4 ms | 11.3 s | 1.80 s | 2.8 ms | 1.76 / 1.75 s |
+| 100-node random, 8 at a time | 10.9 s | 21 / 4 | 45.2 ms | hung | 0.42 s | 5.3 ms | 0.41 / 0.42 s |
 
-Upstream's mean lookup latency is 10–102 ms against 1.5–5.3 ms with the fix; without disjoint paths the builds are
-equal. One upstream run (100-node random, 8 at a time) never finished: a lookup had no outcome after 900 s (§6.3).
+No fixed build stalled or hung (0 of 24,000 lookups each). Most upstream runs at 100 nodes contain at least one
+10 s stall, so the run takes 7–27 times as long; a stall that hits two lookups back to back costs 20 s. In the
+100-node random network with 8 lookups at a time, 3 of upstream's 10 runs had lookups that never finished (4 in
+all, given up after 90 s; §6.3). Without disjoint paths the four builds are equal. The first cold run
+([superseded/kad10-cold-prepk3.md](perf-results/2026-11-02/superseded/kad10-cold-prepk3.md), fork before P-K3)
+agrees: 5–55 stalls per configuration and one run that never finished.
 
 *Steady state* (warm-up 3 s, [kad10.md](perf-results/2026-11-02/kad10.md)): once the bootstrap has filled the
 routing tables (17–19 entries at 30 nodes, 43–46 at 100), upstream stalls 0–3 times in 6,000 disjoint lookups. KAD-10
@@ -139,9 +142,48 @@ plain upstream-kad10 it is 0–9% slower, most at 100 nodes with disjoint paths
 ([kad10.md](perf-results/2026-11-02/kad10.md)), and that difference is KAD-17's (§6.4): upstream-kad10 against
 upstream-k10k17 shows it alone (upstream-kad10 at 0.92–0.98 of upstream-k10k17 at 100 nodes).
 
-### 5.4 K2
+### 5.4 K2: network size, concurrency, operation
 
-Pending.
+Random topology (each node knows 5 others), 300 operations a run, 10 runs; ratios to upstream-k10k17 (paired
+median [95% interval]) of the total time, and of the CPU time; requests per operation, fork and baseline
+([k2.md](perf-results/2026-11-02/k2.md)). A put-then-get counts as one operation.
+
+| Nodes | Concurrency | Operation | Disjoint | baseline total ms | fork: time | fork: CPU | upstream: time | upstream: CPU | requests/op |
+|---:|---:|---|---|---:|---|---:|---|---:|---|
+| 30 | 1 | lookup | no | 440 | 1.006 [0.983, 1.029] | 1.024 | 0.989 [0.976, 1.013] | 1.015 | 29.0, 29.0 |
+| 30 | 1 | lookup | yes | 422 | 1.006 [0.997, 1.013] | 1.003 | 1.004 [0.985, 1.020] | 1.012 | 29.0, 29.0 |
+| 30 | 1 | putget | no | 588 | 1.013 [1.004, 1.022] | 1.011 | 0.994 [0.986, 1.012] | 1.015 | 51.2, 51.1 |
+| 30 | 1 | putget | yes | 582 | 1.004 [0.995, 1.013] | 1.015 | 1.008 [0.996, 1.016] | 1.009 | 51.2, 51.2 |
+| 30 | 8 | lookup | no | 114 | 1.007 [0.988, 1.028] | 1.028 | 0.985 [0.976, 0.993] | 0.998 | 29.0, 29.0 |
+| 30 | 8 | lookup | yes | 110 | 1.003 [0.994, 1.024] | 1.031 | 0.991 [0.978, 1.016] | 1.007 | 29.0, 29.0 |
+| 30 | 8 | putget | no | 132 | 1.002 [0.986, 1.014] | 1.009 | 0.977 [0.969, 1.003] | 1.015 | 50.9, 50.9 |
+| 30 | 8 | putget | yes | 128 | 1.004 [0.986, 1.020] | 1.007 | 0.987 [0.977, 0.999] | 1.012 | 50.8, 50.9 |
+| 30 | 64 | lookup | no | 93 | 1.014 [1.000, 1.023] | 1.009 | 0.996 [0.982, 1.020] | 0.993 | 29.0, 29.0 |
+| 30 | 64 | lookup | yes | 94 | 1.020 [1.012, 1.035] | 1.012 | 0.999 [0.986, 1.012] | 0.998 | 29.0, 29.0 |
+| 30 | 64 | putget | no | 111 | 1.008 [0.996, 1.014] | 1.006 | 0.993 [0.978, 1.004] | 0.999 | 51.1, 51.1 |
+| 30 | 64 | putget | yes | 112 | 1.016 [1.008, 1.026] | 1.012 | 0.996 [0.992, 1.013] | 0.997 | 51.2, 51.3 |
+| 100 | 1 | lookup | no | 588 | 1.029 [0.993, 1.044] | 1.008 | 0.975 [0.947, 1.007] | 0.965 | 57.9, 57.6 |
+| 100 | 1 | lookup | yes | 603 | 1.041 [1.026, 1.054] | 1.005 | 0.972 [0.959, 0.990] | 0.941 | 66.8, 66.1 |
+| 100 | 1 | putget | no | 704 | 1.004 [0.990, 1.017] | 0.996 | 0.989 [0.967, 1.009] | 1.003 | 79.9, 80.4 |
+| 100 | 1 | putget | yes | 729 | 1.009 [0.992, 1.031] | 1.004 | 0.976 [0.950, 1.006] | 0.951 | 89.6, 89.4 |
+| 100 | 8 | lookup | no | 156 | 0.980 [0.959, 1.033] | 0.979 | 0.971 [0.939, 0.986] | 0.972 | 57.0, 58.8 |
+| 100 | 8 | lookup | yes | 174 | 1.003 [0.969, 1.018] | 0.994 | 0.952 [0.923, 0.979] | 0.940 | 66.6, 67.5 |
+| 100 | 8 | putget | no | 181 | 0.991 [0.963, 1.034] | 0.990 | 0.952 [0.930, 1.000] | 0.955 | 80.3, 80.1 |
+| 100 | 8 | putget | yes | 199 | 1.025 [1.014, 1.053] | 1.023 | 0.948 [0.940, 0.987] | 0.944 | 90.5, 89.2 |
+| 100 | 64 | lookup | no | 165 | 1.008 [0.957, 1.034] | 1.006 | 0.983 [0.959, 1.004] | 0.978 | 63.9, 64.7 |
+| 100 | 64 | lookup | yes | 189 | 1.010 [0.992, 1.015] | 1.004 | 0.933 [0.883, 0.965] | 0.926 | 74.4, 75.0 |
+| 100 | 64 | putget | no | 187 | 1.024 [0.993, 1.044] | 1.020 | 0.983 [0.953, 1.018] | 0.987 | 87.7, 86.5 |
+| 100 | 64 | putget | yes | 212 | 1.014 [1.007, 1.051] | 1.007 | 0.921 [0.911, 0.954] | 0.923 | 98.3, 97.1 |
+
+At 30 and 100 nodes the fork is at 0.98–1.04 of the baseline that behaves as it does, with the same requests;
+plain upstream is at 0.92–1.01, faster at 100 nodes by KAD-17's cost (§6.4) and slower in its stalls (warm
+tables: 0–2 per configuration).
+
+At 300 nodes a 3 s warm-up is too short: the bootstrap is still running when the operations start, and the
+measured window takes its queries (300-node disjoint lookups, 8 at a time: 550–630 ms after 3 s, 190–200 ms after
+10 s, for both builds). Over the whole process the two builds then execute the same instructions (about 3.0 × 10^11
+each, `k2-300-stat.txt`), but the fork's bootstrap overlaps the window more, which put it at 0.91–1.15 of the
+baseline. The 300-node part was rerun with a 10 s warm-up (`k2-300`): pending.
 
 ## 6. Findings of the study
 
@@ -161,16 +203,18 @@ kad starts a bootstrap on every node 500 ms after its routing table first change
 crate-private, on by default). Without a warm-up, 14–21 lookups starting about 505 ms into every run took
 8–85 ms instead of 2 ms, in every build alike; the process's CPU time over the run tripled (shared box: 55 s vs 18 s). An upstream run with an
 early stall hid the burst inside the stall, which made its p99 look better than the fixed builds'. The steady-state
-grids wait 3 s first; the cold grid keeps the burst, as a young network has it.
+grids wait 3 s first (10 s at 300 nodes, where the bootstrap takes longer, §5.4); the cold grid keeps the burst,
+as a young network has it.
 
 ### 6.3 A lookup that never ends
 
-One upstream lookup (disjoint paths, 100 nodes, 8 at a time) had no outcome after 900 s. kad checks a query's
+In the first cold run one upstream lookup (disjoint paths, 100-node random network, 8 at a time) had no outcome
+after 900 s; in the final cold run 4 lookups in 3 of upstream's 10 runs of that configuration had none after 90 s. kad checks a query's
 timeouts only when the swarm polls the behaviour. Our reading, not yet confirmed by a trace: nothing woke that node,
 because the request the path waited on had been answered (KAD-10 dropped the answer), so no request timer was left,
 and the harness turns the periodic bootstrap off. A path waiting for a dropped answer would then wait not 10 s but
-until the node next does something. Only upstream hung (1 run of 60 disjoint upstream runs; none of the fixed
-builds'). The harness now gives up on an operation after 90 s and counts it as hung.
+until the node next does something. Only upstream hung, never a build with KAD-10's fix (0 of 24,000 cold disjoint
+lookups each). The harness gives up on an operation after 90 s and counts it as hung.
 
 ### 6.4 KAD-17's cost: smaller routing tables
 
