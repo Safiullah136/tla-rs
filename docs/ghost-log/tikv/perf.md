@@ -2,7 +2,8 @@
 
 > Started 2026-11-03 (branch `tikv-perf`, from `main` `3f06a92b`, the merge of `tikv-txn`). **Status: B0 builds on Verus's
 > rustc (§3); B1's fork, step core, builds and passes TiKV's txn/MVCC tests but the five the fixes change (§3.2);
-> the scheduler step is next.** The
+> B0 against B1-core on a three-node cluster: on par (§6: sysbench 1.008 [0.996, 1.029], go-ycsb 0.990 [0.968,
+> 0.999]); the scheduler step is next.** The
 > question: do the verified components run inside TiKV, and at what cost? Two components are verified in this
 > repository: TiKV's transaction layer (`src/ports/tikv`: Percolator 2PC, the pessimistic locks, the latches and
 > the scheduler's core; `roadmap.md`) and raft-rs under raftstore (`src/ports/raftrs`; `../raftrs/roadmap.md` §4).
@@ -36,8 +37,8 @@ us; B0 is not the released binary.
   study's group 4; throughput and latency (p50, p99) per level; CPU of the TiKV processes.
 - **Method**: one data set loaded once per cluster; the builds swapped in turn on the same data (the port does not
   change the storage format), their order rotated per repetition; repetitions, paired ratios and bootstrap
-  intervals as in the other studies (`summarize.py`). The number of repetitions is set once a run's length is
-  known.
+  intervals as in the other studies (`summarize.py`). The first run (§6): three repetitions, 2.5 hours for two
+  builds.
 
 ## 3. B1: the transaction layer in TiKV
 
@@ -150,3 +151,63 @@ obstacles, to be sized by the interface survey of `../raftrs/roadmap.md` §4 (1-
 3. In parallel with 2: the raft-rs interface survey; then a decision on B2 and B3.
 
 The local machine cannot build TiKV (a release build needs 20-40 GB; 13 GB are free): builds run on AWS.
+
+Done (2026-11-03): 1; of 2, the fork's step core, its tests and B0 against B1-core (§6). Next: the scheduler step,
+then B0, B1-core and B1 on one cluster run.
+
+## 6. Results: B0 against B1-core (AWS, 2026-11-03)
+
+**Setup.** AWS us-east-1a, one cluster placement group: three TiKV nodes (c6id.4xlarge, 16 vCPUs, 32 GiB, the data
+on the local NVMe), PD and TiDB on one c7i.8xlarge, the client on a c7i.4xlarge; `tiup cluster` at v8.5.8 with the
+build's `tikv-server` patched in (`scripts/bench/tikv/perf/cluster.py`). Data loaded once: go-ycsb's 5,000,000
+records of 1 KB (TiKV's transactional API), sysbench's 16 tables of 1,000,000 rows (through TiDB); the builds swapped
+offline on the same data. After each swap a 60 s warm-up (go-ycsb C, 64 threads: the block cache starts cold after
+the restart); each configuration 60 s (sysbench after a 10 s warm-up run of its own). The grid: go-ycsb A, B, C, F and
+sysbench `oltp_point_select`, `oltp_read_write`, `oltp_update_index`, each at 16, 64 and 256 client threads. Three
+repetitions, the builds in rotated order: 126 runs, 15:14-17:41 UTC, none failed. Raw rows
+`perf-data/cluster-b0-b1core.csv`; every table (median per build, paired ratio with its bootstrap 95% interval, per
+configuration, for throughput, p99 and errors) `perf-data/cluster-b0-b1core.md` (`summarize.py`); the figure
+`perf-data/perf-ratios.{pdf,png}` (`plot.py`).
+
+**What b1core runs** (§3.2): the port's commands and actions, its MVCC (the transaction, the reader, the point getter,
+the scanner) and `txn_types`, inside TiKV's scheduler, latches and task. The reads of both workloads go through the
+port's point getter; the writes through its prewrite / commit / pessimistic-lock actions.
+
+Pooled ratios, b1core / b0, paired by repetition, over each workload's three thread counts (n = 9) and over every
+configuration of a tool (sysbench n = 27, go-ycsb n = 36); above 1 is more:
+
+| | throughput [95% CI] | p99 latency [95% CI] |
+|---|---|---|
+| sysbench, all | 1.008 [0.996, 1.029] | 1.000 [0.965, 1.018] |
+| `oltp_point_select` | 1.002 [0.941, 1.038] | 1.000 [0.918, 1.060] |
+| `oltp_read_write` | 0.999 [0.900, 1.081] | 1.000 [0.965, 1.056] |
+| `oltp_update_index` | 1.028 [0.996, 1.039] | 0.984 [0.947, 1.018] |
+| go-ycsb, all | **0.990 [0.968, 0.999]** | **1.018 [1.003, 1.040]** |
+| A (50% reads, 50% updates) | 0.997 [0.925, 1.034] | **1.029 [1.007, 1.051]** |
+| B (95% reads) | 0.976 [0.956, 1.001] | 1.019 [0.995, 1.047] |
+| C (reads only) | 0.979 [0.928, 1.020] | 0.997 [0.983, 1.130] |
+| F (read-modify-write) | 0.992 [0.959, 1.015] | 1.004 [0.990, 1.073] |
+
+Bold: the interval excludes 1.
+
+- **sysbench through TiDB (pessimistic transactions, the PL line's commands): no cost.** Throughput and p99 latency
+  equal pooled and per workload. Of the nine configurations one interval excludes 1, `oltp_update_index` at 64
+  threads, 2.9% in b1core's favour. No ignored errors in either build.
+- **go-ycsb on TiKV's transactional API (optimistic): within 1-2%.** Pooled, b1core's throughput is 1.0% lower (the
+  interval just excludes 1) and its p99 1.8% higher. Per configuration three of the twelve intervals exclude 1, all
+  in b0's favour: B at 16 threads (-4.4%), B at 64 (-0.8%), F at 256 (-0.8%). The failed operations are the same in
+  both builds (about one per client thread, the operation in flight when the run is stopped).
+- **Noise and run order.** A configuration's three ratios spread by up to ±10% at 16 threads, so a single
+  configuration's interval is wide. With two builds and three repetitions the rotation is unbalanced: the sequence
+  was b0, b1core | b1core, b0 | b0, b1core, and repetition 1, the one b1core opened, is the low one (median ratio
+  0.959 over the 21 configurations, 17 below 1), against 0.999 and 1.013 in repetitions 0 and 2. A position effect
+  of that size would be confounded with a 1-2% difference, so the go-ycsb difference is at the resolution of this
+  design, not a measured cost. The next run uses a balanced order (every build in every position equally often).
+- **Logs.** No FATAL line and no panic on the three TiKV nodes over the whole run. The ERROR lines are TiKV's
+  ordinary ones: "monotonic time jumped back" at every restart (both builds') and 0-5 "failed to schedule split
+  check" per node.
+- **Not measured in this run**: TiKV's CPU per operation (§2). The next run collects it.
+
+So the port's decision core runs at TiKV's speed inside a three-node cluster with its network and disks. What the
+cluster does not yet run of the verified code is the concurrent scheduler (`CTxnSchedulerInner`, `CLatches`): the
+scheduler step, B1 proper.
