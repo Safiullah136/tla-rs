@@ -42,12 +42,15 @@ KEEP_TIKV = {
     "core": {"storage/txn/scheduler.rs", "storage/txn/task.rs", "storage/txn/latch.rs"},
     "sched": set(),
 }
+# the surface modules the ported exec code calls (the rest of the surface, and the spec under `protocol`, are the
+# verifier's: mounted for it only)
+EXEC_SURFACE = {"core": {"host_types"}, "sched": {"host_types", "effects", "store"}}
 # port-own modules of src/ports/tikv/storage/txn mounted at --step sched
 SCHED_MODS = ["clatch", "sched_view", "sched_ghost", "sched_store"]
 LIB_MOUNT = "\n// [TiKV perf fork] the port's own modules (docs/ghost-log/tikv/perf.md §3): the surface and the spec, ghost\n" \
             "// except what the ported code calls; the port-only helpers over the real crates\n" \
             "#[allow(dead_code, unused_imports, non_snake_case)]\npub mod surface;\n" \
-            "#[allow(dead_code, unused_imports, non_snake_case)]\npub mod protocol;\n" \
+            "#[cfg(verus_keep_ghost)]\n#[allow(dead_code, unused_imports, non_snake_case)]\npub mod protocol;\n" \
             "#[allow(dead_code, unused_imports)]\npub mod fork_shims;\n"
 
 
@@ -138,6 +141,104 @@ def take_port_side(text):
     return "".join(out), dropped
 
 
+USE_STMT = re.compile(r"^[ \t]*(?:pub(?:\([a-z]+\))?\s+)?use\s[^;]*\n[^;]*;", re.M)
+SPEC_IMPL = re.compile(r"^(\s*)(impl(?:<[^>]*>)?\s+(?:vstd::std_specs::\w+::)?\w*SpecImpl\b)", re.M)
+
+
+def cleanup(text, crate):
+    """What the merge cannot settle by itself:
+    - impls of vstd's spec traits (`FromSpecImpl`, `PartialOrdSpecImpl`, ..: vstd has them only under the verifier)
+      are kept for the verifier only;
+    - in txn_types, the imports of the tikv crate's `surface` (ghost items only) likewise."""
+    text = SPEC_IMPL.sub(r"\1#[cfg(verus_keep_ghost)]\n\1\2", text)
+    # the port's statistics counters are a newtype (storage/kv/stats.rs, T9-call `.0`); TiKV's are usize
+    text = re.sub(r"(\bstat\w*(?:\.\w+)+)\.0( as u64)", r"\1\2", text)
+    # TiKV exports some test helpers from normal builds (the scanner's test_util uses txn::tests); the port gated them
+    text = re.sub(r"^\s*#\[cfg\(test\)\] // \[port, T9-cfg\][^\n]*\n", "", text, flags=re.M)
+    # line comments inside a multi-line `use` (the ghost-import guard reads use trees as text)
+    text = USE_STMT.sub(lambda m: re.sub(r"//[^\n]*", "", m.group(0)), text)
+    if crate == "txn_types":
+        text = re.sub(r"^(use crate::surface::)", r"#[cfg(verus_keep_ghost)] \1", text, flags=re.M)
+    return text
+
+
+def thiserror_form(seed, text):
+    """TiKV's file with its thiserror derives expanded exactly as the seeder expands them (and nothing else of the
+    seeding), so that all three sides of the merge agree on the expanded form and the port's version survives."""
+    text = seed.MULTILINE_DERIVE.sub(lambda m: "#[derive(" + " ".join(m.group(1).split()) + ")]", text)
+    text, n_exp = seed.expand_thiserror(text, {})
+    out = []
+    for line in text.splitlines(keepends=True):
+        if seed.DROP_ATTR.match(line):
+            continue
+        if seed.THISERROR_USE.match(line):
+            out.append("// [port, T9-derive] " + line.strip() + "  (the derive is expanded at the end of this file)\n")
+            continue
+        out.append(seed.strip_derives(line, {}))
+    return "".join(out) + (n_exp or "")
+
+
+MOD_DECL = re.compile(r"^\s*(?:pub(?:\([a-z]+\))?\s+)?mod (\w+);")
+BRACE_USE = re.compile(r"^(\s*(?:#\[[^\]]*\]\s*)?(?:pub(?:\([a-z]+\))?\s+)?use \{)([^{}]*)(\};.*)$")
+
+
+def dedupe(text):
+    """A module declared twice (the port's and a restored one) keeps the first; a flat `use {..}` loses repeated leaves."""
+    seen, out = set(), []
+    for line in text.splitlines(keepends=True):
+        m = MOD_DECL.match(line)
+        if m:
+            if m.group(1) in seen:
+                continue
+            seen.add(m.group(1))
+        u = re.match(r"^\s*pub use ([\w:]+);", line)
+        if u:
+            if ("use", u.group(1)) in seen:
+                continue
+            seen.add(("use", u.group(1)))
+        b = BRACE_USE.match(line.rstrip("\n"))
+        if b:
+            leaves, uniq = [x.strip() for x in b.group(2).split(",") if x.strip()], []
+            for x in leaves:
+                if x not in uniq:
+                    uniq.append(x)
+            line = b.group(1) + ", ".join(uniq) + b.group(3) + "\n"
+        out.append(line)
+    return "".join(out)
+
+
+# Fork-only edits, file by file (each one recorded in perf.md's fork ledger): (step or None for all, path, old, new)
+STORE_REEXPORT = ("    store::{\n        EntryBatch, FixtureStore, FixtureStoreScanner, Scanner, SnapshotStore, Store, TxnEntry,\n"
+                  "        TxnEntryScanner, TxnEntryStore,\n    },\n")
+FIXUPS = [
+    # TiKV's other code imports these through `storage::txn` (the port dropped the unported `store` module's re-exports)
+    (None, "src/storage/txn/mod.rs", "    commands::{Command, RESOLVE_LOCK_BATCH_SIZE}, \n",
+     "    commands::{Command, RESOLVE_LOCK_BATCH_SIZE}, \n    scheduler::TxnScheduler,\n" + STORE_REEXPORT),
+    # step core: TiKV's latch, scheduler and task stay; the port's concurrent modules wait for step sched
+    ("core", "src/storage/txn/mod.rs", "    latch::{Latches, Lock, Toks, hash_set, lock_for_keys, lemma_first_none, lemma_tokens_disjoint}, \n",
+     "    latch::{Latches, Lock},\n"),
+    ("core", "src/storage/txn/mod.rs", "pub(crate) mod clatch;", "// [fork, core] pub(crate) mod clatch;"),
+    ("core", "src/storage/txn/mod.rs", "pub(crate) mod sched_view;", "// [fork, core] pub(crate) mod sched_view;"),
+    ("core", "src/storage/txn/mod.rs", "pub(crate) mod sched_ghost;", "// [fork, core] pub(crate) mod sched_ghost;"),
+    ("core", "src/storage/txn/mod.rs", "pub(crate) mod sched_store;", "// [fork, core] pub(crate) mod sched_store;"),
+]
+
+
+def apply_fixups(out, step):
+    missing = []
+    for st, path, old, new in FIXUPS:
+        if st not in (None, step):
+            continue
+        q = os.path.join(out, path)
+        text = open(q).read()
+        if old not in text:
+            missing.append((path, old.strip()[:60]))
+            continue
+        open(q, "w").write(text.replace(old, new, 1))
+    for m in missing:
+        print("WARNING: fixup did not apply: %s: %r" % m)
+
+
 def tikv_dst(out, orig, crate):
     return os.path.join(out, orig)   # FILES' source paths are relative to the TiKV tree for both crates
 
@@ -161,7 +262,7 @@ def main():
     seed.ORIG, seed.PORT = tikv, sdir
     sys.argv.append("--force-frozen")
     keep = KEEP_TIKV[o.step]
-    conflicts, written, clog = [], 0, []
+    conflicts, written, clog, ported = [], 0, [], []
     for (orig, dest, crate) in seed.FILES:
         if crate not in ("tikv", "txn_types") or dest in keep:
             continue
@@ -171,13 +272,14 @@ def main():
         t = open(os.path.join(tikv, orig)).read()
         base = outside_verus_attrs(reverse(s, crate))
         ours = outside_verus_attrs(reverse(p, crate))
-        merged, n = merge3(ours, base, t, orig)
+        merged, n = merge3(ours, base, thiserror_form(seed, t), orig)
         if n:
             conflicts.append((orig, n))
             merged, dropped = take_port_side(merged)
             for line in dropped:
                 clog.append("%s: tikv side dropped: %s" % (orig, line))
-        open(tikv_dst(out, orig, crate), "w").write(merged)
+        open(tikv_dst(out, orig, crate), "w").write(dedupe(cleanup(merged, crate)))
+        ported.append(tikv_dst(out, orig, crate))
         written += 1
     print("ported files merged: %d; with conflicts: %s" % (written, ", ".join("%s (%d)" % c for c in conflicts) or "none"))
     open(os.path.join(out, "FORK-CONFLICTS.txt"), "w").write("\n".join(clog) + "\n")
@@ -204,8 +306,22 @@ def main():
                     q = os.path.join(r, f)
                     if root.endswith("storage/txn") and f[:-3] not in SCHED_MODS:
                         continue
-                    open(q, "w").write(outside_verus_attrs(reverse(open(q).read(), "tikv")))
+                    text = open(q).read()
+                    open(q, "w").write(cleanup(outside_verus_attrs(reverse(text, "tikv")), "tikv"))
+    shutil.copy(os.path.join(here, "fork/surface_host_types.rs"), os.path.join(out, "src/surface/host_types.rs"))
+    sm = os.path.join(out, "src/surface/mod.rs"); text = open(sm).read()
+    text = re.sub(r"^(pub mod (\w+);)", lambda m: m.group(1) if m.group(2) in EXEC_SURFACE[o.step]
+                  else "#[cfg(verus_keep_ghost)] " + m.group(1), text, flags=re.M)
+    open(sm, "w").write(text)
+    gated = ["crate::protocol"] + ["crate::surface::" + m for m in re.findall(r"#\[cfg\(verus_keep_ghost\)\] pub mod (\w+);", text)]
     shutil.copytree(os.path.join(here, "fork/fork_shims"), os.path.join(out, "src/fork_shims"))
+    # the real concurrency manager gains the slot lock the port's split `with_lock` needs (trusted, see the file)
+    kh = os.path.join(out, "components/concurrency_manager/src/key_handle.rs")
+    text = open(kh).read() + open(os.path.join(here, "fork/concurrency_manager_slot.rs")).read()
+    open(kh, "w").write(text)
+    cl = os.path.join(out, "components/concurrency_manager/src/lib.rs"); text = open(cl).read()
+    assert "key_handle::{KeyHandle, KeyHandleGuard}," in text
+    open(cl, "w").write(text.replace("key_handle::{KeyHandle, KeyHandleGuard},", "key_handle::{KeyHandle, KeyHandleGuard, SlotLock},", 1))
     lib = os.path.join(out, "src/lib.rs")
     open(lib, "a").write(LIB_MOUNT)
 
@@ -215,9 +331,25 @@ def main():
         c = c.replace("[dependencies]\n", "[dependencies]\n" + VSTD + "  # [TiKV perf fork] the port's verus! code\n", 1)
         open(q, "w").write(c)
 
+    # Verus's macro crates need newer proc-macro2 / synstructure than TiKV's lockfile has (compile-time crates only;
+    # nothing at run time changes); the rest of the lockfile stays as pinned
+    r = subprocess.run(["cargo", "update", "-p", "proc-macro2", "-p", "synstructure"], cwd=out, capture_output=True,
+                       text=True, env=dict(os.environ, RUSTUP_TOOLCHAIN=os.environ.get("RUSTUP_TOOLCHAIN", "1.99.1")))
+    if r.returncode:
+        print("WARNING: cargo update failed here (run it where TiKV builds):", r.stderr.strip().splitlines()[-1:])
+
     # imports of ghost items: guarded for the plain build (smoltcp's fork script, generic over directories)
-    dirs = [os.path.join(out, d) for d in ("src/storage", "src/surface", "src/protocol", "components/txn_types/src")]
-    subprocess.run([sys.executable, os.path.join(repo, "scripts/bench/smoltcp/fork/fork_ghost_imports.py")] + dirs, check=True)
+    apply_fixups(out, o.step)
+    sys.path.insert(0, here)
+    import ghost_imports
+    # the files that came from the port: the merged ones, the mounted surface and spec, the scheduler's modules
+    files = list(ported)
+    for d in ("src/surface", "src/protocol"):
+        for r, _, fs in os.walk(os.path.join(out, d)):
+            files += [os.path.join(r, f) for f in fs if f.endswith(".rs")]
+    if o.step == "sched":
+        files += [os.path.join(out, "src/storage/txn", m + ".rs") for m in SCHED_MODS]
+    print("ghost imports guarded: %d leaves in %d statements" % ghost_imports.guard(out, files, gated, port))
     print("fork written to %s (step %s)" % (out, o.step))
 
 
