@@ -2930,3 +2930,5 @@ termination, and stack depth is outside it. The fork's glue drains the queue ont
 entry, as TiKV spawns one. Verification: `ports::tikv::storage::txn::scheduler` 115 verified, 0 errors (113 before; the
 two new functions), at the default rlimit, no trigger notes. `surface/trusted.txt`: the `PoolCell` `unsafe impl Sync`
 note now names the deferred errors (the claim is unchanged: the cell is taken with `acquire_write` only).
+Gate (a36789de, 2026-11-03): the six jobs green; rolling 8,697 verified, 0 errors (8,695 at the merge of `tikv-txn`),
+no trigger notes; the TiKV harness passes.
