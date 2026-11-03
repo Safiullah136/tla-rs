@@ -89,14 +89,17 @@ def ycsb(pd, w, threads, secs):
             op = g.group(1).lower()
             m.update({op + "_ops": g.group(4), op + "_count": g.group(3), op + "_avg_us": g.group(5), op + "_p50_us": g.group(8),
                       op + "_p99_us": g.group(11)})
-    m["errors"] = str(sum(int(x) for x in re.findall(r"_ERROR\s+- Takes\(s\): [\d.]+, Count: (\d+)", final)))
+    # operations that failed; about one per thread is the operation in flight when SIGINT ends the run
+    m["errors_incl_stop"] = str(sum(int(x) for x in re.findall(r"_ERROR\s+- Takes\(s\): [\d.]+, Count: (\d+)", final)))
     return m
 
 
 def sysbench(pd, w, threads, secs):
-    r = sh("sysbench %s --mysql-host=%s --mysql-port=4000 --mysql-user=root --mysql-db=sbtest --tables=%d --table-size=%d "
-           "--threads=%d --time=%d --warmup-time=%d --report-interval=0 --percentile=99 --mysql-ignore-errors=all run"
-           % (w, pd, TABLES, ROWS, threads, secs, SB_WARM), check=False, capture_output=True)
+    # sysbench 1.0.20 (Ubuntu 24.04's) has no --warmup-time: a separate SB_WARM-second run first, its result dropped
+    base = ("sysbench %s --mysql-host=%s --mysql-port=4000 --mysql-user=root --mysql-db=sbtest --tables=%d --table-size=%d "
+            "--threads=%d --report-interval=0 --percentile=99 --mysql-ignore-errors=all" % (w, pd, TABLES, ROWS, threads))
+    sh(base + " --time=%d run" % SB_WARM, check=False, capture_output=True)
+    r = sh(base + " --time=%d run" % secs, check=False, capture_output=True)
     out = r.stdout
     get = lambda rx: (re.search(rx, out) or [None, "0"])[1]
     return {"tps": get(r"transactions:\s+\d+\s+\(([\d.]+) per sec"), "qps": get(r"queries:\s+\d+\s+\(([\d.]+) per sec"),
@@ -122,7 +125,7 @@ def run(o):
                     w.writerow([build, rep, "YCSB", "%s threads=%d" % (wl, t), ",".join(m), ",".join(m.values()),
                                 open("/proc/loadavg").read().split()[0], started]); fh.flush()
                     print("%s rep %d %s t=%d: %s ops/s, p99 %s us, errors %s" % (build, rep, wl, t, m.get("total_ops"),
-                          m.get("total_p99_us"), m.get("errors")), flush=True)
+                          m.get("total_p99_us"), m.get("errors_incl_stop")), flush=True)
                 for wl, t in SB_GRID:
                     started = time.strftime("%Y-%m-%dT%H:%M:%S")
                     m = sysbench(pd, wl, t, SECS)
