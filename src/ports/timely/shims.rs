@@ -1450,7 +1450,32 @@ pub mod smallvec {
                     }
                     r
                 }
-                Repr::Heap(v) => SmallVec { repr: Repr::Heap(v.clone()) },
+                // [perf 2026-11-03] at most two elements clone into the inline representation, as the
+                // crate's `clone` (from the slice) does: no allocation (perf.md §6.8)
+                Repr::Heap(v) => {
+                    if v.len() == 0 {
+                        SmallVec { repr: Repr::Empty }
+                    } else if v.len() == 1 {
+                        let c = v[0].clone();
+                        let r = SmallVec { repr: Repr::One(c) };
+                        proof { assert(r@ =~= seq![c]); }
+                        r
+                    } else if v.len() == 2 {
+                        let c0 = v[0].clone();
+                        let c1 = v[1].clone();
+                        let out = [c0, c1];
+                        let r = SmallVec { repr: Repr::Two(out) };
+                        proof {
+                            assert(out@[0] == c0 && out@[1] == c1);
+                            assert forall|i: int| 0 <= i < self@.len() implies cloned::<T>(self@[i], #[trigger] r@[i]) by {
+                                if i == 0 { assert(r@[0] == c0); } else { assert(r@[1] == c1); }
+                            }
+                        }
+                        r
+                    } else {
+                        SmallVec { repr: Repr::Heap(v.clone()) }
+                    }
+                }
             }
         }
     }
