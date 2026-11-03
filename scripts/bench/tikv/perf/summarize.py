@@ -16,6 +16,11 @@ METRICS = {
     "YCSB": [("total_ops", "ops/s", "higher"), ("total_p99_us", "p99 us", "lower"), ("errors_incl_stop", "failed ops", "lower")],
     "SB": [("tps", "transactions/s", "higher"), ("lat_p99_ms", "p99 ms", "lower"), ("errors", "ignored errors", "lower")],
 }
+# TiKV's CPU per unit of work (runs from 2026-11-03's run 3 on, which carry `tikv_cpu_s`): the three nodes' user +
+# system CPU over the measured run, per completed go-ycsb operation (`total_count`) or sysbench transaction
+# (tps x the SECS-second run).
+CPU = ("cpu_us_per_op", "TiKV CPU us per operation", "lower")
+SECS = 60
 BASE, ORDER = "b0", ["b0", "b1core", "b1"]
 
 
@@ -31,7 +36,12 @@ def load(paths):
     by = defaultdict(lambda: defaultdict(dict))  # (exp, config) -> build -> rep -> values
     for path in paths:
         for r in csv.DictReader(open(path)):
-            by[(r["exp"], r["config"])][r["build"]][int(r["rep"])] = dict(zip(r["fields"].split(","), r["values"].split(",")))
+            v = dict(zip(r["fields"].split(","), r["values"].split(",")))
+            if "tikv_cpu_s" in v:
+                ops = float(v["total_count"]) if r["exp"] == "YCSB" else float(v["tps"]) * SECS
+                if ops > 0:
+                    v[CPU[0]] = "%.3f" % (float(v["tikv_cpu_s"]) * 1e6 / ops)
+            by[(r["exp"], r["config"])][r["build"]][int(r["rep"])] = v
     return by
 
 
@@ -66,7 +76,9 @@ def main():
             continue
         builds = [b for b in ORDER if any(b in by[k] for k in keys)]
         others = [b for b in builds if b != BASE]
-        for key, lab, better in METRICS[exp]:
+        for key, lab, better in METRICS[exp] + [CPU]:
+            if not all(key in v for k in keys for b in by[k] for v in by[k][b].values()):
+                continue   # a CSV without the metric (CPU before run 3)
             ratio_metric = key not in ("errors_incl_stop", "errors")
             out.append("\n### %s, %s (%s is better)\n" % (exp, lab, better))
             out.append("| configuration | " + " | ".join(builds) +
