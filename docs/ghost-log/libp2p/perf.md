@@ -6,8 +6,8 @@
 > (`4c083786`, libp2p-kad 0.49.0, `third_party/libp2p-kad.lock`). The earlier measurements (port-audit §6, K5 and
 > P-K2; fixes.md) used a shared machine and one network workload; this study adds a grid on a dedicated machine.
 >
-> Status (2026-11-03): K1, the KAD-10 grids (cold start and steady state) and K2 at 30 and 100 nodes done; K2 at
-> 300 nodes rerunning with a longer warm-up. K3 (public IPFS) and K4 (multi-machine) not started.
+> Status (2026-11-03): K1, the KAD-10 grids (cold start and steady state) and K2 done (§7 sums up). K3 (public
+> IPFS) and K4 (multi-machine) not started.
 
 ## 1. The builds
 
@@ -183,7 +183,26 @@ At 300 nodes a 3 s warm-up is too short: the bootstrap is still running when the
 measured window takes its queries (300-node disjoint lookups, 8 at a time: 550–630 ms after 3 s, 190–200 ms after
 10 s, for both builds). Over the whole process the two builds then execute the same instructions (about 3.0 × 10^11
 each, `k2-300-stat.txt`), but the fork's bootstrap overlaps the window more, which put it at 0.91–1.15 of the
-baseline. The 300-node part was rerun with a 10 s warm-up (`k2-300`): pending.
+baseline. The 300-node part was rerun with a 10 s warm-up (`k2-300`, 8 runs per configuration,
+[k2-300.md](perf-results/2026-11-02/k2-300.md)); the 3 s rows stay in `k2.csv`:
+
+| Nodes | Concurrency | Operation | Disjoint | baseline total ms | fork: time | fork: CPU | upstream: time | upstream: CPU | requests/op |
+|---:|---:|---|---|---:|---|---:|---|---:|---|
+| 300 | 1 | lookup | no | 672 | 1.023 [0.991, 1.060] | 0.992 | 0.984 [0.960, 1.004] | 0.980 | 60.3, 60.9 |
+| 300 | 1 | lookup | yes | 702 | 1.033 [1.005, 1.046] | 1.002 | 0.958 [0.944, 0.978] | 0.928 | 71.7, 71.8 |
+| 300 | 1 | putget | no | 793 | 1.020 [0.980, 1.057] | 1.006 | 0.985 [0.957, 0.997] | 0.989 | 84.3, 83.1 |
+| 300 | 1 | putget | yes | 825 | 1.015 [0.989, 1.041] | 0.990 | 0.984 [0.967, 1.007] | 0.940 | 95.7, 96.6 |
+| 300 | 8 | lookup | no | 162 | 0.998 [0.983, 1.012] | 1.006 | 0.965 [0.940, 1.006] | 0.974 | 59.2, 59.8 |
+| 300 | 8 | lookup | yes | 189 | 1.018 [0.997, 1.044] | 1.017 | 0.944 [0.919, 0.957] | 0.946 | 72.0, 72.3 |
+| 300 | 8 | putget | no | 188 | 1.009 [0.971, 1.064] | 1.008 | 0.984 [0.954, 1.019] | 0.982 | 83.5, 82.9 |
+| 300 | 8 | putget | yes | 222 | 1.013 [0.991, 1.043] | 1.013 | 0.956 [0.928, 0.977] | 0.952 | 97.6, 97.0 |
+| 300 | 64 | lookup | no | 161 | 1.014 [1.002, 1.028] | 1.017 | 0.963 [0.936, 1.003] | 0.965 | 60.7, 60.1 |
+| 300 | 64 | lookup | yes | 190 | 1.005 [0.991, 1.021] | 1.004 | 0.926 [0.908, 0.944] | 0.925 | 73.8, 74.2 |
+| 300 | 64 | putget | no | 192 | 0.992 [0.973, 1.036] | 0.993 | 0.965 [0.957, 1.015] | 0.963 | 84.6, 85.1 |
+| 300 | 64 | putget | yes | 219 | 1.004 [0.987, 1.031] | 1.005 | 0.939 [0.914, 0.952] | 0.941 | 99.2, 98.3 |
+
+At 300 nodes the fork is at 0.99–1.03 of the baseline (CPU 0.99–1.02) with the same requests and tables (72–75
+entries); upstream is at 0.93–0.98, KAD-17's cost again (tables of 74–78). No build stalled.
 
 ## 6. Findings of the study
 
@@ -228,7 +247,22 @@ these workloads every node is a server, and the fix costs only learning. The fix
 without identify, a server that only opens streams is not inserted. With identify (which real deployments run),
 advertised protocols confirm it. `kad17fix.diff` puts the same change on upstream, and §5.3 compares against it.
 
-## 7. Reproduce
+## 7. Summary
+
+- **Verification costs nothing measurable.** Against the upstream build that behaves as it does (KAD-10's and
+  KAD-17's fixes as patches), the fork is at 1.00–1.02 in the steady-state KAD-10 grid and 0.98–1.04 across K2's
+  36 configurations (30 to 300 nodes, 1 to 64 operations at a time, lookups and put-then-get), with the same
+  requests per operation, routing tables and CPU time. The code alone (K1) is within ±5% of upstream, 3–9% faster
+  on most query configurations, and 1.05× on the disjoint query engine at 2,000 queries (cache misses, same
+  instructions).
+- **The study found and fixed one overhead of the port** (P-K3, 1.30× → 1.05×), visible only on one CPU family.
+- **KAD-10's fix removes stalls and hangs.** At cold start, upstream's disjoint lookups stall 5–59 times per 6,000
+  for 10 s each (and 4 never finished), so runs take 7–27× as long at 100 nodes; with the fix, none in 24,000 per
+  build. Once tables are full, upstream stalls 0–3 times per 6,000.
+- **KAD-17's fix has a cost in an all-server network**: 6–7% smaller routing tables, 5–7% more requests per disjoint
+  lookup, 1–8% more time at 100–300 nodes; it keeps client-mode peers out of the table.
+
+## 8. Reproduce
 
 ```bash
 source scripts/bench/libp2p-kad/fork/env.sh
@@ -239,5 +273,6 @@ python3 scripts/bench/libp2p-kad/perfx/run_kad.py --plan k1|kad10|kad10-cold|k2 
 python3 scripts/bench/libp2p-kad/perfx/summarize_kad.py PREFIX [--ref upstream-k10k17] [--md OUT.md] [--plot DIR]
 ```
 
-`perf-results/2026-11-02/superseded/` keeps the runs that §6 corrected: the first K1 (three builds), the first
+AWS: one c7i.8xlarge, 2026-11-02 22:24 to 2026-11-03 02:45 UTC, terminated. `perf-results/2026-11-02/superseded/` keeps
+the runs that §6 corrected: the first K1 (three builds), the first
 cold and warm KAD-10 grids (fork before P-K3), the 3-build warm grid after it, and the query sweep of §6.1.
