@@ -1,7 +1,8 @@
 # TiKV: the verified components inside a real TiKV cluster
 
-> Started 2026-11-03 (branch `tikv-perf`, from `main` `3f06a92b`, the merge of `tikv-txn`). **Status: plan; B0
-> builds on Verus's rustc (§3); the fork of B1 is next.** The
+> Started 2026-11-03 (branch `tikv-perf`, from `main` `3f06a92b`, the merge of `tikv-txn`). **Status: B0 builds on Verus's
+> rustc (§3); B1's fork, step core, builds and passes TiKV's txn/MVCC tests but the five the fixes change (§3.2);
+> the scheduler step is next.** The
 > question: do the verified components run inside TiKV, and at what cost? Two components are verified in this
 > repository: TiKV's transaction layer (`src/ports/tikv`: Percolator 2PC, the pessimistic locks, the latches and
 > the scheduler's core; `roadmap.md`) and raft-rs under raftstore (`src/ports/raftrs`; `../raftrs/roadmap.md` §4).
@@ -101,6 +102,29 @@ seams to bridge: `surface::host_types::DynError` in the `Other` variants of thre
 `Other(box_err!(..))`), `stats::Counter` in place of `usize`, `HashMap::new()` on the real fx-hashed map, the stand-in
 `SmallVec<T>`. The commands the seed excluded (atomic store, compare-and-swap, flashback, flush, the two MVCC
 queries, pause) go back into the command hub from TiKV's sources: TiKV's other code builds them.
+
+### 3.2 The fork, step core (2026-11-03)
+
+`scripts/bench/tikv/perf/make_fork.py --step core` writes TiKV v8.5.8 with the port's files merged in (the 39 files of
+`port_seed_tikv.py`'s list for the `tikv` and `txn_types` crates), TiKV's scheduler, task and latch still in place.
+How each file is formed: a three-way merge, base = the seeder's output on TiKV's file (TiKV's side first put in the
+same expanded-thiserror form), ours = the port's file, theirs = TiKV's, all mapped back to TiKV's paths; where the
+port edited, its text; elsewhere TiKV's (the eight commands the seeder excluded, and their dispatch, come back).
+Conflict hunks keep the port's side with the seeder's dropped declarations restored; TiKV's side left out (18 lines,
+`FORK-CONFLICTS.txt`): the three re-exports this step keeps as TiKV's and the original `with_lock` closure the port's
+helpers replace. Then the fork-only edits, all in the script: imports of ghost items guarded by path
+(`ghost_imports.py`), the surface mounted with only `host_types` (`DynError`) compiled, the spec verifier-only, the
+statistics counters back to `usize`, the real concurrency manager given a slot lock for the port's split `with_lock`
+(`fork/concurrency_manager_slot.rs`, trusted as the port's `cm_*` helpers are), `proc-macro2` 1.0.107 and
+`synstructure` 0.13.2 in the lockfile (compile-time crates Verus's macros need).
+
+**Checks.** `cargo check -p tikv-server` passes. TiKV's own unit tests of `storage::txn` and `storage::mvcc` on the
+fork (debug, rustc 1.99.1): **308 passed, 5 failed, 1 ignored**. The five are exactly the five existing tests the
+verified fixes change (`fixes.md`, "Existing tests the fixes change": `test_commit_pessimistic_lock`,
+`test_pessimistic_lock`, `test_lock_with_conflict`, `test_check_txn_status_resolving_primary_pessimistic_lock`,
+`test_check_async_commit_secondary_locks`), each failing on the fixed behaviour (`TxnLockNotFound` for a commit over a
+bare pessimistic lock, `Committed` for an acquire after the transaction's own commit). The fork's decision core
+behaves as TiKV with the fixes.
 
 ## 4. B2: raft-rs in TiKV
 
