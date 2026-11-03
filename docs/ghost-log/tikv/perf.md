@@ -200,6 +200,13 @@ tasks and the parked commands, with its `Finishing` token in the cell, and the g
 That changes the verified code (the pool cell's predicate and the two methods), so it is the user's decision when.
 The benchmarks of §6 do not reach it: their commands' deadlines are far.
 
+**Release build and smoke (2026-11-03).** B1 builds in release (`build_tikv.sh`, the same profile and features as B0
+and B1-core). On one machine (`smoke.sh`: a playground with B1's `tikv-server`, go-ycsb A/B/C/F, sysbench
+`oltp_read_write` and `oltp_update_index` through TiDB) every run completes with no errors, and TiKV logs no FATAL line
+and no panic. The smoke's sysbench throughput is lower than B0's (422 against 530 transactions/s for `oltp_read_write`,
+1,164 against 1,338 for `oltp_update_index`; B1-core 488 and 1,322). Those are single 20 s runs on one machine at
+different times, not a measurement; the cluster run (§6) decides.
+
 ## 4. B2: raft-rs in TiKV
 
 An adapter crate with raft-rs 0.7's API over the port, put in place of TiKV's `[patch.crates-io] raft`. Known
