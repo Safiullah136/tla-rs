@@ -68,6 +68,40 @@ the study alike:
 - `tikv-compat-1.99.patch`, one line: `core::io::BorrowedBuf` gained an element type (`BorrowedBuf<'_, u8>`).
 So B0 is v8.5.8 as built here, not the released binary (which is built with TiKV's nightly and frame pointers).
 
+### 3.1 The design of B1 (decided with the user, 2026-11-03)
+
+B1 runs the port's verified concurrency, not only its decision core. The port's concurrent host (CHost,
+`scheduler.rs` §T2-4c) has two layers: a model of the storage engine (`RwLock<ECell<E>>`: the engine behind one lock,
+each command's effect applied synchronously under it) and the concurrent scheduler `CTxnSchedulerInner` (the task
+slots behind vstd `RwLock`s, the atomic id allocator, the concurrent latches `CLatches`, all `&self`). The second
+layer replaces TiKV's `TxnSchedulerInner`, field for field; the first is TiKV's real engine (RocksDB under
+raftstore). So B1 is:
+- **the port's**: `CTxnSchedulerInner` (`gen_id`, `schedule_command`, `execute` / `next_ready`, `fail_fast_or_check_
+  deadline`, `release_latches`, `try_to_wake_up`, `acquire_lock_on_wakeup`, `on_read_finished`, `on_write_finished`,
+  `finish_with_err`, `check_task_deadline_exceeded`), `clatch.rs`, the commands and actions, MVCC, `txn_types`;
+- **TiKV's (the host's glue)**: `TxnScheduler`'s asynchronous steps (`run_cmd`, getting the snapshot, `process`,
+  `process_write`'s write through `Engine::async_write` and raftstore, the callbacks), the thread pool, the engine.
+- **The joints.** The port models the worker pool as a queue (`execute` enqueues, `next_ready` dequeues; CHost's
+  workers poll it): the glue pairs each `execute` with one future spawned on TiKV's pool that takes `next_ready` and
+  runs it. The ghost tokens (`Tracked<CmdTok>`, erased to nothing) are passed along as dummies. CHost's engine lock
+  becomes a host contract: a command's write batch is atomic and the effects take hold in the engine's order (RocksDB
+  write batches, raftstore's apply order), each snapshot a prefix of it.
+- **To watch**: the slot locks are vstd's `RwLock` (TiKV: `parking_lot::Mutex`); if they cost anything under
+  contention, that is a cost of the verified code and is measured as such.
+
+The shims (survey of 2026-11-03, all of `src/ports/tikv/shims/`): the verbatim ones (codec, farmhash, fxhash,
+`tikv_util`'s codec, keybuilder, deadline, lru) and the hand-written ones with the real API (bitflags, byteorder,
+error_code, log_wrappers, slog, crossbeam, parking_lot, the logging macros, which the fork maps back to TiKV's, so
+B1 logs what B0 logs) map to the real crates. kvproto's stand-in structs map to the real ones (the ported code calls
+the generated accessors). The port-only helpers stay as a fork-local module: `concurrency_manager`'s `cm_*` (the real
+`with_lock` closure split into lock / unlock calls, `external_body` in the port; they need the crate's private
+`lock_store`, so they are added to the real crate as a small trusted extension), `tikv_util`'s
+`saturating_elapsed_nanos` / `saturating_nanos_since`, `engine_traits::NoMetrics`, raftstore's `insert_entry`. Type
+seams to bridge: `surface::host_types::DynError` in the `Other` variants of three error enums (TiKV's code builds
+`Other(box_err!(..))`), `stats::Counter` in place of `usize`, `HashMap::new()` on the real fx-hashed map, the stand-in
+`SmallVec<T>`. The commands the seed excluded (atomic store, compare-and-swap, flashback, flush, the two MVCC
+queries, pause) go back into the command hub from TiKV's sources: TiKV's other code builds them.
+
 ## 4. B2: raft-rs in TiKV
 
 An adapter crate with raft-rs 0.7's API over the port, put in place of TiKV's `[patch.crates-io] raft`. Known
