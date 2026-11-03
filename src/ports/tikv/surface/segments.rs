@@ -18,7 +18,7 @@ use crate::ports::tikv::surface::codec::{kid, kof, is_encoded, lock_of, axiom_ki
 use vstd::iset::ISet;
 use crate::ports::tikv::surface::views::{MvccView, lock_at, write_at, has_version, view_ok, TTL_BOUND, key_same};
 use crate::ports::tikv::surface::couple::{held, commit_outcome, mine, lock_floor, is_data_lock, installs, rolls_back, couple, store_facts, fresh_at,
-    fresh_start, apply_modify, view_after, untouched, lemma_untouched, commit_chain, commit_bytes, commit_ev, commit_action, lemma_marked_of_fresh,
+    fresh_start, apply_modify, view_after, untouched, lemma_untouched, commit_chain, commit_bytes, commit_ev, commit_action, lemma_marked_of_fresh, fresh_installed, commit_marked,
     commit_label, commit_view, lemma_commit_batch_view, lemma_commit_keeps_untouched, lemma_commit_cert, prewrite_ev,
     prewrite_label, prewrite_view, lock_record_ok, lemma_prewrite_cert, batch_held, lemma_commit_batch_held};
 use crate::ports::tikv::storage::txn::{prewrite_step, lock_batch, lock_shape, lock_type_of, long_value};
@@ -48,6 +48,8 @@ pub proof fn lemma_couple_lock_write(cfg: TCfg, i: int, v1: MvccView, v2: MvccVi
     requires v1.lock == v2.lock, v1.write == v2.write, couple(cfg, i, v1, s),
     ensures couple(cfg, i, v2, s),
 {
+    crate::ports::tikv::surface::couple::lemma_giveup_keep_writes(cfg, i, v1, s, v2, s); // [PL-2]
+    crate::ports::tikv::surface::couple::lemma_push_keep_writes(cfg, i, v1, s, v2, s); // [PL-2]
     // the terms the Couple reads agree, instantiated from either side
     assert forall|kb: Seq<u8>| #[trigger] lock_at(v2, kb) == lock_at(v1, kb) by {}
     assert forall|kb: Seq<u8>| #[trigger] lock_at(v1, kb) == lock_at(v2, kb) by {}
@@ -82,6 +84,7 @@ pub proof fn lemma_couple_same_proj(cfg: TCfg, i: int, v: MvccView, s1: Proj, s2
         s1.fence == s2.fence, // [T3b-3]
         s1.commits == s2.commits, s1.aborted == s2.aborted, s1.decided == s2.decided, // [T3b-4 step 2]
         s1.pess == s2.pess, s1.cp == s2.cp, // [T4b]
+        s1.gave_up == s2.gave_up, s1.pushed == s2.pushed, // [PL-2]
         // [T3b-4 step 2b] the authority may differ (the status observed): its facts are asked of `s2` directly
         forall|t: int| #[trigger] s2.commit_auth.dom().contains(t) ==> s2.commits.dom().contains(t) && s2.commit_auth[t] == s2.commits[t],
         forall|t: int| #[trigger] s2.decided.dom().contains(t) ==> s2.commit_auth.dom().contains(t) && s2.commit_auth[t] == s2.decided[t],
@@ -303,9 +306,11 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> fresh_at(replay(log), kid(#[trigger] keys[j2].0@), cts.0 as int),
         start_ts.0 < cts.0,
         decided_commit(replay(log), start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b] a decided transaction: decided and committed at `cts`
+        !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract: no commit of a given-up transaction
         0 <= j <= keys.len(),
     ensures
         replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).gave_up == replay(log).gave_up, // [PL-2]
         log_inv(cfg, i, commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)),
         fully_closed(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)),
         couple(cfg, i, view_after(v, states[j].modifies@), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
@@ -313,6 +318,86 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         store_facts(cfg, i, replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
         forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some ==>
             fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), kid(#[trigger] keys[j2].0@), cts.0 as int),
+        forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
+        // the keys outside the command keep their freshness facts
+        forall|k2: int, c2: int| outside(keys, k2) && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, c2),
+        forall|k2: int, t2: int| outside(keys, k2) && #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, t2),
+        // and every key keeps its freshness at any other commit timestamp
+        forall|k2: int, c2: int| c2 != cts.0 as int && #[trigger] fresh_at(replay(log), k2, c2) ==>
+            fresh_at(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, c2),
+        // [T2-3d] and for any start timestamp other than the commit timestamp
+        forall|k2: int, t2: int| t2 != cts.0 as int && #[trigger] fresh_start(replay(log), k2, t2) ==>
+            fresh_start(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), k2, t2),
+        // the evidence fields are untouched (the composition reads them); the primary's commit installs the status
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commit_auth == replay(log).commit_auth,
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).fence == replay(log).fence, // [T3b-3]
+        crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))), // [T3b-4 step 2b-3]
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).aborted == replay(log).aborted,
+        // [T4c-H3i] a record appears for `start_ts` alone (the transaction frame)
+        forall|p: (int, int)| p.0 != start_ts.0 as int && #[trigger] replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).installed.dom().contains(p)
+            ==> replay(log).installed.dom().contains(p),
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).abort_auth == replay(log).abort_auth,
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2] the frame on the decisions
+        forall|t2: int| t2 != start_ts.0 as int ==>
+            (#[trigger] replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits.dom().contains(t2)
+                == replay(log).commits.dom().contains(t2)),
+        (exists|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
+            replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits.dom().contains(start_ts.0 as int)
+            && replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits[start_ts.0 as int] == cts.0 as int,
+        !(exists|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[start_ts.0 as int].primary) ==>
+            replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).commits == replay(log).commits,
+{
+    // [PL-9] the classic freshness gives what the general fold needs (`lemma_marked_of_fresh`), and the fold keeps the
+    // rollbacks and the fences, so the freshness of the keys still ahead
+    let c = cts.0 as int;
+    assert forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some implies commit_key_ok(replay(log), v, #[trigger] keys[j2].0@, c) by {
+        assert(is_encoded(keys[j2].0@) && mine(cfg, i, kid(keys[j2].0@)));
+        lemma_marked_of_fresh(cfg, i, v, replay(log), keys[j2].0@, c);
+    }
+    lemma_commit_segments_m(cfg, i, log, v, keys, start_ts, cts, states, outs, j);
+    let l = commit_log(cfg, log, keys, start_ts.0 as int, c, outs, j);
+    assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(replay(l), kid(#[trigger] keys[j2].0@), c) by {
+        assert(fresh_at(replay(log), kid(keys[j2].0@), c));
+        assert(fresh_installed(replay(l), kid(keys[j2].0@), c));
+    }
+}
+
+/// [PL-9] What a commit's fold needs of a key it writes: no installed record at the commit timestamp, and a rollback there,
+/// if any, marked on the lock (TiKV's overlapped rollback: the record carries it as its flag); a stale pessimistic lock
+/// writes no record and needs neither mark.
+pub open spec fn commit_key_ok(s: Proj, v: MvccView, kb: Seq<u8>, cts: int) -> bool {
+    &&& fresh_installed(s, kid(kb), cts)
+    &&& ((lock_at(v, kb) is Some && crate::ports::tikv::surface::couple::is_pess_lock(lock_at(v, kb).unwrap())) || commit_marked(v, kb, cts))
+}
+
+pub proof fn lemma_commit_segments_m(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView, keys: Seq<Key>, start_ts: TimeStamp, cts: TimeStamp,
+    states: Seq<MvccTxn>, outs: Seq<Option<ReleasedLock>>, j: int)
+    requires
+        log_inv(cfg, i, log), fully_closed(log),
+        view_ok(v), couple(cfg, i, v, replay(log)), store_facts(cfg, i, replay(log)),
+        commit_chain(v, keys, start_ts, cts, states, outs),
+        keys_hosted(cfg, i, keys, start_ts.0 as int), tx_known(cfg, start_ts.0 as int),
+        // [T2-4e] the keys the chain commits are fresh for the commit timestamp (a key already committed — the
+        // duplicate's `None` — gets no segment and needs no freshness); [PL-9] fresh as a commit needs it: no installed
+        // record there, a rollback there marked on the lock (`commit_key_ok`)
+        forall|j2: int| 0 <= j2 < keys.len() && outs[j2] is Some ==> commit_key_ok(replay(log), v, #[trigger] keys[j2].0@, cts.0 as int),
+        start_ts.0 < cts.0,
+        decided_commit(replay(log), start_ts.0 as int, cts.0 as int), // [T3b-4 step 2b] a decided transaction: decided and committed at `cts`
+        !replay(log).gave_up.contains(start_ts.0 as int), // [PL-2] the client contract: no commit of a given-up transaction
+        0 <= j <= keys.len(),
+    ensures
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).decided == replay(log).decided, // [T3b-4 step 2]
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).gave_up == replay(log).gave_up, // [PL-2]
+        log_inv(cfg, i, commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)),
+        fully_closed(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)),
+        couple(cfg, i, view_after(v, states[j].modifies@), replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
+        view_ok(view_after(v, states[j].modifies@)),
+        store_facts(cfg, i, replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j))),
+        forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some ==>
+            fresh_installed(replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)), kid(#[trigger] keys[j2].0@), cts.0 as int),
+        replay(commit_log(cfg, log, keys, start_ts.0 as int, cts.0 as int, outs, j)).rollback == replay(log).rollback, // [PL-9]
         forall|j2: int| j <= j2 < keys.len() ==> untouched(states[j].modifies@, #[trigger] keys[j2].0@),
         // the keys outside the command keep their freshness facts
         forall|k2: int, c2: int| outside(keys, k2) && #[trigger] fresh_at(replay(log), k2, c2) ==>
@@ -354,7 +439,7 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
         assert(crate::ports::tikv::surface::couple::mins_shrink(replay(log), replay(log))); // [T3b-4 step 2b-3]
         assert forall|j2: int| 0 <= j2 < keys.len() implies untouched(states[0].modifies@, #[trigger] keys[j2].0@) by {}
     } else {
-        lemma_commit_segments(cfg, i, log, v, keys, start_ts, cts, states, outs, j - 1);
+        lemma_commit_segments_m(cfg, i, log, v, keys, start_ts, cts, states, outs, j - 1);
         let l = commit_log(cfg, log, keys, t, c, outs, j - 1);
         let s = replay(l);
         let old = states[j - 1].modifies@;
@@ -391,11 +476,12 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                     assert(s_.decided == s.decided && s_.commits == s.commits && s_.installed == s.installed && s_.mins == s.mins.remove(k));
                     assert(crate::ports::tikv::surface::couple::mins_shrink(s, s_));
                     crate::ports::tikv::surface::couple::lemma_mins_shrink_trans(replay(log), s, s_);
-                    assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
+                    assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_installed(s_, kid(#[trigger] keys[j2].0@), c) by {
                         assert(keys[j2].0@ != kb);
                         lemma_kid_distinct(keys[j2].0@, kb);
-                        assert(fresh_at(s, kid(keys[j2].0@), c));
+                        assert(fresh_installed(s, kid(keys[j2].0@), c));
                     }
+                    assert(s_.rollback == s.rollback); // [PL-9]
                     assert forall|j2: int| j <= j2 < keys.len() implies untouched(new, #[trigger] keys[j2].0@) by {
                         assert(keys[j2].0@ != kb);
                         crate::ports::tikv::surface::couple::lemma_unlock_keeps_untouched(states[j - 1], states[j], kb, keys[j2].0@);
@@ -416,8 +502,14 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                     assert forall|j2: int| 0 <= j2 < j && outs[j2] is Some && outs[j2].unwrap().commit_ts.0 != 0 && kid((#[trigger] keys[j2]).0@) == cfg.c[t].primary implies j2 < j - 1 by {}
                 } else {
                     let b = commit_bytes(old, new);
-                    assert(fresh_at(s, k, c));
-                    lemma_marked_of_fresh(cfg, i, vj, s, kb, c); // [T3b-5 step 3b]
+                    // [PL-9] the key as the commit needs it: no installed record at `c` (carried), a rollback at `c` marked
+                    // on the lock (read at the snapshot's view: the key is untouched so far)
+                    assert(fresh_installed(s, k, c));
+                    assert(commit_key_ok(replay(log), v, kb, c));
+                    assert(lock_at(v, kb) == Some(lock) && !crate::ports::tikv::surface::couple::is_pess_lock(lock));
+                    assert(commit_marked(v, kb, c));
+                    assert(rolls_back(vj, kb, c) == rolls_back(v, kb, c));
+                    assert(commit_marked(vj, kb, c));
                     assert(decided_commit(s, t, c)); // [T3b-4 step 2b] the frame at the previous key (`decided` kept; `commits[t]` at `c` once committed)
                     assert(kof(k) == kb);
                     assert(lock_at(vj, kof(k)) == Some(lock));
@@ -441,11 +533,12 @@ pub proof fn lemma_commit_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVi
                         if k == cfg.c[t].primary { assert(crate::protocol::TiKV::ghost_log::primary_home(cfg, t) == i); assert(!s.installed.dom().contains((t, k))); }
                     }
                     lemma_commit_keeps_facts(cfg, i, s, k, t, c);
-                    assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_at(s_, kid(#[trigger] keys[j2].0@), c) by {
+                    assert forall|j2: int| j <= j2 < keys.len() && outs[j2] is Some implies fresh_installed(s_, kid(#[trigger] keys[j2].0@), c) by {
                         assert(keys[j2].0@ != kb);
                         lemma_kid_distinct(keys[j2].0@, kb);
-                        assert(fresh_at(s, kid(keys[j2].0@), c));
+                        assert(fresh_installed(s, kid(keys[j2].0@), c));
                     }
+                    assert(s_.rollback == s.rollback); // [PL-9]
                     assert forall|j2: int| j <= j2 < keys.len() implies untouched(new, #[trigger] keys[j2].0@) by {
                         assert(keys[j2].0@ != kb);
                         lemma_commit_keeps_untouched(old, new, kb, c, keys[j2].0@);
@@ -643,13 +736,12 @@ pub proof fn lemma_pr_chain_held(v: MvccView, keys: Seq<Key>, start_ts: TimeStam
 
 /// [T4c-H3f] The acquire's premises on a request (`acq_ready`'s, as the fold reads them): a pessimistic transaction's
 /// request on keys it may lock, hosted here, encoded and distinct; a TSO start, a bounded TTL, the request's primary the
-/// transaction's, the feature switch off; [T4c-H3l] the request's minimum at most the transaction's floor; and P-1 at
-/// each key, at the history `log`.
+/// transaction's, the feature switch off; [T4c-H3l] the request's minimum at most the transaction's floor. [PL-2] P-1 (the
+/// transaction pending at the store) is withdrawn: the static part is all, and `log` is read no more.
 pub open spec fn acq_premises(cfg: TCfg, i: int, log: Seq<Entry>, keys: Seq<(Key, bool, bool)>, start_ts: TimeStamp,
     primary: Seq<u8>, ttl: u64, fut: TimeStamp, min_commit_ts: TimeStamp) -> bool
 {
-    &&& acq_static(cfg, i, keys, start_ts, primary, ttl, fut, min_commit_ts)
-    &&& acq_pending_keys(cfg, log, keys, start_ts.0 as int)
+    acq_static(cfg, i, keys, start_ts, primary, ttl, fut, min_commit_ts)
 }
 
 /// [T4c-H3j] The acquire's premises that read no history (the request's shape and the client contract).
@@ -666,11 +758,6 @@ pub open spec fn acq_static(cfg: TCfg, i: int, keys: Seq<(Key, bool, bool)>, sta
     &&& forall|j: int| 0 <= j < keys.len() ==> is_encoded((#[trigger] keys[j]).0.0@) && mine(cfg, i, kid(keys[j].0.0@))
         && cfg.c[t].lockable.contains(kid(keys[j].0.0@)) && !keys[j].2
     &&& forall|j: int, j2: int| 0 <= j < j2 < keys.len() ==> (#[trigger] keys[j]).0.0@ != (#[trigger] keys[j2]).0.0@
-}
-
-/// [T4c-H3j] P-1 at each key, at the history `log`.
-pub open spec fn acq_pending_keys(cfg: TCfg, log: Seq<Entry>, keys: Seq<(Key, bool, bool)>, t: int) -> bool {
-    forall|j: int| 0 <= j < keys.len() ==> crate::ports::tikv::surface::couple::acquire_pending(cfg, replay(log), t, kid((#[trigger] keys[j]).0.0@))
 }
 
 /// [T4c-H3j] An acquire's chain reads each key alone: the same at a view agreeing on the keys.
@@ -801,9 +888,6 @@ pub proof fn lemma_acq_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
             assert(new.drop_last() == old);
             crate::ports::tikv::surface::couple::lemma_acquire_facts_same(v, vj, kb, start_ts, fut, allow, pl.for_update_ts);
             assert(kof(k) == kb);
-            // P-1 at the running history: the earlier acquires wrote no record, no status
-            assert(crate::ports::tikv::surface::couple::acquire_pending(cfg, replay(log), t, k));
-            assert(crate::ports::tikv::surface::couple::acquire_pending(cfg, s, t, k));
             // the request's primary names the key when the key is the transaction's primary
             assert(k == cfg.c[t].primary ==> crate::ports::tikv::surface::codec::enc_key(pl.primary@) == kb) by {
                 crate::ports::tikv::surface::codec::axiom_enc_dec(primary);
@@ -1273,6 +1357,7 @@ pub proof fn lemma_prewrite_segments(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).abort_auth == replay(log).abort_auth, // [T2-4g]
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).commits == replay(log).commits,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).aborted == replay(log).aborted,
+        replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).gave_up == replay(log).gave_up, // [PL-2]
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).pushed == replay(log).pushed,
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).mins == replay(log).mins, // [T3b-2] a classic prewrite records no minimum
         replay(prewrite_log(cfg, log, v, ms, start_ts, outs, j)).decided == replay(log).decided, // [T3b-4 step 2b] the frame on the decisions
@@ -2200,6 +2285,7 @@ pub open spec fn async_chain_inv(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView
         &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
         &&& replay(l2).decided == replay(log).decided // [T3b-4 step 2]
         &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
+        &&& replay(l2).gave_up == replay(log).gave_up // [PL-2]
         &&& replay(l2).reads == replay(log).reads
         &&& forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
             && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2])
@@ -2298,7 +2384,7 @@ proof fn lemma_async_step_cross(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
     assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
     assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
     assert(replay(l2).decided == replay(log).decided);
-    assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+    assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads); assert(replay(l2).gave_up == replay(log).gave_up); // [PL-2]
     assert(forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
         && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]));
     assert(async_framed(log, l2, ms, fb, j));
@@ -2350,7 +2436,7 @@ proof fn lemma_async_step_async(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccView,
     assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
     assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
     assert(replay(l2).decided == replay(log).decided);
-    assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+    assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads); assert(replay(l2).gave_up == replay(log).gave_up); // [PL-2]
     assert(forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
         && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]));
     assert(async_framed(log, l2, ms, fb, j));
@@ -2401,6 +2487,7 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
         &&& replay(l2).decided == replay(log).decided // [T3b-4 step 2]
         &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
+        &&& replay(l2).gave_up == replay(log).gave_up // [PL-2]
         &&& replay(l2).reads == replay(log).reads
         &&& forall|t2: int| t2 != t ==> (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
             && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2])
@@ -2510,7 +2597,7 @@ proof fn lemma_async_step_async_core(cfg: TCfg, i: int, log: Seq<Entry>, v: Mvcc
         assert(store_facts(cfg, i, replay(l2)));
         assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
         assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
-        assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+        assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads); assert(replay(l2).gave_up == replay(log).gave_up); // [PL-2]
         // [T3b-4 step 2b] the floor frame spelled out (the projection grew: the single query became brittle)
         assert forall|t2: int| t2 != t implies (#[trigger] s_.pushed.dom().contains(t2) == s.pushed.dom().contains(t2))
             && (s.pushed.dom().contains(t2) ==> s_.pushed[t2] == s.pushed[t2]) by {
@@ -2637,7 +2724,7 @@ proof fn lemma_async_step_classic(cfg: TCfg, i: int, log: Seq<Entry>, v: MvccVie
         assert(store_facts(cfg, i, replay(l2)));
         assert(replay(l2).installed == replay(log).installed && replay(l2).rollback == replay(log).rollback && replay(l2).fence == replay(log).fence);
         assert(replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth);
-        assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads);
+        assert(replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted && replay(l2).reads == replay(log).reads); assert(replay(l2).gave_up == replay(log).gave_up); // [PL-2]
         assert(replay(l2).decided == replay(log).decided);
         assert forall|t2: int| t2 != t implies (#[trigger] replay(l2).pushed.dom().contains(t2) == replay(log).pushed.dom().contains(t2))
             && (replay(log).pushed.dom().contains(t2) ==> replay(l2).pushed[t2] == replay(log).pushed[t2]) by {
@@ -2792,6 +2879,7 @@ proof fn lemma_prewrite_segments_async_base(cfg: TCfg, i: int, log: Seq<Entry>, 
         &&& replay(l2).commit_auth == replay(log).commit_auth && replay(l2).abort_auth == replay(log).abort_auth
         &&& replay(l2).decided == replay(log).decided // [T3b-4 step 2]
         &&& replay(l2).commits == replay(log).commits && replay(l2).aborted == replay(log).aborted
+        &&& replay(l2).gave_up == replay(log).gave_up // [PL-2]
         &&& replay(l2).reads == replay(log).reads
         &&& replay(l2).pushed == replay(log).pushed
         &&& replay(l2).mins == replay(log).mins

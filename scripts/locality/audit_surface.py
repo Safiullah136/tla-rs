@@ -114,7 +114,7 @@ CASES = {
                            'lib::ports::tikv::surface::couple::lemma_store_facts',
                            # [T3b-5] the commit's freshness is read off the view and the lock order (the global freshness
                            # lemmas over the TSO tickets' uniqueness are gone); the abort side needs none (step 3c-i)
-                           'lib::ports::tikv::surface::ready::lemma_commit_fresh_from_view',
+                           'lib::ports::tikv::surface::ready::lemma_commit_marked_from_view',
                            'lib::ports::tikv::surface::segments::lemma_commit_segments', 'lib::ports::tikv::surface::segments::lemma_prewrite_segments',
                            'lib::ports::tikv::surface::segments::lemma_commit_chain_stable', 'lib::ports::tikv::surface::segments::lemma_prewrite_chain_stable',
                            'lib::ports::tikv::surface::segments::lemma_commit_chain_untouched', 'lib::ports::tikv::surface::segments::lemma_prewrite_chain_untouched',

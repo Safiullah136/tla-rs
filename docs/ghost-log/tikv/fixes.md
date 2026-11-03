@@ -98,6 +98,12 @@ acquire's own check (`no_own_commit` in `acquire_facts`, from which `lemma_acqui
   - Protect the missing-lock rollback that `BatchRollback` writes. This is TiKV's performance choice ("the rollback
     record needn't be protected").
   - Move "not aborted" from the Couple into the commit request's evidence. This restructures the coupling.
+- **Taken at PL-2 (2026-11-02, not a fix: TiKV is unchanged).** The second way: P-1 is withdrawn. The store records a
+  transaction its client gave up (the rollback that finds the primary's lock missing), the Couple says an aborted
+  transaction's lock on its primary is a given-up one's (`giveup_lock`, with `giveup_plain`, `giveup_gone`,
+  `push_held`), and the commit reads `!aborted` from that and the client contract TiKV states for `BatchRollback`: no
+  commit after the client's own rollback (`cmd_not_given_up`; category 2). `prim_lock_live` left `store_facts`
+  (pessimistic.md §5.9; coupling.md §4.39).
 
   Neither is done here.
 - **What the fix still removes.** With (b), the harm the witness shows (a success reply with nothing committed) is

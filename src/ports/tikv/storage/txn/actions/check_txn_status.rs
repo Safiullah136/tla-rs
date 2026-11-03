@@ -740,6 +740,13 @@ pub fn rollback_lock(
         }
         assert(txn2.modifies@.len() == j + 1);
         assert(is_unlock(ms.last(), kb));
+        // [PL-2] at a free slot the record is protected iff the lock names the key as its primary (`make_rollback`'s flag)
+        assert(!has_version(v, kb, t) ==> (protected_write(write_of(txn2.modifies@.last()->Put_2@).unwrap()) <==> own_protected(v, kb))) by {
+            match rec0 {
+                TxnCommitRecord::None { overlapped_write: o } => { assert(o == ow); },
+                _ => {},
+            }
+        }
         if txn3 == txn2 {
             assert(ms.take(n) =~= ms0);
             assert(ms[j] == txn2.modifies@[j]);

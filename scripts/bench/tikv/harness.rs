@@ -62,6 +62,17 @@ mod mem_engine {
         pub lock: Cf,
         pub write: Cf,
         pub default: Cf,
+        /// [PL-8] the peer's in-memory pessimistic-lock table at the snapshot: key -> the lock's record (also in `lock`,
+        /// the effective column; a direct CF_LOCK read skips these keys)
+        pub mem: Cf,
+        pub mem_g: Ghost<Set<Seq<u8>>>,
+    }
+
+    /// [PL-8] the snapshot's extension: the peer's `txn_ext`, its table built from the snapshot's
+    pub struct MemSnapExt { pub txn_ext: Option<std::sync::Arc<crate::ports::tikv::shims::raftstore::store::TxnExt>> }
+    impl crate::ports::tikv::storage::kv::SnapshotExt for MemSnapExt {
+        #[verifier::external_body]
+        fn get_txn_ext(&self) -> Option<&std::sync::Arc<crate::ports::tikv::shims::raftstore::store::TxnExt>> { self.txn_ext.as_ref() }
     }
 
     /// A materialised column family walked by position (`pos == entries.len()` is invalid). [1PC-4c] With `prefix`
@@ -136,31 +147,49 @@ mod mem_engine {
         fn cf(&self, cf: CfName) -> &Cf {
             if cf == CF_LOCK { &self.lock } else if cf == CF_WRITE { &self.write } else { &self.default }
         }
+        /// [PL-8] a direct read: CF_LOCK without the table's keys
+        #[verifier::external_body]
+        fn raw(&self, cf: CfName, k: &Vec<u8>) -> Option<Vec<u8>> {
+            if cf == CF_LOCK && self.mem.contains_key(k) { None } else { self.cf(cf).get(k).cloned() }
+        }
     }
 
     impl Snapshot for MemSnap {
         type Iter = MemIter;
-        type Ext<'a> = DummySnapshotExt;
+        type Ext<'a> = MemSnapExt;
 
         open spec fn mvcc_view(&self) -> MvccView {
             MvccView { lock: cf_view(self.lock), write: cf_view(self.write), default: cf_view(self.default) }
         }
+        /// [PL-8] the table's keys
+        open spec fn mem_keys(&self) -> Set<Seq<u8>> { self.mem_g@ }
 
         #[verifier::external_body]
         fn get(&self, key: &Key) -> KvResult<Option<Value>> { Ok(self.default.get(&key.0).cloned()) }
         #[verifier::external_body]
-        fn get_cf(&self, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.cf(cf).get(&key.0).cloned()) }
+        fn get_cf(&self, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.raw(cf, &key.0)) }
         #[verifier::external_body]
-        fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.cf(cf).get(&key.0).cloned()) }
+        fn get_cf_opt(&self, opts: ReadOptions, cf: CfName, key: &Key) -> KvResult<Option<Value>> { Ok(self.raw(cf, &key.0)) }
         #[verifier::external_body]
         fn iter(&self, cf: CfName, iter_opt: IterOptions) -> KvResult<MemIter> {
-            let entries: Vec<(Vec<u8>, Vec<u8>)> = self.cf(cf).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let entries: Vec<(Vec<u8>, Vec<u8>)> = self.cf(cf).iter().filter(|(k, _)| !(cf == CF_LOCK && self.mem.contains_key(*k))).map(|(k, v)| (k.clone(), v.clone())).collect(); // [PL-8] a direct read
             let pos = entries.len();
             let prefix = iter_opt.prefix_same_as_start && iter_opt.seek_mode == crate::ports::tikv::shims::engine_traits::SeekMode::Prefix;
             Ok(MemIter { entries, pos, prefix })
         }
         #[verifier::external_body]
-        fn ext(&self) -> DummySnapshotExt { DummySnapshotExt }
+        fn ext(&self) -> MemSnapExt {
+            use crate::ports::tikv::shims::raftstore::store::{TxnExt, PeerPessimisticLocks, RwLock};
+            let mut locks = PeerPessimisticLocks::default();
+            for (k, v) in self.mem.iter() {
+                if let Ok(l) = crate::ports::tikv::txn_types::Lock::parse(v) {
+                    locks.insert_entry(Key::from_encoded(k.clone()), crate::ports::tikv::txn_types::PessimisticLock {
+                        primary: l.primary.clone().into_boxed_slice(), start_ts: l.ts, ttl: l.ttl, for_update_ts: l.for_update_ts,
+                        min_commit_ts: l.min_commit_ts, last_change: l.last_change.clone(), is_locked_with_conflict: l.is_locked_with_conflict });
+                }
+            }
+            MemSnapExt { txn_ext: Some(std::sync::Arc::new(TxnExt { pessimistic_locks: RwLock::new(locks) })) }
+        }
     }
 
     /// The store: the applied state, and the run (history, environment log, schedule) as ghost state.
@@ -177,6 +206,13 @@ mod mem_engine {
         pub trace: Vec<String>,
         /// [T2] the authority of the token map (the test double holds it beside the applied state; a new one per epoch)
         pub auth: Tracked<GhostIMapAuth<u64, HashSlice>>,
+        /// [PL-8] the peer's in-memory pessimistic-lock table (key -> record; the record also in `lock`, the effective
+        /// column), whether it takes writes, and how many keys it holds at most
+        pub mem: Cf,
+        pub mem_on: bool,
+        pub mem_cap: usize,
+        /// [PL-7] the next proposals to refuse, in order: each refused once, after its `Proposed` event when the flag is set
+        pub refuse: Vec<bool>,
     }
 
     impl MemEngine {
@@ -187,10 +223,10 @@ mod mem_engine {
         pub fn new_store(sid: u64) -> Self {
             MemEngine { lock: BTreeMap::new(), write: BTreeMap::new(), default: BTreeMap::new(),
                 cfg: Ghost::assume_new(), log: Ghost::assume_new(), env: Ghost::assume_new(), others: Ghost::assume_new(), sid, sched: Ghost::assume_new(), trace: Vec::new(),
-                auth: Tracked::assume_new() }
+                auth: Tracked::assume_new(), refuse: Vec::new(), mem: BTreeMap::new(), mem_on: false, mem_cap: 0 }
         }
         #[verifier::external_body]
-        pub fn snap(&self) -> MemSnap { MemSnap { lock: self.lock.clone(), write: self.write.clone(), default: self.default.clone() } }
+        pub fn snap(&self) -> MemSnap { MemSnap { lock: self.lock.clone(), write: self.write.clone(), default: self.default.clone(), mem: self.mem.clone(), mem_g: Ghost::assume_new() } }
         #[verifier::external_body]
         pub fn note(&mut self, s: String) { self.trace.push(s); }
         #[verifier::external_body]
@@ -222,6 +258,48 @@ mod mem_engine {
         fn fresh_tokens(&mut self) -> Tracked<Toks> { self.note("fresh_tokens".to_string()); self.auth = Tracked::assume_new(); Tracked::assume_new() }
         #[verifier::external_body]
         fn agree(&self, toks: Tracked<&Toks>) {}
+        /// [PL-8c] the table's keys (the double keeps no ghost of them: its contract is assumed)
+        uninterp spec fn mem_seq(&self) -> Seq<Seq<u8>>;
+        #[verifier::external_body]
+        proof fn table_facts(&self) {}
+        #[verifier::external_body]
+        fn lose_mem_locks(&mut self, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>) {
+            let lost: Vec<String> = self.mem.keys().map(|k| hex(k)).collect();
+            for k in self.mem.keys() { self.lock.remove(k); }
+            self.mem.clear();
+            self.note(format!("in-memory table lost [{}]", lost.join(", ")));
+            self.log = log2; self.sched = sched2;
+        }
+        #[verifier::external_body]
+        fn try_write_in_memory(&mut self, batch: &WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, toks: Tracked<&mut Toks>) -> bool {
+            if !self.mem_on || batch.modifies.iter().any(|m| !matches!(m, Modify::PessimisticLock(..))) { return false; }
+            let fresh = batch.modifies.iter().filter(|m| match m { Modify::PessimisticLock(k, _) => !self.mem.contains_key(&k.0), _ => false }).count();
+            if self.mem.len() + fresh > self.mem_cap {
+                self.note(format!("in-memory table full ({} + {} > {}): through Raft", self.mem.len(), fresh, self.mem_cap));
+                return false;
+            }
+            let mut lines = Vec::new();
+            for m in batch.modifies.iter() {
+                if let Modify::PessimisticLock(k, lock) = m {
+                    let v = lock.clone().into_lock().to_bytes();
+                    lines.push(format!("table {}", hex(&k.0)));
+                    self.mem.insert(k.0.clone(), v.clone());
+                    self.lock.insert(k.0.clone(), v);
+                }
+            }
+            self.note(format!("write in memory [{}]", lines.join("; ")));
+            self.log = log2; self.sched = sched2;
+            true
+        }
+        #[verifier::external_body]
+        fn proposal_refused(&mut self) -> Option<(crate::ports::tikv::storage::kv::Error, bool)> {
+            if self.refuse.is_empty() { return None; }
+            let proposed = self.refuse.remove(0);
+            self.note(format!("proposal refused (not leader){}", if proposed { " after its proposal" } else { "" }));
+            let mut header = crate::ports::tikv::shims::kvproto::errorpb::Error::default();
+            header.set_not_leader(crate::ports::tikv::shims::kvproto::errorpb::NotLeader { region_id: 1 });
+            Some((crate::ports::tikv::storage::kv::Error::from(crate::ports::tikv::storage::kv::ErrorInner::Request(header)), proposed))
+        }
         #[verifier::external_body]
         fn write_held(&mut self, batch: WriteData, log2: Ghost<Seq<Entry>>, sched2: Ghost<Seq<int>>, toks: Tracked<&mut Toks>) -> Ghost<Receipt> {
             let r = self.write(batch, log2, sched2);
@@ -247,10 +325,12 @@ mod mem_engine {
             let mut lines = Vec::new();
             for m in batch.modifies.into_iter() {
                 match m {
-                    Modify::Put(cf, k, v) => { lines.push(format!("put {} {} => {}", cf, hex(&k.0), hex(&v))); self.cf_mut(cf).insert(k.0, v); },
-                    Modify::Delete(cf, k) => { lines.push(format!("del {} {}", cf, hex(&k.0))); self.cf_mut(cf).remove(&k.0); },
+                    // [PL-8] a write to CF_LOCK through Raft drops the key's table entry (the host contract; TiKV drops it for
+                    // `Put` / `Delete` alone, findings.md T-5)
+                    Modify::Put(cf, k, v) => { lines.push(format!("put {} {} => {}", cf, hex(&k.0), hex(&v))); if cf == CF_LOCK { self.mem.remove(&k.0); } self.cf_mut(cf).insert(k.0, v); },
+                    Modify::Delete(cf, k) => { lines.push(format!("del {} {}", cf, hex(&k.0))); if cf == CF_LOCK { self.mem.remove(&k.0); } self.cf_mut(cf).remove(&k.0); },
                     // [T4b] the engine puts a pessimistic lock's record into CF_LOCK (`tikv_kv`: `lock.into_lock().to_bytes()`)
-                    Modify::PessimisticLock(k, lock) => { let v = lock.into_lock().to_bytes(); lines.push(format!("put lock {} => {}", hex(&k.0), hex(&v))); self.cf_mut(CF_LOCK).insert(k.0, v); },
+                    Modify::PessimisticLock(k, lock) => { let v = lock.into_lock().to_bytes(); lines.push(format!("put lock {} => {}", hex(&k.0), hex(&v))); self.mem.remove(&k.0); self.cf_mut(CF_LOCK).insert(k.0, v); },
                     _ => { lines.push("other".to_string()); },
                 }
             }
@@ -297,6 +377,11 @@ mod scenarios {
     use crate::ports::tikv::storage::txn::commands::{Commit, Prewrite, Cleanup, CheckTxnStatus, Rollback, ResolveLockLite, ResolveLock, WriteCommand, WriteContext, WriteResult, CheckSecondaryLocks};
     use crate::ports::tikv::storage::txn::commands::{AcquirePessimisticLock, PrewritePessimistic, PessimisticRollback}; // [T4c-H4] the pessimistic requests
     use crate::ports::tikv::storage::txn::commands::TxnHeartBeat; // [HB-5]
+    use crate::ports::tikv::storage::txn::commands::AcquirePessimisticLockResumed; // [PL-6c]
+    use crate::ports::tikv::storage::txn::commands::acquire_pessimistic_lock_resumed::ResumedPessimisticLockItem; // [PL-6c]
+    use crate::ports::tikv::storage::types::PessimisticLockParameters; // [PL-6c]
+    use crate::ports::tikv::storage::lock_manager::LockWaitToken; // [PL-6c]
+    use crate::ports::tikv::storage::lock_manager::lock_wait_context::LockWaitContextSharedState; // [PL-6c]
     use crate::ports::tikv::surface::heartbeat::drive_heartbeat; // [HB-5]
     use crate::ports::tikv::shims::kvproto::kvrpcpb::PrewriteRequestPessimisticAction;
     use crate::ports::tikv::txn_types::{Lock, LockType};
@@ -317,6 +402,7 @@ mod scenarios {
         drive_cleanup, drive_check, drive_rollback, drive_resolve_lite, drive_resolve, drive_csl, drive_prewrite_async, drive_read,
         drive_prewrite_1pc};
     use crate::ports::tikv::surface::drivers::{drive_acquire, drive_prewrite_pess, drive_pess_rollback, drive_issue_commit, drive_other_step, drive_prewrite_pess_async}; // [T4c-H4]
+    use crate::ports::tikv::surface::drivers::drive_lose_mem_locks; // [PL-8c]
     use crate::ports::tikv::surface::store::Engine;
     use crate::ports::tikv::txn_types::{Key, Mutation, TimeStamp};
     use vstd::prelude::Ghost;
@@ -478,6 +564,16 @@ mod scenarios {
             min_commit_ts: TimeStamp::new(fut + 1), max_commit_ts: TimeStamp::zero(), secondary_keys: None, try_one_pc: false,
             assertion_level: AssertionLevel::Off, for_update_ts_constraints: Vec::new() }
     }
+    /// [PL-6c] A woken waiter's item: a fair-locking request (`allow_lock_with_conflict`) of one key, as the wait queues
+    /// hand it to `AcquirePessimisticLockResumed::from_lock_wait_entries`.
+    fn resumed_item(primary: &str, k: &str, start_ts: u64, fut: u64, token: u64) -> ResumedPessimisticLockItem {
+        let params = PessimisticLockParameters { pb_ctx: Context::default(), primary: primary.as_bytes().to_vec(),
+            start_ts: TimeStamp::new(start_ts), lock_ttl: 3000, for_update_ts: TimeStamp::new(fut), wait_timeout: None,
+            return_values: false, min_commit_ts: TimeStamp::new(fut + 1), check_existence: false, is_first_lock: false,
+            lock_only_if_exists: false, allow_lock_with_conflict: true };
+        ResumedPessimisticLockItem { key: key(k), should_not_exist: false, params, lock_wait_token: LockWaitToken(Some(token)),
+            req_states: Arc::new(LockWaitContextSharedState::new_dummy(LockWaitToken(Some(token)), key(k))) }
+    }
     fn pess_rollback_cmd(keys: &[&str], start_ts: u64, fut: u64) -> PessimisticRollback {
         PessimisticRollback { ctx: Context::default(), deadline: deadline(), keys: keys.iter().map(|k| key(k)).collect(),
             start_ts: TimeStamp::new(start_ts), for_update_ts: TimeStamp::new(fut), scan_key: None }
@@ -507,6 +603,22 @@ mod scenarios {
         }
     }
     /// [T4c-H4] An acquire outside the drivers (to set a scene for the concurrent host's prewrites).
+    /// [PL-8c] An acquire whose locks go into the engine's in-memory table (the table on, room enough).
+    fn acquire_into_table(e: &mut MemEngine, primary: &str, keys: &[&str], start_ts: u64, fut: u64) {
+        let lm = MockLockManager::new();
+        let mut stats = Statistics::default();
+        let cache = Arc::new(TxnStatusCache::new_for_test());
+        let snap = e.snapshot();
+        let r = <AcquirePessimisticLock as WriteCommand<_, MockLockManager>>::process_write(acquire_cmd(primary, keys, start_ts, fut), snap, ctx(&lm, &mut stats, &cache));
+        match r {
+            Ok(w) => {
+                let took = e.try_write_in_memory(&w.to_be_write, Ghost::assume_new(), Ghost::assume_new(), Tracked::assume_new());
+                e.note(format!("acquire_into_table {:?} @{} fut {}: {}", keys, start_ts, fut, if took { "in the table" } else { "refused" }));
+            },
+            Err(err) => e.note(format!("acquire_into_table {:?} @{} err {}", keys, start_ts, err)),
+        }
+    }
+
     fn acquire_direct(e: &mut MemEngine, primary: &str, keys: &[&str], start_ts: u64, fut: u64) {
         let lm = MockLockManager::new();
         let mut stats = Statistics::default();
@@ -1666,6 +1778,256 @@ mod scenarios {
             }).count();
             h.release_write(cell);
             e.note(format!("AV resolving checks through the concurrent host: {} of {} expired pessimistic primaries unlocked with no record; {} of {} live ones kept", unlocked, n_txn / 2, kept, n_txn / 2));
+        }
+        // AX. [PL-3] whole pessimistic transactions through the concurrent host `CHost`: six transactions acquire their two
+        //     keys, prewrite them and commit them, each phase delivered to three workers (the acquire admitted since PL-3).
+        //     Interleaving-free summary: every key carries its transaction's commit record at the commit timestamp and no
+        //     lock is left.
+        {
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let n_txn = 6usize;
+            let cb_ac = || StorageCallback::PessimisticLock(Box::new(|_r| {}));
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let cb_c = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let names: Vec<(String, String)> = (0..n_txn).map(|i| (format!("px{}", 2 * i), format!("px{}", 2 * i + 1))).collect();
+            let start = |i: usize| 12000 + 10 * i as u64;
+            let mut stats = Statistics::default();
+            for (i, (a, b)) in names.iter().enumerate() {
+                deliver(Command::AcquirePessimisticLock(acquire_cmd(a.as_str(), &[a.as_str(), b.as_str()], start(i), start(i))), cb_ac());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            while host.work_once(&mut stats) {}
+            for (i, (a, b)) in names.iter().enumerate() {
+                deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&[a.as_str(), b.as_str()], start(i), start(i))), cb_pw());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            while host.work_once(&mut stats) {}
+            for (i, (a, b)) in names.iter().enumerate() {
+                deliver(Command::Commit(commit_cmd(&[a.as_str(), b.as_str()], start(i), start(i) + 5)), cb_c());
+            }
+            let workers: Vec<_> = (0..3).map(|_| spawn_worker(host.clone(), 2000)).collect();
+            for w in workers { let _ = w.join(); }
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let committed = (0..2 * n_txn).filter(|i| {
+                let k = format!("px{}", i);
+                commit_ts_of(&cell.e, &k) == vec![start(i / 2) + 5]
+            }).count();
+            let locks_left = (0..2 * n_txn).filter(|i| cell.e.lock.get(&key(&format!("px{}", i)).0).is_some()).count();
+            h.release_write(cell);
+            e.note(format!("AX whole pessimistic transactions through the concurrent host: {} of {} keys committed at their commit timestamp, {} locks left", committed, 2 * n_txn, locks_left));
+        }
+        // AY. [PL-6c] lock waiting through the concurrent host: a holder (12200) locks ly0 and ly1 and commits at 12205; the
+        //     two waiters (12201 on ly0, 12202 on ly1, begun before that commit and queued behind the holder's locks) are
+        //     woken together, as the wait queues do on release: one resumed acquire with an item of each transaction. Their
+        //     requests' `for_update_ts` is their start, below the holder's commit: fair locking takes the lock anyway, at the
+        //     conflict's commit timestamp (`LockedWithConflict`). Each waiter then prewrites and commits its key.
+        {
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let cb_ac = || StorageCallback::PessimisticLock(Box::new(|_r| {}));
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let cb_c = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let mut stats = Statistics::default();
+            let run = |stats: &mut Statistics| {
+                let workers: Vec<_> = (0..2).map(|_| spawn_worker(host.clone(), 2000)).collect();
+                for w in workers { let _ = w.join(); }
+                while host.work_once(stats) {}
+            };
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("ly0", &["ly0", "ly1"], 12200, 12200)), cb_ac());
+            run(&mut stats);
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["ly0", "ly1"], 12200, 12200)), cb_pw());
+            run(&mut stats);
+            deliver(Command::Commit(commit_cmd(&["ly0", "ly1"], 12200, 12205)), cb_c());
+            run(&mut stats);
+            let items = vec![resumed_item("ly0", "ly0", 12201, 12201, 1), resumed_item("ly1", "ly1", 12202, 12202, 2)];
+            deliver(Command::AcquirePessimisticLockResumed(AcquirePessimisticLockResumed { ctx: Context::default(), deadline: deadline(), items }), cb_ac());
+            run(&mut stats);
+            let (cell, h) = host.e.acquire_write();
+            e.note(format!("AY after the resumed acquire: ly0 {}; ly1 {}", lock_note(&cell.e, "ly0"), lock_note(&cell.e, "ly1")));
+            let relocked = ["ly0", "ly1"].iter().zip([12201u64, 12202]).filter(|(k, t)| match cell.e.lock.get(&key(k).0).map(|b| Lock::parse(b)) {
+                Some(Ok(l)) => l.lock_type == LockType::Pessimistic && l.ts.0 == *t && l.for_update_ts.0 == 12205,
+                _ => false,
+            }).count();
+            h.release_write(cell);
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["ly0"], 12201, 12205)), cb_pw());
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["ly1"], 12202, 12205)), cb_pw());
+            run(&mut stats);
+            deliver(Command::Commit(commit_cmd(&["ly0"], 12201, 12230)), cb_c());
+            deliver(Command::Commit(commit_cmd(&["ly1"], 12202, 12240)), cb_c());
+            run(&mut stats);
+            let (cell, h) = host.e.acquire_write();
+            let committed = ["ly0", "ly1"].iter().zip([12230u64, 12240]).filter(|(k, c)| commit_ts_of(&cell.e, k) == vec![*c, 12205]).count();
+            let locks_left = ["ly0", "ly1"].iter().filter(|k| cell.e.lock.get(&key(k).0).is_some()).count();
+            h.release_write(cell);
+            e.note(format!("AY lock waiting through the concurrent host: {} of 2 waiters re-locked by one resumed acquire at the holder's commit 12205; {} of 2 committed after the holder; {} locks left", relocked, committed, locks_left));
+        }
+        // AZ. [PL-7] pipelined pessimistic locks through the concurrent host (`pipelined_pessimistic_lock` on): an acquire's
+        //     reply goes out at its proposal, before the context and the latches go. (1) pz0: the write applies; the lock
+        //     is there. (2) pz1: the proposal is refused after it was made (a leader change dropped it): the client was
+        //     told the lock is held, none was written — a lost lock; its pessimistic prewrite (`DoPessimisticCheck`)
+        //     amends it (`amend_pessimistic_lock`: no write newer than the request's `for_update_ts`, so the lock is
+        //     taken then) and prewrites. (3) pz2: the proposal is refused before it was made: the reply is the error, no
+        //     lock.
+        {
+            use std::sync::Mutex as StdMutex;
+            let em = MemEngine::new();
+            fresh_cm_epoch();
+            let replies: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+            let cb_ac = |name: &'static str| {
+                let rs = replies.clone();
+                StorageCallback::PessimisticLock(Box::new(move |r| rs.lock().unwrap().push(format!("{} {}", name, if r.is_ok() { "locked" } else { "failed" }))))
+            };
+            let cb_pw = |name: &'static str| {
+                let rs = replies.clone();
+                StorageCallback::Prewrite(Box::new(move |r| rs.lock().unwrap().push(format!("{} {}", name, match r {
+                    Ok(p) => if p.locks.iter().all(|l| l.is_ok()) { "prewritten".to_string() } else { "prewrite refused (a lock's error)".to_string() },
+                    Err(err) => format!("prewrite failed: {}", err),
+                }))))
+            };
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            host.sched.pipelined_pessimistic_lock.store(true, std::sync::atomic::Ordering::Relaxed);
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let refuse = |flags: Vec<bool>| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                cell.e.refuse = flags;
+                h.release_write(cell);
+            };
+            let mut stats = Statistics::default();
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("pz0", &["pz0"], 12300, 12300)), cb_ac("pz0@12300 acquire:"));
+            while host.work_once(&mut stats) {}
+            refuse(vec![true]);
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("pz1", &["pz1"], 12310, 12310)), cb_ac("pz1@12310 acquire:"));
+            while host.work_once(&mut stats) {}
+            refuse(vec![false]);
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("pz2", &["pz2"], 12320, 12320)), cb_ac("pz2@12320 acquire:"));
+            while host.work_once(&mut stats) {}
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["pz1"], 12310, 12310)), cb_pw("pz1@12310"));
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            e.note(format!("AZ locks: pz0 {}; pz1 {}; pz2 {}", lock_note(&cell.e, "pz0"), lock_note(&cell.e, "pz1"), lock_note(&cell.e, "pz2")));
+            for line in cell.e.trace.iter().filter(|l| l.starts_with("proposal refused")) { e.note(format!("AZ engine: {}", line)); }
+            h.release_write(cell);
+            for r in replies.lock().unwrap().iter() { e.note(format!("AZ reply {}", r)); }
+        }
+        // BA. [PL-8] in-memory pessimistic locks through the concurrent host (`pessimistic-txn.in-memory`, TiKV's default; the
+        //     mode `InMemory`, so no acquire is pipelined): T (12500) locks mb0 and mb1 into the peer's table, with no
+        //     proposal; a direct CF_LOCK read misses them, `load_lock` (the table first) finds them; a read at 12600 passes
+        //     them (pessimistic locks block no read). T prewrites (its locks converted through Raft: the table's entries
+        //     dropped) and commits. With the table full (one key left), U (12510) locks mb2 and mb3 through Raft.
+        {
+            let mut em = MemEngine::new();
+            em.mem_on = true;
+            em.mem_cap = 3;
+            fresh_cm_epoch();
+            let cb_ac = || StorageCallback::PessimisticLock(Box::new(|_r| {}));
+            let cb_pw = || StorageCallback::Prewrite(Box::new(|_r| {}));
+            let cb_c = || StorageCallback::TxnStatus(Box::new(|_r| {}));
+            let host = Arc::new(CHost::new(em, 16, MockLockManager::new(), shared_cm(), cache.clone()));
+            host.sched.pipelined_pessimistic_lock.store(true, std::sync::atomic::Ordering::Relaxed);
+            host.sched.in_memory_pessimistic_lock.store(true, std::sync::atomic::Ordering::Relaxed);
+            let deliver = |cmd: Command, cb: StorageCallback| {
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                let tok = host.env_arrive(&mut cell, Ghost::assume_new());
+                h.release_write(cell);
+                host.arrive(cmd, cb, tok);
+            };
+            let note_table = |e: &mut MemEngine, at: &str| {
+                let (cell, h) = host.e.acquire_write();
+                let table: Vec<String> = cell.e.mem.keys().map(|k| hex(k)).collect();
+                let raw: Vec<String> = ["mb0", "mb1", "mb2", "mb3"].iter().map(|k| format!("{} {}", k,
+                    if cell.e.mem.contains_key(&key(k).0) { "in the table" } else if cell.e.lock.contains_key(&key(k).0) { "in CF_LOCK" } else { "unlocked" })).collect();
+                h.release_write(cell);
+                e.note(format!("BA {}: table [{}]; {}", at, table.join(", "), raw.join(", ")));
+            };
+            let cm = shared_cm();
+            let read_at = |k: &str, ts: u64| -> Result<Option<Vec<u8>>, String> {
+                let kk = key(k);
+                let t = TimeStamp::new(ts);
+                let (cell, h) = host.e.acquire_write();
+                let mut cell = cell;
+                host.env_snapshot_ts(&mut cell, Ghost::assume_new());
+                let s = host.read_snap(&mut cell, &cm, &kk, t);
+                h.release_write(cell);
+                match s {
+                    Ok(s) => CHost::<MemEngine, MockLockManager>::read_get(s, &kk, t).map_err(|x| format!("{}", x)),
+                    Err(x) => Err(format!("{}", x)),
+                }
+            };
+            let mut stats = Statistics::default();
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("mb0", &["mb0", "mb1"], 12500, 12500)), cb_ac());
+            while host.work_once(&mut stats) {}
+            note_table(&mut e, "after T's acquire");
+            let r = read_at("mb0", 12600);
+            e.note(format!("BA read mb0@12600: {}", match r { Ok(v) => format!("ok {:?}", v.map(|x| String::from_utf8_lossy(&x).to_string())), Err(x) => format!("err {}", x) }));
+            deliver(Command::AcquirePessimisticLock(acquire_cmd("mb2", &["mb2", "mb3"], 12510, 12510)), cb_ac());
+            while host.work_once(&mut stats) {}
+            note_table(&mut e, "after U's acquire");
+            deliver(Command::PrewritePessimistic(prewrite_pess_cmd(&["mb0", "mb1"], 12500, 12500)), cb_pw());
+            while host.work_once(&mut stats) {}
+            note_table(&mut e, "after T's prewrite");
+            deliver(Command::Commit(commit_cmd(&["mb0", "mb1"], 12500, 12505)), cb_c());
+            while host.work_once(&mut stats) {}
+            let (cell, h) = host.e.acquire_write();
+            let committed = ["mb0", "mb1"].iter().filter(|k| commit_ts_of(&cell.e, k) == vec![12505]).count();
+            let trace: Vec<String> = cell.e.trace.iter().filter(|l| l.starts_with("write in memory") || l.starts_with("in-memory table full")).cloned().collect();
+            h.release_write(cell);
+            for l in trace { e.note(format!("BA engine: {}", l)); }
+            e.note(format!("BA in-memory locks through the concurrent host: {} of 2 of T's keys committed at 12505", committed));
+        }
+
+        // BB. [PL-8c] the in-memory table lost at a step-down (sequential drivers): T (12700) locks mz0 and mz1 into the
+        //     table; the leader steps down and the table is gone with no write (`drive_lose_mem_locks`: a
+        //     `PessimisticRollback` of T at each key). U (12710) then writes mz1 and commits at 12715. T's pessimistic
+        //     prewrite amends mz0 (no newer version: the lock taken then) and is refused at mz1 (U's commit is newer than T's
+        //     `for_update_ts`: `WriteConflict`) — the lost lock costs T a retry, never a wrong commit.
+        {
+            fresh_cm_epoch();
+            e.mem_on = true;
+            e.mem_cap = 16;
+            acquire_into_table(&mut e, "mz0", &["mz0", "mz1"], 12700, 12700);
+            e.note(format!("BB before the step-down: mz0 {}; mz1 {}; table {} keys", lock_note(&e, "mz0"), lock_note(&e, "mz1"), e.mem.len()));
+            drive_lose_mem_locks(&mut e);
+            e.mem_on = false;
+            e.note(format!("BB after the step-down: mz0 {}; mz1 {}; table {} keys", lock_note(&e, "mz0"), lock_note(&e, "mz1"), e.mem.len()));
+            prewrite_direct(&mut e, &["mz1"], 12710);
+            let mut s0 = Statistics::default();
+            let r = drive_read_after_effect(&mut e, commit_cmd(&["mz1"], 12710, 12715), ctx(&lm, &mut s0, &cache), &shared_cm(), key("mz1"), TimeStamp::new(12720));
+            report("BB U commits mz1@12710->12715 then reads it@12720", &mut e, r.map(|v| format!("read {:?}", v.map(|b| String::from_utf8_lossy(&b).to_string()))).map_err(|x| format!("{}", x)));
+            let mut s1 = Statistics::default();
+            let r = drive_prewrite_pess(&mut e, prewrite_pess_cmd(&["mz0"], 12700, 12700), ctx(&lm, &mut s1, &cache));
+            report("BB T's pessimistic prewrite of mz0@12700 (its lock lost: the amend)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            let mut s2 = Statistics::default();
+            let r = drive_prewrite_pess(&mut e, prewrite_pess_cmd(&["mz1"], 12700, 12700), ctx(&lm, &mut s2, &cache));
+            report("BB T's pessimistic prewrite of mz1@12700 (its lock lost, U committed since)", &mut e, r.map(|_| "ok".to_string()).map_err(|x| format!("{}", x)));
+            e.note(format!("BB mz0 {}; mz1 {}; mz1 commits {}", lock_note(&e, "mz0"), lock_note(&e, "mz1"), commit_ts_note(&e, "mz1")));
         }
 
         e.trace

@@ -2153,7 +2153,7 @@ request becomes at every well-formed view, as the gate reads the view's `view_ok
 (`cmd_stable`, with `begun`) and fits the concurrent host's fine invariant. Its keys are the mutations' (`gen_lock!`),
 its transaction the start's, its gate the command's (no constraint; the prewriter's gate) and its certificate the
 command's (`matches_p` and `prewriter_cert`); the dispatch calls the verified `process_write`.
-
+ [PL-3, 2026-11-02] Withdrawn: P-1 is gone (PL-2), the acquire's readiness is its static part, and `fine_stable` is `cmd_stable`.
 - (Superseded by §4.104: the floor is the Couple's, and no view premise remains.) The floor premise (`pp_floor`, the
   view clause of `pp_premises` named by the request alone) is `cmd_view_ok`'s:
   read at the snapshot (the concurrent host's listed assumption, host-contract §3.y), turned into the gate there
@@ -2759,3 +2759,147 @@ primary's store the status reply joins `outs` and the other live commands stay r
 `lemma_effect_done` takes the clause, `lemma_gone_live` the field's frame. Harness: the sequential host's four commits now
 append `ObserveStatus` (four `observe` lines; trace 640, the rest unchanged, the same on four runs). Verification: scheduler +
 effects + replies 124/0; the 78 modules 739/0 + 508/0, no trigger notes; the audit index unchanged (929 items); manifest 328.
+
+### 4.130 [PL-6a] `AcquirePessimisticLockResumed` seeded and wired (2026-11-02)
+
+Seeded by `scripts/port_seed_tikv.py` (the file mapped; `acquire_pessimistic_lock_resumed` out of `EXCLUDED_COMMANDS`):
+`storage/txn/commands/acquire_pessimistic_lock_resumed.rs` (474 lines, 9 mechanical rewrites: 4 re-anchors in the body —
+`kvproto`, `txn_types`, the storage root, `tikv_util` — and 5 in the tests module). Wiring in `storage/txn/commands/mod.rs`
+(frozen, hand-wired, each line tagged [PL-6]): the module declaration, the re-export, the `Command` variant, its arms in
+`command_ext`, `command_ext_mut`, `process_write` and `approximate_heap_size`. Shims: `lock_manager/lock_waiting_queue.rs`'s
+`LockWaitEntry` gains upstream's fields (the command is built from them, `from_lock_wait_entries`) and the one type of the
+`sync_wrapper` crate it names (`SyncWrapper`, a stand-in); `lock_manager/lock_wait_context.rs` gains upstream's `new_dummy`
+(`#[cfg(test)]` there) for the harness. `scripts/port_diff_tikv.sh`'s map gains the file.
+
+### 4.131 [PL-6b] The resumed acquire verified against its certificate (2026-11-02)
+
+The item (`ResumedPessimisticLockItem`) is declared to the verifier; `surface/host_types.rs` makes what it carries visible:
+`PessimisticLockParameters` and `LockWaitToken` transparent, `LockWaitContextSharedState` opaque (the item's opaque
+declaration of PL-6a gone), and `Option::replace` specified (`assume_specification`: the old value returned, the new one
+in place; vstd specifies `take` only). The command in `verus!`: `res_gate` (the widened view; each item's key encoded and
+its `for_update_ts` at or above its start; the keys distinct across the items, the queues' contract, `host-contract.md`
+§3); the certificate `res_chain`: the acquire's chain with the request read per item (`res_at`: `acquire_step` at the
+snapshot's view with the item's start, primary, TTL, `for_update_ts` and minimum, conflicts allowed), the batch the
+transactions' buffers concatenated in order (`buffered`; `lemma_step_behind`: a step is the same behind a prefix of the
+batch), the reply a lock result, no status learnt. Port changes, each tagged `[port, PL-6b, ..]`: the loop's iterator named
+for its invariant (`for item in it: ..`); `txn`'s type written (upstream's came from the closure's annotation); [T3]
+`txn.as_ref().is_none_or(|t| ..)` as a `match` (a closure's result is opaque); [T3] `let txn = txn.as_mut().unwrap();
+let reader = reader.as_mut().unwrap();` as moves out of the options, put back after the key; [T3] the action's result
+bound before the `match`; [T9-call] `Vec::extend` forwarded (`extend_vec`), `snapshot.clone()` as `snapshot_clone`
+(C3, shared with the prewrite), `OldValues::default()` as the acquire's `old_values_default`; [T9-call] the three error
+arms' bodies forwarded whole (`waiting_arm`; `shrink_arm`, dead under the gate: the action's error is never
+`NotInShrinkMode`; `failed_arm`), as the acquire's; [T9-vis] `snapshot_clone` and `old_values_default` made `pub(super)`.
+474 → 645 lines, 88.8 % verbatim (the acquire's: 88.2 %). Verification: the module 3/0, no trigger notes.
+
+### 4.132 [PL-6c] The resumed acquire on the store and in both hosts (2026-11-02)
+
+Port code unchanged. `surface/resumed.rs` (new): `item_static` (the acquire's `acq_static` read per item), `res_static`
+(every item's, the keys distinct), `res_begun`; `res_log` (an `AcquirePessimistic` segment per lock written, at the item's
+transaction and the lock's `for_update_ts`); `lemma_res_segments`, `lemma_res_log_composed`, `lemma_res_chain_held`,
+`lemma_res_chain_stable_same` (the acquire's `lemma_acq_*` with the request read per item; the per-key certificate
+`lemma_acquire_cert` unchanged); `lemma_effect_certify_res` (the effect: chain re-read at the effect's view, folded,
+composed, held, framed). The command's arms: `cmd_gate`, `effect_cert`, `run_effect_exec` (the unreachable arm of PL-6a
+replaced by the call), `lemma_effect_certify` (`effects.rs`); `cmd_ready` and `cmd_stable` (`res_static` and
+`res_begun`), `cmd_keys` (the items' keys: `gen_lock!(items: multiple(|x| &x.key))`), `cmd_has_txn` (any item's
+transaction), `io_in` (`res_begun`), `lemma_ready_of_stable` (`ready.rs`); `lemma_stable_env_grows`
+(`sched_store.rs`); `lemma_cmd_gate` (the gate from the items' static premises); `CHost::effect` derives its readiness
+from the stable part, as the acquire's (`scheduler.rs`); `run_effect`'s and `lemma_effect_certify`'s premise "an acquire
+is ready" covers it. Harness scenario AY (lock waiting through the concurrent host): a holder locks two keys and commits;
+two waiters begun before that commit are woken together into one resumed acquire with an item of each transaction, and
+fair locking takes both locks at the holder's commit timestamp (`LockedWithConflict`: `fut=12205`); both then prewrite and
+commit (trace 643, the same on three runs). Verification: the 80 TiKV modules 701/0 + 922/0, no trigger notes; the audit
+index regenerated (945 items: the forwarded arms and `extend_vec` join the trusted category); manifest 333 (+ the shared
+state's opaque type, `Option::replace`, `extend_vec` and the three arms; − the item's opaque type of PL-6a).
+
+### 4.133 [PL-7] Pipelined pessimistic locks in the concurrent host (2026-11-02)
+
+`storage/txn/scheduler.rs`, each change tagged `[port, PL-7, ..]`. `CHost::effect` follows upstream's `process_write` and
+`handle_async_write` for a pipelined command: `pipelined` as upstream computes it (`can_be_pipelined()` and the dynamic
+switch `pipelined_pessimistic_lock`, forwarded: `pipelined_for`, T9-call); [T3] the async write's event loop as its two
+stages in order — the proposal's reply (`ResponsePolicy::OnProposed` and pipelined: `take_task_cb`, `early_response`, the
+result taken out of `final_pr`), then the finish (`on_write_finished` with `final_pr`, the write's result and `pipelined`);
+the engine's write being one step, the reply goes out after it under the latches, which is upstream's order with respect
+to every other command (the latches are released at the finish). The proposal may be refused (the new host-trait method
+`Engine::proposal_refused`, host-contract.md §1): nothing is written (`refused_c`: the token `Done` with the store
+unchanged), the finish carries the error, and a pipelined command whose proposal was made has replied already.
+`CTxnSchedulerInner::take_task_cb` is upstream's (`get_mut(&cid).unwrap().cb.take()` as remove / insert on the slot, T3).
+`on_write_finished`'s branch for a callback already taken — upstream's `assert!(pipelined || async_apply_prewrite)`,
+before an unreachable helper — is now reachable and its assertion a precondition the token meets
+(`assert_cb_taken_early`). The ghost state: `Done(task, replied)` (coupling.md §4.40). The sequential `Host` stays
+unpipelined. Harness scenario AZ (the switch on): an acquire replies at its proposal and its lock is written; one whose
+proposal is refused after it was made replies "locked" with no lock written, and its transaction's pessimistic prewrite
+amends the lock and prewrites; one refused before it was made replies the error (trace 650, the same on three runs). Verification: the 80 TiKV modules 705/0 + 926/0, no trigger notes; the
+audit index regenerated (948 items; the host trait's 34th method `proposal_refused`); manifest 335.
+
+### 4.134 [PL-9a] A ticketed commit's overlap freedom proved (2026-11-02)
+
+Port code unchanged but for the proof block of `CHost::run_next` (`storage/txn/scheduler.rs`): its `assume` of the
+snapshot premise narrows from `cmd_view_ok` to `view_premise` (`surface/ready.rs`), which leaves out a ticketed commit's
+overlap freedom; `lemma_view_ok_of_premise` gives `cmd_view_ok` back. `cmd_view_ok` is split (`cmd_view_bounds`, the
+resource bounds, beside `cmd_classic` and `cmd_overlap_free`; the same predicate). `lemma_commit_overlap_free`: a rollback
+record at a key's commit timestamp is a spec rollback or a fence (the Couple) of a begun transaction (`run_wf`), and a TSO
+ticket is never a begun transaction's start (`run_wf`) — so a commit at its ticket overwrites no rollback. Remaining of
+the premise's commit arm: a commit at an async decision and the resolvers' commit arms (host-contract.md §3.w). Verification:
+the 80 TiKV modules 705/0 + 928/0, no trigger notes; the audit index unchanged (948 items).
+
+### 4.135 [PL-9(i)] The commit arms narrowed to the unprotected overwrite (2026-11-02)
+
+Port code unchanged. `surface/ready.rs`: the commit arms of `cmd_overlap_free` (the client's commit, the lite resolve's
+commit, the resolve's committed locks) read `commit_overlap_ok` — where the commit writes, a rollback at its timestamp
+is a protected one over an async lock — instead of "no rollback at the timestamp"; `lemma_commit_overlap_ok_same`;
+`lemma_commit_marked_from_view` (replacing `lemma_commit_fresh_from_view`, deleted): the committed keys hold no installed
+record at the timestamp (the lock order) and a rollback there is marked on the lock (M2'; a commit record there would be
+an installed version). `surface/segments.rs`: `commit_key_ok`; the commit fold `lemma_commit_segments_m` takes it and
+carries `fresh_installed` (and the rollbacks unchanged), `lemma_commit_segments` keeps its classic-freshness interface as
+a wrapper (the drivers' callers unchanged). `surface/compose_bridge.rs`: `lemma_commit_log_composed_m` likewise, with the
+wrapper. `surface/abort.rs`: `rl_key_ok_of`, `lemma_rl_key_ok_of_fresh`; the resolve fold carries the commit-ready form.
+`surface/effects.rs`: the commit and lite-resolve effects use the marked fold. Remaining assumed: an unprotected rollback
+record at a commit's timestamp (host-contract.md §3.w). Verification: the 80 TiKV modules 705/0 + 932/0, no trigger
+notes; harness PASS 650; the audit index regenerated (950 items; the root `lemma_commit_fresh_from_view` replaced by
+`lemma_commit_marked_from_view` in `scripts/locality/audit_surface.py`).
+
+### 4.136 [PL-8a] The in-memory pessimistic-lock table: the read side (2026-11-02)
+
+The rely RL1 (the table holds nothing) replaced by the table's contract (host-contract.md §1). `storage/kv/mod.rs`: the
+`Snapshot` trait gains `mem_keys` (the table's keys); `get_cf` / `get_cf_opt` read `raw_cf` (CF_LOCK without those keys:
+the snapshot's `mvcc_view().lock` is the effective column, the table over CF_LOCK). `storage/kv/cursor.rs`: `cb_mem`
+carried by the builder, a cursor walks `raw_cf`. `storage/mvcc/reader/reader.rs`: `load_in_memory_pessimistic_lock`'s
+contract (still `external_body`, upstream's body): the effective lock at a table key, nothing elsewhere; `load_lock`
+verified unchanged (the table first, then CF_LOCK, which agrees off the table). `storage/mvcc/reader/point_getter.rs`:
+`pg_gate` gains `mem_ok` (the table holds pessimistic locks); `load_and_check_lock` reads CF_LOCK directly and misses a
+table lock, which lets the read through anyway (a pessimistic lock never blocks a read). `surface/store.rs`: the
+engine's snapshots ensure `mem_ok`. `surface/views.rs`: `raw_cf`, `mem_ok`. The harness's snapshot has no table yet
+(`mem_keys` empty): the write side is PL-8b. Port code unchanged.
+
+### 4.137 [PL-8b] The in-memory pessimistic-lock table: the write side (2026-11-02)
+
+`storage/txn/scheduler.rs` (frozen; each change tagged `[port, PL-8, ..]`): `IN_MEMORY_PESSIMISTIC_LOCK` and
+`PessimisticLockMode` carried verbatim, `pessimistic_lock_mode` carried onto the concurrent scheduler (upstream's body,
+`self.inner.<field>` as `self.<field>`: the port's `CTxnSchedulerInner` carries the fields), the file's "Not carried"
+header and `ITEM_SUBSETS` updated; `pipelined_for` now upstream's `can_be_pipelined() && pessimistic_lock_mode() ==
+Pipelined` (PL-7 had read the pipelined switch alone; the same while the in-memory switch was off); `in_memory_for`
+(upstream's check in `handle_non_persistent_write_result`, forwarded); `effect_mem_c` (`effect_c` through the engine's
+`try_write_in_memory`, nothing changed when the table refuses); `CHost::effect` tries the table first for the acquire
+kinds in `InMemory` mode, then the proposal and Raft. `surface/store.rs`: the host-trait method `try_write_in_memory`
+(`write_held`'s contract when it takes the batch). `shims/pd_client.rs`: `FeatureGate::can_enable` (the cluster is v8.5:
+every feature this gate is asked for is on). `shims/raftstore.rs`: `PeerPessimisticLocks::insert_entry` for the harness's
+table. The verified side is unchanged: whichever way the batch goes, the effective view is the batch's (the T-5 row of
+host-contract.md §1 is what TiKV's host breaks of that). Harness: the test double holds a table (its snapshot's
+`txn_ext`, a direct CF_LOCK read skipping its keys; a CF_LOCK write through Raft drops the key's entry, as the contract
+asks); scenario BA (an acquire into the table, a read passing it, a full table falling back to Raft, the prewrite
+converting the locks and emptying the table; trace 657, the same on three runs). Verification (PL-8a and PL-8b): the 80 TiKV
+modules 706/0 + 933/0, no trigger notes; audit index 958 items (36 host-trait methods: `Snapshot::mem_keys`,
+`Engine::try_write_in_memory`); manifest 337.
+
+### 4.138 [PL-8c] The in-memory table lost (2026-11-02)
+
+Port code unchanged. `surface/mem_table.rs` (new): `table_ok` (the table's keys distinct, hosted, encoded, pessimistic
+locks in the effective column), `lose_view` / `lost_view`, `lose_log` (a `PessimisticRollback` of each lost lock's
+transaction at its key), `lemma_lose_segments` (each lost lock certified by `lemma_pess_rollback_cert` at the running
+view), `lemma_lose_composed`, `lemma_lose_view`. `surface/store.rs`: the host-trait methods `mem_seq`, `table_facts` (the
+contract) and `lose_mem_locks` (the T1 interface, as `write`). `surface/drivers.rs`: `drive_lose_mem_locks`. The
+concurrent host does not model the loss (host-contract.md §1). Harness: the test double's loss (`lose_mem_locks`), the
+helper `acquire_into_table`; scenario BB (two locks into the table, lost at a step-down, another transaction's commit at
+one key; the owner's prewrite amends the other and is refused there: `LockMissingAmendFail`); trace 671, the same on three
+runs. Verification: the 81 TiKV modules 712/0 + 934/0, no trigger notes; audit index 965 items (39
+host-trait methods; the driver a new entry point); manifest 337.

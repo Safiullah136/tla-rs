@@ -56,7 +56,8 @@ pub enum CmdState {
     /// not take it).
     Taken(Task, bool, Option<IMap<u64, HashSlice>>),
     /// Its effect written (`write_held` by the executing thread, which still holds the token): about to be finished.
-    Done(Task),
+    /// [PL-7] The flag: its callback already answered (a pipelined acquire's early reply, `early_response`).
+    Done(Task, bool),
     /// Woken, its deadline passed, the pending hash collected into the owned prefix: about to be finished (the
     /// wake-up loop holds it).
     Finishing,
@@ -174,10 +175,10 @@ impl SchedView {
                 &&& t.spec_cid() == c && t.has_cmd() && cmd_covers(t.spec_cmd(), self.ctx_of(c).lock)
                 &&& (owned is Some ==> self.ctx_of(c).owned && self.ctx_of(c).cb_some && self.ctx_of(c).toks == owned.unwrap())
             },
-            CmdState::Done(t) => {
+            CmdState::Done(t, replied) => {
                 &&& self.slotted(c) && self.ctx_of(c).task is None
                 &&& t.spec_cid() == c && t.has_cmd() && cmd_covers(t.spec_cmd(), self.ctx_of(c).lock)
-                &&& self.ctx_of(c).owned && self.ctx_of(c).cb_some
+                &&& self.ctx_of(c).owned && self.ctx_of(c).cb_some == !replied // [PL-7] the early reply took the callback
             },
             CmdState::Finishing => self.slotted(c) && !self.ctx_of(c).parked && self.ctx_of(c).task is Some,
             CmdState::Releasing(lock, j) => self.releasing_ok(c, lock, j),
@@ -265,7 +266,7 @@ impl SchedView {
         match self.cmd[c] {
             CmdState::Woken => { assert(self.ready_ctx(c)); assert(false); },
             CmdState::Taken(t, p, o) => { assert(ctx.task is None); assert(false); },
-            CmdState::Done(t) => { assert(ctx.task is None); assert(false); },
+            CmdState::Done(t, _) => { assert(ctx.task is None); assert(false); },
             _ => {},
         }
     }
@@ -851,7 +852,7 @@ impl SchedView {
             v0.cmd.dom().contains(cid), v0.cmd[cid] is Taken, !v0.cmd[cid]->Taken_1, v0.cmd[cid]->Taken_2 is Some,
             c1 == (CtxView { toks: c1.toks, ..v0.ctx_of(cid) }), c1.toks.dom() == v0.ctx_of(cid).toks.dom(),
             v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].insert(cid, c1)),
-            v1.cmd == v0.cmd.insert(cid, CmdState::Done(v0.cmd[cid]->Taken_0)),
+            v1.cmd == v0.cmd.insert(cid, CmdState::Done(v0.cmd[cid]->Taken_0, false)),
             v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
         ensures v1.inv(), v1.slotted(cid), v1.ctx_of(cid) == c1,
     {
@@ -904,7 +905,91 @@ impl SchedView {
         }
         assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
             if c == cid {
-                assert(v1.cmd[c] == CmdState::Done(t));
+                assert(v1.cmd[c] == CmdState::Done(t, false));
+            } else {
+                assert(v1.cmd[c] == v0.cmd[c]);
+                assert(v0.cmd_ok(c, v0.cmd[c]));
+                if v0.slotted(c) { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+                match v0.cmd[c] {
+                    CmdState::Releasing(lock, j) => { assert(v0.releasing_ok(c, lock, j)); },
+                    _ => {},
+                }
+            }
+        }
+        assert forall|c: u64| #[trigger] v1.slotted(c) implies v1.cmd.dom().contains(c) && live_state(v1.cmd[c]) by {
+            assert(v0.slotted(c));
+            if c != cid { assert(v1.cmd[c] == v0.cmd[c]); }
+        }
+        assert forall|h2: u64, c: u64| #[trigger] v1.lat.queued(h2, c) implies
+            (v1.slotted(c) && v1.ctx_of(c).lock.hashes().contains(h2))
+            || (v1.cmd.dom().contains(c) && v1.cmd[c] is Releasing && v1.cmd[c]->Releasing_0.hashes().contains(h2)) by {
+            if c != cid && v0.slotted(c) { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+            if !v0.slotted(c) { assert(c != cid); assert(v1.cmd[c] == v0.cmd[c]); }
+        }
+    }
+
+    /// [PL-7] A pipelined acquire's early reply (`early_response`, after its effect): the executing thread, holding the
+    /// `Done` token, takes the callback out of its context; the token records the reply.
+    pub proof fn lemma_inv_ctx_reply(v0: SchedView, v1: SchedView, cid: u64, c1: CtxView)
+        requires
+            v0.inv(), v0.slotted(cid),
+            v0.cmd.dom().contains(cid), v0.cmd[cid] is Done, !v0.cmd[cid]->Done_1,
+            c1 == (CtxView { cb_some: false, ..v0.ctx_of(cid) }),
+            v1.slots == v0.slots.update(id_index_spec(cid), v0.slots[id_index_spec(cid)].insert(cid, c1)),
+            v1.cmd == v0.cmd.insert(cid, CmdState::Done(v0.cmd[cid]->Done_0, true)),
+            v1.id_alloc == v0.id_alloc, v1.lat == v0.lat, v1.pool == v0.pool,
+        ensures v1.inv(), v1.slotted(cid), v1.ctx_of(cid) == c1,
+    {
+        lemma_slots_num();
+        let idx = id_index_spec(cid);
+        let c0 = v0.ctx_of(cid);
+        assert(v0.ctx_ok(cid, c0));
+        assert(v0.cmd_ok(cid, v0.cmd[cid]));
+        let t = v0.cmd[cid]->Done_0;
+        assert forall|c: u64| #[trigger] v1.slotted(c) == v0.slotted(c) by {
+            if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+        }
+        assert forall|c: u64| c != cid && #[trigger] v0.slotted(c) implies v1.ctx_of(c) == v0.ctx_of(c) by {
+            if id_index_spec(c) != idx { assert(v1.slots[id_index_spec(c)] == v0.slots[id_index_spec(c)]); }
+        }
+        assert(v1.holds(c1));
+        assert(v1.unparked_ok(cid, c1) == v0.unparked_ok(cid, c0));
+        assert(v1.parked_ok(cid, c1) == v0.parked_ok(cid, c0));
+        assert(v1.ctx_ok(cid, c1));
+        assert forall|s: int, c: u64| 0 <= s < TASKS_SLOTS_NUM && #[trigger] v1.slots[s].contains_key(c) implies
+            s == id_index_spec(c) && v1.ctx_ok(c, v1.slots[s][c]) && c <= v1.id_alloc by {
+            if c == cid { assert(s == idx); }
+            else {
+                if s == idx { assert(v0.slots[s].contains_key(c)); } else { assert(v1.slots[s] == v0.slots[s]); }
+                assert(v1.slots[s][c] == v0.slots[s][c]);
+                assert(v0.ctx_ok(c, v0.slots[s][c]));
+            }
+        }
+        assert forall|s: int| 0 <= s < TASKS_SLOTS_NUM implies (#[trigger] v1.slots[s]).dom().finite() by {
+            if s == idx { assert(v1.slots[s].dom() =~= v0.slots[s].dom().insert(cid)); } else { assert(v1.slots[s] == v0.slots[s]); }
+        }
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            &&& v1.slotted(c)
+            &&& v1.ctx_of(c).task is None
+            &&& v1.ctx_of(c).lock.owned_count == v1.ctx_of(c).lock.hashes().len()
+            &&& v1.pool[i].has_cmd()
+            &&& cmd_covers(v1.pool[i].spec_cmd(), v1.ctx_of(c).lock)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            if c != cid { assert(v1.ctx_of(c) == v0.ctx_of(c)); }
+        }
+        assert forall|i: int| 0 <= i < v1.pool.len() implies {
+            let c = (#[trigger] v1.pool[i]).spec_cid();
+            v1.cmd.dom().contains(c) && v1.cmd[c] == CmdState::Taken(v1.pool[i], true, None)
+        } by {
+            let c = v1.pool[i].spec_cid();
+            assert(v0.cmd[c] == CmdState::Taken(v0.pool[i], true, None));
+            assert(c != cid);
+        }
+        assert forall|c: u64| #[trigger] v1.cmd.dom().contains(c) implies v1.cmd_ok(c, v1.cmd[c]) by {
+            if c == cid {
+                assert(v1.cmd[c] == CmdState::Done(t, true));
             } else {
                 assert(v1.cmd[c] == v0.cmd[c]);
                 assert(v0.cmd_ok(c, v0.cmd[c]));
@@ -1014,7 +1099,8 @@ impl SchedView {
             forall|c: u64| c != cid && #[trigger] v0.slotted(c) ==> v1.ctx_of(c) == v0.ctx_of(c),
             forall|c: u64| c != cid && #[trigger] v0.ready_ctx(c) ==> v1.ready_ctx(c),
             !v0.ctx_of(cid).parked, v0.ctx_of(cid).lock.wf(),
-            (v0.cmd[cid] is Taken && v0.cmd[cid]->Taken_2 is Some) || v0.cmd[cid] is Done ==> v0.ctx_of(cid).owned && v0.ctx_of(cid).cb_some,
+            v0.cmd[cid] is Taken && v0.cmd[cid]->Taken_2 is Some ==> v0.ctx_of(cid).owned && v0.ctx_of(cid).cb_some,
+            v0.cmd[cid] is Done ==> v0.ctx_of(cid).owned && v0.ctx_of(cid).cb_some == !v0.cmd[cid]->Done_1, // [PL-7]
     {
         lemma_slots_num();
         let idx = id_index_spec(cid);

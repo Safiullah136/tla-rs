@@ -5,8 +5,29 @@ use std::marker::PhantomData;
 use crate::ports::tikv::shims::kvproto::kvrpcpb::LockInfo;
 use crate::ports::tikv::txn_types::Key;
 
-/// A waiting pessimistic-lock request (the key the scheduler's `gen_latches_for_lock_wait_entries` reads).
-pub struct LockWaitEntry { pub key: Key }
+/// [PL-6] `sync_wrapper::SyncWrapper`, the crate's one type the entry names (a wrapper making a `Send` value `Sync`).
+pub struct SyncWrapper<T>(T);
+impl<T> SyncWrapper<T> {
+    pub fn new(value: T) -> Self { SyncWrapper(value) }
+    pub fn into_inner(self) -> T { self.0 }
+}
+
+/// A waiting pessimistic-lock request (the key the scheduler's `gen_latches_for_lock_wait_entries` reads). [PL-6] With
+/// upstream's fields: the resumed acquire (`AcquirePessimisticLockResumed::from_lock_wait_entries`) is built from them.
+pub struct LockWaitEntry {
+    pub key: Key,
+    pub lock_hash: u64,
+    pub parameters: crate::ports::tikv::storage::types::PessimisticLockParameters,
+    // `parameters` provides parameter for a request, but `should_not_exist` is specified key-wise.
+    // Put it in a separated field.
+    pub should_not_exist: bool,
+    /// Whether the lock currently blocking this entry is a shared lock.
+    pub is_shared_lock: bool,
+    pub lock_wait_token: super::LockWaitToken,
+    pub req_states: std::sync::Arc<super::lock_wait_context::LockWaitContextSharedState>,
+    pub legacy_wake_up_index: Option<usize>,
+    pub key_cb: Option<SyncWrapper<super::lock_wait_context::PessimisticLockKeyCallback>>,
+}
 impl std::fmt::Debug for LockWaitEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "LockWaitEntry({:?})", self.key) }
 }
