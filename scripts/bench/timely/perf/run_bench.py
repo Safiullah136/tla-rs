@@ -13,9 +13,10 @@ next (docs/ghost-log/timely/perf.md). Every run is pinned with taskset. Recorded
                          3 x DUR + 10 s is recorded as overloaded
 
 Usage: run_bench.py --orig DIR --fork DIR --out CSV [--groups 1,2,3] [--reps 10] [--reps-slow 5]
-                    [--cpus 0-15] [--quick] [--perf] [--examples event_driven,openloop]
+                    [--cpus 0-15] [--quick] [--perf] [--examples event_driven,openloop] [--workers 1,16]
 DIR is a directory holding the example binaries. --perf adds `perf stat` (instructions, cycles, user space).
---examples keeps only the named examples of the selected groups (to complete an interrupted run).
+--examples and --workers keep only the named examples and worker counts of the selected groups (to complete an
+interrupted run, or for a follow-up).
 """
 import argparse, csv, os, re, signal, subprocess, sys, tempfile, threading, time
 
@@ -139,11 +140,12 @@ def main():
     a.add_argument('--groups', default='1,2,3'); a.add_argument('--reps', type=int, default=10)
     a.add_argument('--reps-slow', type=int, default=5); a.add_argument('--cpus', default='0-15')
     a.add_argument('--quick', action='store_true'); a.add_argument('--perf', action='store_true')
-    a.add_argument('--examples', default='')
+    a.add_argument('--examples', default=''); a.add_argument('--workers', default='')
     o = a.parse_args()
     groups = {int(g) for g in o.groups.split(',')}
     cfgs = configs(groups, o.quick)
     if o.examples: cfgs = [c for c in cfgs if c['example'] in o.examples.split(',')]
+    if o.workers: cfgs = [c for c in cfgs if str(c['workers']) in o.workers.split(',')]
     new = not os.path.exists(o.out)
     f = open(o.out, 'a', newline=''); w = csv.DictWriter(f, FIELDS, extrasaction='ignore')
     if new: w.writeheader()

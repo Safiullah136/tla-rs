@@ -215,3 +215,59 @@ inlined into `update`, `recv` +2.9 M, `propagate_all` +2.5 M). Tried and dropped
 `is_empty`, `as_slice` and `deref` (no change), `#[inline]` on `maintain_bounds` (244.6 M), an explicit `u8` tag on
 the enum (251.0 M). On the fixed fork timely's test suite passes (the same 32 tests), `fork/examples.sh`
 gives 54 of 54, and the audit surface is unchanged (`audit_surface_check.sh`: timely 468 items, as indexed).
+
+### 6.7 The fixed fork on AWS (2026-11-02/03)
+
+The fork of `d1942189` (§6.6) against the original, on a fresh c7i.8xlarge (us-east-2a), groups 1 to 3 as in §6.1
+to §6.3, then three follow-ups. Both builds by the same command (`cargo build --release --examples -p timely`; a
+rebuild in fresh target directories gives the same binaries byte for byte). The first attempt stopped in its first
+`event_driven` run: under `nohup ... &` the children inherit SIGINT ignored, and `event_driven` is stopped by SIGINT
+at the end of its window; `run_bench.py` now restores SIGINT in the child, and the remaining configurations ran with
+`--examples`. Data: `perf-results/2026-11-02/fixed/` (`results.md`, `insn.csv`; the follow-ups in `ctl/`,
+`exchange-layout/`, `sv/`; the drivers in `drivers/`).
+
+Fork / original, against the first run (§6.1 to §6.3):
+
+| | first run | fixed fork |
+|---|---|---|
+| `barrier`, 1 to 16 workers | 1.066 to 1.239 | 1.045 to 1.085 |
+| `barrier` instructions, 1 / 16 workers | 1.196 / 1.093 | 1.075 / 0.983 |
+| `event_driven` per round, 1 worker | 1.04 to 1.25 | 1.03 to 1.11 |
+| `event_driven` per round, 4 workers | | 0.96 to 1.04 |
+| `openloop` p50 and p99, 1 worker | 1.12 to 1.24 | 1.05 to 1.16 |
+| `openloop` p50 and p99, 4 workers | | 1.15 to 1.31 |
+| `openloop` p50 and p99, 16 workers | 1.45 to 1.63 | 1.45 to 1.72 |
+| group 1 wall time | 0.81 to 1.025 | 0.98 to 1.45 (below) |
+
+**Group 1 is code placement, both times.** Wall time: hashjoin and unionfind 0.98 to 1.04, pagerank 1.016 to 1.045,
+bfs 1.02 to 1.05, exchange 1.14 to 1.45; instructions: bfs 1.0000 (59.03 G both), exchange 0.997, pagerank (8
+workers) 1.026. Three checks:
+- *Control* (`ctl/`): the original against itself, the two packages' builds of the same source at the pin (package
+  1 built workspace-wide, package 2 with `-p timely`), group 1 with `perf stat`: exchange 0.82 to 0.94 with
+  instructions within 1%, the other four within 2%.
+- *The hot loop* (`exchange-layout/`): 90% of exchange's instructions are 24 instructions of the example's input
+  loop (the example's and timely's code, not the port's). Its machine code is the same in all four builds but for
+  stack offsets (8 bytes, original against fork); under callgrind the four run the same instructions, cache misses
+  and branch mispredictions (within 0.3%). What differs is where the loop sits: the two fast builds (package 2's
+  original, package 1's fork; 0.43 s on this machine) start it at a multiple of 64 bytes, the two slow ones (0.61 s)
+  do not.
+- *Counters* (c7i.8xlarge): the cycles follow the front end's empty slots (`idq_bubbles.core`: 1.3 to 1.5 G in the
+  fast builds, 3.0 G in package 1's original, 4.9 G in the fixed fork); instructions, uops from the decoded-uop
+  cache and blocked store forwards are equal. Built both with `-C llvm-args=-align-loops=64`, the two take 1.10 G
+  and 1.09 G cycles (on the AMD machine here 0.50 s and 0.54 s).
+
+So a data-bound program's wall time moves with code placement, by up to 45% for exchange and in either direction
+(the first run's 0.81 was the same effect); the measure there is the instruction count, by which the fork does the
+same work (pagerank's +2.6% at 8 workers is its progress tracking).
+
+**The remaining gap is the shim.** A diagnostic build, the fixed fork with the smallvec crate behind the shim's
+interface (`perf/diag/make_variants.py`'s `sv` on the fixed fork; not the port), against the original (`sv/`):
+`barrier` 1.001 (1 worker) and 1.028 (16), `openloop` at 16 workers p50 0.94 to 1.28 and p99 1.00 to 1.23, most
+intervals containing 1, where the fixed fork has 1.45 to 1.72. Profile of `openloop 16000000 5 -w 16` (`perf
+record`, `sv/prof-*`): all three builds spend most samples spinning on the channels; the shim's `SmallVec<[((Location,
+u64), i64); 2]>::extend` takes 3.8% of the fork's samples, the progress broadcast's receive
+(`changes.extend(recv_changes.drain())`, element by element through the shim's `drain` and `push`), `malloc` 1.6%.
+
+Open (2026-11-03): optimize the shim's remaining paths in the port (the receive path's `extend` over a `drain`
+first), trust the crate (§6.5's alternative; adds smallvec 1.16.2 to the trusted base), or report the cost as it
+stands.
