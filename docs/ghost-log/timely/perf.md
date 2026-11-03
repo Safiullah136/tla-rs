@@ -268,6 +268,42 @@ record`, `sv/prof-*`): all three builds spend most samples spinning on the chann
 u64), i64); 2]>::extend` takes 3.8% of the fork's samples, the progress broadcast's receive
 (`changes.extend(recv_changes.drain())`, element by element through the shim's `drain` and `push`), `malloc` 1.6%.
 
-Open (2026-11-03): optimize the shim's remaining paths in the port (the receive path's `extend` over a `drain`
-first), trust the crate (§6.5's alternative; adds smallvec 1.16.2 to the trusted base), or report the cost as it
-stands.
+Decided (2026-11-03): optimize the shim further in the port (§6.8), not trust the crate.
+
+### 6.8 The broadcast's clones (2026-11-03): the final fork
+
+**Cause.** Counted with an allocation counter (`perf/diag/mcount.c`, preloaded), `openloop 1000000 3 -w 16` here: the
+fixed fork 7.8 to 19.8 M `malloc`s, the original 1.9 to 4.4 M, the crate variant 0.7 to 4.3 M. The progress
+broadcast (communication's `Broadcaster`) clones every message once per further worker, 15 clones at 16 workers. A
+batch that once held three or more updates stays spilled after compaction, usually with two left; the crate's
+`clone` builds from the slice and is inline again, the shim's cloned the `Vec`: an allocation in the sending worker
+and a free in each receiving one. Workers at different times (`openloop` advances each to its own nanosecond)
+compact to such batches; `barrier`'s workers share their times, which is why `barrier` at 4 workers (callgrind:
+same `malloc` count in all three builds) did not show it.
+
+**Fix** (`4cc015a9`, ledger shims row): the shim's `clone` of a spilled vector of at most two elements gives the
+inline representation, verified like the inline arms. The fork then allocates as often as the original (here 1.1 to
+2.2 M; AWS, `openloop 16000000 5 -w 16`: 12.2 M against 11.8 M, the crate variant 11.6 M, `quick/mcount.txt`).
+Gate on `4cc015a9`: six jobs green, rolling 7,222 verified, 0 errors, no trigger notes, mako 413, audit surface
+unchanged (`gate.txt`); timely's tests 32 of 32, `fork/examples.sh` 54 of 54.
+
+**Results** (c7i.8xlarge, us-east-2a, 2026-11-03; `perf-results/2026-11-03/`; the fork of `4cc015a9`, the original
+as in §6.7). Fork / original:
+
+| | first run (§6.1-§6.3) | after §6.6 (§6.7) | final |
+|---|---|---|---|
+| `openloop` p50 and p99, 1 worker | 1.12 to 1.24 | 1.05 to 1.16 | 1.05 to 1.16 |
+| `openloop` p50 and p99, 4 workers | | 1.15 to 1.31 | 0.94 to 1.09, none significant |
+| `openloop` p50 and p99, 16 workers | 1.45 to 1.63 | 1.45 to 1.72 | 1.00 to 1.12 |
+| `barrier`, 1 to 16 workers | 1.066 to 1.239 | 1.045 to 1.085 | 1.035 to 1.098 |
+| `barrier` instructions, 1 / 16 workers | 1.196 / 1.093 | 1.075 / 0.983 | 1.078 / 0.984 |
+| `event_driven` per round, 1 worker | 1.04 to 1.25 | 1.03 to 1.11 | 1.03 to 1.11 |
+| `event_driven` per round, 4 workers | | 0.96 to 1.04 | 0.98 to 1.03 |
+| group 1 wall time (code placement, §6.7) | 0.81 to 1.025 | 0.98 to 1.45 | 0.96 to 1.47 |
+| group 1 instructions | 0.997 to 1.006 | 0.997 to 1.026 | 0.997 to 1.017 |
+
+The quick check before the run (`quick/`, the same instance): `openloop` at 16 workers, fork p50 1.00 to 1.06 and
+p99 1.04 to 1.08, the crate variant 1.00 to 1.12 and 1.00 to 1.12. At 4 and 16 workers the fork is now where the
+crate puts it. What is left is the shim's dispatch at one worker: `barrier` and `event_driven` 3 to 11%,
+`openloop` 5 to 16% (§6.6: +7.5% instructions on `barrier`, spread over the callers); group 1 runs the same
+instructions (exchange 0.997, bfs 1.000, pagerank 1.017 at 8 workers), its wall time moves with code placement.
