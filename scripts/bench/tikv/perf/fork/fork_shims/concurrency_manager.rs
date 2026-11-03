@@ -3,7 +3,11 @@
 //! (concurrency_manager_slot.rs). Upstream: `let g = block_on(cm.lock_key(key)); g.with_lock(|l| { let max_ts =
 //! cm.max_ts(); ...; *l = Some(lock) })`.
 pub use ::concurrency_manager::*;
-use ::concurrency_manager::{ConcurrencyManager, KeyHandleGuard, SlotLock};
+use ::concurrency_manager::SlotLock;   // (the manager and the key guard come through the glob re-export)
+
+/// The port's ghost record of a key's lock peek (shims/concurrency_manager.rs `Fence`, a tracked struct): its fields
+/// are ghost, so here it is the type only, for the `Tracked<Fence>` in the surface's engine trait.
+pub struct Fence;
 use txn_types::{Key, Lock, TimeStamp};
 
 /// The slot of a locked key held, and `max_ts` as read once it was taken (as upstream reads it first in the closure).

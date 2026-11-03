@@ -9,7 +9,9 @@ resolved, or is defined as an exec item there, is kept. A guarded leaf moves to 
 """
 import os, re
 
-GHOST_DEF = r"(?:(?:open|closed|uninterp|broadcast|pub(?:\([^)]*\))?)\s+)*(?:spec|proof)\s+(?:fn|const)\s+{n}\b|\btracked\s+struct\s+{n}\b|\baxiom\s+fn\s+{n}\b"
+# spec and proof items (Verus keeps datatypes, ghost and tracked ones too, in the plain build: they can appear inside
+# `Ghost<..>` / `Tracked<..>`, so an import of one stays)
+GHOST_DEF = r"(?:(?:open|closed|uninterp|broadcast|pub(?:\([^)]*\))?)\s+)*(?:spec|proof)\s+(?:fn|const)\s+{n}\b|\baxiom\s+fn\s+{n}\b"
 EXEC_DEF = r"(?<!spec )(?<!proof )(?<!tracked )\b(?:fn|struct|enum|trait|type|mod|const|static|union)\s+{n}\b|macro_rules!\s*{n}\b|\bpub\s+use\b[^;]*\b{n}\b[^;]*;"
 USE = re.compile(r"^([ \t]*)((?:#\[[^\]]*\]\s*)*)((?:pub(?:\([^)]*\))?\s+)?)use\s+([^;]*);", re.M)
 
@@ -44,6 +46,7 @@ class Index:
 
     def __init__(self, out, port=None):
         self.files = {}
+        self.port = port
         roots = [("crate", os.path.join(out, "src")), ("txn_types", os.path.join(out, "components/txn_types/src"))]
         if port:
             roots.append(("tikv_kv", os.path.join(port, "storage/kv")))
@@ -119,6 +122,14 @@ def is_ghost(index, gated, here, leaf, crate_name, depth=0):
     key, name = r
     text = index.read(index.files[key])
     n = re.escape(name)
+    # a port-only helper the fork's `fork_shims::X` does not define: ghost when the port's shim of X defines it so
+    if key[:2] == ("crate", "fork_shims") and len(key) == 3 and index.port and not re.search(
+            r"\b(?:fn|struct|enum|trait|type|const|static)\s+%s\b" % n, text):
+        shim = os.path.join(index.port, "shims", key[2] + ".rs")
+        if not os.path.exists(shim):
+            shim = os.path.join(index.port, "shims", key[2], "mod.rs")
+        if os.path.exists(shim):
+            return bool(re.search(GHOST_DEF.format(n=n), index.read(shim)))
     if re.search(GHOST_DEF.format(n=n), text):
         return not re.search(EXEC_DEF.format(n=n), text)
     if re.search(r"(?<!spec )(?<!proof )(?<!tracked )\b(?:fn|struct|enum|trait|type|mod|const|static|union)\s+%s\b|macro_rules!\s*%s\b" % (n, n), text):

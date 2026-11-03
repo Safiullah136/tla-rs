@@ -127,6 +127,79 @@ verified fixes change (`fixes.md`, "Existing tests the fixes change": `test_comm
 bare pessimistic lock, `Committed` for an acquire after the transaction's own commit). The fork's decision core
 behaves as TiKV with the fixes.
 
+### 3.3 The fork, step sched: B1 (2026-11-03)
+
+`make_fork.py --step sched` is step core plus the port's concurrent scheduler in place of TiKV's (§3.1).
+
+**What is mounted.**
+- The port's `task.rs` and `latch.rs` are merged like the other 39 files. TiKV's `Task::allocate` (the memory quota,
+  which the port leaves to the host) is appended (`fork/task_allocate.rs`).
+- The port's `scheduler.rs` is mounted whole beside TiKV's, as `storage::txn::cscheduler`, with the modules it needs
+  (`clatch`, `sched_view`, `sched_ghost`, `sched_store`). Taken out (`CSCHED_DROP`): the port's models of the host,
+  which TiKV's real host replaces. These are the sequential scheduler and its driver `Host`; the concurrent driver
+  `CHost` over the model engine (`ECell`), with the inner struct's calls under the model engine's lock (`agree_c`,
+  `effect_c`, ...); and the constructor with the shims' values (`cnew_for_port`). What stays is
+  `CTxnSchedulerInner` with every exec method, `TaskContext`, `SchedulerTaskCallback`, `SchedulerDetails`, and the
+  verified constructor of the concurrent parts, `cnew_parts`.
+- The port's model of the worker pool, the ready queue its pool cell holds, becomes `sched_pool_model`. TiKV's
+  `sched_pool.rs` stays.
+- The spec (`protocol`) and the surface's `views` and `store` are compiled in this build. The ghost state's types
+  (`Entry`, `TCfg`, `MvccView`) appear inside the `Tracked` / `Ghost` wrappers of exec signatures, and Verus keeps
+  datatypes in a plain build (only spec and proof bodies are erased).
+
+**TiKV's `scheduler.rs` as the glue** (`fork/scheduler-glue.patch`, 727 lines out, 221 in, plus the tests' adaptation):
+- `TxnScheduler.inner` is `Arc<CTxnSchedulerInner<L>>`, built from `cnew_parts` and TiKV's configuration. TiKV's
+  worker pool sits beside it.
+- TiKV's `TaskContext`, `TxnSchedulerInner`, `release_latches`, `try_to_wake_up`, `acquire_lock_on_wakeup`,
+  `finish_with_err`, `on_read_finished`, `on_write_finished` and the deadline check are gone. Their callers call the
+  port's methods, with `Tracked::assume_new()` for the erased ghost tokens.
+- Kept as TiKV's: `run_cmd` with admission and flow control, `execute`'s future (the snapshot, then the port's
+  `check_task_deadline_exceeded` and `try_own_c`), `process`, `process_write`, `handle_task`, the async write with
+  its early replies (the port's `take_task_cb`), and the lock-wait handlers. The handlers reach a context through the
+  port's slot lock.
+- **The pool joint.** The port's `execute` queues a ready task in its pool cell, and its `fail_fast_or_check_deadline`
+  notes a parked command there. After each call into the port that can schedule or wake a command, the calling thread
+  drains the queue onto TiKV's pool: one spawned future per task, as TiKV spawns one per `execute`. After a call
+  that can park one, it also spawns TiKV's precheck and deadline wait for each parked command. The deadline event is
+  the port's `host_deadline_exceeded`.
+- **Outside the gate, TiKV's code inside the port's stubs** (`CSCHED_EDITS`). Two of the port's `external_body`
+  pessimistic-lock bodies are an `unreachable!` once a write acquires locks while requests wait, and a no-op wake-up.
+  The fork gives them TiKV's code: the lock-wait queues' update, and the resumed acquire that takes the released
+  latches over (the verified latches' `keep_latches_for_next_cmd`). One difference: TiKV spawns the queues' update on
+  the high-priority pool from 30 locks up; the port's inner struct has no pool handle, so the fork updates inline.
+
+**What the verified code costs, structurally.** The port's locks are vstd's `RwLock`, a spin lock with no backoff, in
+place of `parking_lot::Mutex`, and its task slots are not cache-padded. The pool cell is one global lock, taken by
+every enqueue and dequeue. These are costs of the verified code and are measured as such (§6).
+
+**Checks.** `cargo check -p tikv-server` passes; step core still does after the step's script changes. TiKV's unit
+tests of `storage::txn` and `storage::mvcc` (debug, rustc 1.99.1) give **307 passed, 5 failed, 1 ignored, 1 aborting
+the run**:
+- The five failures are step core's five (the fixes' changed behaviour).
+- TiKV's scheduler tests run on the glue, eight of nine pass: the latches per command kind, the deadline while
+  parked, the precheck's early reply (`test_schedule_command_with_fail_fast_mode`), the pool's deadline, flow
+  control, the lock modes, the in-memory shared-lock case, the memory quota.
+- TiKV's four latch tests run against the port's concurrent latches (`fork/clatch_tests.rs`, TiKV's tests over a thin
+  wrapper) and pass, the partial releases with `keep_latches_for_next_cmd` included. The merged `latch.rs`'s own tests
+  are the sequential latches', which the fork does not run, and are compiled out.
+- **`test_accumulate_many_expired_commands` overflows the stack and aborts the test process.** It passes at step
+  core, on TiKV's scheduler.
+
+**A defect of the port, found by this step.** The test queues 65,536 commands behind one held latch, lets their
+deadlines pass, and releases the latch. TiKV's `try_to_wake_up` spawns the error finish of a woken command whose
+deadline passed onto the pool, "to avoid stack overflow when many queuing tasks fail successively". The port runs it
+inline (`port-audit.md`, the T3 row: "the spawned error reply of `try_to_wake_up` run inline (a stack-depth
+matter)", listed as an equivalent form). It is not equivalent. Each expired waiter's finish releases its latches,
+which wakes the next, so the chain is one recursion `release_latches` → `try_to_wake_up` → `finish_with_err` →
+`release_latches` as deep as the queue. A hot key with a long queue of expired commands aborts TiKV.
+
+The proof does not cover it. The recursive group carries `exec_allows_no_decreases_clause` and is verified for partial
+correctness only (port-audit.md, the "(proof)" row), and stack depth is not in Verus's model. Not yet fixed. The fix
+is TiKV's shape: the woken command's finish handed to the pool, as a third queue of the pool cell beside the ready
+tasks and the parked commands, with its `Finishing` token in the cell, and the glue spawning one future per entry.
+That changes the verified code (the pool cell's predicate and the two methods), so it is the user's decision when.
+The benchmarks of §6 do not reach it: their commands' deadlines are far.
+
 ## 4. B2: raft-rs in TiKV
 
 An adapter crate with raft-rs 0.7's API over the port, put in place of TiKV's `[patch.crates-io] raft`. Known

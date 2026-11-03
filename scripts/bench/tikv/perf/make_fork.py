@@ -23,7 +23,7 @@ in the tikv crate; vstd (the release that verified the port) becomes a dependenc
 
 PINNED_TIKV: the TiKV checkout at the pin (build_tikv.sh setup); REPO: this repository (or the parts the script
 reads: scripts/, src/ports/tikv, src/protocol); OUT: written afresh. `--step core` (the first milestone) leaves TiKV's
-scheduler, task and latch in place; `--step sched` (B1) adds the port's concurrent scheduler (§3.1).
+scheduler, task and latch in place; `--step sched` (B1) adds the port's concurrent scheduler (§3.1, §3.3).
 """
 import argparse, importlib.util, os, re, shutil, subprocess, sys, tempfile
 
@@ -37,20 +37,148 @@ HELPERS = {
 }
 # shims that are not crates of their own in TiKV's tree
 SHIM_PATH = {"thiserror": "std::error", "collections": "collections", "macros": "tikv_util"}
-# files of the port that stay TiKV's at each step (hand-written subsets, or the scheduler before --step sched)
+# files of the port that stay TiKV's at each step (hand-written subsets, or the scheduler before --step sched; at
+# --step sched TiKV's scheduler.rs stays as the host's glue and the port's is mounted beside it, see CSCHED)
 KEEP_TIKV = {
     "core": {"storage/txn/scheduler.rs", "storage/txn/task.rs", "storage/txn/latch.rs"},
-    "sched": set(),
+    "sched": {"storage/txn/scheduler.rs"},
 }
 # the surface modules the ported exec code calls (the rest of the surface, and the spec under `protocol`, are the
 # verifier's: mounted for it only)
-EXEC_SURFACE = {"core": {"host_types"}, "sched": {"host_types", "effects", "store"}}
+EXEC_SURFACE = {"core": {"host_types"}, "sched": {"host_types", "store", "views"}}
+# whether the spec (`protocol`) is compiled in the plain build: at --step sched the scheduler's ghost state names its
+# types (the history's `Entry`, the configuration `TCfg`) inside the `Tracked` / `Ghost` wrappers of exec signatures,
+# and Verus keeps datatypes in the plain build (only spec and proof bodies are erased)
+PROTOCOL_COMPILED = {"core": False, "sched": True}
 # port-own modules of src/ports/tikv/storage/txn mounted at --step sched
 SCHED_MODS = ["clatch", "sched_view", "sched_ghost", "sched_store"]
+# --step sched (perf.md §3.3): the port's scheduler.rs, mounted whole as `storage::txn::cscheduler` (a fork-only name)
+# beside TiKV's scheduler.rs, which keeps TiKV's asynchronous steps and calls the port's concurrent scheduler
+# (`CTxnSchedulerInner`) in place of its own inner struct (fork/scheduler-glue.patch). Taken out of the mounted file:
+# the port's models of the host, which TiKV's real host replaces -- the sequential scheduler and its driver (`Host`),
+# the concurrent driver over the model engine (`CHost`, `ECell`, and the inner struct's calls under the model
+# engine's lock), and the shim-valued constructor (`cnew_for_port`, `CMisc`; the glue builds the inner struct from
+# the verified `cnew_parts` and TiKV's configuration). Each entry: a header line, how many times it occurs.
+CSCHED = "cscheduler"
+CSCHED_DROP = [
+    (r"pub\(crate\) struct TxnSchedulerInner<L: LockManager> \{", 1),
+    (r"impl<L: LockManager> TxnSchedulerInner<L> \{", 3),
+    (r"pub struct TxnScheduler<E: Engine, L: LockManager> \{", 1),
+    (r"impl<E: Engine, L: LockManager> TxnScheduler<E, L> \{", 3),
+    (r"unsafe impl<E: Engine, L: LockManager> Send for TxnScheduler<E, L> \{\}", 1),
+    (r"pub assume_specification<E: Engine, L: LockManager>\[ TxnScheduler::<E, L>::on_acquired_locks_finished \]\(", 1),
+    (r"pub struct InFlight \{", 1), (r"pub struct InFlights \{", 1),
+    (r"pub struct Host<E: Engine, L: LockManager> \{", 1), (r"impl<E: Engine, L: LockManager> Host<E, L> \{", 1),
+    (r"pub\(crate\) proof fn theorem_host<", 1),
+    (r"pub\(crate\) struct CMisc<L: LockManager> \{", 1), (r"fn cmisc_fields<L: LockManager>\(", 1),
+    (r"    pub\(crate\) fn cnew_for_port\(", 1),
+    (r"    pub\(crate\) fn try_own_agree<E: Engine>\(", 1), (r"    pub\(crate\) fn agree_c<E: Engine>\(", 1),
+    (r"    pub\(crate\) fn effect_c<E: Engine>\(", 1), (r"    pub\(crate\) fn effect_mem_c<E: Engine>\(", 1),
+    (r"    pub\(crate\) fn refused_c<E: Engine>\(", 1),
+    (r"pub struct ECell<E: Engine> \{", 1), (r"pub struct EPred \{", 1),
+    (r"impl<E: Engine> RwLockPredicate<ECell<E>> for EPred \{", 1),
+    (r"pub struct CHost<E: Engine, L: LockManager> \{", 1), (r"impl<E: Engine, L: LockManager> CHost<E, L> \{", 1),
+    (r"pub open spec fn exec_ok\(", 1), (r"pub\(crate\) fn spawn_worker<", 1),
+]
+
+
+# The mounted file's fork-only edits (exact text, each must apply; `all` replaces every occurrence):
+# - the pool cell's type is the port's model queue (`sched_pool_model`), TiKV's real pool the glue's;
+# - the real crates' types: `SmallVec`'s array parameter, `PessimisticLockKeyCallback` a boxed closure (the shim's
+#   newtype field `.0` goes);
+# - the two pessimistic-lock bodies the port leaves outside the gate (`external_body`: an `unreachable!` once a
+#   write acquired locks while requests wait, a no-op wake-up) get TiKV's code, as perf.md §3.1 decided: lock waiting
+#   is TiKV's real code, unverified. TiKV spawns the queues' update on the high-priority pool from 30 locks up; the
+#   port's inner struct has no pool handle, so the fork updates inline;
+# - crate visibility for the items the glue calls from TiKV's scheduler.rs (VIS_RX below).
+CSCHED_EDITS = [
+    ("sched_pool::{SchedPool, tls_collect_query, tls_collect_scan_details},",
+     "sched_pool::{tls_collect_query, tls_collect_scan_details}, sched_pool_model::SchedPool, // [fork, sched] the model queue", False),
+    ("type SVec<T> = SmallVec<T>;", "type SVec<T> = SmallVec<[T; 4]>; // [fork, sched] the real crate's array parameter;", False),
+    ("(cb.0)(", "cb(", True),
+    ("use crate::ports::tikv::shims::smallvec::{SmallVec};", "use crate::ports::tikv::shims::smallvec::{SmallVec, smallvec};", False),
+    ("let map: HashMap<u64, TaskContext> = HashMap::new();", "let map: HashMap<u64, TaskContext> = HashMap::default();", False),
+    ("use vstd::pervasive::proof_from_false;", "#[cfg(verus_keep_ghost)] use vstd::pervasive::proof_from_false;", False),
+    ("use vstd::prelude::*; // [port, T2-3b] the sync parts are in `verus!`\n",
+     "use vstd::prelude::*; // [port, T2-3b] the sync parts are in `verus!`\n"
+     "use crate::fork_shims::tikv_util::InstantNanos as _; // [fork, sched] the port's nanosecond helpers on `Instant`\n", False),
+    ("enum PessimisticLockMode {", "pub(crate) enum PessimisticLockMode {", False),
+    ("        let _ = (request_source, metadata);\n        unreachable!(\"outside the gate: a write that acquired pessimistic locks\");\n",
+     "        // [fork, sched] outside the gate: TiKV's code (inline, see make_fork.py CSCHED_EDITS)\n"
+     "        let _ = (request_source, metadata);\n"
+     "        self.lock_wait_queues.update_lock_wait(new_acquired_locks);\n", False),
+    ("        let _ = (lock, cid, toks, woken_up_resumable_lock_requests);\n",
+     "        // [fork, sched] outside the gate: TiKV's `on_write_finished` wake-up branch -- the resumed acquire takes the\n"
+     "        // released latches over (the verified latches' `keep_latches_for_next_cmd`) and is scheduled with them\n"
+     "        let mut woken_up_resumable_lock_requests = woken_up_resumable_lock_requests;\n"
+     "        let key_callbacks: Vec<_> = woken_up_resumable_lock_requests.iter_mut()\n"
+     "            .map(|i| i.key_cb.take().unwrap().into_inner()).collect();\n"
+     "        let (next_cid, itok) = self.gen_id();\n"
+     "        let mut next_latches = Lock::new(woken_up_resumable_lock_requests.iter().map(|entry| &entry.key));\n"
+     "        self.release_latches(lock, cid, Some((next_cid, &next_latches)), toks, Tracked::assume_new());\n"
+     "        next_latches.force_assume_acquired();\n"
+     "        let cmd = crate::ports::tikv::storage::txn::commands::AcquirePessimisticLockResumed::from_lock_wait_entries(\n"
+     "            woken_up_resumable_lock_requests);\n"
+     "        let task = Task::force_create(next_cid, cmd.into());\n"
+     "        self.schedule_command(task, SchedulerTaskCallback::LockKeyCallbacks(key_callbacks), Some(next_latches), itok,\n"
+     "            Tracked::assume_new());\n", False),
+]
+# private fns (top level and in inherent impls; not the trait impls' `drop` / `from`) and SchedulerDetails' fields
+VIS_RX = [(r"^(    )?fn (?!drop\b|from\b)", r"\1pub(crate) fn "),
+          (r"^    (tracker|stat|start_instant|cmd_process_nanos|block_read_nanos|quota_limit_delay_nanos|flow_control_nanos"
+           r"|async_snapshot_nanos|async_write_nanos): ", r"    pub(crate) \1: ")]
+
+
+def csched_edit(text):
+    for old, new, every in CSCHED_EDITS:
+        if old not in text:
+            sys.exit("cscheduler edit did not apply: %r" % old[:70])
+        text = text.replace(old, new) if every else text.replace(old, new, 1)
+    for rx, rep in VIS_RX:
+        text = re.sub(rx, rep, text, flags=re.M)
+    return text
+
+
+def drop_items(text, specs):
+    """Remove items by header line: from the line (with the attributes, doc and line comments directly above it, and
+    an attribute above a blank line) to its closing brace at the header's indentation, or to the first `;` for an
+    `assume_specification`. The file's layout (rustfmt-style closing braces) is what makes this exact."""
+    lines = text.splitlines(keepends=True)
+    kill = [False] * len(lines)
+    for rx, want in specs:
+        hits = [i for i, l in enumerate(lines) if re.match(rx, l) and not kill[i]]
+        if len(hits) != want:
+            sys.exit("drop: %r matched %d times, expected %d" % (rx, len(hits), want))
+        for i in hits:
+            ind = re.match(r"^( *)", lines[i]).group(1)
+            s = i
+            while s > 0 and not kill[s - 1] and (re.match(r"^" + ind + r"(#\[|///|//)", lines[s - 1])
+                                                  or (not lines[s - 1].strip() and s > 1 and lines[s - 2].startswith(ind + "#["))):
+                s -= 1
+            if "assume_specification" in lines[i]:
+                e = next(j for j in range(i, len(lines)) if lines[j].rstrip().endswith(";"))
+            elif lines[i].rstrip().endswith("}") and lines[i].count("{") == lines[i].count("}"):
+                e = i
+            else:
+                e = next(j for j in range(i + 1, len(lines)) if lines[j].rstrip() == ind + "}")
+            for j in range(s, e + 1):
+                kill[j] = True
+    return "".join(l for l, k in zip(lines, kill) if not k)
+
+
+def pool_model(text):
+    """The port's model of the worker pool (its sched_pool.rs after the feature switch): the ready queue the
+    concurrent scheduler's pool cell holds. TiKV's real sched_pool.rs stays; the model is the fork's
+    `sched_pool_model` (the per-thread statistics at its end are TiKV's, dropped here)."""
+    start = text.index("// [T2-3, T9-subset] The worker pool")
+    end = text.index("/// The per-thread query and scan statistics")
+    return ("// [TiKV perf fork, sched] The port's model of the worker pool (src/ports/tikv/storage/txn/sched_pool.rs):\n"
+            "// the ready queue inside the concurrent scheduler's pool cell. The glue drains it onto TiKV's real pool.\n"
+            "use vstd::prelude::*;\n" + text[start:end])
 LIB_MOUNT = "\n// [TiKV perf fork] the port's own modules (docs/ghost-log/tikv/perf.md §3): the surface and the spec, ghost\n" \
             "// except what the ported code calls; the port-only helpers over the real crates\n" \
             "#[allow(dead_code, unused_imports, non_snake_case)]\npub mod surface;\n" \
-            "#[cfg(verus_keep_ghost)]\n#[allow(dead_code, unused_imports, non_snake_case)]\npub mod protocol;\n" \
+            "{protocol_cfg}#[allow(dead_code, unused_imports, non_snake_case)]\npub mod protocol;\n" \
             "#[allow(dead_code, unused_imports)]\npub mod fork_shims;\n"
 
 
@@ -221,6 +349,17 @@ FIXUPS = [
     ("core", "src/storage/txn/mod.rs", "pub(crate) mod sched_view;", "// [fork, core] pub(crate) mod sched_view;"),
     ("core", "src/storage/txn/mod.rs", "pub(crate) mod sched_ghost;", "// [fork, core] pub(crate) mod sched_ghost;"),
     ("core", "src/storage/txn/mod.rs", "pub(crate) mod sched_store;", "// [fork, core] pub(crate) mod sched_store;"),
+    # step sched: the merged latch.rs's tests are the sequential latches' (the port's adapted ones and TiKV's restored
+    # ones, which call TiKV's old signatures); the fork runs the concurrent latches, and TiKV's latch tests run against
+    # those instead (fork/clatch_tests.rs, appended to clatch.rs)
+    ("sched", "src/storage/txn/latch.rs", "#[cfg(test)]\nmod tests {",
+     "// [fork, sched] the sequential latches' tests: TiKV's run against the concurrent latches (clatch.rs fork_tests)\n"
+     "#[cfg(any())]\nmod tests {"),
+    # step sched: the port's scheduler and its pool model mounted beside TiKV's scheduler (the glue)
+    ("sched", "src/storage/txn/mod.rs", "pub(crate) mod sched_store;",
+     "pub(crate) mod cscheduler; // [fork, sched] the port's scheduler.rs (make_fork.py CSCHED)\n"
+     "pub(crate) mod sched_pool_model; // [fork, sched] the port's model of the worker pool (the pool cell's queue)\n"
+     "pub(crate) mod sched_store;"),
 ]
 
 
@@ -296,24 +435,36 @@ def main():
     open(os.path.join(pdir, "mod.rs"), "w").write(
         "// [TiKV perf fork] the TiKV spec and the protocol-independent ghost-log library the port names (ghost)\n"
         "#[allow(non_snake_case)]\npub mod TiKV;\n" + "".join("pub mod %s;\n" % f for f in libs))
+    sched_files = []
     if o.step == "sched":
+        txn = os.path.join(out, "src/storage/txn")
         for m in SCHED_MODS:
-            shutil.copy(os.path.join(port, "storage/txn", m + ".rs"), os.path.join(out, "src/storage/txn", m + ".rs"))
+            shutil.copy(os.path.join(port, "storage/txn", m + ".rs"), os.path.join(txn, m + ".rs"))
+        open(os.path.join(txn, CSCHED + ".rs"), "w").write(
+            csched_edit(drop_items(open(os.path.join(port, "storage/txn/scheduler.rs")).read(), CSCHED_DROP)))
+        open(os.path.join(txn, "sched_pool_model.rs"), "w").write(
+            pool_model(open(os.path.join(port, "storage/txn/sched_pool.rs")).read()))
+        sched_files = SCHED_MODS + [CSCHED, "sched_pool_model"]
+        # the port's task.rs is merged at this step; TiKV's `allocate` (the host's memory quota) comes back beside it
+        with open(os.path.join(txn, "task.rs"), "a") as fh:
+            fh.write(open(os.path.join(here, "fork/task_allocate.rs")).read())
     for root in (os.path.join(out, "src/surface"), pdir) + ((os.path.join(out, "src/storage/txn"),) if o.step == "sched" else ()):
         for r, _, fs in os.walk(root):
             for f in fs:
                 if f.endswith(".rs"):
                     q = os.path.join(r, f)
-                    if root.endswith("storage/txn") and f[:-3] not in SCHED_MODS:
+                    if root.endswith("storage/txn") and f[:-3] not in sched_files:
                         continue
                     text = open(q).read()
+                    if o.step == "sched":   # the port's scheduler is `cscheduler` here (TiKV's is the glue)
+                        text = re.sub(r"\b(super|txn)::scheduler::", r"\1::%s::" % CSCHED, text)
                     open(q, "w").write(cleanup(outside_verus_attrs(reverse(text, "tikv")), "tikv"))
     shutil.copy(os.path.join(here, "fork/surface_host_types.rs"), os.path.join(out, "src/surface/host_types.rs"))
     sm = os.path.join(out, "src/surface/mod.rs"); text = open(sm).read()
     text = re.sub(r"^(pub mod (\w+);)", lambda m: m.group(1) if m.group(2) in EXEC_SURFACE[o.step]
                   else "#[cfg(verus_keep_ghost)] " + m.group(1), text, flags=re.M)
     open(sm, "w").write(text)
-    gated = ["crate::protocol"] + ["crate::surface::" + m for m in re.findall(r"#\[cfg\(verus_keep_ghost\)\] pub mod (\w+);", text)]
+    gated = ([] if PROTOCOL_COMPILED[o.step] else ["crate::protocol"]) + ["crate::surface::" + m for m in re.findall(r"#\[cfg\(verus_keep_ghost\)\] pub mod (\w+);", text)]
     shutil.copytree(os.path.join(here, "fork/fork_shims"), os.path.join(out, "src/fork_shims"))
     # the real concurrency manager gains the slot lock the port's split `with_lock` needs (trusted, see the file)
     kh = os.path.join(out, "components/concurrency_manager/src/key_handle.rs")
@@ -323,7 +474,7 @@ def main():
     assert "key_handle::{KeyHandle, KeyHandleGuard}," in text
     open(cl, "w").write(text.replace("key_handle::{KeyHandle, KeyHandleGuard},", "key_handle::{KeyHandle, KeyHandleGuard, SlotLock},", 1))
     lib = os.path.join(out, "src/lib.rs")
-    open(lib, "a").write(LIB_MOUNT)
+    open(lib, "a").write(LIB_MOUNT.replace("{protocol_cfg}", "" if PROTOCOL_COMPILED[o.step] else "#[cfg(verus_keep_ghost)]\n"))
 
     # vstd for the crates that now hold verus! code
     for toml in ("Cargo.toml", "components/txn_types/Cargo.toml"):
@@ -348,7 +499,15 @@ def main():
         for r, _, fs in os.walk(os.path.join(out, d)):
             files += [os.path.join(r, f) for f in fs if f.endswith(".rs")]
     if o.step == "sched":
-        files += [os.path.join(out, "src/storage/txn", m + ".rs") for m in SCHED_MODS]
+        files += [os.path.join(out, "src/storage/txn", m + ".rs") for m in sched_files]
+        # TiKV's scheduler.rs becomes the glue around the port's concurrent scheduler (perf.md §3.3)
+        r = subprocess.run(["patch", "-p1", "--no-backup-if-mismatch", "-i", os.path.join(here, "fork/scheduler-glue.patch")],
+                           cwd=out, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit("scheduler-glue.patch did not apply:\n" + r.stdout + r.stderr)
+    if o.step == "sched":
+        with open(os.path.join(out, "src/storage/txn/clatch.rs"), "a") as fh:
+            fh.write(open(os.path.join(here, "fork/clatch_tests.rs")).read())
     print("ghost imports guarded: %d leaves in %d statements" % ghost_imports.guard(out, files, gated, port))
     print("fork written to %s (step %s)" % (out, o.step))
 
