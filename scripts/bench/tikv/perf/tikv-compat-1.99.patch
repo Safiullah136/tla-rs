@@ -1,0 +1,13 @@
+diff --git a/src/server/tablet_snap.rs b/src/server/tablet_snap.rs
+index b237698..08e373f 100644
+--- a/src/server/tablet_snap.rs
++++ b/src/server/tablet_snap.rs
+@@ -98,7 +98,7 @@ async fn read_to(
+         .inc_by(cost as u64);
+     to.clear();
+     to.reserve_exact(size);
+-    let mut buf: BorrowedBuf<'_> = to.spare_capacity_mut().into();
++    let mut buf: BorrowedBuf<'_, u8> = to.spare_capacity_mut().into();
+     f.read_buf_exact(buf.unfilled())?;
+     unsafe {
+         to.set_len(size);
