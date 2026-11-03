@@ -68,3 +68,7 @@ phase 0. For the other two slots, kube-runtime (cluster control plane, high impa
 link to Anvil's trusted base) and Qdrant's `ConsensusStateMachine` (stacked on our raft-rs proof) add new domains and
 the most impact. rumqttc passes phase 0 only conditionally (no upstream activity for six months, one named
 production user) and is the first backup, with tungstenite and Restate behind it.
+
+**Decision (user, 2026-11-03).** The four new cases are quinn-proto, delta-rs, kube-runtime and Qdrant's
+`ConsensusStateMachine`, as recommended. rumqttc, tungstenite and Restate are the backups, in that order. The plan,
+pins, first witnesses and schedule are in `../../selection.md` §0.1.
