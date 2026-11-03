@@ -1,0 +1,4 @@
+url=https://github.com/delta-io/delta-rs
+commit=460c90408c6a85af2237ef8b58aefb62d62d1801
+describe=460c9040 (main, 2026-11-03; crate deltalake-core 2.0.0, unreleased)
+spec=https://github.com/delta-io/delta/blob/6a62fd86/PROTOCOL.md

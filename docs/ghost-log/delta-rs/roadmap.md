@@ -1,0 +1,97 @@
+# delta-rs: roadmap
+
+delta-rs is one of the four case studies added for OSDI '27 (`../case-studies/selection.md` §0.1, user,
+2026-11-03). The phase-0 study is `../case-studies/survey/round8/data-systems.md` §3. This file is the plan and
+the record of the case. It starts with phase 1.
+
+## 0. What the case is
+
+**It is a transaction protocol, but not the same kind as TiKV's.** Delta Lake gives one table ACID writes on
+plain object storage. A table's history is a log of numbered JSON files, `_delta_log/<v>.json`. A writer reads
+snapshot r, prepares its actions, and tries to create version r+1 with a put-if-absent write. If another writer
+won that version, the writer loads the winning commits, runs a conflict check against what it read, and retries at
+the next version. The default isolation level is WriteSerializable; Serializable is optional.
+
+| | TiKV's transaction layer (on `main`) | delta-rs |
+|---|---|---|
+| Concurrency control | Percolator two-phase commit with locks, optimistic and pessimistic | Optimistic: no locks, a conflict check on every retry |
+| Scope of a transaction | Many keys across regions | One table |
+| Order | Timestamps from PD | The version numbers of one log |
+| Commit point | The primary key's commit record | One put-if-absent write to the object store |
+| Isolation | Snapshot isolation | WriteSerializable (default) or Serializable |
+| Participants | Client, TiKV stores, PD | Independent writer processes and one object store; no server |
+
+So the two cases are different protocol families. The table can list delta-rs under "transactions" next to TiKV, or
+as its own domain (lakehouse storage); that is a paper decision.
+
+## 1. Pins
+
+| What | Pin |
+|---|---|
+| delta-rs | `460c9040` (main, 2026-11-03; `deltalake-core` 2.0.0, not released), `../../../third_party/delta-rs.lock` |
+| Delta protocol | `delta-io/delta` `PROTOCOL.md` at `6a62fd86` (2026-09-30) |
+| `object_store` | 0.13.2 (its retry layer decides what `AlreadyExists` can mean) |
+| Latest releases | `rust-v1.1.2` (2026-10-17), `python-v1.6.6` (2026-09-24). Neither contains the `Committer` trait (#4710, 2026-09-27) or descends from the pin |
+
+## 2. Scope
+
+The core is about 2.0K code lines (phase 0, §3.1):
+- the retry loop, `PreparedCommit::into_future` (`kernel/transaction/mod.rs`);
+- the conflict checker (`kernel/transaction/conflict_checker.rs`);
+- the protocol checker (`kernel/transaction/protocol.rs`);
+- the committer (`logstore/committer.rs`) and the commit-entry glue in `logstore/mod.rs`.
+
+Host contracts, trusted and written down:
+- **Object store.** `put_opts(PutMode::Create)` is a per-key put-if-absent register. Its answer is `Ok`,
+  `AlreadyExists` or an error with an unknown effect. Because `object_store` retries 5xx, 429 and 408 responses,
+  `AlreadyExists` can mean that an earlier attempt of the same request landed.
+- **Listing.** `get_latest_version(start)` returns a version between `start` and the true latest.
+- **Snapshot replay.** The snapshot at v is the replay of `log[0..v]` (delta-kernel, `buoyant_kernel` 0.28).
+- **Predicates.** DataFusion's predicate evaluation is a pure function of file statistics and partition values.
+
+Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step), catalog-managed commits.
+
+## 3. Properties (from `PROTOCOL.md`, phase 0 §3.3)
+
+1. **Single serial history.** Versions are contiguous, and no writer overwrites an existing entry.
+2. **Report consistency** (ours). `Ok(version v)` means `log[v]` is this transaction and no other version holds
+   it; a conflict error means no version holds it; any other error means at most one version holds it.
+3. **Serializable writes.** The committed history is equivalent to the serial order of versions, under the
+   checker's rules (files read or removed, read predicate, metadata and protocol changes, `txn` app ids).
+4. **Protocol evolution.** A writer commits only if it supports the protocol in force at v-1 (#3665).
+5. **One reconciling action per key** in an entry.
+6. Domain metadata conflicts, as a guarded obligation (unreachable today).
+
+## 4. Bug evidence and leads
+
+- **#3665** (open; both halves fixed on `main` by 2026-09-23, `python-v1.6.3` and earlier carry both): a
+  re-injection target for property 4.
+- **D1, ambiguous conditional PUT** (read, not run). The committer maps `AlreadyExists` to a conflict without
+  checking whether the existing entry is its own. A blind append then commits again at the next version and
+  duplicates its rows; an operation that removes files reports a conflict for a commit that landed. Writers with a
+  `txn` app id are protected. The released `rust-v1.1.2` has the same mapping (`logstore/mod.rs:897`,
+  `default_logstore.rs:88`), so D1 likely affects a release too.
+- **D2, the version-0 race** (read, not run). After losing the race to create version 0, the loop continues from
+  the latest snapshot and runs no conflict check against versions 1..latest. Harm not yet established.
+
+## 5. Phase 1 (two to three days)
+
+1. **Witness D1** at the pin and on `rust-v1.1.2`: an `ObjectStore` wrapper whose create-only PUT lands and then
+   reports `AlreadyExists`, as a retried request does. Expected: duplicated rows for a blind append, a false
+   conflict error for a delete.
+2. **Witness D2**, or establish that it is harmless.
+3. **Spec draft** in `src/protocol/` (name to choose): the log as a map from version to commit, writer reads and
+   attempts, the register with three outcomes, and the conflict predicate over abstract file sets and opaque
+   predicates; properties 1–5 stated.
+4. **Port boundary.** List the functions in scope and the constructs Verus rejects (async, iterators, closures,
+   path sets, the DataFusion predicate), and estimate the verbatim share. The openraft port keeps `async fn`s
+   (`src/ports/openraft`), which is the precedent for the loop.
+5. **Decision: go or stop.** Stop if the port needs a logic change, if the spec proof (property 3 is the costly
+   one) looks longer than two weeks, or if the loop cannot be separated from its host calls. rumqttc is the first
+   backup.
+
+## 6. Record
+
+| Date | Step | Commit | Note |
+|---|---|---|---|
+| 2026-11-03 | Case taken (user: "你就负责delta-rs吧"); branch `delta-rs`, pin recorded | – | Phase 1 starts |
