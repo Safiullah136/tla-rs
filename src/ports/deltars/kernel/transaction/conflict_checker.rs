@@ -209,7 +209,23 @@ impl<'a> TransactionInfo<'a> {
 
     #[cfg(all())] // [port, DT0] feature "datafusion" on
     /// Files read by the transaction
-    pub fn read_files(&self) -> Result<Vec<Add>, CommitConflictError> { // [port, T4] `impl Iterator`
+    pub(crate) closed spec fn read_files_spec(&self) -> Seq<Add> { // [port, diff-2] what `read_files` returns
+        match self.read_files {
+            Some(rf) => rf@,
+            None => match self.read_predicates {
+                Some(p) => crate::ports::deltars::delta_datafusion::matching_files(
+                    crate::ports::deltars::kernel::snapshot::crs_files(&self.read_snapshot),
+                    seq![p],
+                ),
+                None => crate::ports::deltars::kernel::snapshot::crs_files(&self.read_snapshot),
+            },
+        }
+    }
+
+    pub(crate) fn read_files(&self) -> (r: Result<Vec<Add>, CommitConflictError>) // [port, T4] `impl Iterator`; [port, diff-2] (`pub(crate)`: the struct is)
+        ensures
+            r matches Ok(v) ==> v@ == self.read_files_spec(),
+    {
         use crate::ports::deltars::delta_datafusion::files_matching_predicate; // [port, T9-import]
 
         if let Some(read_files) = self.read_files {
@@ -250,8 +266,15 @@ impl<'a> TransactionInfo<'a> {
         }
     }
 
+    pub(crate) closed spec fn whole_spec(&self) -> bool { // [port, diff-2]
+        self.read_whole_table
+    }
+
     /// Whether the whole table was read during the transaction
-    pub fn read_whole_table(&self) -> bool {
+    pub(crate) fn read_whole_table(&self) -> (r: bool) // [port, diff-2] (`pub(crate)`: the struct is)
+        ensures
+            r == self.whole_spec(),
+    {
         self.read_whole_table
     }
 }
@@ -577,7 +600,10 @@ impl<'a> ConflictChecker<'a> {
     }
 
     /// Check if the committed transaction has changed metadata.
-    fn check_no_metadata_updates(&self) -> Result<(), CommitConflictError> {
+    fn check_no_metadata_updates(&self) -> (r: Result<(), CommitConflictError>) // [port, diff-2]
+        ensures
+            r is Ok <==> metadatas_of(self.winning_commit_summary.actions@).len() == 0,
+    {
         // Fail if the metadata is different than what the txn read.
         if !self.winning_commit_summary.metadata_updates().is_empty() {
             Err(CommitConflictError::MetadataChanged)
@@ -665,30 +691,48 @@ impl<'a> ConflictChecker<'a> {
     /// conflicts with files read by the current transaction.
     fn check_for_deleted_files_against_current_txn_read_files(
         &self,
-    ) -> Result<(), CommitConflictError> {
+    ) -> (r: Result<(), CommitConflictError>) // [port, diff-2]
+        ensures
+            r is Ok ==> forall|j: int| #![trigger self.winning_commit_summary.actions@[j]]
+                0 <= j < self.winning_commit_summary.actions@.len() ==> match self.winning_commit_summary.actions@[j] {
+                    Action::Remove(b) => b.data_change ==> !self.txn_info.whole_spec() && !reads_path(self.txn_info.read_files_spec(), b.path),
+                    _ => true,
+                },
+    {
         // Fail if files have been deleted that the txn read.
         let mut read_file_path: HashSet<String> = HashSet::new(); // [port, T3] `.read_files()?.map(..).collect()`
         let read_files = self.txn_info.read_files()?;
-        for f in read_files.iter() {
+        for f in it: read_files.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= read_files@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == read_files@[k],
+                forall|x: String| #[trigger] read_file_path@.contains(x) <==> exists|k: int| 0 <= k < it.history@.len() && #[trigger] read_files@[k].path == x,
+        {
             read_file_path.insert(f.path.clone());
         }
+        assert(forall|x: String| read_file_path@.contains(x) <==> reads_path(self.txn_info.read_files_spec(), x));
 
         // Only consider removals with data_change = true as conflicts.
         // Removals with data_change = false (e.g., from OPTIMIZE/compaction)
         // don't change the logical data, only the physical layout, so they
         // shouldn't conflict with concurrent read operations.
-        let mut removed_files_with_data_change: Vec<Remove> = Vec::new(); // [port, T3] `.into_iter().filter(..).collect()`
-        let removed = self.winning_commit_summary.removed_files();
-        for r in removed.iter() {
-            if r.data_change {
-                removed_files_with_data_change.push(r.clone());
-            }
-        }
-
-        let mut deleted_read_overlap: Option<&Remove> = None; // [port, T3] `.iter().find(..)`
-        for f in removed_files_with_data_change.iter() {
-            if deleted_read_overlap.is_none() && read_file_path.contains(&f.path) {
-                deleted_read_overlap = Some(f);
+        let mut removed_files_with_data_change: Vec<Remove> = Vec::new(); // [port, T3] `.removed_files().into_iter().filter(..).collect()`
+        let mut deleted_read_overlap: Option<Remove> = None; // [port, T3] `.iter().find(..)`, in the same pass
+        for action in it: self.winning_commit_summary.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.winning_commit_summary.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.winning_commit_summary.actions@[k],
+                forall|x: String| #[trigger] read_file_path@.contains(x) <==> reads_path(self.txn_info.read_files_spec(), x),
+                (removed_files_with_data_change@.len() == 0) <==> forall|j: int| 0 <= j < it.history@.len() ==> !(#[trigger] self.winning_commit_summary.actions@[j] matches Action::Remove(b) && b.data_change),
+                deleted_read_overlap is None <==> forall|j: int| 0 <= j < it.history@.len() ==> !(#[trigger] self.winning_commit_summary.actions@[j] matches Action::Remove(b) && b.data_change && read_file_path@.contains(b.path)),
+        {
+            if let Action::Remove(r) = action {
+                if r.data_change {
+                    removed_files_with_data_change.push(r.clone());
+                    if deleted_read_overlap.is_none() && read_file_path.contains(&r.path) {
+                        deleted_read_overlap = Some(r.clone());
+                    }
+                }
             }
         }
 
@@ -705,25 +749,41 @@ impl<'a> ConflictChecker<'a> {
     /// with [Remove] actions this transaction is trying to add.
     fn check_for_deleted_files_against_current_txn_deleted_files(
         &self,
-    ) -> Result<(), CommitConflictError> {
+    ) -> (r: Result<(), CommitConflictError>) // [port, diff-2]
+        ensures
+            r is Ok ==> forall|i: int, j: int| #![trigger self.txn_info.actions@[i], self.winning_commit_summary.actions@[j]]
+                0 <= i < self.txn_info.actions@.len() && 0 <= j < self.winning_commit_summary.actions@.len() ==> !(
+                    self.txn_info.actions@[i] matches Action::Remove(a) && is_dc_remove_of(self.winning_commit_summary.actions@[j], a.path)),
+    {
         // Fail if a file is deleted twice.
-        let mut txn_deleted_files: HashSet<String> = HashSet::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
-        for action in self.txn_info.actions.iter() {
+        let mut winning_deleted_files: HashSet<String> = HashSet::new(); // [port, T3] `.removed_files().iter().filter(..).map(..).collect()`
+        for action in it: self.winning_commit_summary.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.winning_commit_summary.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.winning_commit_summary.actions@[k],
+                forall|x: String| #[trigger] winning_deleted_files@.contains(x) <==> exists|j: int| 0 <= j < it.history@.len() && #[trigger] is_dc_remove_of(self.winning_commit_summary.actions@[j], x),
+        {
+            if let Action::Remove(r) = action {
+                if r.data_change {
+                    proof { assert(is_dc_remove_of(self.winning_commit_summary.actions@[it.history@.len() as int], r.path)); }
+                    winning_deleted_files.insert(r.path.clone());
+                }
+            }
+        }
+        // [port, T3] `txn_deleted_files.intersection(&winning_deleted_files).collect()`: this transaction's removes, in
+        // order, that the winning commit also removes
+        let mut intersection: Vec<&String> = Vec::new();
+        for action in it: self.txn_info.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.txn_info.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.txn_info.actions@[k],
+                forall|x: String| #[trigger] winning_deleted_files@.contains(x) <==> exists|j: int| 0 <= j < self.winning_commit_summary.actions@.len() && #[trigger] is_dc_remove_of(self.winning_commit_summary.actions@[j], x),
+                (intersection@.len() == 0) <==> forall|i: int| 0 <= i < it.history@.len() ==> !(#[trigger] self.txn_info.actions@[i] matches Action::Remove(a) && winning_deleted_files@.contains(a.path)),
+        {
             if let Action::Remove(remove) = action {
-                txn_deleted_files.insert(remove.path.clone());
-            }
-        }
-        let mut winning_deleted_files: HashSet<String> = HashSet::new(); // [port, T3] `.iter().filter(..).map(..).collect()`
-        let removed = self.winning_commit_summary.removed_files();
-        for r in removed.iter() {
-            if r.data_change {
-                winning_deleted_files.insert(r.path.clone());
-            }
-        }
-        let mut intersection: HashSet<&String> = HashSet::new(); // [port, T3] `.intersection(..).collect()`
-        for path in txn_deleted_files.iter() {
-            if winning_deleted_files.contains(path) {
-                intersection.insert(path);
+                if winning_deleted_files.contains(&remove.path) {
+                    intersection.push(&remove.path);
+                }
             }
         }
 
@@ -738,16 +798,29 @@ impl<'a> ConflictChecker<'a> {
     /// current transaction also depends.
     fn check_for_updated_application_transaction_ids_that_current_txn_depends_on(
         &self,
-    ) -> Result<(), CommitConflictError> {
+    ) -> (r: Result<(), CommitConflictError>) // [port, diff-2]
+        ensures
+            r is Ok ==> forall|j: int| #![trigger self.winning_commit_summary.actions@[j]]
+                0 <= j < self.winning_commit_summary.actions@.len() ==> !(self.winning_commit_summary.actions@[j] matches Action::Txn(t) && self.txn_info.read_app_ids@.contains(t.app_id)),
+    {
         // Fail if the appIds seen by the current transaction has been updated by the winning
         // transaction i.e. the winning transaction have [Txn] corresponding to
         // some appId on which current transaction depends on. Example - This can happen when
         // multiple instances of the same streaming query are running at the same time.
         let winning_txns = self.winning_commit_summary.app_level_transactions();
-        let mut txn_overlap: HashSet<&String> = HashSet::new(); // [port, T3] `.intersection(..).collect()`
-        for app_id in winning_txns.iter() {
-            if self.txn_info.read_app_ids.contains(app_id) {
-                txn_overlap.insert(app_id);
+        // [port, T3] `winning_txns.intersection(&self.txn_info.read_app_ids).collect()`, over the winning commit's `Txn`
+        // actions (`winning_txns` is the set of their app ids)
+        let mut txn_overlap: Vec<&String> = Vec::new();
+        for action in it: self.winning_commit_summary.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.winning_commit_summary.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.winning_commit_summary.actions@[k],
+                (txn_overlap@.len() == 0) <==> forall|j: int| 0 <= j < it.history@.len() ==> !(#[trigger] self.winning_commit_summary.actions@[j] matches Action::Txn(t) && self.txn_info.read_app_ids@.contains(t.app_id)),
+        {
+            if let Action::Txn(txn) = action {
+                if self.txn_info.read_app_ids.contains(&txn.app_id) {
+                    txn_overlap.push(&txn.app_id);
+                }
             }
         }
         if !txn_overlap.is_empty() {

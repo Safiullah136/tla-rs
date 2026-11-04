@@ -20,9 +20,15 @@ impl<'a> DataFusionMixins for LogDataHandler<'a> {
     }
 }
 
+/// The files of `files` that `filters` may match (DataFusion's pruning over statistics and partition values; host view).
+pub uninterp spec fn matching_files(files: Seq<Add>, filters: Seq<Expr>) -> Seq<Add>;
+
 /// The live files of `log_data` that `filters` may match (file statistics and partition values).
 #[verifier::external_body]
-pub fn files_matching_predicate<'a>(log_data: LogDataHandler<'a>, filters: &[Expr]) -> DeltaResult<Vec<Add>> {
+pub fn files_matching_predicate<'a>(log_data: LogDataHandler<'a>, filters: &[Expr]) -> (r: DeltaResult<Vec<Add>>)
+    ensures
+        r matches Ok(v) ==> v@ == matching_files(crate::ports::deltars::kernel::snapshot::ldh_files(&log_data), filters@),
+{
     unimplemented!("host: DataFusion")
 }
 

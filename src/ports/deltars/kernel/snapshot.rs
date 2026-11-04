@@ -51,6 +51,12 @@ pub assume_specification[ <EagerSnapshot as Clone>::clone ](s: &EagerSnapshot) -
 /// The version a snapshot is at (host view, DL1).
 pub uninterp spec fn snapshot_version(s: &EagerSnapshot) -> Version;
 
+/// The live files a conflict read set exposes, as `Add`s (host view, DL2).
+pub uninterp spec fn crs_files<'a>(c: &ConflictReadSet<'a>) -> Seq<Add>;
+
+/// The files a log-data handle exposes (host view, DL2).
+pub uninterp spec fn ldh_files<'a>(l: &LogDataHandler<'a>) -> Seq<Add>;
+
 impl EagerSnapshot {
     /// `TableReference::eager_snapshot` for the one implementation the verified code sees (T4).
     pub fn eager_snapshot(&self) -> &EagerSnapshot {
@@ -115,7 +121,10 @@ impl Snapshot {
 
 impl<'a> ConflictReadSet<'a> {
     #[verifier::external_body]
-    pub fn log_data(&self) -> LogDataHandler<'_> {
+    pub fn log_data(&self) -> (r: LogDataHandler<'_>)
+        ensures
+            ldh_files(&r) == crs_files(self),
+    {
         unimplemented!("host: snapshot")
     }
 }
@@ -143,7 +152,10 @@ impl<'a> LogDataHandler<'a> {
 
     /// `self.into_iter().map(|f| f.to_add())`: every live file of the snapshot, as an `Add` (T11).
     #[verifier::external_body]
-    pub fn file_adds(&self) -> Vec<Add> {
+    pub fn file_adds(&self) -> (r: Vec<Add>)
+        ensures
+            r@ == ldh_files(self),
+    {
         unimplemented!("host: snapshot")
     }
 }

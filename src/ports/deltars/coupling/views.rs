@@ -90,6 +90,16 @@ pub open spec fn add_paths(adds: Seq<Add>) -> Set<String> {
     adds.map_values(|a: Add| a.path).to_set()
 }
 
+/// `a` is a Remove of `x` with `dataChange = true`.
+pub open spec fn is_dc_remove_of(a: Action, x: String) -> bool {
+    a matches Action::Remove(r) && r.data_change && r.path == x
+}
+
+/// Some file of `files` has path `x`.
+pub open spec fn reads_path(files: Seq<Add>, x: String) -> bool {
+    exists|k: int| 0 <= k < files.len() && #[trigger] files[k].path == x
+}
+
 /// One step of a loop over `acts`: the prefix of `n + 1` actions is the prefix of `n` and `acts[n]`.
 pub proof fn lemma_take_step(acts: Seq<Action>, n: int)
     requires
