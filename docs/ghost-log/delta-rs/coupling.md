@@ -110,6 +110,24 @@ Two design points:
 rejects one obligation: the loop invariant `absent(sv.h@, sv.me@)` at the end of the body. After `AlreadyExists` the loop
 cannot show the transaction is not already in the history, and the next iteration's put would need it.
 
+**Step 3b, the design (next).** The landing obligation: when the put at v lands (`Committed`, or D1's own-entry case),
+every version k in (r0, v) passed the checks, where r0 is the read version. The loop checks in segments, each against
+the snapshot it last updated to, so these are carried across iterations as ghost invariants:
+- **Checked versions.** A ghost map from each version k in (r0, s] to its check's input `c_k`, with `facts(c_k, true)`
+  and `c_k.w == decode(h[k])`. Here s is the current snapshot's version, and `get_actions` and `read_commit_entry`
+  relate the decoded actions to the history.
+- **Read coverage.** The spec's read set at r0 (`live(r0+1) ∩ pred`, or all of it) is covered by the current snapshot's
+  read files. The checked versions removed none of those files, and the replay contract gives the snapshot's files as
+  the history's live files at s. This is the incremental-check lemma.
+- **Protocol.** The current snapshot's protocol is `proto_le` the one at r0: each passing protocol change was no
+  stronger than the protocol in force, and `proto_le` is transitive.
+- **Isolation level and metadata.** Unchanged, since a passing check excludes Metadata actions.
+
+New host views: `decode(bytes)` (with `get_actions`), and the snapshot's files, protocol and table properties as
+functions of the history's prefix (the replay contract). D3's fix, counting every Remove in both removal checks, makes
+the checks' facts `facts(c, true)`. After 3b, step 3c is the composition lemma (LogRefines) and the D2/D3 negative
+controls.
+
 ## 5. Steps
 
 1. The store-history contract on the host functions (`shims/object_store.rs`, `logstore/mod.rs`,
