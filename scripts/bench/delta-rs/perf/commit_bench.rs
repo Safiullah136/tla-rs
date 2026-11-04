@@ -9,6 +9,10 @@
 //!
 //! Environment: BENCH_STORE (`memory`, or `local:<dir>`), BENCH_WRITERS, BENCH_COMMITS, BENCH_FILES, BENCH_PRELOAD,
 //! BENCH_REPS. Output: one `BENCH` line per repetition (wall time, commits, retries, latency percentiles).
+//!
+//! With BENCH_LAG=K the run is deterministic instead: C times, other writers commit K versions (untimed), then one
+//! writer commits from the snapshot taken before them. That commit reads the K versions and runs the conflict checker
+//! against each, with a read set of every live file. One `LAG` line per repetition (the timed commits' latency).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -131,8 +135,66 @@ async fn run_once(rep: usize, writers: usize, commits: usize, files: usize, prel
     );
 }
 
+async fn run_lag(rep: usize, lag: usize, commits: usize, files: usize, preload: usize) {
+    let log_store = storage(rep);
+    CreateBuilder::new()
+        .with_log_store(log_store.clone())
+        .with_columns([StructField::new("id", DataType::Primitive(PrimitiveType::Long), true)])
+        .await
+        .unwrap();
+    let mut table = DeltaTable::new(log_store.clone());
+    table.load().await.unwrap();
+    if preload > 0 {
+        let actions = (0..preload).map(|i| add(format!("p-{i}.parquet"))).collect();
+        CommitBuilder::default()
+            .with_actions(actions)
+            .build(table.snapshot().ok().map(|s| s as &dyn TableReference), log_store.clone(), append())
+            .await
+            .unwrap();
+        table.load().await.unwrap();
+    }
+    let mut stale = table.snapshot().unwrap().clone();
+    let mut fresh = stale.clone();
+    let mut lat = Vec::with_capacity(commits);
+    for c in 0..commits {
+        for k in 0..lag {
+            let done = CommitBuilder::default()
+                .with_actions(vec![add(format!("o-{c}-{k}.parquet"))])
+                .build(Some(&fresh as &dyn TableReference), log_store.clone(), append())
+                .await
+                .unwrap();
+            fresh = done.snapshot;
+        }
+        let actions = (0..files).map(|f| add(format!("w-{c}-f{f}.parquet"))).collect();
+        let t = Instant::now();
+        let done = CommitBuilder::default()
+            .with_actions(actions)
+            .build(Some(&stale as &dyn TableReference), log_store.clone(), append())
+            .await
+            .unwrap();
+        lat.push(t.elapsed());
+        assert_eq!(done.metrics.num_retries, 0, "one attempt after checking the lagged versions");
+        stale = done.snapshot;
+        fresh = stale.clone();
+    }
+    lat.sort();
+    let pct = |p: f64| lat[((lat.len() as f64 - 1.0) * p) as usize].as_micros();
+    let mean = lat.iter().map(|d| d.as_micros()).sum::<u128>() / lat.len() as u128;
+    println!(
+        "LAG rep={rep} lag={lag} commits={commits} files={files} preload={preload} mean_us={mean} p50_us={} p90_us={}",
+        pct(0.5),
+        pct(0.9)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn commit_bench() {
+    if let Some(lag) = std::env::var("BENCH_LAG").ok().and_then(|v| v.parse().ok()) {
+        for rep in 0..env("BENCH_REPS", 3) {
+            run_lag(rep, lag, env("BENCH_COMMITS", 50), env("BENCH_FILES", 1), env("BENCH_PRELOAD", 0)).await;
+        }
+        return;
+    }
     let writers = env("BENCH_WRITERS", 8);
     let commits = env("BENCH_COMMITS", 50);
     let files = env("BENCH_FILES", 1);

@@ -2,7 +2,7 @@
 
 Part of the case-study numbers (`README.md` on the branch `paper-numbers`: the counting rules, the table and the
 summaries across cases are there). Measured on the branch `delta-rs` at `46763014` (DL1–DL4 done; the commit path
-is verified with the fixes of D1, D2 and D3). Sources: `docs/ghost-log/delta-rs/{findings,fixes,coupling,spec,
+is verified with the fixes of D1, D2 and D3); audit size at `51fa781d`, performance 2026-11-04 (DL5). Sources: `docs/ghost-log/delta-rs/{findings,fixes,coupling,spec,
 port-audit}.md`. TODO marks what is not yet recorded.
 
 ## 1. Spec source
@@ -94,8 +94,58 @@ changes after DL1 (85.4%) are verification-only:
 
 ## 5. Audit size
 
-TODO: the IOMatch, LogRefines and top-level statements, by `README.md` §7 (`theorem_store`'s statement, `writer_ok`,
-`world_ok`, `lands`, `landed`).
+**212 SLOC** under the definition of `README.md` §7 (with its rule on which instance definitions LogRefines counts),
+at `51fa781d`, counted by `scripts/locality/audit_deltars.py`.
+
+| Part | SLOC | What |
+|---|---:|---|
+| IOMatch | 184 | The store (147): which spec commit a version's bytes are (`abs_log`, `abs_commit` and what they read: the codec's result `decode`, the transaction id `owner`, the action views `adds_of`, `removes_of`, `metadatas_of`, `protocols_of`, `app_ids_of`, and `first_commit_info`, `blind_of`, `add_ids`, `remove_ids`, `has_dc_add`, `has_dc_remove`, `meta_id`, `proto_id`, `file_id`, `app_int`): 118. The writer's record of the store (`StoreView`) and what the record says (`puts_ok`, `put_lost`, `puts_lost`, `mine_at`, `absent`): 29. The application (29): what a writer reports (`report_of`, `definitive`, `version_spec`) and its run as the composition reads it (`WriterRun`, `writer_ok`). 8 in the IOMatch clauses of `into_future_body`'s contract |
+| LogRefines | 11 | The instance's interface naming the spec (`DeltaP::init_ok`, `DeltaP::next`): 6. The run (`is_run`: `init`, then `next` between consecutive states): 5 |
+| The theorem's statement | 17 | `theorem_store` (signature and contract) |
+
+The gate conditions are not in Audit; they are counted in rows, in §6.
+
+Not counted, because the verifier checks them (README §7, counting details):
+- the instance's action relation and state update (`init`, `apply`, `enabled`, `action_holds`), checked by
+  `lemma_init_ok`, `lemma_action_next` and the log's certification; the instance's types (`Field`, `Value`, `Label`);
+- the witnesses the theorem's conclusions are about: the table's ghost log (`glog`, `version_segs`), the run
+  (`run_of`, `run_state`, `mid_state`) and the transactions (`txns_of`). The conclusions hold of them whatever they
+  are (`log_inv`, `fully_closed`, `is_behavior`, `is_run`), and the replay and the run's last state are pinned to
+  `abs_log(h)`, which is counted;
+- the guarantee a put carries (`lands`, `landed`, `TxnIn`, `txn_in_of`): the writers prove it and `theorem_store`
+  needs it.
+
+Not counted, as for every case: the premises' definitions, which are gate conditions (`world_ok`, `put_at`,
+`adds_fresh`: §6, 2 and 3a; `gate_ok`: 3a; `prepared`, `views_eq`: 1b); the coupling's internal invariants
+(`rely`, `entry_ok`, the loop invariants), the proofs and the verified code; the spec (`model.rs`) and its safety
+(`safety.rs`, `live.rs`, `content.rs`); the shared core.
+
+**Channel completeness.** The port's 81 public functions, by what ties their effect or output to the log:
+
+| Functions | Count | Class |
+|---|---:|---|
+| `into_future_body` (behind `IntoFuture for PreparedCommit`) | 1 | IOMatch: its puts are recorded (`StoreView.puts`), its result is the report (`report_of`) |
+| `CommitBuilder::{with_actions, with_app_metadata, with_max_retries, with_post_commit_hook}`, `build`, `CommitData::new`, `with_read_files`, `PreparedCommit::commit_or_bytes` | 8 | the transaction's inputs: they fix what the writer commits (`txn_in`, under `prepared`: 1b) |
+| The store's host functions: `read_commit_entry`, `write_commit_entry`, `abort_commit_entry`, `get_latest_version`, `object_store`, `committer`, `commit_uri_from_version`; the committer's `commit`, `abort`, `new`, `strategy` and `payload_kind` (two) | 13 | the store channel: each call extends the writer's `StoreView` under the store contract (§6, 2) |
+| The snapshot (`try_new`, `update` and 13 accessors) | 15 | reads of the store's prefix, under the replay contract (§6, 2) |
+| The codec (`get_actions`, `get_bytes`, `update_retry_count_in_bytes`, `own_entry`) | 4 | 1b (§6) |
+| The conflict checker's `TransactionInfo`, `WinningCommitSummary`, `ConflictChecker` | 19 | internal, verified: no input or output of their own |
+| The protocol checker (`protocol.rs`) | 11 | 1b, outside `verus!` (§6): no input or output of its own |
+| Helpers (`kernel/mod.rs`, `protocol_ext.rs`, `state.rs`, `delta_datafusion.rs`, `protocol.rs`) | 10 | pure functions with contracts: no input or output |
+
+**Gap:** `PostCommit` carries more than the version the report names: the snapshot after the commit, the metrics,
+and the post-commit hooks' work. None is tied to the spec. The post-commit hooks are a 3a row (§6); the snapshot is
+replayed by the host after the verified path returns.
+
+Reproducing, from the repository root:
+
+```bash
+mkdir OUT && git archive 51fa781d src | tar -x -C OUT
+cp scripts/locality/audit_deltars.py OUT/
+git show ff4e3529:scripts/locality/audit_index.py > OUT/audit_index.py
+git show ff4e3529:scripts/locality/paper_table.py > OUT/paper_table.py   # then add the delta-rs entry of §2
+(cd OUT && python3 audit_deltars.py)
+```
 
 ## 6. External contracts
 
@@ -128,4 +178,17 @@ None confirmed. O1 (`findings.md`) is a contract-exposed hazard, not witnessed: 
 
 ## 9. Performance
 
-TODO (DL5): the original against a fork whose commit path is the verified port.
+`docs/ghost-log/delta-rs/perf.md`. Three builds: the pin, the pin with the three fixes (`fix`), and `fix` with its
+commit path replaced by the verified port's executable code (`fork`, the verification lines erased by the paper
+table's classifier). Fork / fix is what verification costs.
+
+| Measurement | fork / fix | fix / pin |
+|---|---|---|
+| Commit latency, one writer behind by 10 versions (D1–D4, P = 0 to 10,000 live files) | 0.987–1.008 | 0.996–1.005 |
+| Wall time per attempt, 1 or 8 writers appending concurrently (M1–M5 in memory, L1–L2 local) | 0.943–1.033 (within the spread) | 1.003–1.034 (within the spread) |
+| The conflict checker alone (K1–K3, P = 1,000 and 10,000) | 1.050–1.114 (K1, K2); 1.002–1.015 (K3) | 0.977–1.012 |
+
+End to end, verification costs nothing measurable. The checker alone is 5–11% slower where it reads the whole read
+set: the port returns the read files as a `Vec` (T4) where the original streams them. It is on par where the port's
+loop saves the original's clones (K3). Not measured: an object store over the network (S3), where a commit's
+round trips dominate even more.

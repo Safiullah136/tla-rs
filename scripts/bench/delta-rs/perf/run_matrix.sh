@@ -8,12 +8,12 @@ REPS="${REPS:-5}"
 # name store writers commits files preload
 CONFIGS=(
   "M1 memory 1 200 1 0"
-  "M2 memory 8 50 1 0"
-  "M3 memory 8 50 1 1000"
-  "M4 memory 8 20 1 10000"
-  "M5 memory 8 50 100 0"
+  "M2 memory 8 30 1 0"
+  "M3 memory 8 30 1 1000"
+  "M4 memory 8 10 1 10000"
+  "M5 memory 8 30 100 0"
   "L1 local:$LOCAL 1 200 1 0"
-  "L2 local:$LOCAL 8 50 1 0"
+  "L2 local:$LOCAL 8 30 1 0"
 )
 names=(pin fix fork); bins=("$PIN" "$FIX" "$FORK")
 mkdir -p "$LOCAL"
@@ -23,7 +23,7 @@ for cfg in "${CONFIGS[@]}"; do
     for ((k = 0; k < 3; k++)); do
       i=$(( (k + r) % 3 ))
       line=$(BENCH_STORE="$store" BENCH_WRITERS="$w" BENCH_COMMITS="$c" BENCH_FILES="$f" BENCH_PRELOAD="$p" BENCH_REPS=1 \
-        "${bins[$i]}" --nocapture --test-threads=1 2>/dev/null | grep '^BENCH' || echo "BENCH FAILED")
+        "${bins[$i]}" --nocapture --test-threads=1 2>/dev/null | grep -o 'BENCH .*' || echo "BENCH FAILED")
       echo "$name ${names[$i]} r$r $line" >> "$OUT"
     done
     rm -rf "$LOCAL"/*

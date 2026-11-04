@@ -79,6 +79,101 @@ The scenario:
 | L1 | local file system (RAM disk) | 1 | 200 | 1 | 0 |
 | L2 | local file system (RAM disk) | 8 | 30 | 1 | 0 |
 
+Which commits retry, and how often, depends on the schedule. The lag mode (`BENCH_LAG=K`, `run_lag.sh`) fixes the
+work instead. C times: other writers commit K versions (untimed), then one writer commits from the snapshot taken
+before them. That commit reads the K versions and runs the checker against each, then lands on its first attempt
+(asserted). The timed commit's latency is recorded.
+
+| Config | Store | K | C | F | P |
+|---|---|---:|---:|---:|---:|
+| D1 | in-memory | 10 | 100 | 1 | 0 |
+| D2 | in-memory | 10 | 50 | 1 | 1,000 |
+| D3 | in-memory | 10 | 20 | 1 | 10,000 |
+| D4 | local file system (RAM disk) | 10 | 50 | 1 | 1,000 |
+
+**The checker alone** (`checker_bench.rs`). A commit spends most of its time outside the verified code: in the
+snapshot's replay, the JSON codec and the post-commit work. A micro-benchmark times the verified checker by itself:
+`ConflictChecker::new(..).check_conflicts()`, with the snapshot, the transaction and the winning commit built
+outside the timed region.
+- It is inserted into the checker's unit-test module of each build (`add_checker_bench.py`), so it uses only the
+  original's API.
+- It is built as the library's tests, release, with `datafusion` (`build_checker_bench.sh`), and run by
+  `run_checker.sh`, interleaved as above.
+- It runs over a table of P live files, P = 1,000 and 10,000, with k = P/10:
+
+| Scenario | The transaction | The winning commit | Verdict |
+|---|---|---|---|
+| K1 | an append (no read predicate: it read every live file) | an append of one file | none |
+| K2 | read the first half of the files, deletes one of them | a DELETE of k files of the second half (`dataChange`) | none |
+| K3 | a DELETE of k files | an OPTIMIZE: removes k other files, adds one (no `dataChange`) | none |
+
+Each run times every scenario for 2 seconds and reports the median time of one check.
+
 ## 4. Results
 
-TODO.
+2026-11-04, on the build machine (128 cores, shared; the local file system is `/dev/shm`). Five repetitions of each
+configuration and build, interleaved. The figures are medians over the repetitions (`summarize.py`). Raw output:
+`evidence/perf-{lag,matrix,checker}-2026-11-04.txt`.
+
+**Lag (deterministic): the timed commit's mean latency, ms.**
+
+| Config | pin | fix | fork | fix / pin | fork / fix |
+|---|---:|---:|---:|---:|---:|
+| D1 (P 0) | 244.6 | 245.8 | 247.6 | 1.005 | 1.008 |
+| D2 (P 1,000) | 187.6 | 188.5 | 185.9 | 1.005 | 0.987 |
+| D3 (P 10,000) | 426.9 | 426.8 | 425.3 | 1.000 | 0.996 |
+| D4 (P 1,000, local) | 238.8 | 237.9 | 238.3 | 0.996 | 1.002 |
+
+Within a configuration, the middle three repetitions of one build lie within 2% of each other (D2's fix: 7%). Two
+outliers: in D2, one repetition of pin and one of fix at twice the median.
+
+**Contention: wall time per attempt (a commit or a retry), ms; retries, median.**
+
+| Config | pin | fix | fork | fix / pin | fork / fix | Retries (pin / fix / fork) |
+|---|---:|---:|---:|---:|---:|---|
+| M1 | 18.94 | 19.30 | 19.93 | 1.019 | 1.033 | 0 / 0 / 0 |
+| M2 | 7.50 | 7.67 | 7.23 | 1.023 | 0.943 | 1,056 / 1,016 / 1,171 |
+| M3 | 12.83 | 13.24 | 12.91 | 1.032 | 0.975 | 471 / 465 / 470 |
+| M4 | 25.59 | 26.47 | 26.18 | 1.034 | 0.989 | 56 / 53 / 56 |
+| M5 | 28.58 | 28.67 | 28.59 | 1.003 | 0.997 | 203 / 201 / 203 |
+| L1 | 31.52 | 31.62 | 31.81 | 1.003 | 1.006 | 0 / 0 / 0 |
+| L2 | 7.37 | 7.60 | 7.78 | 1.031 | 1.024 | 1,175 / 1,128 / 1,097 |
+
+Here the repetitions spread more. The middle three of one build lie within 5% of each other, except in M3. Outliers:
+in M1, one repetition of pin and one of fix at 0.74 and 0.81 of the median; in M3, two of fix at 2.0 and 2.4 times
+the median, and one of fork at 4.2 times. Per attempt mixes commits and retries, and a retry is cheaper than a commit,
+so a run with more retries has a lower figure (M2's fork).
+
+**The checker alone: the median time of one check, µs.**
+
+| Scenario | P | pin | fix | fork | fix / pin | fork / fix |
+|---|---:|---:|---:|---:|---:|---:|
+| K1 (append vs append) | 1,000 | 1,219 | 1,221 | 1,302 | 1.001 | 1.066 |
+| K1 | 10,000 | 12,325 | 12,350 | 12,969 | 1.002 | 1.050 |
+| K2 (read vs remove) | 1,000 | 146 | 145 | 161 | 0.993 | 1.114 |
+| K2 | 10,000 | 1,527 | 1,492 | 1,625 | 0.977 | 1.089 |
+| K3 (remove vs remove) | 1,000 | 1,295 | 1,295 | 1,315 | 1.001 | 1.015 |
+| K3 | 10,000 | 12,999 | 13,153 | 13,185 | 1.012 | 1.002 |
+
+The repetitions of one build lie within 1.5% of each other; every verdict is "no conflict", as intended.
+
+The verified checker is 5–11% slower in K1 and K2 and on par in K3. Both differences come from the port's rewrites
+of iterator code (T3, T4), not from anything verification adds at run time. The erased code has no checks of its own.
+- **The read set is materialized.** The original streams the read files into the set of read paths, one `Add` at a
+  time. The port's `read_files` returns a `Vec` (T4: Verus has no `impl Iterator` returns), so every `Add` of the
+  read set is alive at once before its path is copied into the set: P of them, several MB at P = 10,000. K1 and K3
+  read every live file, K2 half of them.
+- **The remove-vs-remove check borrows.** The original clones every action of the transaction (`.iter().cloned()`)
+  to pick its Removes, builds two sets and their intersection. The port's loop (T3) borrows the actions and builds
+  one set. In K3, whose transaction has k Removes, this saves about what the read set costs.
+
+**What it costs.** End to end, nothing measurable:
+- In the lag configurations, fork / fix is 0.987–1.008, within the repetitions' spread. D3 does the most checking:
+  ten checks at P = 10,000, about 130 ms of a 427 ms commit. A 5–11% slower checker would add 1.5–3% there; the
+  measurement gives 0.996.
+- Under contention, fork / fix is 0.943–1.033, within a spread that is larger there.
+
+The fixes cost nothing measurable either (fix / pin 0.996–1.005 in the lag configurations). Under contention, fix / pin
+is 1.02–1.03 in M2–M4 and L2, where commits lose races. That is consistent with D1's fix: a writer that gets
+`AlreadyExists` reads the version back and compares transaction ids. The difference is within the spread, though,
+and it is not claimed.
