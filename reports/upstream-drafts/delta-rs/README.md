@@ -38,4 +38,10 @@ delta-rs's own library tests (`cargo test -p deltalake-core --lib`): 548 passed 
 same on the pin. The 32 failures are the same set on both, test-data paths relative to the workspace root. The 19
 `kernel::transaction` tests, which include the conflict checker's, all pass.
 
+With the `datafusion` feature, 1,253 passed and 122 failed. Two of the failures are in the checker:
+`test_compaction_remove_does_not_conflict_with_real_delete` and `test_concurrent_compaction_double_delete_still_conflicts`.
+They are #4568's tests of the behaviour D3 fixes, and assert that a compaction's `dataChange = false` Remove does
+not count in the remove-vs-remove check. Patch 0003 must change them, as #4943 does; this is not done yet. The other
+120 are test-data paths.
+
 Not run: the end-to-end scenarios with the Python package (they need a wheel built from the patched tree).
