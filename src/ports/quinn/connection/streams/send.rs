@@ -189,6 +189,9 @@ impl Send {
             self.pending.spec_unsent() == old(self).pending.spec_unsent(),
             self.pending.spec_buffered() <= old(self).pending.spec_buffered(),
             forall|y: u64| #[trigger] self.pending.spec_lost(y) == old(self).pending.spec_lost(y),
+            (self.state == SendState::Ready) == (old(self).state == SendState::Ready),
+            (self.state == SendState::ResetSent) == (old(self).state == SendState::ResetSent),
+            r ==> self.state != SendState::Ready && self.state != SendState::ResetSent,
     {
         self.pending.ack(frame.offsets);
         match &mut self.state {

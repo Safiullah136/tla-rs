@@ -10,6 +10,7 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3) and `evidence
 | Q2 | P1, stream limit | 0.11.0–0.11.18 (GHSA-53rm-773f-4q8c) | fixed in 0.11.19 (`73114d82`) and on main (`3eb7465d`) | known |
 | Q3 | P1, stream limit | the pin (#2650, open) | open: STOP_SENDING above the limit is ignored, not rejected | known, open |
 | Q4 | P5, final size; no panic; P3 | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q4) and verified | new (witnessed, found by verification, not reported) |
+| Q6 | no panic (`send_streams`) | the pin and release 0.11.19 | open upstream (no report searched yet) | contract-exposed (witnessed, not reported) |
 | Q5 | no panic (connection credit) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q5) and verified | new (witnessed, found by verification, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
@@ -127,4 +128,25 @@ state's invariant gives (`received <= max_data`), Verus reports `received + new_
 (`evidence/q2-verus-pin.txt`). With fix F-Q5 (`new_bytes > max_data - received`, `port-audit.md` §4.10) it verifies.
 On quinn at the pin the same change turns W5's fifth reset into a FLOW_CONTROL_ERROR, with or without overflow checks,
 and quinn-proto's 352 tests pass.
+
+## Q6: freeing the send half of a stream the application never accepted underflows `send_streams` (pin and 0.11.19)
+
+Found in Q2 while stating the send side's invariant. `send_streams` ("the number of streams that may have
+unacknowledged data") is incremented when the application opens a stream or accepts a peer's bidirectional stream,
+and decremented whenever a send half is freed (`stream_freed` with `StreamHalf::Send`). For the decrement to be safe,
+every freed send half must have been counted. A send half is freed only after its FIN or its RESET_STREAM is
+acknowledged, and both come from the application through `SendStream`. quinn-proto's `Connection::send_stream(id)`
+accepts any id the stream map holds, including a peer's bidirectional stream the application has not accepted.
+
+**Witness W6** (`w6_finish_unaccepted.rs`), on the pin and on 0.11.19 alike: the peer opens bidirectional stream 0
+with one STREAM frame; the application, without accepting it, finishes its send half; the FIN is written and
+acknowledged. With overflow checks the acknowledgement panics in `stream_freed` (`state.rs:1016`; 0.11.19: 1012),
+"attempt to subtract with overflow". Without them `send_streams` wraps to `usize::MAX`.
+
+**Kind and weight.** Contract-exposed: the premise is on the application's use of quinn-proto's API, which is
+unverified code. quinn's async API hands out send streams only through `open_bi`, `open_uni` and `accept_bi`, so
+quinn's users cannot reach it; a direct user of quinn-proto that addresses a peer's stream by id can. quinn-proto
+only reports `send_streams` (`Streams::send_streams`), but `Connection::close`'s documentation tells applications that
+a count of 0 means all outstanding stream data has been delivered. After the wrap the count never returns to 0. In
+the port the premise becomes a contract on `SendStream`: `finish` and `reset` only on opened or accepted streams.
 

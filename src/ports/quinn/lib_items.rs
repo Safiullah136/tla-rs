@@ -305,4 +305,11 @@ verus! {
 /// Maximum number of streams that can be uniquely identified by a stream ID
 const MAX_STREAM_COUNT: u64 = 1 << 60;
 
+/// [port, Q2] The constant's value, for the solver.
+proof fn lemma_max_stream_count()
+    ensures MAX_STREAM_COUNT == 0x1000_0000_0000_0000u64,
+{
+    assert(1u64 << 60u64 == 0x1000_0000_0000_0000u64) by (bit_vector);
+}
+
 } // verus!

@@ -122,6 +122,75 @@ pub broadcast proof fn lemma_insert_existing_dom<K, V>(m: Map<K, V>, k: K, v: V)
     assert(m.insert(k, v).dom() =~= m.dom());
 }
 
+/// `Option::get_or_insert_with`: the value held, or the closure's (vstd does not specify it).
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub assume_specification<T, F: FnOnce() -> T>[ Option::<T>::get_or_insert_with ](o: &mut Option<T>, f: F) -> (r: &mut T)
+    requires *old(o) is None ==> f.requires(()),
+    ensures
+        *old(o) matches Some(v) ==> *r == v,
+        *old(o) is None ==> f.ensures((), *r),
+        *final(o) == Some(*final(r)),
+;
+
+// ---- sums over maps (proved; every vstd `Set` is finite)
+
+/// The sum of `f` over a map's values.
+pub open spec fn map_sum<K, V>(m: Map<K, V>, f: spec_fn(V) -> nat) -> nat
+    decreases m.dom().len(),
+{
+    if m.dom().len() == 0 {
+        0
+    } else {
+        let k = m.dom().choose();
+        f(m[k]) + map_sum(m.remove(k), f)
+    }
+}
+
+pub proof fn lemma_map_sum_remove<K, V>(m: Map<K, V>, f: spec_fn(V) -> nat, k: K)
+    requires m.contains_key(k),
+    ensures map_sum(m, f) == f(m[k]) + map_sum(m.remove(k), f),
+    decreases m.dom().len(),
+{
+    assert(m.dom().len() > 0) by { assert(m.dom().contains(k)); }
+    let j = m.dom().choose();
+    if j != k {
+        assert(m.remove(j).contains_key(k));
+        lemma_map_sum_remove(m.remove(j), f, k);
+        assert(m.remove(k).contains_key(j));
+        lemma_map_sum_remove(m.remove(k), f, j);
+        assert(m.remove(j).remove(k) =~= m.remove(k).remove(j));
+    }
+}
+
+/// Inserting (or overwriting) one entry.
+pub proof fn lemma_map_sum_insert<K, V>(m: Map<K, V>, f: spec_fn(V) -> nat, k: K, v: V)
+    ensures
+        map_sum(m.insert(k, v), f) + (if m.contains_key(k) { f(m[k]) } else { 0 }) == map_sum(m, f) + f(v),
+{
+    lemma_map_sum_remove(m.insert(k, v), f, k);
+    assert(m.insert(k, v).remove(k) =~= m.remove(k));
+    if m.contains_key(k) {
+        lemma_map_sum_remove(m, f, k);
+    } else {
+        assert(m.remove(k) =~= m);
+    }
+}
+
+/// Writing back the value a key holds, or removing an absent key, leaves the map (proved).
+pub broadcast proof fn lemma_insert_same<K, V>(m: Map<K, V>, k: K, v: V)
+    requires m.contains_key(k), m[k] == v,
+    ensures #[trigger] m.insert(k, v) == m,
+{
+    assert(m.insert(k, v) =~= m);
+}
+
+pub broadcast proof fn lemma_remove_absent<K, V>(m: Map<K, V>, k: K)
+    requires !m.contains_key(k),
+    ensures #[trigger] m.remove(k) == m,
+{
+    assert(m.remove(k) =~= m);
+}
+
 // ---- std integers (T7)
 
 /// `u64::pow`, within range (the core uses it for the constant `2u64.pow(62)`).

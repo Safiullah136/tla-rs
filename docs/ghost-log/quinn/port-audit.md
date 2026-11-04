@@ -280,6 +280,38 @@ support: 35 verified, 0 errors; all quinn modules together: 130 verified, 0 erro
   each free needs the send part to belong to an opened or accepted stream. The public `send_stream(id)` handle takes
   any id, so this may end up a contract on the application, to be checked against quinn's `Connection` API.
 
+### 4.12 Q2, part 9 (2026-11-04): the send path, first part
+
+state.rs and the support: 47 verified, 0 errors; all quinn modules together: 144 verified, 0 errors, no trigger
+notes.
+- **Invariant, added to `StreamsState::wf` (`wf_send`):**
+  - every send part is consistent (`Send::wf`), and one past `Ready` (finished or reset) is counted;
+  - the connection has sent within the peer's limit, itself a `VarInt` (`data_sent <= max_data`, P4);
+  - `buffered_data` covers what the unreset send parts buffer (`map_sum`, a proved sum over the map);
+  - `send_streams` covers the counted send parts, which are our own streams and the peer's bidirectional streams
+    the application has accepted (`send_count`, by `open_count`);
+  - our opened streams stay within the peer's limit, at most 2^60;
+  - the application has accepted only streams the peer opened.
+- **Verified:** `write_limit` (no underflow; what it allows fits both limits), `received_max_stream_data`,
+  `received_stop_sending`, `reset_acked`, `received_ack_of` (`buffered_data -= ..` cannot underflow; the freed part is
+  counted), `retransmit`. `stream_freed` now also proves `send_streams -= 1` safe (the precondition counts the freed
+  part), and `insert_remote` keeps the sum and the count (it adds `None` parts the application has not accepted).
+- **Host contracts (`Connection`'s packet tracking), as closed predicates:** `ack_ok` and `lost_ok`. On a held, unreset
+  send part, an acknowledged or lost range was sent, is not queued for retransmission (acknowledged), and is not
+  acknowledged (lost): a stream byte is in at most one packet in flight. `received_max_stream_data` and
+  `received_stop_sending` take `VarInt` ids and offsets (the decoder).
+- **Annotations:** three closures get a specification (`|| -> (r: Box<Send>) ensures .. { Send::new(..) }` and the
+  `SendState` projection in `reset_acked`); the code they run is unchanged.
+- **T3:** in `retransmit`, `get_mut(..).and_then(|s| s.as_mut())` becomes the equivalent `match`.
+- **Support (proved unless stated):** `map_sum` with removal and insertion lemmas; two map identities (writing back a
+  held value, removing an absent key); `MAX_STREAM_COUNT`'s value; the specification of `Option::get_or_insert_with`
+  (T7, trusted); `Send::ack` states that it keeps `Ready` and `ResetSent` and returns true only past `Ready`.
+  `PendingStreamsQueue::push_pending` is trusted with no specification: the queue is scheduling only, and its body
+  decrements a counter that starts at `u64::MAX` once per push (1a).
+- **Finding Q6** (`findings.md`): the decrement of `send_streams` needs the freed part to be counted, which the
+  application can break through quinn-proto's `send_stream(id)` (W6). It is contract-exposed. In the port it becomes
+  a contract on `SendStream::finish` and `reset` (the handles step).
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

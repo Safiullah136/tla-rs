@@ -161,3 +161,69 @@ test result: ok. 349 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fi
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 test result: ok. 349 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## W6 (Q6), 2026-11-04 (for each revision: overflow checks on, then --release)
+running 1 test
+W6 before: send_streams = 0
+W6 finish on the unaccepted stream: Ok(())
+W6 STREAM frames written: 1
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (856156) panicked at quinn-proto/src/connection/streams/state.rs:1016:13:
+attempt to subtract with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+W6 ack of the FIN: panicked
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (856156) panicked at quinn-proto/src/connection/streams/state.rs:2528:17:
+no-panic: send_streams underflow
+connection::streams::state::tests::w6_finish_unaccepted --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w6_finish_unaccepted
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.05s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+running 1 test
+W6 before: send_streams = 0
+W6 finish on the unaccepted stream: Ok(())
+W6 STREAM frames written: 1
+W6 ack of the FIN: ok; send_streams = 18446744073709551615
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (856364) panicked at quinn-proto/src/connection/streams/state.rs:2532:9:
+assertion `left == right` failed: send_streams wrapped
+  left: 18446744073709551615
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+connection::streams::state::tests::w6_finish_unaccepted --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w6_finish_unaccepted
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 348 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+running 1 test
+W6 before: send_streams = 0
+W6 finish on the unaccepted stream: Ok(())
+W6 STREAM frames written: 1
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (856741) panicked at quinn-proto/src/connection/streams/state.rs:1012:13:
+attempt to subtract with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+W6 ack of the FIN: panicked
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (856741) panicked at quinn-proto/src/connection/streams/state.rs:2356:17:
+no-panic: send_streams underflow
+connection::streams::state::tests::w6_finish_unaccepted --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w6_finish_unaccepted
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.06s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+running 1 test
+W6 before: send_streams = 0
+W6 finish on the unaccepted stream: Ok(())
+W6 STREAM frames written: 1
+W6 ack of the FIN: ok; send_streams = 18446744073709551615
+thread 'connection::streams::state::tests::w6_finish_unaccepted' (857232) panicked at quinn-proto/src/connection/streams/state.rs:2360:9:
+assertion `left == right` failed: send_streams wrapped
+  left: 18446744073709551615
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+connection::streams::state::tests::w6_finish_unaccepted --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w6_finish_unaccepted
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 312 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p quinn-proto --lib`
