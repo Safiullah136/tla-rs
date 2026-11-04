@@ -112,13 +112,33 @@ pub mod actions {
 
     pub assume_specification[ Metadata::partition_columns ](m: &Metadata) -> &[String];
 
+    pub assume_specification[ <Metadata as Clone>::clone ](m: &Metadata) -> (r: Metadata)
+        ensures
+            r == *m;
+
     /// buoyant_kernel `actions/mod.rs:568-583` (serde attributes dropped).
-    #[derive(Debug, Clone)]
+    #[derive(Debug)]
     pub struct Protocol {
         pub(crate) min_reader_version: i32,
         pub(crate) min_writer_version: i32,
         pub(crate) reader_features: Option<Vec<TableFeature>>,
         pub(crate) writer_features: Option<Vec<TableFeature>>,
+    }
+
+    impl Clone for Protocol {
+        /// The derived `Clone`, with its meaning (T6).
+        #[verifier::external_body]
+        fn clone(&self) -> (r: Self)
+            ensures
+                r == *self,
+        {
+            Protocol {
+                min_reader_version: self.min_reader_version,
+                min_writer_version: self.min_writer_version,
+                reader_features: self.reader_features.clone(),
+                writer_features: self.writer_features.clone(),
+            }
+        }
     }
 
     impl Protocol {

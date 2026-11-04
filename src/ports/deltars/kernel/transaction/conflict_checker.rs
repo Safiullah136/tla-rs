@@ -28,6 +28,7 @@ use crate::ports::deltars::shims::itertools::Either; // [port, T9-import]
 use crate::ports::deltars::shims::DynError; // [port, DT1]
 use crate::ports::deltars::shims::cfg_if; // [port, T1]
 use vstd::prelude::*; // [port]
+use crate::ports::deltars::coupling::views::*; // [port, diff-2]
 
 verus! { // [port, T8] the module is inside `verus!`; Display impls after it
 
@@ -296,57 +297,113 @@ impl WinningCommitSummary {
         }
     }
 
-    pub fn metadata_updates(&self) -> Vec<Metadata> {
+    pub(crate) fn metadata_updates(&self) -> (out: Vec<Metadata>) // [port, diff-2]
+        ensures
+            out@ == metadatas_of(self.actions@),
+    {
         let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
-        for action in self.actions.iter() {
+        for action in it: self.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.actions@[k],
+                out@ == metadatas_of(self.actions@.take(it.history@.len() as int)),
+        {
+            proof { lemma_take_step(self.actions@, it.history@.len() as int); }
             if let Action::Metadata(metadata) = action {
                 out.push(metadata.clone());
             }
         }
+        proof { assert(self.actions@.take(self.actions@.len() as int) =~= self.actions@); }
         out
     }
 
-    pub fn app_level_transactions(&self) -> HashSet<String> {
+    pub(crate) fn app_level_transactions(&self) -> (out: HashSet<String>) // [port, diff-2]
+        ensures
+            out@ == app_ids_of(self.actions@).to_set(),
+    {
         let mut out = HashSet::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
-        for action in self.actions.iter() {
+        for action in it: self.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.actions@[k],
+                out@ == app_ids_of(self.actions@.take(it.history@.len() as int)).to_set(),
+        {
+            proof {
+                lemma_take_step(self.actions@, it.history@.len() as int);
+                app_ids_of(self.actions@.take(it.history@.len() as int)).lemma_push_to_set_commute(self.actions@[it.history@.len() as int]->Txn_0.app_id);
+            }
             if let Action::Txn(txn) = action {
                 out.insert(txn.app_id.clone());
             }
         }
+        proof { assert(self.actions@.take(self.actions@.len() as int) =~= self.actions@); }
         out
     }
 
-    pub fn protocol(&self) -> Vec<Protocol> {
+    pub(crate) fn protocol(&self) -> (out: Vec<Protocol>) // [port, diff-2]
+        ensures
+            out@ == protocols_of(self.actions@),
+    {
         let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
-        for action in self.actions.iter() {
+        for action in it: self.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.actions@[k],
+                out@ == protocols_of(self.actions@.take(it.history@.len() as int)),
+        {
+            proof { lemma_take_step(self.actions@, it.history@.len() as int); }
             if let Action::Protocol(protocol) = action {
                 out.push(protocol.clone());
             }
         }
+        proof { assert(self.actions@.take(self.actions@.len() as int) =~= self.actions@); }
         out
     }
 
-    pub fn removed_files(&self) -> Vec<Remove> {
+    pub(crate) fn removed_files(&self) -> (out: Vec<Remove>) // [port, diff-2]
+        ensures
+            out@ == removes_of(self.actions@),
+    {
         let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
-        for action in self.actions.iter() {
+        for action in it: self.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.actions@[k],
+                out@ == removes_of(self.actions@.take(it.history@.len() as int)),
+        {
+            proof { lemma_take_step(self.actions@, it.history@.len() as int); }
             if let Action::Remove(remove) = action {
                 out.push(remove.clone());
             }
         }
+        proof { assert(self.actions@.take(self.actions@.len() as int) =~= self.actions@); }
         out
     }
 
-    pub fn added_files(&self) -> Vec<Add> {
+    pub(crate) fn added_files(&self) -> (out: Vec<Add>) // [port, diff-2]
+        ensures
+            out@ == adds_of(self.actions@),
+    {
         let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
-        for action in self.actions.iter() {
+        for action in it: self.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.actions@[k],
+                out@ == adds_of(self.actions@.take(it.history@.len() as int)),
+        {
+            proof { lemma_take_step(self.actions@, it.history@.len() as int); }
             if let Action::Add(add) = action {
                 out.push(add.clone());
             }
         }
+        proof { assert(self.actions@.take(self.actions@.len() as int) =~= self.actions@); }
         out
     }
 
-    pub fn blind_append_added_files(&self) -> Vec<Add> {
+    pub(crate) fn blind_append_added_files(&self) -> (out: Vec<Add>) // [port, diff-2]
+        ensures
+            out@ == (if self.blind_spec() { adds_of(self.actions@) } else { Seq::empty() }),
+    {
         if self.is_blind_append().unwrap_or(false) {
             self.added_files()
         } else {
@@ -354,7 +411,10 @@ impl WinningCommitSummary {
         }
     }
 
-    pub fn changed_data_added_files(&self) -> Vec<Add> {
+    pub(crate) fn changed_data_added_files(&self) -> (out: Vec<Add>) // [port, diff-2]
+        ensures
+            out@ == (if self.blind_spec() { Seq::empty() } else { adds_of(self.actions@) }),
+    {
         if self.is_blind_append().unwrap_or(false) {
             vec![]
         } else {
@@ -362,7 +422,15 @@ impl WinningCommitSummary {
         }
     }
 
-    pub fn is_blind_append(&self) -> Option<bool> {
+    /// [port, diff-2] `commitInfo.isBlindAppend` is set and true.
+    pub(crate) open spec fn blind_spec(&self) -> bool {
+        self.commit_info matches Some(c) && c.is_blind_append == Some(true)
+    }
+
+    pub(crate) fn is_blind_append(&self) -> (r: Option<bool>) // [port, diff-2]
+        ensures
+            (r matches Some(b) && b) == self.blind_spec(),
+    {
         match &self.commit_info { // [port, T3] `.as_ref().map(..)`
             Some(opt) => Some(opt.is_blind_append.unwrap_or(false)),
             None => None,

@@ -20,5 +20,6 @@ pub mod logstore;
 pub mod protocol;
 pub mod table;
 pub mod delta_datafusion;
+pub mod coupling;
 
 pub use errors::{DeltaResult, DeltaTableError};
