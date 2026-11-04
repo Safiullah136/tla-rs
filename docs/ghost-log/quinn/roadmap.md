@@ -1,0 +1,137 @@
+# quinn-proto: roadmap
+
+quinn-proto's stream layer is one of the four case studies added for OSDI '27 (`../case-studies/selection.md`
+§0.1, user, 2026-11-03). The phase-0 study is `../case-studies/survey/round8/network.md` §3. This file is the plan
+and the record of the case. It starts with phase 1 (2026-11-04).
+
+## 0. What the case is
+
+quinn is the most used Rust QUIC implementation (quinn-proto: 146.6M recent downloads; in Deno's and the Mullvad VPN
+app's lockfiles). quinn-proto is its sans-IO core. The case covers the part of it that RFC 9000 §2–4 specifies:
+streams, their states, and credit-based flow control.
+
+- A connection multiplexes streams, each a byte stream in one or both directions, opened implicitly by the first
+  frame that names it, up to a peer-advertised count (MAX_STREAMS).
+- Flow control is credit-based at two levels. The receiver advertises how far each stream may go
+  (MAX_STREAM_DATA) and how many bytes the connection may carry in all (MAX_DATA). It returns credit as the
+  application reads, or discards on stop or reset.
+- The sender never goes past either credit; the receiver closes the connection if the peer does.
+
+It is the networking case's second protocol after smoltcp's TCP, and its flow control is the sub-protocol that
+QUIC, HTTP/2 and virtio-vsock share (`network.md` §2).
+
+## 1. Pins
+
+| What | Pin |
+|---|---|
+| quinn | `aea1e538` (main, 2026-11-02; quinn-proto 0.12.0, not released), `../../../third_party/quinn.lock`, `scripts/fetch_quinn.sh` |
+| Latest releases | quinn-proto `0.11.19` (`8192ed39`, 2026-09-30) and `0.11.18` (`eaec0db4`, 2026-09-14), on a release branch: not ancestors of the pin |
+| Protocol | RFC 9000, §2 (streams), §3 (stream states), §4 (flow control), §19 (the frames involved) |
+
+The streams code changes often (17 commits on `connection/streams/` since 2026-09-01), so the pin stays fixed for
+the case.
+
+## 2. Scope
+
+The core, 2,039 code lines without tests, plus the parts of the range set it uses:
+
+| File | Code lines | Role |
+|---|---:|---|
+| `connection/streams/state.rs` | 779 | `StreamsState`: stream maps, limits, connection credit, the frame handlers and frame writers |
+| `connection/streams/mod.rs` | 349 | the application handles `Streams`, `RecvStream`, `SendStream`; the pending-streams queue |
+| `connection/streams/recv.rs` | 301 | `Recv`: per-stream receive state; `Chunks`, the reader |
+| `connection/streams/send.rs` | 201 | `Send`: per-stream send state; the byte sources |
+| `connection/assembler.rs` | 284 | reassembly of received data, ordered and unordered reads |
+| `connection/send_buffer.rs` | 125 | unacknowledged outgoing data, acks, retransmits |
+| `range_set/btree_range_set.rs` | about 150 used | `RangeSet` (`BTreeMap<u64, u64>`): `insert`, `replace`, `min`, `pop_min` |
+
+**Boundary.** `Connection` (`connection/mod.rs`, 3,215 lines) stays host. It calls the core once per frame and
+per event (`network.md` §3.2):
+- frames received: STREAM → `received`, MAX_DATA → `received_max_data`, MAX_STREAM_DATA →
+  `received_max_stream_data`, MAX_STREAMS → `received_max_streams`, RESET_STREAM → `received_reset`,
+  STOP_SENDING → `received_stop_sending` (its recv-only and unopened checks, about 15 lines in `Connection`, move
+  into the verified wrapper);
+- acknowledgement and loss: `received_ack_of`, `reset_acked`, `retransmit`, `retransmit_all_for_0rtt`,
+  `zero_rtt_rejected`;
+- transmission: `write_stream_frames`, `write_control_frames`;
+- configuration: `set_params`, `set_max_concurrent`, `set_receive_window`, `set_send_window`;
+- the application: `Streams::open/accept`, `RecvStream::read/stop/received_reset`, `Chunks::next/finalize`,
+  `SendStream::write/finish/reset/stopped/set_priority`, `poll` (stream events).
+
+**Host contracts, trusted and written down.**
+- **Codec.** Frames come from `frame.rs`, trusted like smoltcp's wire layer: a decoded frame's fields are what the
+  bytes say, and the writers encode the values they are given.
+- **Acknowledgement and loss.** Every `received_ack_of`, `retransmit` and `reset_acked` names a frame the core
+  wrote earlier, and every written frame is eventually acknowledged or reported lost (the core's callers in
+  `Connection` and `spaces.rs`).
+- **Retransmits.** `Retransmits` and `ThinRetransmits` (`spaces.rs`) are host records of what to (re)send; the
+  core writes their fields and reads them back in `write_control_frames`.
+- **Byte sources.** `BytesSource::pop_chunk(limit)` returns at most `limit` bytes (`ByteSlice`, `BytesArray`).
+- **Libraries.** `bytes::Bytes` (the shim used by the earlier ports), `FxHashMap`, `BinaryHeap`, `VecDeque`.
+
+Out of the first cut: datagrams, ACK frequency, connection IDs, packet number spaces, congestion control and
+pacing, TLS (all outside the stream layer).
+
+## 3. Properties (RFC 9000; phase 0 §3.3)
+
+- **P1. Stream limit** (§4.6). Peer-initiated streams opened stay within the MAX_STREAMS we advertised, per
+  direction. A frame naming a peer stream above the limit is a STREAM_LIMIT_ERROR.
+- **P2. Receive credit** (§4.1). Per stream, the highest offset received (or the final size, once known) stays
+  within its MAX_STREAM_DATA; the sum over streams stays within the MAX_DATA we advertised. Otherwise a
+  FLOW_CONTROL_ERROR.
+- **P3. Credit returned once.** The MAX_DATA we advertise is at most the initial window plus the bytes consumed
+  (read, or discarded on stop or reset), each byte counted once.
+- **P4. Send credit.** Bytes sent stay within the peer's MAX_DATA and MAX_STREAM_DATA.
+- **P5. Final size** (§4.5). Once known it never changes, and no byte at or past it is accepted; otherwise a
+  FINAL_SIZE_ERROR.
+- **P6. Delivery.** Bytes handed to the application are the peer's bytes at their offsets: in order and each once
+  in ordered mode, as non-overlapping ranges in unordered mode.
+- **P7. Stream states** (§3.1–3.2). No STREAM frame after our RESET_STREAM; a RESET_STREAM is repeated until
+  acknowledged.
+- **Panic freedom** of the core, the assembler included. A bound on buffered chunks counts only if the spec carries
+  it.
+
+## 4. Bug evidence and leads (phase 0 §3.4)
+
+Four of quinn's 13 advisories (11 in 2026) fall inside the scope, and the P3 class recurred:
+
+| Item | Property | Status at the pin | Witness plan |
+|---|---|---|---|
+| GHSA-53rm: one MAX_STREAM_DATA frame opens 2^40+1 streams (0.11.0–0.11.18) | P1 | fixed by `3eb7465d` (2026-09-27) | replay on 0.11.18, gone on 0.11.19 |
+| Reset then `stop()`: unread bytes credited twice; "the local connection window grew past what the peer had actually sent" | P3 | fixed by `6c69f9f4` (2026-10-20); **release 0.11.19 has it** (`Recv::stop` credits `end − bytes_read` after a reset) | replay on 0.11.19: legal input (the peer resets, then the application stops) |
+| `10ba6970` (2026-09-07): stop then reset, credited twice | P3 | fixed | replay on 0.11.18 |
+| #2650 (open): STOP_SENDING above the stream limit is ignored, not rejected | P1 | **open**: `insert_remote` returns early ("STOP_SENDING does not [enforce this]") | a known departure; P1 cannot close on the pin |
+| GHSA-465w: five small STREAM frames panic in unordered reads | panic freedom, P6 | patched in 0.11.18 | — |
+| GHSA-4w2j, GHSA-qfwj: reassembly memory | a stated bound only | fixed | — |
+| #2885: ordered then unordered reads returned a stale duplicate; `RecvState::stop` underflowed | P6 | fixed `38b9f52f` (2026-10-08) | — |
+
+New findings would come from the P3 and P6 classes, where the fixes are recent and repeated.
+
+## 5. Phase 1 (two to three days)
+
+1. **Pin and roadmap.** Done 2026-11-04 (this file, `third_party/quinn.lock`).
+2. **Witnesses.** The reset-then-stop double credit on 0.11.19 and GHSA-53rm on 0.11.18, each as one test against
+   the unmodified release (a harness under `scripts/bench/quinn/witness`, Cargo.lock kept per revision), showing
+   the property each breaks.
+3. **Spec draft.** `src/protocol/Quic/`: one endpoint's stream layer as an abstract state machine (per-stream
+   receive and send states, the credits, the bytes received and delivered), one action per frame and per
+   application call, and P1–P5 proved from an inductive invariant; P6 and P7 stated.
+4. **Port boundary and first cut.** `src/ports/quinn/`: the files of §2 inside `verus!`, verbatim where Verus
+   accepts them, each change recorded in the T ledger (`port-audit.md`). Known changes: the handles that hold
+   `&mut StreamsState`; `Chunks`, which holds `&mut StreamsState` and `&mut Retransmits` and returns credit in
+   `Drop` (to become explicit `begin`/`next`/`finalize` steps on `StreamsState`, the `Drop` kept as a host shell
+   that calls `finalize`); `RangeSet::replace`'s iterator, which also works in `Drop`; `FxHashMap` and the
+   `BinaryHeap` queue (shims); `tracing` macros dropped; the two `from_u64_unchecked` calls replaced by the checked
+   constructor.
+5. **Decision.** Stop if the port needs a logic change, if the spec's proof looks longer than two weeks, or if the
+   core cannot be separated from `Connection` without rewriting it; rumqttc is the backup.
+
+## 6. Port boundary (phase 1)
+
+To be written with step 4.
+
+## 7. Performance route
+
+quinn's `perf/` (quinn-perf: bulk and many-stream transfers, with a `noprotection` mode that leaves out crypto) and
+`bench/`, with the fork swapped in through `[patch.crates-io] quinn-proto`. Deno or Mullvad's MASQUE proxy as a
+real deployment if needed.

@@ -1,0 +1,7 @@
+url=https://github.com/quinn-rs/quinn
+commit=aea1e5384927258887119fa1dc4fe3f23f1182c7
+describe=main
+crate=quinn-proto 0.12.0 (unreleased)
+release=quinn-proto-0.11.19 8192ed399a26a6e8f0aba43d10ec8badaa5b905e (2026-09-30, release branch)
+release=quinn-proto-0.11.18 eaec0db4bcb698f76df736d89938743c88a2ad5f (2026-09-14)
+spec=RFC 9000 (QUIC transport), sections 2-4 (streams, stream states, flow control)

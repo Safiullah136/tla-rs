@@ -60,6 +60,9 @@ scripts/bench/timely/origbench/target-1971/
 # smoltcp reference checkout (pinned by third_party/smoltcp.lock; fetch with scripts/fetch_smoltcp.sh)
 third_party/smoltcp/
 
+# quinn reference checkout (pinned by third_party/quinn.lock; fetch with scripts/fetch_quinn.sh)
+third_party/quinn/
+
 # Pinned libp2p source and DHT-proof executable artifacts.
 third_party/rust-libp2p/
 third_party/rust-libp2p-corrected/
