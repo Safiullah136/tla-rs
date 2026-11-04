@@ -4,3 +4,4 @@ pub mod types;
 pub mod sums;
 pub mod endpoint;
 pub mod safety;
+pub mod ghost_log; // [Q3-1] the endpoint's ghost log (docs/ghost-log/quinn/coupling.md §1)

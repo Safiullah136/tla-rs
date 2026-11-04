@@ -183,4 +183,8 @@ port (F-Q4, F-Q5); Q6 is contract-exposed. Remaining for Q2 (all three done by 2
    delivered twice) is a proved lemma, no longer a pending axiom. New host contract: a frame's payload is below 2^16.
    All quinn modules: 259 verified, 0 errors, no trigger notes. **Q2 is complete.**
 
+**Q3 status (2026-11-05).** Design in `coupling.md` (ghost log on the shared core, the views, who closes what, and the
+predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7). Q3-1 done: `src/protocol/Quic/ghost_log.rs`
+(23 verified, 0 errors, no trigger notes).
+
 

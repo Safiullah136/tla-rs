@@ -1,0 +1,215 @@
+# quinn-proto: coupling design (Q3)
+
+Status: design, 2026-11-05. Written before any instrumentation, as the evidence protocol asks: the predictions in §6
+are fixed here and checked later against the obligations that actually fail. The template is smoltcp's
+(`../smoltcp/coupling.md`): one ghost log of spec actions per endpoint, on the shared core
+(`src/protocol/ghost_log_core.rs`, `ghost_log_local.rs`).
+
+## 0. Summary
+
+- **One endpoint, one log.** `StreamsState` carries a ghost log of `src/protocol/Quic` actions. The coupling is
+  `g == replay(glog)`, where `g` is a ghost `Endpoint` kept beside the code's fields. Every closed segment of the
+  log is one `endpoint_step`.
+- **The code keeps less than the spec.** The spec keeps history: every byte written (`Tx.out`), every byte received
+  (`Rx.data`), the offsets delivered (`Rx.delivered`), the largest window ever configured (`window_hi`). These live
+  only in `g`. The relation `rel(self, g)` ties the code's fields to `g`, and it is part of the invariant.
+- **Granularity.** One frame handler closes one reception step (`Recv`), or a close on error. Each frame the writers
+  put in a packet closes one `Emit`. Each application call closes its action, or two (`stop` that also frees closes
+  `Stop` then `Free`). Acknowledgements, losses and queries close nothing.
+- **Two stages.**
+  - **Q3a, counters:** limits, credits, extents, flags, stream existence. This covers P1–P5 and P7.
+  - **Q3b, contents:** a content view for the send buffer (`Tx.out`) and the assembler (`Rx.data`, `Rx.delivered`).
+    This covers the data clause of `Emit STREAM` and the read guards (P6).
+- **Predictions (§6).**
+  - Two tolerance departures: the receiver checks the peer against its internal limits, not the advertised ones
+    (D1 data, D10 streams).
+  - One SHOULD the code skips (D5).
+  - The known #2650 (Q3).
+  - One spec guard that is too strict (D8).
+  - **Two new candidates**:
+    - QW: shrinking then expanding the receive window over-credits, without bound.
+    - D16: a MAX_STREAM_DATA for an unopened local unidirectional stream is ignored, not rejected.
+
+## 1. The ghost log
+
+`src/protocol/Quic/ghost_log.rs`, on the shared core, as TCP's `src/protocol/Tcp/ghost_log.rs`:
+- `QuicP: LogProtocol`, with these components:
+  - `State = Endpoint`, and `Field::Ep(Endpoint)`: one whole-state `Set` per segment, as TCP;
+  - `Label = QuicLabel { step, recv: Option<Frame> }`: the frame a step consumed sits in its label, where
+    `action_holds` sees it;
+  - `Msg = Frame` and `Consts = Config`.
+- `action_holds` is `endpoint_step(c, s, s_, label.recv, opt_sent(sent), label.step)`.
+- There is no clock: the QUIC spec has none.
+- `Rec { step, recv, sent, post }`, `rec_entries`, `entries_of`, `chain_ok`, `run_end`, `lemma_push`, `lemma_push_chain`
+  as TCP's.
+- `log_inv(c, log)` is the library's `group_ok_from` on a fully closed log.
+
+**Where the log lives.** `StreamsState` gains ghost fields, recorded in the port ledger as instrumentation (no
+statement changes; erased at compile time):
+
+| Field | What |
+|---|---|
+| `g: Ghost<Endpoint>` | the spec state, `replay(glog)` |
+| `glog: Ghost<Seq<Entry>>` | the log |
+| `gc: Ghost<Config>` | the spec constants: our and the peer's initial stream-level limits |
+| `coupled_from: Ghost<bool>` | the coupling has started (at `set_params`, §5) |
+
+The invariant `coupled(&self)` holds after `set_params`:
+- `log_inv(gc, glog)`;
+- `g == replay(glog)`;
+- `g.closed is None ==> rel(self, g)`.
+
+Entry points require `coupled` and `g.closed is None`. The host contract: after a frame handler returns an error,
+the connection is closed and the core is not called again.
+
+## 2. State correspondence
+
+### 2.1 Connection level
+
+| Spec field | Code | View |
+|---|---|---|
+| `me` | `side` | the same side |
+| `local_limit` (MAX_STREAMS received) | `max[dir]` | equal (`set_params` and `received_max_streams` raise it) |
+| `remote_limit` (MAX_STREAMS advertised) | `sent_max_remote[dir]` | equal. The code's internal limit `max_remote[dir] >= sent_max_remote[dir]` is not a spec quantity (D10) |
+| `max_data` (MAX_DATA advertised) | `sent_max_data` | equal. `local_max_data >= sent_max_data` is the internal limit (D1) |
+| `peer_max_data` | `max_data` | equal |
+| `window`, `window_hi` | `receive_window`; ghost | `window == receive_window`; `window_hi` only in `g` |
+| receive totals | `data_recvd` | `data_recvd == recv_total(g)` |
+| send totals | `data_sent` | `data_sent == Σ out.len()` over all send parts (the code counts bytes written, not sent; `sent_total(g) <= data_sent` follows from `sent_hw <= out.len()`) |
+| credit policy | `local_max_data`, `receive_window_shrink_debt` | `local_max_data + pending_reads == receive_window + consumed_total(g) + receive_window_shrink_debt`, with `pending_reads` the bytes a live `Chunks` read and has not yet credited (0 between calls) |
+| stream existence | `next[dir]`, `next_remote[dir]` | `local_opened(g, d) == next[d]`, `remote_opened(g, d) == next_remote[d]` |
+
+### 2.2 Receive parts (for each opened id with a receive part)
+
+| Spec `Rx` | Code (`recv` map) | View |
+|---|---|---|
+| present, not freed | entry `Some(None)`, `Some(Some(Free(_)))`, `Some(Some(Open(rs)))`; or out of the map inside a live `Chunks` | `None` and `Free` are `fresh_rx(credit)` |
+| `freed` | no entry (opened, `id` below the count) | |
+| `hw` | `rs.end` | equal unless reset (a reset stream's later frames move `hw` in the spec and nothing in the code; only `extent` is tied) |
+| `final_size` | `Recv { size }` or `ResetRecvd { size }` | equal |
+| `reset` | `state is ResetRecvd` | equal |
+| `stopped` | `rs.stopped` | equal |
+| `credit` | `rs.sent_max_stream_data` | equal (initially `stream_receive_window`, as `gc`) |
+| `consumed` | `asm_read` (reading), `end` (stopped), `size` (reset) | equal at call boundaries |
+| `read` | `asm_read` in ordered mode | equal while ordered |
+| `data`, `delivered` | the assembler's buffers | Q3b: each buffer's bytes are `data` at its offsets; ordered: `delivered == [0, read)`; unordered: buffers disjoint from `delivered` and from each other |
+
+### 2.3 Send parts (for each opened id with a send part)
+
+| Spec `Tx` | Code (`send` map) | View |
+|---|---|---|
+| present | entry `Some(None)` (lazy) or `Some(Some(s))`; no entry once freed (all acknowledged, or the reset acknowledged) | `None` is `fresh_tx` |
+| `out` | ghost | `out.len() == s.pending.offset()` |
+| | the send buffer's unacknowledged segments | Q3b: they hold `out[base..out.len()]` |
+| `fin` | `state` is `DataSent` (or `DataRecvd`) | equal |
+| `sent_hw` | `s.pending.unsent` (first offset never sent); after a reset, the final size | equal |
+| `peer_credit` | `s.max_data` | equal |
+| `reset` | `state is ResetSent`, with final size `out.len()` | equal |
+| `stop_rcvd` | `s.stop_reason is Some` | equal |
+
+### 2.4 Not in the view
+
+These are left out of the view:
+- the pending-streams queue, priorities, events, `opened`;
+- `next_reported_remote`, `send_streams`, `unacked_data`, `send_window`;
+- `allocated_remote_count`, `max_concurrent_remote_count`, `flow_control_adjusted`;
+- the `*_blocked` bookkeeping, `free_recv`, `Retransmits`;
+- the assembler's layout and the send buffer's acknowledgement and retransmission sets.
+
+## 3. Frame and error views
+
+| Code frame | Spec frame |
+|---|---|
+| `frame::Stream { id, offset, fin, data }` | `Stream { id: sid(id), off: offset, data: data@, fin }` |
+| `ResetStream { id, error_code, final_offset }` | `ResetStream { id: sid(id), final_size: final_offset }` (the error code is not a spec quantity) |
+| STOP_SENDING `(id, error_code)` | `StopSending { id: sid(id) }` |
+| MAX_DATA `n` | `MaxData { max: n }` |
+| MAX_STREAM_DATA `(id, offset)` | `MaxStreamData { id: sid(id), max: offset }` |
+| MAX_STREAMS `(dir, count)` | `MaxStreams { dir, max: count }` |
+| DATA_BLOCKED, STREAM_DATA_BLOCKED, STREAMS_BLOCKED | none: not stream-layer state; written with no `Emit` |
+
+`sid(id)` is `(initiator, dir, index)` from `StreamId`'s closed spec fields.
+
+| `TransportError` code | Spec `Error` |
+|---|---|
+| 0x3 FLOW_CONTROL_ERROR | `FlowControl` |
+| 0x4 STREAM_LIMIT_ERROR | `StreamLimit` |
+| 0x5 STREAM_STATE_ERROR | `StreamState` |
+| 0x6 FINAL_SIZE_ERROR | `FinalSize` |
+| 0x7 FRAME_ENCODING_ERROR | `FrameEncoding` |
+
+## 4. Who closes what
+
+| Entry point | Closes |
+|---|---|
+| `StreamsState::new` | nothing. The coupling starts at `set_params` (§5) |
+| `set_params` | the base case: `g = init_endpoint(side, peer's MAX_STREAMS, our MAX_STREAMS, receive_window, peer's MAX_DATA)`, `gc` from both sides' parameters, empty log |
+| `received` (STREAM) | `Recv(Stream)`: `ignorable` (freed), or the frame's error, or `frame_apply` |
+| `received_reset` | `Recv(ResetStream)` |
+| `received_stop_sending` (with `Connection`'s two checks, which move into the wrapper) | `Recv(StopSending)` |
+| `received_max_data`, `received_max_stream_data`, `received_max_streams` | `Recv(MaxData)`, `Recv(MaxStreamData)`, `Recv(MaxStreams)` |
+| `write_control_frames` | one `Emit` per RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA, MAX_STREAMS written |
+| `write_stream_frames` | one `Emit(Stream)` per STREAM frame written |
+| `Streams::open` | `Open { dir }` |
+| `Streams::accept`, `poll`, `priority`, `stopped`, `received_reset` (the handle's query) | nothing |
+| `SendStream::write`, `write_chunks` | `Write { id, bytes }` with the bytes taken (none when blocked: nothing) |
+| `SendStream::finish` | `Finish { id }` |
+| `SendStream::reset` | `Reset { id, final_size: out.len() }` |
+| `RecvStream::stop` | `Stop { id }`, and `Free { id }` when the code frees the state at once |
+| `Chunks::next` returning a chunk | `Read { id, n }` (ordered) or `ReadAny { id, off, n }` (unordered) |
+| `Chunks::next` / `finalize` freeing the state | `Free { id }` |
+| `set_receive_window` | `SetWindow { window }` |
+| `received_ack_of`, `retransmit`, `reset_acked`, `set_max_concurrent`, `set_send_window`, `queue_max_stream_id` | nothing (no spec state changes; `rel` must be kept) |
+
+## 5. Scope and premises
+
+- **No 0-RTT.**
+  - The coupling starts at `set_params`, and it needs no stream to exist yet. That holds on the server, which gets
+    the client's parameters first, and on a client without 0-RTT, which cannot open a stream before they arrive
+    (`max[dir] == 0`).
+  - `zero_rtt_rejected` and `retransmit_all_for_0rtt` stay outside the coupling (their panics are proved in Q2).
+  - A second `set_params` (0-RTT's remembered then actual parameters) is outside too.
+- **After an error the core is not called** (the host closes the connection). A step that returns an error logs
+  `close(s, e)`, and `rel` is not required after it.
+- **The peer's bytes at an offset never change** (RFC 9000 §2.2 MUST NOT). The spec's `store` keeps the last copy;
+  the code keeps the first (unordered) or both (ordered). Only Q3b needs the premise (D14).
+- The host contracts of Q2 stay: the codec, acknowledgement and loss, the datagram-sized payload, and Q6's
+  `may_close`.
+
+## 6. Expected failures (predictions, before instrumentation)
+
+| # | Spec clause | Site | Why | Expected classification |
+|---|---|---|---|---|
+| D1 | `data_error`: `recv_total + grow > max_data` (MAX_DATA advertised) | `received`, `received_reset` → `credit_consumed_by(.., self.local_max_data)` | the check uses `local_max_data`, which reads and window expansions raise before a MAX_DATA announces it | code violates: a peer exceeding the advertised MAX_DATA (RFC 9000 §4.1 MUST: FLOW_CONTROL_ERROR) is accepted up to the internal limit. A tolerance departure: premise "the peer respects the advertised limit", or a widening of the check to the internal limit with P2 restated |
+| D10 | `recv_id_error`: `index >= remote_limit` | `validate_receive_id` uses `max_remote` | as D1 for stream counts: `ensure_remote_streams` raises `max_remote` before MAX_STREAMS announces it (RFC 9000 §4.6: "exceeding the limit it has sent" MUST be STREAM_LIMIT_ERROR) | as D1 |
+| D5 | `data_error` on a reset stream: data past the final size is FINAL_SIZE_ERROR | `received` returns early for `!rs.is_receiving()` | frames for a stream in "Reset Recvd" are dropped unchecked (§4.5 SHOULD) | code violates; a recorded departure (the spec requires §4.5's SHOULDs, `spec.md` §2) |
+| Q3 (#2650) | `send_id_error`: STOP_SENDING above the limit is STREAM_LIMIT_ERROR | `insert_remote` returns early | known, open upstream | code violates; known-bug row |
+| D16 (new candidate) | `send_id_error`: MAX_STREAM_DATA for an unopened local stream is STREAM_STATE_ERROR | `received_max_stream_data` validates only bidirectional ids; for an unopened local unidirectional stream the send map has no entry and the frame is ignored | RFC 9000 §19.10 MUST | code violates; candidate conformance finding, to witness |
+| D8 | `emit(MaxData)`: `max <= window + consumed_total` | `write_control_frames` re-sends `local_max_data` | after a shrink, `local_max_data` is `window + consumed + debt`: a re-sent (lost) MAX_DATA already advertised fails the guard | spec too strict: widen to "or `max <= s.max_data`" (no theorem needs the narrower guard; `max_data` does not change) |
+| QW (new candidate) | `emit(MaxData)` after `SetWindow`, and P3 (`max_data <= window_hi + consumed_total`) | `set_receive_window` expanding while `receive_window_shrink_debt > 0` | an expansion adds the whole increase to `local_max_data` without paying the debt, and `Connection::set_receive_window` queues a MAX_DATA. Shrink by d then expand by d raises the credit by d with nothing read. Repeated, the advertised credit grows without bound, past every window the application configured (quinn's tests cover shrink and expand apart, not in sequence) | code violates P3; candidate finding, to witness (Q5): a peer can make the receiver buffer unread data past its configured window |
+| D14 | `frame_apply(Stream)`: `store` overwrites | the assembler | differs only if the peer changes bytes at an offset | premise (RFC 9000 §2.2), Q3b only |
+| Q4, Q5 | `data_error` (FIN below `hw`), the credit check | `ingest`, `credit_consumed_by` | fixed in the port (F-Q4, F-Q5) | these paths verify; on the original code they fail (Q5 shows it) |
+
+Not expected to fail:
+- the stream-level credit check (`sent_max_stream_data` is the advertised value);
+- the final-size checks;
+- the error codes and their order (stream id first, then final size, then credit, as `frame_error`);
+- `Open`'s guard (`next < max`);
+- `Stop`/`Free`'s consumed accounting (stop credits `end - bytes_read`, which makes `consumed` the extent);
+- the emission guards for RESET_STREAM, STOP_SENDING, MAX_STREAM_DATA, MAX_STREAMS;
+- STREAM's credit guards (`data_sent <= max_data` and `offset <= s.max_data` are Q2 invariants).
+
+## 7. Plan
+
+| Step | What | Done when |
+|---|---|---|
+| Q3-1 | `src/protocol/Quic/ghost_log.rs` (`QuicP` on the shared core, as TCP's) | verified |
+| Q3-2 | the views (§2–3), the ghost fields, `rel`, `coupled`; `set_params` starts the coupling | `set_params` ensures `coupled` |
+| Q3-3 | reception: the six frame handlers, each closing its `Recv` | each verified or failing exactly at a predicted row |
+| Q3-4 | the application: open, write, finish, reset, stop, the reads (`Chunks`), the window | as Q3-3 |
+| Q3-5 | emission: the control frames, then STREAM's credit and FIN clauses | as Q3-3 |
+| Q3-6 (Q3b) | contents: the send buffer's content view (`out`), the assembler's (`data`, `delivered`); STREAM's data clause and the read guards | P6's IOMatch for reads |
+| Q3-7 | IOMatch: the frame handed in is the label's; the frames written are the logged ones (through the codec contracts); each application call's arguments and result are its step's | stated in `coupled` and the entry points' contracts |
+
+A predicted failure is not patched around. The obligation is left failing on its path and recorded (premise, spec
+widening, or finding), as smoltcp's N4 did. Departures that need a decision are brought to the user.
