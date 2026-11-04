@@ -326,9 +326,10 @@ lessons: a behaviour-matched baseline (upstream-k10k17) next to plain upstream, 
 - **Size and cost.** About 3 hours of runs on 4 machines (≈ $2.7/h, $8–10), within the 64-vCPU quota.
 - **Development.** 1–1.5 days (node binary, driver, netem setup).
 
-### 9.3 Before merging this branch
+### 9.3 The gate
 
-P-K3 changed the verified port (`src/ports/kad/query/peers/closest.rs`): the module verifies (82, 0 errors) and the
-fork passes upstream's suite, but the full gate (`scripts/ci_local.sh --report format test lint rolling drift mako`
-on the pushed tree) has not run on `kad-perf`.
+P-K3 changed the verified port (`src/ports/kad/query/peers/closest.rs`). The full gate ran on the pushed `kad-perf`
+at `0ad75f4c` (2026-11-04, `scripts/ci_local.sh --report format test lint rolling drift mako`, rolling Verus
+0.2026.10.18): all six jobs green, 7,224 verified, 0 errors, no trigger notes; the statuses are on the commit. The
+branch sits on `kad-iomatch` (`8ed67667`), which is not merged into main either.
 
