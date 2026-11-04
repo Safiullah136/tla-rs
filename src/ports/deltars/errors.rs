@@ -20,6 +20,13 @@ pub enum DeltaTableError {
 
 pub type DeltaResult<T> = Result<T, DeltaTableError>;
 
+/// [DL2] An error that tells the application its transaction was not committed: a commit conflict, or the retries
+/// exhausted. Every other error leaves the outcome unknown (`model::Outcome::Unknown`).
+pub open spec fn definitive(e: DeltaTableError) -> bool {
+    e matches DeltaTableError::Transaction { source: TransactionError::CommitConflict(_) }
+        || e matches DeltaTableError::Transaction { source: TransactionError::MaxCommitAttempts(_) }
+}
+
 /// delta-rs `kernel/transaction/mod.rs:225-238` (`SerializeLogJson` carries the message: `serde_json::Error` is
 /// opaque to the port, T2).
 impl From<TransactionError> for DeltaTableError {

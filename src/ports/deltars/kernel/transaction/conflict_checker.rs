@@ -301,18 +301,23 @@ pub(crate) struct WinningCommitSummary {
 }
 
 impl WinningCommitSummary {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, diff-2]
     pub async fn try_new(
         log_store: &LogStore, // [port, T4] `&dyn LogStore`
         read_version: Version,
         winning_commit_version: Version,
-    ) -> DeltaResult<Self>
+        sv: &mut crate::ports::deltars::coupling::store::StoreView, // [port, diff-2]
+    ) -> (r: DeltaResult<Self>) // [port, diff-2]
         requires
             winning_commit_version == read_version + 1, // [port, diff-2] the caller's (the commit loop's) obligation
+        ensures
+            crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
+            r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
     {
         // NOTE using assert, since a wrong version would right now mean a bug in our code.
         assert!(winning_commit_version == read_version + 1); // [port, T9] `assert_eq!(..)`: same panic, Verus has no `assert_eq!`
 
-        let commit_log_bytes = log_store.read_commit_entry(winning_commit_version).await?;
+        let commit_log_bytes = log_store.read_commit_entry(winning_commit_version, sv).await?; // [port, diff-2] `sv`
         match commit_log_bytes {
             Some(bytes) => {
                 let actions = get_actions(winning_commit_version, &bytes)?; // ← ADD ? HERE

@@ -2,3 +2,4 @@
 //! concrete actions (`views.rs`), the abstraction to `src/protocol/Delta` and the conflict checker's soundness.
 pub mod views;
 pub mod checker;
+pub mod store;

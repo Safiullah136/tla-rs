@@ -28,10 +28,24 @@ pub type LogStoreRef = Arc<LogStoreHandle>;
 pub type ObjectStoreRef = Arc<DynObjectStore>;
 
 /// delta-rs `logstore/mod.rs:318-323`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum CommitOrBytes {
     TmpCommit(Path),
     LogBytes(Bytes),
+}
+
+impl Clone for CommitOrBytes {
+    /// The derived `Clone`, with its meaning (T6).
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures
+            r == *self,
+    {
+        match self {
+            CommitOrBytes::TmpCommit(p) => CommitOrBytes::TmpCommit(p.clone()),
+            CommitOrBytes::LogBytes(b) => CommitOrBytes::LogBytes(b.clone()),
+        }
+    }
 }
 
 impl LogStoreHandle {
@@ -47,9 +61,17 @@ impl LogStoreHandle {
         unimplemented!("host: listing")
     }
 
-    /// `LogStore::read_commit_entry`.
+    /// `LogStore::read_commit_entry`: the bytes of a version (host, gate class 2). Its errors are never a commit-conflict
+    /// verdict (`definitive`).
     #[verifier::external_body]
-    pub async fn read_commit_entry(&self, version: Version) -> DeltaResult<Option<Bytes>> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub async fn read_commit_entry(&self, version: Version, sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: DeltaResult<Option<Bytes>>)
+        ensures
+            crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
+            r matches Ok(Some(b)) ==> version < final(sv).h@.len() && final(sv).h@[version as int] == b,
+            version < old(sv).h@.len() ==> !(r matches Ok(None)),
+            r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+    {
         unimplemented!("host: object store")
     }
 
@@ -79,9 +101,12 @@ pub async fn abort_commit_entry(storage: &DynObjectStore, version: Version, tmp_
     unimplemented!("host: object store")
 }
 
-/// delta-rs `logstore/mod.rs:714`: decode a commit entry (trusted: JSON).
+/// delta-rs `logstore/mod.rs:714`: decode a commit entry (trusted: JSON). Its errors are not a commit-conflict verdict.
 #[verifier::external_body]
-pub fn get_actions(version: Version, commit_log_bytes: &Bytes) -> Result<Vec<Action>, DeltaTableError> {
+pub fn get_actions(version: Version, commit_log_bytes: &Bytes) -> (r: Result<Vec<Action>, DeltaTableError>)
+    ensures
+        r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+{
     unimplemented!("host: JSON")
 }
 
@@ -97,7 +122,10 @@ pub mod storage {
 
         /// delta-rs `logstore/storage/utils.rs:19`: `_delta_log/<version:020>.json` (trusted: formatting).
         #[verifier::external_body]
-        pub fn commit_uri_from_version(version: Option<Version>) -> Path {
+        pub fn commit_uri_from_version(version: Option<Version>) -> (r: Path)
+            ensures
+                version matches Some(v) ==> crate::ports::deltars::shims::object_store::uri_version(r) == Some(v as int),
+        {
             unimplemented!("host: path formatting")
         }
 

@@ -83,7 +83,9 @@ pub struct ExPutPayload(PutPayload);
 #[verifier::external_body]
 pub struct ExDynObjectStore(DynObjectStore);
 
-pub assume_specification[ <PutPayload as From<Bytes>>::from ](b: Bytes) -> PutPayload;
+pub assume_specification[ <PutPayload as From<Bytes>>::from ](b: Bytes) -> (r: PutPayload)
+    ensures
+        payload_bytes(r) == b;
 
 /// object_store `PutMode`.
 #[derive(Debug, Clone)]
@@ -94,12 +96,23 @@ pub enum PutMode {
 }
 
 /// object_store `PutOptions` (the fields the committer sets).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PutOptions {
     pub mode: PutMode,
     pub tags: TagSet,
     pub attributes: Attributes,
     pub extensions: Extensions,
+}
+
+impl Clone for PutOptions {
+    /// The derived `Clone`, with its meaning (T6).
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures
+            r == *self,
+    {
+        PutOptions { mode: self.mode.clone(), tags: self.tags.clone(), attributes: self.attributes.clone(), extensions: self.extensions.clone() }
+    }
 }
 
 /// object_store `Error` (the variants the port distinguishes; every other error is `Generic`).
@@ -111,11 +124,27 @@ pub enum Error {
     Precondition { path: String, source: DynError },
 }
 
+/// The bytes a payload carries, and the version a commit path names (host views).
+pub uninterp spec fn payload_bytes(p: PutPayload) -> Bytes;
+
+pub uninterp spec fn uri_version(p: path::Path) -> Option<int>;
+
 impl DynObjectStore {
-    /// object_store `ObjectStore::put_opts`: the host. Trusted; its contract (DL2) is the per-key put-if-absent
-    /// register whose `AlreadyExists` may mean that an earlier attempt of this request landed.
+    /// object_store `ObjectStore::put_opts` with `PutMode::Create` on a commit path: the host (gate class 2). The store
+    /// is a put-if-absent register per version. `Ok`: this call put the payload at the version. `AlreadyExists`: the
+    /// version is taken, possibly by this very request (object_store retries a 5xx; D1). Any answer: other writers may
+    /// have added entries, and this transaction's can appear only at this version, with these bytes.
     #[verifier::external_body]
-    pub async fn put_opts(&self, location: &path::Path, payload: PutPayload, opts: PutOptions) -> Result<PutResult, Error> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub async fn put_opts(&self, location: &path::Path, payload: PutPayload, opts: PutOptions, sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: Result<PutResult, Error>)
+        requires
+            opts.mode is Create,
+            uri_version(*location) is Some,
+        ensures
+            crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), Some((uri_version(*location)->0, payload_bytes(payload)))),
+            r is Ok ==> uri_version(*location)->0 < final(sv).h@.len() && final(sv).h@[uri_version(*location)->0] == payload_bytes(payload),
+            r matches Err(Error::AlreadyExists { .. }) ==> uri_version(*location)->0 < final(sv).h@.len(),
+    {
         unimplemented!("host: object store")
     }
 }

@@ -17,6 +17,9 @@ use tracing::*;
 
 use crate::ports::deltars::errors::{DeltaResult, DeltaTableError};
 use crate::ports::deltars::kernel::snapshot::snapshot_version; // [port, diff-2]
+use crate::ports::deltars::coupling::store::{StoreView, owner, absent, mine_at, lemma_landed, lemma_not_landed, lemma_grows_absent, lemma_grows_trans}; // [port, diff-2]
+use crate::ports::deltars::errors::definitive; // [port, diff-2]
+use crate::ports::deltars::logstore::CommitStrategy; // [port, diff-2]
 use crate::ports::deltars::kernel::{
     Action, Add, CommitInfo, EagerSnapshot, IsolationLevel, Metadata, Protocol, TableFeature, Transaction, Version,
 };
@@ -68,6 +71,22 @@ verus! {
 const DELTA_LOG_FOLDER: &'static str = "_delta_log"; // `&str` (Verus needs the lifetime)
 pub(crate) const DEFAULT_RETRIES: usize = 15;
 
+/// [fix D1] Whether two commits are the same transaction's: the `txnId` of their commitInfo (host: JSON).
+#[verifier::external_body]
+pub fn own_entry(a: &Bytes, b: &Bytes) -> (r: bool)
+    ensures
+        r == (crate::ports::deltars::coupling::store::owner(*a) == crate::ports::deltars::coupling::store::owner(*b)),
+{
+    unimplemented!("host: JSON")
+}
+
+impl PostCommit {
+    /// [port, diff-2] The version committed (`PostCommit` has private fields, so specifications name it through this).
+    pub closed spec fn version_spec(&self) -> Version {
+        self.version
+    }
+}
+
 /// delta-rs `mod.rs:137-143`.
 #[derive(Default, Debug, PartialEq, Clone)]
 pub struct CommitMetrics {
@@ -92,9 +111,14 @@ impl CommitData {
         unimplemented!("host: JSON")
     }
 
-    /// delta-rs `mod.rs:504-536` (host: JSON; rewrites `operationMetrics.num_retries` in the commitInfo line).
+    /// delta-rs `mod.rs:504-536` (host: JSON; rewrites `operationMetrics.num_retries` in the commitInfo line, so the
+    /// transaction id stays). Its errors are not a commit-conflict verdict.
     #[verifier::external_body]
-    pub fn update_retry_count_in_bytes(bytes: &Bytes, num_retries: u64) -> Result<Bytes, TransactionError> {
+    pub fn update_retry_count_in_bytes(bytes: &Bytes, num_retries: u64) -> (r: Result<Bytes, TransactionError>)
+        ensures
+            r matches Ok(nb) ==> crate::ports::deltars::coupling::store::owner(nb) == crate::ports::deltars::coupling::store::owner(*bytes),
+            r matches Err(e) ==> !(e is CommitConflict) && !(e is MaxCommitAttempts),
+    {
         unimplemented!("host: JSON")
     }
 }
@@ -308,14 +332,29 @@ impl PreparedCommit<'_> {
 
 impl<'a> PreparedCommit<'a> { // [port, diff-2] the configuration gate
     pub closed spec fn gate_ok(&self) -> bool {
-        self.max_retries < usize::MAX - 1
+        &&& self.max_retries < usize::MAX - 1
+        &&& self.committer.strategy_spec() == CommitStrategy::ConditionalPut
+        &&& self.commit_or_bytes is LogBytes
+    }
+
+    /// [port, diff-2] The transaction id the commit carries.
+    pub closed spec fn txn_owner(&self) -> int {
+        owner(self.commit_or_bytes->LogBytes_0)
     }
 }
 
 impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host glue after `verus!`
-    pub async fn into_future_body(self) -> DeltaResult<PostCommit> // [port, DT2] `fn into_future(self) -> Self::IntoFuture {`
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, diff-2]
+    pub async fn into_future_body(self, sv: &mut StoreView) -> (r: DeltaResult<PostCommit>) // [port, DT2] `fn into_future(self) -> Self::IntoFuture {`; [port, diff-2] `sv`
         requires
             self.gate_ok(), // [port, diff-2] gate (port-audit.md §5)
+            self.txn_owner() == old(sv).me@,
+            absent(old(sv).h@, old(sv).me@),
+        ensures
+            final(sv).me@ == old(sv).me@,
+            // P2: a success names the transaction's one version; a conflict verdict means it is in none
+            r matches Ok(pc) ==> mine_at(final(sv).h@, final(sv).me@, pc.version_spec() as int),
+            r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@, final(sv).me@)),
     {
         let this = self;
 
@@ -342,9 +381,18 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                 max_retries: usize,
                 read_files: Option<Arc<[Add]>>,
                 attempted_version: &mut Version,
-            ) -> DeltaResult<PostCommit>
+                sv: &mut StoreView, // [port, diff-2]
+            ) -> (r: DeltaResult<PostCommit>)
                 requires
                     max_retries < usize::MAX - 1, // [port, diff-2]
+                    committer.strategy_spec() == CommitStrategy::ConditionalPut,
+                    commit_or_bytes is LogBytes,
+                    owner(commit_or_bytes->LogBytes_0) == old(sv).me@,
+                    absent(old(sv).h@, old(sv).me@),
+                ensures
+                    final(sv).me@ == old(sv).me@,
+                    r matches Ok(pc) ==> mine_at(final(sv).h@, final(sv).me@, pc.version_spec() as int),
+                    r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@, final(sv).me@)),
             {
                 let mut attempt_number: usize = 1;
 
@@ -353,8 +401,10 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                     table_data.eager_snapshot().clone()
                 } else {
                     debug!("committing initial table version 0");
-                    match committer.commit(0, commit_or_bytes.clone()).await {
+                    let ghost sv0 = *sv; // [port, diff-2]
+                    match committer.commit(0, commit_or_bytes.clone(), sv).await { // [port, diff-2] `sv`
                         Ok(CommitResponse::Committed) => {
+                            proof { lemma_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); } // [port, diff-2]
                             return Ok(PostCommit {
                                 version: 0,
                                 data,
@@ -367,12 +417,30 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                         }
                         Ok(CommitResponse::Conflict { .. })
                         | Err(TransactionError::VersionAlreadyExists(_)) => {
-                            // Table was created by another writer since the `table_data.is_none()`
-                            // check. Load the current table state and continue with the retry loop.
-                            debug!("version 0 already exists, loading table state for retry");
-                            attempt_number = 2;
-                            let latest_version: Version = log_store.get_latest_version(0).await?;
-                            EagerSnapshot::try_new(log_store.as_ref(), Some(latest_version)).await?
+                            // [fix D1] Version 0 may be this transaction's own: a create-only PUT that landed
+                            // and was retried by the object store's client.
+                            let ghost sv1 = *sv; // [port, diff-2]
+                            let entry = log_store.read_commit_entry(0, sv).await?;
+                            proof { lemma_grows_trans(sv0, sv1, *sv, Some((0, commit_or_bytes->LogBytes_0))); } // [port, diff-2]
+                            if let (Some(entry), CommitOrBytes::LogBytes(own)) = (&entry, commit_or_bytes) {
+                                if own_entry(entry, own) {
+                                    proof { lemma_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); } // [port, diff-2]
+                                    return Ok(PostCommit {
+                                        version: 0,
+                                        data,
+                                        create_checkpoint: false,
+                                        cleanup_expired_logs: None,
+                                        log_store,
+                                        table_data: None,
+                                        metrics: CommitMetrics { num_retries: 0 },
+                                    });
+                                }
+                            }
+                            // [fix D2] Another writer created the table. Its version 0 carries Metadata, so the
+                            // conflict rules against version 0 (Spark's `checkNoMetadataUpdates`) fail this
+                            // transaction; it is not committed on top of that table unchecked.
+                            proof { lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); } // [port, diff-2]
+                            return Err(TransactionError::CommitConflict(CommitConflictError::MetadataChanged).into());
                         }
                         Err(e) => return Err(e.into()),
                     }
@@ -396,6 +464,11 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             1 <= attempt_number,
                             total_retries == max_retries + 1,
                             max_retries < usize::MAX - 1,
+                            committer.strategy_spec() == CommitStrategy::ConditionalPut,
+                            commit_or_bytes is LogBytes,
+                            owner(commit_or_bytes->LogBytes_0) == sv.me@,
+                            sv.me@ == old(sv).me@,
+                            absent(sv.h@, sv.me@),
                         decreases total_retries + 1 - attempt_number,
                     {
                         Span::current().record("attempt", attempt_number);
@@ -435,15 +508,20 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     snapshot_version(&read_snapshot) < latest_version < u64::MAX,
                                     initial_steps < 0x7fff_ffff,
                                     conflicts_checked + steps == initial_steps,
+                                    sv.me@ == old(sv).me@,
+                                    absent(sv.h@, sv.me@),
                                 decreases steps,
                             {
                                 conflicts_checked += 1;
+                                let ghost sv_pre = *sv; // [port, diff-2]
                                 let summary = WinningCommitSummary::try_new(
                                     log_store.as_ref(),
                                     latest_version - steps,
                                     (latest_version - steps) + 1,
+                                    sv, // [port, diff-2]
                                 )
                                 .await?;
+                                proof { lemma_grows_absent(sv_pre, *sv); } // [port, diff-2]
                                 let conflict_read_set = read_snapshot
                                     .snapshot()
                                     .conflict_read_set(log_store.as_ref())
@@ -508,8 +586,11 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             }
                         };
 
-                        match committer.commit(version, updated_commit_or_bytes).await {
+                        let ghost sv0 = *sv; // [port, diff-2]
+                        let ghost attempt_bytes = updated_commit_or_bytes->LogBytes_0; // [port, diff-2]
+                        match committer.commit(version, updated_commit_or_bytes, sv).await { // [port, diff-2] `sv`
                             Ok(CommitResponse::Committed) => {
+                                proof { lemma_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]
                                 info!(
                                     version = version,
                                     num_retries = attempt_number - 1,
@@ -535,6 +616,34 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             }
                             Ok(CommitResponse::Conflict { .. })
                             | Err(TransactionError::VersionAlreadyExists(_)) => {
+                                // [fix D1] The version may be this transaction's own commit: a create-only PUT that
+                                // landed and was retried by the object store's client. Read it back.
+                                let ghost sv1 = *sv; // [port, diff-2]
+                                let entry = log_store.read_commit_entry(version, sv).await?;
+                                proof { lemma_grows_trans(sv0, sv1, *sv, Some((version as int, attempt_bytes))); } // [port, diff-2]
+                                if let (Some(entry), CommitOrBytes::LogBytes(own)) = (&entry, commit_or_bytes) {
+                                    if own_entry(entry, own) {
+                                        proof { lemma_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]
+                                            return Ok(PostCommit { // [fix D1] as the `Committed` arm
+                                                version,
+                                                data,
+                                                create_checkpoint: match post_commit {
+                                                    Some(v) => v.create_checkpoint,
+                                                    None => false,
+                                                },
+                                                cleanup_expired_logs: match post_commit {
+                                                    Some(v) => v.cleanup_expired_logs,
+                                                    None => None,
+                                                },
+                                                log_store,
+                                                table_data: Some(Box::new(read_snapshot)),
+                                                metrics: CommitMetrics {
+                                                    num_retries: (attempt_number - 1) as u64,
+                                                },
+                                            });
+                                    }
+                                }
+                                proof { lemma_not_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]
                                 warn!(
                                     version = version,
                                     attempt = attempt_number,
@@ -572,6 +681,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                 max_retries,
                 read_files,
                 &mut attempted_version,
+                sv, // [port, diff-2]
             )
             .await;
 
@@ -613,7 +723,7 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.into_future_body())
+        Box::pin(async move { self.into_future_body(&mut StoreView::new()).await })
     }
 }
 

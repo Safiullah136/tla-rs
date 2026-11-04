@@ -23,6 +23,7 @@ use super::storage::utils::commit_uri_from_version;
 use crate::ports::deltars::DeltaTableError; // [port, T9-import]
 use crate::ports::deltars::kernel::Version; // [port, T9-import]
 use crate::ports::deltars::kernel::transaction::TransactionError; // [port, T9-import]
+use crate::ports::deltars::coupling::store::{StoreView, owner, grows_except}; // [port, diff-2]
 
 verus! { // [port, T8]
 
@@ -117,6 +118,11 @@ pub struct FileSystemCommitter {
 }
 
 impl FileSystemCommitter {
+    /// [port, diff-2] The strategy, as a spec value.
+    pub closed spec fn strategy_spec(&self) -> CommitStrategy {
+        self.strategy
+    }
+
     /// Create a committer over `store`, which must be rooted at the table root.
     pub fn new(store: Arc<ObjectStore>, strategy: CommitStrategy) -> Self { // [port, T4] `dyn ObjectStore`
         Self { store, strategy }
@@ -144,7 +150,18 @@ impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter
         &self,
         version: Version,
         payload: CommitOrBytes,
-    ) -> Result<CommitResponse, TransactionError> {
+        sv: &mut StoreView, // [port, diff-2]
+    ) -> (r: Result<CommitResponse, TransactionError>) // [port, diff-2]
+        requires
+            self.strategy_spec() == CommitStrategy::ConditionalPut,
+            payload is LogBytes,
+            owner(payload->LogBytes_0) == old(sv).me@,
+        ensures
+            grows_except(*old(sv), *final(sv), Some((version as int, payload->LogBytes_0))),
+            r matches Ok(CommitResponse::Committed) ==> version < final(sv).h@.len() && final(sv).h@[version as int] == payload->LogBytes_0,
+            r matches Ok(CommitResponse::Conflict { .. }) ==> version < final(sv).h@.len(),
+            r matches Err(e) ==> !(e is CommitConflict) && !(e is MaxCommitAttempts) && !(e is VersionAlreadyExists),
+    {
         match (self.strategy, payload) {
             (CommitStrategy::ConditionalPut, CommitOrBytes::LogBytes(bytes)) => {
                 match self
@@ -153,6 +170,7 @@ impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter
                         &commit_uri_from_version(Some(version)),
                         bytes.into(),
                         put_options().clone(),
+                        sv, // [port, diff-2]
                     )
                     .await
                 {
