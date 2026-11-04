@@ -101,6 +101,15 @@ Two design points:
   can make the loop attempt a version twice, so equal bytes is the wrong test. `owner(bytes)` is the commitInfo's
   `txnId`. `CommitData::new` puts a fresh id there, which is the fix's host part.
 
+**Step 3a landed, 2026-11-04 (`5861d6ec`): at most once and P2, with D1's and D2's fixes.** 131 verified, 0 errors.
+- `into_future_body` ensures: `Ok(v)` means version v is the transaction's and no other is (`mine_at`); a conflict or
+  exhausted-retries error means it is in no version (`absent`).
+- Each put is preceded by `absent`, the spec's `phase = Prepared`.
+
+**Negative control** (`scripts/deltars/negative_controls.py d1`). With D1's read-back removed (the pin's code), Verus
+rejects one obligation: the loop invariant `absent(sv.h@, sv.me@)` at the end of the body. After `AlreadyExists` the loop
+cannot show the transaction is not already in the history, and the next iteration's put would need it.
+
 ## 5. Steps
 
 1. The store-history contract on the host functions (`shims/object_store.rs`, `logstore/mod.rs`,
