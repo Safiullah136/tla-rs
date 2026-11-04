@@ -4,6 +4,10 @@
 use crate::ports::quinn::shims::FxHashSet;
 use crate::ports::quinn::{StreamId, VarInt, frame};
 
+use vstd::prelude::*;
+
+verus! {
+
 /// Retransmittable data queue
 #[allow(unreachable_pub)] // fuzzing only
 #[derive(Debug, Default, Clone)]
@@ -17,6 +21,8 @@ pub struct Retransmits {
     pub(super) max_stream_data: FxHashSet<StreamId>,
     pub(super) stream_data_blocked: FxHashSet<StreamId>,
 }
+
+} // verus!
 
 /// A variant of `Retransmits` which only allocates storage when required
 #[derive(Debug, Default, Clone)]

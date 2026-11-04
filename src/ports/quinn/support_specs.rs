@@ -58,6 +58,9 @@ pub struct ExStreamMeta(crate::ports::quinn::frame::StreamMeta);
 #[verifier::external_type_specification]
 pub struct ExStream(crate::ports::quinn::frame::Stream);
 
+#[verifier::external_type_specification]
+pub struct ExStopSending(crate::ports::quinn::frame::StopSending);
+
 /// `VarInt::from(u32)` (varint.rs).
 pub assume_specification[ <VarInt as From<u32>>::from ](x: u32) -> (r: VarInt)
     ensures vi(r) == x as u64;
@@ -110,6 +113,14 @@ pub assume_specification<T>[ Option::<Option<T>>::flatten ](o: Option<Option<T>>
 pub assume_specification<T, E, F: FnOnce(&E)>[ Result::<T, E>::inspect_err ](r: Result<T, E>, f: F) -> (ret: Result<T, E>)
     requires r matches Err(e) ==> f.requires((&e,)),
     ensures ret == r;
+
+/// Overwriting a key a map already holds leaves its domain (proved).
+pub broadcast proof fn lemma_insert_existing_dom<K, V>(m: Map<K, V>, k: K, v: V)
+    requires m.contains_key(k),
+    ensures #[trigger] m.insert(k, v).dom() == m.dom(),
+{
+    assert(m.insert(k, v).dom() =~= m.dom());
+}
 
 // ---- std integers (T7)
 

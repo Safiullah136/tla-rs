@@ -23,13 +23,15 @@ use super::recv::RecvState;
 use crate::ports::quinn::support_specs::{axiom_stream_id_key_model, axiom_varint_bound, te_code, varint_bound, vi};
 use crate::ports::raftrs::shims::axiom_key_of;
 use crate::ports::quinn::connection::assembler::axiom_asm_read_le_end;
+use crate::ports::quinn::{lemma_spec_new_fields, lemma_stream_id_of_fields};
 
 use vstd::prelude::*;
 
 verus! {
 
 broadcast use axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, axiom_asm_read_le_end,
-    vstd::std_specs::hash::group_hash_axioms;
+    crate::ports::quinn::frame::lemma_reset_stream_id, vstd::std_specs::hash::group_hash_axioms,
+    crate::ports::quinn::support_specs::lemma_insert_existing_dom;
 
 /// Wrapper around `Recv` that facilitates reusing `Recv` instances
 #[derive(Debug)]
@@ -177,6 +179,91 @@ pub struct StreamsState {
     pub(super) data_blocked_limit: Option<u64>,
 }
 
+/// [port, Q2] `MAX_STREAM_COUNT` (2^60: a stream id is a `VarInt`), as a literal for the solver.
+pub open spec fn stream_count_bound() -> u64 {
+    0x1000_0000_0000_0000
+}
+
+/// [port, Q2] The other side.
+pub open spec fn peer_of(side: Side) -> Side {
+    match side {
+        Side::Client => Side::Server,
+        Side::Server => Side::Client,
+    }
+}
+
+/// [port, Q2] How many of `peer`'s streams of direction `d` with an index below `n` are in `u` (the open ones, P1).
+pub open spec fn open_count(u: Set<StreamId>, peer: Side, d: Dir, n: nat) -> nat
+    decreases n,
+{
+    if n == 0 {
+        0
+    } else {
+        open_count(u, peer, d, (n - 1) as nat)
+            + if u.contains(StreamId::spec_new(peer, d, (n - 1) as u64)) { 1nat } else { 0nat }
+    }
+}
+
+proof fn lemma_count_le(u: Set<StreamId>, peer: Side, d: Dir, n: nat)
+    ensures open_count(u, peer, d, n) <= n,
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_le(u, peer, d, (n - 1) as nat);
+    }
+}
+
+/// Two sets that agree on `peer`'s direction-`d` ids below `n` give the same count.
+proof fn lemma_count_frame(u: Set<StreamId>, v: Set<StreamId>, peer: Side, d: Dir, n: nat)
+    requires
+        n <= stream_count_bound(),
+        forall|i: u64| (i as nat) < n ==> (u.contains(#[trigger] StreamId::spec_new(peer, d, i))
+            == v.contains(StreamId::spec_new(peer, d, i))),
+    ensures open_count(u, peer, d, n) == open_count(v, peer, d, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_frame(u, v, peer, d, (n - 1) as nat);
+        assert(u.contains(StreamId::spec_new(peer, d, (n - 1) as u64))
+            == v.contains(StreamId::spec_new(peer, d, (n - 1) as u64)));
+    }
+}
+
+/// Inserting `x` adds one exactly when `x` is new and one of `peer`'s direction-`d` ids below `n`.
+proof fn lemma_count_insert(u: Set<StreamId>, x: StreamId, peer: Side, d: Dir, n: nat)
+    requires n <= stream_count_bound(),
+    ensures
+        open_count(u.insert(x), peer, d, n) == open_count(u, peer, d, n) + if !u.contains(x)
+            && x.spec_initiator() == peer && x.spec_dir() == d && (x.spec_index() as nat) < n { 1nat } else { 0nat },
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_insert(u, x, peer, d, (n - 1) as nat);
+        let y = StreamId::spec_new(peer, d, (n - 1) as u64);
+        lemma_spec_new_fields(peer, d, (n - 1) as u64);
+        lemma_stream_id_of_fields(x);
+        assert(u.insert(x).contains(y) == (u.contains(y) || y == x));
+    }
+}
+
+/// Extending `n` to `m` with every index in between present in `v`, `v` agreeing with `u` below `n`.
+proof fn lemma_count_extend(u: Set<StreamId>, v: Set<StreamId>, peer: Side, d: Dir, n: nat, m: nat)
+    requires
+        n <= m, m <= stream_count_bound(),
+        forall|i: u64| (i as nat) < n ==> (u.contains(#[trigger] StreamId::spec_new(peer, d, i))
+            == v.contains(StreamId::spec_new(peer, d, i))),
+        forall|i: u64| n <= (i as nat) < m ==> v.contains(#[trigger] StreamId::spec_new(peer, d, i)),
+    ensures open_count(v, peer, d, m) == open_count(u, peer, d, n) + (m - n),
+    decreases m,
+{
+    if m == n {
+        lemma_count_frame(u, v, peer, d, n);
+    } else {
+        lemma_count_extend(u, v, peer, d, n, (m - 1) as nat);
+        assert(v.contains(StreamId::spec_new(peer, d, (m - 1) as u64)));
+    }
+}
+
 /// [port, Q2] A stream's receive part is consistent and its announced credit fits window `w`.
 pub(super) open spec fn slot_ok(sr: StreamRecv, w: u64) -> bool {
     sr.inner().wf() && sr.inner().window_ok(w)
@@ -186,6 +273,12 @@ impl StreamsState {
     /// [port, Q2] The state's invariant, receive side: every stream's receive part is consistent; the window is a
     /// `VarInt`; the connection has consumed no more credit than its limit, and announced no more than its limit.
     pub closed spec fn wf(&self) -> bool {
+        &&& self.wf_recv()
+        &&& self.counts_dir(Dir::Bi, self.ids()) && self.counts_dir(Dir::Uni, self.ids())
+        &&& self.ids_ok()
+    }
+
+    pub closed spec fn wf_recv(&self) -> bool {
         &&& self.stream_receive_window < varint_bound()
         &&& forall|id: StreamId| #[trigger] self.recv@.contains_key(id) && self.recv@[id] is Some
             ==> slot_ok(self.recv@[id]->0, self.stream_receive_window)
@@ -193,6 +286,70 @@ impl StreamsState {
             ==> (#[trigger] self.free_recv@[i]) is Free && slot_ok(self.free_recv@[i], self.stream_receive_window)
         &&& self.data_recvd <= self.local_max_data
         &&& vi(self.sent_max_data) <= self.local_max_data
+    }
+
+    /// [port, Q2] The stream ids the state holds, in either part.
+    pub closed spec fn ids(&self) -> Set<StreamId> {
+        self.recv@.dom().union(self.send@.dom())
+    }
+
+    /// [port, Q2] Stream counts in direction `d`, `u` being the ids counted as open (P1): the peer has opened fewer
+    /// streams than its limit allows and at most 2^60 (ids are `VarInt`s); what is allocated is the limit's unused
+    /// part plus the open streams; the limit last announced is at most the limit.
+    pub closed spec fn counts_dir(&self, d: Dir, u: Set<StreamId>) -> bool {
+        let i = d as int;
+        &&& self.next_remote[i] <= self.max_remote[i]
+        &&& self.next_remote[i] <= stream_count_bound()
+        &&& self.allocated_remote_count[i] < varint_bound()
+        &&& self.max_concurrent_remote_count[i] < varint_bound()
+        &&& self.sent_max_remote[i] <= self.max_remote[i]
+        &&& self.allocated_remote_count[i] + self.next_remote[i]
+            == self.max_remote[i] + open_count(u, peer_of(self.side), d, self.next_remote[i] as nat)
+    }
+
+    /// [port, Q2] Every id held lies below its initiator's opened count, and a peer's unidirectional stream has no
+    /// send part.
+    pub closed spec fn id_ok(&self, id: StreamId) -> bool {
+        &&& (id.spec_initiator() != self.side ==> id.spec_index() < self.next_remote[id.spec_dir() as int])
+        &&& (id.spec_initiator() == self.side ==> id.spec_index() < self.next[id.spec_dir() as int])
+    }
+
+    pub closed spec fn ids_ok(&self) -> bool {
+        &&& forall|id: StreamId| #[trigger] self.recv@.contains_key(id) ==> self.id_ok(id)
+        &&& forall|id: StreamId| #[trigger] self.send@.contains_key(id) ==> self.id_ok(id)
+            && !(id.spec_initiator() != self.side && id.spec_dir() == Dir::Uni)
+    }
+
+    /// [port, Q2] `stream_freed`'s precondition: the state's invariant, except that `id`'s `half` has just been
+    /// removed, so the counts still include `id`.
+    pub(super) closed spec fn wf_freeing(&self, id: StreamId, half: StreamHalf) -> bool {
+        &&& self.wf_recv()
+        &&& self.counts_dir(Dir::Bi, self.ids().insert(id)) && self.counts_dir(Dir::Uni, self.ids().insert(id))
+        &&& self.ids_ok()
+        &&& self.id_ok(id)
+        &&& (id.spec_initiator() != self.side && id.spec_dir() == Dir::Uni ==> half == StreamHalf::Recv
+            && !self.send@.contains_key(id))
+        &&& (half == StreamHalf::Recv ==> !self.recv@.contains_key(id))
+        &&& (half == StreamHalf::Send ==> !self.send@.contains_key(id) && self.send_streams >= 1)
+    }
+
+    /// [port, Q2] Removing a held receive part leaves the state in `stream_freed`'s precondition for it.
+    proof fn lemma_recv_removed(s0: StreamsState, s1: StreamsState, id: StreamId)
+        requires
+            s0.wf(), s0.recv@.contains_key(id),
+            s1.recv@ == s0.recv@.remove(id),
+            s1 == (StreamsState { recv: s1.recv, ..s0 }),
+        ensures s1.wf_freeing(id, StreamHalf::Recv),
+    {
+        assert(s1.ids().insert(id) =~= s0.ids());
+        assert forall|x: StreamId| #[trigger] s1.recv@.contains_key(x) && s1.recv@[x] is Some
+            implies slot_ok(s1.recv@[x]->0, s1.stream_receive_window) by {
+            assert(s0.recv@.contains_key(x));
+        }
+        assert forall|x: StreamId| #[trigger] s1.recv@.contains_key(x) implies s1.id_ok(x) by {
+            assert(s0.recv@.contains_key(x));
+        }
+        assert(s0.id_ok(id));
     }
 
     /// [port, Q2] Accessors for contracts outside this module (some fields are private to it).
@@ -271,8 +428,28 @@ impl StreamsState {
 
     /// Ensure we have space for at least a full flow control window of remotely-initiated streams
     /// to be open, and notify the peer if the window has moved
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    fn ensure_remote_streams(&mut self, dir: Dir) {
+    fn ensure_remote_streams(&mut self, dir: Dir)
+        requires
+            old(self).allocated_remote_count[dir as int] < varint_bound(),
+            old(self).max_concurrent_remote_count[dir as int] < varint_bound(),
+            old(self).max_remote[dir as int] <= old(self).allocated_remote_count[dir as int] + stream_count_bound(),
+        ensures
+            ({
+                let i = dir as int;
+                let a = old(self).allocated_remote_count[i];
+                let c = old(self).max_concurrent_remote_count[i];
+                let n = if c > a { (c - a) as u64 } else { 0u64 };
+                &&& self.allocated_remote_count[i] == a + n
+                &&& self.max_remote[i] == old(self).max_remote[i] + n
+                &&& self.allocated_remote_count[1 - i] == old(self).allocated_remote_count[1 - i]
+                &&& self.max_remote[1 - i] == old(self).max_remote[1 - i]
+                &&& *self == (StreamsState {
+                    allocated_remote_count: self.allocated_remote_count,
+                    max_remote: self.max_remote,
+                    ..*old(self)
+                })
+            }),
+    {
         let new_count = self.max_concurrent_remote_count[dir as usize]
             .saturating_sub(self.allocated_remote_count[dir as usize]);
         self.allocated_remote_count[dir as usize] += new_count;
@@ -319,8 +496,8 @@ impl StreamsState {
     ) -> (r: Result<ShouldTransmit, TransportError>)
         requires
             old(self).wf(),
-            // host contract (the frame decoder): an offset is a `VarInt`, a payload fits a datagram
-            frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
+            // host contract (the frame decoder): ids and offsets are `VarInt`s, a payload fits a datagram
+            frame.id.spec_value() < varint_bound(), frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
         ensures self.wf(),
     {
         let id = frame.id;
@@ -357,7 +534,9 @@ impl StreamsState {
 
         // Stopped streams become closed instantly on FIN, so check whether we need to clean up
         if closed {
+            let ghost s0 = *self;
             let rs = self.recv.remove(&id).flatten().unwrap();
+            proof { Self::lemma_recv_removed(s0, *self, id); }
             self.stream_recv_freed(id, rs);
         }
 
@@ -373,7 +552,7 @@ impl StreamsState {
         &mut self,
         frame: frame::ResetStream,
     ) -> (r: Result<ShouldTransmit, TransportError>)
-        requires old(self).wf(),
+        requires old(self).wf(), frame.spec_id().spec_value() < varint_bound(), // host contract (decoder): a `VarInt` id
         ensures self.wf(),
     {
         let frame::ResetStream {
@@ -414,7 +593,9 @@ impl StreamsState {
         let credited = if stopped { end } else { bytes_read };
         if stopped {
             // Stopped streams should be disposed immediately on reset
+            let ghost s0 = *self;
             let rs = self.recv.remove(&id).flatten().unwrap();
+            proof { Self::lemma_recv_removed(s0, *self, id); }
             self.stream_recv_freed(id, rs);
         } else {
             self.events.push_back(StreamEvent::Readable { id });
@@ -832,12 +1013,14 @@ impl StreamsState {
         }
     }
 
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn received_max_streams(
         &mut self,
         dir: Dir,
         count: u64,
-    ) -> Result<(), TransportError> {
+    ) -> (r: Result<(), TransportError>)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if count > MAX_STREAM_COUNT {
             return Err(TransportError::FRAME_ENCODING_ERROR(
                 "unrepresentable stream limit",
@@ -947,10 +1130,14 @@ impl StreamsState {
     /// Queues MAX_STREAM_ID frames in `pending` if needed
     ///
     /// Returns whether any frames were queued.
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    pub(crate) fn queue_max_stream_id(&mut self, pending: &mut Retransmits) -> bool {
+    pub(crate) fn queue_max_stream_id(&mut self, pending: &mut Retransmits) -> bool
+        requires old(self).wf(),
+        ensures *self == *old(self),
+    {
         let mut queued = false;
-        for dir in Dir::iter() {
+        for dir in Dir::iter()
+            invariant old(self).wf(), *self == *old(self),
+        {
             let diff = self.max_remote[dir as usize] - self.sent_max_remote[dir as usize];
             // To reduce traffic, only announce updates if at least 1/8 of the flow control window
             // has been consumed.
@@ -1000,8 +1187,10 @@ impl StreamsState {
         id.index() >= self.next[id.dir() as usize]
     }
 
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    pub(crate) fn set_max_concurrent(&mut self, dir: Dir, count: VarInt) {
+    pub(crate) fn set_max_concurrent(&mut self, dir: Dir, count: VarInt)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.flow_control_adjusted = true;
         self.max_concurrent_remote_count[dir as usize] = count.into();
         self.ensure_remote_streams(dir);
@@ -1053,14 +1242,11 @@ impl StreamsState {
     /// Allocate state for remotely-initiated streams up to and including `id`
     ///
     /// A frame for index N implicitly opens `0..N`, so the skipped indices need slots too.
-    // [port, Q2, pending] trusted for this specification until the stream-count step (its body inserts slots holding
-    // `None` or a `Free` part from `free_recv`, which keeps the receive side's invariant)
-    #[verifier::external_body]
     fn insert_remote(&mut self, id: StreamId)
-        requires old(self).wf(),
+        requires old(self).wf(), id.spec_value() < varint_bound(),
         ensures
             self.wf(), self.data_recvd == old(self).data_recvd, self.local_max_data == old(self).local_max_data,
-            self.stream_receive_window == old(self).stream_receive_window,
+            self.stream_receive_window == old(self).stream_receive_window, self.side == old(self).side,
     {
         let dir_idx = id.dir() as usize;
 
@@ -1073,8 +1259,36 @@ impl StreamsState {
             return;
         }
 
-        for i in self.next_remote[dir_idx]..=id.index() {
+        let ghost d = id.spec_dir();
+        let ghost peer = peer_of(self.side);
+        let ghost n0 = self.next_remote[dir_idx as int];
+        let ghost s0 = *self;
+        proof { lemma_stream_id_of_fields(id); }
+        for i in self.next_remote[dir_idx]..=id.index()
+            invariant
+                dir_idx == d as int, d == id.spec_dir(), peer == peer_of(self.side), n0 == s0.next_remote[d as int],
+                n0 <= id.spec_index(), id.spec_index() < stream_count_bound(), id.spec_index() < s0.max_remote[d as int],
+                id.spec_initiator() != s0.side,
+                s0.wf(), s0 == *old(self),
+                *self == (StreamsState { recv: self.recv, send: self.send, free_recv: self.free_recv, ..s0 }),
+                forall|x: StreamId| #[trigger] self.recv@.contains_key(x) <==> (s0.recv@.contains_key(x)
+                    || (x.spec_initiator() == peer && x.spec_dir() == d && n0 <= x.spec_index() < i)),
+                forall|x: StreamId| #[trigger] self.send@.contains_key(x) <==> (s0.send@.contains_key(x)
+                    || (d == Dir::Bi && x.spec_initiator() == peer && x.spec_dir() == d && n0 <= x.spec_index() < i)),
+                forall|x: StreamId| s0.recv@.contains_key(x) ==> #[trigger] self.recv@[x] == s0.recv@[x],
+                forall|x: StreamId| #[trigger] self.recv@.contains_key(x) && self.recv@[x] is Some
+                    ==> slot_ok(self.recv@[x]->0, self.stream_receive_window),
+                forall|j: int| 0 <= j < self.free_recv@.len() ==> (#[trigger] self.free_recv@[j]) is Free
+                    && slot_ok(self.free_recv@[j], self.stream_receive_window),
+        {
             let tid = StreamId::new(!self.side, id.dir(), i);
+            proof {
+                lemma_spec_new_fields(peer, d, i);
+                assert forall|x: StreamId| x.spec_initiator() == peer && x.spec_dir() == d && x.spec_index() == i
+                    implies x == tid by { lemma_stream_id_of_fields(x); }
+                if s0.recv@.contains_key(tid) { assert(s0.id_ok(tid)); }
+                if s0.send@.contains_key(tid) { assert(s0.id_ok(tid)); }
+            }
             let recv = self.free_recv.pop();
             assert!(self.recv.insert(tid, recv).is_none());
             if id.dir() == Dir::Bi {
@@ -1083,6 +1297,33 @@ impl StreamsState {
         }
         self.next_remote[dir_idx] = id.index() + 1;
         self.opened[dir_idx] = true;
+        proof {
+            let u0 = s0.ids();
+            let u1 = self.ids();
+            let n1 = (id.spec_index() + 1) as nat;
+            assert forall|x: StreamId| #[trigger] self.recv@.contains_key(x) implies self.id_ok(x) by {
+                if s0.recv@.contains_key(x) { assert(s0.id_ok(x)); }
+            }
+            assert forall|x: StreamId| #[trigger] self.send@.contains_key(x) implies self.id_ok(x)
+                && !(x.spec_initiator() != self.side && x.spec_dir() == Dir::Uni) by {
+                if s0.send@.contains_key(x) { assert(s0.id_ok(x)); }
+            }
+            assert forall|e: Dir, j: u64| (j as nat) < s0.next_remote[e as int]
+                implies (u0.contains(#[trigger] StreamId::spec_new(peer, e, j))
+                    == u1.contains(StreamId::spec_new(peer, e, j))) by {
+                lemma_spec_new_fields(peer, e, j);
+            }
+            assert forall|j: u64| (n0 as nat) <= (j as nat) < n1
+                implies u1.contains(#[trigger] StreamId::spec_new(peer, d, j)) by {
+                lemma_spec_new_fields(peer, d, j);
+            }
+            lemma_count_extend(u0, u1, peer, d, n0 as nat, n1);
+            if d == Dir::Bi {
+                lemma_count_frame(u0, u1, peer, Dir::Uni, s0.next_remote[Dir::Uni as int] as nat);
+            } else {
+                lemma_count_frame(u0, u1, peer, Dir::Bi, s0.next_remote[Dir::Bi as int] as nat);
+            }
+        }
     }
 
     /// Adds credits to the connection flow control window
@@ -1122,16 +1363,21 @@ impl StreamsState {
     }
 
     /// Update counters for removal of a stream
-    // [port, Q2, pending] trusted for this specification until the stream-count step (its body changes only the
-    // stream counters)
-    #[verifier::external_body]
     pub(super) fn stream_freed(&mut self, id: StreamId, half: StreamHalf)
-        requires old(self).wf(),
+        requires old(self).wf_freeing(id, half),
         ensures
             self.wf(), self.spec_data_recvd() == old(self).spec_data_recvd(),
             self.spec_local_max_data() == old(self).spec_local_max_data(), self.spec_recv() == old(self).spec_recv(),
             self.spec_free_recv() == old(self).spec_free_recv(), self.spec_window() == old(self).spec_window(),
     {
+        proof {
+            let u = self.ids();
+            let peer = peer_of(self.side);
+            lemma_count_insert(u, id, peer, Dir::Bi, self.next_remote[Dir::Bi as int] as nat);
+            lemma_count_insert(u, id, peer, Dir::Uni, self.next_remote[Dir::Uni as int] as nat);
+            lemma_count_le(u, peer, Dir::Bi, self.next_remote[Dir::Bi as int] as nat);
+            lemma_count_le(u, peer, Dir::Uni, self.next_remote[Dir::Uni as int] as nat);
+        }
         if id.initiator() != self.side {
             let fully_free = id.dir() == Dir::Uni
                 || match half {
@@ -1139,8 +1385,11 @@ impl StreamsState {
                     StreamHalf::Recv => !self.send.contains_key(&id),
                 };
             if fully_free {
+                proof { assert(!self.ids().contains(id)); }
                 self.allocated_remote_count[id.dir() as usize] -= 1;
                 self.ensure_remote_streams(id.dir());
+            } else {
+                proof { assert(self.ids().insert(id) =~= self.ids()); }
             }
         }
         if half == StreamHalf::Send {
@@ -1149,7 +1398,7 @@ impl StreamsState {
     }
 
     pub(super) fn stream_recv_freed(&mut self, id: StreamId, recv: StreamRecv)
-        requires old(self).wf(), recv is Open, slot_ok(recv, old(self).spec_window()),
+        requires old(self).wf_freeing(id, StreamHalf::Recv), recv is Open, slot_ok(recv, old(self).spec_window()),
         ensures
             self.wf(), self.spec_data_recvd() == old(self).spec_data_recvd(),
             self.spec_local_max_data() == old(self).spec_local_max_data(), self.spec_recv() == old(self).spec_recv(),

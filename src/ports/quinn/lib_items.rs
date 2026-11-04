@@ -171,11 +171,16 @@ impl StreamId {
     pub closed spec fn spec_dir(self) -> Dir { if self.0 & 0x2 == 0 { Dir::Bi } else { Dir::Uni } }
     pub closed spec fn spec_initiator(self) -> Side { if self.0 & 0x1 == 0 { Side::Client } else { Side::Server } }
     pub closed spec fn spec_value(self) -> u64 { self.0 }
+    /// [port, Q2] The id `new` builds.
+    pub closed spec fn spec_new(initiator: Side, dir: Dir, index: u64) -> StreamId {
+        StreamId((index << 2) | ((dir as u64) << 1) | (initiator as u64))
+    }
 
     /// Create a new StreamId
     pub fn new(initiator: Side, dir: Dir, index: u64) -> (r: Self)
         requires index < 0x4000_0000_0000_0000,
         ensures
+            r == StreamId::spec_new(initiator, dir, index),
             r.spec_index() == index, r.spec_dir() == dir, r.spec_initiator() == initiator,
             index < 0x1000_0000_0000_0000 ==> r.spec_value() < 0x4000_0000_0000_0000,
     {
@@ -217,6 +222,41 @@ impl StreamId {
     {
         self.0 >> 2
     }
+}
+
+/// [port, Q2] The fields of `spec_new`.
+pub proof fn lemma_spec_new_fields(initiator: Side, dir: Dir, index: u64)
+    requires index < 0x4000_0000_0000_0000,
+    ensures
+        StreamId::spec_new(initiator, dir, index).spec_index() == index,
+        StreamId::spec_new(initiator, dir, index).spec_dir() == dir,
+        StreamId::spec_new(initiator, dir, index).spec_initiator() == initiator,
+        index < 0x1000_0000_0000_0000 ==> StreamId::spec_new(initiator, dir, index).spec_value() < 0x4000_0000_0000_0000,
+{
+    let d = dir as u64;
+    let s = initiator as u64;
+    assert((((index << 2) | (d << 1) | s) >> 2) == index) by (bit_vector)
+        requires index < 0x4000_0000_0000_0000u64, d <= 1, s <= 1;
+    assert(((((index << 2) | (d << 1) | s) & 2) == 0) == (d == 0)) by (bit_vector)
+        requires d <= 1, s <= 1;
+    assert(((((index << 2) | (d << 1) | s) & 1) == 0) == (s == 0)) by (bit_vector)
+        requires d <= 1, s <= 1;
+    assert(index < 0x1000_0000_0000_0000u64 ==> ((index << 2) | (d << 1) | s) < 0x4000_0000_0000_0000u64)
+        by (bit_vector)
+        requires d <= 1, s <= 1;
+}
+
+/// [port, Q2] Every id is `spec_new` of its fields; a `VarInt`-sized id has an index below 2^60.
+pub proof fn lemma_stream_id_of_fields(id: StreamId)
+    ensures
+        id == StreamId::spec_new(id.spec_initiator(), id.spec_dir(), id.spec_index()),
+        id.spec_value() < 0x4000_0000_0000_0000 ==> id.spec_index() < 0x1000_0000_0000_0000,
+{
+    let x = id.0;
+    assert(x >> 2 < 0x4000_0000_0000_0000u64) by (bit_vector);
+    assert(x < 0x4000_0000_0000_0000u64 ==> x >> 2 < 0x1000_0000_0000_0000u64) by (bit_vector);
+    lemma_spec_new_fields(id.spec_initiator(), id.spec_dir(), id.spec_index());
+    lemma_stream_id_fields(id, StreamId::spec_new(id.spec_initiator(), id.spec_dir(), id.spec_index()));
 }
 
 /// [port, Q2] Two ids with the same fields are the same id.

@@ -246,6 +246,40 @@ The same two changes on quinn at the pin (`scripts/bench/quinn/fixes/q4-q5.patch
 fifth reset is a FLOW_CONTROL_ERROR instead of an overflow. This holds both with overflow checks and in `--release`.
 quinn-proto's own tests, 352 (349 unit and 3 doc), pass with and without the patch (`evidence/q2-witnesses.txt`).
 
+### 4.11 Q2, part 8 (2026-11-04): stream counts
+
+The pending pair of §4.9 is verified, with the rest of the peer-initiated stream bookkeeping (state.rs and the
+support: 35 verified, 0 errors; all quinn modules together: 130 verified, 0 errors, no trigger notes).
+- **Invariant, added to `StreamsState::wf`:**
+  - `counts_dir(d)`, for each direction (P1). The peer has opened at most 2^60 streams (`next_remote`; ids are
+    `VarInt`s) and no more than its limit (`max_remote`). The limit announced last (`sent_max_remote`) is at most
+    the limit. `allocated + next_remote == max_remote + open`, where `open` is the number of the peer's streams
+    below `next_remote` that the state still holds (`open_count`, a recursive count over indices). `allocated` and
+    `max_concurrent` are below 2^62.
+  - `ids_ok`: every id held lies below its initiator's opened count (`next_remote`, or `next` for local ones), and a
+    peer's unidirectional stream has no send part.
+- **`stream_freed`'s precondition (`wf_freeing`):** the invariant with the counts still including the stream whose
+  part was just removed, the part absent, and, for a send part, `send_streams >= 1`. `lemma_recv_removed` gives it
+  after `recv.remove`; `stream_recv_freed` passes it on.
+- **Verified:** `insert_remote` (its two `assert!`s: a new id is not yet held, as every id held lies below
+  `next_remote`; the count grows by exactly the ids inserted), `stream_freed` (`allocated -= 1` cannot underflow:
+  the freed stream is counted; `send_streams -= 1` by the precondition), `ensure_remote_streams` (no overflow:
+  `max_remote <= allocated + 2^60`), `set_max_concurrent`, `queue_max_stream_id` (`max_remote - sent_max_remote`
+  cannot underflow), `received_max_streams`.
+- **Proofs:** four lemmas over `open_count` (bound, frame, insertion, extension), proved by induction. The
+  `StreamId` encoding gets a spec constructor (`spec_new`) with its fields and its inverse (bit-vector proofs).
+  `MAX_STREAM_COUNT` appears in specifications as the literal `stream_count_bound()`: the solver does not evaluate
+  `1 << 60`. A proved support lemma states that overwriting a key a map holds keeps its domain.
+- **Host contracts added:** `received` and `received_reset` take ids that are `VarInt`s (the frame decoder). For a
+  public function, the id of a `ResetStream` is reached through a closed accessor (`spec_id`, with a crate-level
+  lemma).
+- **Support:** `Retransmits` (`spaces.rs`, own) inside `verus!`, and `frame::StopSending` as a transparent external
+  type.
+- **Open for the send-path step:** `send_streams` is incremented when a local stream is opened or a peer's
+  bidirectional stream is accepted, and decremented whenever a send part is freed. Proving `send_streams >= 1` at
+  each free needs the send part to belong to an opened or accepted stream. The public `send_stream(id)` handle takes
+  any id, so this may end up a contract on the application, to be checked against quinn's `Connection` API.
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:
