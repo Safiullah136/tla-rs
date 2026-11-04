@@ -165,7 +165,29 @@ fn removed_node_asked_to_campaign_aborts_on_winning() {
 removed node not yet shut down. With `check_quorum` on, voters ignore the request until they have not heard from
 a leader for an election timeout; after that, the removed node still wins.
 
-**Fix.** Check `promotable` in `hup`, as etcd does:
+**TiKV campaigns on purpose on a node that is not promotable.** TiKV's unsafe recovery (force leader) turns
+pre-vote off, calls `campaign()` and asserts that the peer is now a candidate
+(`components/raftstore/src/store/fsm/peer.rs:1802-1813` on v8.5.8;
+`components/raftstore-v2/src/operation/unsafe_recovery/force_leader.rs:110-116`). The peer may be a learner. A
+learner has a progress of its own, so on master it does not reach the panic above: it becomes a candidate, and TiKV
+completes the election with the vote responses it steps in itself. etcd's fix, a check of `promotable` in `hup`,
+closes that path. We ran TiKV v8.5.8's integration tests with our Verus port of raft-rs, which carries that check,
+as TiKV's `raft` crate. `test_force_leader_for_learner` and `test_unsafe_recovery_auto_promote_learner` then fail on
+both raftstore and raftstore-v2, because the learner stays a follower. They pass on stock TiKV, and they pass with
+the check switched off.
+
+**Fix.** Refuse a node that has no progress of its own. That is the condition `become_leader` unwraps. A removed
+node can no longer campaign, and a learner still can when it is asked to, as TiKV's force leader needs:
+
+```rust
+if self.prs().get(self.id).is_none() {
+    warn!(self.logger, "is not in the configuration and can not campaign");
+    return;
+}
+```
+
+With this check in place of ours, the four TiKV tests above pass in the same build. etcd's check also fixes the
+panic, but it stops learners from campaigning, so TiKV's unsafe recovery would have to change with it:
 
 ```rust
 if !self.promotable {
@@ -174,15 +196,17 @@ if !self.promotable {
 }
 ```
 
-**Formally verified fix.** We made the same change in our Verus port. Before, the proof needed a precondition that
-kept `campaign()` away from a node that is not promotable. With the check in `hup`, Verus proves the path without
-it: the node never panics here, and every election it starts is one the specification allows (by a voter of its
-configuration).
+**Formally verified fix.** We made etcd's change in our Verus port. Before, the proof needed a precondition that kept
+`campaign()` away from a node that is not promotable. With the check in `hup`, Verus proves the path without it: the
+node never panics here, and every election it starts is one the specification allows (by a voter of its
+configuration). We have not verified the narrower check. Our specification lets only a voter start an election, so
+a learner's campaign is outside it. Its effect on the panic is direct, though: it requires the progress that
+`become_leader` unwraps.
 
-On master ad13f3d with the patch, raft-rs's own tests pass (`cargo test --all`, 271 tests). The reproduction above
-expects the panic, so with the patch it fails, as it should: node 1 stays a follower. The regression test below
+On master ad13f3d with either patch, raft-rs's own tests pass (`cargo test --all`, 271 tests). The reproduction
+above expects the panic, so with a patch it fails, as it should: node 1 stays a follower. The regression test below
 asserts the fixed behaviour: node 1 stays a follower after `campaign()`, starts no election, and node 2 stays
-leader. It passes with the patch:
+leader. It passes with either patch:
 
 ```
 test removed_node_asked_to_campaign_stays_follower ... ok
@@ -284,7 +308,30 @@ fn removed_node_asked_to_campaign_stays_follower() {
 
 </details>
 
-<details><summary>Patch against master ad13f3d</summary>
+<details><summary>Patch against master ad13f3d (the narrower check)</summary>
+
+```diff
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -1545,6 +1545,13 @@
+             return;
+         }
+ 
++        // A node with no progress of its own (one that applied its own removal) cannot be elected
++        // without aborting in `become_leader`. A learner keeps its progress and may still be asked.
++        if self.prs().get(self.id).is_none() {
++            warn!(self.logger, "is not in the configuration and can not campaign");
++            return;
++        }
++
+         // Scan all unapplied committed entries to find a config change.
+         // Paginate the scan, to avoid a potentially unlimited memory spike.
+         //
+```
+
+</details>
+
+<details><summary>Patch against master ad13f3d (etcd's check, the one we verified)</summary>
 
 ```diff
 --- a/src/raft.rs

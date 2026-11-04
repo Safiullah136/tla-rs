@@ -34,11 +34,35 @@ removal. With the step-down, Verus proves without it that neither `unwrap()` can
 step the specification allows (a leader stepping aside at its own term). If the step-down becomes configurable, as
 in etcd-io/raft#79, both paths still need handling when it is off.
 
-On master ad13f3d with that change, raft-rs's own tests pass (`cargo test --all`, 271 tests; we ran the source
-change, not the PR's tests). The reproduction tests expect the panics, so with the change they fail, as they
-should: the leader has stepped down before either site. The regression tests (the second module below) assert the
-fixed behaviour: the removed leader steps down, and both paths run through on the follower it has become. Both pass
-with the change:
+**One case to keep: a demoted leader.** The PR steps down a leader that is removed or demoted. Both panics need
+only the removed case. A demoted leader keeps its progress, as a learner, so neither `unwrap()` fails. TiKV relies
+on a demoted leader staying in office. In its unsafe recovery, a region whose joint configuration demotes the force
+leader finishes the change through that leader, and TiKV forces the commit index itself
+(`maybe_force_forward_commit_index`, `components/raftstore/src/store/peer.rs:2314` on v8.5.8). We ran TiKV v8.5.8's
+integration tests with our Verus port of raft-rs as TiKV's `raft` crate; the port steps down in both cases, as the
+PR does. `test_unsafe_recovery_already_in_joint_state` then fails on both raftstore and raftstore-v2: the demotion
+never completes. It passes on stock TiKV, and it passes with the step-down switched off. Stepping down only when
+the leader's own progress is gone keeps both panics away and leaves the demoted case as it is on master:
+
+```rust
+if !is_voter && self.state == StateRole::Leader {
+    // A removed leader has no progress of its own, which the next commit and the next persisted
+    // entry unwrap: it steps down. A demoted leader keeps its progress and stays, as before.
+    if self.prs().get(self.id).is_none() {
+        self.become_follower(self.term, INVALID_ID);
+    }
+    return cs;
+}
+```
+
+That is not the change we verified. Our specification has no leader outside its configuration's voters, so a
+demoted leader that stays in office is outside it.
+
+On master ad13f3d with the PR's change, raft-rs's own tests pass (`cargo test --all`, 271 tests; we ran the source
+change, not the PR's tests), and they also pass with the narrower change above. The reproduction tests expect the
+panics, so with either change they fail, as they should: the leader has stepped down before either site. The
+regression tests (the second module below) assert the fixed behaviour: the removed leader steps down, and both paths
+run through on the follower it has become. Both pass with either change:
 
 ```
 test removed_leader_steps_down_and_persists_the_entry ... ok
