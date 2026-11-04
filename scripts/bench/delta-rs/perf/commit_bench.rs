@@ -7,7 +7,7 @@
 //! commit loop reads every version it missed and runs the conflict checker against each. An append has no read
 //! predicate, so its read set is every live file of its snapshot: P scales the checker's work per winning commit.
 //!
-//! Environment: BENCH_STORE (`memory`, or `local:<dir>`), BENCH_WRITERS, BENCH_COMMITS, BENCH_FILES, BENCH_PRELOAD,
+//! Environment: BENCH_STORE (`memory`, `local:<dir>`, or `s3://<bucket>/<prefix>` in the S3 build), BENCH_WRITERS, BENCH_COMMITS, BENCH_FILES, BENCH_PRELOAD,
 //! BENCH_REPS. Output: one `BENCH` line per repetition (wall time, commits, retries, latency percentiles).
 //!
 //! With BENCH_LAG=K the run is deterministic instead: C times, other writers commit K versions (untimed), then one
@@ -55,6 +55,14 @@ fn storage(rep: usize) -> LogStoreRef {
         let dir = std::path::Path::new(dir).join(format!("t{}-{}", std::process::id(), rep));
         std::fs::create_dir_all(&dir).unwrap();
         let url = Url::from_directory_path(&dir).unwrap();
+        DeltaTableBuilder::from_url(url).unwrap().build_storage().unwrap()
+    } else if let Some(root) = spec.strip_prefix("s3://") {
+        // A fresh table under `s3://<bucket>/<prefix>`, through delta-rs's S3 store (deltalake-aws: the default log
+        // store, create-only puts as S3 conditional writes). Only the S3 build (build_bench_s3.sh, a test of
+        // crates/aws) registers the handlers, on the next line; the core build has none.
+        // BENCH_S3_REGISTER
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let url = Url::parse(&format!("s3://{}/t{}-{}-{}/", root.trim_end_matches('/'), std::process::id(), rep, stamp)).unwrap();
         DeltaTableBuilder::from_url(url).unwrap().build_storage().unwrap()
     } else {
         let url = Url::parse("memory:///").unwrap();

@@ -109,9 +109,10 @@ outside the timed region.
 
 Each run times every scenario for 2 seconds and reports the median time of one check.
 
-## 4. Results
+## 4. Results on the build machine (preliminary)
 
-2026-11-04, on the build machine (128 cores, shared; the local file system is `/dev/shm`). Five repetitions of each
+Superseded by the AWS runs (§5), which repeat these on a dedicated machine. 2026-11-04, on the build machine
+(128 cores, shared with other users; the local file system is `/dev/shm`). Five repetitions of each
 configuration and build, interleaved. The figures are medians over the repetitions (`summarize.py`). Raw output:
 `evidence/perf-{lag,matrix,checker}-2026-11-04.txt`.
 
@@ -177,3 +178,34 @@ The fixes cost nothing measurable either (fix / pin 0.996–1.005 in the lag con
 is 1.02–1.03 in M2–M4 and L2, where commits lose races. That is consistent with D1's fix: a writer that gets
 `AlreadyExists` reads the version back and compares transaction ids. The difference is within the spread, though,
 and it is not claimed.
+
+## 5. On AWS
+
+The build machine is shared, and the other cases are measured on dedicated AWS machines. §5 repeats §3's
+measurements on one, and adds two:
+- **S3.** The same commit benchmark against a real S3 bucket, the store delta-rs is mostly deployed on. It goes through
+  delta-rs's own S3 support: `commit_bench.rs` built as a test of `crates/aws` (`build_bench_s3.sh`), which registers
+  `deltalake-aws`'s handlers. Create-only puts are S3 conditional writes (`If-None-Match`), through object_store.
+- **delta-rs's own benchmarks** (`crates/benchmarks`, Divan): `write` (1M and 10M rows, unpartitioned or 32
+  partitions, the high-level write and the `RecordBatchWriter`, large or small batches: 16 cases) and `merge` (the
+  Delta Spark merge cases on TPC-DS `web_returns`, scale factor 1, generated with DuckDB). Each times one operation:
+  writing the data, then one commit. One writer, so the conflict checker does not run; they show the verified
+  path's share in an ordinary operation. Built with cargo's `bench` profile (`build_upstream.sh`), as upstream runs
+  them. `vacuum` and `tpcds` are left out: the commit path is not on them.
+
+**Setup** (`aws.sh`): one c6id.4xlarge (16 vCPUs, Ubuntu 24.04) in us-east-1; its NVMe disk (ext4) is the local
+file system; an S3 bucket in the same region. The binaries are built on the build machine (glibc 2.39, as Ubuntu
+24.04's) and copied (`package_aws.sh`, with their SHA-256 sums). `run_aws.sh` runs, in order:
+
+| Step | Script | Configurations | Repetitions |
+|---|---|---|---|
+| Checker alone | `run_checker.sh` | K1–K3, P = 1,000 and 10,000 | 5 |
+| Lag | `run_lag.sh` | D1–D4 (D4 on the NVMe disk) | 5 |
+| Contention | `run_matrix.sh` | M1–M5, L1–L2 (L on the NVMe disk) | 5 |
+| S3, contention | `run_matrix.sh` | S1: 1 writer, 50 commits; S2: 8 writers, 15 commits each (F 1, P 0) | 5 |
+| S3, lag | `run_lag.sh` | S3: K 10, C 10, F 1, P 1,000 | 5 |
+| Upstream | `run_upstream.sh` | `write` (20 samples per case), `merge` (15 samples per case: 17 cases) | 3 |
+
+Every step interleaves the three builds per repetition, in a rotating order.
+
+RESULTS_AWS

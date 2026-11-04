@@ -15,6 +15,8 @@ CONFIGS=(
   "L1 local:$LOCAL 1 200 1 0"
   "L2 local:$LOCAL 8 30 1 0"
 )
+# BENCH_CONFIGS (one configuration per line, the fields above) replaces the list
+if [ -n "${BENCH_CONFIGS:-}" ]; then mapfile -t CONFIGS <<< "$BENCH_CONFIGS"; fi
 names=(pin fix fork); bins=("$PIN" "$FIX" "$FORK")
 mkdir -p "$LOCAL"
 for cfg in "${CONFIGS[@]}"; do

@@ -11,6 +11,8 @@ CONFIGS=(
   "D3 memory 10 20 1 10000"
   "D4 local:$LOCAL 10 50 1 1000"
 )
+# BENCH_CONFIGS (one configuration per line, the fields above) replaces the list
+if [ -n "${BENCH_CONFIGS:-}" ]; then mapfile -t CONFIGS <<< "$BENCH_CONFIGS"; fi
 names=(pin fix fork); bins=("$PIN" "$FIX" "$FORK")
 mkdir -p "$LOCAL"
 for cfg in "${CONFIGS[@]}"; do
