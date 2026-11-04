@@ -1,0 +1,60 @@
+# quinn phase 1 witnesses (2026-11-04): scripts/bench/quinn/witness/run.sh REV TEST NAME, rustc 1.98.1; each run = the
+# revision unmodified + the witness test appended to connection/streams/state.rs mod tests
+== quinn-proto-0.11.19 (8192ed39) w1_reset_then_stop
+
+running 1 test
+W1 stream 0: credited 48 after RESET_STREAM, 80 after stop() (expected 48)
+W1 100 streams: data_recvd 4800 (48 each), local_max_data - initial 8000, open window 1051776 vs configured 1048576 (+3200)
+
+thread 'connection::streams::state::tests::w1_reset_then_stop' (346720) panicked at quinn-proto/src/connection/streams/state.rs:2361:9:
+assertion `left == right` failed: P3: credit returned twice
+  left: 8000
+ right: 4800
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+connection::streams::state::tests::w1_reset_then_stop --- FAILED
+
+failures:
+
+failures:
+    connection::streams::state::tests::w1_reset_then_stop
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p quinn-proto --lib`
+== aea1e538 (aea1e538) w1_reset_then_stop
+
+running 1 test
+W1 stream 0: credited 48 after RESET_STREAM, 48 after stop() (expected 48)
+W1 100 streams: data_recvd 4800 (48 each), local_max_data - initial 4800, open window 1048576 vs configured 1048576 (+0)
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.03s
+
+== quinn-proto-0.11.18 (eaec0db4) w2_max_stream_data_over_limit
+
+running 1 test
+W2 result Ok(()); peer-opened bidi streams (next_remote) = 1099511627777, advertised limit (max_remote) = 128
+W2 the application can accept streams: 3 of the first 3 tried
+
+thread 'connection::streams::state::tests::w2_max_stream_data_over_limit' (357245) panicked at quinn-proto/src/connection/streams/state.rs:2319:9:
+assertion `left == right` failed: P1: limit not enforced
+  left: Ok(())
+ right: Err(STREAM_LIMIT_ERROR)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+connection::streams::state::tests::w2_max_stream_data_over_limit --- FAILED
+
+failures:
+
+failures:
+    connection::streams::state::tests::w2_max_stream_data_over_limit
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 303 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p quinn-proto --lib`
+== quinn-proto-0.11.19 (8192ed39) w2_max_stream_data_over_limit
+
+running 1 test
+W2 result Err(STREAM_LIMIT_ERROR); peer-opened bidi streams (next_remote) = 0, advertised limit (max_remote) = 128
+W2 the application can accept streams: 0 of the first 3 tried
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.05s
+

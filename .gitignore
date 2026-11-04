@@ -72,3 +72,6 @@ scripts/bench/libp2p-kad/out/
 # TiKV reference checkout (pinned by third_party/tikv.lock; fetch with scripts/fetch_tikv.sh)
 third_party/tikv/
 scripts/bench/tikv/out/
+
+# quinn witnesses and builds (trees, cargo home, targets)
+scripts/bench/quinn/out/

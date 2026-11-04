@@ -110,9 +110,11 @@ New findings would come from the P3 and P6 classes, where the fixes are recent a
 ## 5. Phase 1 (two to three days)
 
 1. **Pin and roadmap.** Done 2026-11-04 (this file, `third_party/quinn.lock`).
-2. **Witnesses.** The reset-then-stop double credit on 0.11.19 and GHSA-53rm on 0.11.18, each as one test against
-   the unmodified release (a harness under `scripts/bench/quinn/witness`, Cargo.lock kept per revision), showing
-   the property each breaks.
+2. **Witnesses.** Done 2026-11-04 (`findings.md` Q1, Q2; `evidence/phase1-witnesses.txt`). Q1 on 0.11.19: one
+   reset-then-stop credits 80 bytes for 48 used; over 100 streams the open window exceeds the configured one by
+   3,200 bytes; exact at the pin. Q2 on 0.11.18: one MAX_STREAM_DATA frame makes the peer's opened-stream count
+   2^40 + 1 against a limit of 128, and the application accepts streams past it; 0.11.19 rejects it. The harness
+   (`scripts/bench/quinn/witness/run.sh`) appends one test to the revision's `state.rs` test module, nothing else.
 3. **Spec draft.** `src/protocol/Quic/`: one endpoint's stream layer as an abstract state machine (per-stream
    receive and send states, the credits, the bytes received and delivered), one action per frame and per
    application call, and P1–P5 proved from an inductive invariant; P6 and P7 stated.
