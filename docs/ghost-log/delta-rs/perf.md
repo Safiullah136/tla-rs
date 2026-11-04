@@ -209,4 +209,87 @@ file system; an S3 bucket in the same region. The binaries are built on the buil
 
 Every step interleaves the three builds per repetition, in a rotating order.
 
-RESULTS_AWS
+2026-11-04, 16:43–17:44 UTC; the instance was then terminated and its security group deleted. Raw output and
+summaries: `evidence/aws-2026-11-04/`.
+
+Two deviations from the plan:
+- **No S3.** The AWS account's IAM user (`ReFlex-exp`) has no S3 permissions: `CreateBucket` and `ListAllMyBuckets` are
+  denied. The S3 steps ran against no bucket and failed at once (`s3-*.txt`, every line `FAILED`): the package
+  carried a `run_aws.sh` from before the S3 steps became optional. Its other commands are the same as the committed
+  script's.
+- `ssm:GetParameter` is denied too, so `aws.sh` looks the Ubuntu image up with `describe-images`.
+
+**The checker alone: the median time of one check, µs.**
+
+| Scenario | P | pin | fix | fork | fix / pin | fork / fix |
+|---|---:|---:|---:|---:|---:|---:|
+| K1 (append vs append) | 1,000 | 1,081 | 1,088 | 1,174 | 1.007 | 1.079 |
+| K1 | 10,000 | 11,732 | 10,902 | 13,193 | 0.929 | 1.210 |
+| K2 (read vs remove) | 1,000 | 113 | 112 | 148 | 0.989 | 1.317 |
+| K2 | 10,000 | 1,296 | 1,254 | 1,629 | 0.968 | 1.298 |
+| K3 (remove vs remove) | 1,000 | 1,133 | 1,148 | 1,194 | 1.013 | 1.041 |
+| K3 | 10,000 | 12,269 | 11,565 | 13,258 | 0.943 | 1.146 |
+
+The middle three repetitions of one build lie within 4.5% of each other. Pin and fix run the same code in K1 and K2,
+yet differ by up to 7% at P = 10,000: that is the floor for differences between builds there. On this machine the
+fork's checker is slower than on the build machine (§4), by 8–32%. The cause is the same (§4): the read set
+materialized as a `Vec` of `Add`s (T4), each path then cloned into the set.
+
+**Lag: the timed commit's mean latency, ms.**
+
+| Config | pin | fix | fork | fix / pin | fork / fix |
+|---|---:|---:|---:|---:|---:|
+| D1 (P 0) | 149.4 | 151.2 | 151.4 | 1.011 | 1.002 |
+| D2 (P 1,000) | 104.6 | 110.8 | 109.8 | 1.060 | 0.991 |
+| D3 (P 10,000) | 350.0 | 351.5 | 362.8 | 1.004 | 1.032 |
+| D4 (P 1,000, NVMe) | 115.0 | 115.2 | 119.4 | 1.002 | 1.036 |
+
+The middle three repetitions lie within 2% of each other in D3, and within up to 10% in D1, D2 and D4.
+
+**Contention: wall time per attempt, ms; retries, median.**
+
+| Config | pin | fix | fork | fix / pin | fork / fix | Retries (pin / fix / fork) |
+|---|---:|---:|---:|---:|---:|---|
+| M1 | 12.03 | 11.96 | 11.94 | 0.994 | 0.998 | 0 / 0 / 0 |
+| M2 | 3.23 | 3.29 | 3.27 | 1.018 | 0.994 | 1,095 / 1,095 / 1,088 |
+| M3 (P 1,000) | 6.04 | 6.08 | 6.24 | 1.007 | 1.026 | 401 / 412 / 404 |
+| M4 (P 10,000) | 19.25 | 19.53 | 20.50 | 1.014 | 1.050 | 56 / 52 / 52 |
+| M5 (F 100) | 22.74 | 22.03 | 22.90 | 0.969 | 1.040 | 140 / 148 / 144 |
+| L1 (NVMe) | 11.90 | 11.77 | 11.82 | 0.989 | 1.005 | 0 / 0 / 0 |
+| L2 (NVMe) | 3.29 | 3.61 | 3.32 | 1.097 | 0.920 | 1,121 / 993 / 1,133 |
+
+The middle three repetitions lie within 2% of each other in M3–M5, within 5% elsewhere. L2's fix had fewer retries
+than the others, and so a higher figure per attempt.
+
+**delta-rs's own benchmarks: Divan's median, ms** (`summary-upstream.txt` has every case).
+
+| Bench | Cases | fix / pin (geometric mean) | fork / fix (geometric mean) | fork / fix (range) |
+|---|---:|---:|---:|---:|
+| `merge` | 17 | 1.002 | 0.993 | 0.977–1.021 |
+| `write` | 16 | 1.010 | 0.980 | 0.927–1.037 |
+
+Pin and fix differ, in the write path, only by the commit's transaction id (D1's fix). Their cases still spread by
+0.95–1.07, which is the noise of `write`.
+
+**What it costs, on a dedicated machine.**
+- **An ordinary operation: nothing.** In delta-rs's own write and merge benchmarks, the fork is as fast as the
+  original (geometric means 0.980 and 0.993). There is one writer, the checker does not run, and the verified loop
+  and committer are a small part of an operation that writes Parquet.
+- **A commit without many files to check: nothing.** D1, D2, M1, M2, L1 and L2 are within their spread.
+- **A commit that checks a read set of thousands of files: 3–5%.** D3 is at 1.032, M4 at 1.050, and M5 at 1.040 (its
+  table grows to 24,000 files). These are the configurations where the checker's 8–32% matters: at P = 10,000 a
+  check is about 11–13 ms, ten of them in D3's commit of 350 ms.
+
+**The cause, and a fix that was tried.** The cost is the port's T4 rewrite, not verification itself. `read_files`
+returns a `Vec`, because Verus has no `impl Iterator` returns. The read-vs-remove check then clones every path from
+it. An experiment on the build machine (`evidence/perf-checker-move-experiment-2026-11-04.txt`) changed only that loop:
+it pops the `Add`s and moves each path into the set. Three repetitions, interleaved:
+
+| Scenario | P | fork / fix | fork with the move / fix |
+|---|---:|---:|---:|
+| K1 | 1,000 / 10,000 | 1.066 / 1.047 | 1.029 / 1.030 |
+| K2 | 1,000 / 10,000 | 1.124 / 1.082 | 1.002 / 1.016 |
+| K3 | 1,000 / 10,000 | 1.022 / 0.990 | 0.985 / 0.983 |
+
+The move recovers most of the cost. What remains in K1 (about 3%) is the materialization of the snapshot's files.
+The change is not in the port: it would need the loop's proof redone (a `pop` loop) and a T-ledger entry.
