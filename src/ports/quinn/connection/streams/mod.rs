@@ -9,6 +9,8 @@ use crate::ports::quinn::shims::bytes::Bytes;
 use super::spaces::{Retransmits, ThinRetransmits};
 use crate::ports::quinn::{Dir, StreamId, VarInt, connection::streams::state::get_or_insert_recv, frame};
 
+use vstd::prelude::*;
+
 mod recv;
 use recv::Recv;
 pub use recv::{Chunks, ReadError, ReadableError};
@@ -507,6 +509,8 @@ pub enum StreamEvent {
     },
 }
 
+verus! {
+
 /// Indicates whether a frame needs to be transmitted
 ///
 /// This type wraps around bool and uses the `#[must_use]` attribute in order
@@ -527,6 +531,8 @@ impl ShouldTransmit {
 pub struct ClosedStream {
     _private: (),
 }
+
+} // verus!
 
 impl From<ClosedStream> for io::Error {
     fn from(x: ClosedStream) -> Self {

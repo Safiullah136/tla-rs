@@ -8,19 +8,73 @@ use super::{ClosedStream, Retransmits, ShouldTransmit, StreamId, StreamsState};
 use crate::ports::quinn::connection::assembler::{Assembler, Chunk, IllegalOrderedRead};
 use crate::ports::quinn::connection::streams::state::StreamRecv;
 use crate::ports::quinn::{TransportError, VarInt, frame};
+use crate::ports::quinn::connection::assembler::{asm_end, asm_ordered, asm_read, axiom_asm_read_le_end};
+use crate::ports::quinn::support_specs::{axiom_varint_bound, lemma_pow_2_62, te_code, varint_bound, vi};
+
+use vstd::prelude::*;
+
+verus! {
+
+broadcast use axiom_varint_bound, axiom_asm_read_le_end;
 
 #[derive(Debug, Default)]
 pub(super) struct Recv {
     // NB: when adding or removing fields, remember to update `reinit`.
-    state: RecvState,
+    pub(super) state: RecvState, // [port, NT5] visibility widened (named in contracts)
     pub(super) assembler: Assembler,
-    sent_max_stream_data: u64,
+    pub(super) sent_max_stream_data: u64, // [port, NT5]
     pub(super) end: u64,
     pub(super) stopped: bool,
 }
 
 impl Recv {
-    pub(super) fn new(initial_max_data: u64) -> Box<Self> {
+    /// [port, Q2] The receive part's invariant: the largest offset received is below 2^62 and within the stream-level
+    /// credit announced; the assembler holds nothing past it; a final size from a FIN is at most that offset, and one
+    /// from a reset is a `VarInt` within the credit. (RFC 9000 §4.5 makes a FIN's final size equal to the largest
+    /// offset; the code at the pin keeps only `<=`, see finding Q4.)
+    pub(super) open spec fn wf(&self) -> bool {
+        &&& self.end < varint_bound()
+        &&& asm_end(&self.assembler) <= self.end
+        &&& self.end <= self.sent_max_stream_data
+        &&& match self.state {
+            RecvState::Recv { size: Some(s) } => s <= self.end,
+            RecvState::Recv { size: None } => true,
+            RecvState::ResetRecvd { size, .. } => size < varint_bound() && size <= self.sent_max_stream_data,
+        }
+    }
+
+    /// [port, Q2] The credit announced is at most what `max_stream_data` computes for window `w` (the state's fixed
+    /// `stream_receive_window`), so the difference it takes cannot underflow.
+    pub(super) open spec fn window_ok(&self, w: u64) -> bool {
+        &&& w < varint_bound()
+        &&& self.sent_max_stream_data <= asm_read(&self.assembler) + w
+    }
+
+    /// The final size, once known.
+    pub(super) open spec fn spec_final(&self) -> Option<u64> {
+        match self.state {
+            RecvState::Recv { size } => size,
+            RecvState::ResetRecvd { size, .. } => Some(size),
+        }
+    }
+
+    /// The flow-control credit a frame reaching `offset` newly consumes.
+    pub(super) open spec fn new_bytes(&self, offset: u64) -> u64 {
+        if offset > self.end { (offset - self.end) as u64 } else { 0 }
+    }
+
+    /// Fresh (and reinitialized) state.
+    pub(super) open spec fn fresh(&self, initial_max_data: u64) -> bool {
+        &&& self.state == RecvState::Recv { size: None }
+        &&& asm_read(&self.assembler) == 0 && asm_end(&self.assembler) == 0 && asm_ordered(&self.assembler)
+        &&& self.sent_max_stream_data == initial_max_data
+        &&& self.end == 0
+        &&& !self.stopped
+    }
+
+    pub(super) fn new(initial_max_data: u64) -> (r: Box<Self>)
+        ensures r.fresh(initial_max_data), r.wf(),
+    {
         Box::new(Self {
             state: RecvState::default(),
             assembler: Assembler::new(),
@@ -31,7 +85,9 @@ impl Recv {
     }
 
     /// Reset to the initial state
-    pub(super) fn reinit(&mut self, initial_max_data: u64) {
+    pub(super) fn reinit(&mut self, initial_max_data: u64)
+        ensures self.fresh(initial_max_data), self.wf(),
+    {
         self.state = RecvState::default();
         self.assembler.reinit();
         self.sent_max_stream_data = initial_max_data;
@@ -48,8 +104,29 @@ impl Recv {
         payload_len: usize,
         received: u64,
         max_data: u64,
-    ) -> Result<(u64, bool), TransportError> {
+    ) -> (r: Result<(u64, bool), TransportError>)
+        requires
+            old(self).wf(),
+            frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
+            received <= u64::MAX - varint_bound(),
+        ensures
+            self.wf(),
+            self.stopped == old(self).stopped,
+            self.sent_max_stream_data == old(self).sent_max_stream_data,
+            asm_read(&self.assembler) == asm_read(&old(self).assembler),
+            asm_ordered(&self.assembler) == asm_ordered(&old(self).assembler),
+            (self.state is Recv) == (old(self).state is Recv),
+            old(self).spec_final() is Some ==> self.state == old(self).state,
+            r matches Ok((n, closed)) ==> {
+                let end = (frame.offset + frame.data@.len()) as u64;
+                &&& n == old(self).new_bytes(end)
+                &&& received + n <= max_data
+                &&& self.end == (if old(self).end >= end { old(self).end } else { end })
+                &&& closed == (frame.fin && self.stopped)
+            },
+    {
         let end = frame.offset + frame.data.len() as u64;
+        proof { lemma_pow_2_62(); }
         if end >= 2u64.pow(62) {
             return Err(TransportError::FLOW_CONTROL_ERROR(
                 "maximum stream offset too large",
@@ -87,7 +164,19 @@ impl Recv {
         Ok((new_bytes, frame.fin && self.stopped))
     }
 
-    pub(super) fn stop(&mut self) -> Result<(u64, ShouldTransmit), ClosedStream> {
+    pub(super) fn stop(&mut self) -> (r: Result<(u64, ShouldTransmit), ClosedStream>)
+        requires old(self).wf(),
+        ensures
+            self.wf(),
+            self.state == old(self).state, self.end == old(self).end,
+            self.sent_max_stream_data == old(self).sent_max_stream_data,
+            asm_read(&self.assembler) == asm_read(&old(self).assembler),
+            asm_end(&self.assembler) == asm_end(&old(self).assembler),
+            self.stopped,
+            old(self).stopped ==> r is Err,
+            !old(self).stopped ==> (r matches Ok((credits, st)) && st.0 == (self.state is Recv) && credits == (
+                if old(self).state is ResetRecvd { 0 } else { (old(self).end - asm_read(&old(self).assembler)) as u64 })),
+    {
         if self.stopped {
             return Err(ClosedStream { _private: () });
         }
@@ -113,7 +202,13 @@ impl Recv {
     /// transmission of the value is recommended. If the boolean value is
     /// `false` the new window should only be transmitted if a previous transmission
     /// had failed.
-    pub(super) fn max_stream_data(&mut self, stream_receive_window: u64) -> (u64, ShouldTransmit) {
+    pub(super) fn max_stream_data(&mut self, stream_receive_window: u64) -> (r: (u64, ShouldTransmit))
+        requires old(self).wf(), old(self).window_ok(stream_receive_window),
+        ensures
+            *self == *old(self),
+            r.0 == asm_read(&self.assembler) + stream_receive_window,
+            r.1.0 ==> self.can_send_flow_control_spec(),
+    {
         let max_stream_data = self.assembler.bytes_read() + stream_receive_window;
 
         // Only announce a window update if it's significant enough
@@ -133,7 +228,13 @@ impl Recv {
     /// This will suppress enqueuing further `MAX_STREAM_DATA` frames unless
     /// either the previous transmission was not acknowledged or the window
     /// further increased.
-    pub(super) fn record_sent_max_stream_data(&mut self, sent_value: u64) {
+    pub(super) fn record_sent_max_stream_data(&mut self, sent_value: u64)
+        ensures
+            self.sent_max_stream_data == (if sent_value > old(self).sent_max_stream_data { sent_value } else {
+                old(self).sent_max_stream_data }),
+            self.state == old(self).state, self.end == old(self).end, self.stopped == old(self).stopped,
+            self.assembler == old(self).assembler,
+    {
         if sent_value > self.sent_max_stream_data {
             self.sent_max_stream_data = sent_value;
         }
@@ -146,23 +247,35 @@ impl Recv {
     /// Implies that the sender might benefit from stream-level flow control updates, and we might
     /// need to issue connection-level flow control updates due to flow control budget use by this
     /// stream in the future, even if it's been stopped.
-    pub(super) fn final_offset_unknown(&self) -> bool {
+    pub(super) fn final_offset_unknown(&self) -> (r: bool)
+        ensures r == (self.state == RecvState::Recv { size: None }),
+    {
         matches!(self.state, RecvState::Recv { size: None })
     }
 
+    pub(super) open spec fn can_send_flow_control_spec(&self) -> bool {
+        self.state == RecvState::Recv { size: None } && !self.stopped
+    }
+
     /// Whether stream-level flow control updates should be sent for this stream
-    pub(super) fn can_send_flow_control(&self) -> bool {
+    pub(super) fn can_send_flow_control(&self) -> (r: bool)
+        ensures r == self.can_send_flow_control_spec(),
+    {
         // Stream-level flow control is redundant if the sender has already sent the whole stream,
         // and moot if we no longer want data on this stream.
         self.final_offset_unknown() && !self.stopped
     }
 
     /// Whether data is still being accepted from the peer
-    pub(super) fn is_receiving(&self) -> bool {
+    pub(super) fn is_receiving(&self) -> (r: bool)
+        ensures r == (self.state is Recv),
+    {
         matches!(self.state, RecvState::Recv { .. })
     }
 
-    fn final_offset(&self) -> Option<u64> {
+    fn final_offset(&self) -> (r: Option<u64>)
+        ensures r == self.spec_final(),
+    {
         match self.state {
             RecvState::Recv { size } => size,
             RecvState::ResetRecvd { size, .. } => Some(size),
@@ -176,7 +289,24 @@ impl Recv {
         final_offset: VarInt,
         received: u64,
         max_data: u64,
-    ) -> Result<bool, TransportError> {
+    ) -> (r: Result<bool, TransportError>)
+        requires old(self).wf(), received <= u64::MAX - varint_bound(),
+        ensures
+            self.wf(),
+            self.end == old(self).end, self.stopped == old(self).stopped,
+            self.sent_max_stream_data == old(self).sent_max_stream_data,
+            asm_read(&self.assembler) == asm_read(&old(self).assembler),
+            asm_end(&self.assembler) == asm_end(&old(self).assembler),
+            r is Err ==> self.state == old(self).state,
+            r matches Ok(fresh) ==> {
+                &&& (old(self).spec_final() matches Some(f) ==> f == vi(final_offset))
+                &&& (old(self).spec_final() is None ==> old(self).end <= vi(final_offset))
+                &&& received + old(self).new_bytes(vi(final_offset)) <= max_data
+                &&& fresh == !(old(self).state is ResetRecvd)
+                &&& self.state == (if fresh { RecvState::ResetRecvd { size: vi(final_offset), error_code } } else {
+                    old(self).state })
+            },
+    {
         // Validate final_offset
         if let Some(offset) = self.final_offset() {
             if offset != final_offset.into_inner() {
@@ -204,7 +334,10 @@ impl Recv {
         Ok(true)
     }
 
-    pub(super) fn reset_code(&self) -> Option<VarInt> {
+    pub(super) fn reset_code(&self) -> (r: Option<VarInt>)
+        ensures self.state matches RecvState::ResetRecvd { error_code, .. } ==> r == Some(error_code),
+            self.state is Recv ==> r is None,
+    {
         match self.state {
             RecvState::ResetRecvd { error_code, .. } => Some(error_code),
             _ => None,
@@ -218,7 +351,14 @@ impl Recv {
         offset: u64,
         received: u64,
         max_data: u64,
-    ) -> Result<u64, TransportError> {
+    ) -> (r: Result<u64, TransportError>)
+        requires offset < varint_bound(), received <= u64::MAX - varint_bound(),
+        ensures
+            r matches Ok(n) ==> n == self.new_bytes(offset) && offset <= self.sent_max_stream_data
+                && received + n <= max_data,
+            r matches Err(e) ==> te_code(e) == 0x3
+                && (offset > self.sent_max_stream_data || received + self.new_bytes(offset) > max_data),
+    {
         let prev_end = self.end;
         let new_bytes = offset.saturating_sub(prev_end);
         if offset > self.sent_max_stream_data || received + new_bytes > max_data {
@@ -236,6 +376,8 @@ impl Recv {
         Ok(new_bytes)
     }
 }
+
+} // verus!
 
 /// Chunks returned from [`RecvStream::read()`][crate::ports::quinn::RecvStream::read].
 ///
@@ -429,11 +571,19 @@ impl From<IllegalOrderedRead> for ReadableError {
     }
 }
 
+verus! {
+
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum RecvState {
+pub enum RecvState { // [port, NT5] visibility widened (named in contracts; the module stays private)
     Recv { size: Option<u64> },
     ResetRecvd { size: u64, error_code: VarInt },
 }
+
+/// [port, Q2, QT4] the `Default` below (verbatim, outside `verus!`): a receiving stream of unknown size
+pub assume_specification[ <RecvState as Default>::default ]() -> (r: RecvState)
+    ensures r == (RecvState::Recv { size: None });
+
+} // verus!
 
 impl Default for RecvState {
     fn default() -> Self {

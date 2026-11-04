@@ -9,8 +9,31 @@ use crate::ports::quinn::shims::bytes::{Buf, Bytes, BytesMut};
 
 use crate::ports::quinn::range_set::RangeSet;
 
+use vstd::prelude::*;
+
+verus! {
+
+// [port, Q2] The assembler's interface, at the level the receive part needs (its counters and its mode): the struct is
+// opaque and every method below is trusted for its specification for now (QT4-pending: its bodies are verified in a
+// later step, see port-audit.md §4.6). `bytes_read <= end`, the absence of duplicate delivery, is the property that
+// step must prove.
+
+/// The bytes the application has read (`bytes_read`), one past the largest offset inserted (`end`), and whether reads
+/// are still ordered.
+pub(super) uninterp spec fn asm_read(a: &Assembler) -> u64;
+pub(super) uninterp spec fn asm_end(a: &Assembler) -> u64;
+pub(super) uninterp spec fn asm_ordered(a: &Assembler) -> bool;
+
+/// [port, Q2, pending] Nothing is delivered twice, so the bytes read never exceed the bytes received.
+pub(super) broadcast proof fn axiom_asm_read_le_end(a: &Assembler)
+    ensures #[trigger] asm_read(a) <= asm_end(a),
+{
+    admit();
+}
+
 /// Helper to assemble unordered stream frames into an ordered stream
 #[derive(Debug, Default)]
+#[verifier::external_body]
 pub(super) struct Assembler {
     state: State,
     /// Buffered chunks, in `Buffer::cmp` order
@@ -27,19 +50,31 @@ pub(super) struct Assembler {
 }
 
 impl Assembler {
-    pub(super) fn new() -> Self {
+    #[verifier::external_body]
+    pub(super) fn new() -> (r: Self)
+        ensures asm_read(&r) == 0, asm_end(&r) == 0, asm_ordered(&r),
+    {
         Self::default()
     }
 
     /// Reset to the initial state
-    pub(super) fn reinit(&mut self) {
+    #[verifier::external_body]
+    pub(super) fn reinit(&mut self)
+        ensures asm_read(self) == 0, asm_end(self) == 0, asm_ordered(self),
+    {
         let old_data = mem::take(&mut self.data);
         *self = Self::default();
         self.data = old_data;
         self.data.clear();
     }
 
-    pub(super) fn ensure_ordering(&mut self, ordered: bool) -> Result<(), IllegalOrderedRead> {
+    #[verifier::external_body]
+    pub(super) fn ensure_ordering(&mut self, ordered: bool) -> (r: Result<(), IllegalOrderedRead>)
+        ensures
+            asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
+            r is Err <==> ordered && !asm_ordered(old(self)),
+            asm_ordered(self) == (asm_ordered(old(self)) && ordered),
+    {
         if ordered && !self.state.is_ordered() {
             return Err(IllegalOrderedRead);
         } else if !ordered && self.state.is_ordered() {
@@ -58,7 +93,15 @@ impl Assembler {
     }
 
     /// Get the the next chunk
-    pub(super) fn read(&mut self, max_length: usize, ordered: bool) -> Option<Chunk> {
+    #[verifier::external_body]
+    pub(super) fn read(&mut self, max_length: usize, ordered: bool) -> (r: Option<Chunk>)
+        ensures
+            asm_end(self) == asm_end(old(self)), asm_ordered(self) == asm_ordered(old(self)),
+            match r {
+                Some(c) => c.bytes@.len() <= max_length && asm_read(self) == asm_read(old(self)) + c.bytes@.len(),
+                None => asm_read(self) == asm_read(old(self)),
+            },
+    {
         while ordered && self.data.front()?.end() <= self.bytes_read {
             // Next buffer ends before the current read index
             let front = self.data.pop_front().unwrap();
@@ -105,6 +148,7 @@ impl Assembler {
     /// This makes sure we're not unnecessarily holding on to many larger allocations.
     /// We merge contiguous chunks in the process of doing so. Bytes before `start`
     /// are treated as already delivered and discarded.
+    #[verifier::external_body]
     fn defragment(&mut self, start: u64) {
         // Chunks smaller than min_chunk_size are merged regardless of fragmentation
         let min_chunk_size = max(self.buffered.div_ceil(MAX_CHUNKS), MIN_RETAINED_CHUNK_SIZE);
@@ -158,12 +202,19 @@ impl Assembler {
 
     // Note: If a packet contains many frames from the same stream, the estimated over-allocation
     // will be much higher because we are counting the same allocation multiple times.
+    #[verifier::external_body]
     pub(super) fn insert(
         &mut self,
         mut offset: u64,
         mut bytes: Bytes,
         allocation_size: usize,
-    ) -> Result<(), TooManyChunks> {
+    ) -> (r: Result<(), TooManyChunks>)
+        requires offset + bytes@.len() <= u64::MAX,
+        ensures
+            asm_read(self) == asm_read(old(self)), asm_ordered(self) == asm_ordered(old(self)),
+            asm_end(self) == (if asm_end(old(self)) >= offset + bytes@.len() { asm_end(old(self)) } else {
+                (offset + bytes@.len()) as u64 }),
+    {
         debug_assert!(
             bytes.len() <= allocation_size,
             "allocation_size less than bytes.len(): {:?} < {:?}",
@@ -236,12 +287,19 @@ impl Assembler {
     }
 
     /// Number of bytes consumed by the application
-    pub(super) fn bytes_read(&self) -> u64 {
+    #[verifier::external_body]
+    pub(super) fn bytes_read(&self) -> (r: u64)
+        ensures r == asm_read(self),
+    {
         self.bytes_read
     }
 
     /// Discard all buffered data
-    pub(super) fn clear(&mut self) {
+    #[verifier::external_body]
+    pub(super) fn clear(&mut self)
+        ensures asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
+            asm_ordered(self) == asm_ordered(old(self)),
+    {
         self.data.clear();
         self.buffered = 0;
         self.allocated = 0;
@@ -262,6 +320,8 @@ impl Chunk {
         Self { offset, bytes }
     }
 }
+
+} // verus!
 
 #[derive(Debug, Eq)]
 struct Buffer {
@@ -361,6 +421,8 @@ impl State {
     }
 }
 
+verus! {
+
 /// Error indicating that an ordered read was performed on a stream after an unordered read
 #[derive(Debug)]
 pub(crate) struct IllegalOrderedRead;
@@ -368,6 +430,8 @@ pub(crate) struct IllegalOrderedRead;
 /// Error indicating that too many chunks are buffered due to maliciously small/gapped frames
 #[derive(Debug)]
 pub(crate) struct TooManyChunks;
+
+} // verus!
 
 /// O(1) for a frame in order or below everything buffered, otherwise an insert that
 /// shifts up to half of `data` (see `COMPACT_THRESHOLD`)

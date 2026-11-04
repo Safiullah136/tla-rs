@@ -26,6 +26,8 @@ Fidelity is shown by this ledger, by quinn's own tests on a fork, and by benchma
 | NT5 | visibility widened (private to `pub(crate)`), where a specification names the item | smoltcp | none |
 | QT3 | an iterator that borrows `&mut` and finishes its work in `Drop` (Verus has no mutable references in structs) keeps its state in a struct without the borrow; its `next` and `Drop` bodies become methods of the borrowed type, called explicitly where the original `for` loop iterated and dropped it | this line (Q2) | equal (the same calls, in the same order) |
 | QT4 | a method whose body is one std call chain Verus does not model (`BTreeMap::range` with bounds, `first_key_value`, `Default::default` of a derived type, closures) kept verbatim and trusted (`external_body`) for a stated specification | this line (Q2), as kad's T9-call forwards but in place | equal (unchanged code) |
+| QT5 | an `impl Iterator` return type Verus cannot see through (`Dir::iter`: an array's `iter().cloned()`) replaced by the port's own iterator over the same items in the same order, with vstd's iterator specification; every call site is unchanged | this line (Q2) | equal (two items, no allocation either way) |
+| NT6 | `Structural` added to a derive, so that `==` in exec code is structural equality for Verus | this line (Q2) | none (a marker) |
 
 ## 3. What is ported and what is the port's own
 
@@ -144,6 +146,54 @@ verified, 0 errors, no trigger notes. Its code is unchanged.
   limit; the chunk count goes down; a slice holds at most one chunk, an array its length).
 - **Specified:** `Written`'s derived `Default` (both counts zero), `u64::from(VarInt)`; `StreamId` and `StreamMeta`
   as external types.
+
+### 4.6 Q2, part 4 (2026-11-04): the assembler's interface
+
+`connection/assembler.rs`: `Assembler`, `Chunk` and the two error types are inside `verus!`; the struct is opaque and
+its methods are **trusted for their specifications for now (QT4-pending)**. These are bodies whose verification is a
+later step, not a final trust decision, and they are not counted as verified. The specification is at the level the
+receive part uses: the bytes read (`asm_read`), one past the largest offset inserted (`asm_end`), and whether reads
+are ordered. `read` adds the chunk's length to the bytes read; `insert` raises the end to the frame's end;
+`ensure_ordering`, `clear` and `defragment` change neither counter. The one property the later step must prove is
+stated as a pending axiom: the bytes read never exceed the end (`axiom_asm_read_le_end`, nothing is delivered twice).
+`Buffer`, `State` and the ordered insertion helper stay outside `verus!` with the bodies.
+
+### 4.7 Q2, part 5 (2026-11-04): the receive part of a stream
+
+`connection/streams/recv.rs`: `Recv` and `RecvState` are inside `verus!`; 14 verified, 0 errors. Its code is
+unchanged. `Chunks` stays outside for now: it holds `&mut StreamsState` and is restructured with `state.rs` (§5).
+- **Invariant (`Recv::wf`):** the largest offset received (`end`) is below 2^62 and within the stream-level credit
+  announced (`sent_max_stream_data`); the assembler holds nothing past `end`; a final size from a FIN is at most
+  `end`, and one from a reset is a `VarInt` within the credit. RFC 9000 §4.5 makes a FIN's final size equal to the
+  largest offset. The code keeps only `<=`, and that gap is finding Q4.
+- **`window_ok(w)`:** the credit announced is at most `bytes read + w` for the state's fixed
+  `stream_receive_window`. That is what keeps `max_stream_data`'s difference from underflowing.
+- **Verified:** `new`, `reinit`, `ingest`, `stop` (`end - bytes_read` cannot underflow, by the assembler's pending
+  axiom), `max_stream_data`, `record_sent_max_stream_data`, `reset`, `credit_consumed_by` and the predicates.
+  `ingest`'s and `reset`'s contracts state the credit consumed (`new_bytes`), the final-size checks that passed, and
+  the error code of each rejection.
+- **Preconditions, stated for `state.rs` to discharge:** the frame's offset and length are below 2^62 (the frame
+  decoder's output: offsets are `VarInt`s, a payload fits a datagram), and the received-bytes counter is at most
+  `u64::MAX - 2^62`, so the credit check `received + new_bytes` cannot overflow. The second is what finding Q5
+  breaks: nothing bounds the counter below `u64::MAX`.
+- **NT5:** `Recv::state`, `Recv::sent_max_stream_data` and `RecvState` are visible to the stream module (named in
+  contracts). `ShouldTransmit` and `ClosedStream` (`streams/mod.rs`) are inside `verus!`, unchanged.
+- **Specified (support):** the `TransportError` constructors by RFC 9000 error code (`te_code`), `u64::pow`
+  (with `2^62 = pow(2, 62)` proved from vstd), `frame::Stream` as a transparent external type, and the derived
+  `Default` of `RecvState` (QT4: a receiving stream of unknown size).
+
+### 4.8 Q2, part 6 (2026-11-04): `Side`, `Dir`, `StreamId`
+
+`lib_items.rs` (the crate-root items, seeded from `lib.rs`): `Side`, `Dir`, `StreamId` and `MAX_STREAM_COUNT` are
+inside `verus!`. With all the quinn modules: 85 verified, 0 errors, no trigger notes.
+- **`StreamId`:** its three fields (index, direction, initiator; RFC 9000 §2.1) are closed spec functions of the
+  encoded value. `new` is proved to produce them (bit-vector proofs), and an index below 2^60
+  (`MAX_STREAM_COUNT`) to give a value below 2^62. A lemma states that two ids with equal fields are equal. The
+  `Display`, `From` and `Codec` impls stay outside `verus!` (T8 and trusted support).
+- **`Side`:** `!` carries vstd's operator specification (`NotSpecImpl`).
+- **`Dir::iter` (QT5):** returns the port's `DirIter` (`Bi`, then `Uni`), which implements vstd's iterator
+  specification (`IteratorSpecImpl`). The five `for dir in Dir::iter()` loops and the `find` in `poll` are unchanged.
+- **NT6:** `Side`, `Dir` and `StreamId` derive `Structural`.
 
 ## 5. Into `verus!` (phase 2): the expected changes
 

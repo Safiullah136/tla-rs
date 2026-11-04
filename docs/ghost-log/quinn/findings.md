@@ -2,14 +2,15 @@
 
 Bugs and leads of the quinn-proto case (`roadmap.md` §4), with their witnesses. A witness is a test appended to
 `connection/streams/state.rs`'s test module of an unmodified revision (`scripts/bench/quinn/witness/run.sh`); the
-output of each run is in `evidence/phase1-witnesses.txt`.
+output of each run is in `evidence/phase1-witnesses.txt` (W1–W3) and `evidence/q2-witnesses.txt` (W4 on).
 
 | Id | Property | Affected | Status | Kind |
 |---|---|---|---|---|
 | Q1 | P3, credit returned once | release 0.11.19 (latest) | fixed on main by `6c69f9f4` (2026-10-20), not released | known |
 | Q2 | P1, stream limit | 0.11.0–0.11.18 (GHSA-53rm-773f-4q8c) | fixed in 0.11.19 (`73114d82`) and on main (`3eb7465d`) | known |
 | Q3 | P1, stream limit | the pin (#2650, open) | open: STOP_SENDING above the limit is ignored, not rejected | known, open |
-| Q4 | P5, final size | the pin and release 0.11.19 | open; no upstream report found (2026-11-04 search) | new (witnessed, not reported) |
+| Q4 | P5, final size; no panic; P3 | the pin and release 0.11.19 | open; no upstream report found (2026-11-04 searches) | new (witnessed, not reported) |
+| Q5 | no panic (connection credit) | the pin and release 0.11.19 | open; no upstream report found (2026-11-04 searches) | new (witnessed, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
@@ -64,5 +65,53 @@ with FIN ending at 16. The frame is accepted (`Ok`); the stream's final size is 
 32; the application reads all 32 bytes and every later read returns `Blocked` instead of finishing. The stream's
 receive state is never freed, so it keeps its place in the peer's stream budget for the life of the connection.
 
-**Kind and weight.** A conformance departure (§4.5 SHOULD) reached only by a misbehaving peer, which harms its own
-streams. Searched quinn's issues and pull requests for final-size reports on 2026-11-04: none covers it.
+**Second consequence: a RESET_STREAM after such a FIN.** Found in Q2 while stating the absence of arithmetic
+overflow for `StreamsState::received_reset` (`state.rs`): it adds `final_offset - end` to the connection's
+received-bytes counter, under the comment "credited is always <= end, so this won't underflow". That comment is about
+`final_offset - credited`; the other difference needs `end <= final_offset`. `Recv::reset` checks that only when the
+final size is not yet known. Once a low FIN has set it below `end`, a RESET_STREAM repeating that final size passes
+`reset` (it agrees with the known size) and the subtraction underflows.
+
+**Witness W4** (`w4_fin_below_then_reset.rs`), on the pin and on 0.11.19 alike: 32 bytes, a FIN at 16 (accepted, as
+in W3), then RESET_STREAM with final size 16.
+
+- With overflow checks (a debug build, as `cargo test` runs it) the endpoint panics at `state.rs:354` (0.11.19:
+  362), "attempt to subtract with overflow": a panic while processing a received packet, triggered by the peer.
+- Without them (`--release`, quinn's own release profile) the difference wraps, and the saturating add pins the
+  received-bytes counter at `u64::MAX`. The connection-level check `received + new_bytes > max_data` then wraps as
+  well, and connection-level flow control is off for the rest of the connection. The witness opens two more streams
+  that each send exactly their stream-level window (1 MiB); both are accepted although the connection limit is
+  1 MiB. Expected: the second is a FLOW_CONTROL_ERROR.
+
+**Kind and weight.** A conformance departure (§4.5 SHOULD) with two effects. A misbehaving peer that sends a FIN
+below its own data only stalls its own stream (W3). If it follows the FIN with a RESET_STREAM, it can cause a panic
+in a build with overflow checks, or switch off connection-level flow control in a release build (W4). The second
+effect matters only when the receive window is finite: quinn's default `receive_window` is `VarInt::MAX`. One root
+cause and one fix: `ingest` must reject a FIN below the largest offset received (§4.5 FINAL_SIZE_ERROR). Searched
+quinn's issues and pull requests for final-size reports, "subtract with overflow", `received_reset` and `data_recvd`
+on 2026-11-04. #966 (2021, closed) is a different `received_reset` panic, on final offsets near 2^62; none covers
+this one.
+
+## Q5: the connection-level credit check overflows (pin and 0.11.19)
+
+Found in Q2 while discharging the overflow obligation of `Recv::credit_consumed_by` (`recv.rs`): it checks
+`received + new_bytes > max_data` with a plain `+`, where `received` is the connection's received-bytes counter
+(`data_recvd`). Every update of that counter uses `saturating_add`, and so does every growth of the limit
+(`local_max_data`); the check does not. The counter stays at or below the limit, and the limit is not bounded:
+whatever the peer consumes and the application releases is credited back. A RESET_STREAM consumes its whole final
+size at once and, on a stream the application has not read, returns it at once. With large windows a few frames,
+without any stream data, take the counter close to `u64::MAX`.
+
+**Witness W5** (`w5_received_counter_overflow.rs`), on the pin and on 0.11.19 alike: a receive window and a stream
+receive window of `VarInt::MAX` (both legal), then RESET_STREAM with final size 2^62 − 1 on fresh unidirectional
+streams. After four frames the counter is 2^64 − 4. With overflow checks the fifth panics at `recv.rs:224`
+(0.11.19: 220), "attempt to add with overflow". Without them, the counter and the limit saturate at `u64::MAX` and
+the frames are accepted.
+
+**Kind and weight.** A panic a peer can trigger, but only in a build with overflow checks and with a stream receive
+window close to 2^62. A smaller window needs proportionally more resets: about 2^64/window streams, each opened and
+then freed by the application, about 16.8 million for a 1 TiB window. Without overflow checks there is no practical
+effect: the credit the peer would exceed was already granted. The fix is the same saturating arithmetic the
+counter uses (`received.saturating_add(new_bytes) > max_data`). Searched quinn's issues and pull requests on
+2026-11-04 ("subtract with overflow", `data_recvd`, flow control): none covers it.
+

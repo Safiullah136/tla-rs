@@ -1,0 +1,121 @@
+# quinn Q2 witnesses (2026-11-04): scripts/bench/quinn/witness/run.sh REV TEST NAME, rustc 1.98.1; each run = the
+# revision unmodified + the witness test appended to connection/streams/state.rs mod tests. For each revision the
+# first run is the default test build (overflow checks on), the second WITNESS_CARGO_FLAGS=--release (off).
+
+## W4 (Q4, second consequence), 2026-11-04
+== aea1e538 (aea1e538) w4_fin_below_then_reset
+running 1 test
+W4 FIN at 16 after 32 bytes: Ok(())
+thread 'connection::streams::state::tests::w4_fin_below_then_reset' (557658) panicked at quinn-proto/src/connection/streams/state.rs:354:33:
+attempt to subtract with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+W4 RESET_STREAM(final 16): panicked
+thread 'connection::streams::state::tests::w4_fin_below_then_reset' (557658) panicked at quinn-proto/src/connection/streams/state.rs:2522:13:
+no-panic: RESET_STREAM after an accepted low FIN panics
+connection::streams::state::tests::w4_fin_below_then_reset --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w4_fin_below_then_reset
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.04s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+== aea1e538 (aea1e538) w4_fin_below_then_reset
+running 1 test
+W4 FIN at 16 after 32 bytes: Ok(())
+W4 RESET_STREAM(final 16): Ok(()); data_recvd = 18446744073709551615, local_max_data = 1048592
+W4 then 2 x 1 MiB on two new streams (connection limit 1 MiB): [Ok(()), Ok(())]; data_recvd = 18446744073709551615
+thread 'connection::streams::state::tests::w4_fin_below_then_reset' (559967) panicked at quinn-proto/src/connection/streams/state.rs:2540:9:
+P3: connection-level flow control accepted data past MAX_DATA
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+connection::streams::state::tests::w4_fin_below_then_reset --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w4_fin_below_then_reset
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 348 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+== quinn-proto-0.11.19 (8192ed39) w4_fin_below_then_reset
+running 1 test
+W4 FIN at 16 after 32 bytes: Ok(())
+thread 'connection::streams::state::tests::w4_fin_below_then_reset' (560327) panicked at quinn-proto/src/connection/streams/state.rs:362:33:
+attempt to subtract with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+W4 RESET_STREAM(final 16): panicked
+thread 'connection::streams::state::tests::w4_fin_below_then_reset' (560327) panicked at quinn-proto/src/connection/streams/state.rs:2350:13:
+no-panic: RESET_STREAM after an accepted low FIN panics
+connection::streams::state::tests::w4_fin_below_then_reset --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w4_fin_below_then_reset
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.06s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+== quinn-proto-0.11.19 (8192ed39) w4_fin_below_then_reset
+running 1 test
+W4 FIN at 16 after 32 bytes: Ok(())
+W4 RESET_STREAM(final 16): Ok(()); data_recvd = 18446744073709551615, local_max_data = 1048592
+W4 then 2 x 1 MiB on two new streams (connection limit 1 MiB): [Ok(()), Ok(())]; data_recvd = 18446744073709551615
+thread 'connection::streams::state::tests::w4_fin_below_then_reset' (562899) panicked at quinn-proto/src/connection/streams/state.rs:2368:9:
+P3: connection-level flow control accepted data past MAX_DATA
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+connection::streams::state::tests::w4_fin_below_then_reset --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w4_fin_below_then_reset
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 312 filtered out; finished in 0.01s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+
+## W5 (Q5), 2026-11-04
+== aea1e538 (aea1e538) w5_received_counter_overflow
+running 1 test
+W5 RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+W5 RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+W5 RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+W5 RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+thread 'connection::streams::state::tests::w5_received_counter_overflow' (568621) panicked at quinn-proto/src/connection/streams/recv.rs:224:50:
+attempt to add with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+W5 RESET_STREAM 4 (final 2^62-1): panicked
+thread 'connection::streams::state::tests::w5_received_counter_overflow' (568621) panicked at quinn-proto/src/connection/streams/state.rs:2531:9:
+no-panic: the received-bytes check overflowed
+connection::streams::state::tests::w5_received_counter_overflow --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w5_received_counter_overflow
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.04s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+== aea1e538 (aea1e538) w5_received_counter_overflow
+running 1 test
+W5 RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+W5 RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+W5 RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+W5 RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 4 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, local_max_data = 18446744073709551615
+W5 RESET_STREAM 5 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, local_max_data = 18446744073709551615
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 348 filtered out; finished in 0.01s
+== quinn-proto-0.11.19 (8192ed39) w5_received_counter_overflow
+running 1 test
+W5 RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+W5 RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+W5 RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+W5 RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+thread 'connection::streams::state::tests::w5_received_counter_overflow' (569192) panicked at quinn-proto/src/connection/streams/recv.rs:220:50:
+attempt to add with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+W5 RESET_STREAM 4 (final 2^62-1): panicked
+thread 'connection::streams::state::tests::w5_received_counter_overflow' (569192) panicked at quinn-proto/src/connection/streams/state.rs:2359:9:
+no-panic: the received-bytes check overflowed
+connection::streams::state::tests::w5_received_counter_overflow --- FAILED
+failures:
+failures:
+    connection::streams::state::tests::w5_received_counter_overflow
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.05s
+error: test failed, to rerun pass `-p quinn-proto --lib`
+== quinn-proto-0.11.19 (8192ed39) w5_received_counter_overflow
+running 1 test
+W5 RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+W5 RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+W5 RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+W5 RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 4 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, local_max_data = 18446744073709551615
+W5 RESET_STREAM 5 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, local_max_data = 18446744073709551615
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 312 filtered out; finished in 0.01s

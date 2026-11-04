@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use vstd::prelude::*;
 
-use crate::ports::quinn::{VarInt, VarIntBoundsExceeded};
+use crate::ports::quinn::{TransportError, VarInt, VarIntBoundsExceeded};
 
 verus! {
 
@@ -53,11 +53,52 @@ pub assume_specification[ <u64 as From<VarInt>>::from ](v: VarInt) -> (r: u64)
 // ---- the frames the core reads (frame.rs)
 
 #[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExStreamId(crate::ports::quinn::StreamId);
+pub struct ExStreamMeta(crate::ports::quinn::frame::StreamMeta);
 
 #[verifier::external_type_specification]
-pub struct ExStreamMeta(crate::ports::quinn::frame::StreamMeta);
+pub struct ExStream(crate::ports::quinn::frame::Stream);
+
+// ---- the transport error (transport_error.rs): its constructors, by RFC 9000 error code (§20.1)
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExTransportError(TransportError);
+
+/// The error code a `TransportError` carries.
+pub uninterp spec fn te_code(e: TransportError) -> u64;
+
+pub assume_specification<T: Into<String>>[ TransportError::INTERNAL_ERROR::<T> ](reason: T) -> (r: TransportError)
+    ensures te_code(r) == 0x1;
+
+pub assume_specification<T: Into<String>>[ TransportError::FLOW_CONTROL_ERROR::<T> ](reason: T) -> (r: TransportError)
+    ensures te_code(r) == 0x3;
+
+pub assume_specification<T: Into<String>>[ TransportError::STREAM_LIMIT_ERROR::<T> ](reason: T) -> (r: TransportError)
+    ensures te_code(r) == 0x4;
+
+pub assume_specification<T: Into<String>>[ TransportError::STREAM_STATE_ERROR::<T> ](reason: T) -> (r: TransportError)
+    ensures te_code(r) == 0x5;
+
+pub assume_specification<T: Into<String>>[ TransportError::FINAL_SIZE_ERROR::<T> ](reason: T) -> (r: TransportError)
+    ensures te_code(r) == 0x6;
+
+pub assume_specification<T: Into<String>>[ TransportError::FRAME_ENCODING_ERROR::<T> ](reason: T) -> (r: TransportError)
+    ensures te_code(r) == 0x7;
+
+// ---- std integers (T7)
+
+/// `u64::pow`, within range (the core uses it for the constant `2u64.pow(62)`).
+pub assume_specification[ <u64>::pow ](x: u64, exp: u32) -> (r: u64)
+    requires vstd::arithmetic::power::pow(x as int, exp as nat) <= u64::MAX,
+    ensures r == vstd::arithmetic::power::pow(x as int, exp as nat);
+
+/// 2^62, the `VarInt` bound, as the core writes it.
+pub proof fn lemma_pow_2_62()
+    ensures vstd::arithmetic::power::pow(2, 62) == varint_bound() as int,
+{
+    vstd::arithmetic::power2::lemma2_to64_rest();
+    vstd::arithmetic::power::lemma_pow_positive(2, 62);
+}
 
 /// A `VarInt` holds a value below 2^62 (the constructors' contract).
 pub broadcast proof fn axiom_varint_bound(v: VarInt)
