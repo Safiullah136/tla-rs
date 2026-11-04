@@ -44,12 +44,13 @@ class Index:
     """Module path -> file, for the tikv crate (crate::..) and txn_types (txn_types::.. / crate:: inside it); and, for
     the names the port added to a crate the fork takes from TiKV (tikv_kv), the port's own module as the source."""
 
-    def __init__(self, out, port=None):
+    def __init__(self, out, port=None, roots=None):
         self.files = {}
         self.port = port
-        roots = [("crate", os.path.join(out, "src")), ("txn_types", os.path.join(out, "components/txn_types/src"))]
-        if port:
-            roots.append(("tikv_kv", os.path.join(port, "storage/kv")))
+        if roots is None:
+            roots = [("crate", os.path.join(out, "src")), ("txn_types", os.path.join(out, "components/txn_types/src"))]
+            if port:
+                roots.append(("tikv_kv", os.path.join(port, "storage/kv")))
         for crate, root in roots:
             for r, _, fs in os.walk(root):
                 for f in fs:
@@ -148,14 +149,30 @@ def is_ghost(index, gated, here, leaf, crate_name, depth=0):
                     if re.search(r"(?:^|::)%s(?:\s+as\s+\w+)?$" % n, l) or re.search(r"\bas\s+%s$" % n, l):
                         return is_ghost(index, gated, key, l, key[0], depth + 1)
         return False
+    # through a glob re-export (`pub use a::{b::*, c::*};`): ghost when the module that defines it there says so
+    if depth < 4:
+        for u in re.finditer(r"(?:#\[[^\]]*\]\s*)?pub(?:\([^)]*\))?\s+use\s+([^;]*\*[^;]*);", text):
+            if GATED_ATTR.match(u.group(0)):
+                continue
+            for l in flatten("", u.group(1)):
+                if not l.endswith("::*"):
+                    continue
+                cand = l[:-3] + "::" + name
+                r2 = resolve(index, key, cand, key[0])
+                if not r2:
+                    continue
+                t2 = index.read(index.files[r2[0]])
+                if re.search(GHOST_DEF.format(n=n), t2) or re.search(EXEC_DEF.format(n=n), t2):
+                    return is_ghost(index, gated, key, cand, key[0], depth + 1)
     # not defined there at all: in the fork's reduced surface, an item of the port's the fork does not carry; elsewhere
-    # (a glob re-export, a nested module) left alone
+    # (a nested module) left alone
     return key[:2] == ("crate", "surface")
 
 
-def guard(out, files, gated, port=None):
-    """Rewrite the use statements of the given .rs files; return (leaves guarded, statements touched)."""
-    index = Index(out, port)
+def guard(out, files, gated, port=None, roots=None):
+    """Rewrite the use statements of the given .rs files; return (leaves guarded, statements touched). `roots`: the
+    (crate name, source dir) pairs to index, for a crate other than TiKV's (the raft-rs port's, make_raft.py)."""
+    index = Index(out, port, roots)
     n_leaves = n_stmts = 0
     for p in files:
                 if not p.endswith(".rs"):

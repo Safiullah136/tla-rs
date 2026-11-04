@@ -386,6 +386,7 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("--tikv", required=True); a.add_argument("--repo", required=True); a.add_argument("--out", required=True)
     a.add_argument("--step", default="core", choices=["core", "sched"])
+    a.add_argument("--raft", action="store_true", help="B3: also the raft-rs port as TiKV's `raft` crate (make_raft.py)")
     o = a.parse_args()
     tikv, repo, out = (os.path.abspath(p) for p in (o.tikv, o.repo, o.out))
     port = os.path.join(repo, "src/ports/tikv")
@@ -509,7 +510,72 @@ def main():
         with open(os.path.join(out, "src/storage/txn/clatch.rs"), "a") as fh:
             fh.write(open(os.path.join(here, "fork/clatch_tests.rs")).read())
     print("ghost imports guarded: %d leaves in %d statements" % ghost_imports.guard(out, files, gated, port))
-    print("fork written to %s (step %s)" % (out, o.step))
+    if o.raft:
+        add_raft(o.repo, out)
+    print("fork written to %s (step %s%s)" % (out, o.step, ", raft" if o.raft else ""))
+
+
+RAFT_CRATE = "components/raft_port"
+
+
+# B3: TiKV's sites that hand raft-proto values to the port's state directly, through `raft_group.raft` (the facade
+# converts at the API; b2-survey.md §2.3), or that the deref changes: (regex, replacement, expected count), over
+# raftstore and raftstore-v2. Trusted glue, like the scheduler's.
+RAFT_TIKV_SUBS = [
+    # the port's id sets have their own hasher: TiKV's set converted (leader checks, hibernation, disk full)
+    (r"\.has_quorum\(([^()]*(?:\([^()]*\))?[^()]*)\)", r".has_quorum(&raft::conv::port_set(\1))", None),
+    # the port's `Union::iter` returns the ids as a `Vec`
+    (r"\.voters\(\)(\s*)\.iter\(\)", r".voters()\1.iter()\1.into_iter()", None),
+    # hand-built messages pushed into raft's outbox (lease answers, the transfer-leader handshake)
+    (r"\.msgs\.push\(([^()]*)\)", r".msgs.push(raft::conv::msg_from_pb(\1))", None),
+    # commit merge appends the source's entries without raft
+    (r"\.maybe_append\(log_idx, log_term, ([^,()]*(?:\(\))?), entries\)",
+     r".maybe_append(log_idx, log_term, \1, &raft::conv::entries_from_pb(entries.to_vec()))", 2),
+    # the commit-merge size check reads raft's log
+    (r"for entry in self\.raft_group(\(\))?\.raft\.raft_log\.entries\(((?:.|\n)*?)\n(\s*)\)\? \{",
+     r"for entry in raft::conv::entries_to_pb(raft::conv::res(self.raft_group\1.raft.raft_log.entries(\2\n\3))?) {", 2),
+    # through the deref, `raft_group.raft` borrows the whole node mutably: the term is read first
+    (r"self\.fsm(\s*)\.peer(\s*)\.raft_group(\s*)\.raft(\s*)\.become_follower\(self\.fsm\.peer\.term\(\), raft::INVALID_ID\);",
+     r"{ let t = self.fsm.peer.term(); self.fsm.peer.raft_group.raft.become_follower(t, raft::INVALID_ID); }", 2),
+]
+
+
+def raft_tikv_edits(out):
+    counts = [0] * len(RAFT_TIKV_SUBS)
+    for d in ("components/raftstore/src", "components/raftstore-v2/src"):
+        for r, _, fs in os.walk(os.path.join(out, d)):
+            for f in fs:
+                if not f.endswith(".rs"):
+                    continue
+                p = os.path.join(r, f)
+                t = n = open(p).read()
+                for i, (rx, rep, _) in enumerate(RAFT_TIKV_SUBS):
+                    n, k = re.subn(rx, rep, n)
+                    counts[i] += k
+                if n != t:
+                    open(p, "w").write(n)
+    for (rx, _, want), k in zip(RAFT_TIKV_SUBS, counts):
+        if (want is not None and k != want) or k == 0:
+            sys.exit("raft edit %r: %d sites (expected %s)" % (rx[:50], k, want))
+    print("raft edits in TiKV: %s sites" % counts)
+
+
+def add_raft(repo, out):
+    """B3 (perf.md §4): the raft-rs port, behind raft-rs's API (fork/raft_facade.rs), as the workspace's `raft`."""
+    import make_raft
+    make_raft.build(repo, os.path.join(out, RAFT_CRATE))
+    p = os.path.join(out, "Cargo.toml")
+    t = open(p).read()
+    old = 'raft = { git = "https://github.com/tikv/raft-rs", branch = "master" }\n'
+    if t.count(old) != 1:
+        sys.exit("Cargo.toml: the raft patch line not found")
+    t = t.replace(old, 'raft = { path = "%s" }  # [TiKV perf fork, B3] the verified port (perf.md §4)\n' % RAFT_CRATE)
+    m = re.search(r"^\[workspace\]\n(?:.*\n)*?members = \[\n", t, re.M)
+    if not m:
+        sys.exit("Cargo.toml: workspace members not found")
+    t = t[:m.end()] + '  "%s",\n' % RAFT_CRATE + t[m.end():]
+    open(p, "w").write(t)
+    raft_tikv_edits(out)
 
 
 if __name__ == "__main__":
