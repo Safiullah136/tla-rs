@@ -2,7 +2,7 @@
 """Negative controls of the delta-rs proof (docs/ghost-log/delta-rs/coupling.md): undo one fix of the port in a scratch
 copy, verify it stand-alone, and report the obligations Verus rejects. Each control must FAIL; the fixed port verifies.
 
-  scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1)
+  scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1, d3)
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -19,7 +19,22 @@ def undo_d1(port):
     s = s.replace("                                proof { lemma_not_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]\n", "")
     open(p, "w").write(s)
 
-CONTROLS = {"d1": undo_d1}
+def undo_d3(port):
+    """D3: count only Removes with dataChange = true in both removal checks (the pin's code)."""
+    p = os.path.join(port, "kernel/transaction/conflict_checker.rs")
+    s = open(p).read()
+    a = ("                removed_files_with_data_change.push(r.clone());\n"
+         "                if deleted_read_overlap.is_none() && read_file_path.contains(&r.path) {\n"
+         "                    deleted_read_overlap = Some(r.clone());\n"
+         "                }\n")
+    assert s.count(a) == 1
+    s = s.replace(a, "                if r.data_change {\n" + a + "                }\n")
+    b = "                winning_deleted_files.insert(r.path.clone());\n"
+    assert s.count(b) == 1
+    s = s.replace(b, "                if r.data_change {\n" + b + "                }\n")
+    open(p, "w").write(s)
+
+CONTROLS = {"d1": undo_d1, "d3": undo_d3}
 
 def run(name, verus):
     work = tempfile.mkdtemp(prefix=f"deltars-neg-{name}-")

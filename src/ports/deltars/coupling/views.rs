@@ -95,6 +95,11 @@ pub open spec fn is_dc_remove_of(a: Action, x: String) -> bool {
     a matches Action::Remove(r) && r.data_change && r.path == x
 }
 
+/// `a` is a Remove of `x` (any `dataChange`).
+pub open spec fn is_remove_of(a: Action, x: String) -> bool {
+    a matches Action::Remove(r) && r.path == x
+}
+
 /// Some file of `files` has path `x`.
 pub open spec fn reads_path(files: Seq<Add>, x: String) -> bool {
     exists|k: int| 0 <= k < files.len() && #[trigger] files[k].path == x

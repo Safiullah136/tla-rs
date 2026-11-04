@@ -110,6 +110,10 @@ Two design points:
 rejects one obligation: the loop invariant `absent(sv.h@, sv.me@)` at the end of the body. After `AlreadyExists` the loop
 cannot show the transaction is not already in the history, and the next iteration's put would need it.
 
+**D3's fix landed, 2026-11-04**: every Remove counts in both removal checks, and `check_conflicts` ensures
+`facts(check_in, true)`; 131 verified. Negative control `d3`: putting the filter back makes Verus reject the two checks'
+invariants. `fixes.md` records the three fixes and the open decision on the delete/read half.
+
 **Step 3b, the design (next).** The landing obligation: when the put at v lands (`Committed`, or D1's own-entry case),
 every version k in (r0, v) passed the checks, where r0 is the read version. The loop checks in segments, each against
 the snapshot it last updated to, so these are carried across iterations as ghost invariants:
