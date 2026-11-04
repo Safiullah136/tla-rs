@@ -1,0 +1,73 @@
+# delta-rs: the coupling (DL2)
+
+The plan for DL2 (`roadmap.md` §7), written before the work and updated as it lands. It covers how the ported
+commit path (`src/ports/deltars`) refines the Delta commit spec (`src/protocol/Delta`, `spec.md`).
+
+## 1. Shape
+
+Writers never talk to each other; they share only the object store, which is the environment. The proof therefore
+has three layers:
+
+1. **The store's history** (host contract, gate class 2). The store holds a ghost history: a sequence of entries,
+   each the transaction that put it and its commit. Each store call relates its answer to the history:
+   - `put_opts(v, p)` with `Create`:
+     - `Ok` means this call appended `p` at `v`, and `v` was the length of the history.
+     - `AlreadyExists` means the history is longer than `v`. Each call also returns a ghost `landed` bit that the
+       code cannot observe: if set, this call appended `p` at `v`. This is D1's ambiguity, stated as the contract
+       allows.
+     - Any other error means the same as `AlreadyExists` without the length fact.
+   - `read_commit_entry(k)` returns the encoding of entry k (`get_actions` decodes it, trusted).
+   - `get_latest_version(c)` returns a version between `c` and the true latest.
+   - `EagerSnapshot` at version v exposes the replay of entries 0..v: `live(log, v+1)`, `meta_at` and `proto_at`.
+2. **The writer** (verified code). A transaction's ghost record holds:
+   - its spec transaction `abs(t)`: read version, predicate extension, actions as file sets, isolation, supported
+     protocols;
+   - what the writer has done so far.
+
+   The obligations are the spec's guards, at the code points where the effects happen:
+   - **At every put of t's commit:** t is in no entry of the history. This is `commit`'s `phase = Prepared`, the
+     at-most-once rule.
+   - **When a put lands:** no entry after `abs(t).read` conflicts with `abs(t)`: `no_conflict(history, abs(t))`.
+     The loop discharges it from the checks it ran on the entries it read, and from the store contract for the rest:
+     a landing put found `v == len`, and every entry below v that the loop did not read lies at or below the
+     snapshot it checked from.
+   - **At every report:** `Ok(v)` means entry v is t; `CommitConflict` means t is in no entry. This is P2.
+3. **The composition** (spec lemma, LogRefines). A history whose every entry k is `commit_of(t, abs(t))` for a
+   transaction prepared with `txn_ok`, with `no_conflict(history[..k], abs(t))` and each transaction at most once,
+   is the log of a run of the spec (`next*` from `init`). Together with the writers' reports, the reports are that
+   run's `respond` steps.
+
+## 2. Abstraction (StateMatch)
+
+| Concrete | Spec | How |
+|---|---|---|
+| `Add.path`, `Remove.path` (+ deletion vector) | file id `int` | `file_id: Seq<char> → int`, injective (trusted codec contract, like TiKV's `kid`) |
+| `Vec<Action>` of a commit | `Commit` | `adds = {file_id(a.path) ↦ a.data_change}`, likewise `removes`; `meta`/`proto` from the Metadata/Protocol actions; `app` from the `Txn` app ids; `blind` from `commitInfo.isBlindAppend` |
+| `TransactionInfo` | `Txn` | `read` = the snapshot's version; `pred` = the predicate's extension (DataFusion contract: `predicate_matches` and `files_matching_predicate` return at least the matching files); `whole` = `read_whole_table`; `iso` = the checker's isolation level; `supports` = the protocols no stronger than the one at `read` (versions and features), which is what `check_protocol_compatibility` compares |
+| `EagerSnapshot` at v | the table after v+1 entries | the replay contract |
+
+## 3. Where the bugs appear
+
+| Bug | Obligation that fails on the unfixed port |
+|---|---|
+| D1 | The put of the retry: after `AlreadyExists` with an unknown `landed`, "t is in no entry" is not provable. W4: the report `CommitConflict` needs "t in no entry" as well |
+| D2 | A landing put of a creator: `no_conflict` over entries 0..v, but the loop checked none of them |
+| D3 | The checker's soundness: `Ok` must imply `!conflict(log, abs(t), abs(w))`, but the code skips Removes with `dataChange = false`, which the spec rule counts |
+
+The fixes of DL4 are what make these obligations provable:
+- **D1:** read entry v back on `AlreadyExists`; if it is this transaction's, report `Committed(v)`. This needs the
+  payload to identify the transaction (`commitInfo.txnId`).
+- **D2:** check entries 0..latest after losing version 0.
+- **D3:** count every Remove, as Spark does.
+
+## 4. Steps
+
+1. The store-history contract on the host functions (`shims/object_store.rs`, `logstore/mod.rs`,
+   `kernel/snapshot.rs`) and the abstraction functions (§2).
+2. Checker soundness: each of the six checks, then `check_conflicts`, against `conflict` of `model.rs`. Expected
+   result on the unfixed port: everything verifies except the two removal checks (D3).
+3. The loop: ghost transaction record, put obligation, landing obligation, report obligation. Expected result: D1
+   and D2 fail.
+4. The composition lemma in `src/protocol/Delta` (LogRefines), and the `LogProtocol` instance for Delta, so that the
+   case uses the shared core like the others.
+5. DL4: the three fixes, after which everything verifies.
