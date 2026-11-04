@@ -5,6 +5,8 @@ pub mod raftrs;
 pub mod timely;
 /// [N1] The smoltcp TCP socket port (docs/ghost-log/smoltcp/roadmap.md).
 pub mod smoltcp;
+/// [Q1] The quinn-proto stream-layer port (docs/ghost-log/quinn/roadmap.md).
+pub mod quinn;
 /// [O1] The openraft port (docs/ghost-log/openraft/roadmap.md).
 pub mod openraft;
 /// Closest-peer lookup scan coupled to an erased write log.

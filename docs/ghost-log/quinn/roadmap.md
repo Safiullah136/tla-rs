@@ -120,19 +120,26 @@ New findings would come from the P3 and P6 classes, where the fixes are recent a
    invariant (29 verified, 0 errors, default rlimit, no trigger notes); P3's policy is in the model and its
    per-stream bound waits for a cardinality lemma (phase 2); P6 stated; P7 a guard. Writing the final-size rules
    from §4.5 exposed lead Q4 (`findings.md`).
-4. **Port boundary and first cut.** `src/ports/quinn/`: the files of §2 inside `verus!`, verbatim where Verus
-   accepts them, each change recorded in the T ledger (`port-audit.md`). Known changes: the handles that hold
-   `&mut StreamsState`; `Chunks`, which holds `&mut StreamsState` and `&mut Retransmits` and returns credit in
-   `Drop` (to become explicit `begin`/`next`/`finalize` steps on `StreamsState`, the `Drop` kept as a host shell
-   that calls `finalize`); `RangeSet::replace`'s iterator, which also works in `Drop`; `FxHashMap` and the
-   `BinaryHeap` queue (shims); `tracing` macros dropped; the two `from_u64_unchecked` calls replaced by the checked
-   constructor.
+4. **Port boundary and first cut.** Done 2026-11-04 (`port-audit.md`): `src/ports/quinn/`, seeded by
+   `scripts/port_seed_quinn.py`. The seven core files and the codec's support files compile with rustc inside the
+   tla-rs crate (outside `verus!`, as smoltcp's N1). The core is 97.2% verbatim (2,253 of 2,318 code lines); the
+   changes are import re-anchoring, six let chains (Rust 2024) as nested `if`s, and `thiserror` derives written out.
+   The shims stand for `bytes`, `rustc_hash`, `tinyvec`, and the host's `Retransmits`, `State` and
+   `TransportParameters` fields. The changes for `verus!` (the handles, `Chunks` and its `Drop`, std collections,
+   closures) are listed in `port-audit.md` §5; none changes logic.
 5. **Decision.** Stop if the port needs a logic change, if the spec's proof looks longer than two weeks, or if the
    core cannot be separated from `Connection` without rewriting it; rumqttc is the backup.
 
 ## 6. Port boundary (phase 1)
 
-To be written with step 4.
+- **Verified core:** `StreamsState`, `Recv`, `Send`, `Chunks`' state machine, `Assembler`, `SendBuffer`, `RangeSet`,
+  and the application handles' bodies.
+- **Trusted support, carried verbatim:** `VarInt`, `StreamId`, `coding`, `TransportError`, the frame types and the
+  stream frames' encoders (the codec, as smoltcp's wire layer).
+- **Host (quinn's own code, not ported):** `Connection` and its frame dispatch, `spaces.rs` beyond the fields the core
+  touches, packet assembly, timers, congestion control, crypto. The contracts of §2 hold at this boundary.
+- **Shells:** the public `Streams`, `RecvStream`, `SendStream` and `Chunks<'a>` keep quinn's API and `Drop`, and call
+  the verified methods (phase 2).
 
 ## 7. Performance route
 
