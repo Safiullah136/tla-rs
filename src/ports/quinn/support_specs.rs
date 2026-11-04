@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 
 use vstd::prelude::*;
 
-use crate::ports::quinn::{TransportError, VarInt, VarIntBoundsExceeded};
+use crate::ports::quinn::{StreamId, TransportError, VarInt, VarIntBoundsExceeded};
+use crate::ports::quinn::frame::{FrameType, ResetStream, StopSending, StreamMeta};
 
 verus! {
 
@@ -100,6 +101,112 @@ pub assume_specification<T: Into<String>>[ TransportError::FINAL_SIZE_ERROR::<T>
 
 pub assume_specification<T: Into<String>>[ TransportError::FRAME_ENCODING_ERROR::<T> ](reason: T) -> (r: TransportError)
     ensures te_code(r) == 0x7;
+
+// ---- the codec (coding.rs, frame.rs: trusted support) as the frame writers call it
+
+/// `BufMut` (the `bytes` shim): appending bytes never fails.
+#[verifier::external_trait_specification]
+pub trait ExBufMut {
+    type ExternalTraitSpecificationFor: crate::ports::quinn::shims::bytes::BufMut;
+
+    fn put_slice(&mut self, src: &[u8]);
+}
+
+/// `Codec`: a value encodes if it is representable (a `StreamId` must be a `VarInt`; the encoders of the others
+/// accept anything they hold).
+#[verifier::external_trait_specification]
+#[verifier::external_trait_extension(CodecSpec via CodecSpecImpl)]
+pub trait ExCodec: Sized {
+    type ExternalTraitSpecificationFor: crate::ports::quinn::coding::Codec;
+
+    spec fn encodable(&self) -> bool;
+
+    fn encode<B: crate::ports::quinn::shims::bytes::BufMut>(&self, buf: &mut B)
+        requires self.encodable();
+}
+
+/// `BufMutExt`: `write_var` unwraps `VarInt::from_u64`, so its value must be below 2^62.
+#[verifier::external_trait_specification]
+pub trait ExBufMutExt {
+    type ExternalTraitSpecificationFor: crate::ports::quinn::coding::BufMutExt;
+
+    fn write<T: crate::ports::quinn::coding::Codec>(&mut self, x: T)
+        requires x.encodable();
+
+    fn write_var(&mut self, x: u64)
+        requires x < varint_bound();
+}
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCode(crate::ports::quinn::transport_error::Code);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIpv4Addr(std::net::Ipv4Addr);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIpv6Addr(std::net::Ipv6Addr);
+
+impl CodecSpecImpl for u8 { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for u16 { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for u32 { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for u64 { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for std::net::Ipv4Addr { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for std::net::Ipv6Addr { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for VarInt { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for FrameType { open spec fn encodable(&self) -> bool { true } }
+impl CodecSpecImpl for StreamId { open spec fn encodable(&self) -> bool { self.spec_value() < varint_bound() } }
+/// Error codes (`write_var` of the code): not written by the core.
+impl CodecSpecImpl for crate::ports::quinn::transport_error::Code { uninterp spec fn encodable(&self) -> bool; }
+
+/// The frame encoders (frame.rs): the id is a `VarInt`, and a STREAM frame's offsets are ordered `VarInt`s.
+pub assume_specification<W: crate::ports::quinn::shims::bytes::BufMut>[ StreamMeta::encode::<W> ](
+    m: &StreamMeta, length: bool, out: &mut W)
+    requires m.id.spec_value() < varint_bound(), m.offsets.start <= m.offsets.end, m.offsets.end < varint_bound();
+
+pub assume_specification<W: crate::ports::quinn::shims::bytes::BufMut>[ ResetStream::encode::<W> ](
+    f: &ResetStream, out: &mut W)
+    requires f.spec_id().spec_value() < varint_bound();
+
+pub assume_specification<W: crate::ports::quinn::shims::bytes::BufMut>[ StopSending::encode::<W> ](
+    f: &StopSending, out: &mut W)
+    requires f.id.spec_value() < varint_bound();
+
+/// `VarInt::try_from(u64)` (varint.rs: `from_u64`).
+pub assume_specification[ <VarInt as TryFrom<u64>>::try_from ](x: u64) -> (r: Result<VarInt, VarIntBoundsExceeded>)
+    ensures
+        x < varint_bound() ==> (r matches Ok(v) && vi(v) == x),
+        x >= varint_bound() ==> r is Err;
+
+/// `VarInt::from(StreamId)` (lib.rs: `from_u64_unchecked` of the id's value). A trait method's implementation cannot
+/// state a precondition, so the id's being a `VarInt` is asserted at each call site in the core.
+pub assume_specification[ <VarInt as From<StreamId>>::from ](x: StreamId) -> (r: VarInt)
+    ensures x.spec_value() < varint_bound() ==> vi(r) == x.spec_value();
+
+/// `Range::clone` (vstd does not specify it): the ends are cloned.
+pub assume_specification<Idx: Clone>[ <std::ops::Range<Idx> as Clone>::clone ](r: &std::ops::Range<Idx>)
+    -> (res: std::ops::Range<Idx>)
+    ensures cloned::<Idx>(r.start, res.start), cloned::<Idx>(r.end, res.end);
+
+/// The first element of a sequence of references is in the set of its referents (proved; for `HashSet::iter().next()`,
+/// whose iterator cannot be named in a proof).
+pub broadcast proof fn lemma_unref_head_in_set<K>(s: Seq<&K>)
+    ensures #![trigger s.unref().to_set(), s[0]] s.len() > 0 ==> s.unref().to_set().contains(*s[0]),
+{
+    if s.len() > 0 {
+        s.unref().to_set_ensures();
+        assert(s.unref()[0] == *s[0]);
+    }
+}
+
+/// [1a] A byte buffer holds at most `isize::MAX` bytes (Rust's allocation limit).
+pub broadcast proof fn axiom_byte_vec_len(v: &Vec<u8>)
+    ensures #[trigger] v@.len() <= isize::MAX,
+{
+    admit();
+}
 
 // ---- std collections and combinators (T7)
 

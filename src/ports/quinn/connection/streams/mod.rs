@@ -405,6 +405,13 @@ assume_specification[ PendingStreamsQueue::push_pending ](q: &mut PendingStreams
 // [port, Q2] trusted, no specification needed (the queue's order is scheduling only)
 assume_specification[ PendingStreamsQueue::clear ](q: &mut PendingStreamsQueue);
 
+// [port, Q2] trusted, no specification needed (scheduling only)
+assume_specification[ PendingStreamsQueue::pop ](q: &mut PendingStreamsQueue) -> Option<PendingStream>;
+
+// [port, Q2] trusted, no specification needed (scheduling only); its body asserts that no stream is held back, which
+// holds where the core calls it: right after `pop` took the held-back one
+assume_specification[ PendingStreamsQueue::reinsert_pending ](q: &mut PendingStreamsQueue, id: StreamId, priority: i32);
+
 } // verus!
 
 impl PendingStreamsQueue {
@@ -464,6 +471,8 @@ impl PendingStreamsQueue {
     }
 }
 
+verus! {
+
 /// The [`StreamId`] of a stream with pending data queued, ordered by its priority and recency
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct PendingStream {
@@ -482,6 +491,8 @@ struct PendingStream {
     // the `priority` and `recency` fields, so that it does not interfere with the behaviour of the `Ord` derive
     id: StreamId,
 }
+
+} // verus!
 
 verus! {
 

@@ -9,9 +9,13 @@ use crate::ports::quinn::shims::TinyVec;
 use crate::ports::quinn::{StreamId, VarInt, coding::{self, BufExt, BufMutExt}};
 
 // ---- frame.rs lines 21-140
+vstd::prelude::verus! {
+
 /// A QUIC frame type
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub struct FrameType(u64);
+
+} // verus!
 
 impl FrameType {
     fn stream(self) -> Option<StreamInfo> {
@@ -39,15 +43,23 @@ impl coding::Codec for FrameType {
     }
 }
 
+// [port, Q2] inside `verus!` with its impls (an associated constant is visible to Verus only then)
+vstd::prelude::verus! {
+
 pub(crate) trait FrameStruct {
     /// Smallest number of bytes this type of frame is guaranteed to fit within.
     const SIZE_BOUND: usize;
 }
 
+} // verus!
+
 macro_rules! frame_types {
     {$($name:ident = $val:expr,)*} => {
+        // [port, Q2] the constants inside `verus!` (as opaque `exec const`s: the writers only encode them)
+        vstd::prelude::verus! {
         impl FrameType {
-            $(pub(crate) const $name: FrameType = FrameType($val);)*
+            $(#[verifier::external_body] pub(crate) exec const $name: FrameType = FrameType($val);)*
+        }
         }
 
         impl fmt::Debug for FrameType {
@@ -139,9 +151,13 @@ pub(crate) struct Stream {
     pub(crate) data: Bytes,
 }
 
+vstd::prelude::verus! {
+
 impl FrameStruct for Stream {
     const SIZE_BOUND: usize = 1 + 8 + 8 + 8;
 }
+
+} // verus!
 
 /// Metadata from a stream frame
 #[derive(Debug, Clone)]
@@ -214,9 +230,13 @@ pub(crate) broadcast proof fn lemma_reset_stream_id(f: ResetStream)
 
 } // verus!
 
+vstd::prelude::verus! {
+
 impl FrameStruct for ResetStream {
     const SIZE_BOUND: usize = 1 + 8 + 8 + 8;
 }
+
+} // verus!
 
 impl ResetStream {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {
@@ -233,9 +253,21 @@ pub(crate) struct StopSending {
     pub(crate) error_code: VarInt,
 }
 
+vstd::prelude::verus! {
+
 impl FrameStruct for StopSending {
     const SIZE_BOUND: usize = 1 + 8 + 8;
 }
+
+/// [port, Q2] The frames' size bounds (an associated constant's value is visible only in this module).
+pub(crate) proof fn lemma_size_bounds()
+    ensures
+        <Stream as FrameStruct>::SIZE_BOUND == 25, <ResetStream as FrameStruct>::SIZE_BOUND == 25,
+        <StopSending as FrameStruct>::SIZE_BOUND == 17,
+{
+}
+
+} // verus!
 
 impl StopSending {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {

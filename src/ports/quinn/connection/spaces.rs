@@ -24,6 +24,8 @@ pub struct Retransmits {
 
 } // verus!
 
+verus! {
+
 /// A variant of `Retransmits` which only allocates storage when required
 #[derive(Debug, Default, Clone)]
 pub(super) struct ThinRetransmits {
@@ -32,6 +34,8 @@ pub(super) struct ThinRetransmits {
 
 impl ThinRetransmits {
     /// Returns a reference to the retransmits stored in this box
+    // [port, Q2, QT4] one std call chain (`as_deref`), trusted; nothing the core proves reads it
+    #[verifier::external_body]
     pub(super) fn get(&self) -> Option<&Retransmits> {
         self.retransmits.as_deref()
     }
@@ -39,6 +43,9 @@ impl ThinRetransmits {
     /// Returns a mutable reference to the stored retransmits
     ///
     /// This function will allocate a backing storage if required.
+    // [port, Q2, QT4] `get_or_insert` of a default box through `as_deref_mut`, trusted; the frames recorded for
+    // retransmission are the host's (`Connection` merges them back on loss)
+    #[verifier::external_body]
     pub(super) fn get_or_create(&mut self) -> &mut Retransmits {
         if self.retransmits.is_none() {
             self.retransmits = Some(Box::default());
@@ -46,3 +53,5 @@ impl ThinRetransmits {
         self.retransmits.as_deref_mut().unwrap()
     }
 }
+
+} // verus!

@@ -25,7 +25,7 @@ use crate::ports::quinn::support_specs::{
     map_sum, te_code, varint_bound, vi,
 };
 use crate::ports::raftrs::shims::axiom_key_of;
-use crate::ports::quinn::connection::assembler::axiom_asm_read_le_end;
+use crate::ports::quinn::connection::assembler::{asm_read, axiom_asm_read_le_end};
 use crate::ports::quinn::{dir_at, lemma_spec_new_fields, lemma_stream_id_of_fields};
 
 use vstd::prelude::*;
@@ -35,7 +35,8 @@ verus! {
 broadcast use axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, axiom_asm_read_le_end,
     crate::ports::quinn::frame::lemma_reset_stream_id, vstd::std_specs::hash::group_hash_axioms,
     crate::ports::quinn::support_specs::lemma_insert_existing_dom, crate::ports::quinn::support_specs::lemma_insert_same,
-    crate::ports::quinn::support_specs::lemma_remove_absent;
+    crate::ports::quinn::support_specs::lemma_remove_absent, crate::ports::quinn::support_specs::axiom_byte_vec_len,
+    crate::ports::quinn::support_specs::lemma_unref_head_in_set, Seq::to_set_ensures;
 
 /// Wrapper around `Recv` that facilitates reusing `Recv` instances
 #[derive(Debug)]
@@ -371,6 +372,56 @@ impl StreamsState {
         }
     }
 
+    /// [port, Q2] A stream the state holds has a `VarInt`-sized id (every held index is below 2^60).
+    proof fn lemma_held_id_value(s: StreamsState, id: StreamId)
+        requires s.wf(), s.recv@.contains_key(id) || s.send@.contains_key(id),
+        ensures id.spec_value() < varint_bound(),
+    {
+        assert(s.id_ok(id));
+        lemma_stream_id_of_fields(id);
+        lemma_spec_new_fields(id.spec_initiator(), id.spec_dir(), id.spec_index());
+    }
+
+    pub closed spec fn holds_send(&self, id: StreamId) -> bool {
+        self.send@.contains_key(id)
+    }
+
+    /// [port, Q2] 1a: every stream queued for MAX_STREAM_DATA (and still able to send one) has read fewer than
+    /// `2^62 - stream_receive_window` bytes. The value it announces, bytes read plus the window, is not clamped to a
+    /// `VarInt` (MAX_DATA's is); reaching the bound takes more than 2^62/9 bytes on one stream.
+    pub closed spec fn msd_fits(&self, ids: Set<StreamId>) -> bool {
+        forall|id: StreamId| #[trigger] ids.contains(id) ==> match self.recv@.get(id) {
+            Some(Some(StreamRecv::Open(r))) => r.can_send_flow_control_spec()
+                ==> asm_read(&r.assembler) + self.stream_receive_window < varint_bound(),
+            _ => true,
+        }
+    }
+
+    /// [port, Q2] `write_control_frames`'s precondition and loop invariant: the state's invariant; the STOP_SENDING ids
+    /// are `VarInt`s (host contract: they come from the application's handles and from lost packets); the frame
+    /// counters do not overflow (1a); MAX_STREAM_DATA fits (1a, `msd_fits`).
+    pub closed spec fn writing_ok(&self, pending: &Retransmits, stats: &FrameStats) -> bool {
+        &&& self.wf()
+        &&& self.rest_ok(pending, stats, 0)
+    }
+
+    /// What the sections of `write_control_frames` from `phase` on need (0 RESET_STREAM, 1 STOP_SENDING, 2 MAX_DATA,
+    /// 3 MAX_STREAM_DATA, 4 MAX_STREAMS, 5 STREAMS_BLOCKED, 6 DATA_BLOCKED, 7 STREAM_DATA_BLOCKED). A loop's counter
+    /// has room for every item queued; a per-direction section's two counters have room for one frame each.
+    pub closed spec fn rest_ok(&self, pending: &Retransmits, stats: &FrameStats, phase: int) -> bool {
+        &&& (phase <= 0 ==> stats.reset_stream + pending.reset_stream@.len() <= u64::MAX)
+        &&& (phase <= 1 ==> stats.stop_sending + pending.stop_sending@.len() <= u64::MAX
+            && forall|j: int| 0 <= j < pending.stop_sending@.len()
+                ==> (#[trigger] pending.stop_sending@[j]).id.spec_value() < varint_bound())
+        &&& (phase <= 2 ==> stats.max_data < u64::MAX)
+        &&& (phase <= 3 ==> stats.max_stream_data + pending.max_stream_data@.len() <= u64::MAX
+            && self.msd_fits(pending.max_stream_data@))
+        &&& (phase <= 4 ==> stats.max_streams_uni <= u64::MAX - 2 && stats.max_streams_bidi <= u64::MAX - 2)
+        &&& (phase <= 5 ==> stats.streams_blocked_uni <= u64::MAX - 2 && stats.streams_blocked_bidi <= u64::MAX - 2)
+        &&& (phase <= 6 ==> stats.data_blocked < u64::MAX)
+        &&& (phase <= 7 ==> stats.stream_data_blocked + pending.stream_data_blocked@.len() <= u64::MAX)
+    }
+
     /// [port, Q2] `self` is `o` but for the peer's connection-level limit.
     pub closed spec fn same_but_max_data(&self, o: &Self) -> bool {
         *self == (StreamsState { max_data: self.max_data, ..*o })
@@ -456,8 +507,8 @@ impl StreamsState {
         let i = d as int;
         &&& self.next_remote[i] <= self.max_remote[i]
         &&& self.next_remote[i] <= stream_count_bound()
-        &&& self.allocated_remote_count[i] < varint_bound()
-        &&& self.max_concurrent_remote_count[i] < varint_bound()
+        &&& self.allocated_remote_count[i] <= stream_count_bound()
+        &&& self.max_concurrent_remote_count[i] <= stream_count_bound()
         &&& self.sent_max_remote[i] <= self.max_remote[i]
         &&& self.allocated_remote_count[i] + self.next_remote[i]
             == self.max_remote[i] + open_count(u, peer_of(self.side), d, self.next_remote[i] as nat)
@@ -528,6 +579,9 @@ impl StreamsState {
         receive_window: VarInt,
         stream_receive_window: VarInt,
     ) -> (r: Self)
+        requires
+            // configuration contract (RFC 9000 §4.6: a stream limit above 2^60 cannot be announced)
+            vi(max_remote_uni) <= stream_count_bound(), vi(max_remote_bi) <= stream_count_bound(),
         ensures r.wf(),
     {
         Self {
@@ -619,8 +673,8 @@ impl StreamsState {
     /// to be open, and notify the peer if the window has moved
     fn ensure_remote_streams(&mut self, dir: Dir)
         requires
-            old(self).allocated_remote_count[dir as int] < varint_bound(),
-            old(self).max_concurrent_remote_count[dir as int] < varint_bound(),
+            old(self).allocated_remote_count[dir as int] <= stream_count_bound(),
+            old(self).max_concurrent_remote_count[dir as int] <= stream_count_bound(),
             old(self).max_remote[dir as int] <= old(self).allocated_remote_count[dir as int] + stream_count_bound(),
         ensures
             ({
@@ -966,7 +1020,7 @@ impl StreamsState {
     /// the limit since the frame was queued.
     pub(crate) fn stream_data_blocked_limit(&self, id: StreamId) -> (r: Option<u64>)
         requires self.wf(),
-        ensures r matches Some(l) ==> l < varint_bound(),
+        ensures r matches Some(l) ==> l < varint_bound() && self.holds_send(id),
     {
         let stream = self.send.get(&id)?.as_ref()?;
         // [port, Q2] the closure's specification (an annotation)
@@ -977,7 +1031,6 @@ impl StreamsState {
         })
     }
 
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(in crate::ports::quinn::connection) fn write_control_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -985,15 +1038,28 @@ impl StreamsState {
         retransmits: &mut ThinRetransmits,
         stats: &mut FrameStats,
         max_size: usize,
-    ) {
+    )
+        requires old(self).writing_ok(old(pending), old(stats)),
+        ensures self.wf(),
+    {
+        proof { crate::ports::quinn::frame::lemma_size_bounds(); }
         // RESET_STREAM
-        while buf.len() + frame::ResetStream::SIZE_BOUND < max_size {
+        while buf.len() + frame::ResetStream::SIZE_BOUND < max_size
+            invariant self.wf(), self.rest_ok(pending, stats, 0), frame::ResetStream::SIZE_BOUND == 25,
+            decreases pending.reset_stream@.len(),
+        {
             let Some((id, error_code)) = pending.reset_stream.pop() else {
                 break;
             };
-            let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut()) else {
+            let ghost s1 = *self;
+            // [port, T3] `.and_then(|s| s.as_mut())` -> the equivalent `match`, as in `received`
+            let Some(stream) = (match self.send.get_mut(&id) {
+                Some(s) => s.as_mut(),
+                None => None,
+            }) else {
                 continue;
             };
+            proof { Self::lemma_held_id_value(s1, id); }
             trace!(stream = %id, "RESET_STREAM");
             retransmits
                 .get_or_create()
@@ -1009,7 +1075,10 @@ impl StreamsState {
         }
 
         // STOP_SENDING
-        while buf.len() + frame::StopSending::SIZE_BOUND < max_size {
+        while buf.len() + frame::StopSending::SIZE_BOUND < max_size
+            invariant self.wf(), self.rest_ok(pending, stats, 1), frame::StopSending::SIZE_BOUND == 17,
+            decreases pending.stop_sending@.len(),
+        {
             let Some(frame) = pending.stop_sending.pop() else {
                 break;
             };
@@ -1050,17 +1119,25 @@ impl StreamsState {
         }
 
         // MAX_STREAM_DATA
-        while buf.len() + 17 < max_size {
+        while buf.len() + 17 < max_size
+            invariant self.wf(), self.rest_ok(pending, stats, 3),
+            decreases pending.max_stream_data@.len(),
+        {
             let Some(&id) = pending.max_stream_data.iter().next() else {
                 break;
             };
+            let ghost ids0 = pending.max_stream_data@;
+            let ghost s1 = *self;
             pending.max_stream_data.remove(&id);
-            let Some(rs) = self
-                .recv
-                .get_mut(&id)
-                .and_then(|s| s.as_mut())
-                .and_then(|s| s.as_open_recv_mut())
-            else {
+            proof { assert(ids0.contains(id)); }
+            // [port, T3] `.and_then(|s| s.as_mut()).and_then(|s| s.as_open_recv_mut())` -> the equivalent `match`es
+            let Some(rs) = (match self.recv.get_mut(&id) {
+                Some(s) => match s.as_mut() {
+                    Some(s) => s.as_open_recv_mut(),
+                    None => None,
+                },
+                None => None,
+            }) else {
                 continue;
             };
             if !rs.can_send_flow_control() {
@@ -1070,6 +1147,7 @@ impl StreamsState {
 
             let (max, _) = rs.max_stream_data(self.stream_receive_window);
             rs.record_sent_max_stream_data(max);
+            proof { Self::lemma_held_id_value(s1, id); }
 
             trace!(stream = %id, max = max, "MAX_STREAM_DATA");
             buf.write(frame::FrameType::MAX_STREAM_DATA);
@@ -1079,10 +1157,13 @@ impl StreamsState {
         }
 
         // MAX_STREAMS
-        for dir in Dir::iter() {
-            if !pending.max_stream_id[dir as usize] || buf.len() + 9 >= max_size {
-                continue;
-            }
+        for dir in it: Dir::iter()
+            invariant
+                self.wf(), self.rest_ok(pending, stats, 5), 0 <= it.index() <= 2,
+                stats.max_streams_uni <= u64::MAX - 2 + it.index(), stats.max_streams_bidi <= u64::MAX - 2 + it.index(),
+        {
+            // [port, T3] `if c { continue; } rest` -> `if !c { rest }` (Verus's `for` loops have no `continue`)
+            if !(!pending.max_stream_id[dir as usize] || buf.len() + 9 >= max_size) {
 
             pending.max_stream_id[dir as usize] = false;
             retransmits.get_or_create().max_stream_id[dir as usize] = true;
@@ -1095,23 +1176,29 @@ impl StreamsState {
                 Dir::Uni => frame::FrameType::MAX_STREAMS_UNI,
                 Dir::Bi => frame::FrameType::MAX_STREAMS_BIDI,
             });
+            proof { lemma_count_le(self.ids(), peer_of(self.side), dir, self.next_remote[dir as int] as nat); }
             buf.write_var(self.max_remote[dir as usize]);
             match dir {
                 Dir::Uni => stats.max_streams_uni += 1,
                 Dir::Bi => stats.max_streams_bidi += 1,
             }
+            }
         }
 
         // STREAMS_BLOCKED
-        for dir in Dir::iter() {
+        for dir in it: Dir::iter()
+            invariant
+                self.wf(), self.rest_ok(pending, stats, 6), 0 <= it.index() <= 2,
+                stats.streams_blocked_uni <= u64::MAX - 2 + it.index(),
+                stats.streams_blocked_bidi <= u64::MAX - 2 + it.index(),
+        {
             if self.streams_blocked[dir as usize] {
                 pending.streams_blocked[dir as usize] = true;
                 self.streams_blocked[dir as usize] = false;
             }
 
-            if !pending.streams_blocked[dir as usize] || buf.len() + 9 >= max_size {
-                continue;
-            }
+            // [port, T3] `if c { continue; } rest` -> `if !c { rest }`
+            if !(!pending.streams_blocked[dir as usize] || buf.len() + 9 >= max_size) {
 
             pending.streams_blocked[dir as usize] = false;
             retransmits.get_or_create().streams_blocked[dir as usize] = true;
@@ -1125,6 +1212,7 @@ impl StreamsState {
             match dir {
                 Dir::Uni => stats.streams_blocked_uni += 1,
                 Dir::Bi => stats.streams_blocked_bidi += 1,
+            }
             }
         }
 
@@ -1142,14 +1230,20 @@ impl StreamsState {
         }
 
         // STREAM_DATA_BLOCKED
-        while buf.len() + 17 < max_size {
+        while buf.len() + 17 < max_size
+            invariant self.wf(), self.rest_ok(pending, stats, 7),
+            decreases pending.stream_data_blocked@.len(),
+        {
             let Some(&id) = pending.stream_data_blocked.iter().next() else {
                 break;
             };
+            let ghost ids0 = pending.stream_data_blocked@;
             pending.stream_data_blocked.remove(&id);
+            proof { assert(ids0.contains(id)); }
             let Some(limit) = self.stream_data_blocked_limit(id) else {
                 continue;
             };
+            proof { Self::lemma_held_id_value(*self, id); }
             retransmits.get_or_create().stream_data_blocked.insert(id);
 
             trace!(stream = %id, limit, "STREAM_DATA_BLOCKED");
@@ -1160,15 +1254,23 @@ impl StreamsState {
         }
     }
 
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
+    // [port, Q2] the scheduling loop's termination is not proved: it ends when the buffer fills or the (opaque)
+    // pending queue empties; every other loop here is proved to terminate
+    #[verifier::exec_allows_no_decreases_clause]
     pub(crate) fn write_stream_frames(
         &mut self,
         buf: &mut Vec<u8>,
         max_buf_size: usize,
         fair: bool,
-    ) -> StreamMetaVec {
+    ) -> StreamMetaVec
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut stream_frames = StreamMetaVec::new();
-        while buf.len() + frame::Stream::SIZE_BOUND < max_buf_size {
+        proof { crate::ports::quinn::frame::lemma_size_bounds(); }
+        while buf.len() + frame::Stream::SIZE_BOUND < max_buf_size
+            invariant self.wf(), frame::Stream::SIZE_BOUND == 25,
+        {
             if max_buf_size
                 .checked_sub(buf.len() + frame::Stream::SIZE_BOUND)
                 .is_none()
@@ -1184,7 +1286,12 @@ impl StreamsState {
 
             let id = stream.id;
 
-            let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut()) else {
+            let ghost s1 = *self;
+            // [port, T3] `.and_then(|s| s.as_mut())` -> the equivalent `match`, as in `received`
+            let Some(stream) = (match self.send.get_mut(&id) {
+                Some(s) => s.as_mut(),
+                None => None,
+            }) else {
                 // Stream was reset with pending data and the reset was acknowledged
                 continue;
             };
@@ -1198,6 +1305,7 @@ impl StreamsState {
 
             // Now that we know the `StreamId`, we can better account for how many bytes
             // are required to encode it.
+            proof { Self::lemma_held_id_value(s1, id); } // `id.into()` is `VarInt::from_u64_unchecked`
             let max_buf_size = max_buf_size - buf.len() - 1 - VarInt::size(id.into());
             let (offsets, encode_length) = stream.pending.poll_transmit(max_buf_size);
             let fin = offsets.end == stream.pending.offset()
@@ -1226,12 +1334,18 @@ impl StreamsState {
             // stored in noncontiguous fashion. Therefore this loop iterates
             // until the range is fully copied into the frame.
             let mut offsets = meta.offsets.clone();
-            while offsets.start != offsets.end {
+            while offsets.start != offsets.end
+                invariant
+                    stream.pending.wf(), stream.pending.spec_base() <= offsets.start,
+                    offsets.start <= offsets.end, offsets.end <= stream.pending.spec_offset(),
+                decreases offsets.end - offsets.start,
+            {
                 let data = stream.pending.get(offsets.clone());
                 offsets.start += data.len() as u64;
                 buf.put_slice(data);
             }
             stream_frames.push(meta);
+            proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
         }
 
         stream_frames
@@ -1550,7 +1664,9 @@ impl StreamsState {
     }
 
     pub(crate) fn set_max_concurrent(&mut self, dir: Dir, count: VarInt)
-        requires old(self).wf(),
+        requires
+            old(self).wf(),
+            vi(count) <= stream_count_bound(), // configuration contract (RFC 9000 §4.6)
         ensures self.wf(),
     {
         self.flow_control_adjusted = true;

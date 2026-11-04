@@ -368,6 +368,51 @@ the handles.
   from 8d3fb69d on, though every conjunct is proved on its own (`--expand-errors`). It is stabilized by asserting the
   chain's plain conjuncts first, a proof hint with no code change.
 
+### 4.15 Q2, part 12 (2026-11-05): the frame writers
+
+All quinn modules together: 179 verified, 0 errors, no trigger notes. `StreamsState` is verified in full except
+`insert_local`, which goes with the handles.
+- **Verified:** `write_control_frames` (RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA, MAX_STREAMS,
+  STREAMS_BLOCKED, DATA_BLOCKED, STREAM_DATA_BLOCKED) and `write_stream_frames`. Every value written with `write_var`
+  is shown to be below 2^62, and so is every stream id written. RESET_STREAM's final size is a `VarInt` (`expect`).
+  The announcements keep the invariant: MAX_DATA's value is at most the limit, MAX_STREAMS records the limit, and
+  MAX_STREAM_DATA keeps `window_ok`. The buffer arithmetic cannot overflow or underflow, `poll_transmit` gets the
+  room it needs, and `get`'s copying loop ends (each `get` returns a non-empty slice).
+- **Termination:** the loops that drain a queue or a set are proved to end. The scheduling loop of
+  `write_stream_frames` is not (`exec_allows_no_decreases_clause`): it ends when the buffer fills or the opaque
+  pending queue empties, and termination is not a safety property.
+- **1a rows:**
+  - A byte buffer holds at most `isize::MAX` bytes (Rust's allocation limit; `axiom_byte_vec_len`).
+  - The frame counters (`FrameStats`) have room for the frames queued.
+  - **MAX_STREAM_DATA (`msd_fits`):** a stream due a MAX_STREAM_DATA has read fewer than `2^62 -
+    stream_receive_window` bytes. Unlike MAX_DATA's value (clamped to `VarInt::MAX`), MAX_STREAM_DATA's value is not
+    clamped; past the bound `write_var` would panic. Reaching it takes more than 2^62/9 bytes on one stream: the frame
+    is queued only once a window's eighth has been read, and a STREAM_DATA_BLOCKED from the peer only logs. This is a
+    latent inconsistency, not a reachable bug.
+- **Contracts:**
+  - The ids queued for STOP_SENDING are `VarInt`s. They come from the application's handles and from lost packets;
+    an id built with `StreamId::new` from an index of 2^60 or more would make `write_var` panic.
+  - Configuration (RFC 9000 §4.6): the stream limits (`StreamsState::new`, `set_max_concurrent`) are at most 2^60, so
+    MAX_STREAMS's value stays below 2^62. `counts_dir` now bounds `allocated` and `max_concurrent` by 2^60.
+- **T3:**
+  - `.and_then(..)` chains become `match`es (RESET_STREAM, MAX_STREAM_DATA, the scheduling loop).
+  - The two `for dir in Dir::iter()` sections' `if c { continue; } rest` becomes `if !c { rest }`: Verus's
+    `for` loops have no `continue`.
+- **Support (trusted unless stated):**
+  - The codec as external trait specifications: `BufMut`, `Codec` with a per-type `encodable` (a `StreamId` must be
+    a `VarInt`; the others encode anything they hold), and `BufMutExt` (`write_var` needs a value below 2^62).
+  - The frame encoders `StreamMeta::encode`, `ResetStream::encode` and `StopSending::encode` (the id is a `VarInt`;
+    a STREAM frame's offsets are ordered `VarInt`s).
+  - `VarInt::try_from(u64)` and `VarInt::from(StreamId)`. The latter is `from_u64_unchecked`; a trait method's
+    implementation cannot carry a precondition, so the id's being a `VarInt` is proved at its one call site.
+  - `Range::clone` (the ends are cloned).
+  - `FrameType` and `FrameStruct` (with its three impls) inside `verus!`. `frame_types!` emits its constants as
+    opaque `exec const`s; the sizes are proved in their module (`lemma_size_bounds`).
+  - `FrameStats` and `ThinRetransmits` inside `verus!` (`get`/`get_or_create` are QT4).
+  - `PendingStream` inside `verus!`, and the queue's `pop`/`reinsert_pending` trusted with no specification
+    (scheduling only).
+  - Proved: a reference sequence's head is in the set of its referents (`HashSet::iter().next()`).
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

@@ -3,6 +3,8 @@
 //! frames it writes; `record` and the other statistics stay in quinn).
 
 // ---- connection/stats.rs lines 29-58
+vstd::prelude::verus! {
+
 /// Number of frames transmitted or received of each frame type
 #[derive(Default, Copy, Clone)]
 #[non_exhaustive]
@@ -33,3 +35,5 @@ pub struct FrameStats {
     pub stop_sending: u64,
     pub stream: u64,
 }
+
+} // verus!
