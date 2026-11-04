@@ -35,7 +35,10 @@ Measured with `scripts/locality/paper_table.py` of `paper-numbers` (`ff4e3529`),
 
 | Spec | Safety | Instance | Impl-side proof | Proof (instance + impl-side) | Impl | Trusted | Unverified |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 192 | 698 | 446 | 2,438 | 2,884 | 1,499 | 862 | 436 |
+| 192 | 698 | 446 | 2,449 | 2,895 | 1,504 | 862 | 436 |
+
+After P1 (2026-11-04, `port-audit.md` §2: the read-vs-remove loop drains the read files instead of cloning their paths);
+before it, impl-side proof 2,438 and impl 1,499.
 
 Most of the trusted lines are the shims (503: delta-kernel's actions, protocol and features, object_store, DataFusion,
 tracing) and the host functions behind the port's boundary (snapshot replay, the log store, JSON). Most of the

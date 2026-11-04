@@ -922,16 +922,34 @@ impl<'a> ConflictChecker<'a> {
     {
         // Fail if files have been deleted that the txn read.
         let mut read_file_path: HashSet<String> = HashSet::new(); // [port, T3] `.read_files()?.map(..).collect()`
-        let read_files = self.txn_info.read_files()?;
-        for f in it: read_files.iter() // [port, diff-2] `it:`
+        let mut read_files = self.txn_info.read_files()?; // [port, P1] `mut`
+        let ghost all = read_files@;
+        // [port, P1] the original streams the read files (`impl Iterator`) and clones each path; the port's `Vec` (T4)
+        // holds them all, so it is drained and each path moved into the set (docs/ghost-log/delta-rs/perf.md §5)
+        while read_files.len() > 0
             invariant
-                it.history@.len() <= read_files@.len(),
-                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == read_files@[k],
-                forall|x: String| #[trigger] read_file_path@.contains(x) <==> exists|k: int| 0 <= k < it.history@.len() && #[trigger] read_files@[k].path == x,
+                read_files@.len() <= all.len(),
+                forall|k: int| 0 <= k < read_files@.len() ==> #[trigger] read_files@[k] == all[k],
+                forall|x: String| #[trigger] read_file_path@.contains(x) <==> exists|k: int| read_files@.len() <= k < all.len() && #[trigger] all[k].path == x,
+            decreases read_files@.len(),
         {
-            read_file_path.insert(f.path.clone());
+            match read_files.pop() {
+                Some(f) => {
+                    let ghost n = read_files@.len() as int;
+                    assert(all[n] == f);
+                    read_file_path.insert(f.path);
+                    assert forall|x: String| #[trigger] read_file_path@.contains(x) <==> exists|k: int| n <= k < all.len() && #[trigger] all[k].path == x by {
+                        if x == all[n].path {
+                            assert(n <= n < all.len() && all[n].path == x);
+                        }
+                    }
+                },
+                None => {},
+            }
         }
-        assert(forall|x: String| read_file_path@.contains(x) <==> reads_path(self.txn_info.read_files_spec(), x));
+        assert(forall|x: String| read_file_path@.contains(x) <==> reads_path(self.txn_info.read_files_spec(), x)) by {
+            assert(all == self.txn_info.read_files_spec());
+        }
 
         // Only consider removals with data_change = true as conflicts.
         // Removals with data_change = false (e.g., from OPTIMIZE/compaction)

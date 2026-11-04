@@ -21,6 +21,13 @@ REPS=5 BENCH_CONFIGS=$'S1 s3://'"$S3"$' 1 50 1 0\nS2 s3://'"$S3"$' 8 15 1 0' \
 if [ "$S3" != - ] && on s3-lag; then log s3-lag
 REPS=5 BENCH_CONFIGS=$'S3 s3://'"$S3"$' 10 10 1 1000' \
   "$S/run_lag.sh" "$OUT/s3-lag.txt" $(b commit_bench_s3) "$LOCAL/tables"; echo exit $? >> "$OUT/s3-lag.txt"; fi
+# the lag configurations of D2 and D3 on the in-memory store behind object_store's ThrottledStore: S3-like waits per
+# call (GET 15 ms, PUT 30 ms, LIST 25 ms), a stand-in for S3 (perf.md §6)
+on throttled && { log throttled
+REPS=5 BENCH_CONFIGS=$'T2 throttled:15,30,25 10 20 1 1000\nT3 throttled:15,30,25 10 20 1 10000' \
+  "$S/run_lag.sh" "$OUT/throttled.txt" $(b commit_bench) "$LOCAL/tables"; echo exit $? >> "$OUT/throttled.txt"
+REPS=5 BENCH_CONFIGS=$'TM throttled:15,30,25 8 15 1 0' \
+  "$S/run_matrix.sh" "$OUT/throttled-matrix.txt" $(b commit_bench) "$LOCAL/tables"; echo exit $? >> "$OUT/throttled-matrix.txt"; }
 on upstream && { log upstream
 mkdir -p "$LOCAL/tmp"; TMPDIR="$LOCAL/tmp" TPCDS_PARQUET_DIR="$PKG/data" REPS=3 WRITE_SAMPLES=20 MERGE_SAMPLES=15 "$S/run_upstream.sh" "$OUT/upstream.txt" "$B/pin" "$B/fix" "$B/fork"; }
 log done

@@ -63,13 +63,14 @@ New categories of this port:
 |---|---|
 | **DT0** | `cfg(feature = "datafusion")` resolved by rewriting the attribute: `cfg(all())` for the on branch, `cfg(any())` for the off branch. Both branches stay in the file, verbatim. The `datafusion` build is the one the Python package ships |
 | **DT1** | `Box<dyn std::error::Error + Send + Sync + 'static>` → `DynError`, a newtype around it (Verus rejects a `dyn` with more than one trait) |
+| **P1** | (2026-11-04, after DL5) A loop restored to the original's cost where an earlier category made it costlier. One site: the read-vs-remove check (`check_for_deleted_files_against_current_txn_read_files`). The original streams the read files and clones each path into the set. The port's `read_files` returns a `Vec` (T4), and the T3 loop cloned each path from it. The loop now drains the `Vec` with `pop` and moves each path into the set (same set, different order of insertion). The checker alone was 4–32% slower than the original on AWS before, mostly from this loop (`perf.md` §5) |
 | **DT2** | An `async` block → an `async fn` (Verus has no async blocks). The `IntoFuture` impl's `Box::pin(async move { .. })` becomes `PreparedCommit::into_future_body`, with the body unchanged in a plain block. The block `let result = async { .. }.await` becomes a nested `async fn commit_with_retries`: its captures are parameters, two body lines change (`this.table_data`, `*attempted_version`), and the body keeps its indentation. The inner `async { .. }.instrument(span).await` becomes a plain block, since it is the outer block's tail and its `return`s and `?`s return from the same function. The `IntoFuture` impl remains as glue, compiled in ordinary builds only: in a verification build, rustc's `Send` check of the boxed future reaches into the async fn before Verus sets up erasure (an internal Verus error) |
 
 Marker counts in the seeded files (`grep -o '\[port, [^]]*\]'`; one marker can name several categories):
 
 | File | Markers |
 |---|---|
-| conflict_checker.rs | T3 25, T9-import 13, DT0 11, T4 8, T8 8, DT1 5, T6 2, T9 2, T1 1, T11 1; diff-2 2 |
+| conflict_checker.rs | T3 25, T9-import 13, DT0 11, T4 8, T8 8, DT1 5, T6 2, T9 2, P1 2, T1 1, T11 1; diff-2 2 |
 | mod.rs | DT2 11, T4 6, T8 6, T3 2, DT1 1; diff-2 7 |
 | committer.rs | T4 8, T8 4, T9-import 3, T6 1, T1 1, DT1 1; diff-2 1 |
 | protocol.rs | DT0 4, T9-import 3, T1 1 |
