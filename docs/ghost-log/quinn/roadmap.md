@@ -127,8 +127,11 @@ New findings would come from the P3 and P6 classes, where the fixes are recent a
    The shims stand for `bytes`, `rustc_hash`, `tinyvec`, and the host's `Retransmits`, `State` and
    `TransportParameters` fields. The changes for `verus!` (the handles, `Chunks` and its `Drop`, std collections,
    closures) are listed in `port-audit.md` §5; none changes logic.
-5. **Decision.** Stop if the port needs a logic change, if the spec's proof looks longer than two weeks, or if the
-   core cannot be separated from `Connection` without rewriting it; rumqttc is the backup.
+5. **Decision: go** (2026-11-04). Stop conditions checked: the port needs no logic change (the first cut changes
+   imports, let chains and derives only; the `verus!` changes of `port-audit.md` §5 move code into methods behind
+   shells, as kad's and smoltcp's did); P1, P2, P4 and P5 took a day and P3 needs one cardinality lemma, so the
+   spec's proof is well under two weeks; the core separates from `Connection` at one call per frame. rumqttc stays
+   the backup. Phase 1 also found Q4, a new conformance bug (`findings.md`).
 
 ## 6. Port boundary (phase 1)
 
@@ -146,3 +149,15 @@ New findings would come from the P3 and P6 classes, where the fixes are recent a
 quinn's `perf/` (quinn-perf: bulk and many-stream transfers, with a `noprotection` mode that leaves out crypto) and
 `bench/`, with the fork swapped in through `[patch.crates-io] quinn-proto`. Deno or Mullvad's MASQUE proxy as a
 real deployment if needed.
+
+## 8. Phase 2 (the full case, to about 2026-11-24)
+
+| Step | What | Done when |
+|---|---|---|
+| Q2 | the core into `verus!`, file by file: the range set, the send buffer, the assembler, `Recv`/`Send`, `StreamsState`, the handles and `Chunks` behind shells (`port-audit.md` §5); std collections specified (T7) | every core function inside `verus!` with its panics proved absent or logged |
+| Q3 | the coupling: an abstraction from `StreamsState` to the spec's `Endpoint`, and every entry point refining `endpoint_step` (the ghost-log method's state and I/O match, as the earlier cases) | each entry point's contract states the spec step it takes |
+| Q4 | the spec's remaining proofs: P3's per-stream bound (cardinality of the delivered set), P5's transition form, P6 | proved |
+| Q5 | findings through verification: Q1's class and Q4 shown as refinement failures on the original code, then fixed in the port and verified; Q3 (#2650) as a known-bug row or a fix | each with its witness and the proof that the fix closes it |
+| Q6 | fidelity and performance: the fork (the core mounted into quinn), quinn's own tests, quinn's `perf` and `bench` against the original | tests pass; a performance table like the earlier cases' |
+| Q7 | the gate and the paper row (stars, verbatim, spec/impl/proof/audit lines, contracts, bugs) | gate green, merged |
+
