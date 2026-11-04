@@ -86,6 +86,21 @@ Trusted additions of the step:
 - `Clone` of the action types (`r == *self`);
 - the host views above.
 
+**Step 3 is done on the fixed port (decided 2026-11-04).** The pin's D1, D2 and D3 obligations cannot be discharged, and
+the gate needs a verifying branch. So the loop is proved on the port with the three fixes, which are DL4's, recorded in
+`fixes.md`. The pin's failures are kept in two forms:
+- verified counterexample lemmas: `lemma_d3` exists, and lemmas for D1 and D2 will follow;
+- a negative-control script that verifies the unfixed variant and shows the failing obligations.
+
+Two design points:
+- **The store is a ghost `StoreView`.** It holds the entries' bytes and the writer's transaction id, and is passed by
+  `&mut` to the calls that touch the store. Each call's contract lets the history grow by entries that are not this
+  transaction's, except at the version this call puts. Verus 0.2026.10.18 rejects `Tracked(..)` patterns on async
+  parameters, so the view is an ordinary struct of `Ghost` fields, zero-sized at run time.
+- **D1's fix compares transaction ids, not bytes.** A retry rewrites `num_retries` in the bytes, and a stale listing
+  can make the loop attempt a version twice, so equal bytes is the wrong test. `owner(bytes)` is the commitInfo's
+  `txnId`. `CommitData::new` puts a fresh id there, which is the fix's host part.
+
 ## 5. Steps
 
 1. The store-history contract on the host functions (`shims/object_store.rs`, `logstore/mod.rs`,
