@@ -28,6 +28,12 @@ pub open spec fn rs_has(m: Map<u64, u64>, x: u64) -> bool {
     exists|k: u64| #[trigger] m.contains_key(k) && k <= x && x < m[k]
 }
 
+/// The values the ranges hold, as a (finite) set of integers, for counting.
+pub open spec fn rs_set(m: Map<u64, u64>) -> Set<int> {
+    vstd::set_lib::set_int_range(0, u64::MAX as int + 1).filter(
+        |y: int| exists|k: u64| #[trigger] m.contains_key(k) && k <= y && y < m[k])
+}
+
 /// `y` is in one of the ranges or in `s..e`.
 pub open spec fn rs_cov(m: Map<u64, u64>, s: u64, e: u64, y: u64) -> bool {
     rs_has(m, y) || (s <= y && y < e)
@@ -275,9 +281,9 @@ impl RangeSet {
     // [port, QT3] returns the iterator's state without the borrow of the set (`Replace` below); its `next` and `Drop`
     // are `replace_next` and `replace_finish`
     pub(crate) fn replace(&mut self, mut range: Range<u64>) -> (r: Replace)
-        requires old(self).wf(),
+        requires old(self).wf(), range.start <= range.end,
         ensures
-            r.ok(self@), r.m0@ == old(self)@, r.r0@ == range,
+            r.ok(self@), r.m0@ == old(self)@, r.r0@ == range, r.seen_ok(self@), r.seen@ == range.start,
     {
         let ghost r0 = range;
         let ghost m0 = self@;
@@ -286,7 +292,7 @@ impl RangeSet {
         let pred = match self.pred(range.start) {
             Some((prev_start, prev_end)) if prev_end >= range.start => {
                 self.0.remove(&prev_start);
-                proof { lemma_wf_remove(m0, prev_start); }
+                proof { lemma_wf_remove(m0, prev_start); lemma_seen_merged(m0, r0, prev_start); }
                 let replaced_start = range.start;
                 range.start = range.start.min(prev_start);
                 let replaced_end = range.end.min(prev_end);
@@ -302,7 +308,10 @@ impl RangeSet {
                     None
                 }
             }
-            _ => None,
+            _ => {
+                proof { lemma_seen_plain(m0, r0); }
+                None
+            }
         };
         proof {
             assert forall|k: u64| #[trigger] self@.contains_key(k) && k <= range.start implies self@[k] < range.start by {
@@ -314,6 +323,7 @@ impl RangeSet {
             pred,
             m0: Ghost(m0), // [port, QT3] ghost
             r0: Ghost(r0),
+            seen: Ghost(r0.start),
         }
     }
 
@@ -321,9 +331,20 @@ impl RangeSet {
     // [port, QT3] the body of `impl Iterator for Replace<'_>`'s `next`, with `self.set` as `self` and the iterator as
     // `it`
     pub(crate) fn replace_next(&mut self, it: &mut Replace) -> (r: Option<Range<u64>>)
-        requires old(it).ok(old(self)@),
+        requires old(it).ok(old(self)@), old(it).seen_ok(old(self)@),
         ensures
-            it.ok(self@), it.m0 == old(it).m0, it.r0 == old(it).r0,
+            it.ok(self@), it.m0 == old(it).m0, it.r0 == old(it).r0, it.seen_ok(self@),
+            // what was yielded: the values from the cursor to the part's start are not in the starting set, the
+            // part's values are, and the cursor moves to its end; at the end, nothing from the cursor on is
+            match r {
+                Some(d) => {
+                    &&& old(it).seen@ <= d.start && d.start < d.end && d.end <= it.r0@.end && it.seen@ == d.end
+                    &&& forall|y: u64| old(it).seen@ <= y && y < d.start ==> !#[trigger] rs_has(it.m0@, y)
+                    &&& forall|y: u64| d.start <= y && y < d.end ==> #[trigger] rs_has(it.m0@, y)
+                },
+                None => it.seen@ == old(it).seen@
+                    && forall|y: u64| old(it).seen@ <= y && y < it.r0@.end ==> !#[trigger] rs_has(it.m0@, y),
+            },
             it.range.start == old(it).range.start, it.range.end >= old(it).range.end,
             r is None ==> old(it).pred is None && forall|k: u64| #[trigger] self@.contains_key(k) && k > it.range.start ==> k > it.range.end,
             self@.dom().len() + (if it.pred is Some { 1int } else { 0int })
@@ -342,11 +363,24 @@ impl RangeSet {
                 }
                 assert(it.ok(self@));
             }
+            it.seen = Ghost(pred.end); // [port, Q2] ghost: the cursor
+            proof {
+                assert forall|y: u64| #![trigger rs_has(it.m0@, y)] #![trigger rs_has(self@, y)]
+                    it.seen@ <= y && y < it.r0@.end implies (rs_has(it.m0@, y) <==> rs_has(self@, y)) by {
+                    assert(old(it).seen@ <= y && y < old(it).r0@.end);
+                }
+            }
             return Some(pred);
         }
 
-        proof { assert(it.range == old(it).range && it.m0 == old(it).m0 && it.r0 == old(it).r0); assert(it.ok(self@)); }
+        proof {
+            assert(it.range == old(it).range && it.m0 == old(it).m0 && it.r0 == old(it).r0 && it.seen == old(it).seen);
+            assert(it.ok(self@));
+            assert(it.seen_ok(self@));
+            lemma_seen_gap(*it, self@, it.r0@.end, true);
+        }
         let (next_start, next_end) = self.succ(it.range.start)?;
+        proof { lemma_seen_gap(*it, self@, next_start, false); }
         if next_start > it.range.end {
             // If the next successor range starts after the current range ends, there can be no more
             // overlaps. This is sound even when `self.range.end` is increased because `RangeSet` is
@@ -356,11 +390,16 @@ impl RangeSet {
         // Remove the redundant range...
         let ghost mp = self@;
         let ghost re = it.range.end;
+        let ghost it0 = *it;
         self.0.remove(&next_start);
         proof { lemma_wf_remove(mp, next_start); self.lemma_finite(); }
         // ...and handle the case where the redundant range ends later than the new range.
         let replaced_end = it.range.end.min(next_end);
         it.range.end = it.range.end.max(next_end);
+        if next_start != replaced_end {
+            it.seen = Ghost(replaced_end); // [port, Q2] ghost: the cursor
+        }
+        proof { lemma_seen_succ(it0, mp, next_start, *it, self@); }
         proof {
             assert forall|y: u64| #[trigger] rs_cov(self@, it.range.start, it.range.end, y) == rs_cov(it.m0@, it.r0@.start, it.r0@.end, y) by {
                 lemma_has_remove(mp, next_start, y);
@@ -393,7 +432,7 @@ impl RangeSet {
     // [port, QT3] the body of `impl Drop for Replace<'_>`, with `self.set` as `self`; `self.range.is_empty()` is std's
     // definition (T3) and `for _ in &mut *self {}` the same drain as a `while let` (T3)
     pub(crate) fn replace_finish(&mut self, mut it: Replace)
-        requires it.ok(old(self)@),
+        requires it.ok(old(self)@), it.seen_ok(old(self)@),
         ensures
             self.wf(),
             forall|y: u64| #[trigger] self.has(y) == (rs_has(it.m0@, y) || (it.r0@.start <= y && y < it.r0@.end)),
@@ -411,7 +450,7 @@ impl RangeSet {
         proof { self.lemma_finite(); }
         while let Some(_) = self.replace_next(&mut it)
             invariant
-                it.ok(self@), it.m0 == it0.m0, it.r0 == it0.r0,
+                it.ok(self@), it.m0 == it0.m0, it.r0 == it0.r0, it.seen_ok(self@),
                 it.range.start < it.range.end,
             ensures
                 it.ok(self@), it.m0 == it0.m0, it.r0 == it0.r0,
@@ -523,6 +562,8 @@ pub(crate) struct Replace {
     /// [port, QT3] ghost: the set and the range the `replace` started from
     pub(crate) m0: Ghost<Map<u64, u64>>,
     pub(crate) r0: Ghost<Range<u64>>,
+    /// [port, Q2] ghost: the cursor, the end of the last part yielded (the range's start before the first)
+    pub(crate) seen: Ghost<u64>,
 }
 
 impl Replace {
@@ -533,9 +574,131 @@ impl Replace {
         &&& forall|k: u64| #[trigger] m.contains_key(k) && k <= self.range.start ==> m[k] < self.range.start
         &&& forall|y: u64| #[trigger] rs_cov(m, self.range.start, self.range.end, y) == rs_cov(self.m0@, self.r0@.start, self.r0@.end, y)
     }
+
+    /// [port, Q2] the cursor against the set `m`: from the cursor to the starting range's end, the starting set is
+    /// `m` with the pending overlap; every key above `range.start` lies above the cursor (above the overlap's end
+    /// while one is pending) and, once `range` reaches past the starting range, above `range.end`.
+    pub(crate) open spec fn seen_ok(&self, m: Map<u64, u64>) -> bool {
+        &&& self.range.start <= self.r0@.start <= self.seen@ <= self.r0@.end <= self.range.end
+        &&& forall|y: u64| #![trigger rs_has(self.m0@, y)] #![trigger rs_has(m, y)]
+            self.seen@ <= y && y < self.r0@.end ==> (rs_has(self.m0@, y) <==> (rs_has(m, y)
+                || (self.pred matches Some(p) && p.start <= y && y < p.end)))
+        &&& forall|k: u64| #[trigger] m.contains_key(k) && k > self.range.start ==> k > self.seen@
+        &&& self.range.end > self.r0@.end ==> forall|k: u64| #[trigger] m.contains_key(k) && k > self.range.start
+            ==> k > self.range.end
+        &&& self.pred matches Some(p) ==> {
+            &&& p.start == self.seen@ && p.start < p.end && p.end <= self.r0@.end
+            &&& forall|y: u64| p.start <= y && y < p.end ==> #[trigger] rs_has(self.m0@, y)
+            &&& forall|k: u64| #[trigger] m.contains_key(k) && k > self.range.start ==> k > p.end
+        }
+    }
 }
 
 // ---- [port, Q2] lemmas of the specification (own)
+
+/// `replace` with no overlapping predecessor: the cursor at the range's start.
+proof fn lemma_seen_plain(m0: Map<u64, u64>, r0: Range<u64>)
+    requires r0.start <= r0.end,
+    ensures (Replace { range: r0, pred: None, m0: Ghost(m0), r0: Ghost(r0), seen: Ghost(r0.start) }).seen_ok(m0),
+{
+}
+
+/// `replace` merging its predecessor `ps..m0[ps]` (which reaches the range's start).
+proof fn lemma_seen_merged(m0: Map<u64, u64>, r0: Range<u64>, ps: u64)
+    requires
+        rs_wf(m0), m0.contains_key(ps), ps <= r0.start, r0.start <= m0[ps], r0.start <= r0.end,
+    ensures ({
+        let pe = m0[ps];
+        let re = if r0.end <= pe { r0.end } else { pe };
+        (Replace {
+            range: Range { start: ps, end: if r0.end >= pe { r0.end } else { pe } },
+            pred: if r0.start != re { Some(Range { start: r0.start, end: re }) } else { None },
+            m0: Ghost(m0), r0: Ghost(r0), seen: Ghost(r0.start),
+        }).seen_ok(m0.remove(ps))
+    }),
+{
+    let pe = m0[ps];
+    let re = if r0.end <= pe { r0.end } else { pe };
+    let it = Replace {
+        range: Range { start: ps, end: if r0.end >= pe { r0.end } else { pe } },
+        pred: if r0.start != re { Some(Range { start: r0.start, end: re }) } else { None },
+        m0: Ghost(m0), r0: Ghost(r0), seen: Ghost(r0.start),
+    };
+    let m = m0.remove(ps);
+    assert forall|y: u64| #![trigger rs_has(m0, y)] #![trigger rs_has(m, y)]
+        it.seen@ <= y && y < r0.end implies (rs_has(m0, y) <==> (rs_has(m, y)
+            || (it.pred matches Some(p) && p.start <= y && y < p.end))) by {
+        lemma_has_remove(m0, ps, y);
+    }
+    assert forall|k: u64| #[trigger] m.contains_key(k) && k > it.range.start implies k > pe by {
+        assert(m0.contains_key(k) && m0.contains_key(ps));
+    }
+    if it.pred is Some {
+        assert forall|y: u64| r0.start <= y && y < re implies #[trigger] rs_has(m0, y) by {
+            assert(m0.contains_key(ps) && ps <= y && y < m0[ps]);
+        }
+    }
+}
+
+/// From the cursor up to `b`, the starting set has nothing, when every key above `range.start` is at least `b`
+/// (or, with `none`, when no key is above it).
+proof fn lemma_seen_gap(it: Replace, m: Map<u64, u64>, b: u64, none: bool)
+    requires it.ok(m), it.seen_ok(m), it.pred is None,
+    ensures
+        none ==> ((forall|j: u64| #[trigger] m.contains_key(j) ==> j <= it.range.start)
+            ==> forall|y: u64| it.seen@ <= y && y < it.r0@.end ==> !#[trigger] rs_has(it.m0@, y)),
+        !none ==> ((forall|j: u64| #[trigger] m.contains_key(j) && j > it.range.start ==> j >= b)
+            ==> forall|y: u64| it.seen@ <= y && y < b && y < it.r0@.end ==> !#[trigger] rs_has(it.m0@, y)),
+{
+    assert forall|y: u64| it.seen@ <= y && y < it.r0@.end && rs_has(m, y) && !none
+        && (forall|j: u64| #[trigger] m.contains_key(j) && j > it.range.start ==> j >= b) implies y >= b by {
+        let k = choose|k: u64| #[trigger] m.contains_key(k) && k <= y && y < m[k];
+    }
+    assert forall|y: u64| it.seen@ <= y && y < it.r0@.end && rs_has(m, y) && none
+        implies !(forall|j: u64| #[trigger] m.contains_key(j) ==> j <= it.range.start) by {
+        let k = choose|k: u64| #[trigger] m.contains_key(k) && k <= y && y < m[k];
+    }
+}
+
+/// `replace_next` past a successor `ns..mp[ns]` (the first key above `range.start`, at most `range.end`), removed
+/// from `mp`: the cursor moves to the overlap's end, or stays when the successor only touches the range.
+proof fn lemma_seen_succ(it0: Replace, mp: Map<u64, u64>, ns: u64, it1: Replace, m1: Map<u64, u64>)
+    requires
+        it0.ok(mp), it0.seen_ok(mp), it0.pred is None,
+        mp.contains_key(ns), ns > it0.range.start, ns <= it0.range.end,
+        forall|j: u64| #[trigger] mp.contains_key(j) && j > it0.range.start ==> j >= ns,
+        m1 == mp.remove(ns),
+        it1.pred is None, it1.m0 == it0.m0, it1.r0 == it0.r0, it1.range.start == it0.range.start,
+        it1.range.end == (if it0.range.end >= mp[ns] { it0.range.end } else { mp[ns] }),
+        ({ let re = if it0.range.end <= mp[ns] { it0.range.end } else { mp[ns] };
+            it1.seen@ == if ns == re { it0.seen@ } else { re } }),
+    ensures
+        it1.seen_ok(m1),
+        ({ let re = if it0.range.end <= mp[ns] { it0.range.end } else { mp[ns] };
+            &&& ns != re ==> it0.seen@ <= ns && ns < re && re <= it0.r0@.end
+                && forall|y: u64| ns <= y && y < re ==> #[trigger] rs_has(it0.m0@, y)
+            &&& ns == re ==> forall|y: u64| it0.seen@ <= y && y < it0.r0@.end ==> !#[trigger] rs_has(it0.m0@, y)
+        }),
+{
+    let ne = mp[ns];
+    let re = if it0.range.end <= ne { it0.range.end } else { ne };
+    lemma_seen_gap(it0, mp, ns, false);
+    // every remaining key above `range.start` lies past the successor's end
+    assert forall|k: u64| #[trigger] m1.contains_key(k) && k > it1.range.start implies k > ne by {
+        assert(mp.contains_key(k) && mp.contains_key(ns));
+    }
+    assert forall|y: u64| #![trigger rs_has(it1.m0@, y)] #![trigger rs_has(m1, y)]
+        it1.seen@ <= y && y < it1.r0@.end implies (rs_has(it1.m0@, y) <==> rs_has(m1, y)) by {
+        lemma_has_remove(mp, ns, y);
+        assert(it0.seen@ <= y);
+    }
+    if ns != re {
+        assert forall|y: u64| ns <= y && y < re implies #[trigger] rs_has(it0.m0@, y) by {
+            assert(mp.contains_key(ns) && ns <= y && y < mp[ns]);
+            assert(rs_has(mp, y));
+        }
+    }
+}
 
 pub proof fn lemma_has_remove(m: Map<u64, u64>, k: u64, y: u64)
     requires m.contains_key(k),

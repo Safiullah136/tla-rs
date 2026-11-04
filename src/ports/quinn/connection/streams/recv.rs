@@ -8,7 +8,9 @@ use super::{ClosedStream, Retransmits, ShouldTransmit, StreamId, StreamsState};
 use crate::ports::quinn::connection::assembler::{Assembler, Chunk, IllegalOrderedRead};
 use crate::ports::quinn::connection::streams::state::StreamRecv;
 use crate::ports::quinn::{TransportError, VarInt, frame};
-use crate::ports::quinn::connection::assembler::{asm_empty, asm_end, asm_ordered, asm_read, axiom_asm_read_le_end};
+use crate::ports::quinn::connection::assembler::{
+    asm_empty, asm_end, asm_ordered, asm_read, asm_wf, lemma_asm_read_le_end, max_payload,
+};
 use super::state::{lemma_counted_def, lemma_queue_ok_def, lemma_wf_def};
 use super::StreamHalf;
 use crate::ports::quinn::support_specs::{axiom_varint_bound, lemma_pow_2_62, te_code, varint_bound, vi};
@@ -17,7 +19,7 @@ use vstd::prelude::*;
 
 verus! {
 
-broadcast use axiom_varint_bound, axiom_asm_read_le_end,
+broadcast use axiom_varint_bound, lemma_asm_read_le_end,
     crate::ports::quinn::support_specs::axiom_stream_id_key_model, crate::ports::raftrs::shims::axiom_key_of,
     crate::ports::quinn::support_specs::lemma_insert_existing_dom, crate::ports::quinn::support_specs::lemma_insert_same,
     crate::ports::quinn::support_specs::lemma_remove_absent, vstd::std_specs::hash::group_hash_axioms;
@@ -39,6 +41,7 @@ impl Recv {
     /// pin keeps only `<=` for a FIN and nothing for a reset).
     pub(super) open spec fn wf(&self) -> bool {
         &&& self.end < varint_bound()
+        &&& asm_wf(&self.assembler)
         &&& asm_end(&self.assembler) <= self.end
         &&& self.end <= self.sent_max_stream_data
         &&& match self.state {
@@ -114,6 +117,7 @@ impl Recv {
         requires
             old(self).wf(),
             frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
+            frame.data@.len() <= payload_len < max_payload(), // host contract (the frame is in a datagram's payload)
             received <= max_data,
             old(self).state is Recv, // `StreamsState::received` drops frames for streams no longer receiving
         ensures
@@ -426,6 +430,7 @@ impl<'a> Chunks<'a> {
                 &&& rs.wf() && rs.window_ok(self.streams.stream_receive_window) && !rs.stopped
                 &&& self.read <= asm_read(&rs.assembler)
                 &&& (rs.state is ResetRecvd ==> self.read == 0)
+                &&& asm_ordered(&rs.assembler) == self.ordered
             },
             ChunksState::Reset(_) | ChunksState::Finished => self.streams.wf() && self.read < varint_bound(),
             ChunksState::Finalized => self.streams.wf(),

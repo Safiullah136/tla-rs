@@ -359,4 +359,15 @@ pub assume_specification<T, A: core::alloc::Allocator>[ VecDeque::<T, A>::capaci
 pub assume_specification<T, A: core::alloc::Allocator>[ VecDeque::<T, A>::shrink_to_fit ](d: &mut VecDeque<T, A>)
     ensures final(d)@ == old(d)@;
 
+// `VecDeque::front` and `cmp::max` are specified crate-wide in `ports/openraft/shims/verus_glue.rs` (one
+// specification per std function is allowed): `front` is the first element, `max` the larger argument.
+
+pub assume_specification<T, A: core::alloc::Allocator>[ VecDeque::<T, A>::is_empty ](d: &VecDeque<T, A>) -> (r: bool)
+    ensures r == (d@.len() == 0);
+
+// ---- std's integer helpers (T7): only their panics matter where the core calls them
+
+pub assume_specification[ usize::div_ceil ](x: usize, rhs: usize) -> usize
+    requires rhs > 0;
+
 } // verus!

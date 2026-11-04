@@ -28,6 +28,8 @@ Fidelity is shown by this ledger, by quinn's own tests on a fork, and by benchma
 | QT4 | a method whose body is one std call chain Verus does not model (`BTreeMap::range` with bounds, `first_key_value`, `Default::default` of a derived type, closures) kept verbatim and trusted (`external_body`) for a stated specification | this line (Q2), as kad's T9-call forwards but in place | equal (unchanged code) |
 | QT5 | an `impl Iterator` return type Verus cannot see through (`Dir::iter`: an array's `iter().cloned()`) replaced by the port's own iterator over the same items in the same order, with vstd's iterator specification; every call site is unchanged | this line (Q2) | equal (two items, no allocation either way) |
 | NT6 | `Structural` added to a derive, so that `==` in exec code is structural equality for Verus | this line (Q2) | none (a marker) |
+| QT6 | a `for` loop over a `VecDeque` (by `&`, `&mut` or by value) written as the same traversal: by index (`for i in 0..d.len() { let x = &d[i]; .. }`), or by `pop_front` (`while let Some(x) = d.pop_front() { .. }`, which is what `VecDeque`'s `IntoIter::next` does). Verus has no specification of `VecDeque`'s `IntoIterator` impls. The body is unchanged | this line (Q2, the assembler) | equal (by value: the same calls; by index: an index computation per element instead of the iterator's slice walk, to be confirmed by the Q6 benchmarks) |
+| T9-call | an expression Verus cannot see (a closure over an iterator chain, `mem::take`) moved verbatim into a trusted one-line forward with a stated specification; the call site calls the forward | libp2p-kad | equal (inlined) |
 
 ## 3. What is ported and what is the port's own
 
@@ -157,6 +159,7 @@ are ordered. `read` adds the chunk's length to the bytes read; `insert` raises t
 `ensure_ordering`, `clear` and `defragment` change neither counter. The one property the later step must prove is
 stated as a pending axiom: the bytes read never exceed the end (`axiom_asm_read_le_end`, nothing is delivered twice).
 `Buffer`, `State` and the ordered insertion helper stay outside `verus!` with the bodies.
+*Superseded 2026-11-05 by §4.17:* the bodies are verified and the axiom is a proved lemma.
 
 ### 4.7 Q2, part 5 (2026-11-04): the receive part of a stream
 
@@ -472,6 +475,63 @@ All quinn modules together: 211 verified, 0 errors, no trigger notes. Everything
     specification (`assume_specification`) states its result.
 - **QT4:** `SendStream::priority`, a `&self` query with one std call chain (`get(..).ok_or(..)?`, then
   `as_ref().map(..).unwrap_or_default()`), trusted with no specification.
+
+### 4.17 Q2, part 14 (2026-11-05): the assembler's bodies
+
+All quinn modules together: 259 verified, 0 errors, no trigger notes. This completes Q2: every function of the stream
+core is inside `verus!`, verified or trusted with a stated reason (QT4, T9-call, the shells).
+- **Verified:** `Assembler::ensure_ordering`, `read`, `defragment`, `insert`, `bytes_read`, `clear`; `Buffer::new`,
+  `new_defragmented`, `end`, `try_mark_defragment`; `Chunk::new`; `State::is_ordered`. `Buffer` and `State` are
+  inside `verus!`; the four state functions (`asm_read`, `asm_end`, `asm_ordered`, `asm_empty`) are now defined
+  from the fields.
+- **The invariant (`asm_wf`):**
+  - `buffered` and `allocated` are the sums of the buffers' lengths and allocations. Every buffer lies below `end`
+    (a `VarInt`) and holds no more than its allocation. A buffer that is still a frame's payload, or part of one, has
+    an allocation below 2^16. `allocated` stays below 3 * 2^62.
+  - In unordered mode, the offsets received (`recvd`) lie below `end` and number at least `bytes_read` plus the bytes
+    buffered.
+  - In ordered mode, a read starts at `bytes_read` and ends inside a buffer.
+- **Nothing is delivered twice:** `bytes_read <= end` is now a proved lemma (`lemma_asm_read_le_end`, from `asm_wf`),
+  no longer the pending axiom of §4.6. In unordered mode it rests on a counting argument. `insert` adds to the
+  buffers exactly the gaps of the frame's range in `recvd`, and `recvd` grows by those gaps. A read moves bytes from
+  the buffers to `bytes_read`. The switch to unordered mode (`ensure_ordering`) defragments first, so the buffers it
+  enters into `recvd` are disjoint and above `bytes_read`. Without this, `insert`'s `self.end - self.bytes_read`
+  could underflow.
+- **`defragment` proved:** its output is in offset order, without overlap, at or above `start`. It holds no more
+  bytes than its input, and each output buffer's allocation is its length. The first pass's running offset makes the
+  trimmed buffers disjoint whatever the input order. The second pass merges only contiguous buffers.
+- **No panics:** every counter update in `read`, `insert`, `defragment` and `try_mark_defragment` is in range.
+  `try_mark_defragment`'s `bytes.len() * 6` is reached only for an unmerged buffer (the `||` short-circuits), whose
+  length is below 2^16. `insert` charges each piece of a frame the whole allocation (as the original comment says).
+  It adds at most 2^32 per call, and it defragments once `allocated` passes 5/2 of the unique bytes buffered plus
+  2^15. So `allocated` stays below 3 * 2^62 between calls.
+- **Contract (host, 1a-like):** a frame's data is at most the payload it arrived in, and the payload is below 2^16
+  (`Recv::ingest`, `StreamsState::received`: `frame.data@.len() <= payload_len < max_payload()`). A QUIC packet's
+  payload fits a UDP datagram (RFC 9000 §14, `max_udp_payload_size` at most 65527). `insert`'s `debug_assert!` is the
+  first half.
+- **`RangeSet` (supporting):** `Replace` gains a ghost cursor (`seen`, the end of the last part yielded), and
+  `replace`/`replace_next`/`replace_finish` state what the parts are. From the cursor to a part's start nothing is in
+  the starting set, and a part's values all are. At the end, nothing from the cursor to the range's end is. New:
+  `rs_set`, the values a range set holds as a finite set of integers, for counting.
+- **Receive part:** `Recv::wf` includes `asm_wf`. `Chunks::inv` adds that the assembler's mode is the read's mode
+  (`read` needs `ordered == asm_ordered`; `ensure_ordering` establishes it). `ensure_ordering`'s emptiness clause
+  becomes an implication: entering unordered mode may discard buffers below `bytes_read`.
+- **Transformations:**
+  - QT6 (new category, §2): `ensure_ordering`'s `for chunk in &self.data` and `defragment`'s
+    `for chunk in &mut buffers` by index; `defragment`'s `for chunk in buffers` by `pop_front`.
+  - T9-call: `read`'s `self.data.iter().take_while(|other| **other < front).count()` as `count_before` (trusted: at
+    most the length); `defragment`'s `mem::take(&mut self.data)` as `take_data` (trusted: moves the deque out, leaves
+    an empty one).
+  - QT4: `new` and `reinit` (`Self::default()`, the derived `Default`), and `insert_ordered` (`back().is_none_or(..)`,
+    `front().is_some_and(..)`, `partition_point(..)`). `insert_ordered` is trusted to insert the buffer at some
+    position.
+  - Outside `verus!`, unverified: `Buffer`'s `Ord`, `PartialOrd` and `PartialEq`, used only by the trusted
+    `insert_ordered` and `count_before`.
+- **std (T7):** `VecDeque::is_empty`, `usize::div_ceil` (needs a nonzero divisor). `VecDeque::front` and `cmp::max`
+  use the crate-wide specifications in `ports/openraft/shims/verus_glue.rs` (one per std function).
+- **Not proved (scope):** the order of the buffers (`Buffer::cmp`). It decides *which* bytes an ordered read returns:
+  an ordered read stops at a front buffer that starts past `bytes_read`. It does not decide *how many* bytes are
+  counted, which is what the counters and P3 need. The bytes' contents are outside the specification.
 
 ## 5. Into `verus!` (phase 2): the expected changes
 

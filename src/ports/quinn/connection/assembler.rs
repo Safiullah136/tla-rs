@@ -10,32 +10,379 @@ use crate::ports::quinn::shims::bytes::{Buf, Bytes, BytesMut};
 use crate::ports::quinn::range_set::RangeSet;
 
 use vstd::prelude::*;
+use vstd::set_lib::{lemma_int_range, set_int_range};
+use crate::ports::quinn::range_set::{rs_has, rs_set};
 
 verus! {
 
-// [port, Q2] The assembler's interface, at the level the receive part needs (its counters and its mode): the struct is
-// opaque and every method below is trusted for its specification for now (QT4-pending: its bodies are verified in a
-// later step, see port-audit.md §4.6). `bytes_read <= end`, the absence of duplicate delivery, is the property that
-// step must prove.
+// ---- [port, Q2] the assembler's specification (own)
+//
+// The receive part sees the assembler through four functions of its state and `asm_wf`, its invariant. The
+// invariant's core is that nothing is delivered twice. In unordered mode the bytes read plus the bytes buffered are
+// at most the number of offsets received (`recvd`), all below `end`; in ordered mode a read starts at `bytes_read` and
+// ends within a buffer, below `end`. Either way `bytes_read <= end` (`lemma_asm_read_le_end`).
 
 /// The bytes the application has read (`bytes_read`), one past the largest offset inserted (`end`), and whether reads
 /// are still ordered.
-pub(super) uninterp spec fn asm_read(a: &Assembler) -> u64;
-pub(super) uninterp spec fn asm_end(a: &Assembler) -> u64;
-pub(super) uninterp spec fn asm_ordered(a: &Assembler) -> bool;
-/// Nothing is buffered, so a read returns nothing (`clear`, a reset's state).
-pub(super) uninterp spec fn asm_empty(a: &Assembler) -> bool;
+pub(super) closed spec fn asm_read(a: &Assembler) -> u64 {
+    a.bytes_read
+}
 
-/// [port, Q2, pending] Nothing is delivered twice, so the bytes read never exceed the bytes received.
-pub(super) broadcast proof fn axiom_asm_read_le_end(a: &Assembler)
+pub(super) closed spec fn asm_end(a: &Assembler) -> u64 {
+    a.end
+}
+
+pub(super) closed spec fn asm_ordered(a: &Assembler) -> bool {
+    a.state is Ordered
+}
+
+/// Nothing is buffered, so a read returns nothing (`clear`, a reset's state).
+pub(super) closed spec fn asm_empty(a: &Assembler) -> bool {
+    a.data@.len() == 0
+}
+
+/// The largest payload a frame arrives in (host contract: a decrypted packet's payload fits a UDP datagram).
+pub(crate) open spec fn max_payload() -> nat {
+    0x1_0000
+}
+
+/// What `allocated` stays within between calls. `insert` adds at most 2^32 (a frame's pieces, each charged the
+/// whole payload) and defragments once `allocated` passes 5/2 of the unique bytes buffered (below 2^62) plus 2^15.
+spec fn alloc_bound() -> nat {
+    3 * 0x4000_0000_0000_0000
+}
+
+spec fn blen() -> spec_fn(Buffer) -> nat {
+    |b: Buffer| b.bytes@.len()
+}
+
+spec fn balloc() -> spec_fn(Buffer) -> nat {
+    |b: Buffer| b.allocation_size as nat
+}
+
+spec fn seq_sum(s: Seq<Buffer>, f: spec_fn(Buffer) -> nat) -> nat
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        0
+    } else {
+        seq_sum(s.drop_last(), f) + f(s.last())
+    }
+}
+
+/// One past a buffer's last offset.
+spec fn bend(b: Buffer) -> int {
+    b.offset + b.bytes@.len()
+}
+
+/// A buffer lies below `end`, holds no more than its allocation, and an unmerged one (a frame's payload, or part of
+/// one) has an allocation below `max_payload()`.
+spec fn buf_ok(b: Buffer, end: u64) -> bool {
+    &&& bend(b) <= end
+    &&& b.bytes@.len() <= b.allocation_size
+    &&& !b.defragmented ==> b.allocation_size < max_payload()
+}
+
+/// The buffers in `s` are in offset order without overlap, all at or above `start`.
+spec fn sorted_from(s: Seq<Buffer>, start: u64) -> bool {
+    &&& forall|j: int| 0 <= j < s.len() ==> (#[trigger] s[j]).offset >= start
+    &&& forall|j: int, k: int| 0 <= j < k < s.len() ==> bend(#[trigger] s[j]) <= (#[trigger] s[k]).offset
+}
+
+/// Unordered mode: `recvd` holds the offsets received, all below `end`, and they are at least the bytes read plus
+/// the bytes buffered (a byte is buffered once, and leaves the buffers when it is read).
+spec fn unordered_ok(recvd: RangeSet, read: u64, end: u64, buffered: nat) -> bool {
+    &&& recvd.wf()
+    &&& rs_set(recvd@).subset_of(set_int_range(0, end as int))
+    &&& read + buffered <= rs_set(recvd@).len()
+}
+
+/// The counters and buffers agree, everything lies below `end` (a `VarInt`), and in unordered mode `unordered_ok`.
+spec fn bufs_ok(a: &Assembler) -> bool {
+    &&& a.end < 0x4000_0000_0000_0000
+    &&& a.bytes_read <= a.end
+    &&& a.buffered == seq_sum(a.data@, blen())
+    &&& a.allocated == seq_sum(a.data@, balloc())
+    &&& forall|j: int| 0 <= j < a.data@.len() ==> buf_ok(#[trigger] a.data@[j], a.end)
+    &&& a.state matches State::Unordered { recvd } ==> unordered_ok(recvd, a.bytes_read, a.end, seq_sum(a.data@, blen()))
+}
+
+pub(super) closed spec fn asm_wf(a: &Assembler) -> bool {
+    &&& bufs_ok(a)
+    &&& a.allocated <= alloc_bound()
+}
+
+/// Nothing is delivered twice, so the bytes read never exceed the bytes received.
+pub(super) broadcast proof fn lemma_asm_read_le_end(a: &Assembler)
+    requires asm_wf(a),
     ensures #[trigger] asm_read(a) <= asm_end(a),
 {
-    admit();
+}
+
+// ---- [port, Q2] lemmas (own)
+
+/// What `defragment`'s first pass leaves of `b0`: at or past `start`, no longer than `b0`, and a merged buffer's
+/// allocation is its length.
+spec fn trimmed(b: Buffer, b0: Buffer, start: u64, end: u64) -> bool {
+    &&& b.offset >= start
+    &&& buf_ok(b, end)
+    &&& b.bytes@.len() <= b0.bytes@.len()
+    &&& b.defragmented ==> b.allocation_size == b.bytes@.len()
+}
+
+/// What `defragment` outputs: merged buffers at or past `start`.
+spec fn merged(b: Buffer, start: u64, end: u64) -> bool {
+    &&& b.offset >= start
+    &&& buf_ok(b, end)
+    &&& b.defragmented && b.allocation_size == b.bytes@.len()
+}
+
+/// The offset of the next unprocessed buffer (`end` past the last).
+spec fn next_offset(s: Seq<Buffer>, i: int, end: u64) -> int {
+    if i < s.len() { s[i].offset as int } else { end as int }
+}
+
+proof fn lemma_next_offset(s: Seq<Buffer>, i: int, end: u64)
+    requires
+        0 <= i < s.len(),
+        forall|j: int| 0 <= j < s.len() ==> bend(#[trigger] s[j]) <= end,
+        forall|j: int, k: int| 0 <= j < k < s.len() ==> bend(#[trigger] s[j]) <= (#[trigger] s[k]).offset,
+    ensures next_offset(s, i, end) <= bend(s[i]) <= next_offset(s, i + 1, end),
+{
+    if i + 1 < s.len() { assert(bend(s[i]) <= s[i + 1].offset); }
+}
+
+proof fn lemma_push_merged(s0: Seq<Buffer>, x: Buffer, start: u64, end: u64)
+    requires
+        forall|j: int| 0 <= j < s0.len() ==> merged(#[trigger] s0[j], start, end),
+        sorted_from(s0, start),
+        merged(x, start, end),
+        s0.len() > 0 ==> bend(s0.last()) <= x.offset,
+    ensures
+        forall|j: int| 0 <= j < s0.push(x).len() ==> merged(#[trigger] s0.push(x)[j], start, end),
+        sorted_from(s0.push(x), start),
+{
+    let s1 = s0.push(x);
+    assert forall|j: int| 0 <= j < s1.len() implies merged(#[trigger] s1[j], start, end) by {
+        if j < s0.len() { assert(s1[j] == s0[j]); }
+    }
+    assert forall|j: int, k: int| 0 <= j < k < s1.len() implies bend(#[trigger] s1[j]) <= (#[trigger] s1[k]).offset by {
+        assert(s1[j] == s0[j]);
+        if k < s0.len() {
+            assert(s1[k] == s0[k]);
+        } else if j < s0.len() - 1 {
+            assert(bend(s0[j]) <= s0[s0.len() - 1].offset);
+            assert(merged(s0[s0.len() - 1], start, end));
+        }
+    }
+}
+
+proof fn lemma_sum_push(s: Seq<Buffer>, b: Buffer, f: spec_fn(Buffer) -> nat)
+    ensures seq_sum(s.push(b), f) == seq_sum(s, f) + f(b),
+{
+    assert(s.push(b).drop_last() =~= s);
+}
+
+proof fn lemma_sum_insert(s: Seq<Buffer>, i: int, b: Buffer, f: spec_fn(Buffer) -> nat)
+    requires 0 <= i <= s.len(),
+    ensures seq_sum(s.insert(i, b), f) == seq_sum(s, f) + f(b),
+    decreases s.len(),
+{
+    if i == s.len() {
+        assert(s.insert(i, b) =~= s.push(b));
+        lemma_sum_push(s, b, f);
+    } else {
+        let s1 = s.drop_last();
+        lemma_sum_insert(s1, i, b, f);
+        assert(s.insert(i, b) =~= s1.insert(i, b).push(s.last()));
+        lemma_sum_push(s1.insert(i, b), s.last(), f);
+    }
+}
+
+proof fn lemma_sum_first(s: Seq<Buffer>, f: spec_fn(Buffer) -> nat)
+    ensures s.len() > 0 ==> seq_sum(s, f) == f(s[0]) + seq_sum(s.subrange(1, s.len() as int), f),
+{
+    if s.len() > 0 {
+        assert(s =~= s.subrange(1, s.len() as int).insert(0, s[0]));
+        lemma_sum_insert(s.subrange(1, s.len() as int), 0, s[0], f);
+    }
+}
+
+proof fn lemma_sum_prefix(s: Seq<Buffer>, i: int, f: spec_fn(Buffer) -> nat)
+    requires 0 <= i < s.len(),
+    ensures seq_sum(s.subrange(0, i + 1), f) == seq_sum(s.subrange(0, i), f) + f(s[i]),
+{
+    assert(s.subrange(0, i + 1).drop_last() =~= s.subrange(0, i));
+}
+
+proof fn lemma_sum_le(s: Seq<Buffer>)
+    requires forall|j: int| 0 <= j < s.len() ==> (#[trigger] s[j]).bytes@.len() <= s[j].allocation_size,
+    ensures seq_sum(s, blen()) <= seq_sum(s, balloc()),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        assert(s.last() == s[s.len() - 1]);
+        lemma_sum_le(s.drop_last());
+    }
+}
+
+proof fn lemma_sum_merged(s: Seq<Buffer>)
+    requires forall|j: int| 0 <= j < s.len() ==> (#[trigger] s[j]).bytes@.len() == s[j].allocation_size,
+    ensures seq_sum(s, blen()) == seq_sum(s, balloc()),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        assert(s.last() == s[s.len() - 1]);
+        lemma_sum_merged(s.drop_last());
+    }
+}
+
+proof fn lemma_sum_pointwise(s: Seq<Buffer>, t: Seq<Buffer>)
+    requires s.len() == t.len(), forall|j: int| 0 <= j < s.len() ==> (#[trigger] s[j]).bytes@.len() <= t[j].bytes@.len(),
+    ensures seq_sum(s, blen()) <= seq_sum(t, blen()),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        assert(s.last() == s[s.len() - 1] && t.last() == t[t.len() - 1]);
+        lemma_sum_pointwise(s.drop_last(), t.drop_last());
+    }
+}
+
+/// `d1` is `d0` with `b` inserted: the sums grow by `b`'s, and every buffer is still below `end`.
+proof fn lemma_inserted(d0: Seq<Buffer>, d1: Seq<Buffer>, b: Buffer, end: u64)
+    requires
+        exists|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b),
+        buf_ok(b, end), forall|j: int| 0 <= j < d0.len() ==> buf_ok(#[trigger] d0[j], end),
+    ensures
+        forall|j: int| 0 <= j < d1.len() ==> buf_ok(#[trigger] d1[j], end),
+        seq_sum(d1, blen()) == seq_sum(d0, blen()) + b.bytes@.len(),
+        seq_sum(d1, balloc()) == seq_sum(d0, balloc()) + b.allocation_size,
+{
+    let i = choose|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b);
+    lemma_sum_insert(d0, i, b, blen());
+    lemma_sum_insert(d0, i, b, balloc());
+    assert forall|j: int| 0 <= j < d1.len() implies buf_ok(#[trigger] d1[j], end) by {
+        if j < i { assert(d1[j] == d0[j]); } else if j > i { assert(d1[j] == d0[j - 1]); }
+    }
+}
+
+proof fn lemma_mul_step(x: int, dx: int, a: int)
+    requires x >= 0, dx >= 1, a >= 0,
+    ensures x * a + a <= (x + dx) * a,
+{
+    assert(x * a + a <= (x + dx) * a) by (nonlinear_arith) requires x >= 0, dx >= 1, a >= 0;
+}
+
+proof fn lemma_mul_mono(x: int, y: int, a: int)
+    requires 0 <= x <= y, a >= 0,
+    ensures x * a <= y * a,
+{
+    assert(x * a <= y * a) by (nonlinear_arith) requires 0 <= x <= y, a >= 0;
+}
+
+proof fn lemma_mul_bound(x: int, a: int)
+    requires 0 <= x <= max_payload(), 0 <= a < max_payload(),
+    ensures x * a <= 0x1_0000_0000,
+{
+    assert(x * a <= 0x1_0000 * 0x1_0000) by (nonlinear_arith) requires 0 <= x <= 0x1_0000, 0 <= a < 0x1_0000;
+}
+
+/// `rs_set` after an insert of `s..e` into `r1` (`RangeSet::insert`'s postcondition).
+proof fn lemma_rs_set_insert(r1: RangeSet, r2: RangeSet, s: u64, e: u64)
+    requires forall|y: u64| #[trigger] r2.has(y) == (r1.has(y) || (s <= y && y < e)),
+    ensures rs_set(r2@) =~= rs_set(r1@).union(set_int_range(s as int, e as int)),
+{
+    assert forall|y: int| rs_set(r2@).contains(y) == #[trigger] rs_set(r1@).union(set_int_range(s as int, e as int)).contains(y) by {
+        if 0 <= y <= u64::MAX {
+            assert(r2.has(y as u64) == (r1.has(y as u64) || (s <= y as u64 && (y as u64) < e)));
+            if r2.has(y as u64) { let k = choose|k: u64| #[trigger] r2@.contains_key(k) && k <= y as u64 && (y as u64) < r2@[k]; }
+            if r1.has(y as u64) { let k = choose|k: u64| #[trigger] r1@.contains_key(k) && k <= y as u64 && (y as u64) < r1@[k]; }
+            if rs_set(r2@).contains(y) { let k = choose|k: u64| #[trigger] r2@.contains_key(k) && k <= y && y < r2@[k]; }
+            if rs_set(r1@).contains(y) { let k = choose|k: u64| #[trigger] r1@.contains_key(k) && k <= y && y < r1@[k]; }
+        }
+    }
+}
+
+/// `rs_set` after `replace_finish` (the starting set `m0` with `s..e`).
+proof fn lemma_rs_set_replaced(r2: RangeSet, m0: Map<u64, u64>, s: u64, e: u64)
+    requires forall|y: u64| #[trigger] r2.has(y) == (rs_has(m0, y) || (s <= y && y < e)),
+    ensures rs_set(r2@) =~= rs_set(m0).union(set_int_range(s as int, e as int)),
+{
+    assert forall|y: int| rs_set(r2@).contains(y) == #[trigger] rs_set(m0).union(set_int_range(s as int, e as int)).contains(y) by {
+        if 0 <= y <= u64::MAX {
+            assert(r2.has(y as u64) == (rs_has(m0, y as u64) || (s <= y as u64 && (y as u64) < e)));
+            if r2.has(y as u64) { let k = choose|k: u64| #[trigger] r2@.contains_key(k) && k <= y as u64 && (y as u64) < r2@[k]; }
+            if rs_has(m0, y as u64) { let k = choose|k: u64| #[trigger] m0.contains_key(k) && k <= y as u64 && (y as u64) < m0[k]; }
+            if rs_set(r2@).contains(y) { let k = choose|k: u64| #[trigger] r2@.contains_key(k) && k <= y && y < r2@[k]; }
+            if rs_set(m0).contains(y) { let k = choose|k: u64| #[trigger] m0.contains_key(k) && k <= y && y < m0[k]; }
+        }
+    }
+}
+
+/// Adding `a..b` past everything in `u` (which lies below `lo <= a`) adds `b - a` values, all below `b`.
+proof fn lemma_union_disjoint_range(u: Set<int>, lo: int, a: int, b: int)
+    requires u.subset_of(set_int_range(0, lo)), 0 <= lo <= a <= b,
+    ensures
+        u.union(set_int_range(a, b)).len() == u.len() + (b - a),
+        u.union(set_int_range(a, b)).subset_of(set_int_range(0, b)),
+{
+    lemma_int_range(a, b);
+    vstd::set_lib::lemma_set_disjoint_lens(u, set_int_range(a, b));
+}
+
+/// `|u ∪ r| = |u| + |r \ u|`.
+proof fn lemma_union_len(u: Set<int>, r: Set<int>)
+    ensures u.union(r).len() == u.len() + r.difference(u).len(),
+{
+    assert(u.union(r) =~= u.union(r.difference(u)));
+    vstd::set_lib::lemma_set_disjoint_lens(u, r.difference(u));
+}
+
+/// A set below `e` has at most `e` values.
+proof fn lemma_subset_len(u: Set<int>, e: int)
+    requires u.subset_of(set_int_range(0, e)), e >= 0,
+    ensures u.len() <= e,
+{
+    lemma_int_range(0, e);
+    vstd::set_lib::lemma_len_subset(u, set_int_range(0, e));
+}
+
+proof fn lemma_range_subset(u: Set<int>, e1: int, e2: int)
+    requires u.subset_of(set_int_range(0, e1)), e1 <= e2,
+    ensures u.subset_of(set_int_range(0, e2)),
+{
+}
+
+/// The gap count grows by `c - b` over `b..c` when nothing there is in the set.
+proof fn lemma_gap_free(u: Set<int>, a: int, b: int, c: int, m0: Map<u64, u64>)
+    requires u == rs_set(m0), 0 <= a <= b <= c <= u64::MAX, forall|y: u64| b <= y && y < c ==> !#[trigger] rs_has(m0, y),
+    ensures set_int_range(a, c).difference(u).len() == set_int_range(a, b).difference(u).len() + (c - b),
+{
+    assert forall|y: int| b <= y < c implies !u.contains(y) by {
+        if u.contains(y) {
+            let k = choose|k: u64| #[trigger] m0.contains_key(k) && k <= y && y < m0[k];
+            assert(rs_has(m0, y as u64));
+        }
+    }
+    assert(set_int_range(a, c).difference(u) =~= set_int_range(a, b).difference(u).union(set_int_range(b, c)));
+    lemma_int_range(b, c);
+    vstd::set_lib::lemma_set_disjoint_lens(set_int_range(a, b).difference(u), set_int_range(b, c));
+}
+
+/// The gap count stays over `b..c` when everything there is in the set.
+proof fn lemma_gap_full(u: Set<int>, a: int, b: int, c: int, m0: Map<u64, u64>)
+    requires u == rs_set(m0), 0 <= a <= b <= c <= u64::MAX, forall|y: u64| b <= y && y < c ==> #[trigger] rs_has(m0, y),
+    ensures set_int_range(a, c).difference(u) == set_int_range(a, b).difference(u),
+{
+    assert forall|y: int| b <= y < c implies u.contains(y) by {
+        assert(rs_has(m0, y as u64));
+        let k = choose|k: u64| #[trigger] m0.contains_key(k) && k <= y as u64 && (y as u64) < m0[k];
+    }
+    assert(set_int_range(a, c).difference(u) =~= set_int_range(a, b).difference(u));
 }
 
 /// Helper to assemble unordered stream frames into an ordered stream
 #[derive(Debug, Default)]
-#[verifier::external_body]
 pub(super) struct Assembler {
     state: State,
     /// Buffered chunks, in `Buffer::cmp` order
@@ -52,17 +399,19 @@ pub(super) struct Assembler {
 }
 
 impl Assembler {
+    // [port, QT4] `Self::default()` (the derived `Default`): trusted for this specification
     #[verifier::external_body]
     pub(super) fn new() -> (r: Self)
-        ensures asm_read(&r) == 0, asm_end(&r) == 0, asm_ordered(&r), asm_empty(&r),
+        ensures asm_read(&r) == 0, asm_end(&r) == 0, asm_ordered(&r), asm_empty(&r), asm_wf(&r),
     {
         Self::default()
     }
 
     /// Reset to the initial state
+    // [port, QT4] `mem::take` and `Self::default()` (the derived `Default`): trusted for this specification
     #[verifier::external_body]
     pub(super) fn reinit(&mut self)
-        ensures asm_read(self) == 0, asm_end(self) == 0, asm_ordered(self), asm_empty(self),
+        ensures asm_read(self) == 0, asm_end(self) == 0, asm_ordered(self), asm_empty(self), asm_wf(self),
     {
         let old_data = mem::take(&mut self.data);
         *self = Self::default();
@@ -70,12 +419,13 @@ impl Assembler {
         self.data.clear();
     }
 
-    #[verifier::external_body]
     pub(super) fn ensure_ordering(&mut self, ordered: bool) -> (r: Result<(), IllegalOrderedRead>)
+        requires asm_wf(old(self)),
         ensures
+            asm_wf(self),
             asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
             r is Err <==> ordered && !asm_ordered(old(self)),
-            asm_ordered(self) == (asm_ordered(old(self)) && ordered), asm_empty(self) == asm_empty(old(self)),
+            asm_ordered(self) == (asm_ordered(old(self)) && ordered), asm_empty(old(self)) ==> asm_empty(self),
     {
         if ordered && !self.state.is_ordered() {
             return Err(IllegalOrderedRead);
@@ -84,10 +434,52 @@ impl Assembler {
             if !self.data.is_empty() {
                 self.defragment(self.bytes_read);
             }
+            let ghost br = self.bytes_read;
+            let ghost d = self.data@;
+            proof { lemma_int_range(0, br as int); }
             let mut recvd = RangeSet::new();
+            let ghost r_empty = recvd;
             recvd.insert(0..self.bytes_read);
-            for chunk in &self.data {
+            proof {
+                lemma_rs_set_insert(r_empty, recvd, 0, br);
+                assert(rs_set(Map::<u64, u64>::empty()) =~= Set::<int>::empty());
+                assert(rs_set(recvd@) =~= set_int_range(0, br as int));
+                assert(seq_sum(d.subrange(0, 0), blen()) == 0);
+                assert(set_int_range(0, br as int).difference(Set::<int>::empty()) =~= set_int_range(0, br as int));
+                assert(d.subrange(0, 0) =~= Seq::<Buffer>::empty());
+            }
+            // [port, QT6] `for chunk in &self.data { .. }` -> the same traversal by index
+            for i in 0..self.data.len()
+                invariant
+                    asm_wf(self), self.data@ == d, self.bytes_read == br, self.state is Ordered,
+                    sorted_from(d, br), br <= self.end,
+                    recvd.wf(),
+                    // every offset in `recvd` lies below the next buffer, which no earlier one reaches
+                    rs_set(recvd@).subset_of(set_int_range(0, if i == 0 { br as int } else { bend(d[i - 1]) })),
+                    i > 0 ==> bend(d[i - 1]) >= br,
+                    rs_set(recvd@).len() == br + seq_sum(d.subrange(0, i as int), blen()),
+            {
+                let ghost m = recvd@;
+                let ghost r_before = recvd;
+                let ghost lo = if i == 0 { br as int } else { bend(d[i - 1]) };
+                let chunk = &self.data[i];
+                proof {
+                    assert(buf_ok(d[i as int], self.end));
+                    if i > 0 { assert(bend(d[i - 1]) <= d[i as int].offset); }
+                    assert(d[i as int].offset >= br);
+                }
                 recvd.insert(chunk.offset..chunk.end());
+                proof {
+                    lemma_rs_set_insert(r_before, recvd, chunk.offset, bend(*chunk) as u64);
+                    lemma_union_disjoint_range(rs_set(m), lo, chunk.offset as int, bend(*chunk));
+                    lemma_sum_prefix(d, i as int, blen());
+                }
+            }
+            proof {
+                assert(d.subrange(0, d.len() as int) =~= d);
+                let e = if d.len() == 0 { br as int } else { bend(d[d.len() - 1]) };
+                assert(e <= self.end) by { if d.len() > 0 { assert(buf_ok(d[d.len() - 1], self.end)); } }
+                lemma_range_subset(rs_set(recvd@), e, self.end as int);
             }
             self.state = State::Unordered { recvd };
         }
@@ -95,9 +487,10 @@ impl Assembler {
     }
 
     /// Get the the next chunk
-    #[verifier::external_body]
     pub(super) fn read(&mut self, max_length: usize, ordered: bool) -> (r: Option<Chunk>)
+        requires asm_wf(old(self)), ordered == asm_ordered(old(self)),
         ensures
+            asm_wf(self),
             asm_end(self) == asm_end(old(self)), asm_ordered(self) == asm_ordered(old(self)),
             match r {
                 Some(c) => c.bytes@.len() <= max_length && asm_read(self) == asm_read(old(self)) + c.bytes@.len(),
@@ -105,11 +498,20 @@ impl Assembler {
             },
             asm_empty(old(self)) ==> r is None && asm_empty(self),
     {
-        while ordered && self.data.front()?.end() <= self.bytes_read {
+        while ordered && self.data.front()?.end() <= self.bytes_read
+            invariant
+                asm_wf(self), ordered == asm_ordered(self),
+                self.bytes_read == old(self).bytes_read, self.end == old(self).end, self.state == old(self).state,
+                asm_empty(old(self)) ==> asm_empty(self),
+            decreases self.data@.len(),
+        {
             // Next buffer ends before the current read index
+            let ghost d0 = self.data@;
+            proof { lemma_sum_first(d0, blen()); lemma_sum_first(d0, balloc()); }
             let front = self.data.pop_front().unwrap();
             self.buffered -= front.bytes.len();
             self.allocated -= front.allocation_size;
+            proof { assert(self.data@ =~= d0.subrange(1, d0.len() as int)); }
         }
 
         if ordered && self.data.front()?.offset > self.bytes_read {
@@ -117,7 +519,21 @@ impl Assembler {
             return None;
         }
 
+        let ghost d0 = self.data@;
+        proof {
+            lemma_sum_first(d0, blen());
+            lemma_sum_first(d0, balloc());
+            if d0.len() > 0 { assert(buf_ok(d0[0], self.end)); }
+        }
         let mut front = self.data.pop_front()?;
+        let ghost d1 = self.data@;
+        let ghost f0 = front;
+        proof {
+            assert(d1 =~= d0.subrange(1, d0.len() as int));
+            assert forall|j: int| 0 <= j < d1.len() implies buf_ok(#[trigger] d1[j], self.end) by {
+                assert(d1[j] == d0[j + 1]);
+            }
+        }
         // [port, T3, let chain] `if c && let p = e { .. }` -> `if c { if let p = e { .. } }` (no else)
         if ordered {
             if let Some(skip) = self.bytes_read.checked_sub(front.offset) {
@@ -127,13 +543,30 @@ impl Assembler {
                 self.buffered -= skip as usize;
             }
         }
+        proof {
+            // the front starts at the read index in ordered mode
+            assert(ordered ==> front.offset == self.bytes_read && bend(front) == bend(f0));
+            assert(buf_ok(front, self.end));
+            assert(self.buffered == seq_sum(d1, blen()) + front.bytes@.len());
+            assert(self.allocated == seq_sum(d1, balloc()) + front.allocation_size);
+        }
 
         let chunk = if max_length < front.bytes.len() {
             // Take a prefix of the front buffer and reinsert the remainder
             let chunk = Chunk::new(front.offset, front.bytes.split_to(max_length));
             front.offset += max_length as u64;
-            let idx = self.data.iter().take_while(|other| **other < front).count();
+            // [port, T9-call] `self.data.iter().take_while(|other| **other < front).count()`: a forward (below)
+            let idx = count_before(&self.data, &front);
+            proof {
+                lemma_sum_insert(d1, idx as int, front, blen());
+                lemma_sum_insert(d1, idx as int, front, balloc());
+            }
             self.data.insert(idx, front);
+            proof {
+                assert forall|j: int| 0 <= j < self.data@.len() implies buf_ok(#[trigger] self.data@[j], self.end) by {
+                    if j < idx { assert(self.data@[j] == d1[j]); } else if j > idx { assert(self.data@[j] == d1[j - 1]); }
+                }
+            }
             chunk
         } else {
             // Take the entirety of the front buffer
@@ -141,6 +574,11 @@ impl Assembler {
             Chunk::new(front.offset, front.bytes)
         };
 
+        proof {
+            if let State::Unordered { recvd } = &self.state {
+                lemma_subset_len(rs_set(recvd@), self.end as int);
+            }
+        }
         self.bytes_read += chunk.bytes.len() as u64;
         self.buffered -= chunk.bytes.len();
         Some(chunk)
@@ -151,15 +589,49 @@ impl Assembler {
     /// This makes sure we're not unnecessarily holding on to many larger allocations.
     /// We merge contiguous chunks in the process of doing so. Bytes before `start`
     /// are treated as already delivered and discarded.
-    #[verifier::external_body]
-    fn defragment(&mut self, start: u64) {
+    fn defragment(&mut self, start: u64)
+        requires
+            old(self).end < 0x4000_0000_0000_0000, start <= old(self).end,
+            old(self).buffered == seq_sum(old(self).data@, blen()),
+            old(self).allocated == seq_sum(old(self).data@, balloc()),
+            forall|j: int| 0 <= j < old(self).data@.len() ==> buf_ok(#[trigger] old(self).data@[j], old(self).end),
+        ensures
+            self.state == old(self).state, self.bytes_read == old(self).bytes_read, self.end == old(self).end,
+            self.buffered == seq_sum(self.data@, blen()), self.allocated == seq_sum(self.data@, balloc()),
+            self.allocated == self.buffered, self.buffered + start <= self.end,
+            forall|j: int| 0 <= j < self.data@.len() ==> buf_ok(#[trigger] self.data@[j], self.end),
+            sorted_from(self.data@, start),
+            seq_sum(self.data@, blen()) <= seq_sum(old(self).data@, blen()),
+    {
+        let ghost end = self.end;
         // Chunks smaller than min_chunk_size are merged regardless of fragmentation
         let min_chunk_size = max(self.buffered.div_ceil(MAX_CHUNKS), MIN_RETAINED_CHUNK_SIZE);
-        let mut buffers = mem::take(&mut self.data);
+        // [port, T9-call] `mem::take(&mut self.data)`: a forward (below)
+        let mut buffers = take_data(&mut self.data);
+        let ghost b0 = buffers@;
         self.buffered = 0;
         let mut fragmented_buffered = 0;
         let mut offset = start;
-        for chunk in &mut buffers {
+        proof { assert(b0.subrange(0, 0) =~= Seq::<Buffer>::empty()); }
+        // [port, QT6] `for chunk in &mut buffers { .. }` -> the same traversal by index
+        for i in it: 0..buffers.len()
+            invariant
+                it.seq().len() == b0.len(),
+                self.state == old(self).state, self.bytes_read == old(self).bytes_read, self.end == end,
+                self.data@.len() == 0, end < 0x4000_0000_0000_0000,
+                buffers@.len() == b0.len(), start <= offset <= end,
+                forall|j: int| i <= j < b0.len() ==> #[trigger] buffers@[j] == b0[j],
+                forall|j: int| 0 <= j < b0.len() ==> buf_ok(#[trigger] b0[j], end),
+                // the buffers before `i` are trimmed: past `start`, in order, below `offset`
+                forall|j: int| 0 <= j < i ==> trimmed(#[trigger] buffers@[j], b0[j], start, end),
+                forall|j: int, k: int| 0 <= j < k < i ==> bend(#[trigger] buffers@[j]) <= (#[trigger] buffers@[k]).offset,
+                forall|j: int| 0 <= j < i ==> bend(#[trigger] buffers@[j]) <= offset,
+                self.buffered == seq_sum(buffers@.subrange(0, i as int), blen()),
+                self.buffered + start <= offset,
+                fragmented_buffered <= self.buffered,
+        {
+            let ghost bi = buffers@;
+            let chunk = &mut buffers[i];
             chunk.try_mark_defragment(offset);
             let size = chunk.bytes.len();
             offset = chunk.offset + size as u64;
@@ -167,12 +639,65 @@ impl Assembler {
             if !chunk.defragmented || size < min_chunk_size {
                 fragmented_buffered += size;
             }
+            proof {
+                assert(buffers@ =~= bi.update(i as int, buffers@[i as int]));
+                assert(buffers@.subrange(0, i as int) =~= bi.subrange(0, i as int));
+                lemma_sum_prefix(buffers@, i as int, blen());
+            }
+        }
+        let ghost b1 = buffers@;
+        proof {
+            assert(b1.subrange(0, b1.len() as int) =~= b1);
+            assert(Seq::<Buffer>::empty().len() == 0);
+            assert(self.data@ =~= Seq::<Buffer>::empty());
         }
         self.allocated = self.buffered;
         self.data.reserve(buffers.len());
         let mut buffer = BytesMut::with_capacity(fragmented_buffered);
         let mut offset = 0;
-        for chunk in buffers {
+        let ghost mut gi: int = 0;
+        // [port, QT6] `for chunk in buffers { .. }` -> the same traversal by `pop_front` (what `VecDeque`'s
+        // `IntoIter::next` is)
+        while let Some(chunk) = buffers.pop_front()
+            invariant
+                self.state == old(self).state, self.bytes_read == old(self).bytes_read, self.end == end,
+                end < 0x4000_0000_0000_0000, start <= end,
+                0 <= gi <= b1.len(), buffers@ == b1.subrange(gi, b1.len() as int),
+                forall|j: int| 0 <= j < b1.len() ==> trimmed(#[trigger] b1[j], b0[j], start, end),
+                forall|j: int, k: int| 0 <= j < k < b1.len() ==> bend(#[trigger] b1[j]) <= (#[trigger] b1[k]).offset,
+                self.buffered == seq_sum(b1, blen()), self.allocated == self.buffered,
+                // the output so far: merged, in order past `start`, below what is pending in `buffer`
+                forall|j: int| 0 <= j < self.data@.len() ==> merged(#[trigger] self.data@[j], start, end),
+                sorted_from(self.data@, start),
+                seq_sum(self.data@, blen()) + buffer@.len() == seq_sum(b1.subrange(0, gi), blen()),
+                buffer@.len() > 0 ==> start <= offset as int && offset as int + buffer@.len() <= next_offset(b1, gi, end)
+                    && (self.data@.len() > 0 ==> bend(self.data@.last()) <= offset as int),
+                buffer@.len() == 0 ==> (self.data@.len() > 0 ==> bend(self.data@.last()) <= next_offset(b1, gi, end)),
+            ensures
+                self.state == old(self).state, self.bytes_read == old(self).bytes_read, self.end == end,
+                end < 0x4000_0000_0000_0000, start <= end,
+                0 <= gi <= b1.len(), buffers@ == b1.subrange(gi, b1.len() as int),
+                forall|j: int| 0 <= j < b1.len() ==> trimmed(#[trigger] b1[j], b0[j], start, end),
+                forall|j: int, k: int| 0 <= j < k < b1.len() ==> bend(#[trigger] b1[j]) <= (#[trigger] b1[k]).offset,
+                self.buffered == seq_sum(b1, blen()), self.allocated == self.buffered,
+                // the output so far: merged, in order past `start`, below what is pending in `buffer`
+                forall|j: int| 0 <= j < self.data@.len() ==> merged(#[trigger] self.data@[j], start, end),
+                sorted_from(self.data@, start),
+                seq_sum(self.data@, blen()) + buffer@.len() == seq_sum(b1.subrange(0, gi), blen()),
+                buffer@.len() > 0 ==> start <= offset as int && offset as int + buffer@.len() <= next_offset(b1, gi, end)
+                    && (self.data@.len() > 0 ==> bend(self.data@.last()) <= offset as int),
+                buffer@.len() == 0 ==> (self.data@.len() > 0 ==> bend(self.data@.last()) <= next_offset(b1, gi, end)),
+                buffers@.len() == 0, gi == b1.len(),
+            decreases buffers@.len(),
+        {
+            let ghost out0 = self.data@;
+            proof {
+                assert(chunk == b1[gi]);
+                lemma_sum_prefix(b1, gi, blen());
+                lemma_next_offset(b1, gi, end);
+                gi = gi + 1;
+                assert(buffers@ =~= b1.subrange(gi, b1.len() as int));
+            }
             // bytes might be empty after try_mark_defragment
             if chunk.bytes.is_empty() {
                 continue;
@@ -182,9 +707,12 @@ impl Assembler {
                 if !buffer.is_empty() {
                     self.data
                         .push_back(Buffer::new_defragmented(offset, buffer.split().freeze()));
+                    proof { lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen()); }
                 }
+                let ghost out1 = self.data@;
                 offset = chunk.end();
                 self.data.push_back(chunk);
+                proof { lemma_push_merged(out1, self.data@.last(), start, end); lemma_sum_push(out1, self.data@.last(), blen()); }
                 continue;
             }
             // Overlap is resolved by try_mark_defragment
@@ -192,28 +720,40 @@ impl Assembler {
                 if !buffer.is_empty() {
                     self.data
                         .push_back(Buffer::new_defragmented(offset, buffer.split().freeze()));
+                    proof { lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen()); }
                 }
                 offset = chunk.offset;
             }
             buffer.extend_from_slice(&chunk.bytes);
         }
         if !buffer.is_empty() {
+            let ghost out0 = self.data@;
             self.data
                 .push_back(Buffer::new_defragmented(offset, buffer.split().freeze()));
+            proof { lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen()); }
+        }
+        proof {
+            assert(b1.subrange(0, b1.len() as int) =~= b1);
+            lemma_sum_merged(self.data@);
+            lemma_sum_pointwise(b1, b0);
         }
     }
 
     // Note: If a packet contains many frames from the same stream, the estimated over-allocation
     // will be much higher because we are counting the same allocation multiple times.
-    #[verifier::external_body]
     pub(super) fn insert(
         &mut self,
         mut offset: u64,
         mut bytes: Bytes,
         allocation_size: usize,
     ) -> (r: Result<(), TooManyChunks>)
-        requires offset + bytes@.len() <= u64::MAX,
+        requires
+            asm_wf(old(self)),
+            offset + bytes@.len() < 0x4000_0000_0000_0000,
+            // host contract: the payload a frame arrived in, which holds it, fits a datagram
+            bytes@.len() <= allocation_size < max_payload(),
         ensures
+            asm_wf(self),
             asm_read(self) == asm_read(old(self)), asm_ordered(self) == asm_ordered(old(self)),
             asm_end(self) == (if asm_end(old(self)) >= offset + bytes@.len() { asm_end(old(self)) } else {
                 (offset + bytes@.len()) as u64 }),
@@ -224,14 +764,70 @@ impl Assembler {
             allocation_size,
             bytes.len()
         );
+        let ghost r0 = offset..(offset + bytes@.len()) as u64;
+        let ghost a0 = self.allocated;
+        let ghost data0 = self.data@;
+        proof { lemma_sum_le(self.data@); }
         self.end = self.end.max(offset + bytes.len() as u64);
+        proof {
+            assert forall|j: int| 0 <= j < self.data@.len() implies buf_ok(#[trigger] self.data@[j], self.end) by {
+                assert(buf_ok(self.data@[j], old(self).end));
+            }
+        }
+        // the bytes the buffers hold beyond `data0`, and what they may add to `allocated` (the pieces so far)
+        let ghost mut added: nat = 0;
         if let State::Unordered { recvd } = &mut self.state {
+            let ghost m0 = recvd@;
+            let ghost u0 = rs_set(m0);
             // Discard duplicate data
             // [port, QT3] `for d in recvd.replace(r) { .. }` -> the iterator's `next` and `Drop` called explicitly:
             // `replace_next` until `None`, then `replace_finish` (where the `for` loop dropped the iterator)
             let mut replace = recvd.replace(offset..offset + bytes.len() as u64);
-            while let Some(duplicate) = recvd.replace_next(&mut replace) {
+            proof {
+                assert(set_int_range(r0.start as int, r0.start as int).difference(u0) =~= Set::<int>::empty());
+                lemma_sum_le(self.data@);
+            }
+            while let Some(duplicate) = recvd.replace_next(&mut replace)
+                invariant
+                    replace.ok(recvd@), replace.seen_ok(recvd@), replace.m0@ == m0, replace.r0@ == r0,
+                    u0 == rs_set(m0), r0.end - r0.start <= allocation_size,
+                    replace.seen@ == offset, offset + bytes@.len() == r0.end, r0.start <= offset,
+                    r0.end <= self.end, self.end < 0x4000_0000_0000_0000,
+                    bytes@.len() <= allocation_size < max_payload(),
+                    self.buffered == seq_sum(self.data@, blen()), self.allocated == seq_sum(self.data@, balloc()),
+                    self.buffered <= self.allocated,
+                    forall|j: int| 0 <= j < self.data@.len() ==> buf_ok(#[trigger] self.data@[j], self.end),
+                    seq_sum(self.data@, blen()) == seq_sum(data0, blen()) + added,
+                    self.bytes_read == old(self).bytes_read,
+                    added == set_int_range(r0.start as int, offset as int).difference(u0).len(),
+                    self.allocated <= a0 + (offset - r0.start) * allocation_size,
+                    a0 <= alloc_bound(),
+                ensures
+                    replace.ok(recvd@), replace.seen_ok(recvd@), replace.m0@ == m0, replace.r0@ == r0,
+                    u0 == rs_set(m0), r0.end - r0.start <= allocation_size,
+                    replace.seen@ == offset, offset + bytes@.len() == r0.end, r0.start <= offset,
+                    r0.end <= self.end, self.end < 0x4000_0000_0000_0000,
+                    bytes@.len() <= allocation_size < max_payload(),
+                    self.buffered == seq_sum(self.data@, blen()), self.allocated == seq_sum(self.data@, balloc()),
+                    self.buffered <= self.allocated,
+                    forall|j: int| 0 <= j < self.data@.len() ==> buf_ok(#[trigger] self.data@[j], self.end),
+                    seq_sum(self.data@, blen()) == seq_sum(data0, blen()) + added,
+                    self.bytes_read == old(self).bytes_read,
+                    added == set_int_range(r0.start as int, offset as int).difference(u0).len(),
+                    self.allocated <= a0 + (offset - r0.start) * allocation_size,
+                    a0 <= alloc_bound(),
+                    forall|y: u64| offset <= y && y < r0.end ==> !#[trigger] rs_has(m0, y),
+                decreases recvd@.dom().len() + (if replace.pred is Some { 1int } else { 0int }),
+            {
+                proof { recvd.lemma_finite(); }
+                let ghost off0 = offset;
+                proof { lemma_gap_free(u0, r0.start as int, off0 as int, duplicate.start as int, m0); }
                 if duplicate.start > offset {
+                    let ghost d0 = self.data@;
+                    proof {
+                        lemma_mul_step(off0 - r0.start, duplicate.start - off0, allocation_size as int);
+                        lemma_mul_bound(duplicate.start - r0.start, allocation_size as int);
+                    }
                     let buffer = Buffer::new(
                         offset,
                         bytes.split_to((duplicate.start - offset) as usize),
@@ -240,12 +836,39 @@ impl Assembler {
                     self.buffered += buffer.bytes.len();
                     self.allocated += buffer.allocation_size;
                     insert_ordered(&mut self.data, buffer);
+                    proof {
+                        lemma_inserted(d0, self.data@, buffer, self.end);
+                        added = added + (duplicate.start - off0) as nat;
+                    }
                     offset = duplicate.start;
                 }
                 bytes.advance((duplicate.end - offset) as usize);
                 offset = duplicate.end;
+                proof {
+                    lemma_gap_full(u0, r0.start as int, duplicate.start as int, duplicate.end as int, m0);
+                    lemma_mul_mono(duplicate.start - r0.start, duplicate.end - r0.start, allocation_size as int);
+                }
+            }
+            proof {
+                lemma_gap_free(u0, r0.start as int, offset as int, r0.end as int, m0);
+                lemma_mul_step(offset - r0.start, 1, allocation_size as int);
+                lemma_mul_bound(r0.end - r0.start, allocation_size as int);
+                if offset < r0.end { lemma_mul_mono(offset - r0.start + 1, r0.end - r0.start, allocation_size as int); }
             }
             recvd.replace_finish(replace);
+            proof {
+                let rr = set_int_range(r0.start as int, r0.end as int);
+                lemma_rs_set_replaced(*recvd, m0, r0.start, r0.end);
+                lemma_union_len(u0, rr);
+                lemma_int_range(r0.start as int, r0.end as int);
+                assert(rs_set(recvd@).subset_of(set_int_range(0, self.end as int))) by {
+                    assert(u0.subset_of(set_int_range(0, old(self).end as int)));
+                }
+                // the last piece (`bytes`, if any) is the rest of the gap
+                assert(added + bytes@.len() == rr.difference(u0).len());
+                assert(unordered_ok(*recvd, self.bytes_read, self.end, seq_sum(self.data@, blen()) + bytes@.len()));
+                assert(bytes@.len() > 0 ==> self.allocated + allocation_size <= a0 + 0x1_0000_0000);
+            }
         } else if offset < self.bytes_read {
             if (offset + bytes.len() as u64) <= self.bytes_read {
                 return Ok(());
@@ -258,10 +881,17 @@ impl Assembler {
 
         // No early return when empty: the dedup loop above may already have pushed chunks.
         if !bytes.is_empty() {
+            let ghost d0 = self.data@;
             let buffer = Buffer::new(offset, bytes, allocation_size);
             self.buffered += buffer.bytes.len();
             self.allocated += buffer.allocation_size;
             insert_ordered(&mut self.data, buffer);
+            proof { lemma_inserted(d0, self.data@, buffer, self.end); }
+        }
+        proof {
+            lemma_sum_le(self.data@);
+            assert(bufs_ok(self));
+            assert(self.allocated <= a0 + 0x1_0000_0000);
         }
         // `self.buffered` also counts duplicate bytes, therefore we use
         // `self.end - self.bytes_read` as an upper bound of buffered unique
@@ -280,6 +910,11 @@ impl Assembler {
         // Small gapped frames hold over-allocation below the threshold, so bound the count too.
         if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
             self.defragment(0);
+            proof {
+                assert(self.allocated <= self.end);
+                assert(self.state matches State::Unordered { recvd } ==> unordered_ok(recvd, self.bytes_read, self.end,
+                    seq_sum(self.data@, blen())));
+            }
             // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
             if self.data.len() > MAX_CHUNKS {
                 return Err(TooManyChunks);
@@ -290,7 +925,6 @@ impl Assembler {
     }
 
     /// Number of bytes consumed by the application
-    #[verifier::external_body]
     pub(super) fn bytes_read(&self) -> (r: u64)
         ensures r == asm_read(self),
     {
@@ -298,14 +932,15 @@ impl Assembler {
     }
 
     /// Discard all buffered data
-    #[verifier::external_body]
     pub(super) fn clear(&mut self)
+        requires asm_wf(old(self)),
         ensures asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
-            asm_ordered(self) == asm_ordered(old(self)), asm_empty(self),
+            asm_ordered(self) == asm_ordered(old(self)), asm_empty(self), asm_wf(self),
     {
         self.data.clear();
         self.buffered = 0;
         self.allocated = 0;
+        proof { assert(self.data@ =~= Seq::<Buffer>::empty()); }
     }
 }
 
@@ -319,12 +954,12 @@ pub struct Chunk {
 }
 
 impl Chunk {
-    fn new(offset: u64, bytes: Bytes) -> Self {
+    fn new(offset: u64, bytes: Bytes) -> (r: Self)
+        ensures r.offset == offset, r.bytes == bytes,
+    {
         Self { offset, bytes }
     }
 }
-
-} // verus!
 
 #[derive(Debug, Eq)]
 struct Buffer {
@@ -339,7 +974,9 @@ struct Buffer {
 
 impl Buffer {
     /// Constructs a new fragmented Buffer
-    fn new(offset: u64, bytes: Bytes, allocation_size: usize) -> Self {
+    fn new(offset: u64, bytes: Bytes, allocation_size: usize) -> (r: Self)
+        ensures r.offset == offset, r.bytes == bytes, r.allocation_size == allocation_size, !r.defragmented,
+    {
         Self {
             offset,
             bytes,
@@ -349,7 +986,9 @@ impl Buffer {
     }
 
     /// Constructs a new defragmented Buffer
-    fn new_defragmented(offset: u64, bytes: Bytes) -> Self {
+    fn new_defragmented(offset: u64, bytes: Bytes) -> (r: Self)
+        ensures r.offset == offset, r.bytes == bytes, r.allocation_size == bytes@.len(), r.defragmented,
+    {
         let allocation_size = bytes.len();
         Self {
             offset,
@@ -360,12 +999,25 @@ impl Buffer {
     }
 
     /// Exclusive upper bound of the covered index range
-    fn end(&self) -> u64 {
+    fn end(&self) -> (r: u64)
+        requires bend(*self) <= u64::MAX,
+        ensures r == bend(*self),
+    {
         self.offset + self.bytes.len() as u64
     }
 
     /// Discards data before `offset` and flags `self` as defragmented if it has good utilization
-    fn try_mark_defragment(&mut self, offset: u64) {
+    fn try_mark_defragment(&mut self, offset: u64)
+        requires
+            bend(*old(self)) <= u64::MAX, old(self).bytes@.len() <= old(self).allocation_size,
+            !old(self).defragmented ==> old(self).allocation_size < max_payload(),
+        ensures
+            self.offset == (if old(self).offset >= offset { old(self).offset } else { offset }),
+            bend(*self) == (if bend(*old(self)) >= offset { bend(*old(self)) } else { offset as int }),
+            self.bytes@.len() <= old(self).bytes@.len(), self.bytes@.len() <= self.allocation_size,
+            self.defragmented ==> self.allocation_size == self.bytes@.len(),
+            !self.defragmented ==> self.allocation_size == old(self).allocation_size && !old(self).defragmented,
+    {
         let duplicate = offset.saturating_sub(self.offset) as usize;
         self.offset = self.offset.max(offset);
         if duplicate >= self.bytes.len() {
@@ -386,6 +1038,9 @@ impl Buffer {
     }
 }
 
+} // verus!
+
+// [port, Q2] outside `verus!`, unverified: the order, used only by the trusted `insert_ordered` and `count_before`
 impl Ord for Buffer {
     // Ascending offset, longer chunks first at equal offsets
     fn cmp(&self, other: &Self) -> Ordering {
@@ -407,6 +1062,8 @@ impl PartialEq for Buffer {
     }
 }
 
+verus! {
+
 #[derive(Debug, Default)]
 enum State {
     #[default]
@@ -419,12 +1076,12 @@ enum State {
 }
 
 impl State {
-    fn is_ordered(&self) -> bool {
+    fn is_ordered(&self) -> (r: bool)
+        ensures r == (*self is Ordered),
+    {
         matches!(self, Self::Ordered)
     }
 }
-
-verus! {
 
 /// Error indicating that an ordered read was performed on a stream after an unordered read
 #[derive(Debug)]
@@ -434,11 +1091,14 @@ pub(crate) struct IllegalOrderedRead;
 #[derive(Debug)]
 pub(crate) struct TooManyChunks;
 
-} // verus!
-
 /// O(1) for a frame in order or below everything buffered, otherwise an insert that
 /// shifts up to half of `data` (see `COMPACT_THRESHOLD`)
-fn insert_ordered(data: &mut VecDeque<Buffer>, buffer: Buffer) {
+// [port, QT4] one std call chain with closures (`back().is_none_or(..)`, `front().is_some_and(..)`,
+// `partition_point(..)`), trusted for: the buffer is inserted at some position (the order is not a safety property)
+#[verifier::external_body]
+fn insert_ordered(data: &mut VecDeque<Buffer>, buffer: Buffer)
+    ensures exists|i: int| 0 <= i <= old(data)@.len() && data@ == old(data)@.insert(i, buffer),
+{
     if data.back().is_none_or(|back| *back <= buffer) {
         data.push_back(buffer);
         return;
@@ -451,6 +1111,23 @@ fn insert_ordered(data: &mut VecDeque<Buffer>, buffer: Buffer) {
     }
     let idx = data.partition_point(|chunk| *chunk <= buffer);
     data.insert(idx, buffer);
+}
+
+/// [port, T9-call] `read`'s `self.data.iter().take_while(|other| **other < front).count()` (a closure over an iterator
+/// chain), trusted for: the count is at most the length.
+#[verifier::external_body]
+fn count_before(data: &VecDeque<Buffer>, front: &Buffer) -> (r: usize)
+    ensures r <= data@.len(),
+{
+    data.iter().take_while(|other| **other < *front).count()
+}
+
+/// [port, T9-call] `defragment`'s `mem::take(&mut self.data)`, trusted for: the deque is moved out, an empty one left.
+#[verifier::external_body]
+fn take_data(data: &mut VecDeque<Buffer>) -> (r: VecDeque<Buffer>)
+    ensures r@ == old(data)@, data@.len() == 0,
+{
+    mem::take(data)
 }
 
 /// Bound on the number of distinct spans kept for a stream
@@ -471,3 +1148,4 @@ const MIN_RETAINED_CHUNK_SIZE: usize = 128;
 /// per frame.
 const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
 
+} // verus!

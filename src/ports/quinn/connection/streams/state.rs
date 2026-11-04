@@ -25,14 +25,14 @@ use crate::ports::quinn::support_specs::{
     map_sum, te_code, varint_bound, vi,
 };
 use crate::ports::raftrs::shims::axiom_key_of;
-use crate::ports::quinn::connection::assembler::{asm_read, axiom_asm_read_le_end};
+use crate::ports::quinn::connection::assembler::{asm_read, lemma_asm_read_le_end, max_payload};
 use crate::ports::quinn::{dir_at, lemma_spec_new_fields, lemma_stream_id_of_fields};
 
 use vstd::prelude::*;
 
 verus! {
 
-broadcast use axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, axiom_asm_read_le_end,
+broadcast use axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, lemma_asm_read_le_end,
     crate::ports::quinn::frame::lemma_reset_stream_id, vstd::std_specs::hash::group_hash_axioms,
     crate::ports::quinn::support_specs::lemma_insert_existing_dom, crate::ports::quinn::support_specs::lemma_insert_same,
     crate::ports::quinn::support_specs::lemma_remove_absent, crate::ports::quinn::support_specs::axiom_byte_vec_len,
@@ -988,6 +988,7 @@ impl StreamsState {
             old(self).wf(),
             // host contract (the frame decoder): ids and offsets are `VarInt`s, a payload fits a datagram
             frame.id.spec_value() < varint_bound(), frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
+            frame.data@.len() <= payload_len < max_payload(),
         ensures self.wf(),
     {
         let id = frame.id;
