@@ -27,6 +27,11 @@ use crate::ports::quinn::support_specs::{
 use crate::ports::raftrs::shims::axiom_key_of;
 use crate::ports::quinn::connection::assembler::{asm_read, lemma_asm_read_le_end, max_payload};
 use crate::ports::quinn::{dir_at, lemma_spec_new_fields, lemma_stream_id_of_fields};
+// [port, Q3] the spec and its ghost log, for the coupling (docs/ghost-log/quinn/coupling.md)
+use crate::protocol::Quic::types as qt;
+use crate::protocol::Quic::endpoint as qe;
+use crate::protocol::Quic::ghost_log as ql;
+use super::couple;
 
 use vstd::prelude::*;
 
@@ -182,6 +187,14 @@ pub struct StreamsState {
     ///
     /// A new frame is only queued once the peer has raised the limit.
     pub(super) data_blocked_limit: Option<u64>,
+
+    // [port, Q3, ghost] the coupling (docs/ghost-log/quinn/coupling.md §1): the spec endpoint, the one the log replays
+    // from, the log, the spec constants, and whether the coupling has started (at `set_params`); erased
+    pub(super) g: Ghost<qe::Endpoint>,
+    pub(super) g0: Ghost<qe::Endpoint>,
+    pub(super) glog: Ghost<Seq<ql::Entry>>,
+    pub(super) gc: Ghost<qe::Config>,
+    pub(super) gon: Ghost<bool>,
 }
 
 /// [port, Q2] `MAX_STREAM_COUNT` (2^60: a stream id is a `VarInt`), as a literal for the solver.
@@ -323,6 +336,34 @@ impl StreamsState {
     /// `VarInt`; the connection has consumed no more credit than its limit, and announced no more than its limit.
     pub closed spec fn wf(&self) -> bool {
         self.wf_open()
+    }
+
+    /// [port, Q3] The coupling (coupling.md §1): started; the log is a run of spec steps from a fresh endpoint and
+    /// replays to `g`; while the connection is open, the code's fields read as `g` (`couple::rel`).
+    pub closed spec fn coupled(&self) -> bool {
+        self.coupled_open()
+    }
+
+    pub(super) open spec fn coupled_open(&self) -> bool {
+        &&& self.gon@
+        &&& ql::fresh_endpoint(self.g0@)
+        &&& ql::log_inv(self.gc@, self.g0@, self.glog@)
+        &&& self.g@ == ql::replay(self.g0@, self.glog@)
+        &&& self.g@.closed is None ==> couple::rel(*self, self.g@, self.gc@)
+    }
+
+    /// [port, Q3] The state `new` leaves, before the coupling starts.
+    pub closed spec fn pristine_off(&self) -> bool {
+        couple::pristine(*self) && !self.gon@
+    }
+
+    /// [port, Q3] The ghost log and the spec endpoint, for the host's contracts.
+    pub closed spec fn spec_glog(&self) -> Seq<ql::Entry> {
+        self.glog@
+    }
+
+    pub closed spec fn spec_g(&self) -> qe::Endpoint {
+        self.g@
     }
 
     /// [port, Q2] `wf`'s definition, for the handles and `Chunks` (`lemma_wf_def`).
@@ -750,7 +791,7 @@ impl StreamsState {
         requires
             // configuration contract (RFC 9000 §4.6: a stream limit above 2^60 cannot be announced)
             vi(max_remote_uni) <= stream_count_bound(), vi(max_remote_bi) <= stream_count_bound(),
-        ensures r.wf(),
+        ensures r.wf(), r.pristine_off(),
     {
         Self {
             side,
@@ -786,6 +827,12 @@ impl StreamsState {
             receive_window_shrink_debt: 0,
             streams_blocked: [false, false],
             data_blocked_limit: None,
+            // [port, Q3, ghost] the coupling starts at `set_params`
+            g: Ghost(vstd::pervasive::arbitrary()),
+            g0: Ghost(vstd::pervasive::arbitrary()),
+            glog: Ghost(Seq::empty()),
+            gc: Ghost(vstd::pervasive::arbitrary()),
+            gon: Ghost(false),
         }
     }
 
@@ -800,8 +847,12 @@ impl StreamsState {
             old(self).spec_next(Dir::Bi) <= vi(params.initial_max_streams_bidi),
             old(self).spec_next(Dir::Uni) <= vi(params.initial_max_streams_uni),
             old(self).peer_written_le(vi(params.initial_max_stream_data_bidi_local)),
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [Q3] from the state `new` left (no 0-RTT), the coupling starts with an empty log
+            old(self).pristine_off() ==> self.coupled() && self.spec_glog().len() == 0,
     {
+        let ghost start = old(self).pristine_off();
         self.initial_max_stream_data_uni = params.initial_max_stream_data_uni;
         self.initial_max_stream_data_bidi_local = params.initial_max_stream_data_bidi_local;
         self.initial_max_stream_data_bidi_remote = params.initial_max_stream_data_bidi_remote;
@@ -833,6 +884,38 @@ impl StreamsState {
             proof {
                 lemma_map_sum_insert(s2.send@, buffered_fn(), id, self.send@[id]);
                 assert(self.send@.dom() =~= s2.send@.dom());
+            }
+        }
+        // [port, Q3, ghost] start the coupling: the endpoint `init_endpoint` gives for both sides' parameters, an
+        // empty log, and the spec constants the configuration fixes (coupling.md §4, §5)
+        let ghost g0 = qe::init_endpoint(couple::side_v(self.side),
+            qt::DirPair { bi: self.max[0] as nat, uni: self.max[1] as nat },
+            qt::DirPair { bi: self.sent_max_remote[0] as nat, uni: self.sent_max_remote[1] as nat },
+            self.receive_window as nat, self.max_data as nat);
+        let ghost c = qe::Config {
+            rx_init_local_bi: self.stream_receive_window as nat,
+            rx_init_remote_bi: self.stream_receive_window as nat,
+            rx_init_remote_uni: self.stream_receive_window as nat,
+            tx_init_local_bi: vi(self.initial_max_stream_data_bidi_remote) as nat,
+            tx_init_local_uni: vi(self.initial_max_stream_data_uni) as nat,
+            tx_init_remote_bi: vi(self.initial_max_stream_data_bidi_local) as nat,
+        };
+        self.g0 = Ghost(g0); // [port, Q3, ghost]
+        self.g = Ghost(g0); // [port, Q3, ghost]
+        self.glog = Ghost(Seq::empty()); // [port, Q3, ghost]
+        self.gc = Ghost(c); // [port, Q3, ghost]
+        self.gon = Ghost(start); // [port, Q3, ghost]
+        proof {
+            ql::lemma_empty_log(c, g0);
+            assert(ql::fresh_endpoint(g0));
+            if start {
+                assert forall|id: StreamId| !#[trigger] self.send@.contains_key(id) && !self.recv@.contains_key(id) by {
+                    assert(ids@.to_set().contains(id) == self.send@.dom().contains(id));
+                }
+                assert(qe::recv_total(g0) == 0);
+                assert(qe::consumed_total(g0) == 0);
+                assert(couple::out_total(g0) == 0);
+                assert(couple::rel(*self, g0, c));
             }
         }
     }

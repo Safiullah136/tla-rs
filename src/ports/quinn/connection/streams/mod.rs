@@ -30,6 +30,9 @@ mod state;
 #[allow(unreachable_pub)] // fuzzing only
 pub use state::StreamsState;
 
+// [port, own, Q3] the coupling with the spec (docs/ghost-log/quinn/coupling.md)
+mod couple;
+
 verus! {
 
 broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def, lemma_send_accessors_def, axiom_stream_id_key_model,
