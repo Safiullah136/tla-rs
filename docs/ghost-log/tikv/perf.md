@@ -216,19 +216,20 @@ different times, not a measurement; the cluster run (§7) decides.
 
 ## 4. B2: raft-rs in TiKV
 
-An adapter crate with raft-rs 0.7's API over the port, put in place of TiKV's `[patch.crates-io] raft`. Known
-obstacles, to be sized by the interface survey of `../raftrs/roadmap.md` §4 (1-2 days) before any code:
-- **types**: TiKV uses raft-proto's protobuf types throughout (kvproto's `RaftMessage` carries an
-  `eraftpb::Message`); the port has its own `eraftpb`. Every message and every entry batch crosses the boundary,
-  and a conversion that copies would be charged to the port;
-- **features outside the gate** that TiKV uses: snapshots (new peers, after splits), joint consensus, the
-  asynchronous Ready (`on_persist_ready`), `skip_bcast_commit`, priorities. Their code is in the port (it is the
-  whole crate) but not proved; the adapter calls the unchecked entry points (`step`, not `step_checked`, which
-  refuses a snapshot), so those paths run unverified port code;
-- **the `Storage` trait** differs from raft-rs's (the port models only what the proof needs); the adapter
-  implements it over TiKV's `PeerStorage`;
-- **contract B45**: TiKV's leader sends its messages before persisting, which the gate excludes
-  (`../raftrs/perf.md` §6.4 measures that cost on raft-rs alone).
+The port of raft-rs mounted as TiKV's `raft` crate (TiKV's `[patch.crates-io] raft`). The interface survey is done
+(2026-11-04, [`b2-survey.md`](b2-survey.md)); nothing is built yet. In short:
+- TiKV v8.5.8 pins the commit the port is measured against (`ad13f3d`). The 26 `RawNode` methods TiKV calls exist
+  in the port with raft-rs's signatures; the `Storage` trait's methods are raft-rs's.
+- TiKV's wire and disk formats are raft-proto's protobuf types; the port's `eraftpb` is its own. Recommended:
+  compile the port over raft-proto, the shim reversed as B1 does for TiKV's types (§4 of the survey).
+- TiKV reaches into raft's state at about 290 sites past the API, with writes on recovery, merge and the
+  transfer-leader handshake.
+- Four port behaviours stop TiKV as it is: the refused empty `ConfState` (every new replica), the removed
+  `DerefMut`, the port's `ConfChange` layout, the hash aliases.
+- **No TiKV raft group stays inside the gate**: every region starts outside the gated constructors and leaves the
+  static universe at its first membership change; the leader sends before persisting (B45); entry reads are
+  asynchronous on a cache miss. B2 measures the port's code and TiKV's tests on it, not a certified raft group.
+- Estimate: 6-9 working days to a measured B2, B3 nearly free after it.
 
 ## 5. Order
 
@@ -240,8 +241,9 @@ obstacles, to be sized by the interface survey of `../raftrs/roadmap.md` §4 (1-
 The local machine cannot build TiKV (a release build needs 20-40 GB; 13 GB are free): builds run on AWS.
 
 Done (2026-11-03): 1 and 2: the fork's step core and step sched (B1), their tests, B0 against B1-core (§6), and B0,
-B1-core and B1 on one cluster (§7). Open: 3, the raft-rs interface survey; and, if wanted, a profile that isolates
-B1's sysbench cost (§7). The AWS resources are terminated (§7).
+B1-core and B1 on one cluster (§7). 3, the raft-rs interface survey, done 2026-11-04 (§4,
+`b2-survey.md`); the decision on B2 and B3 is open. Also open, if wanted: a profile that isolates B1's sysbench cost
+(§7). The AWS resources are terminated (§7).
 
 ## 6. Results: B0 against B1-core (AWS, 2026-11-03)
 
