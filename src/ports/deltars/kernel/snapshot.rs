@@ -57,6 +57,11 @@ pub uninterp spec fn crs_files<'a>(c: &ConflictReadSet<'a>) -> Seq<Add>;
 /// The files a log-data handle exposes (host view, DL2).
 pub uninterp spec fn ldh_files<'a>(l: &LogDataHandler<'a>) -> Seq<Add>;
 
+/// The protocol in force at a conflict read set's snapshot, and at a log-data handle's (host view, DL2).
+pub uninterp spec fn crs_protocol<'a>(c: &ConflictReadSet<'a>) -> Protocol;
+
+pub uninterp spec fn ldh_protocol<'a>(l: &LogDataHandler<'a>) -> Protocol;
+
 impl EagerSnapshot {
     /// `TableReference::eager_snapshot` for the one implementation the verified code sees (T4).
     pub fn eager_snapshot(&self) -> &EagerSnapshot {
@@ -124,6 +129,7 @@ impl<'a> ConflictReadSet<'a> {
     pub fn log_data(&self) -> (r: LogDataHandler<'_>)
         ensures
             ldh_files(&r) == crs_files(self),
+            ldh_protocol(&r) == crs_protocol(self),
     {
         unimplemented!("host: snapshot")
     }
@@ -146,7 +152,10 @@ impl<'a> LogDataHandler<'a> {
     }
 
     #[verifier::external_body]
-    pub fn protocol(&self) -> &Protocol {
+    pub fn protocol(&self) -> (r: &Protocol)
+        ensures
+            *r == ldh_protocol(self),
+    {
         unimplemented!("host: snapshot")
     }
 

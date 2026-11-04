@@ -29,6 +29,8 @@ use crate::ports::deltars::shims::DynError; // [port, DT1]
 use crate::ports::deltars::shims::cfg_if; // [port, T1]
 use vstd::prelude::*; // [port]
 use crate::ports::deltars::coupling::views::*; // [port, diff-2]
+use crate::ports::deltars::kernel::snapshot::crs_protocol; // [port, diff-2]
+use crate::ports::deltars::shims::delta_kernel::actions::{fset, proto_le}; // [port, diff-2]
 
 verus! { // [port, T8] the module is inside `verus!`; Display impls after it
 
@@ -528,7 +530,37 @@ impl<'a> ConflictChecker<'a> {
     /// This function checks conflict of the `initial_current_transaction_info` against the
     /// `winning_commit_version` and returns an updated [`TransactionInfo`] that represents
     /// the transaction as if it had started while reading the `winning_commit_version`.
-    pub fn check_conflicts(&self) -> Result<(), CommitConflictError> {
+    /// [port, diff-2] What a passing `check_conflicts` establishes: the six checks' facts, as the code checks them.
+    pub(crate) closed spec fn facts_ok(&self) -> bool {
+        let w = self.winning_commit_summary.actions@;
+        let t = self.txn_info.actions_spec();
+        let ps = protocols_of(w);
+        let added = added_to_check_spec(self.isolation_level, t, &self.winning_commit_summary);
+        // check_protocol_compatibility
+        &&& forall|i: int| 0 <= i < ps.len() ==> proto_le(#[trigger] ps[i], crs_protocol(&self.txn_info.read_snapshot))
+        &&& (ps.len() > 0 ==> forall|k: int| 0 <= k < t.len() ==> !(#[trigger] t[k] is Protocol))
+        // check_no_metadata_updates
+        &&& metadatas_of(w).len() == 0
+        // check_for_added_files_that_should_have_been_read_by_current_txn
+        &&& (self.txn_info.whole_spec() ==> added.len() == 0)
+        &&& (self.txn_info.read_predicates matches Some(p) ==> (!self.txn_info.whole_spec() ==>
+                forall|i: int| 0 <= i < added.len() ==> !crate::ports::deltars::delta_datafusion::expr_matches(p, #[trigger] added[i])))
+        // check_for_deleted_files_against_current_txn_read_files (Removes with dataChange only: D3)
+        &&& forall|j: int| #![trigger w[j]] 0 <= j < w.len() ==> match w[j] {
+                Action::Remove(b) => b.data_change ==> !self.txn_info.whole_spec() && !reads_path(self.txn_info.read_files_spec(), b.path),
+                _ => true,
+            }
+        // check_for_deleted_files_against_current_txn_deleted_files (Removes with dataChange only: D3)
+        &&& forall|i: int, j: int| #![trigger t[i], w[j]] 0 <= i < t.len() && 0 <= j < w.len() ==> !(
+                t[i] matches Action::Remove(a) && is_dc_remove_of(w[j], a.path))
+        // check_for_updated_application_transaction_ids_that_current_txn_depends_on
+        &&& forall|j: int| #![trigger w[j]] 0 <= j < w.len() ==> !(w[j] matches Action::Txn(x) && self.txn_info.read_app_ids@.contains(x.app_id))
+    }
+
+    pub(crate) fn check_conflicts(&self) -> (r: Result<(), CommitConflictError>) // [port, diff-2] (`pub(crate)`: the struct is)
+        ensures
+            r is Ok ==> self.facts_ok(),
+    {
         self.check_protocol_compatibility()?;
         self.check_no_metadata_updates()?;
         self.check_for_added_files_that_should_have_been_read_by_current_txn()?;
@@ -540,8 +572,20 @@ impl<'a> ConflictChecker<'a> {
 
     /// Asserts that the client is up to date with the protocol and is allowed
     /// to read and write against the protocol set by the committed transaction.
-    fn check_protocol_compatibility(&self) -> Result<(), CommitConflictError> {
-        for p in self.winning_commit_summary.protocol() {
+    fn check_protocol_compatibility(&self) -> (r: Result<(), CommitConflictError>) // [port, diff-2]
+        ensures
+            r is Ok ==> {
+                let ps = protocols_of(self.winning_commit_summary.actions@);
+                &&& forall|i: int| 0 <= i < ps.len() ==> proto_le(#[trigger] ps[i], crs_protocol(&self.txn_info.read_snapshot))
+                &&& (ps.len() > 0 ==> forall|k: int| 0 <= k < self.txn_info.actions_spec().len() ==> !(#[trigger] self.txn_info.actions_spec()[k] is Protocol))
+            },
+    {
+        for p in it: self.winning_commit_summary.protocol() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= protocols_of(self.winning_commit_summary.actions@).len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == protocols_of(self.winning_commit_summary.actions@)[k],
+                forall|k: int| 0 <= k < it.history@.len() ==> proto_le(#[trigger] protocols_of(self.winning_commit_summary.actions@)[k], crs_protocol(&self.txn_info.read_snapshot)),
+        {
             let (win_read, curr_read) = (
                 p.min_reader_version(),
                 self.txn_info
@@ -596,7 +640,12 @@ impl<'a> ConflictChecker<'a> {
             };
         }
         let mut txn_sets_protocol = false; // [port, T3] `.iter().any(|a| matches!(a, Action::Protocol(_)))`
-        for a in self.txn_info.actions.iter() {
+        for a in it: self.txn_info.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.txn_info.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.txn_info.actions@[k],
+                txn_sets_protocol <==> exists|k: int| 0 <= k < it.history@.len() && #[trigger] self.txn_info.actions@[k] is Protocol,
+        {
             if matches!(a, Action::Protocol(_)) {
                 txn_sets_protocol = true;
             }
@@ -863,10 +912,14 @@ impl<'a> ConflictChecker<'a> {
 }
 
 /// Names of the features present in `winning` but not in `current`, sorted for a stable message.
+#[verifier::external_body] // [port, T6] a `HashSet` difference: its meaning is the specification
 fn newly_enabled_features(
     winning: &Option<HashSet<TableFeature>>,
     current: &Option<HashSet<TableFeature>>,
-) -> Vec<String> {
+) -> (r: Vec<String>) // [port, diff-2]
+    ensures
+        (r@.len() == 0) <==> (winning matches Some(w) ==> w@.subset_of(match current { Some(c) => c@, None => Set::empty() })),
+{
     let Some(winning) = winning else {
         return Vec::new();
     };

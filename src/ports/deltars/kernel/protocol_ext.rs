@@ -5,6 +5,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::deltars::shims::delta_kernel::table_features::axiom_table_feature_obeys_key_model;
+
 /// delta-rs `kernel/models/actions.rs:207-209`: the two methods the commit path calls.
 pub(crate) trait ProtocolExt {
     fn reader_features_set(&self) -> Option<HashSet<TableFeature>>;
@@ -29,11 +31,25 @@ impl ProtocolExt for Protocol {
 }
 
 /// `features.iter().cloned().collect()` (T3).
-pub fn feature_set(features: &[TableFeature]) -> HashSet<TableFeature> {
+pub fn feature_set(features: &[TableFeature]) -> (out: HashSet<TableFeature>)
+    ensures
+        out@ == features@.to_set(),
+{
     let mut out: HashSet<TableFeature> = HashSet::new();
-    for f in features.iter() {
+    for f in it: features.iter()
+        invariant
+            it.history@.len() <= features@.len(),
+            forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == features@[k],
+            out@ == features@.take(it.history@.len() as int).to_set(),
+    {
+        proof {
+            let n = it.history@.len() as int;
+            assert(features@.take(n + 1) =~= features@.take(n).push(features@[n]));
+            features@.take(n).lemma_push_to_set_commute(features@[n]);
+        }
         out.insert(f.clone());
     }
+    proof { assert(features@.take(features@.len() as int) =~= features@); }
     out
 }
 

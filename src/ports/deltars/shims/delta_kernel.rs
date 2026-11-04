@@ -9,7 +9,7 @@ pub mod table_features {
 
     /// buoyant_kernel `table_features/mod.rs:105-203` (serde and strum attributes dropped; `TimestampNanos` is under
     /// the `nanosecond-timestamps` feature, which the port does not enable).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[derive(Debug, PartialEq, Eq, Hash)]
     pub enum TableFeature {
         AppendOnly,
         Invariants,
@@ -42,6 +42,49 @@ pub mod table_features {
         AdaptiveMetadataPreview,
         GeospatialType,
         Unknown(String),
+    }
+
+    impl Clone for TableFeature {
+        /// The derived `Clone`, written out, with its meaning (T6).
+        #[verifier::external_body]
+        fn clone(&self) -> (r: Self)
+            ensures
+                r == *self,
+        {
+            match self {
+                TableFeature::AppendOnly => TableFeature::AppendOnly,
+                TableFeature::Invariants => TableFeature::Invariants,
+                TableFeature::CheckConstraints => TableFeature::CheckConstraints,
+                TableFeature::ChangeDataFeed => TableFeature::ChangeDataFeed,
+                TableFeature::GeneratedColumns => TableFeature::GeneratedColumns,
+                TableFeature::IdentityColumns => TableFeature::IdentityColumns,
+                TableFeature::InCommitTimestamp => TableFeature::InCommitTimestamp,
+                TableFeature::RowTracking => TableFeature::RowTracking,
+                TableFeature::DomainMetadata => TableFeature::DomainMetadata,
+                TableFeature::IcebergCompatV1 => TableFeature::IcebergCompatV1,
+                TableFeature::IcebergCompatV2 => TableFeature::IcebergCompatV2,
+                TableFeature::IcebergCompatV3 => TableFeature::IcebergCompatV3,
+                TableFeature::ClusteredTable => TableFeature::ClusteredTable,
+                TableFeature::MaterializePartitionColumns => TableFeature::MaterializePartitionColumns,
+                TableFeature::AllowColumnDefaults => TableFeature::AllowColumnDefaults,
+                TableFeature::CatalogManaged => TableFeature::CatalogManaged,
+                TableFeature::CatalogOwnedPreview => TableFeature::CatalogOwnedPreview,
+                TableFeature::ColumnMapping => TableFeature::ColumnMapping,
+                TableFeature::DeletionVectors => TableFeature::DeletionVectors,
+                TableFeature::TimestampWithoutTimezone => TableFeature::TimestampWithoutTimezone,
+                TableFeature::TypeWidening => TableFeature::TypeWidening,
+                TableFeature::TypeWideningPreview => TableFeature::TypeWideningPreview,
+                TableFeature::V2Checkpoint => TableFeature::V2Checkpoint,
+                TableFeature::VacuumProtocolCheck => TableFeature::VacuumProtocolCheck,
+                TableFeature::VariantType => TableFeature::VariantType,
+                TableFeature::VariantTypePreview => TableFeature::VariantTypePreview,
+                TableFeature::VariantShredding => TableFeature::VariantShredding,
+                TableFeature::VariantShreddingPreview => TableFeature::VariantShreddingPreview,
+                TableFeature::AdaptiveMetadataPreview => TableFeature::AdaptiveMetadataPreview,
+                TableFeature::GeospatialType => TableFeature::GeospatialType,
+                TableFeature::Unknown(x) => TableFeature::Unknown(x.clone()),
+            }
+        }
     }
 
     /// `TableFeature` obeys vstd's hash-table key model (derived `Hash` and `Eq`; trusted, T7).
@@ -119,10 +162,10 @@ pub mod actions {
     /// buoyant_kernel `actions/mod.rs:568-583` (serde attributes dropped).
     #[derive(Debug)]
     pub struct Protocol {
-        pub(crate) min_reader_version: i32,
-        pub(crate) min_writer_version: i32,
-        pub(crate) reader_features: Option<Vec<TableFeature>>,
-        pub(crate) writer_features: Option<Vec<TableFeature>>,
+        pub min_reader_version: i32, // private in delta-kernel; `pub` in the shim so that its accessors carry specifications
+        pub min_writer_version: i32,
+        pub reader_features: Option<Vec<TableFeature>>,
+        pub writer_features: Option<Vec<TableFeature>>,
     }
 
     impl Clone for Protocol {
@@ -143,27 +186,82 @@ pub mod actions {
 
     impl Protocol {
         /// buoyant_kernel `actions/mod.rs:819-841`.
-        pub fn min_reader_version(&self) -> i32 {
+        pub fn min_reader_version(&self) -> (r: i32)
+            ensures
+                r == self.min_reader_version,
+        {
             self.min_reader_version
         }
 
-        pub fn min_writer_version(&self) -> i32 {
+        pub fn min_writer_version(&self) -> (r: i32)
+            ensures
+                r == self.min_writer_version,
+        {
             self.min_writer_version
         }
 
-        pub fn reader_features(&self) -> Option<&[TableFeature]> {
+        pub fn reader_features(&self) -> (r: Option<&[TableFeature]>)
+            ensures
+                r is Some == self.reader_features is Some,
+                r matches Some(f) ==> f@ == self.reader_features->0@,
+        {
             match &self.reader_features {
                 Some(v) => Some(v.as_slice()),
                 None => None,
             } // [port, T9] `self.reader_features.as_deref()`
         }
 
-        pub fn writer_features(&self) -> Option<&[TableFeature]> {
+        pub fn writer_features(&self) -> (r: Option<&[TableFeature]>)
+            ensures
+                r is Some == self.writer_features is Some,
+                r matches Some(f) ==> f@ == self.writer_features->0@,
+        {
             match &self.writer_features {
                 Some(v) => Some(v.as_slice()),
                 None => None,
             } // [port, T9] `self.writer_features.as_deref()`
         }
+
+        /// delta-rs `ProtocolExt::reader_features_set` (`kernel/models/actions.rs:223-226`), inherent so that it carries its
+        /// specification; the trait method of `kernel/protocol_ext.rs` is the same code (T3).
+        pub fn reader_features_set(&self) -> (r: Option<std::collections::HashSet<TableFeature>>)
+            ensures
+                r is Some == self.reader_features is Some,
+                r matches Some(h) ==> h@ == fset(self.reader_features),
+        {
+            match self.reader_features() {
+                Some(features) => Some(crate::ports::deltars::kernel::protocol_ext::feature_set(features)),
+                None => None,
+            }
+        }
+
+        /// delta-rs `ProtocolExt::writer_features_set` (`kernel/models/actions.rs:228-231`).
+        pub fn writer_features_set(&self) -> (r: Option<std::collections::HashSet<TableFeature>>)
+            ensures
+                r is Some == self.writer_features is Some,
+                r matches Some(h) ==> h@ == fset(self.writer_features),
+        {
+            match self.writer_features() {
+                Some(features) => Some(crate::ports::deltars::kernel::protocol_ext::feature_set(features)),
+                None => None,
+            }
+        }
+    }
+
+    /// The feature set a protocol lists (none listed: empty).
+    pub open spec fn fset(f: Option<Vec<TableFeature>>) -> Set<TableFeature> {
+        match f {
+            Some(v) => v@.to_set(),
+            None => Set::empty(),
+        }
+    }
+
+    /// `p` asks no more of a client than `q`: versions and listed features (what `check_protocol_compatibility` compares).
+    pub open spec fn proto_le(p: Protocol, q: Protocol) -> bool {
+        &&& p.min_reader_version <= q.min_reader_version
+        &&& p.min_writer_version <= q.min_writer_version
+        &&& fset(p.reader_features).subset_of(fset(q.reader_features))
+        &&& fset(p.writer_features).subset_of(fset(q.writer_features))
     }
 
     } // verus!
