@@ -63,7 +63,9 @@ per event (`network.md` §3.2):
   bytes say, and the writers encode the values they are given.
 - **Acknowledgement and loss.** Every `received_ack_of`, `retransmit` and `reset_acked` names a frame the core
   wrote earlier, and every written frame is eventually acknowledged or reported lost (the core's callers in
-  `Connection` and `spaces.rs`).
+  `Connection` and `spaces.rs`). A stream byte is in at most one packet in flight, so an acknowledged range is not
+  queued for retransmission and a lost range is not acknowledged; nothing is acknowledged when 0-RTT data is re-sent
+  (`port-audit.md` §4.4: quinn's loss detection, spurious-loss handling and probes keep this).
 - **Retransmits.** `Retransmits` and `ThinRetransmits` (`spaces.rs`) are host records of what to (re)send; the
   core writes their fields and reads them back in `write_control_frames`.
 - **Byte sources.** `BytesSource::pop_chunk(limit)` returns at most `limit` bytes (`ByteSlice`, `BytesArray`).

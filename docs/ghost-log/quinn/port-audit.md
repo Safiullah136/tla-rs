@@ -99,6 +99,35 @@ ports::quinn::range_set::btree_range_set`, default rlimit).
 - **Trusted fact (shims.rs):** `axiom_btree_finite`, a `BTreeMap`'s domain is finite (for the loops' `decreases`).
 - Kept outside `verus!`: `iter()` and the `Iter` type (not called by the core), the `#[cfg(test)]` items.
 
+### 4.4 Q2, part 2 (2026-11-04): the send buffer
+
+`connection/send_buffer.rs` is inside `verus!`; with the range set, 28 verified, 0 errors, no trigger notes. Its code
+is unchanged: no transformation in this file.
+- **Invariant (`wf`, closed):** the segments hold `unacked_len` bytes and none is empty; offsets stay below 2^62;
+  `unacked_len + front_trimmed <= offset`; `unsent` lies between the discarded prefix and `offset`; acknowledged
+  ranges not yet discarded lie past the prefix and below `unsent`; ranges to retransmit lie past the prefix and below
+  `offset`; the two are disjoint. Views for the callers: `spec_offset`, `spec_unsent`, `spec_base`, `spec_unacked`,
+  `spec_buffered`, `spec_lost`, `spec_acked`.
+- **Verified:** `write`, `ack` (both loops: the inner one pops whole segments or advances the front one, the outer
+  one discards each acknowledged prefix), `poll_transmit` (the result lies past the prefix and in what was written;
+  the `max_len` subtractions do not underflow), `retransmit`, `retransmit_all_for_0rtt`, the accessors. The two
+  `unsafe { VarInt::from_u64_unchecked(..) }` calls stay as they are: the unchecked constructor's precondition
+  (`x < 2^62`) is proved at both sites.
+- **QT4:** `new` and `discard` (the derived `Default`), `get` (a slice of a segment through `Bytes`' `Deref`), each
+  trusted for its specification; `get` requires the range to lie past the prefix and returns a non-empty slice, which
+  is what makes `write_stream_frames`' copy loop terminate.
+- **Host contract (new, roadmap §2):** an acknowledged range was sent (`end <= unsent`) and is not queued for
+  retransmission; a lost range was sent and is not acknowledged; nothing is acknowledged when 0-RTT data is re-sent.
+  It holds because a stream byte is in at most one packet in flight: quinn requeues a range only when its packet is
+  declared lost, a late ACK of a lost packet only feeds congestion control (`detect_spurious_loss`), and loss probes
+  resend control frames, not stream data (`spaces.rs`, `maybe_queue_probe`). Without it, an acknowledged range left
+  in the retransmit queue would make `get` return an empty slice and `write_stream_frames` loop forever.
+- **Support:** `support_specs.rs` specifies `VarInt` (an opaque value below 2^62; `from_u64`, `from_u64_unchecked`,
+  `into_inner`, `size`) and std's `VecDeque::front_mut`, `capacity`, `shrink_to_fit` (T7). The `Bytes` shim is inside
+  `verus!` with a `Seq<u8>` view (its `advance` an inherent method, its `extend_from_slice` taking `&Bytes`, so the
+  call sites stay as they are). The panic family is shadowed for the core (smoltcp's pattern); the trusted support
+  files are declared before the shadows and keep std's macros.
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

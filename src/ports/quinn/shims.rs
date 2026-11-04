@@ -18,23 +18,111 @@ pub type TinyVec<A> = Vec<<A as InlineArray>::Item>;
 
 pub mod bytes {
     use std::ops::{Deref, RangeBounds, Bound};
+    use vstd::prelude::*;
 
-    /// `bytes::Bytes`: an immutable byte sequence.
-    #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    verus! {
+
+    /// `bytes::Bytes`: an immutable byte sequence, viewed as its contents. The methods the core calls are trusted
+    /// for their specifications (the shim stands for the crate).
+    #[verifier::external_body]
     pub struct Bytes(Vec<u8>);
 
+    impl View for Bytes {
+        type V = Seq<u8>;
+        uninterp spec fn view(&self) -> Seq<u8>;
+    }
+
     impl Bytes {
-        pub fn new() -> Bytes { Bytes(Vec::new()) }
-        pub fn from_static(data: &'static [u8]) -> Bytes { Bytes(data.to_vec()) }
-        pub fn copy_from_slice(data: &[u8]) -> Bytes { Bytes(data.to_vec()) }
-        pub fn len(&self) -> usize { self.0.len() }
-        pub fn is_empty(&self) -> bool { self.0.is_empty() }
+        #[verifier::external_body]
+        pub fn new() -> (r: Bytes)
+            ensures r@ == Seq::<u8>::empty(),
+        { Bytes(Vec::new()) }
+
+        #[verifier::external_body]
+        pub fn len(&self) -> (r: usize)
+            ensures r == self@.len(),
+        { self.0.len() }
+
+        #[verifier::external_body]
+        pub fn is_empty(&self) -> (r: bool)
+            ensures r == (self@.len() == 0),
+        { self.0.is_empty() }
+
         /// The first `at` bytes; `self` keeps the rest (panics if `at > len`, as `bytes` does).
-        pub fn split_to(&mut self, at: usize) -> Bytes {
-            assert!(at <= self.0.len(), "split_to out of bounds");
+        #[verifier::external_body]
+        pub fn split_to(&mut self, at: usize) -> (r: Bytes)
+            requires at <= old(self)@.len(),
+            ensures
+                r@ == old(self)@.subrange(0, at as int),
+                self@ == old(self)@.subrange(at as int, old(self)@.len() as int),
+        {
             let rest = self.0.split_off(at);
             Bytes(std::mem::replace(&mut self.0, rest))
         }
+
+        /// `Buf::advance`, as an inherent method so that the core's calls resolve to this specification.
+        #[verifier::external_body]
+        pub fn advance(&mut self, cnt: usize)
+            requires cnt <= old(self)@.len(),
+            ensures self@ == old(self)@.subrange(cnt as int, old(self)@.len() as int),
+        {
+            self.0.drain(..cnt);
+        }
+    }
+
+    /// `bytes::BytesMut`: a growable buffer that freezes into `Bytes`.
+    #[verifier::external_body]
+    pub struct BytesMut(Vec<u8>);
+
+    impl View for BytesMut {
+        type V = Seq<u8>;
+        uninterp spec fn view(&self) -> Seq<u8>;
+    }
+
+    impl BytesMut {
+        #[verifier::external_body]
+        pub fn with_capacity(n: usize) -> (r: BytesMut)
+            ensures r@ == Seq::<u8>::empty(),
+        { BytesMut(Vec::with_capacity(n)) }
+
+        #[verifier::external_body]
+        pub fn len(&self) -> (r: usize)
+            ensures r == self@.len(),
+        { self.0.len() }
+
+        #[verifier::external_body]
+        pub fn is_empty(&self) -> (r: bool)
+            ensures r == (self@.len() == 0),
+        { self.0.is_empty() }
+
+        /// `extend_from_slice(&bytes)` with the `Bytes` given directly (the crate's takes `&[u8]`, reached through
+        /// `Bytes`' `Deref`, which Verus does not follow); the same effect.
+        #[verifier::external_body]
+        pub fn extend_from_slice(&mut self, data: &Bytes)
+            ensures self@ == old(self)@ + data@,
+        { self.0.extend_from_slice(&data.0) }
+
+        /// Everything written so far; `self` is left empty.
+        #[verifier::external_body]
+        pub fn split(&mut self) -> (r: BytesMut)
+            ensures r@ == old(self)@, self@ == Seq::<u8>::empty(),
+        { BytesMut(std::mem::take(&mut self.0)) }
+
+        #[verifier::external_body]
+        pub fn freeze(self) -> (r: Bytes)
+            ensures r@ == self@,
+        { Bytes(self.0) }
+    }
+
+    } // verus!
+
+    impl Clone for Bytes { fn clone(&self) -> Bytes { Bytes(self.0.clone()) } }
+    impl Default for Bytes { fn default() -> Bytes { Bytes(Vec::new()) } }
+    impl PartialEq for Bytes { fn eq(&self, other: &Bytes) -> bool { self.0 == other.0 } }
+    impl Eq for Bytes {}
+    impl Bytes {
+        pub fn from_static(data: &'static [u8]) -> Bytes { Bytes(data.to_vec()) }
+        pub fn copy_from_slice(data: &[u8]) -> Bytes { Bytes(data.to_vec()) }
         pub fn slice(&self, range: impl RangeBounds<usize>) -> Bytes {
             let lo = match range.start_bound() { Bound::Included(&n) => n, Bound::Excluded(&n) => n + 1, Bound::Unbounded => 0 };
             let hi = match range.end_bound() { Bound::Included(&n) => n + 1, Bound::Excluded(&n) => n, Bound::Unbounded => self.0.len() };
@@ -50,21 +138,11 @@ pub mod bytes {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "b{:?}", self.0) }
     }
 
-    /// `bytes::BytesMut`: a growable buffer that freezes into `Bytes`.
-    #[derive(Clone, Default, PartialEq, Eq)]
-    pub struct BytesMut(Vec<u8>);
-
+    impl Clone for BytesMut { fn clone(&self) -> BytesMut { BytesMut(self.0.clone()) } }
+    impl Default for BytesMut { fn default() -> BytesMut { BytesMut(Vec::new()) } }
     impl BytesMut {
         pub fn new() -> BytesMut { BytesMut(Vec::new()) }
-        pub fn with_capacity(n: usize) -> BytesMut { BytesMut(Vec::with_capacity(n)) }
-        pub fn len(&self) -> usize { self.0.len() }
-        pub fn is_empty(&self) -> bool { self.0.is_empty() }
-        pub fn extend_from_slice(&mut self, data: &[u8]) { self.0.extend_from_slice(data) }
-        /// Everything written so far; `self` is left empty.
-        pub fn split(&mut self) -> BytesMut { BytesMut(std::mem::take(&mut self.0)) }
-        pub fn freeze(self) -> Bytes { Bytes(self.0) }
     }
-
     impl Deref for BytesMut { type Target = [u8]; fn deref(&self) -> &[u8] { &self.0 } }
 
     /// `bytes::Buf`, the reading methods the codec uses.
@@ -88,10 +166,7 @@ pub mod bytes {
     impl Buf for Bytes {
         fn remaining(&self) -> usize { self.0.len() }
         fn chunk(&self) -> &[u8] { &self.0 }
-        fn advance(&mut self, cnt: usize) {
-            assert!(cnt <= self.0.len(), "advance out of bounds");
-            self.0.drain(..cnt);
-        }
+        fn advance(&mut self, cnt: usize) { Bytes::advance(self, cnt) }
     }
 
     impl Buf for &[u8] {
@@ -126,3 +201,20 @@ pub proof fn axiom_btree_finite<K, V>(m: &std::collections::BTreeMap<K, V>)
 }
 
 } // verus!
+
+pub mod panic {
+    use vstd::prelude::*;
+
+    verus! {
+
+    /// [port, Q2] What the shadowed panic family calls: unreachable in verified code (`requires false`).
+    #[verifier::external_body]
+    pub fn abort(msg: &str) -> !
+        requires false,
+    {
+        // `std::` explicitly: mod.rs shadows `panic!` for the whole port.
+        std::panic!("quinn-proto fatal: {}", msg)
+    }
+
+    } // verus!
+}

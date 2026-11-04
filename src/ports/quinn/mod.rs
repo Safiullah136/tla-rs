@@ -32,12 +32,41 @@ macro_rules! error {
     ($($t:tt)*) => {{}};
 }
 
+// The trusted support (the codec's primitives and the error type, outside `verus!`) and the shims are declared before
+// the panic family below, so they keep std's macros (`VarInt::size` panics in a `const fn`).
 pub mod shims;
 pub mod varint;
 pub mod coding;
 pub mod transport_error;
 pub mod frame;
 pub mod transport_parameters;
+
+// [port, Q2] The panic family, shadowed textually for every module below (the raft-rs, Timely and smoltcp pattern): the
+// same runtime behaviour (abort), routed through `shims::panic::abort`, which carries `requires false`, so every
+// assertion and panic of the original is a proof obligation. `debug_assert*` keep std's semantics (checked when debug
+// assertions are compiled in; verification runs at opt-level 0, so the verifier sees them).
+macro_rules! assert {
+    ($c:expr $(,)?) => { if !($c) { crate::ports::quinn::shims::panic::abort("assertion failed") } };
+    ($c:expr, $msg:expr $(, $($arg:tt)*)?) => { if !($c) { crate::ports::quinn::shims::panic::abort($msg) } };
+}
+macro_rules! assert_eq {
+    ($a:expr, $b:expr $(, $($arg:tt)*)?) => { if !($a == $b) { crate::ports::quinn::shims::panic::abort("assertion failed: left == right") } };
+}
+macro_rules! debug_assert {
+    ($($t:tt)*) => { if cfg!(debug_assertions) { assert!($($t)*) } };
+}
+macro_rules! debug_assert_eq {
+    ($($t:tt)*) => { if cfg!(debug_assertions) { assert_eq!($($t)*) } };
+}
+macro_rules! unreachable {
+    ($($t:tt)*) => { crate::ports::quinn::shims::panic::abort("internal error: entered unreachable code") };
+}
+macro_rules! panic {
+    ($msg:expr $(, $($arg:tt)*)?) => { crate::ports::quinn::shims::panic::abort($msg) };
+    () => { crate::ports::quinn::shims::panic::abort("explicit panic") };
+}
+
+pub mod support_specs;
 pub mod range_set;
 pub mod connection;
 mod errors_fmt;

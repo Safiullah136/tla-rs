@@ -3,3 +3,5 @@
 mod btree_range_set;
 
 pub(crate) use btree_range_set::RangeSet;
+// [port, Q2] the specification of a range set, for the core's contracts
+pub(crate) use btree_range_set::{lemma_has_remove, rs_cov, rs_has, rs_wf};
