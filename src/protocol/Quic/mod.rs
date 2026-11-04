@@ -1,0 +1,6 @@
+//! [Q0] The abstract QUIC stream-layer spec and its safety proofs (docs/ghost-log/quinn/roadmap.md §3).
+//! Written from RFC 9000 §2–4 before any port of quinn-proto's code; no clause is taken from an implementation.
+pub mod types;
+pub mod sums;
+pub mod endpoint;
+pub mod safety;

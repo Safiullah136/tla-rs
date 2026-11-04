@@ -115,9 +115,11 @@ New findings would come from the P3 and P6 classes, where the fixes are recent a
    3,200 bytes; exact at the pin. Q2 on 0.11.18: one MAX_STREAM_DATA frame makes the peer's opened-stream count
    2^40 + 1 against a limit of 128, and the application accepts streams past it; 0.11.19 rejects it. The harness
    (`scripts/bench/quinn/witness/run.sh`) appends one test to the revision's `state.rs` test module, nothing else.
-3. **Spec draft.** `src/protocol/Quic/`: one endpoint's stream layer as an abstract state machine (per-stream
-   receive and send states, the credits, the bytes received and delivered), one action per frame and per
-   application call, and P1–P5 proved from an inductive invariant; P6 and P7 stated.
+3. **Spec draft.** Done 2026-11-04 (`spec.md`): `src/protocol/Quic/`, one endpoint's stream layer as an abstract
+   state machine, one action per frame and per application call. P1, P2, P4 and P5 are proved from one inductive
+   invariant (29 verified, 0 errors, default rlimit, no trigger notes); P3's policy is in the model and its
+   per-stream bound waits for a cardinality lemma (phase 2); P6 stated; P7 a guard. Writing the final-size rules
+   from §4.5 exposed lead Q4 (`findings.md`).
 4. **Port boundary and first cut.** `src/ports/quinn/`: the files of §2 inside `verus!`, verbatim where Verus
    accepts them, each change recorded in the T ledger (`port-audit.md`). Known changes: the handles that hold
    `&mut StreamsState`; `Chunks`, which holds `&mut StreamsState` and `&mut Retransmits` and returns credit in
