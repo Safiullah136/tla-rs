@@ -111,8 +111,30 @@ impl DeltaOperation {
     }
 
 
+    /// [DL2] What `read_predicate` returns.
+    pub open spec fn read_predicate_spec(&self) -> Option<String> {
+        match self {
+            Self::Write { predicate, .. } => *predicate,
+            Self::Delete { predicate, .. } => *predicate,
+            Self::Update { predicate, .. } => *predicate,
+            Self::Merge { predicate, .. } => *predicate,
+            _ => None,
+        }
+    }
+
+    /// [DL2] What `read_whole_table` returns.
+    pub open spec fn read_whole_table_spec(&self) -> bool {
+        match self {
+            Self::Merge { predicate, .. } => predicate is None,
+            _ => false,
+        }
+    }
+
     /// Get predicate expression applied when the operation reads data from the table.
-    pub fn read_predicate(&self) -> Option<String> {
+    pub fn read_predicate(&self) -> (r: Option<String>)
+        ensures
+            r == self.read_predicate_spec(),
+    {
         match self {
             // TODO add more operations
             Self::Write { predicate, .. } => predicate.clone(),
@@ -125,7 +147,10 @@ impl DeltaOperation {
 
 
     /// Denotes if the operation reads the entire table
-    pub fn read_whole_table(&self) -> bool {
+    pub fn read_whole_table(&self) -> (r: bool)
+        ensures
+            r == self.read_whole_table_spec(),
+    {
         match self {
             // Predicate is none -> Merge operation had to join full source and target
             Self::Merge { predicate, .. } if predicate.is_none() => true,

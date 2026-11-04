@@ -91,6 +91,13 @@ original line.
 The checker's share is lowest. It has 25 combinator chains and 22 `#[error]` attribute lines, and the chains are the
 ones that compute the conflict sets the proof reads.
 
+After DL2 step 3b (2026-11-04) the share is 82.4% (300 lines removed): conflict_checker.rs 69.7%, mod.rs 87.9%,
+committer.rs 91.2%, protocol.rs 98.0%. The extra lines are diff-2 only:
+- `pub` narrowed to `pub(crate)` where an `ensures` names the crate-private structs' spec accessors;
+- `it:` labels on loops that carry invariants;
+- return values named in signatures;
+- the store view `sv` passed to the calls that touch the store.
+
 ## 4. Trusted surface
 
 - **Host functions** (`external_body`), 32 in total:
@@ -106,7 +113,8 @@ ones that compute the conflict sets the proof reads.
   - `get_latest_version` returns a version at or after its argument (with the gate of §5);
   - `put_options` returns `PutMode::Create`.
 
-  The rest are DL2's (the put-if-absent register, replay, predicate extension).
+  The rest are DL2's (the put-if-absent register, replay, predicate extension). `coupling.md` §4 lists them per
+  step.
 - **std assumptions** (`assume_specification`, `shims/glue.rs`):
   - `<[T]>::to_vec` (length and element-wise clone);
   - `Option::as_deref` (presence);

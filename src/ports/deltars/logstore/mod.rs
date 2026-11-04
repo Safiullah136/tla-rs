@@ -105,6 +105,7 @@ pub async fn abort_commit_entry(storage: &DynObjectStore, version: Version, tmp_
 #[verifier::external_body]
 pub fn get_actions(version: Version, commit_log_bytes: &Bytes) -> (r: Result<Vec<Action>, DeltaTableError>)
     ensures
+        r matches Ok(v) ==> v@ == crate::ports::deltars::coupling::history::decode(*commit_log_bytes),
         r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
 {
     unimplemented!("host: JSON")

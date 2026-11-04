@@ -9,8 +9,15 @@ use vstd::prelude::*;
 
 verus! {
 
+/// The expression a predicate string parses to (host: DataFusion's SQL parser, gate class 2). It depends on the
+/// table schema too; the commit loop parses against snapshots whose metadata is the one at the read version (no
+/// passing check lets a Metadata action through), so the schema is fixed and left implicit.
+pub uninterp spec fn parse_expr(s: String) -> Expr;
+
 pub trait DataFusionMixins {
-    fn parse_predicate_expression(&self, expr: String, session: &SessionState) -> DeltaResult<Expr>;
+    fn parse_predicate_expression(&self, expr: String, session: &SessionState) -> (r: DeltaResult<Expr>)
+        ensures
+            r matches Ok(e) ==> e == parse_expr(expr);
 }
 
 impl<'a> DataFusionMixins for LogDataHandler<'a> {
@@ -27,6 +34,15 @@ pub uninterp spec fn expr_matches(e: Expr, a: Add) -> bool;
 pub uninterp spec fn matching_files(files: Seq<Add>, filters: Seq<Expr>) -> Seq<Add>;
 
 /// The live files of `log_data` that `filters` may match (file statistics and partition values).
+/// DataFusion's contract (gate class 2): the files matching a predicate include every file it matches.
+pub proof fn axiom_matching_files(files: Seq<Add>, p: Expr)
+    ensures
+        forall|i: int| 0 <= i < files.len() && expr_matches(p, #[trigger] files[i]) ==>
+            exists|j: int| 0 <= j < matching_files(files, seq![p]).len() && #[trigger] matching_files(files, seq![p])[j] == files[i],
+{
+    admit();
+}
+
 #[verifier::external_body]
 pub fn files_matching_predicate<'a>(log_data: LogDataHandler<'a>, filters: &[Expr]) -> (r: DeltaResult<Vec<Add>>)
     ensures

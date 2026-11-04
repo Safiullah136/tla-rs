@@ -54,6 +54,42 @@ pub open spec fn counted_remove_of(a: Action, x: String, spark: bool) -> bool {
     a matches Action::Remove(r) && (spark || r.data_change) && r.path == x
 }
 
+pub proof fn lemma_has_metadata(acts: Seq<Action>)
+    ensures
+        has_metadata(acts) <==> metadatas_of(acts).len() > 0,
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        lemma_has_metadata(acts.drop_last());
+        if has_metadata(acts.drop_last()) {
+            let k = choose|k: int| 0 <= k < acts.drop_last().len() && #[trigger] acts.drop_last()[k] is Metadata;
+            assert(acts[k] is Metadata);
+        }
+        if has_metadata(acts) && !(acts.last() is Metadata) {
+            let k = choose|k: int| 0 <= k < acts.len() && #[trigger] acts[k] is Metadata;
+            assert(acts.drop_last()[k] is Metadata);
+        }
+    }
+}
+
+pub proof fn lemma_has_protocol(acts: Seq<Action>)
+    ensures
+        has_protocol(acts) <==> protocols_of(acts).len() > 0,
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        lemma_has_protocol(acts.drop_last());
+        if has_protocol(acts.drop_last()) {
+            let k = choose|k: int| 0 <= k < acts.drop_last().len() && #[trigger] acts.drop_last()[k] is Protocol;
+            assert(acts[k] is Protocol);
+        }
+        if has_protocol(acts) && !(acts.last() is Protocol) {
+            let k = choose|k: int| 0 <= k < acts.len() && #[trigger] acts[k] is Protocol;
+            assert(acts.drop_last()[k] is Protocol);
+        }
+    }
+}
+
 /// What a passing check establishes.
 pub open spec fn facts(c: CheckIn, spark: bool) -> bool {
     let ps = protocols_of(c.w);
@@ -130,8 +166,11 @@ pub open spec fn txn_rel(c: CheckIn, reads: Set<int>, w: model::Commit, t: model
     &&& (t.proto is Some) == has_protocol(c.t)
     &&& forall|f: int| #[trigger] t.removes.contains_key(f) <==> exists|i: int| 0 <= i < removes_of(c.t).len() && file_id(#[trigger] removes_of(c.t)[i].path) == f
     &&& forall|a: int| #[trigger] t.app.contains(a) <==> exists|s: String| #[trigger] c.app_ids.contains(s) && app_int(s) == a
-    // the spec's read set is covered by the files the code checks
-    &&& forall|f: int| #[trigger] reads.contains(f) ==> exists|k: int| 0 <= k < c.reads.len() && file_id(#[trigger] c.reads[k].path) == f
+    // the spec's read files that the winning commit removes with dataChange are among the files the code checks,
+    // unless the transaction removes them too (the remove-vs-remove check covers those). Not every read file: with
+    // decision B a read file an earlier version removed without dataChange is gone from later checks' read sets
+    &&& forall|f: int| #[trigger] reads.contains(f) && model::data_change(w.removes).contains(f) && !t.removes.contains_key(f) ==>
+            exists|k: int| 0 <= k < c.reads.len() && file_id(#[trigger] c.reads[k].path) == f
     // the spec's predicate is no wider than DataFusion's matching, on the added files
     &&& forall|i: int| 0 <= i < adds_of(c.w).len() && #[trigger] t.pred.contains(file_id(adds_of(c.w)[i].path)) ==>
             (c.pred matches Some(p) && expr_matches(p, adds_of(c.w)[i]))
@@ -225,7 +264,16 @@ pub proof fn lemma_checker_sound(c: CheckIn, log: Seq<model::Commit>, t: model::
             lemma_removes_of_index(c.w, i);
             let j = choose|j: int| 0 <= j < c.w.len() && #[trigger] c.w[j] == Action::Remove(r);
             assert(is_dc_remove_of(c.w[j], r.path));
-            if model::reads(log, t).contains(f) {
+            if model::reads(log, t).contains(f) && t.removes.contains_key(f) {
+                // the transaction removes it too: the remove-vs-remove fact
+                let i2 = choose|i2: int| 0 <= i2 < removes_of(c.t).len() && file_id(#[trigger] removes_of(c.t)[i2].path) == f;
+                let a = removes_of(c.t)[i2];
+                lemma_removes_of_index(c.t, i2);
+                let j2 = choose|j2: int| 0 <= j2 < c.t.len() && #[trigger] c.t[j2] == Action::Remove(a);
+                assert(a.path == r.path);
+                assert(counted_remove_of(c.w[j], a.path, true));
+                assert(!(c.t[j2] matches Action::Remove(a2) && counted_remove_of(c.w[j], a2.path, true)));
+            } else if model::reads(log, t).contains(f) {
                 let k = choose|k: int| 0 <= k < c.reads.len() && file_id(#[trigger] c.reads[k].path) == f;
                 assert(c.reads[k].path == r.path);
                 assert(reads_path(c.reads, r.path));

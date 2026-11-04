@@ -2,7 +2,7 @@
 """Negative controls of the delta-rs proof (docs/ghost-log/delta-rs/coupling.md): undo one fix of the port in a scratch
 copy, verify it stand-alone, and report the obligations Verus rejects. Each control must FAIL; the fixed port verifies.
 
-  scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1, d3)
+  scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1, d2, d3, nocheck)
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -14,9 +14,38 @@ def undo_d1(port):
     p = os.path.join(port, "kernel/transaction/mod.rs")
     s = open(p).read()
     start = s.index("                                // [fix D1] The version may be this transaction's own commit")
-    end = s.index("                                proof { lemma_not_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]")
-    s = s[:start] + s[end:]
-    s = s.replace("                                proof { lemma_not_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]\n", "")
+    tail = ("                                proof { // [port, diff-2]\n"
+            "                                    lemma_not_landed(sv0, *sv, version as int, attempt_bytes);\n")
+    end = s.index(tail)
+    s = s[:start] + "                                proof { // [port, diff-2]\n" + s[end + len(tail):]
+    open(p, "w").write(s)
+
+def undo_d2(port):
+    """D2: after losing version 0 to another creator, continue into the retry loop with a snapshot at the latest version
+    (the pin's code, `mod.rs:836-844`), instead of reporting the conflict. The proof steps unrelated to D2 are kept."""
+    p = os.path.join(port, "kernel/transaction/mod.rs")
+    s = open(p).read()
+    fix = ("                            proof { lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); } // [port, diff-2]\n"
+           "                            return Err(TransactionError::CommitConflict(CommitConflictError::MetadataChanged).into());\n")
+    assert s.count(fix) == 1
+    pin = ("                            proof { lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); }\n"
+           "                            attempt_number = 2;\n"
+           "                            let latest_version: Version = log_store.get_latest_version(0).await?;\n"
+           "                            let ghost sv2 = *sv;\n"
+           "                            let snap = EagerSnapshot::try_new(log_store.as_ref(), Some(latest_version), sv).await?;\n"
+           "                            proof { lemma_grows_absent(sv2, *sv); lemma_prefix_trans(sv0.h@, sv2.h@, sv.h@); }\n"
+           "                            snap\n")
+    s = s.replace(fix, pin)
+    open(p, "w").write(s)
+
+def no_check(port):
+    """Vacuity: the loop accepts every winning version without running the conflict checker. The landing obligation
+    must then fail (a version is not shown `checked`)."""
+    p = os.path.join(port, "kernel/transaction/mod.rs")
+    s = open(p).read()
+    a = "                                match conflict_checker.check_conflicts() {\n"
+    assert s.count(a) == 1
+    s = s.replace(a, "                                match Ok::<(), CommitConflictError>(()) {\n")
     open(p, "w").write(s)
 
 def undo_d3(port):
@@ -29,7 +58,7 @@ def undo_d3(port):
     s = s.replace(b, "                if r.data_change {\n" + b + "                }\n")
     open(p, "w").write(s)
 
-CONTROLS = {"d1": undo_d1, "d3": undo_d3}
+CONTROLS = {"d1": undo_d1, "d2": undo_d2, "d3": undo_d3, "nocheck": no_check}
 
 def run(name, verus):
     work = tempfile.mkdtemp(prefix=f"deltars-neg-{name}-")

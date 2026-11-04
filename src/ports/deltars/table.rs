@@ -6,12 +6,27 @@ pub mod config {
 
     verus! {
 
+    /// [port, diff-2] `delta.isolationLevel`, Serializable by default.
+    pub open spec fn tp_iso(tp: TableProperties) -> IsolationLevel {
+        match tp.isolation_level {
+            Some(l) => l,
+            None => IsolationLevel::Serializable,
+        }
+    }
+
     pub trait TablePropertiesExt {
+        spec fn iso_spec(&self) -> IsolationLevel; // [port, diff-2]
         fn append_only(&self) -> bool;
-        fn isolation_level(&self) -> IsolationLevel;
+        fn isolation_level(&self) -> (r: IsolationLevel)
+            ensures
+                r == self.iso_spec(); // [port, diff-2]
     }
 
     impl TablePropertiesExt for TableProperties {
+        open spec fn iso_spec(&self) -> IsolationLevel { // [port, diff-2]
+            tp_iso(*self)
+        }
+
         fn append_only(&self) -> bool {
             self.append_only.unwrap_or(false)
         }

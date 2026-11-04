@@ -18,6 +18,11 @@ use tracing::*;
 use crate::ports::deltars::errors::{DeltaResult, DeltaTableError};
 use crate::ports::deltars::kernel::snapshot::snapshot_version; // [port, diff-2]
 use crate::ports::deltars::coupling::store::{StoreView, owner, absent, mine_at, lemma_landed, lemma_not_landed, lemma_grows_absent, lemma_grows_trans}; // [port, diff-2]
+use crate::ports::deltars::coupling::history::{abs_log, decode, env_ok, table_props, table_proto}; // [port, diff-2]
+use crate::ports::deltars::coupling::landing::*; // [port, diff-2]
+use crate::ports::deltars::kernel::snapshot::{snap_h, crs_h}; // [port, diff-2]
+use crate::ports::deltars::table::config::tp_iso; // [port, diff-2]
+use crate::protocol::Delta::model; // [port, diff-2]
 use crate::ports::deltars::errors::definitive; // [port, diff-2]
 use crate::ports::deltars::logstore::CommitStrategy; // [port, diff-2]
 use crate::ports::deltars::kernel::{
@@ -341,6 +346,19 @@ impl<'a> PreparedCommit<'a> { // [port, diff-2] the configuration gate
     pub closed spec fn txn_owner(&self) -> int {
         owner(self.commit_or_bytes->LogBytes_0)
     }
+
+    /// [port, diff-2] What the commit's preparation guarantees (host, gate class 2): its read snapshot replays the
+    /// store's versions up to the read version, and its actions were built from that snapshot (`prepared_ok`).
+    pub closed spec fn prepared(&self, h: Seq<Bytes>) -> bool {
+        &&& (self.table_data matches Some(td) ==> snapshot_version(td) < h.len() && snap_h(td) == h.take(snapshot_version(td) + 1))
+        &&& prepared_ok(txn_in_of(self.table_data, &self.data, &self.read_files, h), h)
+    }
+
+    /// [port, diff-2] The landing obligation (step 3b): no version between the read one and v conflicts with the
+    /// transaction, in the spec's sense. A creator read no table (r0 = -1): no version before v may conflict.
+    pub closed spec fn landed_ok(&self, h: Seq<Bytes>, v: int) -> bool {
+        model::no_conflict(abs_log(h.take(v)), abs_txn(txn_in_of(self.table_data, &self.data, &self.read_files, h), h.take(v)))
+    }
 }
 
 impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host glue after `verus!`
@@ -350,11 +368,15 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
             self.gate_ok(), // [port, diff-2] gate (port-audit.md §5)
             self.txn_owner() == old(sv).me@,
             absent(old(sv).h@, old(sv).me@),
+            env_ok(old(sv).h@, old(sv).me@), // [port, diff-2] the rely on other writers (step 3b)
+            self.prepared(old(sv).h@),
         ensures
             final(sv).me@ == old(sv).me@,
             // P2: a success names the transaction's one version; a conflict verdict means it is in none
             r matches Ok(pc) ==> mine_at(final(sv).h@, final(sv).me@, pc.version_spec() as int),
             r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@, final(sv).me@)),
+            // the landing obligation
+            r matches Ok(pc) ==> self.landed_ok(final(sv).h@, pc.version_spec() as int),
     {
         let this = self;
 
@@ -390,10 +412,17 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                     commit_or_bytes is LogBytes,
                     owner(commit_or_bytes->LogBytes_0) == old(sv).me@,
                     absent(old(sv).h@, old(sv).me@),
+                    env_ok(old(sv).h@, old(sv).me@),
+                    table_data matches Some(td) ==> snapshot_version(td) < old(sv).h@.len()
+                        && snap_h(td) == old(sv).h@.take(snapshot_version(td) + 1),
+                    prepared_ok(txn_in_of(table_data, &data, &read_files, old(sv).h@), old(sv).h@),
                 ensures
                     final(sv).me@ == old(sv).me@,
                     r matches Ok(pc) ==> mine_at(final(sv).h@, final(sv).me@, pc.version_spec() as int),
                     r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@, final(sv).me@)),
+                    r matches Ok(pc) ==> model::no_conflict(
+                        abs_log(final(sv).h@.take(pc.version_spec() as int)),
+                        abs_txn(txn_in_of(table_data, &data, &read_files, final(sv).h@), final(sv).h@.take(pc.version_spec() as int))),
             {
                 let mut attempt_number: usize = 1;
 
@@ -448,6 +477,12 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                 };
 
                 let mut read_snapshot = read_snapshot;
+                // [port, diff-2] the loop's fixed inputs (step 3b)
+                let ghost K = txn_in_of(table_data, &data, &read_files, old(sv).h@);
+                proof {
+                    assert(old(sv).h@.is_prefix_of(sv.h@));
+                    lemma_grow(K, old(sv).h@, sv.h@, K.r0 + 1);
+                }
 
                 let commit_span = info_span!(
                     "commit_with_retries",
@@ -470,6 +505,16 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             owner(commit_or_bytes->LogBytes_0) == sv.me@,
                             sv.me@ == old(sv).me@,
                             absent(sv.h@, sv.me@),
+                            // step 3b
+                            K == txn_in_of(table_data, &data, &read_files, old(sv).h@),
+                            K.r0 < old(sv).h@.len(),
+                            old(sv).h@.is_prefix_of(sv.h@),
+                            env_ok(sv.h@, sv.me@),
+                            prepared_ok(K, sv.h@),
+                            K.iso == tp_iso(table_props(sv.h@.take(K.r0 + 1))),
+                            K.r0 <= snapshot_version(&read_snapshot) < sv.h@.len(),
+                            snap_h(&read_snapshot) == sv.h@.take(snapshot_version(&read_snapshot) + 1),
+                            forall|k: int| K.r0 < k <= snapshot_version(&read_snapshot) ==> #[trigger] checked(K, sv.h@, k),
                         decreases total_retries + 1 - attempt_number,
                     {
                         Span::current().record("attempt", attempt_number);
@@ -511,10 +556,23 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     conflicts_checked + steps == initial_steps,
                                     sv.me@ == old(sv).me@,
                                     absent(sv.h@, sv.me@),
+                                    // step 3b
+                                    K == txn_in_of(table_data, &data, &read_files, old(sv).h@),
+                                    K.r0 < old(sv).h@.len(),
+                                    old(sv).h@.is_prefix_of(sv.h@),
+                                    env_ok(sv.h@, sv.me@),
+                                    prepared_ok(K, sv.h@),
+                                    K.iso == tp_iso(table_props(sv.h@.take(K.r0 + 1))),
+                                    K.r0 <= snapshot_version(&read_snapshot),
+                                    latest_version - steps < sv.h@.len(),
+                                    snap_h(&read_snapshot) == sv.h@.take(snapshot_version(&read_snapshot) + 1),
+                                    forall|k: int| K.r0 < k <= latest_version - steps ==> #[trigger] checked(K, sv.h@, k),
                                 decreases steps,
                             {
                                 conflicts_checked += 1;
                                 let ghost sv_pre = *sv; // [port, diff-2]
+                                let ghost s = snapshot_version(&read_snapshot) as int; // [port, diff-2]
+                                let ghost k = (latest_version - steps) as int + 1; // [port, diff-2]
                                 let summary = WinningCommitSummary::try_new(
                                     log_store.as_ref(),
                                     latest_version - steps,
@@ -522,7 +580,13 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     sv, // [port, diff-2]
                                 )
                                 .await?;
-                                proof { lemma_grows_absent(sv_pre, *sv); } // [port, diff-2]
+                                proof { // [port, diff-2]
+                                    lemma_grows_absent(sv_pre, *sv);
+                                    lemma_grow(K, sv_pre.h@, sv.h@, k);
+                                    lemma_take_prefix(sv_pre.h@, sv.h@, s + 1);
+                                    lemma_prefix_trans(old(sv).h@, sv_pre.h@, sv.h@);
+                                    lemma_snapshot_bounds(K, sv.h@, s);
+                                }
                                 let conflict_read_set = read_snapshot
                                     .snapshot()
                                     .conflict_read_set(log_store.as_ref())
@@ -534,6 +598,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     data.operation.read_whole_table(),
                                 )?
                                 .with_read_files(read_files.as_deref());
+                                proof { transaction_info.lemma_read_files_spec(); } // [port, diff-2]
                                 let conflict_checker = ConflictChecker::new(
                                     transaction_info,
                                     summary,
@@ -541,7 +606,15 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 );
 
                                 match conflict_checker.check_conflicts() {
-                                    Ok(_) => {}
+                                    Ok(_) => {
+                                        proof { // [port, diff-2] version k passed: `checked`
+                                            if decode(sv.h@[k]).len() > 0 {
+                                                assert(conflict_checker.check_in().iso == K.iso);
+                                                assert(conflict_checker.check_in() == check_at(K, sv.h@, s, k));
+                                            }
+                                            assert(check_ok_at(K, sv.h@, s, k));
+                                        }
+                                    }
                                     Err(err) => {
                                         error!(
                                             conflicts_checked = conflicts_checked,
@@ -559,9 +632,15 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 "all conflicts resolved, updating snapshot"
                             );
                             // Update snapshot to latest version after successful conflict check
+                            let ghost sv_pre = *sv; // [port, diff-2]
                             read_snapshot
-                                .update(&log_store, Some(latest_version))
+                                .update(&log_store, Some(latest_version), sv) // [port, diff-2] `sv`
                                 .await?;
+                            proof { // [port, diff-2]
+                                lemma_grows_absent(sv_pre, *sv);
+                                lemma_grow(K, sv_pre.h@, sv.h@, latest_version as int + 1);
+                                lemma_prefix_trans(old(sv).h@, sv_pre.h@, sv.h@);
+                            }
                         }
                         let version: Version = latest_version + 1;
                         *attempted_version = version; // [port, DT2] `attempted_version = version;`
@@ -591,7 +670,12 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                         let ghost attempt_bytes = updated_commit_or_bytes->LogBytes_0; // [port, diff-2]
                         match committer.commit(version, updated_commit_or_bytes, sv).await { // [port, diff-2] `sv`
                             Ok(CommitResponse::Committed) => {
-                                proof { lemma_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]
+                                proof { // [port, diff-2]
+                                    lemma_landed(sv0, *sv, version as int, attempt_bytes);
+                                    lemma_land_obligation(K, sv0.h@, sv.h@, sv.me@, version as int);
+                                    lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
+                                    lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                }
                                 info!(
                                     version = version,
                                     num_retries = attempt_number - 1,
@@ -624,7 +708,12 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 proof { lemma_grows_trans(sv0, sv1, *sv, Some((version as int, attempt_bytes))); } // [port, diff-2]
                                 if let (Some(entry), CommitOrBytes::LogBytes(own)) = (&entry, commit_or_bytes) {
                                     if own_entry(entry, own) {
-                                        proof { lemma_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]
+                                        proof { // [port, diff-2]
+                                            lemma_landed(sv0, *sv, version as int, attempt_bytes);
+                                            lemma_land_obligation(K, sv0.h@, sv.h@, sv.me@, version as int);
+                                            lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
+                                            lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                        }
                                             return Ok(PostCommit { // [fix D1] as the `Committed` arm
                                                 version,
                                                 data,
@@ -644,7 +733,12 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                             });
                                     }
                                 }
-                                proof { lemma_not_landed(sv0, *sv, version as int, attempt_bytes); } // [port, diff-2]
+                                proof { // [port, diff-2]
+                                    lemma_not_landed(sv0, *sv, version as int, attempt_bytes);
+                                    lemma_grow(K, sv0.h@, sv.h@, version as int);
+                                    lemma_take_prefix(sv0.h@, sv.h@, snapshot_version(&read_snapshot) as int + 1);
+                                    lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
+                                }
                                 warn!(
                                     version = version,
                                     attempt = attempt_number,

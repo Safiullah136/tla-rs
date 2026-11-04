@@ -3,3 +3,5 @@
 pub mod views;
 pub mod checker;
 pub mod store;
+pub mod history;
+pub mod landing;

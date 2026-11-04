@@ -122,24 +122,68 @@ and the spec) give 96 verified, 0 errors. Step 3a had been checked stand-alone o
 mut-ref style also needs `deprecated_postcondition_mut_ref_style(false)` on the committer's `commit` and on
 `commit_with_retries`, added with this change.
 
-**Step 3b, the design (next).** The landing obligation: when the put at v lands (`Committed`, or D1's own-entry case),
-every version k in (r0, v) passed the checks, where r0 is the read version. The loop checks in segments, each against
-the snapshot it last updated to, so these are carried across iterations as ghost invariants:
-- **Checked versions.** A ghost map from each version k in (r0, s] to its check's input `c_k`, with `facts(c_k, true)`
-  and `c_k.w == decode(h[k])`. Here s is the current snapshot's version, and `get_actions` and `read_commit_entry`
-  relate the decoded actions to the history.
-- **Read coverage.** The spec's read set at r0 (`live(r0+1) ∩ pred`, or all of it) is covered by the current snapshot's
-  read files. The checked versions removed none of those files, and the replay contract gives the snapshot's files as
-  the history's live files at s. This is the incremental-check lemma.
-- **Protocol.** The current snapshot's protocol is `proto_le` the one at r0: each passing protocol change was no
-  stronger than the protocol in force, and `proto_le` is transitive.
-- **Isolation level and metadata.** Unchanged, since a passing check excludes Metadata actions.
+**Step 3b landed, 2026-11-04: the landing obligation.** 167 verified, 0 errors, no auto-chosen triggers, stand-alone
+and in the full crate (all 35 delta-rs modules). `into_future_body` now also ensures `landed_ok`: when it returns
+`Ok(v)`, `model::no_conflict` holds for the spec log of versions 0..v-1 and the spec transaction `abs_txn`. The pieces:
+- **The history as a spec log** (`coupling/history.rs`). Each version's bytes decode to actions (`decode`, which
+  `get_actions` returns). `abs_commit` builds the spec commit and satisfies the checker's `commit_rel`
+  (`lemma_abs_commit_rel`); `abs_log` maps it over the history.
+- **The record of the checks** (`coupling/landing.rs`). `check_ok_at(K, h, s, k)` holds when version k passed a
+  check against the snapshot after versions 0..=s: the checker's `facts`, with the snapshot's protocol no stronger
+  than the one at r0. `K` holds the loop's fixed inputs (`txn_in_of`). `checked(K, h, k)` holds when some s works.
+  - Loop invariant: every version in r0+1..=snapshot is `checked`, and the snapshot replays the history's prefix
+    (`snap_h`).
+  - Every point where the history grows re-establishes the invariant with `lemma_grow`.
+- **The spec transaction, fixed at the landing version** (the spec's sets are finite):
+  - its predicate is the files of versions below v that DataFusion's predicate matches, or the files OPTIMIZE names
+    as read, plus the transaction's own removes;
+  - its supported protocols are those of versions below v no stronger than the one at r0.
+- **`lemma_landing`.** For each version k, `txn_rel` holds (`lemma_txn_rel_at`), and `lemma_checker_sound` gives
+  `!conflict`. An empty version, the only one for which the checker downgrades to snapshot isolation (`ensures` of
+  `can_downgrade_to_snapshot_isolation`), conflicts with nothing.
+- **Read coverage under decision B.** A check at k reads the files live at s, not at r0. A read file that a version
+  in r0+1..=s removed without dataChange is not among them, and version k cannot remove it again:
+  - the rely says that every version removes only live files and adds only new ones;
+  - `lemma_removed_once` in `src/protocol/Delta/live.rs` turns this into "no second Remove of the file".
 
-New host views: `decode(bytes)` (with `get_actions`), and the snapshot's files, protocol and table properties as
-functions of the history's prefix (the replay contract). The checks' facts are `facts(c, true)` (D3's fix). Read
-coverage needs care with decision B: a checked version may remove a read file without data change. The read set is
-then covered up to content, which is P3's level, not the file-level coverage above. After 3b, step 3c is the composition lemma (LogRefines) and the D2/D3 negative
-controls.
+  `txn_rel`'s coverage clause is weakened to match. It now covers only the files the winning commit removes with
+  dataChange and the transaction does not remove itself; the remove-vs-remove fact covers the rest.
+- **Creators.** A creator read no table: its r0 is -1, and its obligation is `no_conflict` over every version before
+  its own. The fixed port lands a creator only at version 0.
+
+Trusted additions of the step (host contracts, gate class 2):
+- **The rely on other writers' versions** (`env_ok`): P5b, new Adds, one Add per file. `grows_except` carries it.
+  Step 3c discharges it, since each verified writer guarantees it for its own version.
+- **Decode and replay:**
+  - `get_actions` returns `decode(bytes)`;
+  - the snapshot calls expose the history prefix they replay (`snap_h`, `crs_h`, ...);
+  - the replay's files are the spec log's live files, each an Add of a version (`axiom_table_files`);
+  - the protocol and table properties are those of the last Protocol and Metadata actions.
+- **DataFusion:**
+  - the matching files include every file the predicate matches (`axiom_matching_files`);
+  - a parsed predicate is a function of its string (`parse_expr`). It also depends on the schema, but no passing
+    check lets Metadata through, so the schema is fixed.
+- **The preparation** (`PreparedCommit::prepared`):
+  - the read snapshot replays versions 0..=r0 of the store;
+  - the transaction removes files live at r0;
+  - the files OPTIMIZE names as read are live at r0.
+- **std:** `Option::as_deref` is a function of its argument (`spec_as_deref`).
+
+Negative controls (`scripts/deltars/negative_controls.py`). Each fails at exactly one obligation:
+
+| Control | What it undoes | Verus rejects |
+|---|---|---|
+| `d1` | D1's read-back | `absent` at the end of the loop body |
+| `d2` | D2's fix: the pin continues into the loop with a snapshot at the latest version | the loop-entry invariant that every version after r0 = -1 up to the snapshot is checked; versions 0..latest never were |
+| `d3` | D3's fix | the remove-vs-remove loop invariant |
+| `nocheck` | the conflict check (vacuity): every version is accepted unchecked | the assertion that the version is `checked` |
+
+**Next: step 3c.** The composition lemma (LogRefines): a history whose every version is some writer's landed commit
+(`landed_ok`, `mine_at`) is a run of the spec. It discharges `env_ok`:
+- each writer's version removes only live files, from `prepared` and the remove-vs-remove checks;
+- it adds only new files, from the host's fresh paths.
+
+Then the `LogProtocol` instance for Delta.
 
 ## 5. Steps
 

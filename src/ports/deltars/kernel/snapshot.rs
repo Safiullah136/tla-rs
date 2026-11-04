@@ -1,11 +1,16 @@
 //! [DL1] delta-rs `kernel/snapshot`: the snapshot the commit path reads (`EagerSnapshot`, `Snapshot`,
 //! `ConflictReadSet`, `LogDataHandler`). Host: snapshot replay is delta-kernel's (roadmap §2). Every function here is
-//! trusted; DL2 gives them their contract (the snapshot at version v is the replay of versions 0..v).
+//! trusted; DL2 gives them their contract (the snapshot at version v is the replay of versions 0..v): each object
+//! exposes the history prefix it replays (`snap_h`, `crs_h`, ...), and its files, protocol and table properties are
+//! the replay's (`coupling/history.rs`: `table_files`, `table_proto`, `table_props`).
 use std::marker::PhantomData;
 use crate::ports::deltars::kernel::{Add, Metadata, Protocol, Version};
 use crate::ports::deltars::logstore::LogStoreHandle;
 use crate::ports::deltars::shims::delta_kernel::table_properties::TableProperties;
 use crate::ports::deltars::errors::DeltaResult;
+use crate::ports::deltars::coupling::history::{table_files, table_proto, table_props};
+use crate::ports::deltars::coupling::store::{grows_except, StoreView};
+use crate::ports::deltars::shims::bytes::Bytes;
 use vstd::prelude::*;
 
 #[derive(Debug, Clone)]
@@ -51,20 +56,40 @@ pub assume_specification[ <EagerSnapshot as Clone>::clone ](s: &EagerSnapshot) -
 /// The version a snapshot is at (host view, DL1).
 pub uninterp spec fn snapshot_version(s: &EagerSnapshot) -> Version;
 
-/// The live files a conflict read set exposes, as `Add`s (host view, DL2).
-pub uninterp spec fn crs_files<'a>(c: &ConflictReadSet<'a>) -> Seq<Add>;
+/// The history prefix each snapshot object replays (host views, DL2 step 3b).
+pub uninterp spec fn snap_h(s: &EagerSnapshot) -> Seq<Bytes>;
 
-/// The files a log-data handle exposes (host view, DL2).
-pub uninterp spec fn ldh_files<'a>(l: &LogDataHandler<'a>) -> Seq<Add>;
+pub uninterp spec fn snapshot_h(s: &Snapshot) -> Seq<Bytes>;
 
-/// The protocol in force at a conflict read set's snapshot, and at a log-data handle's (host view, DL2).
-pub uninterp spec fn crs_protocol<'a>(c: &ConflictReadSet<'a>) -> Protocol;
+pub uninterp spec fn crs_h<'a>(c: &ConflictReadSet<'a>) -> Seq<Bytes>;
 
-pub uninterp spec fn ldh_protocol<'a>(l: &LogDataHandler<'a>) -> Protocol;
+pub uninterp spec fn ldh_h<'a>(l: &LogDataHandler<'a>) -> Seq<Bytes>;
+
+/// The live files a conflict read set exposes, as `Add`s.
+pub open spec fn crs_files<'a>(c: &ConflictReadSet<'a>) -> Seq<Add> {
+    table_files(crs_h(c))
+}
+
+/// The files a log-data handle exposes.
+pub open spec fn ldh_files<'a>(l: &LogDataHandler<'a>) -> Seq<Add> {
+    table_files(ldh_h(l))
+}
+
+/// The protocol in force at a conflict read set's snapshot, and at a log-data handle's.
+pub open spec fn crs_protocol<'a>(c: &ConflictReadSet<'a>) -> Protocol {
+    table_proto(crs_h(c))
+}
+
+pub open spec fn ldh_protocol<'a>(l: &LogDataHandler<'a>) -> Protocol {
+    table_proto(ldh_h(l))
+}
 
 impl EagerSnapshot {
     /// `TableReference::eager_snapshot` for the one implementation the verified code sees (T4).
-    pub fn eager_snapshot(&self) -> &EagerSnapshot {
+    pub fn eager_snapshot(&self) -> (r: &EagerSnapshot)
+        ensures
+            *r == *self,
+    {
         self
     }
 
@@ -77,7 +102,10 @@ impl EagerSnapshot {
     }
 
     #[verifier::external_body]
-    pub fn snapshot(&self) -> &Snapshot {
+    pub fn snapshot(&self) -> (r: &Snapshot)
+        ensures
+            snapshot_h(r) == snap_h(self),
+    {
         unimplemented!("host: snapshot")
     }
 
@@ -96,21 +124,28 @@ impl EagerSnapshot {
         unimplemented!("host: snapshot")
     }
 
-    /// `EagerSnapshot::try_new`: the snapshot at `version` (the latest if `None`).
+    /// `EagerSnapshot::try_new`: the snapshot at `version` (the latest if `None`), replaying the store's versions.
     #[verifier::external_body]
-    pub async fn try_new(log_store: &LogStoreHandle, version: Option<Version>) -> (r: DeltaResult<Self>)
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub async fn try_new(log_store: &LogStoreHandle, version: Option<Version>, sv: &mut StoreView) -> (r: DeltaResult<Self>)
         ensures
-            r matches Ok(s) ==> (version matches Some(v) ==> snapshot_version(&s) == v),
+            grows_except(*old(sv), *final(sv), None),
+            r matches Ok(s) ==> (version matches Some(v) ==> snapshot_version(&s) == v
+                && v < final(sv).h@.len() && snap_h(&s) == final(sv).h@.take(v + 1)),
+            r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
     {
         unimplemented!("host: snapshot replay")
     }
 
-    /// `EagerSnapshot::update`: advance to `version`.
+    /// `EagerSnapshot::update`: advance to `version`, replaying the store's versions up to it.
     #[verifier::external_body]
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    pub async fn update(&mut self, log_store: &LogStoreHandle, version: Option<Version>) -> (r: DeltaResult<()>)
+    pub async fn update(&mut self, log_store: &LogStoreHandle, version: Option<Version>, sv: &mut StoreView) -> (r: DeltaResult<()>)
         ensures
-            r is Ok ==> (version matches Some(v) ==> snapshot_version(final(self)) == v),
+            grows_except(*old(sv), *final(sv), None),
+            r is Ok ==> (version matches Some(v) ==> snapshot_version(final(self)) == v
+                && v < final(sv).h@.len() && snap_h(final(self)) == final(sv).h@.take(v + 1)),
+            r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
     {
         unimplemented!("host: snapshot replay")
     }
@@ -119,7 +154,11 @@ impl EagerSnapshot {
 impl Snapshot {
     /// `Snapshot::conflict_read_set`: the files and properties a conflict check reads.
     #[verifier::external_body]
-    pub async fn conflict_read_set(&self, log_store: &LogStoreHandle) -> DeltaResult<ConflictReadSet<'_>> {
+    pub async fn conflict_read_set(&self, log_store: &LogStoreHandle) -> (r: DeltaResult<ConflictReadSet<'_>>)
+        ensures
+            r matches Ok(c) ==> crs_h(&c) == snapshot_h(self),
+            r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+    {
         unimplemented!("host: snapshot")
     }
 }
@@ -128,8 +167,7 @@ impl<'a> ConflictReadSet<'a> {
     #[verifier::external_body]
     pub fn log_data(&self) -> (r: LogDataHandler<'_>)
         ensures
-            ldh_files(&r) == crs_files(self),
-            ldh_protocol(&r) == crs_protocol(self),
+            ldh_h(&r) == crs_h(self),
     {
         unimplemented!("host: snapshot")
     }
@@ -147,7 +185,10 @@ impl<'a> LogDataHandler<'a> {
     }
 
     #[verifier::external_body]
-    pub fn table_properties(&self) -> &TableProperties {
+    pub fn table_properties(&self) -> (r: &TableProperties)
+        ensures
+            *r == table_props(ldh_h(self)),
+    {
         unimplemented!("host: snapshot")
     }
 

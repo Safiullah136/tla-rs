@@ -29,7 +29,10 @@ use crate::ports::deltars::shims::DynError; // [port, DT1]
 use crate::ports::deltars::shims::cfg_if; // [port, T1]
 use vstd::prelude::*; // [port]
 use crate::ports::deltars::coupling::views::*; // [port, diff-2]
-use crate::ports::deltars::kernel::snapshot::crs_protocol; // [port, diff-2]
+use crate::ports::deltars::kernel::snapshot::{crs_protocol, crs_h}; // [port, diff-2]
+use crate::ports::deltars::coupling::history::{decode, blind_of, first_commit_info, table_files, table_proto, table_props}; // [port, diff-2]
+use crate::ports::deltars::table::config::tp_iso; // [port, diff-2]
+use crate::ports::deltars::delta_datafusion::{matching_files, parse_expr}; // [port, diff-2]
 use crate::ports::deltars::shims::delta_kernel::actions::{fset, proto_le}; // [port, diff-2]
 
 verus! { // [port, T8] the module is inside `verus!`; Display impls after it
@@ -120,12 +123,19 @@ pub(crate) struct TransactionInfo<'a> {
 
 impl<'a> TransactionInfo<'a> {
     #[cfg(all())] // [port, DT0] feature "datafusion" on
-    pub fn try_new(
+    pub(crate) fn try_new( // [port, diff-2] (`pub(crate)`: the struct is)
         read_snapshot: ConflictReadSet<'a>,
         read_predicates: Option<String>,
         actions: &'a [Action],
         read_whole_table: bool,
-    ) -> DeltaResult<Self> {
+    ) -> (r: DeltaResult<Self>) // [port, diff-2]
+        ensures
+            r matches Ok(ti) ==> ti.actions_spec() == actions@ && ti.whole_spec() == read_whole_table
+                && ti.pred_spec() == (match read_predicates { Some(p) => Some(parse_expr(p)), None => None })
+                && ti.app_ids_spec() == app_ids_of(actions@).to_set()
+                && ti.crs_h_spec() == crs_h(&read_snapshot)
+                && ti.rf_spec() is None,
+    {
         use crate::ports::deltars::shims::datafusion::prelude::SessionContext; // [port, T9-import]
 
         let session = SessionContext::new();
@@ -145,18 +155,34 @@ impl<'a> TransactionInfo<'a> {
     }
 
     #[cfg(all())] // [port, DT0] feature "datafusion" on
-    pub fn new(
+    pub(crate) fn new( // [port, diff-2] (`pub(crate)`: the struct is)
         read_snapshot: ConflictReadSet<'a>,
         read_predicates: Option<Expr>,
         actions: &'a [Action],
         read_whole_table: bool,
-    ) -> Self {
+    ) -> (r: Self) // [port, diff-2]
+        ensures
+            r.actions_spec() == actions@ && r.whole_spec() == read_whole_table && r.pred_spec() == read_predicates
+                && r.app_ids_spec() == app_ids_of(actions@).to_set()
+                && r.crs_h_spec() == crs_h(&read_snapshot)
+                && r.rf_spec() is None,
+    {
         let mut read_app_ids = HashSet::<String>::new();
-        for action in actions.iter() {
+        for action in it: actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == actions@[k],
+                read_app_ids@ == app_ids_of(actions@.take(it.history@.len() as int)).to_set(),
+        {
+            proof {
+                lemma_take_step(actions@, it.history@.len() as int);
+                app_ids_of(actions@.take(it.history@.len() as int)).lemma_push_to_set_commute(actions@[it.history@.len() as int]->Txn_0.app_id);
+            }
             if let Action::Txn(Transaction { app_id, .. }) = action {
                 read_app_ids.insert(app_id.clone());
             }
         }
+        proof { assert(actions@.take(actions@.len() as int) =~= actions@); }
         Self {
             txn_id: "".into(),
             read_predicates,
@@ -193,7 +219,12 @@ impl<'a> TransactionInfo<'a> {
     }
 
     /// Set the files read by the transaction
-    pub fn with_read_files(mut self, read_files: Option<&'a [Add]>) -> Self {
+    pub(crate) fn with_read_files(mut self, read_files: Option<&'a [Add]>) -> (r: Self) // [port, diff-2] (`pub(crate)`: the struct is)
+        ensures
+            r.actions_spec() == self.actions_spec() && r.whole_spec() == self.whole_spec() && r.pred_spec() == self.pred_spec()
+                && r.app_ids_spec() == self.app_ids_spec() && r.crs_h_spec() == self.crs_h_spec()
+                && r.rf_spec() == (match read_files { Some(x) => Some(x@), None => None }),
+    {
         self.read_files = read_files;
         self
     }
@@ -201,6 +232,40 @@ impl<'a> TransactionInfo<'a> {
     /// Whether the transaction changed the tables metadatas
     pub(crate) closed spec fn actions_spec(&self) -> Seq<Action> { // [port, diff-2]
         self.actions@
+    }
+
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
+    pub(crate) closed spec fn pred_spec(&self) -> Option<Expr> { // [port, diff-2]
+        self.read_predicates
+    }
+
+    pub(crate) closed spec fn app_ids_spec(&self) -> Set<String> { // [port, diff-2]
+        self.read_app_ids@
+    }
+
+    pub(crate) closed spec fn crs_h_spec(&self) -> Seq<crate::ports::deltars::shims::bytes::Bytes> { // [port, diff-2]
+        crs_h(&self.read_snapshot)
+    }
+
+    pub(crate) closed spec fn rf_spec(&self) -> Option<Seq<Add>> { // [port, diff-2]
+        match self.read_files {
+            Some(rf) => Some(rf@),
+            None => None,
+        }
+    }
+
+    /// [port, diff-2] The files `read_files` returns, by the fields.
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
+    pub(crate) proof fn lemma_read_files_spec(&self)
+        ensures
+            self.read_files_spec() == (match self.rf_spec() {
+                Some(rf) => rf,
+                None => match self.pred_spec() {
+                    Some(p) => matching_files(table_files(self.crs_h_spec()), seq![p]),
+                    None => table_files(self.crs_h_spec()),
+                },
+            }),
+    {
     }
 
     pub(crate) fn metadata_changed(&self) -> (r: bool) // [port, diff-2] (`pub(crate)`: the struct is)
@@ -302,7 +367,7 @@ pub(crate) struct WinningCommitSummary {
 
 impl WinningCommitSummary {
     #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, diff-2]
-    pub async fn try_new(
+    pub(crate) async fn try_new( // [port, diff-2] (`pub(crate)`: the struct is)
         log_store: &LogStore, // [port, T4] `&dyn LogStore`
         read_version: Version,
         winning_commit_version: Version,
@@ -313,6 +378,9 @@ impl WinningCommitSummary {
         ensures
             crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
+            r matches Ok(s) ==> winning_commit_version < final(sv).h@.len()
+                && s.actions@ == decode(final(sv).h@[winning_commit_version as int])
+                && s.blind_spec() == blind_of(s.actions@),
     {
         // NOTE using assert, since a wrong version would right now mean a bug in our code.
         assert!(winning_commit_version == read_version + 1); // [port, T9] `assert_eq!(..)`: same panic, Verus has no `assert_eq!`
@@ -322,7 +390,13 @@ impl WinningCommitSummary {
             Some(bytes) => {
                 let actions = get_actions(winning_commit_version, &bytes)?; // ← ADD ? HERE
                 let mut commit_info = None; // [port, T3] `.iter().find(..).map(..)`: the first CommitInfo
-                for action in actions.iter() {
+                for action in it: actions.iter() // [port, diff-2] `it:`
+                    invariant
+                        it.history@.len() <= actions@.len(),
+                        forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == actions@[k],
+                        commit_info == first_commit_info(actions@.take(it.history@.len() as int)),
+                {
+                    proof { lemma_take_step(actions@, it.history@.len() as int); }
                     if commit_info.is_none() {
                         if let Action::CommitInfo(info) = action {
                             commit_info = Some(info.clone());
@@ -330,6 +404,7 @@ impl WinningCommitSummary {
                     }
                 }
 
+                proof { assert(actions@.take(actions@.len() as int) =~= actions@); }
                 Ok(Self {
                     actions,
                     commit_info,
@@ -491,11 +566,26 @@ pub(crate) struct ConflictChecker<'a> {
 }
 
 impl<'a> ConflictChecker<'a> {
-    pub fn new(
+    pub(crate) fn new( // [port, diff-2] (`pub(crate)`: the struct is)
         transaction_info: TransactionInfo<'a>,
         winning_commit_summary: WinningCommitSummary,
         operation: Option<&DeltaOperation>,
-    ) -> ConflictChecker<'a> {
+    ) -> (r: ConflictChecker<'a>) // [port, diff-2]
+        ensures
+            r.check_in() == (crate::ports::deltars::coupling::checker::CheckIn {
+                w: winning_commit_summary.actions@,
+                blind: winning_commit_summary.blind_spec(),
+                t: transaction_info.actions_spec(),
+                whole: transaction_info.whole_spec(),
+                pred: transaction_info.pred_spec(),
+                reads: transaction_info.read_files_spec(),
+                app_ids: transaction_info.app_ids_spec(),
+                iso: r.check_in().iso,
+                proto: table_proto(transaction_info.crs_h_spec()),
+            }),
+            // the downgrade to snapshot isolation fires only for an empty winning commit
+            r.check_in().iso == tp_iso(table_props(transaction_info.crs_h_spec())) || winning_commit_summary.actions@.len() == 0,
+    {
         let downgraded = match operation { // [port, T3] `operation.and_then(|op| ..)`
             Some(op) => {
                 if can_downgrade_to_snapshot_isolation(
@@ -573,7 +663,7 @@ impl<'a> ConflictChecker<'a> {
 
     /// [port, diff-2] What a passing `check_conflicts` establishes: `facts` with every Remove counted (D3's fix; at the
     /// pin, only Removes with `dataChange = true`).
-    pub(crate) closed spec fn facts_ok(&self) -> bool {
+    pub(crate) open spec fn facts_ok(&self) -> bool {
         crate::ports::deltars::coupling::checker::facts(self.check_in(), true)
     }
 
@@ -1015,10 +1105,16 @@ pub(super) fn can_downgrade_to_snapshot_isolation<'a>(
     actions: &'a Vec<Action>, // [port, T4] `impl IntoIterator<Item = &'a Action>`
     operation: &DeltaOperation,
     isolation_level: &IsolationLevel,
-) -> bool {
+) -> (r: bool) // [port, diff-2]
+    ensures
+        r ==> actions@.len() == 0,
+{
     let mut data_changed = false;
     let mut has_non_file_actions = false;
-    for action in actions.iter() { // [port, T4]
+    for action in it: actions.iter() // [port, T4]; [port, diff-2] `it:`
+        invariant
+            it.history@.len() > 0 ==> data_changed || has_non_file_actions,
+    {
         match action {
             Action::Add(act) if act.data_change => data_changed = true,
             Action::Remove(rem) if rem.data_change => data_changed = true,

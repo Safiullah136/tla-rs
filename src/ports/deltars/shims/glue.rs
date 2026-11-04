@@ -19,9 +19,13 @@ pub assume_specification<T>[ core::slice::from_ref ](x: &T) -> (r: &[T])
 #[cfg(deltars_standalone)]
 pub assume_specification<T: ?Sized, A: std::alloc::Allocator>[ <std::sync::Arc<T, A> as AsRef<T>>::as_ref ](a: &std::sync::Arc<T, A>) -> &T;
 
+/// What `Option::as_deref` returns: a function of its argument (the deref of the content, DL2).
+pub uninterp spec fn spec_as_deref<T: core::ops::Deref>(o: &Option<T>) -> Option<&<T as core::ops::Deref>::Target>;
+
 pub assume_specification<T: core::ops::Deref>[ Option::<T>::as_deref ](o: &Option<T>) -> (r: Option<&<T as core::ops::Deref>::Target>)
     ensures
         r.is_some() == o.is_some(),
+        r == spec_as_deref(o),
 ;
 
 } // verus!
