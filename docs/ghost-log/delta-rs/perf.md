@@ -72,12 +72,12 @@ The scenario:
 | Config | Store | W | C | F | P |
 |---|---|---:|---:|---:|---:|
 | M1 | in-memory | 1 | 200 | 1 | 0 |
-| M2 | in-memory | 8 | 50 | 1 | 0 |
-| M3 | in-memory | 8 | 50 | 1 | 1,000 |
-| M4 | in-memory | 8 | 20 | 1 | 10,000 |
-| M5 | in-memory | 8 | 50 | 100 | 0 |
+| M2 | in-memory | 8 | 30 | 1 | 0 |
+| M3 | in-memory | 8 | 30 | 1 | 1,000 |
+| M4 | in-memory | 8 | 10 | 1 | 10,000 |
+| M5 | in-memory | 8 | 30 | 100 | 0 |
 | L1 | local file system (RAM disk) | 1 | 200 | 1 | 0 |
-| L2 | local file system (RAM disk) | 8 | 50 | 1 | 0 |
+| L2 | local file system (RAM disk) | 8 | 30 | 1 | 0 |
 
 ## 4. Results
 

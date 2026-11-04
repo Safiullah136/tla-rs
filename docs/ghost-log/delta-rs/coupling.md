@@ -168,6 +168,11 @@ Trusted additions of the step (host contracts, gate class 2):
   - the transaction removes files live at r0;
   - the files OPTIMIZE names as read are live at r0.
 - **std:** `Option::as_deref` is a function of its argument (`spec_as_deref`).
+- **Scope (3a, recorded 2026-11-04): the log only grows.** delta-rs's log cleanup (`cleanup_expired_logs_for`, a
+  post-commit hook) and VACUUM delete commit files older than the retention below a checkpoint. The store contract
+  (`read_commit_entry`: a version below the history's length is never missing) does not hold for them. The proof
+  uses that clause only for the read-back of the version just put, which cleanup never reaches. Where the loop reads
+  a missed version, a missing one stops it with a non-definitive error.
 
 Negative controls (`scripts/deltars/negative_controls.py`). Each fails at exactly one obligation:
 
