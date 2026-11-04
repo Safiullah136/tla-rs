@@ -512,8 +512,8 @@ impl RangeSet {
 }
 
 /// Iterator returned by `RangeSet::replace`
-// [port, QT3] `Replace<'a>` without its `set: &'a mut RangeSet` (Verus has no mutable references in structs); the
-// set is passed to `replace_next` and `replace_finish`
+// [port, QT3] `Replace<'a>` without its `set: &'a mut RangeSet` (the `for` loop's implicit `Drop`, which inserts the
+// range, is invisible to Verus); the set is passed to `replace_next` and `replace_finish`
 pub(crate) struct Replace {
     /// Portion of the intersection arising from a range beginning at or before the newly inserted
     /// range

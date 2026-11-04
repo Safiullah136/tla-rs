@@ -8,14 +8,19 @@ use super::{ClosedStream, Retransmits, ShouldTransmit, StreamId, StreamsState};
 use crate::ports::quinn::connection::assembler::{Assembler, Chunk, IllegalOrderedRead};
 use crate::ports::quinn::connection::streams::state::StreamRecv;
 use crate::ports::quinn::{TransportError, VarInt, frame};
-use crate::ports::quinn::connection::assembler::{asm_end, asm_ordered, asm_read, axiom_asm_read_le_end};
+use crate::ports::quinn::connection::assembler::{asm_empty, asm_end, asm_ordered, asm_read, axiom_asm_read_le_end};
+use super::state::{lemma_counted_def, lemma_queue_ok_def, lemma_wf_def};
+use super::StreamHalf;
 use crate::ports::quinn::support_specs::{axiom_varint_bound, lemma_pow_2_62, te_code, varint_bound, vi};
 
 use vstd::prelude::*;
 
 verus! {
 
-broadcast use axiom_varint_bound, axiom_asm_read_le_end;
+broadcast use axiom_varint_bound, axiom_asm_read_le_end,
+    crate::ports::quinn::support_specs::axiom_stream_id_key_model, crate::ports::raftrs::shims::axiom_key_of,
+    crate::ports::quinn::support_specs::lemma_insert_existing_dom, crate::ports::quinn::support_specs::lemma_insert_same,
+    crate::ports::quinn::support_specs::lemma_remove_absent, vstd::std_specs::hash::group_hash_axioms;
 
 #[derive(Debug, Default)]
 pub(super) struct Recv {
@@ -40,7 +45,7 @@ impl Recv {
             RecvState::Recv { size: Some(s) } => s == self.end,
             RecvState::Recv { size: None } => true,
             RecvState::ResetRecvd { size, .. } => size < varint_bound() && size <= self.sent_max_stream_data
-                && self.end <= size,
+                && self.end <= size && asm_empty(&self.assembler),
         }
     }
 
@@ -110,6 +115,7 @@ impl Recv {
             old(self).wf(),
             frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
             received <= max_data,
+            old(self).state is Recv, // `StreamsState::received` drops frames for streams no longer receiving
         ensures
             self.wf(),
             self.stopped == old(self).stopped,
@@ -387,6 +393,8 @@ impl Recv {
 
 } // verus!
 
+verus! {
+
 /// Chunks returned from [`RecvStream::read()`][crate::ports::quinn::RecvStream::read].
 ///
 /// ### Note: Finalization Needed
@@ -408,12 +416,41 @@ pub struct Chunks<'a> {
 }
 
 impl<'a> Chunks<'a> {
+    /// [port, Q2] A read in progress. While the stream's `Recv` is out of the map, the state is in `stream_freed`'s
+    /// precondition for it (the counts still include it); the bytes read here are among the bytes the stream has
+    /// read, and a reset stream reads nothing. Once the `Recv` is freed or put back the state's invariant holds.
+    pub closed spec fn inv(&self) -> bool {
+        match self.state {
+            ChunksState::Readable(rs) => {
+                &&& self.streams.wf_freeing(self.id, StreamHalf::Recv)
+                &&& rs.wf() && rs.window_ok(self.streams.stream_receive_window) && !rs.stopped
+                &&& self.read <= asm_read(&rs.assembler)
+                &&& (rs.state is ResetRecvd ==> self.read == 0)
+            },
+            ChunksState::Reset(_) | ChunksState::Finished => self.streams.wf() && self.read < varint_bound(),
+            ChunksState::Finalized => self.streams.wf(),
+        }
+    }
+
+    /// [port, Q2] Not yet finalized (`next` panics after `finalize`; the API consumes `Chunks` in `finalize`).
+    pub closed spec fn live(&self) -> bool {
+        !(self.state is Finalized)
+    }
+
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub(super) fn new(
         id: StreamId,
         ordered: bool,
         streams: &'a mut StreamsState,
         pending: &'a mut Retransmits,
-    ) -> Result<Self, ReadableError> {
+    ) -> (r: Result<Self, ReadableError>)
+        requires old(streams).wf(),
+        ensures
+            r matches Ok(c) ==> c.inv() && c.live(),
+            r is Err ==> final(streams).wf(),
+    {
+        broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def; // here, not module-wide: `Recv::wf` is here
+        let ghost s0 = *streams;
         let mut entry = match streams.recv.entry(id) {
             Entry::Occupied(entry) => entry,
             Entry::Vacant(_) => return Err(ReadableError::ClosedStream),
@@ -425,6 +462,7 @@ impl<'a> Chunks<'a> {
         }
         recv.assembler.ensure_ordering(ordered)?;
         let recv = entry.remove().unwrap().into_inner(); // initialized above
+        proof { StreamsState::lemma_recv_removed(s0, *streams, id); }
         Ok(Self {
             id,
             ordered,
@@ -438,7 +476,12 @@ impl<'a> Chunks<'a> {
     /// Next
     ///
     /// Should call finalize() when done calling this.
-    pub fn next(&mut self, max_length: usize) -> Result<Option<Chunk>, ReadError> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn next(&mut self, max_length: usize) -> (r: Result<Option<Chunk>, ReadError>)
+        requires old(self).inv(), old(self).live(),
+        ensures final(self).inv(), final(self).live(),
+    {
+        broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def;
         let rs = match &mut self.state {
             ChunksState::Readable(rs) => rs,
             ChunksState::Reset(error_code) => {
@@ -497,11 +540,18 @@ impl<'a> Chunks<'a> {
     /// a packet needs to be sent to the peer informing them that the stream is unblocked.
     /// This means that you should call [`Connection::poll_transmit()`][crate::ports::quinn::Connection::poll_transmit]
     /// and send the returned packet as soon as is reasonable, to unblock the remote peer.
-    pub fn finalize(mut self) -> ShouldTransmit {
+    pub fn finalize(mut self) -> ShouldTransmit
+        requires self.inv(),
+    {
         self.finalize_inner()
     }
 
-    fn finalize_inner(&mut self) -> ShouldTransmit {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn finalize_inner(&mut self) -> (r: ShouldTransmit)
+        requires old(self).inv(),
+        ensures final(self).inv(), !final(self).live(),
+    {
+        broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def;
         let state = mem::replace(&mut self.state, ChunksState::Finalized);
         if let ChunksState::Finalized = state {
             // Noop on repeated calls
@@ -521,9 +571,11 @@ impl<'a> Chunks<'a> {
                 self.pending.max_stream_data.insert(self.id);
             }
             // Return the stream to storage for future use
+            let ghost s1 = *self.streams;
             self.streams
                 .recv
                 .insert(self.id, Some(StreamRecv::Open(rs)));
+            proof { StreamsState::lemma_recv_reinserted(s1, *self.streams, self.id, StreamRecv::Open(rs)); }
         }
 
         // Issue connection-level flow control credit for any data we read regardless of state
@@ -534,11 +586,16 @@ impl<'a> Chunks<'a> {
     }
 }
 
+} // verus!
+
+// [port, Q2] outside `verus!`: a one-line shell over the verified `finalize_inner`
 impl Drop for Chunks<'_> {
     fn drop(&mut self) {
         let _ = self.finalize_inner();
     }
 }
+
+verus! {
 
 enum ChunksState {
     Readable(Box<Recv>),
@@ -572,6 +629,12 @@ pub enum ReadableError {
     /// stream which cannot be recovered, making further ordered reads impossible.
     IllegalOrderedRead,
 }
+
+/// [port, Q2, QT4] the `From` below (verbatim, outside `verus!`: Verus rejects its `_` parameter pattern)
+pub assume_specification[ <ReadableError as From<IllegalOrderedRead>>::from ](e: IllegalOrderedRead) -> (r: ReadableError)
+    ensures r == ReadableError::IllegalOrderedRead;
+
+} // verus!
 
 impl From<IllegalOrderedRead> for ReadableError {
     fn from(_: IllegalOrderedRead) -> Self {

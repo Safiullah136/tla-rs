@@ -14,6 +14,10 @@ pub use streams::{
 
 /// quinn-proto `connection/mod.rs` `State`, with the handshake and close details elided: the core reads only whether
 /// the connection is closed (`Streams::open`, `SendStream::write`).
+use vstd::prelude::*;
+
+verus! {
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum State {
     Handshake,
@@ -30,3 +34,5 @@ impl State {
         matches!(*self, Self::Closed | Self::Draining | Self::Drained)
     }
 }
+
+} // verus!

@@ -43,6 +43,7 @@ impl Send {
         ensures
             r.wf(), r.max_data == vi(max_data), r.state == SendState::Ready, r.pending.spec_offset() == 0,
             r.pending.spec_unsent() == 0, r.pending.spec_buffered() == 0, r.stop_reason is None,
+            !r.connection_blocked,
     {
         Box::new(Self {
             max_data: max_data.into(),
@@ -66,6 +67,8 @@ impl Send {
     pub(super) fn finish(&mut self) -> (r: Result<(), FinishError>)
         requires old(self).wf(),
         ensures self.wf(), self.connection_blocked == old(self).connection_blocked, self.pending == old(self).pending, self.max_data == old(self).max_data,
+            r is Err ==> *self == *old(self), self.state != SendState::ResetSent || old(self).state == SendState::ResetSent,
+            r is Ok ==> old(self).state == SendState::Ready,
     {
         if let Some(error_code) = self.stop_reason {
             Err(FinishError::Stopped(error_code))
@@ -259,7 +262,7 @@ pub uninterp spec fn bytes_array_count<'a>(a: &BytesArray<'a>) -> nat;
 impl<'a> BytesArray<'a> {
     #[verifier::external_body]
     pub(crate) fn from_chunks(chunks: &'a mut [Bytes]) -> (r: Self)
-        ensures bytes_array_count(&r) == chunks@.len(),
+        ensures bytes_array_count(&r) == chunks@.len(), bytes_array_count(&r) <= usize::MAX,
     {
         Self {
             chunks,

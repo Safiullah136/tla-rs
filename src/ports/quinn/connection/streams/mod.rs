@@ -10,6 +10,12 @@ use super::spaces::{Retransmits, ThinRetransmits};
 use crate::ports::quinn::{Dir, StreamId, VarInt, connection::streams::state::get_or_insert_recv, frame};
 
 use vstd::prelude::*;
+use state::{buffered_fn, lemma_counted_def, lemma_queue_ok_def, lemma_send_accessors_def, lemma_wf_def};
+use crate::ports::quinn::support_specs::{
+    axiom_stream_id_key_model, axiom_varint_bound, lemma_insert_existing_dom, lemma_insert_same, lemma_map_sum_insert,
+    lemma_map_sum_remove, lemma_remove_absent,
+};
+use crate::ports::raftrs::shims::axiom_key_of;
 
 mod recv;
 use recv::Recv;
@@ -24,6 +30,13 @@ mod state;
 #[allow(unreachable_pub)] // fuzzing only
 pub use state::StreamsState;
 
+verus! {
+
+broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def, lemma_send_accessors_def, axiom_stream_id_key_model,
+    axiom_varint_bound,
+    axiom_key_of, lemma_insert_existing_dom, lemma_insert_same, lemma_remove_absent,
+    vstd::std_specs::hash::group_hash_axioms;
+
 /// Access to streams
 pub struct Streams<'a> {
     pub(super) state: &'a mut StreamsState,
@@ -37,10 +50,19 @@ impl<'a> Streams<'a> {
         Self { state, conn_state }
     }
 
+    /// [port, Q2] The state the handle reaches satisfies the invariant (the host keeps it so between calls).
+    pub closed spec fn ok(&self) -> bool {
+        self.state.wf()
+    }
+
     /// Open a single stream if possible
     ///
     /// Returns `None` if the streams in the given direction are currently exhausted.
-    pub fn open(&mut self, dir: Dir) -> Option<StreamId> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn open(&mut self, dir: Dir) -> (r: Option<StreamId>)
+        requires old(self).ok(),
+        ensures final(self).ok(),
+    {
         if self.conn_state.is_closed() {
             return None;
         }
@@ -50,10 +72,14 @@ impl<'a> Streams<'a> {
             return None;
         }
 
+        let ghost s0 = *self.state;
         self.state.next[dir as usize] += 1;
         let id = StreamId::new(self.state.side, dir, self.state.next[dir as usize] - 1);
+        let ghost s1 = *self.state;
+        proof { StreamsState::lemma_opening(s0, s1, id); }
         self.state.insert_local(id);
         self.state.send_streams += 1;
+        proof { StreamsState::lemma_opened(s1, *self.state, id); }
         Some(id)
     }
 
@@ -61,16 +87,22 @@ impl<'a> Streams<'a> {
     ///
     /// Returns `None` if there are no new incoming streams for this connection.
     /// Has no impact on the data flow-control or stream concurrency limits.
-    pub fn accept(&mut self, dir: Dir) -> Option<StreamId> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn accept(&mut self, dir: Dir) -> (r: Option<StreamId>)
+        requires old(self).ok(),
+        ensures final(self).ok(),
+    {
         if self.state.next_remote[dir as usize] == self.state.next_reported_remote[dir as usize] {
             return None;
         }
 
+        let ghost s0 = *self.state;
         let x = self.state.next_reported_remote[dir as usize];
         self.state.next_reported_remote[dir as usize] = x + 1;
         if dir == Dir::Bi {
             self.state.send_streams += 1;
         }
+        proof { StreamsState::lemma_accepted(s0, *self.state, dir); }
 
         Some(StreamId::new(!self.state.side, dir, x))
     }
@@ -90,13 +122,20 @@ impl<'a> Streams<'a> {
     /// Includes remotely initiated streams, which have not been accepted via [`accept`](Self::accept).
     /// These streams count against the respective concurrency limit reported by
     /// [`Connection::max_concurrent_streams`](super::Connection::max_concurrent_streams).
-    pub fn remote_open_streams(&self, dir: Dir) -> u64 {
+    pub fn remote_open_streams(&self, dir: Dir) -> u64
+        requires self.ok(),
+    {
+        proof { StreamsState::lemma_remote_open(*self.state, dir); }
         // total opened - total closed = total opened - ( total permitted - total permitted unclosed )
         self.state.next_remote[dir as usize]
             - (self.state.max_remote[dir as usize]
                 - self.state.allocated_remote_count[dir as usize])
     }
 }
+
+} // verus!
+
+verus! {
 
 /// Access to streams
 pub struct RecvStream<'a> {
@@ -106,6 +145,11 @@ pub struct RecvStream<'a> {
 }
 
 impl RecvStream<'_> {
+    /// [port, Q2] The state the handle reaches satisfies the invariant.
+    pub closed spec fn ok(&self) -> bool {
+        self.state.wf()
+    }
+
     /// Read from the given recv stream
     ///
     /// `max_length` limits the maximum size of the returned `Bytes` value; passing `usize::MAX`
@@ -122,7 +166,10 @@ impl RecvStream<'_> {
     /// control window is filled. On any given stream, you can switch from ordered to unordered
     /// reads, but ordered reads on streams that have seen previous unordered reads will return
     /// `ReadError::IllegalOrderedRead`.
-    pub fn read(&mut self, ordered: bool) -> Result<Chunks<'_>, ReadableError> {
+    pub fn read(&mut self, ordered: bool) -> (r: Result<Chunks<'_>, ReadableError>)
+        requires old(self).ok(),
+        ensures r matches Ok(c) ==> c.inv() && c.live(),
+    {
         Chunks::new(self.id, ordered, self.state, self.pending)
     }
 
@@ -130,7 +177,12 @@ impl RecvStream<'_> {
     ///
     /// Discards unread data and notifies the peer to stop transmitting. Once stopped, further
     /// attempts to operate on a stream will yield `ClosedStream` errors.
-    pub fn stop(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn stop(&mut self, error_code: VarInt) -> (r: Result<(), ClosedStream>)
+        requires old(self).ok(),
+        ensures final(self).ok(),
+    {
+        let ghost s0 = *self.state;
         let mut entry = match self.state.recv.entry(self.id) {
             hash_map::Entry::Occupied(s) => s,
             hash_map::Entry::Vacant(_) => return Err(ClosedStream { _private: () }),
@@ -150,6 +202,7 @@ impl RecvStream<'_> {
         // state immediately.
         if !stream.final_offset_unknown() {
             let recv = entry.remove().expect("must have recv when stopping");
+            proof { StreamsState::lemma_recv_removed(s0, *self.state, self.id); }
             self.state.stream_recv_freed(self.id, recv);
         }
 
@@ -164,11 +217,20 @@ impl RecvStream<'_> {
     ///
     /// After returning `Ok(Some(_))` once, stream state will be discarded and all future calls will
     /// return `Err(ClosedStream)`.
-    pub fn received_reset(&mut self) -> Result<Option<VarInt>, ClosedStream> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn received_reset(&mut self) -> (r: Result<Option<VarInt>, ClosedStream>)
+        requires old(self).ok(),
+        ensures final(self).ok(),
+    {
+        let ghost s0 = *self.state;
         let hash_map::Entry::Occupied(entry) = self.state.recv.entry(self.id) else {
             return Err(ClosedStream { _private: () });
         };
-        let Some(s) = entry.get().as_ref().and_then(|s| s.as_open_recv()) else {
+        // [port, T3] `.and_then(|s| s.as_open_recv())` -> the equivalent `match`
+        let Some(s) = (match entry.get().as_ref() {
+            Some(s) => s.as_open_recv(),
+            None => None,
+        }) else {
             return Ok(None);
         };
         if s.stopped {
@@ -181,6 +243,7 @@ impl RecvStream<'_> {
         // Clean up state after application observes the reset, since there's no reason for the
         // application to attempt to read or stop the stream once it knows it's reset
         let (_, recv) = entry.remove_entry();
+        proof { StreamsState::lemma_recv_removed(s0, *self.state, self.id); }
         self.state
             .stream_recv_freed(self.id, recv.expect("must have recv on reset"));
         self.state.queue_max_stream_id(self.pending);
@@ -188,6 +251,10 @@ impl RecvStream<'_> {
         Ok(Some(code))
     }
 }
+
+} // verus!
+
+verus! {
 
 /// Access to streams
 pub struct SendStream<'a> {
@@ -214,10 +281,24 @@ impl<'a> SendStream<'a> {
         }
     }
 
+    /// [port, Q2] The state the handle reaches satisfies the invariant.
+    pub closed spec fn ok(&self) -> bool {
+        self.state.wf()
+    }
+
+    /// [port, Q2, contract (finding Q6)] The application finishes or resets only a stream it opened or accepted.
+    pub closed spec fn may_close(&self) -> bool {
+        self.state.counted(self.id)
+    }
+
     /// Send data on the given stream
     ///
     /// Returns the number of bytes successfully written.
-    pub fn write(&mut self, data: &[u8]) -> Result<usize, WriteError> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn write(&mut self, data: &[u8]) -> (r: Result<usize, WriteError>)
+        requires old(self).ok(),
+        ensures final(self).ok(),
+    {
         Ok(self.write_source(&mut ByteSlice::from_slice(data))?.bytes)
     }
 
@@ -227,11 +308,19 @@ impl<'a> SendStream<'a> {
     /// Note that this method might also write a partial chunk. In this case
     /// [`Written::chunks`] will not count this chunk as fully written. However
     /// the chunk will be advanced and contain only non-written data after the call.
-    pub fn write_chunks(&mut self, data: &mut [Bytes]) -> Result<Written, WriteError> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn write_chunks(&mut self, data: &mut [Bytes]) -> (r: Result<Written, WriteError>)
+        requires old(self).ok(),
+        ensures final(self).ok(),
+    {
         self.write_source(&mut BytesArray::from_chunks(data))
     }
 
-    fn write_source<B: BytesSource>(&mut self, source: &mut B) -> Result<Written, WriteError> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn write_source<B: BytesSource>(&mut self, source: &mut B) -> (r: Result<Written, WriteError>)
+        requires old(self).ok(), old(source).count() <= usize::MAX,
+        ensures final(self).ok(),
+    {
         if self.conn_state.is_closed() {
             trace!(%self.id, "write blocked; connection draining");
             return Err(WriteError::Blocked);
@@ -241,12 +330,16 @@ impl<'a> SendStream<'a> {
 
         let max_send_data = self.state.max_send_data(self.id);
 
+        let ghost s1 = *self.state;
+        // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
             .send
             .get_mut(&self.id)
             .ok_or(WriteError::ClosedStream)?
-            .get_or_insert_with(|| Send::new(max_send_data));
+            .get_or_insert_with(|| -> (r: Box<Send>)
+                ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+            { Send::new(max_send_data) });
 
         if limit == 0 {
             trace!(
@@ -255,6 +348,12 @@ impl<'a> SendStream<'a> {
             );
             if !stream.connection_blocked {
                 stream.connection_blocked = true;
+                proof {
+                    assert forall|j: int| 0 <= j < self.state.connection_blocked@.len()
+                        implies #[trigger] self.state.connection_blocked@[j] != self.id by {
+                        assert(s1.cb_ok(s1.connection_blocked@[j]));
+                    }
+                }
                 self.state.connection_blocked.push(self.id);
             }
             // Only report blocking on the peer's limit, not on our own send window
@@ -264,6 +363,7 @@ impl<'a> SendStream<'a> {
                 self.state.data_blocked_limit = Some(self.state.max_data);
                 self.pending.data_blocked = true;
             }
+            proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
             return Err(WriteError::Blocked);
         }
 
@@ -275,9 +375,13 @@ impl<'a> SendStream<'a> {
                     stream.data_blocked_limit = Some(stream.max_data);
                     self.pending.stream_data_blocked.insert(self.id);
                 }
+                proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
                 return Err(WriteError::Blocked);
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
+                return Err(e)
+            }
         };
         self.state.data_sent += written.bytes as u64;
         self.state.buffered_data += written.bytes as u64;
@@ -285,6 +389,7 @@ impl<'a> SendStream<'a> {
         if !was_pending {
             self.state.pending.push_pending(self.id, stream.priority);
         }
+        proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
         Ok(written)
     }
 
@@ -302,20 +407,30 @@ impl<'a> SendStream<'a> {
     /// If this fails, no [`StreamEvent::Finished`] will be generated.
     ///
     /// [`StreamEvent::Finished`]: crate::ports::quinn::StreamEvent::Finished
-    pub fn finish(&mut self) -> Result<(), FinishError> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn finish(&mut self) -> (r: Result<(), FinishError>)
+        requires old(self).ok(), old(self).may_close(),
+        ensures final(self).ok(),
+    {
         let max_send_data = self.state.max_send_data(self.id);
+        let ghost s1 = *self.state;
+        // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
             .send
             .get_mut(&self.id)
             .ok_or(FinishError::ClosedStream)?
-            .get_or_insert_with(|| Send::new(max_send_data));
+            .get_or_insert_with(|| -> (r: Box<Send>)
+                ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+            { Send::new(max_send_data) });
 
         let was_pending = stream.is_pending();
+        proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, Some(*stream)); }
         stream.finish()?;
         if !was_pending {
             self.state.pending.push_pending(self.id, stream.priority);
         }
+        proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
 
         Ok(())
     }
@@ -324,14 +439,22 @@ impl<'a> SendStream<'a> {
     ///
     /// # Panics
     /// - when applied to a receive stream
-    pub fn reset(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn reset(&mut self, error_code: VarInt) -> (r: Result<(), ClosedStream>)
+        requires old(self).ok(), old(self).may_close(),
+        ensures final(self).ok(),
+    {
         let max_send_data = self.state.max_send_data(self.id);
+        let ghost s1 = *self.state;
+        // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
             .send
             .get_mut(&self.id)
             .ok_or(ClosedStream { _private: () })?
-            .get_or_insert_with(|| Send::new(max_send_data));
+            .get_or_insert_with(|| -> (r: Box<Send>)
+                ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+            { Send::new(max_send_data) });
 
         if matches!(stream.state, SendState::ResetSent) {
             // Redundant reset call
@@ -341,9 +464,11 @@ impl<'a> SendStream<'a> {
         // Restore the portion of the send window consumed by the data that we aren't about to
         // send. We leave flow control alone because the peer's responsible for issuing additional
         // credit based on the final offset communicated in the RESET_STREAM frame we send.
+        proof { if s1.send@[self.id] is Some { lemma_map_sum_remove(s1.send@, buffered_fn(), self.id); } }
         self.state.buffered_data -= stream.pending.buffered();
         stream.reset();
         self.pending.reset_stream.push((self.id, error_code));
+        proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
 
         // Don't reopen an already-closed stream we haven't forgotten yet
         Ok(())
@@ -353,16 +478,25 @@ impl<'a> SendStream<'a> {
     ///
     /// # Panics
     /// - when applied to a receive stream
-    pub fn set_priority(&mut self, priority: i32) -> Result<(), ClosedStream> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn set_priority(&mut self, priority: i32) -> (r: Result<(), ClosedStream>)
+        requires old(self).ok(),
+        ensures final(self).ok(),
+    {
         let max_send_data = self.state.max_send_data(self.id);
+        let ghost s1 = *self.state;
+        // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
             .send
             .get_mut(&self.id)
             .ok_or(ClosedStream { _private: () })?
-            .get_or_insert_with(|| Send::new(max_send_data));
+            .get_or_insert_with(|| -> (r: Box<Send>)
+                ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+            { Send::new(max_send_data) });
 
         stream.priority = priority;
+        proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
         Ok(())
     }
 
@@ -370,6 +504,9 @@ impl<'a> SendStream<'a> {
     ///
     /// # Panics
     /// - when applied to a receive stream
+    // [port, Q2, QT4] one call chain (`get(..).ok_or(..)?` then `as_ref().map(..).unwrap_or_default()`), a `&self`
+    // query; trusted with no specification
+    #[verifier::external_body]
     pub fn priority(&self) -> Result<i32, ClosedStream> {
         let stream = self
             .state
@@ -380,6 +517,8 @@ impl<'a> SendStream<'a> {
         Ok(stream.as_ref().map(|s| s.priority).unwrap_or_default())
     }
 }
+
+} // verus!
 
 verus! {
 

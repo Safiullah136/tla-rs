@@ -23,6 +23,8 @@ verus! {
 pub(super) uninterp spec fn asm_read(a: &Assembler) -> u64;
 pub(super) uninterp spec fn asm_end(a: &Assembler) -> u64;
 pub(super) uninterp spec fn asm_ordered(a: &Assembler) -> bool;
+/// Nothing is buffered, so a read returns nothing (`clear`, a reset's state).
+pub(super) uninterp spec fn asm_empty(a: &Assembler) -> bool;
 
 /// [port, Q2, pending] Nothing is delivered twice, so the bytes read never exceed the bytes received.
 pub(super) broadcast proof fn axiom_asm_read_le_end(a: &Assembler)
@@ -52,7 +54,7 @@ pub(super) struct Assembler {
 impl Assembler {
     #[verifier::external_body]
     pub(super) fn new() -> (r: Self)
-        ensures asm_read(&r) == 0, asm_end(&r) == 0, asm_ordered(&r),
+        ensures asm_read(&r) == 0, asm_end(&r) == 0, asm_ordered(&r), asm_empty(&r),
     {
         Self::default()
     }
@@ -60,7 +62,7 @@ impl Assembler {
     /// Reset to the initial state
     #[verifier::external_body]
     pub(super) fn reinit(&mut self)
-        ensures asm_read(self) == 0, asm_end(self) == 0, asm_ordered(self),
+        ensures asm_read(self) == 0, asm_end(self) == 0, asm_ordered(self), asm_empty(self),
     {
         let old_data = mem::take(&mut self.data);
         *self = Self::default();
@@ -73,7 +75,7 @@ impl Assembler {
         ensures
             asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
             r is Err <==> ordered && !asm_ordered(old(self)),
-            asm_ordered(self) == (asm_ordered(old(self)) && ordered),
+            asm_ordered(self) == (asm_ordered(old(self)) && ordered), asm_empty(self) == asm_empty(old(self)),
     {
         if ordered && !self.state.is_ordered() {
             return Err(IllegalOrderedRead);
@@ -101,6 +103,7 @@ impl Assembler {
                 Some(c) => c.bytes@.len() <= max_length && asm_read(self) == asm_read(old(self)) + c.bytes@.len(),
                 None => asm_read(self) == asm_read(old(self)),
             },
+            asm_empty(old(self)) ==> r is None && asm_empty(self),
     {
         while ordered && self.data.front()?.end() <= self.bytes_read {
             // Next buffer ends before the current read index
@@ -298,7 +301,7 @@ impl Assembler {
     #[verifier::external_body]
     pub(super) fn clear(&mut self)
         ensures asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
-            asm_ordered(self) == asm_ordered(old(self)),
+            asm_ordered(self) == asm_ordered(old(self)), asm_empty(self),
     {
         self.data.clear();
         self.buffered = 0;

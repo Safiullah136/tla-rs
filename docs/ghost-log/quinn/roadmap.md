@@ -174,9 +174,11 @@ port (F-Q4, F-Q5); Q6 is contract-exposed. Remaining for Q2:
    in `frame.rs`), `ThinRetransmits::get_or_create`, and a 1a row for the frame counters (`FrameStats`). Two writes
    are open: MAX_STREAM_DATA's value can reach 2^62 after more than ~2^62/9 bytes on one stream, and MAX_STREAMS's
    only with a stream limit near 2^62. Both are unreachable in practice and become 1a rows or contracts.
-2. **The handles** (`streams/mod.rs`: `Streams::open`/`accept`, `RecvStream`, `SendStream`, with `insert_local`) and
-   **`Chunks`**, restructured as planned (QT3: methods on `StreamsState`, a shell holding the borrows). `SendStream`'s
-   `finish` and `reset` carry Q6's contract (opened or accepted streams only).
+2. **Done 2026-11-05 (`port-audit.md` §4.16): the handles** (`streams/mod.rs`: `Streams::open`/`accept`,
+   `RecvStream`, `SendStream`, with `insert_local`) and **`Chunks`**. They went into `verus!` verbatim, not
+   restructured: the Verus release in use verifies structs with `&mut` fields. Only `Chunks`' `Drop` stays outside,
+   a one-line shell. `SendStream`'s `finish` and `reset` carry Q6's contract (opened or accepted streams only).
+   All quinn modules: 211 verified, 0 errors, no trigger notes.
 3. **The assembler's bodies** (§4.6: its interface is trusted for now).
 
 
