@@ -77,6 +77,9 @@ The formal statements, and which are proved, are in `spec.md` §4.
 - **D2, the version-0 race: witnessed** (`findings.md` D2, W5–W6). A creator that loses the race for version 0
   commits its Protocol and Metadata on top of the other writer's table with no check. "Create if not exists" and
   `ErrorIfExists` both succeed and replace the table's id, schema and properties (`delta.appendOnly` dropped).
+- **D3, removes with `dataChange = false` ignored: witnessed, known** (`findings.md` D3; #4851, open). Found while
+  writing the spec's rules from Spark's checker. A full overwrite or a DELETE without a predicate that commits after
+  a concurrent OPTIMIZE keeps the old rows. No fault is needed. 1.2.1, before #3982, conflicts correctly.
 
 ## 5. Phase 1 (two to three days)
 
@@ -89,14 +92,57 @@ The formal statements, and which are proved, are in `spec.md` §4.
    serializability is a theorem, not a guard. P1, P2, P4 and P5 are proved from one inductive invariant (12 verified,
    0 errors, default rlimit); P3 and P5b are stated, with their proofs in phase 2. Writing the rules from Spark
    exposed D3 (known upstream as #4851).
-4. **Port boundary.** List the functions in scope and the constructs Verus rejects (async, iterators, closures,
-   path sets, the DataFusion predicate), and estimate the verbatim share. The openraft port keeps `async fn`s
-   (`src/ports/openraft`), which is the precedent for the loop.
-5. **Decision: go or stop.** Stop if the port needs a logic change, if the spec proof (property 3 is the costly
-   one) looks longer than two weeks, or if the loop cannot be separated from its host calls. rumqttc is the first
-   backup.
+4. **Port boundary.** Done 2026-11-04 (§6).
+5. **Decision: go** (2026-11-04, §7). Stop conditions checked: the port needs no logic change beyond the D1–D3
+   fixes; the spec's cheap properties took hours and P3 is estimated at about a week; the loop separates from its
+   host calls at its awaits. rumqttc stays the backup.
 
-## 6. Record
+## 6. Port boundary (phase 1)
+
+Measured at the pin, non-test code only.
+
+| File | Code lines | In scope | Constructs Verus rejects or the port must shim |
+|---|---|---|---|
+| `kernel/transaction/conflict_checker.rs` (lines 1–742) | 569 | `TransactionInfo`, `WinningCommitSummary` (its `try_new` reads the winning entry: host), the six checks, `can_downgrade_to_snapshot_isolation` | 52 lines of iterator chains (`iter/filter/map/filter_map/find/collect`), 27 closures, 13 `cfg`/`cfg_if` (the `datafusion` variant is the one Python ships), `HashSet<String>` |
+| `kernel/transaction/protocol.rs` (1–352) | 296 | `ProtocolChecker::can_write_to`, `can_commit` and the feature sets | 25 hash-collection uses (`HashSet<TableFeature>`), 12 closures, 8 tracing lines |
+| `kernel/transaction/mod.rs`, `PreparedCommit::into_future` (795–1048) | 216 | the retry loop | `Box::pin(async move { … })` in an `IntoFuture` impl, 11 `.await`s, 18 tracing lines (`info_span`, `instrument`, `warn!`) |
+| `logstore/committer.rs` (1–183) | 130 | `FileSystemCommitter::commit`, `abort` (the `AlreadyExists` mapping of D1) | `#[async_trait]`, `Arc<dyn ObjectStore>` |
+
+**Treatment.**
+- **async.** The openraft port keeps `async fn`s (`src/ports/openraft`), which is the precedent. The loop's
+  `Box::pin(async move …)` becomes an `async fn` with the same body (syntax; T ledger).
+- **Iterator chains.** Become loops that keep order, early exits and error propagation (T ledger), unless the
+  vstd iterator specifications cover them, as in kad's port.
+- **Tracing.** No-op shims.
+- **Kernel action types** (`Add`, `Remove`, `Metadata`, `Protocol`, `Txn`, `CommitInfo`). Ported with their fields,
+  without serde attributes. Partition values and statistics stay opaque.
+- **Host.** The object store, listing, snapshot replay (delta-kernel `EagerSnapshot`), DataFusion's predicate
+  evaluation and JSON serialization of the entry (`CommitData`, `update_retry_count_in_bytes`) are trusted, with
+  the contracts of §2. `dyn ObjectStore`, `dyn LogStore` and `dyn Committer` are reached only through these trusted
+  calls.
+- **No concurrency in the core.** Each writer is one async task; writers share only the object store.
+
+**Verbatim estimate.** About 1,200 code lines in scope. The iterator rewrites (about 110 lines with their
+continuations), the async wrappers and the `cfg` arms change about 150 lines, so roughly 85–90% verbatim. To be
+measured after the port.
+
+## 7. Decision and plan (2026-11-04)
+
+**Go.**
+- Three bugs, all witnessed on the latest Rust and Python releases: D1 and D2 new, D3 known.
+- A spec with half its properties already proved.
+- A port boundary with no locks, no `unsafe` and no logic that must change except the fixes.
+
+| Step | Dates | Content |
+|---|---|---|
+| DL1 port | 11-04 – 11-08 | diff-1 of the four files (§6), port-audit.md with the T ledger, the host shims and their contracts |
+| DL2 coupling | 11-08 – 11-13 | ghost history per writer, `StateMatch` (snapshot view = `live`), `IOMatch` (each PUT and its answer, each report), the incremental-check lemma (the loop checks r..latest, then latest..v with the updated snapshot) |
+| DL3 P3, P5b | 11-10 – 11-16 | the serializability theorem and the commutation lemma (spec.md §4), in parallel with DL2 |
+| DL4 fixes | 11-14 – 11-18 | verified fixes for D1 (recognise one's own entry), D2 (check against 0..latest), D3 (count every Remove); the refinement closes on the fixed port; witnesses rerun on the fix |
+| DL5 performance | 11-18 – 11-21 | original vs fork with the verified files: commit-heavy micro (many small appends, N writers on moto and on a local store) and `crates/benchmarks` write/merge |
+| DL6 gate and table row | 11-21 – 11-24 | gate green; Table 1 row (stars, verbatim, LoC, external contracts, bugs 3 total / 2 new) |
+
+## 8. Record
 
 | Date | Step | Commit | Note |
 |---|---|---|---|
@@ -104,3 +150,4 @@ The formal statements, and which are proved, are in `spec.md` §4.
 | 2026-11-03 | Phase 1 steps 1–2: D1 (W1–W4) and D2 (W5–W6) witnessed on the pin and on `rust-v1.1.2`; no upstream report found | `62326042` | Harness `scripts/bench/delta-rs/witness/`, outputs `evidence/` |
 | 2026-11-03 | D1 and D2 witnessed end to end with PyPI `deltalake` 1.6.6 (W2: 40 rows of 30; W3: deleted rows back; W5: B's rows read as null) | `53bbf507` | `witness/e2e/` (moto S3 + fault proxy) |
 | 2026-11-04 | D3 (`dataChange = false` removes ignored; known, #4851) witnessed on the pin, `rust-v1.1.2` and 1.6.6, with a 1.2.1 control; spec draft `src/protocol/Delta/` with P1, P2, P4, P5 proved | this commit | `findings.md` D3, `spec.md` |
+| 2026-11-04 | Phase 1 steps 4–5: port boundary (§6), decision **go**, plan DL1–DL6 (§7) | this commit | Phase 1 done |
