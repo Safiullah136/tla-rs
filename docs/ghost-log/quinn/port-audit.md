@@ -416,13 +416,15 @@ All quinn modules together: 179 verified, 0 errors, no trigger notes. `StreamsSt
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:
-- **The application handles** (`Streams`, `RecvStream`, `SendStream`) hold `&'a mut StreamsState`. Their bodies move
-  into methods of `StreamsState` taking the handle's other fields; the handle types stay as thin shells (as kad's
-  trait shell), so quinn's API is unchanged.
+- **The application handles** (`Streams`, `RecvStream`, `SendStream`) hold `&'a mut StreamsState`. *Revised
+  2026-11-05:* the Verus release in use verifies structs with `&mut` fields and their methods (new mutable-reference
+  style, `final(self)`; tested in the scratchpad), so the handles go into `verus!` verbatim, with contracts on
+  `self.state`. The earlier plan was to move their bodies into `StreamsState` methods behind thin shells.
 - **`Chunks`** holds `&'a mut StreamsState` and `&'a mut Retransmits`, takes the stream's `Recv` out of the map, and
-  returns credit in `Drop`. Its state machine becomes `begin` / `next` / `finalize` methods on `StreamsState` over a
-  `Chunks` value without the borrows; the public `Chunks<'a>` stays as a shell whose `next` and `finalize` call them
-  and whose `Drop` calls `finalize`, as now.
+  returns credit in `Drop`. *Revised 2026-11-05:* it goes into `verus!` verbatim as the handles do. While it holds
+  the `Recv`, the state is in `stream_freed`'s precondition for that stream (`wf_freeing(id, Recv)`: the counts still
+  include it). `finalize` puts the `Recv` back or has freed it. Only `Drop` stays outside `verus!`, a one-line shell
+  calling `finalize_inner`.
 - **`RangeSet::replace`** returns an iterator that also works in `Drop`; the same treatment.
 - **std collections**: `HashMap` entry API, `VecDeque`, `BinaryHeap`, `BTreeMap` range queries need Verus
   specifications (T7) or forwards with a prophecy for mutable iteration (kad's P-K2 pattern).
