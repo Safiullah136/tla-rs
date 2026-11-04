@@ -1,11 +1,12 @@
 # TiKV: the verified components inside a real TiKV cluster
 
-> Started 2026-11-03 (branch `tikv-perf`, from `main` `3f06a92b`, the merge of `tikv-txn`). **Status: B0, B1-core and B1 build,
-> pass TiKV's txn/MVCC tests but the five the fixes change (§3.2, §3.3), and run in a three-node cluster. B1-core
-> (the port's decision core in TiKV's scheduler) runs at TiKV's speed (§6, §7). B1 (the port's verified concurrent
-> scheduler as well) is on par on go-ycsb and costs 2.6% of sysbench's throughput, 5.8% on `oltp_read_write`, with
-> 8.6% more TiKV CPU per transaction (§7: 0.974 [0.942, 0.995]); the cause is not yet isolated. B2 and B3 (raft-rs)
-> are not started (§4).** The
+> Started 2026-11-03 (branch `tikv-perf`, from `main` `3f06a92b`, the merge of `tikv-txn`). **Status: B0, B1-core, B1 and B3 build,
+> pass TiKV's tests as stock does where the ports' fixes do not change behaviour (five transaction tests, §3.2; six
+> unsafe-recovery tests for B3, by the raft-rs fixes F5-F7, §4.1),
+> and run in a three-node cluster. B3, the verified transaction layer with the verified raft-rs, runs at stock
+> TiKV's throughput and latency (§8: sysbench 1.007 [0.984, 1.025], go-ycsb 0.998 [0.993, 1.009]); the raft layer
+> alone, B3 against B1, costs nothing measurable (1.003, 0.995). B1's sysbench cost in §7 did not reproduce in §8.
+> B2 is not built (§4.1). The
 > question: do the verified components run inside TiKV, and at what cost? Two components are verified in this
 > repository: TiKV's transaction layer (`src/ports/tikv`: Percolator 2PC, the pessimistic locks, the latches and
 > the scheduler's core; `roadmap.md`) and raft-rs under raftstore (`src/ports/raftrs`; `../raftrs/roadmap.md` §4).
@@ -300,7 +301,7 @@ The local machine cannot build TiKV (a release build needs 20-40 GB; 13 GB are f
 Done (2026-11-03): 1 and 2: the fork's step core and step sched (B1), their tests, B0 against B1-core (§6), and B0,
 B1-core and B1 on one cluster (§7). 3, the raft-rs interface survey, done 2026-11-04 (§4,
 `b2-survey.md`); the decision on B2 and B3 is open. Also open, if wanted: a profile that isolates B1's sysbench cost
-(§7). The AWS resources are terminated (§7).
+(§7). B3 built and measured with B0 and B1 (§4.1, §8, 2026-11-04). The AWS resources are terminated (§8).
 
 ## 6. Results: B0 against B1-core (AWS, 2026-11-03)
 
@@ -447,3 +448,67 @@ scheduler tests passing (§3.3). Its cost is zero within the measurement on go-y
 **AWS.** After the run every instance of the experiment (the build machine, the six TiKV nodes of runs 1 and 3, the
 PD/TiDB node, the client), its security group and its placement group were deleted (2026-11-03). The
 scripts rebuild the cluster: `cluster.py deploy`, `load`, `run`.
+
+## 8. Results: B0, B1 and B3 (AWS, run 4, 2026-11-04)
+
+**Setup.** As §7, with two changes. All three binaries were built on one machine (Ubuntu 24.04, rustc 1.99.1, gcc-11,
+`make release`, the same environment as `build_tikv.sh`; §4.1), not on the AWS build machine: sha256 of
+`tikv-server` b0 `2b59a0e9`, b1 `baf9247b`, b3 `ecdec48d`. And all five machines were in the placement group again,
+the TiKV nodes included (`aws.sh up`). The cluster was deployed and loaded afresh (02:22-02:26 UTC). B3 got a smoke
+run on it first (go-ycsb A and sysbench `oltp_read_write`, 64 threads, 30 s each: no errors). Then 189 runs, 02:30-
+06:18 UTC, three repetitions in a Latin square (b0, b1, b3 | b1, b3, b0 | b3, b0, b1); none failed, sysbench reported
+no ignored errors. On the three TiKV nodes, over the whole run: no FATAL line and no panic; the ERROR lines are TiKV's
+ordinary ones (22 "monotonic time jumped back" per node, at the restarts, and 5-8 "failed to schedule split check").
+Raw rows `perf-data/cluster-run4.csv`, every table `perf-data/cluster-run4.md`, the figures
+`perf-data/perf-run4-throughput.{pdf,png}` and `perf-data/perf-run4-cpu.{pdf,png}`.
+
+**What b3 runs beyond b1** (§4.1): the raft-rs port in place of raft-rs under raftstore, behind the facade. Every raft
+group of every region runs the port's code. As `b2-survey.md` §6 says, none of them stays inside the gate.
+
+Pooled ratios, paired by repetition, over each workload's three thread counts (n = 9) and every configuration of a
+tool (sysbench n = 27, go-ycsb n = 36); above 1 is more. The last column is B3 against B1, the raft layer's share:
+
+| | b1 / b0 throughput | b3 / b0 throughput | b3 / b1 throughput | b3 / b0 p99 | b3 / b1 p99 |
+|---|---|---|---|---|---|
+| sysbench, all | 1.009 [0.988, 1.036] | 1.007 [0.984, 1.025] | 1.003 [0.992, 1.018] | 1.000 [0.981, 1.018] | 1.000 [0.976, 1.019] |
+| `oltp_point_select` | 0.988 [0.981, 1.036] | 0.993 [0.984, 1.125] | **1.005 [1.002, 1.075]** | 1.000 [0.913, 1.018] | 0.988 [0.880, 1.000] |
+| `oltp_read_write` | 1.033 [0.924, 1.081] | 0.972 [0.917, 1.098] | 1.000 [0.888, 1.093] | 1.018 [0.866, 1.056] | 1.018 [0.914, 1.114] |
+| `oltp_update_index` | 1.038 [0.991, 1.057] | 1.016 [0.933, 1.049] | 0.992 [0.941, 1.025] | 0.981 [0.820, 1.094] | 1.000 [0.931, 1.075] |
+| go-ycsb, all | 1.002 [0.992, 1.013] | 0.998 [0.993, 1.009] | 0.995 [0.989, 1.001] | 1.004 [0.992, 1.015] | 1.000 [0.989, 1.017] |
+| A (50% reads, 50% updates) | 0.980 [0.902, 1.015] | *0.975 [0.944, 0.997]* | 0.995 [0.966, 1.038] | *1.015 [1.003, 1.050]* | 0.993 [0.969, 1.035] |
+| B (95% reads) | 0.992 [0.975, 1.068] | 0.982 [0.966, 1.048] | 0.988 [0.974, 1.052] | 1.019 [0.984, 1.073] | 1.022 [0.963, 1.054] |
+| C (reads only) | 1.014 [0.998, 1.034] | **1.015 [1.001, 1.041]** | 1.000 [0.970, 1.027] | 0.987 [0.973, 1.005] | 0.998 [0.953, 1.016] |
+| F (read-modify-write) | 1.007 [0.999, 1.013] | 1.001 [0.996, 1.059] | 0.997 [0.990, 1.020] | 0.998 [0.979, 1.007] | 1.002 [0.984, 1.017] |
+
+Bold: the interval excludes 1 in the build's favour; italic: in the baseline's favour.
+
+- **B3: on par with stock TiKV.** Pooled over every configuration, B3's throughput is 1.007 of B0's on sysbench and
+  0.998 on go-ycsb, and its p99 1.000 and 1.004; every pooled interval includes 1. Per workload, two of the seven
+  intervals exclude 1, by under 3% and in opposite directions: go-ycsb A 2.5% lower, C 1.5% higher.
+- **The raft layer costs nothing measurable.** B3 against B1 (the same transaction layer, the port of raft-rs in place
+  of raft-rs) is 1.003 [0.992, 1.018] on sysbench and 0.995 [0.989, 1.001] on go-ycsb. Its p99 is 1.000 on both
+  tools. This includes the facade's conversions: every message, entry and Ready crosses between raft-proto's types
+  and the port's (§4.1).
+- **Per configuration, `oltp_read_write` is noisy.** Its per-repetition ratios swing by ±10-20% and depend on the
+  position in the block. For example, b0 opened repetition 0 and was slow at 256 threads, so both builds read 1.22-1.29
+  against it there. Without repetition 0, B3's `oltp_read_write` reads 0.94 and 0.92 at 16 and 64 threads, and B1's
+  reads 1.06 and 1.02. Three repetitions do not resolve a difference below about 10% on this workload. The pooled
+  ratios hold without repetition 0: sysbench B1 0.991 [0.985, 1.033], B3 0.985 [0.952, 1.000]; go-ycsb B1 0.998
+  [0.988, 1.005], B3 0.997 [0.986, 1.003].
+- **CPU per operation**: B3 against B1 is 0.997 [0.968, 1.061] on sysbench and 0.996 [0.961, 1.019] on go-ycsb.
+  Against B0, B3's sysbench CPU per transaction is 6.2% higher (1.062 [1.012, 1.097]) and B1's 2.9% (1.029 [0.980,
+  1.048]). As in §7, the measure is sensitive to background CPU, so only the B3/B1 ratios are clean.
+- **B1's sysbench cost of §7 does not reproduce.** In run 3, B1 read 0.974 [0.942, 0.995] on sysbench (`oltp_read_write`
+  0.942). Here it reads 1.009 [0.988, 1.036] (`oltp_read_write` 1.033 [0.924, 1.081]). Two things differ: run 3's TiKV
+  nodes were outside the placement group, and its binaries came from the AWS build machine; here all three come from
+  one machine in one session. Run 4's `oltp_read_write` noise (above) is
+  as large as run 3's difference, so neither run settles a cost of a few percent on that workload. Pooled over
+  sysbench, B1 is within -1.5% to +3.6% of B0 here.
+
+So the verified transaction layer and the verified raft-rs together run TiKV's standard workloads on a three-node
+cluster at stock TiKV's throughput and latency, within about 2% pooled. TiKV's own test suites pass on them as on
+stock, except the six unsafe-recovery tests that the port's fixes F5-F7 change (§4.1).
+
+**AWS.** `aws.sh down` terminated the five instances and deleted the placement group and the security group
+(2026-11-04, 12:00 UTC). The cluster sat idle from the end of the run, 06:18, until then: the session that watched it
+restarted, and its waiter was lost.

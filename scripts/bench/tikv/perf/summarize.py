@@ -21,7 +21,7 @@ METRICS = {
 # (tps x the SECS-second run).
 CPU = ("cpu_us_per_op", "TiKV CPU us per operation", "lower")
 SECS = 60
-BASE, ORDER = "b0", ["b0", "b1core", "b1"]
+BASE, ORDER = "b0", ["b0", "b1core", "b1", "b2", "b3"]
 
 
 def boot_ci(xs, n=4000, seed=1):

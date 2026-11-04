@@ -20,11 +20,11 @@ from matplotlib.lines import Line2D
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from summarize import CPU, boot_ci, load, ratios, sort_key
 
-COLOURS = ["#2a78d6", "#eb6834"]  # categorical slots 1 and 2 (slot 1: the raft-rs study's port colour)
+COLOURS = ["#2a78d6", "#eb6834", "#1baf7a"]  # categorical slots 1-3 (slot 1: the raft-rs study's port colour)
 INK, INK2, GRID = "#0b0b0b", "#52514e", "#dcdbd6"
 LABELS = {"oltp_point_select": "point select", "oltp_read_write": "read/write", "oltp_update_index": "update index",
           "workloada": "A 50/50", "workloadb": "B 95/5", "workloadc": "C reads", "workloadf": "F read-mod-write"}
-NAMES = {"b1core": "B1-core (decision core)", "b1": "B1 (verified scheduler)"}
+NAMES = {"b1core": "B1-core (decision core)", "b1": "B1 (verified scheduler)", "b3": "B3 (B1 + verified raft-rs)"}
 METRIC = {"throughput": ({"SB": "tps", "YCSB": "total_ops"}, "throughput / b0 (above 1: faster)"),
           "cpu": ({"SB": CPU[0], "YCSB": CPU[0]}, "TiKV CPU per op / b0 (above 1: more)")}
 
@@ -49,7 +49,7 @@ def main():
     panels = [("SB", "sysbench via TiDB (pessimistic)"),
               ("YCSB", "go-ycsb on the TiKV txn API (optimistic)")]
     fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.9), gridspec_kw={"width_ratios": [3, 4]}, sharey=True)
-    w = 0.32 if len(builds) > 1 else 0.0
+    w = {1: 0.0, 2: 0.32, 3: 0.26}.get(len(builds), 0.22)
     for ax, (exp, title) in zip(axes, panels):
         axes_style(ax)
         keys = sorted((k for k in by if k[0] == exp), key=sort_key)
