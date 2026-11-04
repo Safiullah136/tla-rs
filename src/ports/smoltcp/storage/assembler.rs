@@ -727,7 +727,9 @@ impl Assembler {
     /// [port, NT7] `add`, part 2: the range starts in contig `i`, at `offset` past its start: insert
     /// it into the hole, or merge it with the data and what it reaches.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    #[verifier::rlimit(100)] // [N2] passes at 60; the margin keeps it off the edge
+    // [N2] passed at 60, then 100 for a margin; [2026-11-04] 200: in the full-crate run it went past 100 once the quinn
+    // port grew the crate's SMT context (the module alone still passed at 100)
+    #[verifier::rlimit(200)]
     fn add_at(&mut self, i: usize, offset: usize, size: usize) -> (r: Result<(), TooManyHolesError>)
         requires old(self).wf(), i < ASSEMBLER_MAX_SEGMENT_COUNT, size > 0, old(self).contigs[i as int].data_size != 0, // [N2]
             offset <= old(self).contigs[i as int].hole_size + old(self).contigs[i as int].data_size,
