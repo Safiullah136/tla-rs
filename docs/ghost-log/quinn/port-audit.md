@@ -241,6 +241,11 @@ before fixes.
 | F-Q4 | `recv.rs`, `Recv::ingest` | a FIN whose end lies below the largest offset received is a FINAL_SIZE_ERROR (`if frame.fin && end < self.end`), as `reset` already does for RESET_STREAM | Q4 (both consequences). `Recv::wf` now states RFC 9000 §4.5 exactly: a FIN's final size equals the largest offset, a reset's is at least it. That makes `received_reset`'s `final_offset - end` and `final_offset - credited` safe. |
 | F-Q5 | `recv.rs`, `Recv::credit_consumed_by` | `received + new_bytes > max_data` becomes `new_bytes > max_data - received` | Q5. `received <= max_data` is the state's invariant: every accepted frame passed this check, and the limit only grows. |
 
+The same two changes on quinn at the pin (`scripts/bench/quinn/fixes/q4-q5.patch`, applied by the witness runner with
+`WITNESS_PATCH`): W3 and W4 get FINAL_SIZE_ERROR for the low FIN, then W4's RESET_STREAM is rejected too, and W5's
+fifth reset is a FLOW_CONTROL_ERROR instead of an overflow. This holds both with overflow checks and in `--release`.
+quinn-proto's own tests, 352 (349 unit and 3 doc), pass with and without the patch (`evidence/q2-witnesses.txt`).
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

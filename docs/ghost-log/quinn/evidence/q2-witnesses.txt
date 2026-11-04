@@ -119,3 +119,45 @@ W5 RESET_STREAM 4 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, loc
 W5 RESET_STREAM 5 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, local_max_data = 18446744073709551615
 .
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 312 filtered out; finished in 0.01s
+
+## W3-W5 and quinn-proto's tests with the port's fixes on the pin (scripts/bench/quinn/fixes/q4-q5.patch), 2026-11-04
+# WITNESS_PATCH=fixes/q4-q5.patch run.sh aea1e538 ...; W4 and W5 also with --release; then run.sh aea1e538 - --all
+# (unpatched, then patched)
+running 1 test
+W3 FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.04s
+running 1 test
+W4 FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+W4 RESET_STREAM(final 16): Err(FINAL_SIZE_ERROR); data_recvd = 32, local_max_data = 1048576
+W4 then 2 x 1 MiB on two new streams (connection limit 1 MiB): [Err(FLOW_CONTROL_ERROR), Err(FLOW_CONTROL_ERROR)]; data_recvd = 32
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.04s
+running 1 test
+W4 FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+W4 RESET_STREAM(final 16): Err(FINAL_SIZE_ERROR); data_recvd = 32, local_max_data = 1048576
+W4 then 2 x 1 MiB on two new streams (connection limit 1 MiB): [Err(FLOW_CONTROL_ERROR), Err(FLOW_CONTROL_ERROR)]; data_recvd = 32
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 348 filtered out; finished in 0.01s
+running 1 test
+W5 RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+W5 RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+W5 RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+W5 RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 4 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 5 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.03s
+running 1 test
+W5 RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+W5 RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+W5 RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+W5 RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 4 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+W5 RESET_STREAM 5 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 348 filtered out; finished in 0.01s
+test result: ok. 349 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 349 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

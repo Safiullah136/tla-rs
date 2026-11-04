@@ -1,0 +1,27 @@
+diff --git a/quinn-proto/src/connection/streams/recv.rs b/quinn-proto/src/connection/streams/recv.rs
+index 625d840f..0acde9ef 100644
+--- a/quinn-proto/src/connection/streams/recv.rs
++++ b/quinn-proto/src/connection/streams/recv.rs
+@@ -63,6 +63,12 @@ impl Recv {
+             debug!(end, final_offset, "final size error");
+             return Err(TransportError::FINAL_SIZE_ERROR(""));
+         }
++        // A FIN below data already received would set a final size smaller than the stream's largest offset
++        // (RFC 9000 §4.5), as `reset` already rejects for RESET_STREAM
++        if frame.fin && end < self.end {
++            debug!(end, largest = self.end, "final size error");
++            return Err(TransportError::FINAL_SIZE_ERROR("lower than high water mark"));
++        }
+ 
+         let new_bytes = self.credit_consumed_by(end, received, max_data)?;
+ 
+@@ -221,7 +227,8 @@ impl Recv {
+     ) -> Result<u64, TransportError> {
+         let prev_end = self.end;
+         let new_bytes = offset.saturating_sub(prev_end);
+-        if offset > self.sent_max_stream_data || received + new_bytes > max_data {
++        // `received <= max_data` holds: every accepted frame passed this check, and the limit only grows
++        if offset > self.sent_max_stream_data || new_bytes > max_data - received {
+             debug!(
+                 received,
+                 new_bytes,
