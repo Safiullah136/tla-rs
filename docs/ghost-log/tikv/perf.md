@@ -19,8 +19,8 @@
 |---|---|---|
 | **B0** stock | TiKV's | raft-rs (TiKV's `[patch]`: git master) |
 | **B1** verified transactions | the port, mounted in TiKV's tree (§3) | raft-rs |
-| **B2** verified raft-rs | TiKV's | the port behind an adapter crate (§4) |
-| **B3** both | the port | the port |
+| **B2** verified raft-rs | TiKV's | the port behind an adapter crate (§4); not built (§4.1: B3 against B1 gives the raft layer's share) |
+| **B3** both | the port | the port (§4.1) |
 
 All four from the same source tree, toolchain and release profile (TiKV's: thin LTO, one codegen unit), built by
 us; B0 is not the released binary.
@@ -214,14 +214,14 @@ and no panic. The smoke's sysbench throughput is lower than B0's (422 against 53
 1,164 against 1,338 for `oltp_update_index`; B1-core 488 and 1,322). Those are single 20 s runs on one machine at
 different times, not a measurement; the cluster run (§7) decides.
 
-## 4. B2: raft-rs in TiKV
+## 4. B2 and B3: raft-rs in TiKV
 
-The port of raft-rs mounted as TiKV's `raft` crate (TiKV's `[patch.crates-io] raft`). The interface survey is done
-(2026-11-04, [`b2-survey.md`](b2-survey.md)); nothing is built yet. In short:
+The port of raft-rs mounted as TiKV's `raft` crate (TiKV's `[patch.crates-io] raft`). The interface survey
+(2026-11-04, [`b2-survey.md`](b2-survey.md)), in short:
 - TiKV v8.5.8 pins the commit the port is measured against (`ad13f3d`). The 26 `RawNode` methods TiKV calls exist
   in the port with raft-rs's signatures; the `Storage` trait's methods are raft-rs's.
-- TiKV's wire and disk formats are raft-proto's protobuf types; the port's `eraftpb` is its own. Recommended:
-  compile the port over raft-proto, the shim reversed as B1 does for TiKV's types (§4 of the survey).
+- TiKV's wire and disk formats are raft-proto's protobuf types; the port's `eraftpb` is its own. The survey
+  recommended compiling the port over raft-proto; the build converts at the boundary instead (§4.1).
 - TiKV reaches into raft's state at about 290 sites past the API, with writes on recovery, merge and the
   transfer-leader handshake.
 - Four port behaviours stop TiKV as it is: the refused empty `ConfState` (every new replica), the removed
@@ -230,6 +230,63 @@ The port of raft-rs mounted as TiKV's `raft` crate (TiKV's `[patch.crates-io] ra
   static universe at its first membership change; the leader sends before persisting (B45); entry reads are
   asynchronous on a cache miss. B2 measures the port's code and TiKV's tests on it, not a certified raft group.
 - Estimate: 6-9 working days to a measured B2, B3 nearly free after it.
+
+### 4.1 B3: the port as TiKV's `raft` crate (2026-11-04)
+
+The user's call (2026-11-04): integrate for the measurement only (TiKV need not meet raft-rs's caller contracts), and
+go straight to B3, B1 with the port of raft-rs. B2 is not built: B3 against B1 gives the raft layer's share.
+`make_fork.py --step sched --raft` writes B1's tree plus the crate `components/raft_port` (`make_raft.py`) and points
+the workspace's `raft` at it.
+
+**The crate.**
+- The port's files, unchanged, at their own path `crate::ports::raftrs`, and the spec they name (`src/protocol/Raft`,
+  the fourteen `ghost_log_*.rs`, `common/collections/sets.rs`): Verus keeps datatypes in a plain build and the ghost
+  fields' types come from the spec. The `verus!` macro erases spec and proof code. 615 imported names of erased items
+  are guarded (`ghost_imports.py`, which now follows glob re-exports and runs to a fixpoint), and the port's
+  `cfg(feature = ..)`s are renamed, so that the raft-rs features TiKV asks for do not switch on code that is off
+  under Verus.
+- Three edits of the port (`PORT_EDITS`): `DerefMut` for `Raft` back (T4-a removed it; TiKV writes through it);
+  `Raft::new` accepts an empty `ConfState`, as raft-rs does (A11-2 refused it; every new replica has one); the type
+  `Changer` returns exported for the facade.
+- The facade (`fork/raft_facade.rs`, trusted glue like B1's scheduler glue): raft-rs's API over raft-proto's types at
+  the crate root. `RawNode` derefs to the port's, so TiKV's reads and writes through `raft_group.raft` reach the
+  port's fields unchanged. Every method TiKV calls is defined with raft-rs's signature and converts. `Storage` is
+  raft-rs's trait, adapted to the port's by `PortStore`. `Ready`, `LightReady`, `Status` and the errors are raft-rs's.
+  A conf-change payload is re-encoded where it crosses: the port's layout inside, protobuf outside. `snap()` hands
+  out a stand-in reference, since TiKV reads only whether it is `Some`.
+- Copies: raft-proto to port takes the `Bytes` buffer when it is the only owner, else copies it (inbound appends,
+  `Storage::entries`). Port to raft-proto shares it (`Bytes::from_owner`). The port does not log (its unit logger);
+  raft-rs logs its events into TiKV's logger in B0 and B1.
+- Why not the survey's (b), the port over raft-proto: the orphan rule forbids the port's trait impls (vstd's `View`)
+  and inherent impls on raft-proto's types, and the port's `Snapshot` carries a ghost field. Reversing the shim would
+  rewrite the port's exec code; converting leaves the verified code as it is.
+
+**25 edits of TiKV** (`RAFT_TIKV_SUBS`, raftstore and raftstore-v2): 9 `has_quorum` calls with TiKV's id set
+(converted to the port's hasher), 4 `Union::iter` (a `Vec` in the port), 6 hand-built messages pushed into
+`raft.msgs`, commit merge's `maybe_append` and log read (2 + 2), and 2 calls to `become_follower` whose argument is
+now read first (through the deref, `raft_group.raft` borrows the node mutably).
+
+**Checks** (this machine, under `/dev/shm`, rustc 1.99.1, debug builds; B0 is the pinned tree built the same way):
+- `cargo check -p tikv-server` passes. `make_fork.py --step sched --raft` reproduces the checked sources exactly.
+- raftstore's unit tests: 250 passed, 1 failed (`split_controller::test_hub`), the same as B0. With `TMPDIR` on
+  the nearly full root disk, the SST-ingest tests fail on both. A second B3 run failed `test_full_compact_deletes`,
+  which passes 3/3 alone on both builds. raftstore-v2: 19 passed.
+- Integration tests (`tests/integrations`, the 658 of `raftstore::`, `storage::` and `server::`, six at a time;
+  24 at a time ran out of memory maps): B3 633 passed, 24 failed, 1 ignored. B0: 15 failed (its run stopped after
+  609 tests). Twelve fail on both: nine of `test_scale_pool`, `test_node_base_merge`, `test_flush_before_stop`,
+  `test_query_stats`. Of B3's other twelve, six pass 3/3 alone (two merges, a split during read index, a random
+  restart, a pool resize, a tombstone; B0 fails the last once alone). Six fail on every run of B3 and pass on B0:
+  `test_unsafe_recovery`'s `force_leader_for_learner`, `auto_promote_learner` and `already_in_joint_state`, each on
+  raftstore and raftstore-v2.
+
+**Those six are the port's fixes** (`../raftrs/fixes.md`). With F7 switched off in the fork (`hup`'s check of
+`promotable`), the four force-leader tests pass; with F5/F6 off as well (`post_conf_change` steps down a leader that
+removed or demoted itself), the two joint-state tests pass too. TiKV's unsafe recovery relies on what these fixes
+remove: force leader makes a learner campaign (F7), and finishes a joint change through a leader that has just
+demoted itself (F5/F6), with TiKV forcing the commit index itself (`maybe_force_forward_commit_index`). Unsafe
+recovery is an operator's path after a majority is lost; the measured workloads do not reach it, and B3 keeps the
+fixes. **For the upstream drafts** 03 (F7) and 05 (F5/F6, the comment on #584): they should say that TiKV's force
+leader depends on the behaviour they change (not posted; the user's decision).
 
 ## 5. Order
 
