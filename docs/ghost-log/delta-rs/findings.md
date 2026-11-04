@@ -173,9 +173,13 @@ version while B's OPTIMIZE commits that version. This is an ordinary interleavin
 **Control.** PyPI `deltalake` 1.2.1 (2025-10-21, before #3982) runs the same two scenarios against the same
 server. W7 fails with `ConcurrentDeleteRead`, and W8 with `ConcurrentAppend`.
 
-**Violates.** Property 3 (serializable writes). The model's rules are Spark's (`src/protocol/Delta/model.rs`), so
-the port refines them only once the filters are gone. The refinement obligation for these two checks is where the
-proof meets D3.
+**Violates.** Property 3 (serializable writes). The model's rules are Spark's (`src/protocol/Delta/model.rs`).
+
+**In the proof** (`coupling.md` §4), D3 is a verified theorem, `lemma_d3` in `src/ports/deltars/coupling/checker.rs`.
+`check_conflicts` at the pin establishes `facts(c, false)`. The theorem gives inputs for which those facts hold while
+the spec's rule says conflict: the winning commit removes, with `dataChange = false`, a file the transaction read.
+`lemma_checker_sound` derives the absence of a conflict only from `facts(c, true)`, where every Remove counts, which
+is the fix.
 
 **Upstream.** Reported 2026-10-10 as #4851 by an outside contributor. The report has the same analysis: both
 filters; overwrite and DELETE without a predicate; two concurrent OPTIMIZEs duplicating rows, which we did not run.

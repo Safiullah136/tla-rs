@@ -60,7 +60,33 @@ The fixes of DL4 are what make these obligations provable:
 - **D2:** check entries 0..latest after losing version 0.
 - **D3:** count every Remove, as Spark does.
 
-## 4. Steps
+## 4. Status
+
+**Step 2 (checker soundness) landed, 2026-11-04.** 128 verified, 0 errors, no auto-chosen triggers, stand-alone and
+in the full crate. The pieces:
+- **Each of the six checks has a proved postcondition** stating what it checks over the transaction's and the winning
+  commit's actions (`conflict_checker.rs`). `check_conflicts` ensures their conjunction `facts(check_in, false)`
+  (`coupling/checker.rs`).
+- **Host views the checks read:**
+  - the read set (`crs_files`, `matching_files`);
+  - the read snapshot's protocol (`crs_protocol`);
+  - DataFusion's predicate extension (`expr_matches`, with the contract that an empty `predicate_matches` means no
+    file matches);
+  - the winning commit's views (`removes_of`, `adds_of`, `metadatas_of`, `protocols_of`, `app_ids_of`).
+- **`lemma_checker_sound`.** From `facts(c, true)`, where every Remove counts as in Spark's checker, and the
+  abstraction (`commit_rel`, `txn_rel`: file ids by path, app ids, protocols, with the predicate and the supported
+  protocols constrained on the winning commit's files and protocols), it derives `!model::conflict(log, t, w)`.
+- **`lemma_d3`.** The pin's facts `facts(c, false)` hold for a winning commit whose only action is a Remove with
+  `dataChange = false` of a file the transaction read, while `model::conflict` holds. D3 is thus a theorem about the
+  verified code's own postcondition, not only a test.
+
+Trusted additions of the step:
+- `file_id` and `app_int` injective (axioms, the codec contract);
+- `newly_enabled_features` (`external_body`: a `HashSet` difference, specified);
+- `Clone` of the action types (`r == *self`);
+- the host views above.
+
+## 5. Steps
 
 1. The store-history contract on the host functions (`shims/object_store.rs`, `logstore/mod.rs`,
    `kernel/snapshot.rs`) and the abstraction functions (§2).

@@ -530,31 +530,76 @@ impl<'a> ConflictChecker<'a> {
     /// This function checks conflict of the `initial_current_transaction_info` against the
     /// `winning_commit_version` and returns an updated [`TransactionInfo`] that represents
     /// the transaction as if it had started while reading the `winning_commit_version`.
-    /// [port, diff-2] What a passing `check_conflicts` establishes: the six checks' facts, as the code checks them.
-    pub(crate) closed spec fn facts_ok(&self) -> bool {
+    /// [port, diff-2] The check's inputs as data (coupling/checker.rs).
+    pub(crate) closed spec fn check_in(&self) -> crate::ports::deltars::coupling::checker::CheckIn {
+        crate::ports::deltars::coupling::checker::CheckIn {
+            w: self.winning_commit_summary.actions@,
+            blind: self.winning_commit_summary.blind_spec(),
+            t: self.txn_info.actions_spec(),
+            whole: self.txn_info.whole_spec(),
+            pred: self.txn_info.read_predicates,
+            reads: self.txn_info.read_files_spec(),
+            app_ids: self.txn_info.read_app_ids@,
+            iso: self.isolation_level,
+            proto: crs_protocol(&self.txn_info.read_snapshot),
+        }
+    }
+
+    /// [port, diff-2] The six checks' facts, as each check states them.
+    pub(crate) closed spec fn checks_ok(&self) -> bool {
         let w = self.winning_commit_summary.actions@;
         let t = self.txn_info.actions_spec();
         let ps = protocols_of(w);
         let added = added_to_check_spec(self.isolation_level, t, &self.winning_commit_summary);
-        // check_protocol_compatibility
         &&& forall|i: int| 0 <= i < ps.len() ==> proto_le(#[trigger] ps[i], crs_protocol(&self.txn_info.read_snapshot))
         &&& (ps.len() > 0 ==> forall|k: int| 0 <= k < t.len() ==> !(#[trigger] t[k] is Protocol))
-        // check_no_metadata_updates
         &&& metadatas_of(w).len() == 0
-        // check_for_added_files_that_should_have_been_read_by_current_txn
         &&& (self.txn_info.whole_spec() ==> added.len() == 0)
         &&& (self.txn_info.read_predicates matches Some(p) ==> (!self.txn_info.whole_spec() ==>
                 forall|i: int| 0 <= i < added.len() ==> !crate::ports::deltars::delta_datafusion::expr_matches(p, #[trigger] added[i])))
-        // check_for_deleted_files_against_current_txn_read_files (Removes with dataChange only: D3)
         &&& forall|j: int| #![trigger w[j]] 0 <= j < w.len() ==> match w[j] {
                 Action::Remove(b) => b.data_change ==> !self.txn_info.whole_spec() && !reads_path(self.txn_info.read_files_spec(), b.path),
                 _ => true,
             }
-        // check_for_deleted_files_against_current_txn_deleted_files (Removes with dataChange only: D3)
         &&& forall|i: int, j: int| #![trigger t[i], w[j]] 0 <= i < t.len() && 0 <= j < w.len() ==> !(
                 t[i] matches Action::Remove(a) && is_dc_remove_of(w[j], a.path))
-        // check_for_updated_application_transaction_ids_that_current_txn_depends_on
         &&& forall|j: int| #![trigger w[j]] 0 <= j < w.len() ==> !(w[j] matches Action::Txn(x) && self.txn_info.read_app_ids@.contains(x.app_id))
+    }
+
+    /// [port, diff-2] What a passing `check_conflicts` establishes at the pin: `facts` with the removal checks over
+    /// Removes with `dataChange = true` only (D3).
+    pub(crate) closed spec fn facts_ok(&self) -> bool {
+        crate::ports::deltars::coupling::checker::facts(self.check_in(), false)
+    }
+
+    /// [port, diff-2] The checks' statements are `facts(.., false)` of the check's inputs.
+    pub(crate) proof fn lemma_checks_are_facts(&self)
+        requires
+            self.checks_ok(),
+        ensures
+            self.facts_ok(),
+    {
+        use crate::ports::deltars::coupling::checker::{facts, counted_remove_of, has_protocol, has_metadata, added_spec};
+        let c = self.check_in();
+        let w = c.w;
+        let t = c.t;
+        assert(added_spec(c) == added_to_check_spec(self.isolation_level, t, &self.winning_commit_summary));
+        if protocols_of(w).len() > 0 {
+            assert(!has_protocol(t));
+        }
+        assert forall|j: int, x: String| 0 <= j < w.len() && #[trigger] counted_remove_of(w[j], x, false)
+            implies !c.whole && !reads_path(c.reads, x) by {
+            match w[j] {
+                Action::Remove(b) => {},
+                _ => {},
+            }
+        }
+        assert forall|i: int, j: int| 0 <= i < t.len() && 0 <= j < w.len() implies !(
+            #[trigger] t[i] matches Action::Remove(a) && counted_remove_of(#[trigger] w[j], a.path, false)) by {
+            if let Action::Remove(a) = t[i] {
+                assert(!is_dc_remove_of(w[j], a.path));
+            }
+        }
     }
 
     pub(crate) fn check_conflicts(&self) -> (r: Result<(), CommitConflictError>) // [port, diff-2] (`pub(crate)`: the struct is)
@@ -567,6 +612,7 @@ impl<'a> ConflictChecker<'a> {
         self.check_for_deleted_files_against_current_txn_read_files()?;
         self.check_for_deleted_files_against_current_txn_deleted_files()?;
         self.check_for_updated_application_transaction_ids_that_current_txn_depends_on()?;
+        proof { self.lemma_checks_are_facts(); } // [port, diff-2]
         Ok(())
     }
 
