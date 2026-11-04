@@ -2404,6 +2404,16 @@ impl<K: PrewriteKind> Prewriter<K> {
                                 assert(states[j] == states0[j] && states[j + 1] == states0[j + 1] && pends[j + 1] == pends0[j + 1] && outs[j] == outs0[j]);
                             }
                         }
+                        // [proof hint, 2026-11-04] the chain's plain conjuncts first: every sub-assertion held on its own
+                        // but the whole was flaky once the crate grew (quinn's `From<VarInt> for u64` specification)
+                        assert(0 <= idx + 1 <= all.len());
+                        assert(states.len() == idx + 2 && outs.len() == idx + 1 && pends.len() == idx + 2);
+                        assert(states[0].len() == 0 && pends[0].len() == 0);
+                        assert(0 <= fb <= idx + 1);
+                        if fb < idx + 1 {
+                            assert(too_large(outs[fb]) || (outs[fb] is Ok && outs[fb].unwrap().0.0 == 0));
+                            assert(pends[fb + 1].len() == 0);
+                        }
                         assert(prewrite_chain_1pc_k_to(pfut_of(p0.kind), v, all, p0.start_ts, p0.primary@, p0.lock_ttl, p0.txn_size, p0.min_commit_ts, p0.ctx.txn_source, fb, states, pends, outs, idx + 1));
                     }
                     if fallen { assert(txn.locks_for_1pc@.len() == 0); }

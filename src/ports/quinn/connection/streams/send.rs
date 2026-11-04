@@ -35,6 +35,8 @@ impl Send {
         &&& self.pending.wf()
         &&& self.pending.spec_offset() <= self.max_data
         &&& self.max_data < varint_bound()
+        // a reset stream keeps nothing unacknowledged and owes no FIN (`reset` discards its buffer)
+        &&& (self.state == SendState::ResetSent ==> self.pending.spec_unacked() == 0 && !self.fin_pending)
     }
 
     pub(super) fn new(max_data: VarInt) -> (r: Box<Self>)

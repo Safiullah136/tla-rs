@@ -342,6 +342,32 @@ All quinn modules together: 151 verified, 0 errors, no trigger notes.
   `stream_data_blocked_limit`; `TransportParameters` (own) inside `verus!`; `received_max_data` states that it changes
   only `max_data`.
 
+### 4.14 Q2, part 11 (2026-11-04): 0-RTT
+
+All quinn modules together: 158 verified, 0 errors, no trigger notes. The send path of `StreamsState` is now
+verified, except the frame writers (`write_control_frames`, `write_stream_frames`) and `insert_local`, which goes with
+the handles.
+- **Verified:** `zero_rtt_rejected` (its `unwrap`s: every stream we opened is still held; afterwards none of ours is,
+  the peer's are untouched, the counters are zero and the invariant holds) and `retransmit_all_for_0rtt`.
+- **Host contracts (`Connection`, on the client):**
+  - `zero_rtt_ok`: when the server rejects 0-RTT, every stream we opened is still held, in both parts if
+    bidirectional; the application has accepted none of the peer's streams; and the peer's send parts buffer nothing.
+  - `zero_rtt_unacked`: when 0-RTT data is resent, nothing sent on an unreset stream has been acknowledged.
+- **Invariants added:**
+  - `Send::wf`: a reset stream keeps nothing unacknowledged and owes no FIN (`reset` discards its buffer);
+  - `ids_ok`: our unidirectional streams have no receive part.
+- **T3:** `retransmit_all_for_0rtt`'s `let .. else { continue; }` and `if .. { continue; }` become the equivalent
+  nested `if`s (Verus's `for` loops have no `continue`), and its `and_then(|s| s.as_mut())` becomes a `match`.
+- **Annotations:** `Dir::iter` states that it starts at `Bi`, and `zero_rtt_rejected`'s outer loop names its iterator
+  (`for dir in it: Dir::iter()`) so that its invariant can say which directions are done.
+- **Support:** `map_sum` of a map whose values all contribute 0 is 0 (proved); `SendBuffer::ack` and
+  `retransmit_all_for_0rtt` state what they do to the unacknowledged count and the acknowledgements;
+  `PendingStreamsQueue::clear` is trusted with no specification (scheduling only).
+- **Elsewhere in the crate:** the quinn additions (from `send.rs`'s `From<VarInt> for u64` specification on) made one
+  TiKV assertion flaky (`commands/prewrite.rs`, the 1PC chain). Bisected: it passes at 00118be7 and ac9d494a and fails
+  from 8d3fb69d on, though every conjunct is proved on its own (`--expand-errors`). It is stabilized by asserting the
+  chain's plain conjuncts first, a proof hint with no code change.
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

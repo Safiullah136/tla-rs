@@ -67,7 +67,9 @@ pub enum Dir {
 impl Dir {
     // [port, QT5] `impl Iterator<Item = Self>` (an array's `iter().cloned()`) -> the port's `DirIter`: the same two
     // items in the same order, with vstd's iterator specification. Every call site is unchanged.
-    fn iter() -> DirIter {
+    fn iter() -> (r: DirIter)
+        ensures r.next == 0,
+    {
         DirIter { next: 0 }
     }
 }

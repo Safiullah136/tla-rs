@@ -151,6 +151,7 @@ impl SendBuffer {
             self.spec_unsent() == old(self).spec_unsent(),
             self.spec_base() >= old(self).spec_base(),
             self.spec_buffered() <= old(self).spec_buffered(),
+            self.spec_unacked() <= old(self).spec_unacked(),
             forall|y: u64| #[trigger] self.spec_lost(y) == old(self).spec_lost(y),
     {
         // Clamp the range to data which is still tracked
@@ -443,6 +444,8 @@ impl SendBuffer {
             self.wf(),
             self.spec_offset() == old(self).spec_offset(), self.spec_unsent() == 0,
             self.spec_base() == old(self).spec_base(), self.spec_buffered() == old(self).spec_buffered(),
+            self.spec_unacked() == old(self).spec_unacked(),
+            forall|y: u64| #[trigger] self.spec_acked(y) == old(self).spec_acked(y),
     {
         debug_assert_eq!(self.offset, self.unacked_len as u64);
         self.unsent = 0;

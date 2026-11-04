@@ -170,6 +170,22 @@ pub proof fn lemma_map_sum_remove<K, V>(m: Map<K, V>, f: spec_fn(V) -> nat, k: K
     }
 }
 
+/// A map whose every value contributes nothing sums to 0.
+pub proof fn lemma_map_sum_zero<K, V>(m: Map<K, V>, f: spec_fn(V) -> nat)
+    requires forall|k: K| #[trigger] m.contains_key(k) ==> f(m[k]) == 0,
+    ensures map_sum(m, f) == 0,
+    decreases m.dom().len(),
+{
+    if m.dom().len() > 0 {
+        let k = m.dom().choose();
+        assert(m.contains_key(k));
+        assert forall|j: K| #[trigger] m.remove(k).contains_key(j) implies f(m.remove(k)[j]) == 0 by {
+            assert(m.contains_key(j));
+        }
+        lemma_map_sum_zero(m.remove(k), f);
+    }
+}
+
 /// Inserting (or overwriting) one entry.
 pub proof fn lemma_map_sum_insert<K, V>(m: Map<K, V>, f: spec_fn(V) -> nat, k: K, v: V)
     ensures

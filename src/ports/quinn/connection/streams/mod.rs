@@ -402,6 +402,9 @@ assume_specification[ PendingStreamsQueue::new ]() -> PendingStreamsQueue;
 // that starts at `u64::MAX`, once per push (1a: fewer than 2^64 pushes on a connection)
 assume_specification[ PendingStreamsQueue::push_pending ](q: &mut PendingStreamsQueue, id: StreamId, priority: i32);
 
+// [port, Q2] trusted, no specification needed (the queue's order is scheduling only)
+assume_specification[ PendingStreamsQueue::clear ](q: &mut PendingStreamsQueue);
+
 } // verus!
 
 impl PendingStreamsQueue {

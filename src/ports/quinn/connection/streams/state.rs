@@ -21,12 +21,12 @@ use crate::ports::quinn::{
 };
 use super::recv::RecvState;
 use crate::ports::quinn::support_specs::{
-    axiom_stream_id_key_model, axiom_varint_bound, lemma_map_sum_insert, lemma_map_sum_remove, map_sum, te_code,
-    varint_bound, vi,
+    axiom_stream_id_key_model, axiom_varint_bound, lemma_map_sum_insert, lemma_map_sum_remove, lemma_map_sum_zero,
+    map_sum, te_code, varint_bound, vi,
 };
 use crate::ports::raftrs::shims::axiom_key_of;
 use crate::ports::quinn::connection::assembler::axiom_asm_read_le_end;
-use crate::ports::quinn::{lemma_spec_new_fields, lemma_stream_id_of_fields};
+use crate::ports::quinn::{dir_at, lemma_spec_new_fields, lemma_stream_id_of_fields};
 
 use vstd::prelude::*;
 
@@ -188,6 +188,12 @@ pub open spec fn stream_count_bound() -> u64 {
     0x1000_0000_0000_0000
 }
 
+/// [port, Q2] Whether `zero_rtt_rejected`'s loop over `Dir::iter()` (`Bi`, then `Uni`) has handled direction `d` after
+/// `k` iterations.
+pub open spec fn processed(d: Dir, k: int) -> bool {
+    (d == Dir::Bi && k >= 1) || (d == Dir::Uni && k >= 2)
+}
+
 /// [port, Q2] The other side.
 pub open spec fn peer_of(side: Side) -> Side {
     match side {
@@ -340,6 +346,31 @@ impl StreamsState {
         &&& self.id_ok(id)
     }
 
+    /// [port, Q2] Host contract for `zero_rtt_rejected` (`Connection`, on the client, when the server rejects 0-RTT
+    /// before the handshake completes): every stream we opened is still held, in both parts if bidirectional (nothing
+    /// sent in 0-RTT can have been acknowledged, and the server has not seen these streams); the application has
+    /// accepted none of the peer's streams; and the peer's send parts buffer nothing.
+    pub closed spec fn zero_rtt_ok(&self) -> bool {
+        &&& forall|d: Dir, i: u64| (i as nat) < self.next[d as int]
+            ==> self.send@.contains_key(#[trigger] StreamId::spec_new(self.side, d, i))
+                && (d == Dir::Bi ==> self.recv@.contains_key(StreamId::spec_new(self.side, d, i)))
+        &&& self.next_reported_remote[Dir::Bi as int] == 0
+        &&& forall|id: StreamId| #[trigger] self.send@.contains_key(id) && id.spec_initiator() != self.side
+            ==> buffered_of(self.send@[id]) == 0
+    }
+
+    /// [port, Q2] Host contract for `retransmit_all_for_0rtt` (`Connection`, on the client, when 0-RTT data must be
+    /// resent in 1-RTT packets): nothing sent on an unreset stream has been acknowledged (0-RTT data is acknowledged
+    /// only after the handshake).
+    pub closed spec fn zero_rtt_unacked(&self) -> bool {
+        forall|id: StreamId| #[trigger] self.send@.contains_key(id) && self.send@[id] is Some
+            && self.send@[id]->0.state != SendState::ResetSent ==> {
+            let s = self.send@[id]->0;
+            &&& s.pending.spec_offset() == s.pending.spec_unacked()
+            &&& forall|y: u64| !#[trigger] s.pending.spec_acked(y)
+        }
+    }
+
     /// [port, Q2] `self` is `o` but for the peer's connection-level limit.
     pub closed spec fn same_but_max_data(&self, o: &Self) -> bool {
         *self == (StreamsState { max_data: self.max_data, ..*o })
@@ -441,6 +472,7 @@ impl StreamsState {
 
     pub closed spec fn ids_ok(&self) -> bool {
         &&& forall|id: StreamId| #[trigger] self.recv@.contains_key(id) ==> self.id_ok(id)
+            && !(id.spec_initiator() == self.side && id.spec_dir() == Dir::Uni)
         &&& forall|id: StreamId| #[trigger] self.send@.contains_key(id) ==> self.id_ok(id)
             && !(id.spec_initiator() != self.side && id.spec_dir() == Dir::Uni)
     }
@@ -613,14 +645,72 @@ impl StreamsState {
         self.max_remote[dir as usize] += new_count;
     }
 
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    pub(crate) fn zero_rtt_rejected(&mut self) {
+    pub(crate) fn zero_rtt_rejected(&mut self)
+        requires old(self).wf(), old(self).zero_rtt_ok(),
+        ensures self.wf(),
+    {
+        let ghost s0 = *self;
+        let ghost me = self.side;
         // Revert to initial state for outgoing streams
-        for dir in Dir::iter() {
-            for i in 0..self.next[dir as usize] {
+        for dir in it: Dir::iter()
+            invariant
+                s0.wf(), s0.zero_rtt_ok(), me == s0.side, 0 <= it.index() <= 2,
+                *self == (StreamsState {
+                    recv: self.recv, send: self.send, next: self.next, sent_max_remote: self.sent_max_remote, ..s0
+                }),
+                forall|x: StreamId| x.spec_initiator() != me ==> (#[trigger] self.send@.contains_key(x)
+                    == s0.send@.contains_key(x)),
+                forall|x: StreamId| x.spec_initiator() != me ==> (#[trigger] self.recv@.contains_key(x)
+                    == s0.recv@.contains_key(x)),
+                forall|x: StreamId| x.spec_initiator() == me ==> (#[trigger] self.send@.contains_key(x)
+                    == (s0.send@.contains_key(x) && !processed(x.spec_dir(), it.index()))),
+                forall|x: StreamId| x.spec_initiator() == me ==> (#[trigger] self.recv@.contains_key(x)
+                    == (s0.recv@.contains_key(x) && !processed(x.spec_dir(), it.index()))),
+                forall|x: StreamId| #[trigger] self.send@.contains_key(x) ==> self.send@[x] == s0.send@[x],
+                forall|x: StreamId| #[trigger] self.recv@.contains_key(x) ==> self.recv@[x] == s0.recv@[x],
+                self.next[Dir::Bi as int] == if processed(Dir::Bi, it.index()) { 0 } else { s0.next[Dir::Bi as int] },
+                self.next[Dir::Uni as int] == if processed(Dir::Uni, it.index()) { 0 } else { s0.next[Dir::Uni as int] },
+                self.sent_max_remote[Dir::Bi as int] <= s0.sent_max_remote[Dir::Bi as int],
+                self.sent_max_remote[Dir::Uni as int] <= s0.sent_max_remote[Dir::Uni as int],
+        {
+            for i in 0..self.next[dir as usize]
+                invariant
+                    s0.wf(), s0.zero_rtt_ok(), me == s0.side, 0 <= it.index() < 2, dir == dir_at(it.index()),
+                    !processed(dir, it.index()), processed(dir, it.index() + 1),
+                    self.next[dir as int] == s0.next[dir as int],
+                    *self == (StreamsState {
+                        recv: self.recv, send: self.send, next: self.next, sent_max_remote: self.sent_max_remote, ..s0
+                    }),
+                    forall|x: StreamId| x.spec_initiator() != me ==> (#[trigger] self.send@.contains_key(x)
+                        == s0.send@.contains_key(x)),
+                    forall|x: StreamId| x.spec_initiator() != me ==> (#[trigger] self.recv@.contains_key(x)
+                        == s0.recv@.contains_key(x)),
+                    forall|x: StreamId| x.spec_initiator() == me && x.spec_dir() != dir ==> (
+                        #[trigger] self.send@.contains_key(x) == (s0.send@.contains_key(x)
+                            && !processed(x.spec_dir(), it.index()))),
+                    forall|x: StreamId| x.spec_initiator() == me && x.spec_dir() != dir ==> (
+                        #[trigger] self.recv@.contains_key(x) == (s0.recv@.contains_key(x)
+                            && !processed(x.spec_dir(), it.index()))),
+                    forall|x: StreamId| x.spec_initiator() == me && x.spec_dir() == dir ==> (
+                        #[trigger] self.send@.contains_key(x) == (s0.send@.contains_key(x) && x.spec_index() >= i)),
+                    forall|x: StreamId| x.spec_initiator() == me && x.spec_dir() == dir ==> (
+                        #[trigger] self.recv@.contains_key(x) == (s0.recv@.contains_key(x) && x.spec_index() >= i)),
+                    forall|x: StreamId| #[trigger] self.send@.contains_key(x) ==> self.send@[x] == s0.send@[x],
+                    forall|x: StreamId| #[trigger] self.recv@.contains_key(x) ==> self.recv@[x] == s0.recv@[x],
+                    self.next[Dir::Bi as int] == if processed(Dir::Bi, it.index()) { 0 } else { s0.next[Dir::Bi as int] },
+                    self.next[Dir::Uni as int] == if processed(Dir::Uni, it.index()) { 0 } else { s0.next[Dir::Uni as int] },
+                    self.sent_max_remote[Dir::Bi as int] <= s0.sent_max_remote[Dir::Bi as int],
+                    self.sent_max_remote[Dir::Uni as int] <= s0.sent_max_remote[Dir::Uni as int],
+            {
                 // We don't bother calling `stream_freed` here because we explicitly reset affected
                 // counters below.
                 let id = StreamId::new(self.side, dir, i);
+                proof {
+                    assert(s0.send@.contains_key(StreamId::spec_new(me, dir, i)));
+                    lemma_spec_new_fields(me, dir, i);
+                    assert forall|x: StreamId| x.spec_initiator() == me && x.spec_dir() == dir && x.spec_index() == i
+                        implies x == id by { lemma_stream_id_of_fields(x); }
+                }
                 self.send.remove(&id).unwrap();
                 if let Dir::Bi = dir {
                     self.recv.remove(&id).unwrap();
@@ -641,6 +731,27 @@ impl StreamsState {
         self.buffered_data = 0;
         self.connection_blocked.clear();
         self.data_blocked_limit = None;
+        proof {
+            // every stream of ours was below its direction's opened count, so all of them are gone
+            assert forall|x: StreamId| #[trigger] self.send@.contains_key(x) implies x.spec_initiator() != me by {
+                if x.spec_initiator() == me { assert(s0.send@.contains_key(x)); assert(s0.id_ok(x)); }
+            }
+            assert forall|x: StreamId| #[trigger] self.recv@.contains_key(x) implies x.spec_initiator() != me by {
+                if x.spec_initiator() == me { assert(s0.recv@.contains_key(x)); assert(s0.id_ok(x)); }
+            }
+            assert forall|x: StreamId| #[trigger] self.send@.contains_key(x) implies buffered_of(self.send@[x]) == 0 by {
+                assert(s0.send@.contains_key(x));
+            }
+            lemma_map_sum_zero(self.send@, buffered_fn());
+            let peer = peer_of(me);
+            assert forall|e: Dir, j: u64| (j as nat) < s0.next_remote[e as int]
+                implies (s0.ids().contains(#[trigger] StreamId::spec_new(peer, e, j))
+                    == self.ids().contains(StreamId::spec_new(peer, e, j))) by {
+                lemma_spec_new_fields(peer, e, j);
+            }
+            lemma_count_frame(s0.ids(), self.ids(), peer, Dir::Bi, s0.next_remote[Dir::Bi as int] as nat);
+            lemma_count_frame(s0.ids(), self.ids(), peer, Dir::Uni, s0.next_remote[Dir::Uni as int] as nat);
+        }
     }
 
     /// Process incoming stream frame
@@ -1189,23 +1300,35 @@ impl StreamsState {
         proof { lemma_map_sum_insert(s0.send@, buffered_fn(), frame.id, self.send@[frame.id]); }
     }
 
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    pub(crate) fn retransmit_all_for_0rtt(&mut self) {
-        for dir in Dir::iter() {
-            for index in 0..self.next[dir as usize] {
+    pub(crate) fn retransmit_all_for_0rtt(&mut self)
+        requires old(self).wf(), old(self).zero_rtt_unacked(),
+        ensures self.wf(),
+    {
+        for dir in Dir::iter()
+            invariant self.wf(), self.zero_rtt_unacked(), self.next == old(self).next,
+        {
+            for index in 0..self.next[dir as usize]
+                invariant self.wf(), self.zero_rtt_unacked(), self.next == old(self).next,
+            {
                 let id = StreamId::new(Side::Client, dir, index);
-                let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut()) else {
-                    continue;
-                };
-                if stream.pending.is_fully_acked() && !stream.fin_pending {
+                let ghost s1 = *self;
+                // [port, T3] `let Some(stream) = .. else { continue; }` and `if .. { continue; }` as the equivalent
+                // nested `if`s (Verus's `for` loops have no `continue`); `.and_then(|s| s.as_mut())` as the
+                // equivalent `match`, as in `received`
+                if let Some(stream) = (match self.send.get_mut(&id) {
+                    Some(s) => s.as_mut(),
+                    None => None,
+                }) {
                     // Stream data can't be acked in 0-RTT, so we must not have sent anything on
-                    // this stream
-                    continue;
+                    // this stream (when it is fully acknowledged and owes no FIN)
+                    if !(stream.pending.is_fully_acked() && !stream.fin_pending) {
+                        if !stream.is_pending() {
+                            self.pending.push_pending(id, stream.priority);
+                        }
+                        stream.pending.retransmit_all_for_0rtt();
+                    }
                 }
-                if !stream.is_pending() {
-                    self.pending.push_pending(id, stream.priority);
-                }
-                stream.pending.retransmit_all_for_0rtt();
+                proof { if s1.send@.contains_key(id) { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); } }
             }
         }
     }
