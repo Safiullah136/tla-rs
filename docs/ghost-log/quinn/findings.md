@@ -9,7 +9,7 @@ output of each run is in `evidence/phase1-witnesses.txt`.
 | Q1 | P3, credit returned once | release 0.11.19 (latest) | fixed on main by `6c69f9f4` (2026-10-20), not released | known |
 | Q2 | P1, stream limit | 0.11.0–0.11.18 (GHSA-53rm-773f-4q8c) | fixed in 0.11.19 (`73114d82`) and on main (`3eb7465d`) | known |
 | Q3 | P1, stream limit | the pin (#2650, open) | open: STOP_SENDING above the limit is ignored, not rejected | known, open |
-| Q4 | P5, final size | the pin (read, not yet witnessed) | lead: a FIN below data already received is accepted | candidate |
+| Q4 | P5, final size | the pin and release 0.11.19 | open; no upstream report found (2026-11-04 search) | new (witnessed, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
@@ -50,12 +50,19 @@ STREAM_LIMIT_ERROR; quinn ignores it. Nothing is opened, so it is a conformance 
 effect. P1 as stated cannot be proved on the pin; the port either states it with this exception (a known-bug row)
 or carries the fix.
 
-## Q4 (lead): a STREAM frame whose FIN lies below data already received
+## Q4: a STREAM frame whose FIN lies below data already received (pin and 0.11.19)
 
 Found while writing the final-size rules of the spec from RFC 9000 §4.5 (read, not run). `Recv::ingest` checks a new
 frame against the final size only when one is already known. When none is, a frame with FIN sets the final size to
 its own end even if more data was received before (`recv.rs`, `ingest`: `*size = Some(end)` with `self.end` larger).
 RFC 9000 §4.5: the final size "cannot change", and a receiver SHOULD treat data at or beyond it as a
 FINAL_SIZE_ERROR. After such a frame the stream's final size lies below its largest offset (P5); a read can then
-never reach the final size, so the stream would never finish. Only the peer that sent the frame is affected. To
-witness at phase 1's end or in phase 2.
+never reach the final size, so the stream would never finish. Only the peer that sent the frame is affected.
+
+**Witness W3** (`w3_fin_below_received.rs`), on the pin and on 0.11.19 alike: 32 bytes arrive, then a STREAM frame
+with FIN ending at 16. The frame is accepted (`Ok`); the stream's final size is known while its largest offset is
+32; the application reads all 32 bytes and every later read returns `Blocked` instead of finishing. The stream's
+receive state is never freed, so it keeps its place in the peer's stream budget for the life of the connection.
+
+**Kind and weight.** A conformance departure (§4.5 SHOULD) reached only by a misbehaving peer, which harms its own
+streams. Searched quinn's issues and pull requests for final-size reports on 2026-11-04: none covers it.
