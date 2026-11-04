@@ -2,6 +2,7 @@
 pub mod Jetpack; // recovery-layer single-process spec (R1 slice, Phase 51.1-51.8 + 51.13)
 pub mod ChainReplication;
 pub mod EPaxos;
+pub mod Delta; // [DL0] the Delta Lake commit protocol, abstract (docs/ghost-log/delta-rs/roadmap.md)
 pub mod Kademlia; // [K0] Kademlia node spec (docs/ghost-log/libp2p/roadmap.md)
 pub mod LeaderElection;
 pub mod PBFT;

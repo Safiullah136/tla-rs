@@ -25,9 +25,18 @@ pins 1.95.0 and 1.95.0 is not installed here. Outputs are in `evidence/`.
 
 | Revision | What it is | Result |
 |---|---|---|
-| `460c9040` | `main`, 2026-11-03 (the pin; `deltalake-core` 2.0.0, unreleased) | W1–W6 witnessed (`evidence/witness-460c9040.txt`) |
-| `rust-v1.1.2` (`9308b125`) | latest Rust release, 2026-10-17 | W1–W6 witnessed (`evidence/witness-rust-v1.1.2.txt`) |
-| `python-v1.6.6` | latest Python release, 2026-09-24 (PyPI `deltalake` 1.6.6) | W1–W6 witnessed end to end with real data (`evidence/e2e-python-deltalake-1.6.6.txt`) |
+| `460c9040` | `main`, 2026-11-03 (the pin; `deltalake-core` 2.0.0, unreleased) | W1–W8 witnessed (`evidence/witness-460c9040.txt`) |
+| `rust-v1.1.2` (`9308b125`) | latest Rust release, 2026-10-17 | W1–W8 witnessed (`evidence/witness-rust-v1.1.2.txt`) |
+| `python-v1.6.6` | latest Python release, 2026-09-24 (PyPI `deltalake` 1.6.6) | W1–W8 witnessed end to end with real data (`evidence/e2e-python-deltalake-1.6.6.txt`) |
+| PyPI `deltalake` 1.2.1 | 2025-10-21, before #3982 | control for D3: W7 and W8 fail with a conflict, as they should (`evidence/e2e-python-deltalake-1.2.1-control-d3.txt`) |
+
+**Summary.**
+
+| Bug | What | Needs | Status upstream | Count |
+|---|---|---|---|---|
+| D1 | A landed commit is retried as another writer's: duplicates, undone deletes, false conflicts | an ambiguous PUT (a 5xx after the PUT was applied) | no report found | new |
+| D2 | The creator that loses the race for v0 commits with no conflict check | two creators, no fault | no report found | new |
+| D3 | Removes with `dataChange = false` are ignored by both removal checks: a full overwrite or a DELETE without a predicate after a concurrent OPTIMIZE keeps the old rows | an OPTIMIZE in the window, no fault | #4851 (open, 2026-10-10), fix PR #4943 open | known |
 
 ## D1. A commit that landed is retried as if another writer had won
 
@@ -135,3 +144,43 @@ the existing table for `Ignore` and failing for `ErrorIfExists`.
 **Upstream.** No report was found (searches 2026-11-03: "concurrent table creation", "already exists version 0",
 "create table concurrently metadata overwritten", "SaveMode::Ignore concurrent create"). The thread of #3505 asked
 only for a retry.
+
+## D3. Removes with `dataChange = false` are ignored by both removal checks (known: #4851)
+
+**How we came to it.** Writing the spec's conflict rules from the reference implementation, Spark's
+`ConflictChecker` (delta-io/delta `6a62fd86`, `ConflictChecker.scala:170`, `1216-1263`), showed that Spark counts
+every `RemoveFile` of a winning commit in both removal checks, whatever its `dataChange`. delta-rs filters both
+(`conflict_checker.rs:597-606` and `:638-640`): the delete/read check since #3982 (`6f105c61`, merged
+2025-12-21), the delete/delete check since #4568 (`cbdcfae6`, 2026-09-07). OPTIMIZE removes with
+`dataChange = false`, so a transaction that removes the same files never sees that OPTIMIZE already removed them.
+
+**Which transactions.** Only those whose added-files check also misses OPTIMIZE's new file, because they have no
+read predicate and do not read the whole table: a full overwrite (`mode="overwrite"`, no predicate) and a DELETE
+without a predicate. In WriteSerializable, a predicate DELETE, UPDATE or MERGE sees the compacted file in
+`changed_data_added_files` (every Add of a non-blind commit, `conflict_checker.rs:356-362`). Its predicate
+matches that file, so it fails with `ConcurrentAppend`, as it should. For a DELETE without a predicate, a second change
+contributes: since #4117 (`f485cbc8`, 2026-01-24) it commits with no read predicate, while 1.2.1 recorded one that
+matched every file.
+
+No fault is injected: `arm_before` (commit API) or the proxy's `before` mode (end to end) holds A's PUT of its
+version while B's OPTIMIZE commits that version. This is an ordinary interleaving.
+
+| Witness | Scenario | Expected | Observed (pin, `rust-v1.1.2`, `deltalake` 1.6.6) |
+|---|---|---|---|
+| W7 | A full overwrite of a two-file table loses its version to an OPTIMIZE of those two files | a conflict | it commits; end to end, the table has 30 rows (20 old, 10 new) instead of the 10 new ones |
+| W8 | A DELETE without a predicate, same race | a conflict | it commits; end to end, the table still has all 20 rows |
+
+**Control.** PyPI `deltalake` 1.2.1 (2025-10-21, before #3982) runs the same two scenarios against the same
+server. W7 fails with `ConcurrentDeleteRead`, and W8 with `ConcurrentAppend`.
+
+**Violates.** Property 3 (serializable writes). The model's rules are Spark's (`src/protocol/Delta/model.rs`), so
+the port refines them only once the filters are gone. The refinement obligation for these two checks is where the
+proof meets D3.
+
+**Upstream.** Reported 2026-10-10 as #4851 by an outside contributor. The report has the same analysis: both
+filters; overwrite and DELETE without a predicate; two concurrent OPTIMIZEs duplicating rows, which we did not run.
+The fix PR #4943 is open. We count D3 as **known**; our part is the confirmation at the pin, on `rust-v1.1.2` and
+end to end on 1.6.6, plus the 1.2.1 control.
+
+**Not run.** A commit-level control at `6f105c61` and its parent: those revisions use `object_store` 0.12, whose
+`ObjectStore` trait the harness does not implement.

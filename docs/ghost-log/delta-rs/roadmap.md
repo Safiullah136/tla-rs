@@ -59,8 +59,10 @@ Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step)
 3. **Serializable writes.** The committed history is equivalent to the serial order of versions, under the
    checker's rules (files read or removed, read predicate, metadata and protocol changes, `txn` app ids).
 4. **Protocol evolution.** A writer commits only if it supports the protocol in force at v-1 (#3665).
-5. **One reconciling action per key** in an entry.
+5. **One reconciling action per key** in an entry. **5b** (added in phase 1): every Remove names a live file.
 6. Domain metadata conflicts, as a guarded obligation (unreachable today).
+
+The formal statements, and which are proved, are in `spec.md` §4.
 
 ## 4. Bug evidence and leads
 
@@ -83,9 +85,10 @@ Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step)
    PUT (`findings.md` D1).
 2. **Witness D2.** Done 2026-11-03, at both levels (`findings.md` D2). Not run: the `write_deltalake`-to-a-new-path
    variant (#3505's scenario).
-3. **Spec draft** in `src/protocol/` (name to choose): the log as a map from version to commit, writer reads and
-   attempts, the register with three outcomes, and the conflict predicate over abstract file sets and opaque
-   predicates; properties 1–5 stated.
+3. **Spec draft.** Done 2026-11-04: `src/protocol/Delta/` (`spec.md`). The conflict rules are Spark's, so
+   serializability is a theorem, not a guard. P1, P2, P4 and P5 are proved from one inductive invariant (12 verified,
+   0 errors, default rlimit); P3 and P5b are stated, with their proofs in phase 2. Writing the rules from Spark
+   exposed D3 (known upstream as #4851).
 4. **Port boundary.** List the functions in scope and the constructs Verus rejects (async, iterators, closures,
    path sets, the DataFusion predicate), and estimate the verbatim share. The openraft port keeps `async fn`s
    (`src/ports/openraft`), which is the precedent for the loop.
@@ -98,5 +101,6 @@ Out of the first cut: checkpoints, log cleanup, vacuum (the natural second step)
 | Date | Step | Commit | Note |
 |---|---|---|---|
 | 2026-11-03 | Case taken (user: "你就负责delta-rs吧"); branch `delta-rs`, pin recorded | `ba275d83` | Phase 1 starts |
-| 2026-11-03 | Phase 1 steps 1–2: D1 (W1–W4) and D2 (W5–W6) witnessed on the pin and on `rust-v1.1.2`; no upstream report found | this commit | Harness `scripts/bench/delta-rs/witness/`, outputs `evidence/` |
-| 2026-11-03 | D1 and D2 witnessed end to end with PyPI `deltalake` 1.6.6 (W2: 40 rows of 30; W3: deleted rows back; W5: B's rows read as null) | this commit | `witness/e2e/` (moto S3 + fault proxy) |
+| 2026-11-03 | Phase 1 steps 1–2: D1 (W1–W4) and D2 (W5–W6) witnessed on the pin and on `rust-v1.1.2`; no upstream report found | `62326042` | Harness `scripts/bench/delta-rs/witness/`, outputs `evidence/` |
+| 2026-11-03 | D1 and D2 witnessed end to end with PyPI `deltalake` 1.6.6 (W2: 40 rows of 30; W3: deleted rows back; W5: B's rows read as null) | `53bbf507` | `witness/e2e/` (moto S3 + fault proxy) |
+| 2026-11-04 | D3 (`dataChange = false` removes ignored; known, #4851) witnessed on the pin, `rust-v1.1.2` and 1.6.6, with a 1.2.1 control; spec draft `src/protocol/Delta/` with P1, P2, P4, P5 proved | this commit | `findings.md` D3, `spec.md` |

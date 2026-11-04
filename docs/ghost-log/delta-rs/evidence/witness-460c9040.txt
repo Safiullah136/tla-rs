@@ -34,9 +34,27 @@ test d2_w5_create_if_not_exists_replaces_table_metadata ...   [store] create-onl
   log v0: CREATE TABLE add [] remove []
   log v1: WRITE    add ["g1.parquet"] remove []
   log v2: CREATE TABLE add [] remove []
-WITNESS D2-W5: table was ("7831e79e-ca14-4329-b78c-0b5f71f2d812", ["name", "value"], Some("true"), (1, 2)), is now ("edd07770-bd11-4a9c-9bbb-0765cf1ea64f", ["id"], None, (1, 2)); live files {"g1.parquet"}
+WITNESS D2-W5: table was ("f174a8df-9b22-4679-8536-041e3c31eaab", ["name", "value"], Some("true"), (1, 2)), is now ("7346214a-dd81-4ae5-aab3-9a001de52949", ["id"], None, (1, 2)); live files {"g1.parquet"}
 test d2_w6_error_if_exists_succeeds_after_losing_the_race ...   [store] create-only PUT of _delta_log/00000000000000000000.json held before it reaches the store
   log v0: CREATE TABLE add [] remove []
   log v1: CREATE TABLE add [] remove []
 WITNESS D2-W6: ErrorIfExists returned Ok(Some(1)); the log has 2 versions
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+test d3_w7_overwrite_vs_optimize_keeps_old_data ...   [store] create-only PUT of _delta_log/00000000000000000003.json held before it reaches the store
+  optimize B committed at v3
+  writer A was told: Ok(4)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["g2.parquet"] remove []
+  log v3: OPTIMIZE add ["c.parquet"] remove ["g1.parquet", "g2.parquet"]
+  log v4: WRITE    add ["n.parquet"] remove ["g1.parquet", "g2.parquet"]
+WITNESS D3-W7: overwrite reported Ok(4); live files {"c.parquet", "n.parquet"} (c holds the old rows)
+test d3_w8_delete_all_vs_optimize_deletes_nothing ...   [store] create-only PUT of _delta_log/00000000000000000003.json held before it reaches the store
+  optimize B committed at v3
+  writer A was told: Ok(4)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["g2.parquet"] remove []
+  log v3: OPTIMIZE add ["c.parquet"] remove ["g1.parquet", "g2.parquet"]
+  log v4: DELETE   add [] remove ["g1.parquet", "g2.parquet"]
+WITNESS D3-W8: delete reported Ok(4); live files {"c.parquet"}
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s

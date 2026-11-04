@@ -9,6 +9,9 @@
 //! PUT, then the caller gets `AlreadyExists`. Optionally it pauses in between; a concurrent writer's
 //! commit fits there in a real run (the retry's backoff and round trip).
 //!
+//! D3: no fault either. A full overwrite or a DELETE without a predicate loses the race for its version to an
+//! OPTIMIZE that compacted the files it removes; `arm_before` only orders the two commits.
+//!
 //! D2: two writers race to create version 0. No fault is injected: `arm_before` only holds one
 //! creator's PUT of v0 until the other has created the table, an ordinary interleaving.
 //!
@@ -543,4 +546,68 @@ async fn d2_w6_error_if_exists_succeeds_after_losing_the_race() {
     eprintln!("WITNESS D2-W6: ErrorIfExists returned {:?}; the log has {} versions", a.as_ref().map(|t| t.version()), log.len());
     assert!(a.is_ok());
     assert_eq!(log.len(), 2);
+}
+
+/// Setup for D3: v0 create, v1 g1, v2 g2. A, which read v2, removes g1 and g2; its PUT of v3 is held while B's
+/// OPTIMIZE compacts g1 and g2 into c at v3 (data_change = false). A's PUT then meets B's commit and A checks
+/// for conflicts against v3. Spark's checker counts every Remove (ConflictChecker.scala:1216-1263) and fails A.
+async fn d3_race(a_actions: Vec<Action>, a_op: DeltaOperation) -> (DeltaResult<u64>, BTreeSet<String>) {
+    let (store, log_store) = setup().await;
+    for g in ["g1.parquet", "g2.parquet"] {
+        let t = load(&log_store).await;
+        commit(&t, vec![add(g)], append()).await.unwrap();
+    }
+    let a = load(&log_store).await;
+    let (pause, reached, resume) = paused();
+    store.arm_before(3, pause);
+    let writer_a = tokio::spawn(async move { commit(&a, a_actions, a_op).await });
+    reached.await.unwrap();
+    let b = load(&log_store).await;
+    let b_version = commit(
+        &b,
+        vec![remove("g1.parquet", false), remove("g2.parquet", false), add_compacted("c.parquet")],
+        DeltaOperation::Optimize {
+            predicate: None,
+            target_size: 1 << 20,
+        },
+    )
+    .await
+    .unwrap();
+    eprintln!("  optimize B committed at v{b_version}");
+    resume.send(()).unwrap();
+    let reported = writer_a.await.unwrap();
+    eprintln!("  writer A was told: {reported:?}");
+    dump_log(&log_store).await;
+    (reported, live_files(&log_store).await)
+}
+
+/// W7. A full overwrite (no predicate) replaces g1, g2 with n. Expected: a conflict. Observed: it commits at v4
+/// and c, the compaction of the data it replaced, stays live next to n.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn d3_w7_overwrite_vs_optimize_keeps_old_data() {
+    let (reported, live) = d3_race(
+        vec![remove("g1.parquet", true), remove("g2.parquet", true), add("n.parquet")],
+        DeltaOperation::Write {
+            mode: SaveMode::Overwrite,
+            partition_by: None,
+            predicate: None,
+        },
+    )
+    .await;
+    eprintln!("WITNESS D3-W7: overwrite reported {reported:?}; live files {live:?} (c holds the old rows)");
+    assert_eq!(reported.unwrap(), 4);
+    assert!(live.contains("c.parquet") && live.contains("n.parquet"));
+}
+
+/// W8. A DELETE without a predicate removes g1 and g2. Observed: it commits and c stays live: nothing deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn d3_w8_delete_all_vs_optimize_deletes_nothing() {
+    let (reported, live) = d3_race(
+        vec![remove("g1.parquet", true), remove("g2.parquet", true)],
+        DeltaOperation::Delete { predicate: None },
+    )
+    .await;
+    eprintln!("WITNESS D3-W8: delete reported {reported:?}; live files {live:?}");
+    assert_eq!(reported.unwrap(), 4);
+    assert!(live.contains("c.parquet"));
 }

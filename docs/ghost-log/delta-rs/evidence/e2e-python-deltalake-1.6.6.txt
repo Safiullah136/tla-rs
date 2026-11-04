@@ -40,11 +40,29 @@ WITNESS D1-W4 (e2e): A told ('err', "CommitFailedError: Failed to commit transac
   log v0: CREATE TABLE add [] remove []
   log v1: WRITE        add [('snappy.parquet', 3)] remove []
   log v2: CREATE TABLE add [] remove []
-WITNESS D2-W5 (e2e): A told ('ok', None); table was ('d1da6246-861a-42cb-ad45-4f5e3c69d7ef', ['name', 'value'], 'true'), is now ('8de0708f-264b-4043-b9e0-3dd16e1e7e78', ['id'], None); rows read back [{'id': None}, {'id': None}, {'id': None}]
+WITNESS D2-W5 (e2e): A told ('ok', None); table was ('3712dffa-d1fb-4bd1-8735-fa376b58a28c', ['name', 'value'], 'true'), is now ('d2e42d0c-8c3c-4b6b-b281-69a119860464', ['id'], None); rows read back [{'id': None}, {'id': None}, {'id': None}]
 --- w6: Two creates with mode='error'.
   [proxy] create-only PUT /witness/w6/_delta_log/00000000000000000000.json held before it reaches the server
   writer A was told: ('ok', None)
   log v0: CREATE TABLE add [] remove []
   log v1: CREATE TABLE add [] remove []
 WITNESS D2-W6 (e2e): mode='error' told ('ok', None); the log has 2 CREATE TABLE versions
-SUMMARY w1=witnessed w2=witnessed w3=witnessed w4=witnessed w5=witnessed w6=witnessed
+--- w7: Full overwrite vs OPTIMIZE (D3): no fault, only the order of two commits.
+  [proxy] create-only PUT /witness/w7/_delta_log/00000000000000000002.json held before it reaches the server
+  OPTIMIZE (writer B): 2 files removed, 1 added
+  writer A was told: ('ok', 3)
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: WRITE        add [('snappy.parquet', 10)] remove []
+  log v2: OPTIMIZE     add [('0.zstd.parquet', 20)] remove ['snappy.parquet', 'snappy.parquet']
+  log v3: WRITE        add [('snappy.parquet', 10)] remove ['snappy.parquet', 'snappy.parquet']
+WITNESS D3-W7 (e2e): overwrite told ('ok', 3); table has 30 rows (expected the 10 new ones); old rows still present: 20
+--- w8: DELETE without a predicate vs OPTIMIZE (D3).
+  [proxy] create-only PUT /witness/w8/_delta_log/00000000000000000002.json held before it reaches the server
+  OPTIMIZE (writer B): 2 files removed, 1 added
+  writer A was told: ('ok', None)
+  log v0: WRITE        add [('snappy.parquet', 10)] remove []
+  log v1: WRITE        add [('snappy.parquet', 10)] remove []
+  log v2: OPTIMIZE     add [('0.zstd.parquet', 20)] remove ['snappy.parquet', 'snappy.parquet']
+  log v3: DELETE       add [] remove ['snappy.parquet', 'snappy.parquet']
+WITNESS D3-W8 (e2e): delete() told ('ok', None); table has 20 rows (expected 0)
+SUMMARY w1=witnessed w2=witnessed w3=witnessed w4=witnessed w5=witnessed w6=witnessed w7=witnessed w8=witnessed

@@ -105,6 +105,12 @@ def writer_a(kind, name, q):
         elif kind == "delete-all":
             DeltaTable(uri(name), storage_options=o).delete("id >= 0")
             q.put(("ok", None))
+        elif kind == "overwrite":
+            write_deltalake(uri(name), ids(100, 110), mode="overwrite", storage_options=o)
+            q.put(("ok", DeltaTable(uri(name), storage_options=opts(SERVER)).version()))
+        elif kind == "delete-no-predicate":
+            DeltaTable(uri(name), storage_options=o).delete()
+            q.put(("ok", None))
         elif kind.startswith("create-"):
             DeltaTable.create(uri(name), schema=pa.schema([("id", pa.int64())]), mode=kind[len("create-"):],
                               storage_options=o)
@@ -236,7 +242,38 @@ def w6():
     return r[0] == "ok" and len(lg) == 2
 
 
-SCENARIOS = {"w1": w1, "w2": w2, "w3": w3, "w4": w4, "w5": w5, "w6": w6}
+def optimize_race(name, kind):
+    """A's commit PUT of v2 is held (no fault) while B's OPTIMIZE compacts the table into one file at v2."""
+    write_deltalake(uri(name), ids(0, 10), storage_options=opts(SERVER))
+    write_deltalake(uri(name), ids(10, 20), mode="append", storage_options=opts(SERVER))
+    ctl(f"/__ctl/arm?key={commit_key(name, 2)}&mode=before")
+    p, q = start_a(kind, name)
+    wait_for("held")
+    m = table(name).optimize.compact()
+    print(f"  OPTIMIZE (writer B): {m.get('numFilesRemoved')} files removed, {m.get('numFilesAdded')} added")
+    ctl("/__ctl/release")
+    r = finish_a(p, q)
+    log(name)
+    return r, sorted(column(name))
+
+
+def w7():
+    """Full overwrite vs OPTIMIZE (D3): no fault, only the order of two commits."""
+    r, col = optimize_race("w7", "overwrite")
+    old = [i for i in col if i < 100]
+    print(f"WITNESS D3-W7 (e2e): overwrite told {r}; table has {len(col)} rows (expected the 10 new ones); "
+          f"old rows still present: {len(old)}")
+    return r[0] == "ok" and len(old) > 0
+
+
+def w8():
+    """DELETE without a predicate vs OPTIMIZE (D3)."""
+    r, col = optimize_race("w8", "delete-no-predicate")
+    print(f"WITNESS D3-W8 (e2e): delete() told {r}; table has {len(col)} rows (expected 0)")
+    return r[0] == "ok" and len(col) > 0
+
+
+SCENARIOS = {"w1": w1, "w2": w2, "w3": w3, "w4": w4, "w5": w5, "w6": w6, "w7": w7, "w8": w8}
 
 if __name__ == "__main__":
     print(f"deltalake {deltalake.__version__}, pyarrow {pa.__version__}")
