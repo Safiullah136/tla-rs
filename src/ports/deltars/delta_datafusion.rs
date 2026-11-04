@@ -20,6 +20,9 @@ impl<'a> DataFusionMixins for LogDataHandler<'a> {
     }
 }
 
+/// The predicate's extension: `e` matches file `a` (by its statistics and partition values; host view).
+pub uninterp spec fn expr_matches(e: Expr, a: Add) -> bool;
+
 /// The files of `files` that `filters` may match (DataFusion's pruning over statistics and partition values; host view).
 pub uninterp spec fn matching_files(files: Seq<Add>, filters: Seq<Expr>) -> Seq<Add>;
 

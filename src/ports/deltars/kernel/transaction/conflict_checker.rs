@@ -197,9 +197,21 @@ impl<'a> TransactionInfo<'a> {
     }
 
     /// Whether the transaction changed the tables metadatas
-    pub fn metadata_changed(&self) -> bool {
+    pub(crate) closed spec fn actions_spec(&self) -> Seq<Action> { // [port, diff-2]
+        self.actions@
+    }
+
+    pub(crate) fn metadata_changed(&self) -> (r: bool) // [port, diff-2] (`pub(crate)`: the struct is)
+        ensures
+            r <==> exists|k: int| 0 <= k < self.actions_spec().len() && #[trigger] self.actions_spec()[k] is Metadata,
+    {
         let mut changed = false; // [port, T3] `.iter().any(|a| matches!(a, Action::Metadata(_)))`
-        for a in self.actions.iter() {
+        for a in it: self.actions.iter() // [port, diff-2] `it:`
+            invariant
+                it.history@.len() <= self.actions@.len(),
+                forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.actions@[k],
+                changed <==> exists|k: int| 0 <= k < it.history@.len() && #[trigger] self.actions@[k] is Metadata,
+        {
             if matches!(a, Action::Metadata(_)) {
                 changed = true;
             }
@@ -616,7 +628,15 @@ impl<'a> ConflictChecker<'a> {
     /// should have been read by the current transaction.
     fn check_for_added_files_that_should_have_been_read_by_current_txn(
         &self,
-    ) -> Result<(), CommitConflictError> {
+    ) -> (r: Result<(), CommitConflictError>) // [port, diff-2]
+        ensures
+            r is Ok ==> {
+                let added = added_to_check_spec(self.isolation_level, self.txn_info.actions_spec(), &self.winning_commit_summary);
+                &&& (self.txn_info.whole_spec() ==> added.len() == 0)
+                &&& (self.txn_info.read_predicates matches Some(p) ==> (!self.txn_info.whole_spec() ==>
+                    forall|i: int| 0 <= i < added.len() ==> !crate::ports::deltars::delta_datafusion::expr_matches(p, #[trigger] added[i])))
+            },
+    {
         // Skip check, if the operation can be downgraded to snapshot isolation
         if matches!(self.isolation_level, IsolationLevel::SnapshotIsolation) {
             return Ok(());
@@ -631,8 +651,19 @@ impl<'a> ConflictChecker<'a> {
             IsolationLevel::Serializable | IsolationLevel::WriteSerializable => {
                 let mut files = self.winning_commit_summary.changed_data_added_files();
                 let blind = self.winning_commit_summary.blind_append_added_files(); // [port, T3] `files.extend(..)`
-                for f in blind.iter() {
+                let ghost files0 = files@; // [port, diff-2]
+                for f in it: blind.iter() // [port, diff-2] `it:`
+                    invariant
+                        it.history@.len() <= blind@.len(),
+                        forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == blind@[k],
+                        files@ == files0 + blind@.take(it.history@.len() as int),
+                {
+                    proof { assert(blind@.take(it.history@.len() as int + 1) =~= blind@.take(it.history@.len() as int).push(blind@[it.history@.len() as int])); }
                     files.push(f.clone());
+                }
+                proof {
+                    assert(blind@.take(blind@.len() as int) =~= blind@);
+                    assert(files@ =~= adds_of(self.winning_commit_summary.actions@));
                 }
                 files
             }
@@ -903,11 +934,27 @@ pub(super) fn can_downgrade_to_snapshot_isolation<'a>(
     }
 }
 
+/// [port, diff-2] The winning commit's files a transaction must not have missed (Spark's rule, by isolation level).
+pub(crate) open spec fn added_to_check_spec(iso: IsolationLevel, txn_actions: Seq<Action>, w: &WinningCommitSummary) -> Seq<Add> {
+    let meta_changed = exists|k: int| 0 <= k < txn_actions.len() && #[trigger] txn_actions[k] is Metadata;
+    match iso {
+        IsolationLevel::SnapshotIsolation => Seq::empty(),
+        IsolationLevel::WriteSerializable => if !meta_changed && w.blind_spec() { Seq::empty() } else { adds_of(w.actions@) },
+        IsolationLevel::Serializable => adds_of(w.actions@),
+    }
+}
+
 // [port, T3] `.cloned().collect()` of `check_for_added_files_that_should_have_been_read_by_current_txn` (a `for` loop
 // cannot sit inside the `cfg_if!` expansion)
-fn cloned_adds(matched: &Vec<&Add>) -> Vec<Add> {
+fn cloned_adds(matched: &Vec<&Add>) -> (out: Vec<Add>)
+    ensures
+        out@.len() == matched@.len(),
+{
     let mut out: Vec<Add> = Vec::new();
-    for a in matched.iter() {
+    for a in it: matched.iter()
+        invariant
+            out@.len() == it.history@.len(),
+    {
         out.push((*a).clone());
     }
     out
