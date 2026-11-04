@@ -327,6 +327,29 @@ impl StreamsState {
         &&& self.next[Dir::Uni as int] <= self.max[Dir::Uni as int] <= stream_count_bound()
         &&& self.next_reported_remote[Dir::Bi as int] <= self.next_remote[Dir::Bi as int]
         &&& self.next_reported_remote[Dir::Uni as int] <= self.next_remote[Dir::Uni as int]
+        &&& self.connection_blocked@.no_duplicates()
+        &&& forall|j: int| 0 <= j < self.connection_blocked@.len() ==> self.cb_ok(#[trigger] self.connection_blocked@[j])
+    }
+
+    /// [port, Q2] An id in the connection-blocked list: its send part, if held, is marked blocked (`poll`'s
+    /// `debug_assert!`), its slot is never `None` (a part created later starts unmarked and must not be listed), and it
+    /// lies below its initiator's opened count (no id created later can be listed).
+    pub closed spec fn cb_ok(&self, id: StreamId) -> bool {
+        &&& self.send@.get(id) != Some(None::<Box<Send>>)
+        &&& (self.send@.get(id) matches Some(Some(s)) ==> s.connection_blocked)
+        &&& self.id_ok(id)
+    }
+
+    /// [port, Q2] `self` is `o` but for the peer's connection-level limit.
+    pub closed spec fn same_but_max_data(&self, o: &Self) -> bool {
+        *self == (StreamsState { max_data: self.max_data, ..*o })
+    }
+
+    /// [port, Q2] What was written on each of the peer's bidirectional streams is at most `limit` (`set_params`).
+    pub closed spec fn peer_written_le(&self, limit: u64) -> bool {
+        forall|id: StreamId| #[trigger] self.send@.contains_key(id) && self.send@[id] is Some
+            && id.spec_initiator() != self.side && id.spec_dir() == Dir::Bi
+            ==> self.send@[id]->0.pending.spec_offset() <= limit
     }
 
     /// [port, Q2] Host contracts on a STREAM frame acknowledged or declared lost (`Connection`'s packet tracking: a
@@ -512,20 +535,50 @@ impl StreamsState {
         }
     }
 
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    pub(crate) fn set_params(&mut self, params: &TransportParameters) {
+    pub(crate) fn set_params(&mut self, params: &TransportParameters)
+        requires
+            old(self).wf(),
+            // host contracts (quinn's `TransportParameters::read` and `validate_resumption_from`): the stream limits are
+            // at most 2^60 and not below the streams already opened (0-RTT); the limit for the peer's bidirectional
+            // streams is not below what was written on them
+            vi(params.initial_max_streams_bidi) <= stream_count_bound(),
+            vi(params.initial_max_streams_uni) <= stream_count_bound(),
+            old(self).spec_next(Dir::Bi) <= vi(params.initial_max_streams_bidi),
+            old(self).spec_next(Dir::Uni) <= vi(params.initial_max_streams_uni),
+            old(self).peer_written_le(vi(params.initial_max_stream_data_bidi_local)),
+        ensures self.wf(),
+    {
         self.initial_max_stream_data_uni = params.initial_max_stream_data_uni;
         self.initial_max_stream_data_bidi_local = params.initial_max_stream_data_bidi_local;
         self.initial_max_stream_data_bidi_remote = params.initial_max_stream_data_bidi_remote;
         self.max[Dir::Bi as usize] = params.initial_max_streams_bidi.into();
         self.max[Dir::Uni as usize] = params.initial_max_streams_uni.into();
         self.received_max_data(params.initial_max_data);
-        for (&id, slot) in self.send.iter_mut() {
+        // [port, T3] `for (&id, slot) in self.send.iter_mut()` as a key-snapshot loop with `get_mut` (mutable iteration
+        // has no vstd model), as in raft-rs
+        let ids = crate::ports::quinn::shims::stream_keys_of(&self.send);
+        let ghost s1 = *self;
+        let ghost lim = vi(params.initial_max_stream_data_bidi_local);
+        for k in 0..ids.len()
+            invariant
+                self.wf(), lim == vi(params.initial_max_stream_data_bidi_local), lim < varint_bound(),
+                self.peer_written_le(lim),
+                ids@.to_set() == self.send@.dom(),
+                *self == (StreamsState { send: self.send, ..s1 }),
+        {
+            let id = ids[k];
+            proof { assert(ids@.contains(id)); assert(ids@.to_set().contains(id)); }
+            let ghost s2 = *self;
+            let slot = self.send.get_mut(&id).unwrap();
             // [port, T3, let chain] `if c && let p = e { .. }` -> `if c { if let p = e { .. } }` (no else)
             if id.initiator() != self.side && id.dir() == Dir::Bi {
                 if let Some(s) = slot.as_mut() {
                     s.max_data = params.initial_max_stream_data_bidi_local.into();
                 }
+            }
+            proof {
+                lemma_map_sum_insert(s2.send@, buffered_fn(), id, self.send@[id]);
+                assert(self.send@.dom() =~= s2.send@.dom());
             }
         }
     }
@@ -766,7 +819,9 @@ impl StreamsState {
     }
 
     /// Whether any stream data is queued, regardless of control frames
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
+    // [port, Q2, QT4] one call chain over the opaque pending queue (`iter().any(..)`), trusted: a `&self` query whose
+    // answer no safety property depends on (it decides whether to build a packet)
+    #[verifier::external_body]
     pub(crate) fn can_send_stream_data(&self) -> bool {
         // Reset streams may linger in the pending stream list, but will never produce stream frames
         self.pending.iter().any(|stream| {
@@ -778,7 +833,9 @@ impl StreamsState {
     }
 
     /// Whether MAX_STREAM_DATA frames could be sent for stream `id`
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
+    // [port, Q2, QT4] one call chain (`get(..).and_then(..).and_then(..).is_some_and(..)`), trusted: a `&self` query
+    // whose answer no safety property depends on
+    #[verifier::external_body]
     pub(crate) fn can_send_flow_control(&self, id: StreamId) -> bool {
         self.recv
             .get(&id)
@@ -796,10 +853,15 @@ impl StreamsState {
     ///
     /// `None` if the stream is no longer writable, was stopped by the peer, or the peer has raised
     /// the limit since the frame was queued.
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    pub(crate) fn stream_data_blocked_limit(&self, id: StreamId) -> Option<u64> {
+    pub(crate) fn stream_data_blocked_limit(&self, id: StreamId) -> (r: Option<u64>)
+        requires self.wf(),
+        ensures r matches Some(l) ==> l < varint_bound(),
+    {
         let stream = self.send.get(&id)?.as_ref()?;
-        stream.data_blocked_limit.filter(|&limit| {
+        // [port, Q2] the closure's specification (an annotation)
+        stream.data_blocked_limit.filter(|&limit: &u64| -> (b: bool)
+            ensures b ==> limit == stream.max_data,
+        {
             stream.is_writable() && stream.stop_reason.is_none() && limit == stream.max_data
         })
     }
@@ -1176,7 +1238,7 @@ impl StreamsState {
     /// Handle increase to connection-level flow control limit
     pub(crate) fn received_max_data(&mut self, n: VarInt)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), self.same_but_max_data(old(self)),
     {
         self.max_data = self.max_data.max(n.into());
     }
@@ -1223,6 +1285,12 @@ impl StreamsState {
                     // window. In order to get unblocked when the window relaxes
                     // it needs to be in the connection blocked list.
                     ss.connection_blocked = true;
+                    proof {
+                        assert forall|j: int| 0 <= j < self.connection_blocked@.len()
+                            implies #[trigger] self.connection_blocked@[j] != id by {
+                            assert(s1.cb_ok(s1.connection_blocked@[j]));
+                        }
+                    }
                     self.connection_blocked.push(id);
                 }
             }
@@ -1250,16 +1318,35 @@ impl StreamsState {
     }
 
     /// Yield stream events
-    #[verifier::external] // [port, Q2] verified in a later Q2 step
-    pub(crate) fn poll(&mut self) -> Option<StreamEvent> {
-        if let Some(dir) = Dir::iter().find(|&i| mem::replace(&mut self.opened[i as usize], false))
+    pub(crate) fn poll(&mut self) -> Option<StreamEvent>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
+        // [port, T3] `Dir::iter().find(|&i| mem::replace(&mut self.opened[i as usize], false))` as the equivalent loop
+        // (a closure cannot hold a mutable borrow of `self`): `&&` stops at the first flag found set, as `find` does
+        let mut found = None;
+        for i in Dir::iter()
+            invariant old(self).wf(), *self == (StreamsState { opened: self.opened, ..*old(self) }),
         {
+            if found.is_none() && mem::replace(&mut self.opened[i as usize], false) {
+                found = Some(i);
+            }
+        }
+        if let Some(dir) = found {
             return Some(StreamEvent::Opened { dir });
         }
 
         if self.write_limit() > 0 {
-            while let Some(id) = self.connection_blocked.pop() {
-                let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut()) else {
+            while let Some(id) = self.connection_blocked.pop()
+                invariant self.wf(),
+                decreases self.connection_blocked@.len(),
+            {
+                let ghost s1 = *self;
+                // [port, T3] `.and_then(|s| s.as_mut())` -> the equivalent `match`, as in `received`
+                let Some(stream) = (match self.send.get_mut(&id) {
+                    Some(s) => s.as_mut(),
+                    None => None,
+                }) else {
                     continue;
                 };
 
@@ -1269,8 +1356,10 @@ impl StreamsState {
                 // If it's no longer sensible to write to a stream (even to detect an error) then don't
                 // report it.
                 if stream.is_writable() && stream.max_data > stream.offset() {
+                    proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
                     return Some(StreamEvent::Writable { id });
                 }
+                proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
             }
         }
 

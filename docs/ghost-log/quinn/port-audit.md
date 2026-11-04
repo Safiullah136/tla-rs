@@ -312,6 +312,36 @@ notes.
   application can break through quinn-proto's `send_stream(id)` (W6). It is contract-exposed. In the port it becomes
   a contract on `SendStream::finish` and `reset` (the handles step).
 
+### 4.13 Q2, part 10 (2026-11-04): the send path, second part
+
+All quinn modules together: 151 verified, 0 errors, no trigger notes.
+- **Invariant, added to `wf_send`: the connection-blocked list.**
+  - The list has no duplicates.
+  - Each id on it is marked blocked if its send part is held; this is what `poll`'s `debug_assert!` checks.
+  - Its slot is never `None`: a part created later starts unmarked and must not already be listed.
+  - It lies below its initiator's opened count, so no id created later is listed.
+  - `Send`'s methods state that they leave the mark alone.
+- **Verified:** `poll`, `set_params`, `stream_data_blocked_limit` (what it returns is the stream's limit, a `VarInt`:
+  `write_control_frames` encodes it). `received_max_stream_data` now proves its push keeps the list free of
+  duplicates.
+- **T3:**
+  - `poll`'s `Dir::iter().find(|&i| mem::replace(&mut self.opened[i as usize], false))` becomes a loop over
+    `Dir::iter()` that calls `mem::replace` only while nothing is found (`found.is_none() && ..`), the same calls in
+    the same order. A closure cannot hold a mutable borrow of `self`.
+  - `poll`'s `and_then(|s| s.as_mut())` becomes a `match`.
+  - `set_params`'s `for (&id, slot) in self.send.iter_mut()` becomes a key-snapshot loop with `get_mut`
+    (`shims::stream_keys_of`, trusted, as raft-rs's `keys_of`). `iter_mut` has no vstd model. The cost is one vector
+    of keys per call, and `set_params` runs once or twice per connection.
+- **QT4:** `can_send_stream_data` and `can_send_flow_control`. Each is one call chain of closures over the opaque queue
+  or the map, a `&self` query whose answer no safety property depends on. They are trusted, with no specification.
+- **Host contracts (`set_params`, from quinn's `TransportParameters::read` and `validate_resumption_from`):**
+  - the stream limits are at most 2^60;
+  - they are not below the streams already opened (0-RTT);
+  - the limit for the peer's bidirectional streams is not below what was written on them.
+- **Support:** the specification of `Option::filter` (T7, trusted); a closure specification (annotation) in
+  `stream_data_blocked_limit`; `TransportParameters` (own) inside `verus!`; `received_max_data` states that it changes
+  only `max_data`.
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

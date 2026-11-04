@@ -132,6 +132,14 @@ pub assume_specification<T, F: FnOnce() -> T>[ Option::<T>::get_or_insert_with ]
         *final(o) == Some(*final(r)),
 ;
 
+/// `Option::filter`: the value when the predicate holds of it (vstd does not specify it).
+pub assume_specification<T, P: FnOnce(&T) -> bool>[ Option::<T>::filter ](o: Option<T>, p: P) -> (r: Option<T>)
+    requires o matches Some(x) ==> p.requires((&x,)),
+    ensures
+        r matches Some(x) ==> o == r && p.ensures((&x,), true),
+        r is None ==> (o matches Some(x) ==> p.ensures((&x,), false)),
+;
+
 // ---- sums over maps (proved; every vstd `Set` is finite)
 
 /// The sum of `f` over a map's values.

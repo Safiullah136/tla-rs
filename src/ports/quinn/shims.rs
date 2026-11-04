@@ -193,6 +193,20 @@ use vstd::prelude::*;
 
 verus! {
 
+/// [port, Q2] Snapshot of a stream map's keys, for `iter_mut` loops rewritten as a key snapshot plus `get_mut` (T3; as
+/// raft-rs's `keys_of`). A trusted three-line loop.
+#[verifier::external_body]
+pub fn stream_keys_of<V>(m: &std::collections::HashMap<crate::ports::quinn::StreamId, V>)
+    -> (out: Vec<crate::ports::quinn::StreamId>)
+    ensures out@.to_set() == m@.dom(), out@.no_duplicates(), out.len() == m@.dom().len(),
+{
+    let mut out = Vec::with_capacity(m.len());
+    for k in m.keys() {
+        out.push(*k);
+    }
+    out
+}
+
 /// [port, Q2] A `BTreeMap` holds finitely many entries (std; vstd's view does not state it).
 pub proof fn axiom_btree_finite<K, V>(m: &std::collections::BTreeMap<K, V>)
     ensures m@.dom().finite(),

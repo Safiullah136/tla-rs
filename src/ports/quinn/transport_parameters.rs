@@ -3,6 +3,10 @@
 //! validation and the other parameters stay in quinn.
 use crate::ports::quinn::VarInt;
 
+use vstd::prelude::*;
+
+verus! {
+
 #[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
 pub struct TransportParameters {
     pub(crate) initial_max_data: VarInt,
@@ -12,3 +16,5 @@ pub struct TransportParameters {
     pub(crate) initial_max_streams_bidi: VarInt,
     pub(crate) initial_max_streams_uni: VarInt,
 }
+
+} // verus!

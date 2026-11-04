@@ -63,7 +63,7 @@ impl Send {
 
     pub(super) fn finish(&mut self) -> (r: Result<(), FinishError>)
         requires old(self).wf(),
-        ensures self.wf(), self.pending == old(self).pending, self.max_data == old(self).max_data,
+        ensures self.wf(), self.connection_blocked == old(self).connection_blocked, self.pending == old(self).pending, self.max_data == old(self).max_data,
     {
         if let Some(error_code) = self.stop_reason {
             Err(FinishError::Stopped(error_code))
@@ -85,7 +85,7 @@ impl Send {
     ) -> (r: Result<Written, WriteError>)
         requires old(self).wf(), old(source).count() <= usize::MAX,
         ensures
-            self.wf(), self.max_data == old(self).max_data, self.state == old(self).state,
+            self.wf(), self.connection_blocked == old(self).connection_blocked, self.max_data == old(self).max_data, self.state == old(self).state,
             self.stop_reason == old(self).stop_reason,
             self.pending.spec_unsent() == old(self).pending.spec_unsent(),
             self.pending.spec_base() == old(self).pending.spec_base(),
@@ -115,7 +115,7 @@ impl Send {
             invariant
                 self.pending.wf(), self.pending.spec_offset() <= self.max_data, self.max_data < varint_bound(),
                 self.max_data == old(self).max_data, self.state == old(self).state,
-                self.stop_reason == old(self).stop_reason,
+                self.stop_reason == old(self).stop_reason, self.connection_blocked == old(self).connection_blocked,
                 self.pending.spec_unsent() == old(self).pending.spec_unsent(),
                 self.pending.spec_base() == old(self).pending.spec_base(),
                 forall|y: u64| #[trigger] self.pending.spec_lost(y) == old(self).pending.spec_lost(y),
@@ -145,7 +145,7 @@ impl Send {
     pub(super) fn reset(&mut self)
         requires old(self).wf(),
         ensures
-            self.wf(), self.max_data == old(self).max_data,
+            self.wf(), self.connection_blocked == old(self).connection_blocked, self.max_data == old(self).max_data,
             self.pending.spec_offset() == old(self).pending.spec_offset(),
             old(self).state != SendState::ResetSent ==> self.state == SendState::ResetSent
                 && self.pending.spec_buffered() == 0,
@@ -165,7 +165,7 @@ impl Send {
     /// if it had been stopped before
     pub(super) fn try_stop(&mut self, error_code: VarInt) -> (r: bool)
         requires old(self).wf(),
-        ensures self.wf(), self.pending == old(self).pending, self.max_data == old(self).max_data,
+        ensures self.wf(), self.connection_blocked == old(self).connection_blocked, self.pending == old(self).pending, self.max_data == old(self).max_data,
             self.state == old(self).state, self.stop_reason is Some,
     {
         if self.stop_reason.is_none() {
@@ -184,7 +184,7 @@ impl Send {
             frame.offsets.end <= old(self).pending.spec_unsent(),
             forall|y: u64| frame.offsets.start <= y && y < frame.offsets.end ==> !#[trigger] old(self).pending.spec_lost(y),
         ensures
-            self.wf(), self.max_data == old(self).max_data,
+            self.wf(), self.connection_blocked == old(self).connection_blocked, self.max_data == old(self).max_data,
             self.pending.spec_offset() == old(self).pending.spec_offset(),
             self.pending.spec_unsent() == old(self).pending.spec_unsent(),
             self.pending.spec_buffered() <= old(self).pending.spec_buffered(),
@@ -208,7 +208,7 @@ impl Send {
     /// Returns whether the stream was unblocked
     pub(super) fn increase_max_data(&mut self, offset: u64) -> (r: bool)
         requires old(self).wf(), offset < varint_bound(),
-        ensures self.wf(), self.pending == old(self).pending, self.state == old(self).state,
+        ensures self.wf(), self.connection_blocked == old(self).connection_blocked, self.pending == old(self).pending, self.state == old(self).state,
             self.max_data >= old(self).max_data,
     {
         if offset <= self.max_data || self.state != SendState::Ready {
