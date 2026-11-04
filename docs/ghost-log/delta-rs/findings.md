@@ -98,6 +98,9 @@ report `Committed` at v. The schema already has `commitInfo.txnId` (`kernel/mode
 `TransactionInfo.txn_id` is always `""` (`conflict_checker.rs:161,185`), so a per-transaction id is the cheaper key.
 lance fixed the same class (#7722, #8123); tikv/client-rust fixed an RPC analogue (#555).
 
+**Fix.** Patch `0001` in `reports/upstream-drafts/delta-rs/` (not posted): a `txnId` in the commitInfo, and a
+read-back on `AlreadyExists`. W1–W4 pass as regression tests on the patched tree (`evidence/regression-fix-206dee95.txt`).
+
 **Upstream.** No report was found (searches of delta-io/delta-rs issues, 2026-11-03: "duplicate commit", "duplicate
 rows retry", "ambiguous", "idempotent commit", "AlreadyExists retry commit duplicate", "conditional put retry
 duplicate commit"). #2609 has a similar title but a different cause: uncommitted data files of a failed write, which
@@ -140,6 +143,9 @@ transaction (`check_no_metadata_updates`, `check_protocol_compatibility`); the l
 **Fix direction.** After losing v0, check the transaction against versions 0..latest as winning commits. B's v0
 carries Metadata and Protocol, so the check fails as a conflict. `CreateBuilder` can then honour its mode, returning
 the existing table for `Ignore` and failing for `ErrorIfExists`.
+
+**Fix.** Patch `0002` (not posted): the losing creator reports `MetadataChanged`. W5 and W6 pass as regression
+tests on the patched tree.
 
 **Upstream.** No report was found (searches 2026-11-03: "concurrent table creation", "already exists version 0",
 "create table concurrently metadata overwritten", "SaveMode::Ignore concurrent create"). The thread of #3505 asked
@@ -186,6 +192,8 @@ both conflict.
 the spec's rule says conflict: the winning commit removes, with `dataChange = false`, a file the transaction also
 removes (W7, W8). `lemma_checker_sound` derives the absence of a conflict only from `facts(c, true)`, where the
 remove-vs-remove check counts every Remove, which is the fix.
+
+**Fix.** Patch `0003`, the same change as PR #4943. W7 and W8 pass as regression tests on the patched tree.
 
 **Upstream.** Reported 2026-10-10 as #4851 by an outside contributor. The report has the same analysis: both
 filters; overwrite and DELETE without a predicate; two concurrent OPTIMIZEs duplicating rows, which we did not run.

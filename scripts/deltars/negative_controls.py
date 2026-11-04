@@ -2,7 +2,7 @@
 """Negative controls of the delta-rs proof (docs/ghost-log/delta-rs/coupling.md): undo one fix of the port in a scratch
 copy, verify it stand-alone, and report the obligations Verus rejects. Each control must FAIL; the fixed port verifies.
 
-  scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1, d2, d3, nocheck)
+  scripts/deltars/negative_controls.py [--verus PATH] [CONTROL ...]     (controls: d1, d2, d3, nocheck, spec-d3, spec-noread)
 """
 import os, re, shutil, subprocess, sys, tempfile
 
@@ -61,7 +61,27 @@ def undo_d3(port):
     s = s.replace(b, "                if r.data_change {\n" + b + "                }\n")
     open(p, "w").write(s)
 
-CONTROLS = {"d1": undo_d1, "d2": undo_d2, "d3": undo_d3, "nocheck": no_check}
+def spec_d3(port):
+    """D3 in the spec: the remove-vs-remove rule counts only Removes with dataChange (the pin's rule). P5b (every
+    Remove names a live file) must fail in the commit step; lemma_d3's counterexample stops being one."""
+    p = os.path.join(os.path.dirname(port), "Delta/model.rs")
+    s = open(p).read()
+    a = "    || (exists|f: int| #[trigger] w.removes.contains_key(f) && t.removes.contains_key(f))\n"
+    assert s.count(a) == 1
+    s = s.replace(a, "    || (exists|f: int| #[trigger] data_change(w.removes).contains(f) && t.removes.contains_key(f))\n")
+    open(p, "w").write(s)
+
+def spec_noread(port):
+    """Vacuity of P3: without the read-vs-remove rule, the rows a transaction read can be deleted under it; theorem_p3
+    must fail."""
+    p = os.path.join(os.path.dirname(port), "Delta/model.rs")
+    s = open(p).read()
+    a = "    || (exists|f: int| #[trigger] data_change(w.removes).contains(f) && (t.whole || reads(log, t).contains(f)))\n"
+    assert s.count(a) == 1
+    s = s.replace(a, "")
+    open(p, "w").write(s)
+
+CONTROLS = {"d1": undo_d1, "d2": undo_d2, "d3": undo_d3, "nocheck": no_check, "spec-d3": spec_d3, "spec-noread": spec_noread}
 
 def run(name, verus):
     work = tempfile.mkdtemp(prefix=f"deltars-neg-{name}-")

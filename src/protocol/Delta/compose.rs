@@ -11,6 +11,7 @@ use vstd::prelude::*;
 
 use super::model::*;
 use super::safety::*;
+use super::live::lemma_live_kept;
 
 verus! {
 
@@ -278,25 +279,6 @@ pub proof fn lemma_landed_removes_live(log: Seq<Commit>, k: int, t: Txn)
         assert(live(pre, t.read + 1).contains(f));
         lemma_live_kept(pre, t, t.read + 1, k, f);
         crate::protocol::Delta::live::lemma_live_take(log, k, k);
-    }
-}
-
-/// A file live after `a` versions that no version in `a..b` removes is live after `b`.
-pub proof fn lemma_live_kept(log: Seq<Commit>, t: Txn, a: int, b: int, f: int)
-    requires
-        0 <= a <= b <= log.len(),
-        live(log, a).contains(f),
-        t.removes.contains_key(f),
-        forall|i: int| t.read + 1 <= i < log.len() ==> !conflict(log, t, #[trigger] log[i]),
-        t.read + 1 <= a,
-    ensures
-        live(log, b).contains(f),
-    decreases b - a,
-{
-    if b > a {
-        lemma_live_kept(log, t, a, b - 1, f);
-        assert(!conflict(log, t, log[b - 1]));
-        assert(!log[b - 1].removes.contains_key(f));
     }
 }
 

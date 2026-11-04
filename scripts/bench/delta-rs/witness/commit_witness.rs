@@ -18,6 +18,9 @@
 //! The scenarios use the commit API with explicit actions, so no data files exist; the claims are
 //! about the table's file set, metadata, protocol and log. Run by run.sh against an unmodified
 //! checkout, with this file copied in as the integration test `commit_witness`.
+//!
+//! With `DELTA_WITNESS_FIXED` set (run.sh `FIXED=1`), each test asserts the correct outcome instead:
+//! the same scenarios are then the regression tests of the fixes (reports/upstream-drafts/delta-rs).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -78,6 +81,11 @@ impl AmbiguousPut {
     fn arm_before(&self, v: u64, pause: Pause) {
         self.armed.lock().unwrap().before = Some((commit_path(v), pause));
     }
+}
+
+/// Assert the fixed behaviour (the regression tests) rather than the bug (the witnesses).
+fn fixed() -> bool {
+    std::env::var_os("DELTA_WITNESS_FIXED").is_some()
 }
 
 fn commit_path(v: u64) -> Path {
@@ -326,8 +334,13 @@ async fn d1_w1_blind_append_commits_twice() {
     let log = dump_log(&log_store).await;
     let holding = versions_adding(&log, "f.parquet");
     eprintln!("WITNESS D1-W1: one append, reported {reported:?}, its add is in versions {holding:?}");
-    assert_eq!(reported.unwrap(), 2);
-    assert_eq!(holding, vec![1, 2]);
+    if fixed() {
+        assert_eq!(reported.unwrap(), 1);
+        assert_eq!(holding, vec![1]);
+    } else {
+        assert_eq!(reported.unwrap(), 2);
+        assert_eq!(holding, vec![1, 2]);
+    }
 }
 
 /// W2. Append vs OPTIMIZE. A's PUT of v3 lands. Before A's retry, an OPTIMIZE that read v3
@@ -374,9 +387,15 @@ async fn d1_w2_append_vs_optimize_duplicates_rows() {
     let log = dump_log(&log_store).await;
     let live = live_files(&log_store).await;
     eprintln!("WITNESS D1-W2: live files {live:?} (c holds f's rows; f is live again)");
-    assert_eq!(reported.unwrap(), 5);
-    assert_eq!(versions_adding(&log, "f.parquet"), vec![3, 5]);
-    assert!(live.contains("c.parquet") && live.contains("f.parquet"));
+    if fixed() {
+        assert_eq!(reported.unwrap(), 3);
+        assert_eq!(versions_adding(&log, "f.parquet"), vec![3]);
+        assert!(live.contains("c.parquet") && !live.contains("f.parquet"));
+    } else {
+        assert_eq!(reported.unwrap(), 5);
+        assert_eq!(versions_adding(&log, "f.parquet"), vec![3, 5]);
+        assert!(live.contains("c.parquet") && live.contains("f.parquet"));
+    }
 }
 
 /// W3. Append vs DELETE. A's PUT of v2 lands. Before A's retry, a DELETE that read v2 rewrites f
@@ -413,9 +432,15 @@ async fn d1_w3_append_vs_delete_resurrects_rows() {
     let log = dump_log(&log_store).await;
     let live = live_files(&log_store).await;
     eprintln!("WITNESS D1-W3: live files {live:?} (f2 is f without the deleted rows; f is live again)");
-    assert_eq!(reported.unwrap(), 4);
-    assert_eq!(versions_adding(&log, "f.parquet"), vec![2, 4]);
-    assert!(live.contains("f2.parquet") && live.contains("f.parquet"));
+    if fixed() {
+        assert_eq!(reported.unwrap(), 2);
+        assert_eq!(versions_adding(&log, "f.parquet"), vec![2]);
+        assert!(live.contains("f2.parquet") && !live.contains("f.parquet"));
+    } else {
+        assert_eq!(reported.unwrap(), 4);
+        assert_eq!(versions_adding(&log, "f.parquet"), vec![2, 4]);
+        assert!(live.contains("f2.parquet") && live.contains("f.parquet"));
+    }
 }
 
 /// W4. A DELETE whose PUT of v2 lands is checked against its own commit, conflicts with its own
@@ -440,7 +465,11 @@ async fn d1_w4_landed_delete_reported_as_conflict() {
     let log = dump_log(&log_store).await;
     let live = live_files(&log_store).await;
     eprintln!("WITNESS D1-W4: reported {reported:?}; v2 = {:?}; live files {live:?}", log[2]);
-    assert!(reported.is_err());
+    if fixed() {
+        assert_eq!(reported.unwrap(), 2);
+    } else {
+        assert!(reported.is_err());
+    }
     assert_eq!(log[2].3, vec!["g1.parquet".to_string()]);
     assert!(live.is_empty());
 }
@@ -508,6 +537,12 @@ async fn d2_w5_create_if_not_exists_replaces_table_metadata() {
     let after = describe(&load(&log_store).await);
     let live = live_files(&log_store).await;
     eprintln!("WITNESS D2-W5: table was {before:?}, is now {after:?}; live files {live:?}");
+    if fixed() {
+        assert!(a.is_err(), "the creator that lost the race reports a conflict");
+        assert_eq!(before, after, "table unchanged");
+        assert!(live.contains("g1.parquet"));
+        return;
+    }
     assert!(a.is_ok());
     assert_ne!(before.0, after.0, "table id changed");
     assert_eq!(after.1, vec!["id".to_string()]);
@@ -544,8 +579,13 @@ async fn d2_w6_error_if_exists_succeeds_after_losing_the_race() {
     eprintln!("  creator A was told: {:?}", a.as_ref().map(|t| t.version()));
     let log = dump_log(&log_store).await;
     eprintln!("WITNESS D2-W6: ErrorIfExists returned {:?}; the log has {} versions", a.as_ref().map(|t| t.version()), log.len());
-    assert!(a.is_ok());
-    assert_eq!(log.len(), 2);
+    if fixed() {
+        assert!(a.is_err());
+        assert_eq!(log.len(), 1);
+    } else {
+        assert!(a.is_ok());
+        assert_eq!(log.len(), 2);
+    }
 }
 
 /// Setup for D3: v0 create, v1 g1, v2 g2. A, which read v2, removes g1 and g2; its PUT of v3 is held while B's
@@ -595,8 +635,13 @@ async fn d3_w7_overwrite_vs_optimize_keeps_old_data() {
     )
     .await;
     eprintln!("WITNESS D3-W7: overwrite reported {reported:?}; live files {live:?} (c holds the old rows)");
-    assert_eq!(reported.unwrap(), 4);
-    assert!(live.contains("c.parquet") && live.contains("n.parquet"));
+    if fixed() {
+        assert!(reported.is_err(), "the overwrite conflicts with the compaction of the files it replaces");
+        assert!(live.contains("c.parquet") && !live.contains("n.parquet"));
+    } else {
+        assert_eq!(reported.unwrap(), 4);
+        assert!(live.contains("c.parquet") && live.contains("n.parquet"));
+    }
 }
 
 /// W8. A DELETE without a predicate removes g1 and g2. Observed: it commits and c stays live: nothing deleted.
@@ -608,6 +653,10 @@ async fn d3_w8_delete_all_vs_optimize_deletes_nothing() {
     )
     .await;
     eprintln!("WITNESS D3-W8: delete reported {reported:?}; live files {live:?}");
-    assert_eq!(reported.unwrap(), 4);
+    if fixed() {
+        assert!(reported.is_err(), "the delete conflicts with the compaction of the files it removes");
+    } else {
+        assert_eq!(reported.unwrap(), 4);
+    }
     assert!(live.contains("c.parquet"));
 }

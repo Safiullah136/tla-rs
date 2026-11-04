@@ -1,0 +1,35 @@
+From 747ad81d1421ea60bbd95d2f88e57d4c66954a26 Mon Sep 17 00:00:00 2001
+From: ZhangZihao270 <zhangzihao270@gmail.com>
+Date: Wed, 4 Nov 2026 04:55:51 +0000
+Subject: [PATCH 3/3] fix(core): count every Remove in the remove-vs-remove
+ check
+
+check_for_deleted_files_against_current_txn_deleted_files skipped the winning commit's Removes
+with dataChange = false. A full overwrite or a DELETE without a predicate that loses its version
+to an OPTIMIZE of the files it removes then committed, leaving the compacted file (the old rows)
+live. Spark's ConflictChecker counts every Remove here. Same change as #4943 (issue #4851).
+---
+ crates/core/src/kernel/transaction/conflict_checker.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/crates/core/src/kernel/transaction/conflict_checker.rs b/crates/core/src/kernel/transaction/conflict_checker.rs
+index 0b5fe6c9..71f04e34 100644
+--- a/crates/core/src/kernel/transaction/conflict_checker.rs
++++ b/crates/core/src/kernel/transaction/conflict_checker.rs
+@@ -633,11 +633,12 @@ impl<'a> ConflictChecker<'a> {
+                 _ => None,
+             })
+             .collect();
++        // Every Remove counts, whatever its `data_change`: a file this transaction removes that a
++        // concurrent compaction already removed is gone (its rows are in the compacted file).
+         let winning_deleted_files: HashSet<String> = self
+             .winning_commit_summary
+             .removed_files()
+             .iter()
+-            .filter(|r| r.data_change)
+             .map(|r| r.path.clone())
+             .collect();
+         let intersection: HashSet<&String> = txn_deleted_files
+-- 
+2.43.0
+

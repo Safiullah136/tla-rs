@@ -88,28 +88,56 @@ property to be proved (the transition-relation audit rule).
 | P2 | `reports_ok`: `Committed(v)` ⇒ the transaction is version v; `Conflict` ⇒ it is in no version; `Unknown` ⇒ in at most one (P1) | **proved** |
 | P4 | `protocol_ok`: a writer commits version i > 0 only if it supports the protocol in force after versions 0..i-1. A creator commits only version 0 | **proved** (`lemma_commit_protocol` and its helpers) |
 | P5 | `one_action_per_file`: no entry adds and removes the same key | **proved** |
-| P5b | every Remove of version v names a file live after v-1 | stated here; phase 2 |
-| P3 | serializable writes (below) | stated here; phase 2 |
+| P5b | every Remove of version v names a file live after v-1 | **proved** (in `inv`, DL3): the write takes effect. D3's anomaly is a failure of P5b: the overwrite removes files a concurrent OPTIMIZE already removed |
+| P3 | serializable writes, at the level of content (below) | **proved** (`content.rs`, DL3), under the two content contracts |
 
-All proved items are inductive from one invariant (`inv`, `lemma_init`, `lemma_next`). They verify at the default
-rlimit: 12 verified, 0 errors with verus 0.2026.10.18, both in a scratch crate and in the full crate with
-`--verify-only-module protocol::Delta::{model,safety}`.
+All proved items are inductive from one invariant (`inv`, `lemma_init`, `lemma_next`, one lemma per action since
+DL3). DL3 added two clauses to `inv`: every version passed `no_conflict` over the versions before it, and P5b. They
+verify at the default rlimit with verus 0.2026.10.18.
 
-**P3, as it will be proved (at the level of content).** The model gets an abstract content layer:
+Spec-level negative controls (`scripts/deltars/negative_controls.py`):
+- `spec-d3`: the pin's remove-vs-remove rule (only Removes with dataChange). Verus rejects the P5b step of the
+  commit (`live.rs`), and `lemma_d3`'s scenario is no longer a spec conflict.
+- `spec-noread`: no read-vs-remove rule. `theorem_p3` fails (`content.rs`).
+
+**P3, as proved (at the level of content; `content.rs`, DL3).** The model gets an abstract content layer:
 - `rows(f)`, the rows of file f, and `content(n)`, the union of `rows` over `live(log, n)`;
 - the writer contract of a commit whose actions all lack `dataChange` (OPTIMIZE): it leaves `content` unchanged;
 - the predicate contract: `t.pred` contains every file holding a row that t's row predicate selects. This is the
   contract the coupling already states for DataFusion (`files_matching_predicate` returns at least the matching files).
 
 Let `obs(t, n)` be what t observes at the table after n versions: the rows of `content(n)` its predicate selects (or
-all, if it read the whole table), `meta_at(n)`, `proto_at(n)` and the app versions of `t.app`. For every committed t
-with read version r and version v:
+all, if it read the whole table) and `meta_at(n)`. The protocol in force is not part of it: a protocol upgrade t
+supports passes the checks, as in Spark, and P4 covers the protocol. For every committed t with read version r and
+version v:
 - **Serializable.** `obs(t, r+1) = obs(t, v)`, so t's actions are what it would have computed at v.
 - **WriteSerializable.** The same, except for files added in r+1..v-1 by blind appends. A serial order exists in
   which each blind append b moves after every later-committed transaction that read before b and missed b's files.
 - **Snapshot isolation** (OPTIMIZE). Its removes are live at v (P5b) and it changes no data.
 
-The proof needs one commutation lemma: a blind append commutes with a transaction that did not read its files. It
+**As proved.**
+- `theorem_p3` (Serializable and WriteSerializable): every row t observes (`observed`: selected, and under
+  WriteSerializable not added by a blind append since r) is in the content at r+1 iff it is at v, and `meta_at` is
+  the same.
+- `theorem_p3_si`: an OPTIMIZE's own commit leaves the content unchanged.
+
+The contracts are hypotheses of the theorems:
+- `reorg_ok` of every version: the writers' `dataChange = false` semantics;
+- `covers` for t's selection: DataFusion's pruning soundness, a file whose statistics rule the predicate out holds no
+  selected row.
+
+Both are gate class 2 at the coupling. The proof is one induction over the versions r+1..v-1 (`lemma_p3_upto`), with
+these cases:
+- a selected row leaves the content only through a Remove with dataChange of a file t read (the read-vs-remove rule),
+  or through a Remove without it, whose rows the same version re-adds (`reorg_ok`);
+- a selected row enters only through an Add, which the added-files rule checks unless the commit is a blind append
+  (WriteSerializable).
+
+No commutation lemma was needed in the end. The statement is per transaction (what it observed equals what was
+there just before its commit), and the version order is the serial order except for the blind appends that
+WriteSerializable exempts.
+
+*The plan, as written before the proof:*  a blind append commutes with a transaction that did not read its files. It
 also needs freshness of added files, so a removed file never returns. For the removes without data change (decision
 B), the step is: a winning commit that removes a file t read without data change is no blind append, so its new files
 are checked against t's predicate. The files that received t's selected rows are in that predicate's extension, so t

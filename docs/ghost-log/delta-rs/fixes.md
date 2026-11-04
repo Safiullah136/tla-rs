@@ -14,6 +14,15 @@ and Verus then rejects the obligation named in the table.
 states it as the host contract `owner(bytes)`, and `own_entry` parses it. Both are host code (JSON), outside the
 verified files.
 
+**Upstream-style patches (DL4, 2026-11-04).** `reports/upstream-drafts/delta-rs/` has one patch per fix against
+the pin, written in delta-rs's style (not posted). They were tested on the patched tree `206dee95`:
+- The witnesses run as regression tests (`run.sh FIXED=1`): 8 passed on the fix, 8 failed on the pin. In witness
+  mode the pin still shows all 8 bugs.
+- delta-rs's own library tests: 548 passed and 32 failed both on the fix and on the pin. The failures are the same
+  set: test-data paths relative to the workspace, which `cargo test -p` runs outside.
+
+D1's patch also covers the `TmpCommit` payload kind, which the verified port does not include.
+
 **Relation to upstream.**
 - D1 and D2: no upstream report found.
 - D3: upstream's fix PR #4943 removes the `dataChange` filter from the delete/delete check only, and keeps it in the

@@ -1,0 +1,58 @@
+delta-rs @ 206dee95 (206dee95), cargo 1.96.0 (30a34c682 2026-05-25)
+   Compiling log v0.4.35
+   Compiling crc-catalog v2.5.0
+   Compiling tracing-log v0.2.0
+   Compiling pretty_assertions v1.4.1
+test d1_w1_blind_append_commits_twice ...   [store] create-only PUT of _delta_log/00000000000000000001.json landed; the caller will see AlreadyExists
+  writer A was told: Ok(1)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["f.parquet"] remove []
+WITNESS D1-W1: one append, reported Ok(1), its add is in versions [1]
+test d1_w2_append_vs_optimize_duplicates_rows ...   [store] create-only PUT of _delta_log/00000000000000000003.json landed; the caller will see AlreadyExists
+  optimize B committed at v4
+  writer A was told: Ok(3)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["g2.parquet"] remove []
+  log v3: WRITE    add ["f.parquet"] remove []
+  log v4: OPTIMIZE add ["c.parquet"] remove ["g1.parquet", "g2.parquet", "f.parquet"]
+WITNESS D1-W2: live files {"c.parquet"} (c holds f's rows; f is live again)
+test d1_w3_append_vs_delete_resurrects_rows ...   [store] create-only PUT of _delta_log/00000000000000000002.json landed; the caller will see AlreadyExists
+  delete B committed at v3
+  writer A was told: Ok(2)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["f.parquet"] remove []
+  log v3: DELETE   add ["f2.parquet"] remove ["f.parquet"]
+WITNESS D1-W3: live files {"f2.parquet", "g1.parquet"} (f2 is f without the deleted rows; f is live again)
+test d1_w4_landed_delete_reported_as_conflict ...   [store] create-only PUT of _delta_log/00000000000000000002.json landed; the caller will see AlreadyExists
+  writer A was told: Ok(2)
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: DELETE   add [] remove ["g1.parquet"]
+WITNESS D1-W4: reported Ok(2); v2 = (2, "DELETE", [], ["g1.parquet"]); live files {}
+test d2_w5_create_if_not_exists_replaces_table_metadata ...   [store] create-only PUT of _delta_log/00000000000000000000.json held before it reaches the store
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+WITNESS D2-W5: table was ("bab9281e-64b4-4971-8d30-37f0b7eed331", ["name", "value"], Some("true"), (1, 2)), is now ("bab9281e-64b4-4971-8d30-37f0b7eed331", ["name", "value"], Some("true"), (1, 2)); live files {"g1.parquet"}
+test d2_w6_error_if_exists_succeeds_after_losing_the_race ...   [store] create-only PUT of _delta_log/00000000000000000000.json held before it reaches the store
+  log v0: CREATE TABLE add [] remove []
+WITNESS D2-W6: ErrorIfExists returned Err(Transaction { source: CommitConflict(MetadataChanged) }); the log has 1 versions
+test d3_w7_overwrite_vs_optimize_keeps_old_data ...   [store] create-only PUT of _delta_log/00000000000000000003.json held before it reaches the store
+  optimize B committed at v3
+  writer A was told: Err(Transaction { source: CommitConflict(ConcurrentDeleteDelete) })
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["g2.parquet"] remove []
+  log v3: OPTIMIZE add ["c.parquet"] remove ["g1.parquet", "g2.parquet"]
+WITNESS D3-W7: overwrite reported Err(Transaction { source: CommitConflict(ConcurrentDeleteDelete) }); live files {"c.parquet"} (c holds the old rows)
+test d3_w8_delete_all_vs_optimize_deletes_nothing ...   [store] create-only PUT of _delta_log/00000000000000000003.json held before it reaches the store
+  optimize B committed at v3
+  writer A was told: Err(Transaction { source: CommitConflict(ConcurrentDeleteDelete) })
+  log v0: CREATE TABLE add [] remove []
+  log v1: WRITE    add ["g1.parquet"] remove []
+  log v2: WRITE    add ["g2.parquet"] remove []
+  log v3: OPTIMIZE add ["c.parquet"] remove ["g1.parquet", "g2.parquet"]
+WITNESS D3-W8: delete reported Err(Transaction { source: CommitConflict(ConcurrentDeleteDelete) }); live files {"c.parquet"}
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+exit 0
