@@ -1,0 +1,16 @@
+TM pin r0 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=16976.5 commits_per_s=7.1 retries=768 p50_us=977491 p90_us=1748443 p99_us=2305416 req_get=0 req_put=0 req_list=0 req_other=0
+TM fix r0 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18535.5 commits_per_s=6.5 retries=420 p50_us=148106 p90_us=154634 p99_us=11615595 req_get=0 req_put=0 req_list=0 req_other=0
+TM fork r0 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18682.8 commits_per_s=6.4 retries=420 p50_us=149587 p90_us=154661 p99_us=11700580 req_get=0 req_put=0 req_list=0 req_other=0
+TM fix r1 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18604.6 commits_per_s=6.5 retries=420 p50_us=149061 p90_us=154010 p99_us=11670641 req_get=0 req_put=0 req_list=0 req_other=0
+TM fork r1 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18609.4 commits_per_s=6.4 retries=420 p50_us=148532 p90_us=154401 p99_us=11642672 req_get=0 req_put=0 req_list=0 req_other=0
+TM pin r1 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=16926.5 commits_per_s=7.1 retries=809 p50_us=992995 p90_us=1849258 p99_us=2172012 req_get=0 req_put=0 req_list=0 req_other=0
+TM fork r2 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18491.6 commits_per_s=6.5 retries=420 p50_us=148441 p90_us=153350 p99_us=11587540 req_get=0 req_put=0 req_list=0 req_other=0
+TM pin r2 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=16917.2 commits_per_s=7.1 retries=768 p50_us=980226 p90_us=1707590 p99_us=2268711 req_get=0 req_put=0 req_list=0 req_other=0
+TM fix r2 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18492.3 commits_per_s=6.5 retries=420 p50_us=147757 p90_us=153104 p99_us=11592186 req_get=0 req_put=0 req_list=0 req_other=0
+TM pin r3 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=16927.5 commits_per_s=7.1 retries=755 p50_us=948694 p90_us=1735724 p99_us=2164859 req_get=0 req_put=0 req_list=0 req_other=0
+TM fix r3 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18512.5 commits_per_s=6.5 retries=420 p50_us=148557 p90_us=152988 p99_us=11611262 req_get=0 req_put=0 req_list=0 req_other=0
+TM fork r3 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18511.1 commits_per_s=6.5 retries=420 p50_us=148273 p90_us=153048 p99_us=11607918 req_get=0 req_put=0 req_list=0 req_other=0
+TM fix r4 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18483.2 commits_per_s=6.5 retries=420 p50_us=148064 p90_us=153240 p99_us=11597320 req_get=0 req_put=0 req_list=0 req_other=0
+TM fork r4 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=18497.3 commits_per_s=6.5 retries=420 p50_us=147943 p90_us=153098 p99_us=11595818 req_get=0 req_put=0 req_list=0 req_other=0
+TM pin r4 BENCH rep=0 writers=8 commits=15 files=1 preload=0 wall_ms=16924.5 commits_per_s=7.1 retries=770 p50_us=967166 p90_us=1746430 p99_us=2744349 req_get=0 req_put=0 req_list=0 req_other=0
+exit 0

@@ -181,25 +181,30 @@ None confirmed. O1 (`findings.md`) is a contract-exposed hazard, not witnessed: 
 
 ## 9. Performance
 
-`docs/ghost-log/delta-rs/perf.md` §5: one dedicated c6id.4xlarge (AWS us-east-1), 2026-11-04. There are three builds:
+`docs/ghost-log/delta-rs/perf.md` §5–§6, on dedicated c6id.4xlarge machines (AWS us-east-1), 2026-11-04. There are
+three builds:
 - the pin;
 - the pin with the three fixes (`fix`);
 - `fix` with its commit path replaced by the verified port's executable code (`fork`, the verification lines erased
   by the paper table's classifier).
 
-Fork / fix is what verification costs.
+Fork / fix is what verification costs. The fork is the port with P1 (`port-audit.md` §2).
 
 | Measurement | fork / fix | fix / pin |
 |---|---|---|
-| delta-rs's own `write` (16 cases) and `merge` (17 cases), geometric mean | 0.980 and 0.993 | 1.010 and 1.002 |
-| Commit latency, one writer behind by 10 versions: P = 0 and 1,000 live files (D1, D2, D4) | 0.991–1.036 (within the spread) | 1.002–1.060 |
-| The same, P = 10,000 (D3) | 1.032 | 1.004 |
-| Wall time per attempt, 1 or 8 writers appending (M1–M3, L1–L2) | 0.920–1.026 (within the spread) | 0.989–1.097 |
-| The same, read sets of 10,000 or more files (M4, M5) | 1.040–1.050 | 0.969–1.014 |
-| The conflict checker alone (K1–K3, P = 1,000 and 10,000) | 1.041–1.317 | 0.929–1.013 |
+| delta-rs's own `write` (16 cases) and `merge` (17 cases), geometric mean (before P1; P1's loop does not run there: one writer) | 0.980 and 0.993 | 1.010 and 1.002 |
+| Commit latency, one writer behind by 10 versions, P = 0 to 10,000 live files (D1–D4) | 0.955–0.997 | 0.963–1.070 |
+| Wall time per attempt, 1 or 8 writers appending (M1–M5, L1–L2) | 0.991–1.028 (within the spread) | 0.965–1.002 |
+| S3-like latency (in-memory store, 15/30/25 ms per GET/PUT/LIST): lag at P = 1,000 and 10,000; 8 writers | 0.992–1.000 | 1.000–1.003; 8 writers 1.094 |
+| Store requests per commit | equal | equal, plus one GET per lost race (D1's read-back) |
+| The conflict checker alone (K1–K3, P = 1,000 and 10,000) | 1.030–1.166 | 0.932–0.990 |
 
-An ordinary operation costs nothing. A commit that must check a read set of thousands of files costs 3–5%, because
-the checker is 4–32% slower. The cause is the port's T4 rewrite: the read set is returned as a `Vec` where the
-original streams it, and its paths are cloned. It is not verification itself; a one-loop change (move the paths)
-recovers most of it in an experiment, but is not in the port. Not measured: S3 (no permissions in the AWS account).
-The preliminary runs on the shared build machine (§4 of `perf.md`) agree in direction.
+Verification costs nothing measurable end to end, on a local store, in memory and on an S3-like store. The checker alone
+is 3–17% slower: the port holds the read files in a `Vec` (T4) where the original streams them. P1 removed the larger
+part of that cost; before it, a commit checking a read set of thousands of files cost 3–5% (D3 1.032, M4 1.050). S3
+itself was not measured (no permissions in the AWS account). The builds make the same requests, so S3's round trips
+cost them alike.
+
+The fixes cost nothing measurable except under contention on an S3-like store: 8 writers take 9% longer. D1's
+read-back adds one GET per lost race and changes the latency distribution (median 148 ms against 977 ms, p99 11.6 s
+against 2.3 s).

@@ -1,0 +1,3 @@
+CPU(s):                                  16
+Model name:                              Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz
+7.0.0-1014-aws

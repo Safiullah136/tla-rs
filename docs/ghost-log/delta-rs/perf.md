@@ -271,7 +271,7 @@ than the others, and so a higher figure per attempt.
 Pin and fix differ, in the write path, only by the commit's transaction id (D1's fix). Their cases still spread by
 0.95–1.07, which is the noise of `write`.
 
-**What it costs, on a dedicated machine.**
+**What it costs, on a dedicated machine** (before P1; §6 has the fork with P1, which supersedes this).
 - **An ordinary operation: nothing.** In delta-rs's own write and merge benchmarks, the fork is as fast as the
   original (geometric means 0.980 and 0.993). There is one writer, the checker does not run, and the verified loop
   and committer are a small part of an operation that writes Parquet.
@@ -293,3 +293,58 @@ it pops the `Add`s and moves each path into the set. Three repetitions, interlea
 
 The move recovers most of the cost. What remains in K1 (about 3%) is the materialization of the snapshot's files.
 The change is not in the port: it would need the loop's proof redone (a `pop` loop) and a T-ledger entry.
+
+## 6. P1, and the S3 question
+
+**P1** (`port-audit.md` §2, commit `2b28ad46`): the read-vs-remove loop drains the read files with `pop` and moves
+each path into the set, where it cloned them. The proof was redone (274 verified, 0 errors stand-alone; the negative
+controls fail as before; gate green on `2b28ad46`, rolling 8,912 verified, 0 errors, no trigger notes).
+
+**Rerun on AWS** with the P1 fork. Same machine type and CPU (Xeon Platinum 8375C), 2026-11-04 18:00–19:06 UTC;
+terminated after. The pin and fix checker binaries are the ones of §5 (same SHA-256), the commit benchmark is rebuilt
+for all three (it gained `BENCH_COUNT` and the throttled store). Raw output: `evidence/aws-2026-11-04-p1/`.
+
+| Measurement | fork / fix before P1 (§5) | fork / fix with P1 |
+|---|---|---|
+| Checker, K1 (P 1,000 / 10,000) | 1.079 / 1.210 | 1.067 / 1.142 |
+| Checker, K2 | 1.317 / 1.298 | 1.144 / 1.166 |
+| Checker, K3 | 1.041 / 1.146 | 1.030 / 1.107 |
+| Lag, D1 / D2 / D3 / D4 | 1.002 / 0.991 / 1.032 / 1.036 | 0.984 / 0.955 / 0.997 / 0.993 |
+| Contention, M1–M3, L1–L2 | 0.920–1.026 | 0.991–1.008 |
+| Contention, M4 / M5 | 1.050 / 1.040 | 1.028 / 1.025 |
+
+With P1, verification costs nothing measurable end to end:
+- the lag configurations are at or below 1.0, D3 included;
+- M4 and M5 are within their spread: the middle three repetitions of M4 spread by 3–8%, and both are at 0.99–1.005
+  against pin.
+
+The checker alone is still 3–17% slower. What remains is that the read files are all held at once (T4's `Vec`).
+Streaming them would need a verified iterator over the snapshot's files, a larger change than P1, and it is not
+done. On the build machine this remainder was 0–3% (§4, the experiment).
+
+**Does S3 change the answer?** It was not measured: the account has no S3 permissions (§5). Two measurements stand
+in for it.
+- **The same requests.** With `BENCH_COUNT`, the in-memory store counts the requests each build makes (on the build
+  machine; the counts are deterministic).
+  - A lagged commit: pin, fix and fork make the same requests (D-mode, P = 0, 1,000 and 10,000: per 5 timed
+    commits, 160 GETs, 5 PUTs, 20 LISTs).
+  - Under contention (M2): each attempt makes one PUT in every build, and fix and fork make the same requests per
+    attempt (about 4.05 GETs and 2.29 LISTs). Pin makes about 3.25 GETs: one fewer per lost race, which is D1's
+    read-back.
+  - So S3's round trips cost fix and fork alike, and can only shrink the ratio.
+- **S3-like latency** (`throttled`): the in-memory store behind object_store's `ThrottledStore`, waiting before each
+  call: GET 15 ms, PUT 30 ms, LIST 25 ms (typical same-region S3 latencies, assumed).
+
+| Config | What | pin | fix | fork | fix / pin | fork / fix |
+|---|---|---:|---:|---:|---:|---:|
+| T2 | lag 10, P 1,000: mean latency, ms | 423.7 | 423.9 | 423.1 | 1.000 | 0.998 |
+| T3 | lag 10, P 10,000: mean latency, ms | 706.4 | 708.5 | 702.8 | 1.003 | 0.992 |
+| TM | 8 writers × 15 commits: wall time of the run, s | 16.93 | 18.51 | 18.51 | 1.094 | 1.000 |
+
+  The repetitions spread by about 1%. In TM, fix and fork make 420 retries in every repetition and pin 755–809.
+- So on an S3-like store verification costs nothing (fork / fix 0.992–1.000), and real S3 would add nothing about
+  verification. What S3 latency does show is the cost of the fixes under contention. In TM the run takes 9% longer
+  with them, and the distribution of commit latency changes: median 148 ms against pin's 977 ms, p99 11.6 s against
+  2.3 s. D1's read-back costs one GET per lost race and changes how the writers interleave. It concerns the fixes
+  (`reports/upstream-drafts/delta-rs`), not verification. A variant that reuses the read of the winning commit,
+  which the conflict check makes anyway, would avoid the extra GET; it is not explored.

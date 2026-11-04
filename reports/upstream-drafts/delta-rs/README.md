@@ -49,3 +49,11 @@ kernel::transaction::conflict_checker`, `docs/ghost-log/delta-rs/evidence/regres
 the one ignored test is the performance micro-benchmark). The other 120 failures are test-data paths.
 
 Not run: the end-to-end scenarios with the Python package (they need a wheel built from the patched tree).
+
+## Cost (2026-11-04, `docs/ghost-log/delta-rs/perf.md` §5–§6)
+
+The fixes cost nothing measurable in delta-rs's own write and merge benchmarks, in lagged commits, or under contention
+on in-memory and local stores. Under contention with S3-like latencies (8 writers; GET 15 ms, PUT 30 ms, LIST 25 ms per
+call), the run takes 9% longer with them, and the commit latency distribution changes: median 148 ms against 977 ms,
+p99 11.6 s against 2.3 s. This is patch 0001's read-back: one GET per lost race. A variant could reuse the read of the
+winning commit that the conflict check makes anyway. Worth stating in the PR for 0001.
