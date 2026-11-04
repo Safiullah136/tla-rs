@@ -46,6 +46,19 @@ pub assume_specification[ VarInt::into_inner ](v: VarInt) -> (r: u64)
 pub assume_specification[ VarInt::size ](v: VarInt) -> (r: usize)
     ensures 1 <= r <= 8;
 
+/// `u64::from(VarInt)`.
+pub assume_specification[ <u64 as From<VarInt>>::from ](v: VarInt) -> (r: u64)
+    ensures r == vi(v);
+
+// ---- the frames the core reads (frame.rs)
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStreamId(crate::ports::quinn::StreamId);
+
+#[verifier::external_type_specification]
+pub struct ExStreamMeta(crate::ports::quinn::frame::StreamMeta);
+
 /// A `VarInt` holds a value below 2^62 (the constructors' contract).
 pub broadcast proof fn axiom_varint_bound(v: VarInt)
     ensures #[trigger] vi(v) < varint_bound(),

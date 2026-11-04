@@ -128,6 +128,23 @@ is unchanged: no transformation in this file.
   call sites stay as they are). The panic family is shadowed for the core (smoltcp's pattern); the trusted support
   files are declared before the shadows and keep std's macros.
 
+### 4.5 Q2, part 3 (2026-11-04): the send part of a stream
+
+`connection/streams/send.rs` is inside `verus!`; with the range set, the send buffer and the specifications, 46
+verified, 0 errors, no trigger notes. Its code is unchanged.
+- **Invariant (`Send::wf`):** the buffer is consistent and what was written lies within the peer's stream-level
+  credit, itself below 2^62 (P4's per-stream half).
+- **Verified:** `new`, `finish`, `write` (the loop stops on an empty chunk; each non-empty chunk shrinks the limit;
+  what is written stays within the credit, so the buffer's 2^62 bound holds; the chunk count cannot overflow),
+  `reset`, `try_stop`, `ack` (under the send buffer's host contract), `increase_max_data` (the new limit is a
+  `VarInt`), the predicates.
+- **NT6:** `SendState` derives `Structural` (`==` is structural); the error enums do not need it.
+- **Byte sources (host contract):** `BytesArray` and `ByteSlice` are opaque (`external_body`: a `&mut`/`&` field)
+  and their `pop_chunk` and constructors are trusted for `BytesSource`'s specification (what is handed over fits the
+  limit; the chunk count goes down; a slice holds at most one chunk, an array its length).
+- **Specified:** `Written`'s derived `Default` (both counts zero), `u64::from(VarInt)`; `StreamId` and `StreamMeta`
+  as external types.
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

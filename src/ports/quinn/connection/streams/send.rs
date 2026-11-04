@@ -2,6 +2,13 @@
 use crate::ports::quinn::shims::bytes::Bytes;
 
 use crate::ports::quinn::{VarInt, connection::send_buffer::SendBuffer, frame};
+use crate::ports::quinn::support_specs::{vi, varint_bound, axiom_varint_bound};
+
+use vstd::prelude::*;
+
+verus! {
+
+broadcast use axiom_varint_bound;
 
 #[derive(Debug)]
 pub(super) struct Send {
@@ -22,7 +29,19 @@ pub(super) struct Send {
 }
 
 impl Send {
-    pub(super) fn new(max_data: VarInt) -> Box<Self> {
+    /// [port, Q2] The send part's invariant: its buffer is consistent, and what was written lies within the peer's
+    /// stream-level credit, itself below 2^62 (P4's per-stream half).
+    pub(super) open spec fn wf(&self) -> bool {
+        &&& self.pending.wf()
+        &&& self.pending.spec_offset() <= self.max_data
+        &&& self.max_data < varint_bound()
+    }
+
+    pub(super) fn new(max_data: VarInt) -> (r: Box<Self>)
+        ensures
+            r.wf(), r.max_data == vi(max_data), r.state == SendState::Ready, r.pending.spec_offset() == 0,
+            r.pending.spec_unsent() == 0, r.pending.spec_buffered() == 0, r.stop_reason is None,
+    {
         Box::new(Self {
             max_data: max_data.into(),
             state: SendState::Ready,
@@ -36,11 +55,16 @@ impl Send {
     }
 
     /// Whether the stream has been reset
-    pub(super) fn is_reset(&self) -> bool {
+    pub(super) fn is_reset(&self) -> (r: bool)
+        ensures r == (self.state == SendState::ResetSent),
+    {
         matches!(self.state, SendState::ResetSent)
     }
 
-    pub(super) fn finish(&mut self) -> Result<(), FinishError> {
+    pub(super) fn finish(&mut self) -> (r: Result<(), FinishError>)
+        requires old(self).wf(),
+        ensures self.wf(), self.pending == old(self).pending, self.max_data == old(self).max_data,
+    {
         if let Some(error_code) = self.stop_reason {
             Err(FinishError::Stopped(error_code))
         } else if self.state == SendState::Ready {
@@ -58,7 +82,20 @@ impl Send {
         &mut self,
         source: &mut S,
         limit: u64,
-    ) -> Result<Written, WriteError> {
+    ) -> (r: Result<Written, WriteError>)
+        requires old(self).wf(), old(source).count() <= usize::MAX,
+        ensures
+            self.wf(), self.max_data == old(self).max_data, self.state == old(self).state,
+            self.stop_reason == old(self).stop_reason,
+            self.pending.spec_unsent() == old(self).pending.spec_unsent(),
+            self.pending.spec_base() == old(self).pending.spec_base(),
+            forall|y: u64| #[trigger] self.pending.spec_lost(y) == old(self).pending.spec_lost(y),
+            match r {
+                Ok(w) => self.pending.spec_offset() == old(self).pending.spec_offset() + w.bytes
+                    && self.pending.spec_buffered() == old(self).pending.spec_buffered() + w.bytes && w.bytes <= limit,
+                Err(_) => self.pending == old(self).pending,
+            },
+    {
         if !self.is_writable() {
             return Err(WriteError::ClosedStream);
         }
@@ -72,7 +109,23 @@ impl Send {
         let mut limit = limit.min(budget) as usize;
 
         let mut result = Written::default();
-        loop {
+        let ghost limit0 = limit;
+        let ghost count0 = source.count();
+        loop
+            invariant
+                self.pending.wf(), self.pending.spec_offset() <= self.max_data, self.max_data < varint_bound(),
+                self.max_data == old(self).max_data, self.state == old(self).state,
+                self.stop_reason == old(self).stop_reason,
+                self.pending.spec_unsent() == old(self).pending.spec_unsent(),
+                self.pending.spec_base() == old(self).pending.spec_base(),
+                forall|y: u64| #[trigger] self.pending.spec_lost(y) == old(self).pending.spec_lost(y),
+                self.pending.spec_offset() == old(self).pending.spec_offset() + result.bytes,
+                self.pending.spec_buffered() == old(self).pending.spec_buffered() + result.bytes,
+                result.bytes + limit == limit0,
+                old(self).pending.spec_offset() + limit0 <= self.max_data,
+                result.chunks + source.count() == count0, count0 <= usize::MAX,
+            decreases limit,
+        {
             let (chunk, chunks_consumed) = source.pop_chunk(limit);
             result.chunks += chunks_consumed;
             result.bytes += chunk.len();
@@ -89,7 +142,15 @@ impl Send {
     }
 
     /// Update stream state due to a reset sent by the local application
-    pub(super) fn reset(&mut self) {
+    pub(super) fn reset(&mut self)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.max_data == old(self).max_data,
+            self.pending.spec_offset() == old(self).pending.spec_offset(),
+            old(self).state != SendState::ResetSent ==> self.state == SendState::ResetSent
+                && self.pending.spec_buffered() == 0,
+            old(self).state == SendState::ResetSent ==> self.pending == old(self).pending && self.state == old(self).state,
+    {
         use SendState::*;
         if let DataSent { .. } | Ready = self.state {
             self.state = ResetSent;
@@ -102,7 +163,11 @@ impl Send {
     ///
     /// Returns true if the stream was stopped due to this frame, and false
     /// if it had been stopped before
-    pub(super) fn try_stop(&mut self, error_code: VarInt) -> bool {
+    pub(super) fn try_stop(&mut self, error_code: VarInt) -> (r: bool)
+        requires old(self).wf(),
+        ensures self.wf(), self.pending == old(self).pending, self.max_data == old(self).max_data,
+            self.state == old(self).state, self.stop_reason is Some,
+    {
         if self.stop_reason.is_none() {
             self.stop_reason = Some(error_code);
             true
@@ -112,7 +177,19 @@ impl Send {
     }
 
     /// Returns whether the stream has been finished and all data has been acknowledged by the peer
-    pub(super) fn ack(&mut self, frame: frame::StreamMeta) -> bool {
+    pub(super) fn ack(&mut self, frame: frame::StreamMeta) -> (r: bool)
+        requires
+            old(self).wf(),
+            // [host contract] (send_buffer.rs): the acknowledged range was sent and is not queued for retransmission
+            frame.offsets.end <= old(self).pending.spec_unsent(),
+            forall|y: u64| frame.offsets.start <= y && y < frame.offsets.end ==> !#[trigger] old(self).pending.spec_lost(y),
+        ensures
+            self.wf(), self.max_data == old(self).max_data,
+            self.pending.spec_offset() == old(self).pending.spec_offset(),
+            self.pending.spec_unsent() == old(self).pending.spec_unsent(),
+            self.pending.spec_buffered() <= old(self).pending.spec_buffered(),
+            forall|y: u64| #[trigger] self.pending.spec_lost(y) == old(self).pending.spec_lost(y),
+    {
         self.pending.ack(frame.offsets);
         match &mut self.state {
             SendState::DataSent { finish_acked } => {
@@ -126,7 +203,11 @@ impl Send {
     /// Handle increase to stream-level flow control limit
     ///
     /// Returns whether the stream was unblocked
-    pub(super) fn increase_max_data(&mut self, offset: u64) -> bool {
+    pub(super) fn increase_max_data(&mut self, offset: u64) -> (r: bool)
+        requires old(self).wf(), offset < varint_bound(),
+        ensures self.wf(), self.pending == old(self).pending, self.state == old(self).state,
+            self.max_data >= old(self).max_data,
+    {
         if offset <= self.max_data || self.state != SendState::Ready {
             return false;
         }
@@ -135,15 +216,21 @@ impl Send {
         was_blocked
     }
 
-    pub(super) fn offset(&self) -> u64 {
+    pub(super) fn offset(&self) -> (r: u64)
+        ensures r == self.pending.spec_offset(),
+    {
         self.pending.offset()
     }
 
-    pub(super) fn is_pending(&self) -> bool {
+    pub(super) fn is_pending(&self) -> bool
+        requires self.wf(),
+    {
         self.pending.has_unsent_data() || self.fin_pending
     }
 
-    pub(super) fn is_writable(&self) -> bool {
+    pub(super) fn is_writable(&self) -> (r: bool)
+        ensures r == (self.state == SendState::Ready),
+    {
         matches!(self.state, SendState::Ready)
     }
 }
@@ -152,6 +239,9 @@ impl Send {
 ///
 /// The type allows to dequeue [`Bytes`] chunks from an array of chunks, up to
 /// a configured limit.
+// [port, Q2] the application's byte source (host contract, roadmap §2): opaque to the verifier (a `&mut` field), its
+// `pop_chunk` trusted for the trait's specification
+#[verifier::external_body]
 pub(crate) struct BytesArray<'a> {
     /// The wrapped slice of `Bytes`
     chunks: &'a mut [Bytes],
@@ -159,8 +249,13 @@ pub(crate) struct BytesArray<'a> {
     consumed: usize,
 }
 
+pub uninterp spec fn bytes_array_count<'a>(a: &BytesArray<'a>) -> nat;
+
 impl<'a> BytesArray<'a> {
-    pub(crate) fn from_chunks(chunks: &'a mut [Bytes]) -> Self {
+    #[verifier::external_body]
+    pub(crate) fn from_chunks(chunks: &'a mut [Bytes]) -> (r: Self)
+        ensures bytes_array_count(&r) == chunks@.len(),
+    {
         Self {
             chunks,
             consumed: 0,
@@ -169,6 +264,11 @@ impl<'a> BytesArray<'a> {
 }
 
 impl BytesSource for BytesArray<'_> {
+    open spec fn count(&self) -> nat {
+        bytes_array_count(self)
+    }
+
+    #[verifier::external_body]
     fn pop_chunk(&mut self, limit: usize) -> (Bytes, usize) {
         // The loop exists to skip empty chunks while still marking them as
         // consumed
@@ -202,18 +302,30 @@ impl BytesSource for BytesArray<'_> {
 /// The type allows to dequeue a single [`Bytes`] chunk, which will be lazily
 /// created from a reference. This allows to defer the allocation until it is
 /// known how much data needs to be copied.
+// [port, Q2] as `BytesArray`
+#[verifier::external_body]
 pub(crate) struct ByteSlice<'a> {
     /// The wrapped byte slice
     data: &'a [u8],
 }
 
+pub uninterp spec fn byte_slice_count<'a>(a: &ByteSlice<'a>) -> nat;
+
 impl<'a> ByteSlice<'a> {
-    pub(crate) fn from_slice(data: &'a [u8]) -> Self {
+    #[verifier::external_body]
+    pub(crate) fn from_slice(data: &'a [u8]) -> (r: Self)
+        ensures byte_slice_count(&r) <= 1,
+    {
         Self { data }
     }
 }
 
 impl BytesSource for ByteSlice<'_> {
+    open spec fn count(&self) -> nat {
+        byte_slice_count(self)
+    }
+
+    #[verifier::external_body]
     fn pop_chunk(&mut self, limit: usize) -> (Bytes, usize) {
         let limit = limit.min(self.data.len());
         if limit == 0 {
@@ -245,8 +357,20 @@ pub(super) trait BytesSource {
     ///   had been consumed. This can be less than 1, if a chunk inside the
     ///   source had been truncated in order to adhere to the limit. It can also
     ///   be more than 1, if zero-length chunks had been skipped.
-    fn pop_chunk(&mut self, limit: usize) -> (Bytes, usize);
+    fn pop_chunk(&mut self, limit: usize) -> (r: (Bytes, usize))
+        ensures
+            // [port, Q2] what the source hands over fits the limit, and it counts down its chunks
+            r.0@.len() <= limit,
+            r.1 <= old(self).count(),
+            self.count() == old(self).count() - r.1;
+
+    /// [port, Q2] the chunks the source still holds
+    spec fn count(&self) -> nat;
 }
+
+/// [port, Q2] the derived `Default` of `Written`: both counts zero
+pub assume_specification[ <Written as Default>::default ]() -> (r: Written)
+    ensures r.bytes == 0, r.chunks == 0;
 
 /// Indicates how many bytes and chunks had been transferred in a write operation
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
@@ -280,7 +404,7 @@ pub enum WriteError {
     ClosedStream,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
 pub(super) enum SendState {
     /// Sending new data
     Ready,
@@ -304,3 +428,4 @@ pub enum FinishError {
     ClosedStream,
 }
 
+} // verus!
