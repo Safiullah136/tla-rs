@@ -329,10 +329,12 @@ pub proof fn lemma_push_mark<T, S>(c: LConsts<T, S>, v0: LView<T>, log: Seq<Entr
         fully_closed(log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
         replay(v0, log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == replay(v0, log),
         sends_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == sends_of(log),
+        recv_msgs_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))) == recv_msgs_of(log), // [IOMatch-in]
         log.is_prefix_of(log.push(CEntry::<TimelyP<T, S>>::Mark(m))),
 {
     lemma_push_mark_from::<TimelyP<T, S>>(v0, log, m, c);
     lemma_sends_of_push(log, CEntry::<TimelyP<T, S>>::Mark(m));
+    lemma_recv_msgs_of_push(log, CEntry::<TimelyP<T, S>>::Mark(m));
     lemma_routed_push_non_close::<TimelyP<T, S>>(log, CEntry::<TimelyP<T, S>>::Mark(m));
     assert(log =~= log.push(CEntry::<TimelyP<T, S>>::Mark(m)).subrange(0, log.len() as int));
 }
@@ -347,9 +349,11 @@ pub open spec fn marks_after<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>) -
 pub proof fn lemma_marks_keep<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>)
     requires log_inv(c, v0, l0), fully_closed(l0), marks_after(l0, l1),
     ensures log_inv(c, v0, l1), fully_closed(l1), replay(v0, l1) == replay(v0, l0), sends_of(l1) == sends_of(l0),
+        recv_msgs_of(l1) == recv_msgs_of(l0), // [IOMatch-in]
     decreases l1.len() - l0.len(),
 {
     lemma_sends_of_marks(l0, l1);
+    lemma_recv_msgs_of_marks(l0, l1);
     if l1.len() > l0.len() {
         let l1p = l1.drop_last();
         assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
@@ -528,9 +532,11 @@ pub proof fn lemma_env_marks_keep<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<
         log_inv(c, v0, l0) ==> log_inv(c, v0, l1) && replay(v0, l1) == replay(v0, l0),
         forall|i: int| #[trigger] told_at(l1, i) == told_at(l0, i),
         sends_of(l1) == sends_of(l0),
+        recv_msgs_of(l1) == recv_msgs_of(l0), // [IOMatch-in]
 {
     assert(marks_after(l0, l1));
     lemma_sends_of_marks(l0, l1);
+    lemma_recv_msgs_of_marks(l0, l1);
     lemma_marks_keep_closed(l0, l1);
     lemma_env_ok_marks(l0, l1);
     if log_inv(c, v0, l0) { lemma_marks_keep(c, v0, l0, l1); }
@@ -559,6 +565,8 @@ pub proof fn lemma_marks_only_log<T, S>(c: LConsts<T, S>, v0: LView<T>, l0: Seq<
         env_marks_after(Seq::<Entry<T, S>>::empty(), l1),
         log_inv(c, v0, l1), fully_closed(l1), env_ok(l1), replay(v0, l1) == v0,
         sends_of(l0) == Seq::<ZMset<(int, T)>>::empty(), sends_of(l1) == Seq::<ZMset<(int, T)>>::empty(),
+        recv_msgs_of(l0) == Seq::<(int, int, ZMset<(int, T)>)>::empty(), // [IOMatch-in]
+        recv_msgs_of(l1) == Seq::<(int, int, ZMset<(int, T)>)>::empty(),
 {
     let empty = Seq::<Entry<T, S>>::empty();
     lemma_env_marks_trans(empty, l0, l1);
@@ -613,6 +621,73 @@ pub proof fn lemma_sends_of_marks<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S
 {
     assert forall|i: int| 0 <= i < l0.len() implies l1[i] == #[trigger] l0[i] by { assert(l0[i] == l1.subrange(0, l0.len() as int)[i]); }
     crate::protocol::ghost_log_bind::lemma_sends_of_marks::<TimelyP<T, S>>(l0, l1);
+}
+
+// -------------------------------------------------------------------------------------------
+// [IOMatch-in] The receives projection: what a certified log says the worker took from its transport
+// -------------------------------------------------------------------------------------------
+
+/// The messages the log's `RecvUpd` segments consumed, in order: the sender, the FIFO position and the
+/// batch (the input binding reads the transport's record against it: `Subgraph::logs_core`).
+pub open spec fn recv_msgs_of<T, S>(log: Seq<Entry<T, S>>) -> Seq<(int, int, ZMset<(int, T)>)>
+    decreases log.len(),
+{
+    if log.len() == 0 { Seq::<(int, int, ZMset<(int, T)>)>::empty() } else {
+        match log.last() {
+            CEntry::<TimelyP<T, S>>::Close(LAction::RecvUpd { from, seq, msg }) => recv_msgs_of(log.drop_last()).push((from, seq, msg)),
+            _ => recv_msgs_of(log.drop_last()),
+        }
+    }
+}
+
+/// One record appended: a `RecvUpd`'s close adds its message, anything else adds nothing.
+pub broadcast proof fn lemma_recv_msgs_of_push<T, S>(log: Seq<Entry<T, S>>, e: Entry<T, S>)
+    ensures #[trigger] recv_msgs_of(log.push(e)) == match e {
+        CEntry::<TimelyP<T, S>>::Close(LAction::RecvUpd { from, seq, msg }) => recv_msgs_of(log).push((from, seq, msg)),
+        _ => recv_msgs_of(log),
+    },
+{
+    assert(log.push(e).drop_last() =~= log);
+}
+
+/// An action's segment adds a `RecvUpd`'s message and nothing else.
+pub broadcast proof fn lemma_recv_msgs_of_action_seg<T, S>(log: Seq<Entry<T, S>>, me: int, a: LAction<T>, v1: LView<T>)
+    ensures #[trigger] recv_msgs_of(action_seg(log, me, a, v1)) == match a {
+        LAction::RecvUpd { from, seq, msg } => recv_msgs_of(log).push((from, seq, msg)),
+        _ => recv_msgs_of(log),
+    },
+{
+    let l1 = log.push(opener_of(a));
+    lemma_recv_msgs_of_push(log, opener_of(a));
+    let l2 = l1.push(CEntry::<TimelyP<T, S>>::Set(LField::Temp(v1.temp), ()));
+    lemma_recv_msgs_of_push(l1, CEntry::<TimelyP<T, S>>::Set(LField::Temp(v1.temp), ()));
+    let l3 = l2.push(CEntry::<TimelyP<T, S>>::Set(LField::Prop(v1.prop), ()));
+    lemma_recv_msgs_of_push(l2, CEntry::<TimelyP<T, S>>::Set(LField::Prop(v1.prop), ()));
+    let l4 = match a { LAction::SendUpd { msg } => l3.push(CEntry::<TimelyP<T, S>>::Send(me, msg)), _ => l3 };
+    if let LAction::SendUpd { msg } = a { lemma_recv_msgs_of_push(l3, CEntry::<TimelyP<T, S>>::Send(me, msg)); }
+    lemma_recv_msgs_of_push(l4, CEntry::<TimelyP<T, S>>::Close(a));
+}
+
+/// Marks add nothing.
+pub proof fn lemma_recv_msgs_of_marks<T, S>(l0: Seq<Entry<T, S>>, l1: Seq<Entry<T, S>>)
+    requires marks_after(l0, l1),
+    ensures recv_msgs_of(l1) == recv_msgs_of(l0),
+    decreases l1.len() - l0.len(),
+{
+    if l1.len() > l0.len() {
+        let l1p = l1.drop_last();
+        assert(l0.is_prefix_of(l1p)) by { assert(l0 =~= l1p.subrange(0, l0.len() as int)); }
+        assert(marks_after(l0, l1p)) by {
+            assert forall|k: int| l0.len() <= k < l1p.len() implies (#[trigger] l1p[k]) is Mark by { assert(l1p[k] == l1[k]); }
+        }
+        lemma_recv_msgs_of_marks(l0, l1p);
+        assert(l1 =~= l1p.push(l1.last()));
+        assert(l1.last() is Mark);
+        lemma_recv_msgs_of_push(l1p, l1.last());
+    } else {
+        assert(l0.is_prefix_of(l1));
+        assert(l1 =~= l0);
+    }
 }
 
 } // verus!

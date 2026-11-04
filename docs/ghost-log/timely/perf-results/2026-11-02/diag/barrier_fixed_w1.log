@@ -1,0 +1,11 @@
+==1460031== Callgrind, a call-graph generating cache profiler
+==1460031== Copyright (C) 2002-2017, and GNU GPL'd, by Josef Weidendorfer et al.
+==1460031== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==1460031== Command: /tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/tperf/fork-o1/target/release/examples/barrier 20000 -w 1
+==1460031== 
+==1460031== For interactive control, run 'callgrind_control -h'.
+==1460031== 
+==1460031== Events    : Ir
+==1460031== Collected : 243231327
+==1460031== 
+==1460031== I   refs:      243,231,327

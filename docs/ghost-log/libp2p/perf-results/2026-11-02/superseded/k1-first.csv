@@ -1,0 +1,391 @@
+build,rep,conf,env,fields,load1,started
+upstream,0,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.880,0.0",0.75,2026-11-02T22:24:42
+upstream-kad10,0,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.975,0.0",0.75,2026-11-02T22:24:42
+fork,0,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,3.104,0.0",0.75,2026-11-02T22:24:42
+upstream,0,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.801,10.0",0.75,2026-11-02T22:24:42
+upstream-kad10,0,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.932,10.0",0.75,2026-11-02T22:24:42
+fork,0,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,11.143,10.0",0.75,2026-11-02T22:24:42
+upstream,0,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,50.787,50.0",0.75,2026-11-02T22:24:42
+upstream-kad10,0,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,51.045,50.0",0.75,2026-11-02T22:24:42
+fork,0,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,51.119,50.0",0.75,2026-11-02T22:24:42
+upstream,0,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,32.892,20.0",0.75,2026-11-02T22:24:42
+upstream-kad10,0,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,32.884,30.0",0.75,2026-11-02T22:24:42
+fork,0,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.141,20.0",0.75,2026-11-02T22:24:42
+upstream,0,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,50.105,40.0",0.75,2026-11-02T22:24:42
+upstream-kad10,0,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,49.364,50.0",0.75,2026-11-02T22:24:42
+fork,0,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,48.621,40.0",0.75,2026-11-02T22:24:42
+upstream,0,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,223.817,210.0",0.75,2026-11-02T22:24:42
+upstream-kad10,0,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,221.692,200.0",0.75,2026-11-02T22:24:43
+fork,0,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,228.315,200.0",0.75,2026-11-02T22:24:43
+upstream,0,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,685.345,630.0",0.75,2026-11-02T22:24:43
+upstream-kad10,0,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,686.513,630.0",0.75,2026-11-02T22:24:44
+fork,0,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,897.421,820.0",0.75,2026-11-02T22:24:44
+upstream,0,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,38.948,30.0",0.77,2026-11-02T22:24:45
+upstream-kad10,0,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,40.703,30.0",0.77,2026-11-02T22:24:45
+fork,0,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,37.410,30.0",0.77,2026-11-02T22:24:45
+upstream,0,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,57.706,50.0",0.77,2026-11-02T22:24:46
+upstream-kad10,0,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,57.071,50.0",0.77,2026-11-02T22:24:46
+fork,0,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,55.022,50.0",0.77,2026-11-02T22:24:46
+upstream,0,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,252.813,230.0",0.77,2026-11-02T22:24:46
+upstream-kad10,0,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,254.535,230.0",0.77,2026-11-02T22:24:46
+fork,0,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,256.680,230.0",0.77,2026-11-02T22:24:46
+upstream,0,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,715.061,650.0",0.77,2026-11-02T22:24:47
+upstream-kad10,0,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,669.653,660.0",0.77,2026-11-02T22:24:47
+fork,0,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,848.531,850.0",0.77,2026-11-02T22:24:48
+upstream,0,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.941,10.0",0.77,2026-11-02T22:24:49
+upstream-kad10,0,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.484,0.0",0.77,2026-11-02T22:24:49
+fork,0,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.537,0.0",0.77,2026-11-02T22:24:49
+upstream,0,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,95.725,100.0",0.77,2026-11-02T22:24:49
+upstream-kad10,0,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,95.682,100.0",0.77,2026-11-02T22:24:49
+fork,0,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,91.798,90.0",0.77,2026-11-02T22:24:49
+upstream-kad10,1,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.787,0.0",0.77,2026-11-02T22:24:49
+fork,1,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.834,0.0",0.77,2026-11-02T22:24:49
+upstream,1,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.774,0.0",0.77,2026-11-02T22:24:49
+upstream-kad10,1,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.168,10.0",0.77,2026-11-02T22:24:49
+fork,1,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.104,10.0",0.77,2026-11-02T22:24:49
+upstream,1,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.010,10.0",0.77,2026-11-02T22:24:49
+upstream-kad10,1,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.381,50.0",0.77,2026-11-02T22:24:49
+fork,1,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.492,50.0",0.77,2026-11-02T22:24:49
+upstream,1,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.113,60.0",0.77,2026-11-02T22:24:49
+upstream-kad10,1,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.195,20.0",0.77,2026-11-02T22:24:49
+fork,1,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,27.845,20.0",0.77,2026-11-02T22:24:49
+upstream,1,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,31.129,20.0",0.77,2026-11-02T22:24:49
+upstream-kad10,1,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,47.158,50.0",0.77,2026-11-02T22:24:50
+fork,1,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,44.461,40.0",0.77,2026-11-02T22:24:50
+upstream,1,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.329,40.0",0.79,2026-11-02T22:24:50
+upstream-kad10,1,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,206.972,200.0",0.79,2026-11-02T22:24:50
+fork,1,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,213.803,210.0",0.79,2026-11-02T22:24:50
+upstream,1,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,212.288,210.0",0.79,2026-11-02T22:24:50
+upstream-kad10,1,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,623.522,620.0",0.79,2026-11-02T22:24:50
+fork,1,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,826.716,830.0",0.79,2026-11-02T22:24:51
+upstream,1,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,635.054,640.0",0.79,2026-11-02T22:24:52
+upstream-kad10,1,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.328,30.0",0.79,2026-11-02T22:24:52
+fork,1,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,34.519,40.0",0.79,2026-11-02T22:24:53
+upstream,1,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.382,30.0",0.79,2026-11-02T22:24:53
+upstream-kad10,1,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,53.479,50.0",0.79,2026-11-02T22:24:53
+fork,1,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.227,50.0",0.79,2026-11-02T22:24:53
+upstream,1,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.121,40.0",0.79,2026-11-02T22:24:53
+upstream-kad10,1,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,232.363,230.0",0.79,2026-11-02T22:24:53
+fork,1,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,240.163,240.0",0.79,2026-11-02T22:24:53
+upstream,1,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,234.193,230.0",0.79,2026-11-02T22:24:53
+upstream-kad10,1,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,663.955,660.0",0.79,2026-11-02T22:24:54
+fork,1,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,842.591,840.0",0.79,2026-11-02T22:24:54
+upstream,1,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,666.080,670.0",0.81,2026-11-02T22:24:55
+upstream-kad10,1,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.564,0.0",0.81,2026-11-02T22:24:56
+fork,1,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.828,0.0",0.81,2026-11-02T22:24:56
+upstream,1,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.744,0.0",0.81,2026-11-02T22:24:56
+upstream-kad10,1,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,95.820,90.0",0.81,2026-11-02T22:24:56
+fork,1,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,90.357,90.0",0.81,2026-11-02T22:24:56
+upstream,1,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,93.410,100.0",0.81,2026-11-02T22:24:56
+fork,2,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.826,0.0",0.81,2026-11-02T22:24:56
+upstream,2,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.763,0.0",0.81,2026-11-02T22:24:56
+upstream-kad10,2,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.801,0.0",0.81,2026-11-02T22:24:56
+fork,2,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.994,10.0",0.81,2026-11-02T22:24:56
+upstream,2,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.093,10.0",0.81,2026-11-02T22:24:56
+upstream-kad10,2,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.203,10.0",0.81,2026-11-02T22:24:56
+fork,2,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.910,50.0",0.81,2026-11-02T22:24:56
+upstream,2,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.752,50.0",0.81,2026-11-02T22:24:56
+upstream-kad10,2,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.100,50.0",0.81,2026-11-02T22:24:56
+fork,2,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,27.384,20.0",0.81,2026-11-02T22:24:56
+upstream,2,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,31.191,20.0",0.81,2026-11-02T22:24:56
+upstream-kad10,2,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.191,20.0",0.81,2026-11-02T22:24:56
+fork,2,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,46.392,40.0",0.81,2026-11-02T22:24:56
+upstream,2,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.876,40.0",0.81,2026-11-02T22:24:57
+upstream-kad10,2,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.167,40.0",0.81,2026-11-02T22:24:57
+fork,2,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,213.385,220.0",0.81,2026-11-02T22:24:57
+upstream,2,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,207.789,200.0",0.81,2026-11-02T22:24:57
+upstream-kad10,2,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,209.806,210.0",0.81,2026-11-02T22:24:57
+fork,2,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,824.417,820.0",0.81,2026-11-02T22:24:57
+upstream,2,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,642.752,640.0",0.81,2026-11-02T22:24:58
+upstream-kad10,2,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,642.627,640.0",0.81,2026-11-02T22:24:59
+fork,2,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,35.815,30.0",0.81,2026-11-02T22:24:59
+upstream,2,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,38.290,40.0",0.81,2026-11-02T22:25:00
+upstream-kad10,2,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,37.070,30.0",0.81,2026-11-02T22:25:00
+fork,2,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.473,40.0",0.81,2026-11-02T22:25:00
+upstream,2,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.245,50.0",0.82,2026-11-02T22:25:00
+upstream-kad10,2,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.679,50.0",0.82,2026-11-02T22:25:00
+fork,2,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,238.400,230.0",0.82,2026-11-02T22:25:00
+upstream,2,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,233.670,230.0",0.82,2026-11-02T22:25:00
+upstream-kad10,2,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,235.646,240.0",0.82,2026-11-02T22:25:00
+fork,2,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,846.518,850.0",0.82,2026-11-02T22:25:01
+upstream,2,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,672.394,660.0",0.82,2026-11-02T22:25:01
+upstream-kad10,2,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,661.096,660.0",0.82,2026-11-02T22:25:02
+fork,2,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.726,0.0",0.82,2026-11-02T22:25:03
+upstream,2,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.926,0.0",0.82,2026-11-02T22:25:03
+upstream-kad10,2,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.383,10.0",0.82,2026-11-02T22:25:03
+fork,2,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,93.650,100.0",0.82,2026-11-02T22:25:03
+upstream,2,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,97.061,100.0",0.82,2026-11-02T22:25:03
+upstream-kad10,2,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,94.214,100.0",0.82,2026-11-02T22:25:03
+upstream,3,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.798,0.0",0.82,2026-11-02T22:25:03
+upstream-kad10,3,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.882,0.0",0.82,2026-11-02T22:25:03
+fork,3,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.951,0.0",0.82,2026-11-02T22:25:03
+upstream,3,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.080,10.0",0.82,2026-11-02T22:25:03
+upstream-kad10,3,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.936,10.0",0.82,2026-11-02T22:25:03
+fork,3,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.134,10.0",0.82,2026-11-02T22:25:03
+upstream,3,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.007,50.0",0.82,2026-11-02T22:25:03
+upstream-kad10,3,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,50.472,50.0",0.82,2026-11-02T22:25:03
+fork,3,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.314,50.0",0.82,2026-11-02T22:25:03
+upstream,3,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.862,20.0",0.82,2026-11-02T22:25:03
+upstream-kad10,3,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.755,20.0",0.82,2026-11-02T22:25:03
+fork,3,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,27.671,20.0",0.82,2026-11-02T22:25:03
+upstream,3,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,49.405,50.0",0.82,2026-11-02T22:25:04
+upstream-kad10,3,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,46.133,50.0",0.82,2026-11-02T22:25:04
+fork,3,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,44.080,40.0",0.82,2026-11-02T22:25:04
+upstream,3,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,204.586,200.0",0.82,2026-11-02T22:25:04
+upstream-kad10,3,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,208.278,200.0",0.82,2026-11-02T22:25:04
+fork,3,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,214.128,210.0",0.82,2026-11-02T22:25:04
+upstream,3,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,632.725,630.0",0.82,2026-11-02T22:25:04
+upstream-kad10,3,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,632.827,630.0",0.84,2026-11-02T22:25:05
+fork,3,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,830.864,830.0",0.84,2026-11-02T22:25:06
+upstream,3,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.098,30.0",0.84,2026-11-02T22:25:06
+upstream-kad10,3,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,37.591,30.0",0.84,2026-11-02T22:25:07
+fork,3,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,35.643,30.0",0.84,2026-11-02T22:25:07
+upstream,3,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.614,50.0",0.84,2026-11-02T22:25:07
+upstream-kad10,3,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.487,50.0",0.84,2026-11-02T22:25:07
+fork,3,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.895,50.0",0.84,2026-11-02T22:25:07
+upstream,3,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,236.412,230.0",0.84,2026-11-02T22:25:07
+upstream-kad10,3,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,232.381,230.0",0.84,2026-11-02T22:25:07
+fork,3,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,239.227,240.0",0.84,2026-11-02T22:25:07
+upstream,3,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,661.528,660.0",0.84,2026-11-02T22:25:08
+upstream-kad10,3,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,654.976,650.0",0.84,2026-11-02T22:25:08
+fork,3,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,838.806,840.0",0.84,2026-11-02T22:25:09
+upstream,3,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.283,10.0",0.85,2026-11-02T22:25:10
+upstream-kad10,3,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.186,0.0",0.85,2026-11-02T22:25:10
+fork,3,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.768,0.0",0.85,2026-11-02T22:25:10
+upstream,3,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,97.329,90.0",0.85,2026-11-02T22:25:10
+upstream-kad10,3,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,97.753,100.0",0.85,2026-11-02T22:25:10
+fork,3,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,93.148,100.0",0.85,2026-11-02T22:25:10
+upstream-kad10,4,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.773,0.0",0.85,2026-11-02T22:25:10
+fork,4,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.879,0.0",0.85,2026-11-02T22:25:10
+upstream,4,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.758,0.0",0.85,2026-11-02T22:25:10
+upstream-kad10,4,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.235,10.0",0.85,2026-11-02T22:25:10
+fork,4,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.079,10.0",0.85,2026-11-02T22:25:10
+upstream,4,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.992,10.0",0.85,2026-11-02T22:25:10
+upstream-kad10,4,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.249,50.0",0.85,2026-11-02T22:25:10
+fork,4,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.313,50.0",0.85,2026-11-02T22:25:10
+upstream,4,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.805,50.0",0.85,2026-11-02T22:25:10
+upstream-kad10,4,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.800,20.0",0.85,2026-11-02T22:25:10
+fork,4,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,28.129,20.0",0.85,2026-11-02T22:25:10
+upstream,4,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.997,20.0",0.85,2026-11-02T22:25:10
+upstream-kad10,4,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,47.306,50.0",0.85,2026-11-02T22:25:10
+fork,4,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.212,40.0",0.85,2026-11-02T22:25:11
+upstream,4,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,46.299,40.0",0.85,2026-11-02T22:25:11
+upstream-kad10,4,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,209.693,200.0",0.85,2026-11-02T22:25:11
+fork,4,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,208.070,200.0",0.85,2026-11-02T22:25:11
+upstream,4,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,208.798,210.0",0.85,2026-11-02T22:25:11
+upstream-kad10,4,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,638.690,630.0",0.85,2026-11-02T22:25:11
+fork,4,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,846.173,850.0",0.85,2026-11-02T22:25:12
+upstream,4,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,640.896,630.0",0.85,2026-11-02T22:25:13
+upstream-kad10,4,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,35.485,30.0",0.85,2026-11-02T22:25:13
+fork,4,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,35.298,30.0",0.85,2026-11-02T22:25:14
+upstream,4,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,38.112,30.0",0.85,2026-11-02T22:25:14
+upstream-kad10,4,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,53.376,50.0",0.85,2026-11-02T22:25:14
+fork,4,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.146,50.0",0.85,2026-11-02T22:25:14
+upstream,4,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,53.646,50.0",0.85,2026-11-02T22:25:14
+upstream-kad10,4,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,233.470,230.0",0.85,2026-11-02T22:25:14
+fork,4,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,235.374,230.0",0.85,2026-11-02T22:25:14
+upstream,4,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,233.335,240.0",0.85,2026-11-02T22:25:14
+upstream-kad10,4,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,659.908,660.0",0.85,2026-11-02T22:25:15
+fork,4,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,844.604,840.0",0.86,2026-11-02T22:25:15
+upstream,4,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,664.173,660.0",0.86,2026-11-02T22:25:16
+upstream-kad10,4,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.402,0.0",0.86,2026-11-02T22:25:17
+fork,4,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.806,0.0",0.86,2026-11-02T22:25:17
+upstream,4,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.974,0.0",0.86,2026-11-02T22:25:17
+upstream-kad10,4,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,98.529,90.0",0.86,2026-11-02T22:25:17
+fork,4,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,93.872,100.0",0.86,2026-11-02T22:25:17
+upstream,4,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,96.516,100.0",0.86,2026-11-02T22:25:17
+fork,5,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.792,0.0",0.86,2026-11-02T22:25:17
+upstream,5,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.930,0.0",0.86,2026-11-02T22:25:17
+upstream-kad10,5,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.849,0.0",0.86,2026-11-02T22:25:17
+fork,5,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.398,10.0",0.86,2026-11-02T22:25:17
+upstream,5,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.861,10.0",0.86,2026-11-02T22:25:17
+upstream-kad10,5,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.068,10.0",0.86,2026-11-02T22:25:17
+fork,5,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.473,50.0",0.86,2026-11-02T22:25:17
+upstream,5,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.821,50.0",0.86,2026-11-02T22:25:17
+upstream-kad10,5,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,49.094,50.0",0.86,2026-11-02T22:25:17
+fork,5,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,28.645,20.0",0.86,2026-11-02T22:25:17
+upstream,5,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.334,20.0",0.86,2026-11-02T22:25:17
+upstream-kad10,5,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.112,30.0",0.86,2026-11-02T22:25:17
+fork,5,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,44.752,30.0",0.86,2026-11-02T22:25:17
+upstream,5,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,46.868,50.0",0.86,2026-11-02T22:25:18
+upstream-kad10,5,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.817,40.0",0.86,2026-11-02T22:25:18
+fork,5,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,211.058,200.0",0.86,2026-11-02T22:25:18
+upstream,5,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,212.764,210.0",0.86,2026-11-02T22:25:18
+upstream-kad10,5,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,209.604,210.0",0.86,2026-11-02T22:25:18
+fork,5,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,830.130,830.0",0.86,2026-11-02T22:25:18
+upstream,5,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,653.889,650.0",0.86,2026-11-02T22:25:19
+upstream-kad10,5,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,638.357,630.0",0.87,2026-11-02T22:25:20
+fork,5,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,33.756,30.0",0.87,2026-11-02T22:25:20
+upstream,5,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,37.241,30.0",0.87,2026-11-02T22:25:21
+upstream-kad10,5,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.716,30.0",0.87,2026-11-02T22:25:21
+fork,5,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,50.905,40.0",0.87,2026-11-02T22:25:21
+upstream,5,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.912,50.0",0.87,2026-11-02T22:25:21
+upstream-kad10,5,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,53.180,50.0",0.87,2026-11-02T22:25:21
+fork,5,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,239.809,240.0",0.87,2026-11-02T22:25:21
+upstream,5,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,240.551,240.0",0.87,2026-11-02T22:25:21
+upstream-kad10,5,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,230.563,220.0",0.87,2026-11-02T22:25:21
+fork,5,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,863.493,860.0",0.87,2026-11-02T22:25:22
+upstream,5,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,670.075,660.0",0.87,2026-11-02T22:25:22
+upstream-kad10,5,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,665.963,670.0",0.87,2026-11-02T22:25:23
+fork,5,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.964,10.0",0.87,2026-11-02T22:25:24
+upstream,5,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.108,0.0",0.87,2026-11-02T22:25:24
+upstream-kad10,5,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.224,0.0",0.87,2026-11-02T22:25:24
+fork,5,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,93.833,90.0",0.87,2026-11-02T22:25:24
+upstream,5,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,95.313,100.0",0.87,2026-11-02T22:25:24
+upstream-kad10,5,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,94.299,100.0",0.87,2026-11-02T22:25:24
+upstream,6,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.747,0.0",0.87,2026-11-02T22:25:24
+upstream-kad10,6,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.855,0.0",0.87,2026-11-02T22:25:24
+fork,6,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.823,0.0",0.87,2026-11-02T22:25:24
+upstream,6,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.974,10.0",0.87,2026-11-02T22:25:24
+upstream-kad10,6,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.993,10.0",0.87,2026-11-02T22:25:24
+fork,6,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.095,10.0",0.87,2026-11-02T22:25:24
+upstream,6,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,52.771,60.0",0.87,2026-11-02T22:25:24
+upstream-kad10,6,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.877,50.0",0.87,2026-11-02T22:25:24
+fork,6,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.024,50.0",0.87,2026-11-02T22:25:24
+upstream,6,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.635,20.0",0.87,2026-11-02T22:25:24
+upstream-kad10,6,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.819,20.0",0.87,2026-11-02T22:25:24
+fork,6,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,28.757,20.0",0.87,2026-11-02T22:25:25
+upstream,6,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.846,50.0",0.87,2026-11-02T22:25:25
+upstream-kad10,6,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,46.128,40.0",0.87,2026-11-02T22:25:25
+fork,6,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.668,40.0",0.88,2026-11-02T22:25:25
+upstream,6,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,208.195,210.0",0.88,2026-11-02T22:25:25
+upstream-kad10,6,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,210.708,210.0",0.88,2026-11-02T22:25:25
+fork,6,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,210.452,200.0",0.88,2026-11-02T22:25:25
+upstream,6,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,639.488,630.0",0.88,2026-11-02T22:25:25
+upstream-kad10,6,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,629.763,630.0",0.88,2026-11-02T22:25:26
+fork,6,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,824.763,820.0",0.88,2026-11-02T22:25:27
+upstream,6,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.656,30.0",0.88,2026-11-02T22:25:28
+upstream-kad10,6,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.203,30.0",0.88,2026-11-02T22:25:28
+fork,6,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,35.932,30.0",0.88,2026-11-02T22:25:28
+upstream,6,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.142,40.0",0.88,2026-11-02T22:25:28
+upstream-kad10,6,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.544,50.0",0.88,2026-11-02T22:25:28
+fork,6,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.847,50.0",0.88,2026-11-02T22:25:28
+upstream,6,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,232.502,230.0",0.88,2026-11-02T22:25:28
+upstream-kad10,6,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,239.303,240.0",0.88,2026-11-02T22:25:28
+fork,6,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,232.876,230.0",0.88,2026-11-02T22:25:28
+upstream,6,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,660.428,660.0",0.88,2026-11-02T22:25:29
+upstream-kad10,6,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,668.293,660.0",0.88,2026-11-02T22:25:29
+fork,6,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,849.326,840.0",0.89,2026-11-02T22:25:30
+upstream,6,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.463,10.0",0.89,2026-11-02T22:25:31
+upstream-kad10,6,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.189,10.0",0.89,2026-11-02T22:25:31
+fork,6,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.825,0.0",0.89,2026-11-02T22:25:31
+upstream,6,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,97.275,100.0",0.89,2026-11-02T22:25:31
+upstream-kad10,6,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,93.521,100.0",0.89,2026-11-02T22:25:31
+fork,6,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,92.867,90.0",0.89,2026-11-02T22:25:31
+upstream-kad10,7,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.842,0.0",0.89,2026-11-02T22:25:31
+fork,7,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.815,0.0",0.89,2026-11-02T22:25:31
+upstream,7,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.814,0.0",0.89,2026-11-02T22:25:31
+upstream-kad10,7,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.034,10.0",0.89,2026-11-02T22:25:31
+fork,7,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.121,10.0",0.89,2026-11-02T22:25:31
+upstream,7,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.080,10.0",0.89,2026-11-02T22:25:31
+upstream-kad10,7,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.168,50.0",0.89,2026-11-02T22:25:31
+fork,7,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.636,50.0",0.89,2026-11-02T22:25:31
+upstream,7,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.623,50.0",0.89,2026-11-02T22:25:31
+upstream-kad10,7,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.439,20.0",0.89,2026-11-02T22:25:31
+fork,7,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,27.790,20.0",0.89,2026-11-02T22:25:31
+upstream,7,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.721,20.0",0.89,2026-11-02T22:25:31
+upstream-kad10,7,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.992,40.0",0.89,2026-11-02T22:25:32
+fork,7,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,44.864,50.0",0.89,2026-11-02T22:25:32
+upstream,7,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.654,40.0",0.89,2026-11-02T22:25:32
+upstream-kad10,7,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,207.541,200.0",0.89,2026-11-02T22:25:32
+fork,7,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,209.340,210.0",0.89,2026-11-02T22:25:32
+upstream,7,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,212.006,200.0",0.89,2026-11-02T22:25:32
+upstream-kad10,7,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,641.723,630.0",0.89,2026-11-02T22:25:32
+fork,7,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,833.503,830.0",0.89,2026-11-02T22:25:33
+upstream,7,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,638.738,630.0",0.89,2026-11-02T22:25:34
+upstream-kad10,7,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.772,30.0",0.89,2026-11-02T22:25:35
+fork,7,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,34.816,30.0",0.89,2026-11-02T22:25:35
+upstream,7,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,35.737,30.0",0.89,2026-11-02T22:25:35
+upstream-kad10,7,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,53.371,50.0",0.89,2026-11-02T22:25:35
+fork,7,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,50.529,50.0",0.90,2026-11-02T22:25:35
+upstream,7,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.621,50.0",0.90,2026-11-02T22:25:35
+upstream-kad10,7,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,237.471,230.0",0.90,2026-11-02T22:25:35
+fork,7,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,240.537,240.0",0.90,2026-11-02T22:25:35
+upstream,7,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,236.986,240.0",0.90,2026-11-02T22:25:35
+upstream-kad10,7,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,661.688,660.0",0.90,2026-11-02T22:25:36
+fork,7,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,851.788,850.0",0.90,2026-11-02T22:25:36
+upstream,7,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,694.827,690.0",0.90,2026-11-02T22:25:37
+upstream-kad10,7,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.094,0.0",0.90,2026-11-02T22:25:38
+fork,7,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.023,10.0",0.90,2026-11-02T22:25:38
+upstream,7,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.581,0.0",0.90,2026-11-02T22:25:38
+upstream-kad10,7,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,98.266,100.0",0.90,2026-11-02T22:25:38
+fork,7,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,93.344,100.0",0.90,2026-11-02T22:25:38
+upstream,7,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,94.323,90.0",0.90,2026-11-02T22:25:38
+fork,8,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.807,0.0",0.90,2026-11-02T22:25:38
+upstream,8,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.796,0.0",0.90,2026-11-02T22:25:38
+upstream-kad10,8,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.763,0.0",0.90,2026-11-02T22:25:38
+fork,8,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.122,10.0",0.90,2026-11-02T22:25:38
+upstream,8,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.989,10.0",0.90,2026-11-02T22:25:38
+upstream-kad10,8,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.057,10.0",0.90,2026-11-02T22:25:38
+fork,8,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.937,50.0",0.90,2026-11-02T22:25:38
+upstream,8,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.703,50.0",0.90,2026-11-02T22:25:38
+upstream-kad10,8,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.868,50.0",0.90,2026-11-02T22:25:38
+fork,8,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,27.556,30.0",0.90,2026-11-02T22:25:38
+upstream,8,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,30.740,30.0",0.90,2026-11-02T22:25:38
+upstream-kad10,8,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.873,30.0",0.90,2026-11-02T22:25:39
+fork,8,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.264,50.0",0.90,2026-11-02T22:25:39
+upstream,8,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.735,40.0",0.90,2026-11-02T22:25:39
+upstream-kad10,8,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,46.086,40.0",0.90,2026-11-02T22:25:39
+fork,8,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,214.032,210.0",0.90,2026-11-02T22:25:39
+upstream,8,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,212.068,210.0",0.90,2026-11-02T22:25:39
+upstream-kad10,8,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,213.308,200.0",0.90,2026-11-02T22:25:39
+fork,8,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,829.060,830.0",0.90,2026-11-02T22:25:39
+upstream,8,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,637.538,630.0",0.91,2026-11-02T22:25:40
+upstream-kad10,8,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,638.028,630.0",0.91,2026-11-02T22:25:41
+fork,8,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,35.104,30.0",0.91,2026-11-02T22:25:42
+upstream,8,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.217,40.0",0.91,2026-11-02T22:25:42
+upstream-kad10,8,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.870,30.0",0.91,2026-11-02T22:25:42
+fork,8,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.557,50.0",0.91,2026-11-02T22:25:42
+upstream,8,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.561,50.0",0.91,2026-11-02T22:25:42
+upstream-kad10,8,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.193,50.0",0.91,2026-11-02T22:25:42
+fork,8,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,239.174,230.0",0.91,2026-11-02T22:25:42
+upstream,8,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,232.474,230.0",0.91,2026-11-02T22:25:42
+upstream-kad10,8,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,231.581,230.0",0.91,2026-11-02T22:25:42
+fork,8,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,850.212,850.0",0.91,2026-11-02T22:25:43
+upstream,8,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,667.314,660.0",0.91,2026-11-02T22:25:43
+upstream-kad10,8,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,656.760,660.0",0.91,2026-11-02T22:25:44
+fork,8,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.748,10.0",0.92,2026-11-02T22:25:45
+upstream,8,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.488,0.0",0.92,2026-11-02T22:25:45
+upstream-kad10,8,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.157,0.0",0.92,2026-11-02T22:25:45
+fork,8,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,94.559,90.0",0.92,2026-11-02T22:25:45
+upstream,8,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,98.320,100.0",0.92,2026-11-02T22:25:45
+upstream-kad10,8,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,97.824,90.0",0.92,2026-11-02T22:25:45
+upstream,9,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.742,0.0",0.92,2026-11-02T22:25:45
+upstream-kad10,9,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.880,0.0",0.92,2026-11-02T22:25:45
+fork,9,0,MODE=micro WORKLOAD=add_addresses N=5000,"micro,add_addresses,5000,0,0,2.945,0.0",0.92,2026-11-02T22:25:45
+upstream,9,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.179,10.0",0.92,2026-11-02T22:25:45
+upstream-kad10,9,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,9.920,10.0",0.92,2026-11-02T22:25:45
+fork,9,1,MODE=micro WORKLOAD=add_addresses N=20000,"micro,add_addresses,20000,0,0,10.111,10.0",0.92,2026-11-02T22:25:45
+upstream,9,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,46.794,50.0",0.92,2026-11-02T22:25:45
+upstream-kad10,9,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.375,50.0",0.92,2026-11-02T22:25:45
+fork,9,2,MODE=micro WORKLOAD=add_addresses N=100000,"micro,add_addresses,100000,0,0,47.524,50.0",0.92,2026-11-02T22:25:45
+upstream,9,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.329,20.0",0.92,2026-11-02T22:25:45
+upstream-kad10,9,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,29.905,20.0",0.92,2026-11-02T22:25:46
+fork,9,3,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=0,"micro,queries,100,500,0,28.934,20.0",0.92,2026-11-02T22:25:46
+upstream,9,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.815,40.0",0.92,2026-11-02T22:25:46
+upstream-kad10,9,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,45.329,40.0",0.92,2026-11-02T22:25:46
+fork,9,4,MODE=micro WORKLOAD=queries N=100 Q=500 DISJOINT=1,"micro,queries,100,500,1,44.728,40.0",0.92,2026-11-02T22:25:46
+upstream,9,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,208.746,210.0",0.92,2026-11-02T22:25:46
+upstream-kad10,9,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,208.717,200.0",0.92,2026-11-02T22:25:46
+fork,9,5,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=0,"micro,queries,100,2000,0,213.677,210.0",0.92,2026-11-02T22:25:46
+upstream,9,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,637.785,630.0",0.92,2026-11-02T22:25:46
+upstream-kad10,9,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,634.411,630.0",0.92,2026-11-02T22:25:47
+fork,9,6,MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1,"micro,queries,100,2000,1,824.397,820.0",0.92,2026-11-02T22:25:48
+upstream,9,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.492,30.0",0.92,2026-11-02T22:25:49
+upstream-kad10,9,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,36.413,30.0",0.92,2026-11-02T22:25:49
+fork,9,7,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=0,"micro,queries,1000,500,0,34.270,30.0",0.92,2026-11-02T22:25:49
+upstream,9,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,51.910,40.0",0.92,2026-11-02T22:25:49
+upstream-kad10,9,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.601,40.0",0.92,2026-11-02T22:25:49
+fork,9,8,MODE=micro WORKLOAD=queries N=1000 Q=500 DISJOINT=1,"micro,queries,1000,500,1,52.274,50.0",0.92,2026-11-02T22:25:49
+upstream,9,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,235.003,230.0",0.92,2026-11-02T22:25:49
+upstream-kad10,9,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,231.392,230.0",0.92,2026-11-02T22:25:49
+fork,9,9,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=0,"micro,queries,1000,2000,0,233.133,230.0",0.92,2026-11-02T22:25:49
+upstream,9,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,657.355,650.0",0.92,2026-11-02T22:25:50
+upstream-kad10,9,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,660.290,660.0",0.92,2026-11-02T22:25:50
+fork,9,10,MODE=micro WORKLOAD=queries N=1000 Q=2000 DISJOINT=1,"micro,queries,1000,2000,1,844.646,840.0",0.92,2026-11-02T22:25:51
+upstream,9,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.332,0.0",0.92,2026-11-02T22:25:52
+upstream-kad10,9,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,9.181,0.0",0.92,2026-11-02T22:25:52
+fork,9,11,MODE=micro WORKLOAD=store N=10000,"micro,store,10000,0,0,8.708,0.0",0.92,2026-11-02T22:25:52
+upstream,9,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,98.125,100.0",0.92,2026-11-02T22:25:52
+upstream-kad10,9,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,96.381,100.0",0.92,2026-11-02T22:25:52
+fork,9,12,MODE=micro WORKLOAD=store N=100000,"micro,store,100000,0,0,92.777,100.0",0.92,2026-11-02T22:25:52

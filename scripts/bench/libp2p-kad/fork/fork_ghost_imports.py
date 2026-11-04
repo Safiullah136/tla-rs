@@ -18,6 +18,30 @@ for p in files:
         if n: execs.add(n)
 only_ghost = ghost - execs
 
+# [perf] by path as well: a leaf `crate::<mods>::name` whose module file defines `name` only as a spec / proof item is
+# ghost, whatever other files call `name` (`pending`, `sorted`, `remove` are exec names elsewhere)
+ghost_in, exec_in = {}, {}
+for p in files:
+    s0 = open(p).read()
+    ghost_in[os.path.abspath(p)] = set(m.group(1) for m in G.finditer(s0))
+    ex = set()
+    for m in E.finditer(s0):
+        pre = s0[max(0, m.start()-12):m.start()]
+        if m.group(1) and re.search(r"(spec|proof)\s*$", pre): continue
+        n = m.group(1) or m.group(2) or m.group(3)
+        if n: ex.add(n)
+    exec_in[os.path.abspath(p)] = ex
+CRATE = os.path.abspath(dirs[0]) if dirs else None
+
+def ghost_by_path(leaf):
+    q = re.sub(r"\s+as\s+\w+$", "", leaf).strip().split("::")
+    if CRATE is None or len(q) < 3 or q[0] != "crate": return False
+    mods, name = q[1:-1], q[-1]
+    for f in (os.path.join(CRATE, *mods) + ".rs", os.path.join(CRATE, *mods, "mod.rs")):
+        if f in ghost_in:
+            return name in ghost_in[f] and name not in exec_in[f]
+    return False
+
 def split_top(s):
     out, depth, cur = [], 0, ""
     for c in s:
@@ -57,7 +81,8 @@ for p in files:
         else:
             g = [l for l in leaves if leaf_name(l) in only_ghost
                  or (l.strip().startswith("vstd::") and re.match(r"(lemma|axiom)_", leaf_name(l)))
-                 or (l.strip().startswith("crate::protocol::Kademlia") and leaf_name(l) in ghost)]
+                 or (l.strip().startswith("crate::protocol::Kademlia") and leaf_name(l) in ghost)
+                 or ghost_by_path(l)]
         if not g: continue
         k = [l for l in leaves if l not in g]
         rep = ""

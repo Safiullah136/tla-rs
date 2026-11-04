@@ -1,0 +1,120 @@
+02:25:10 openloop     1000000 5              w=16 orig rep=0 ok wall=5.008 p99=51us
+02:25:15 openloop     1000000 5              w=16 fork rep=0 ok wall=5.007 p99=55us
+02:25:20 openloop     1000000 5              w=16 fork rep=1 ok wall=5.005 p99=66us
+02:25:25 openloop     1000000 5              w=16 orig rep=1 ok wall=5.006 p99=49us
+02:25:30 openloop     1000000 5              w=16 orig rep=2 ok wall=5.005 p99=53us
+02:25:35 openloop     1000000 5              w=16 fork rep=2 ok wall=5.005 p99=82us
+02:25:40 openloop     1000000 5              w=16 fork rep=3 ok wall=5.009 p99=53us
+02:25:45 openloop     1000000 5              w=16 orig rep=3 ok wall=5.005 p99=53us
+02:25:50 openloop     1000000 5              w=16 orig rep=4 ok wall=5.006 p99=53us
+02:25:55 openloop     1000000 5              w=16 fork rep=4 ok wall=5.006 p99=55us
+02:26:00 openloop     4000000 5              w=16 orig rep=0 ok wall=5.005 p99=53us
+02:26:05 openloop     4000000 5              w=16 fork rep=0 ok wall=5.005 p99=63us
+02:26:10 openloop     4000000 5              w=16 fork rep=1 ok wall=5.005 p99=59us
+02:26:15 openloop     4000000 5              w=16 orig rep=1 ok wall=5.006 p99=55us
+02:26:20 openloop     4000000 5              w=16 orig rep=2 ok wall=5.006 p99=53us
+02:26:25 openloop     4000000 5              w=16 fork rep=2 ok wall=5.007 p99=51us
+02:26:30 openloop     4000000 5              w=16 fork rep=3 ok wall=5.007 p99=51us
+02:26:35 openloop     4000000 5              w=16 orig rep=3 ok wall=5.007 p99=55us
+02:26:40 openloop     4000000 5              w=16 orig rep=4 ok wall=5.005 p99=53us
+02:26:45 openloop     4000000 5              w=16 fork rep=4 ok wall=5.007 p99=53us
+02:26:50 openloop     16000000 5             w=16 orig rep=0 ok wall=4.967 p99=4063us
+02:26:55 openloop     16000000 5             w=16 fork rep=0 ok wall=4.967 p99=55us
+02:27:00 openloop     16000000 5             w=16 fork rep=1 ok wall=4.967 p99=57us
+02:27:05 openloop     16000000 5             w=16 orig rep=1 ok wall=4.966 p99=55us
+02:27:10 openloop     16000000 5             w=16 orig rep=2 ok wall=4.967 p99=53us
+02:27:15 openloop     16000000 5             w=16 fork rep=2 ok wall=4.965 p99=66us
+02:27:20 openloop     16000000 5             w=16 fork rep=3 ok wall=4.967 p99=70us
+02:27:25 openloop     16000000 5             w=16 orig rep=3 ok wall=4.965 p99=55us
+02:27:30 openloop     16000000 5             w=16 orig rep=4 ok wall=4.966 p99=51us
+02:27:35 openloop     16000000 5             w=16 fork rep=4 ok wall=4.966 p99=66us
+02:27:39 openloop     64000000 5             w=16 orig rep=0 ok wall=4.806 p99=53us
+02:27:44 openloop     64000000 5             w=16 fork rep=0 ok wall=4.805 p99=66us
+02:27:49 openloop     64000000 5             w=16 fork rep=1 ok wall=4.806 p99=57us
+02:27:54 openloop     64000000 5             w=16 orig rep=1 ok wall=4.805 p99=55us
+02:27:59 openloop     64000000 5             w=16 orig rep=2 ok wall=4.805 p99=55us
+02:28:03 openloop     64000000 5             w=16 fork rep=2 ok wall=4.805 p99=59us
+02:28:08 openloop     64000000 5             w=16 fork rep=3 ok wall=4.805 p99=57us
+02:28:13 openloop     64000000 5             w=16 orig rep=3 ok wall=4.806 p99=53us
+02:28:18 openloop     64000000 5             w=16 orig rep=4 ok wall=4.806 p99=55us
+02:28:23 openloop     64000000 5             w=16 fork rep=4 ok wall=4.805 p99=66us
+02:28:27 openloop     128000000 5            w=16 orig rep=0 ok wall=4.487 p99=57us
+02:28:32 openloop     128000000 5            w=16 fork rep=0 ok wall=4.488 p99=63us
+02:28:36 openloop     128000000 5            w=16 fork rep=1 ok wall=4.485 p99=55us
+02:28:41 openloop     128000000 5            w=16 orig rep=1 ok wall=4.485 p99=59us
+02:28:45 openloop     128000000 5            w=16 orig rep=2 ok wall=4.485 p99=57us
+02:28:50 openloop     128000000 5            w=16 fork rep=2 ok wall=4.485 p99=57us
+02:28:54 openloop     128000000 5            w=16 fork rep=3 ok wall=4.486 p99=63us
+02:28:59 openloop     128000000 5            w=16 orig rep=3 ok wall=4.485 p99=59us
+02:29:03 openloop     128000000 5            w=16 orig rep=4 ok wall=4.485 p99=57us
+02:29:08 openloop     128000000 5            w=16 fork rep=4 ok wall=4.487 p99=63us
+02:29:11 openloop     256000000 5            w=16 orig rep=0 ok wall=3.847 p99=55us
+02:29:15 openloop     256000000 5            w=16 fork rep=0 ok wall=3.845 p99=66us
+02:29:19 openloop     256000000 5            w=16 fork rep=1 ok wall=3.847 p99=59us
+02:29:23 openloop     256000000 5            w=16 orig rep=1 ok wall=3.846 p99=57us
+02:29:27 openloop     256000000 5            w=16 orig rep=2 ok wall=3.845 p99=59us
+02:29:31 openloop     256000000 5            w=16 fork rep=2 ok wall=3.845 p99=59us
+02:29:34 openloop     256000000 5            w=16 fork rep=3 ok wall=3.845 p99=57us
+02:29:38 openloop     256000000 5            w=16 orig rep=3 ok wall=3.846 p99=59us
+02:29:42 openloop     256000000 5            w=16 orig rep=4 ok wall=3.845 p99=59us
+02:29:46 openloop     256000000 5            w=16 fork rep=4 ok wall=3.848 p99=74us
+02:29:49 openloop     512000000 5            w=16 orig rep=0 ok wall=2.565 p99=66us
+02:29:51 openloop     512000000 5            w=16 fork rep=0 ok wall=2.565 p99=70us
+02:29:54 openloop     512000000 5            w=16 fork rep=1 ok wall=2.567 p99=70us
+02:29:56 openloop     512000000 5            w=16 orig rep=1 ok wall=2.565 p99=70us
+02:29:59 openloop     512000000 5            w=16 orig rep=2 ok wall=2.568 p99=70us
+02:30:01 openloop     512000000 5            w=16 fork rep=2 ok wall=2.565 p99=70us
+02:30:04 openloop     512000000 5            w=16 fork rep=3 ok wall=2.567 p99=74us
+02:30:07 openloop     512000000 5            w=16 orig rep=3 ok wall=2.566 p99=70us
+02:30:09 openloop     512000000 5            w=16 orig rep=4 ok wall=2.566 p99=66us
+02:30:12 openloop     512000000 5            w=16 fork rep=4 ok wall=2.566 p99=70us
+02:30:17 openloop     1000000000 5           w=16 orig rep=0 ok wall=5.005 p99=66us
+02:30:22 openloop     1000000000 5           w=16 fork rep=0 ok wall=5.006 p99=78us
+02:30:27 openloop     1000000000 5           w=16 fork rep=1 ok wall=5.006 p99=70us
+02:30:32 openloop     1000000000 5           w=16 orig rep=1 ok wall=5.005 p99=70us
+02:30:37 openloop     1000000000 5           w=16 orig rep=2 ok wall=5.005 p99=70us
+02:30:42 openloop     1000000000 5           w=16 fork rep=2 ok wall=5.007 p99=78us
+02:30:47 openloop     1000000000 5           w=16 fork rep=3 ok wall=5.006 p99=74us
+02:30:52 openloop     1000000000 5           w=16 orig rep=3 ok wall=5.005 p99=70us
+02:30:57 openloop     1000000000 5           w=16 orig rep=4 ok wall=5.005 p99=70us
+02:31:02 openloop     1000000000 5           w=16 fork rep=4 ok wall=5.007 p99=70us
+02:31:03 barrier      1000000                w=1  orig rep=0 ok wall=0.907 
+02:31:04 barrier      1000000                w=1  fork rep=0 ok wall=0.903 
+02:31:04 barrier      1000000                w=1  fork rep=1 ok wall=0.908 
+02:31:05 barrier      1000000                w=1  orig rep=1 ok wall=0.906 
+02:31:06 barrier      1000000                w=1  orig rep=2 ok wall=0.905 
+02:31:07 barrier      1000000                w=1  fork rep=2 ok wall=0.904 
+02:31:08 barrier      1000000                w=1  fork rep=3 ok wall=0.919 
+02:31:09 barrier      1000000                w=1  orig rep=3 ok wall=0.906 
+02:31:10 barrier      1000000                w=1  orig rep=4 ok wall=0.904 
+02:31:11 barrier      1000000                w=1  fork rep=4 ok wall=0.909 
+02:31:12 barrier      1000000                w=1  fork rep=5 ok wall=0.907 
+02:31:13 barrier      1000000                w=1  orig rep=5 ok wall=0.906 
+02:31:14 barrier      1000000                w=1  orig rep=6 ok wall=0.906 
+02:31:14 barrier      1000000                w=1  fork rep=6 ok wall=0.906 
+02:31:15 barrier      1000000                w=1  fork rep=7 ok wall=0.905 
+02:31:16 barrier      1000000                w=1  orig rep=7 ok wall=0.905 
+02:31:17 barrier      1000000                w=1  orig rep=8 ok wall=0.906 
+02:31:18 barrier      1000000                w=1  fork rep=8 ok wall=0.906 
+02:31:19 barrier      1000000                w=1  fork rep=9 ok wall=0.910 
+02:31:20 barrier      1000000                w=1  orig rep=9 ok wall=0.907 
+02:31:34 barrier      1000000                w=16 orig rep=0 ok wall=14.575 
+02:31:49 barrier      1000000                w=16 fork rep=0 ok wall=14.877 
+02:32:04 barrier      1000000                w=16 fork rep=1 ok wall=14.931 
+02:32:19 barrier      1000000                w=16 orig rep=1 ok wall=14.556 
+02:32:33 barrier      1000000                w=16 orig rep=2 ok wall=14.533 
+02:32:48 barrier      1000000                w=16 fork rep=2 ok wall=14.808 
+02:33:03 barrier      1000000                w=16 fork rep=3 ok wall=14.969 
+02:33:18 barrier      1000000                w=16 orig rep=3 ok wall=14.549 
+02:33:32 barrier      1000000                w=16 orig rep=4 ok wall=14.503 
+02:33:47 barrier      1000000                w=16 fork rep=4 ok wall=14.911 
+02:34:02 barrier      1000000                w=16 fork rep=5 ok wall=15.051 
+02:34:17 barrier      1000000                w=16 orig rep=5 ok wall=14.542 
+02:34:31 barrier      1000000                w=16 orig rep=6 ok wall=14.507 
+02:34:46 barrier      1000000                w=16 fork rep=6 ok wall=14.846 
+02:35:01 barrier      1000000                w=16 fork rep=7 ok wall=15.094 
+02:35:16 barrier      1000000                w=16 orig rep=7 ok wall=14.392 
+02:35:30 barrier      1000000                w=16 orig rep=8 ok wall=14.470 
+02:35:45 barrier      1000000                w=16 fork rep=8 ok wall=14.959 
+02:36:00 barrier      1000000                w=16 fork rep=9 ok wall=15.094 
+02:36:15 barrier      1000000                w=16 orig rep=9 ok wall=14.452 

@@ -30,8 +30,61 @@ where a fact carries over.
 **Standing constraints.** The paper targets OSDI. Verifying multi-threaded code is a follow-up project and is
 not part of this paper. This is a selection study: nothing below has been ported, specified, proved or
 benchmarked, and no candidate is claimed to meet all nine required criteria before a pilot has run.
+(Superseded on 2026-11-03 for multi-threaded code: lock-based concurrency is now in scope, §0.1.)
 
-## 0. Current plan: six case studies (user, 2026-09-30; libp2p-kad added 2026-10-04; openraft replaced noraft 2026-10-05)
+## 0. Current plan
+
+### 0.1 Ten case studies for OSDI '27 (user, 2026-11-03)
+
+**Decision.** The paper's case table grows from six to ten before the OSDI '27 deadline (abstract 2026-12-01,
+paper 2026-12-08). The user chose the four new cases from survey round 8 (`survey/round8/README.md`):
+**quinn-proto, delta-rs, kube-runtime and Qdrant's `ConsensusStateMachine`**. Rules set the same day:
+
+- Production systems only. Mako stays on `main` but is not in the table.
+- Impact comes first.
+- Lock-based concurrency is in scope, as in TiKV's concurrent host. Safe Rust is acceptable, including a small
+  amount of `unsafe` that can be rewritten as safe code. This relaxes criterion 1 (§1) and the standing constraint
+  above.
+- Every case still proves its own spec's safety, keeps the port discipline (only Verus-rejected syntax changes,
+  recorded in a T ledger) and fills a full table row: stars, verbatim share, spec/impl/proof/audit lines, external
+  contracts, bugs total and new, and a performance comparison against the original.
+
+| # | Case | Domain | Pin | Scope | Spec (new unless noted; our own proof) | First witness | Performance route |
+|---|---|---|---|---|---|---|---|
+| 1–6 | raft-rs, OpenRaft, TiKV transactions, smoltcp, libp2p-kad, Timely | consensus, transactions, networking, P2P, dataflow | – | – | – | done | done |
+| 7 | **quinn-proto** streams and flow control | QUIC transport | quinn `aea1e538` (2026-11-03) | `StreamsState`, `Send`/`Recv`, assembler, send buffer, range sets: about 2.45K lines (`round8/network.md` §3) | RFC 9000 streams and credit-based flow control (`network.md` §2, §3.3) | The reset-then-stop double credit in release 0.11.19 (fixed on main by `6c69f9f4`), and GHSA-53rm on 0.11.18 | quinn `perf/` (bulk and many-stream, `noprotection` mode) and `bench/`, swapped in through `[patch.crates-io]` |
+| 8 | **delta-rs** commit loop and conflict checker | table formats (data lake) | delta-rs `460c9040` (2026-11-03) | Conflict checker, protocol checker, committer: about 2.0K lines (`data-systems.md` §3) | Delta `PROTOCOL.md` optimistic concurrency over a per-version put-if-absent register, properties 1–5 (`data-systems.md` §3.3) | Leads D1 (an ambiguous conditional PUT commits a blind append twice) and D2 (a table-creation race skips conflict checks), witnessed in the first week | `crates/benchmarks` (`write`, `merge` with `latency_store`) and N concurrent appenders against MinIO |
+| 9 | **kube-runtime** watcher, reflector `Store`, controller runner and scheduler | cluster control plane | kube `d956e12a` (2026-11-02) | About 1.75K lines; the `applier` wiring in `controller/mod.rs` stays host (stretch) (`coordination.md` §2.1) | The API server as an object store with a totally ordered history: list, watch from a resourceVersion, 410, bookmarks, streaming lists. The API server's behaviour is an external contract | #2110 on 4.2.0 (fixed in 5.0.0, 2026-11-01); lead at `watcher.rs:636-641` | kind or k3s with 10^4 churning objects (events/s, memory, reconcile latency); a real controller (Linkerd's policy controller or Vector) through `[patch]` |
+| 10 | **Qdrant `ConsensusStateMachine`** with its raft-rs host | vector database | qdrant `dev` `0dc965af` (2026-11-03) | CSM 2,640 lines + glue 280; the host contract of `consensus_manager.rs` and `src/consensus.rs` (`data-systems.md` §2.1) | An abstract cluster-metadata model: replay safety at every crash point, metadata invariants after every committed operation, and, stacked on our Raft spec and the raft-rs refinement, the same `ClusterState` on every peer | Open #10894 (replay after 6 of 8 actions rejected); the snapshot-index lead at `consensus_manager.rs:1365-1366` | Latency of consensus operations on a 3-node cluster (collections, shard transfer, resharding); `vector-db-benchmark` to show the data path is unchanged |
+
+**Risks to check in phase 1.**
+- **quinn-proto.** The handles that hold `&mut` and `Chunks::drop`, which credits flow control. The code churns
+  (17 commits on `streams/` since 2026-09-01), so the pin stays fixed and the T ledger small.
+- **delta-rs.** The async commit loop becomes a step function between its six host calls. Outside contributors are
+  auditing the same checker, so D1 and D2 go first.
+- **kube-runtime.** The core is thin, and its correctness rests on the API server's list/watch contract. The
+  `Store`'s `RwLock` (one writer, many readers) is the concurrency to model. Anvil (OSDI'24) trusts this code, so the
+  case discharges part of a Verus system's trusted base.
+- **Qdrant.** The CSM became the apply path on `dev` on 2026-10-23 (#11254), after v1.20.0, so no release ships it
+  yet: findings are against `dev`. Large configuration types (`CollectionConfigInternal`) must be abstracted.
+  Qdrant pins raft-rs `aafb07c7`, while our port is pinned at `ad13f3d9`; the difference decides how much of the
+  raft-rs proof carries over.
+
+**Backups, in order:** rumqttc (phase 0 conditional go: upstream idle for six months, one named production user),
+tungstenite, Restate `sdk-shared-core`.
+
+**Schedule.**
+1. **Phase 1, two to three days per case,** each in its own worktree: the boundary, a spec draft with its
+   properties, the port's first cut and the first witness. A case stops if its port needs a logic change, if its spec
+   proof looks longer than two weeks, or if its core cannot be separated from its host without rewriting. The next
+   backup then takes the slot.
+2. **Full cases, about three weeks each,** done by about 2026-11-24, each with a green gate, its table row and its
+   performance comparison. Each case gets its own directory under `docs/ghost-log/` with a roadmap, as the earlier
+   cases have.
+3. **2026-11-24 to 2026-12-08: the paper.** Ten cases do not fit the current one page per case, so §5 shrinks to
+   table rows and one paragraph for most cases; §6 is still to be written.
+
+### 0.2 The plan of 2026-09-30: six case studies (libp2p-kad added 2026-10-04; openraft replaced noraft 2026-10-05)
 
 | Direction | Case study | Spec it refines | Status |
 |---|---|---|---|
