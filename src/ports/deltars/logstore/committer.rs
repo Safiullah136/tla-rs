@@ -1,0 +1,184 @@
+//! [DL1] Port of delta-rs `crates/core/src/logstore/committer.rs` (lines 1-182) at the pin of third_party/delta-rs.lock.
+//! Edits are marked `[port, T..]` and registered in docs/ghost-log/delta-rs/port-audit.md.
+
+//! Commit authority for a [`LogStore`](super::LogStore).
+//!
+//! A [`Committer`] ratifies one version of the Delta log. The commit loop in
+//! [`CommitBuilder`](crate::kernel::transaction::CommitBuilder) prepares the payload, asks the
+//! committer to commit it, and owns the retry and conflict-resolution loop. A committer must not
+//! retry on its own: for an operation-scoped store a retry against stale state would be wrong.
+//!
+//! The trait mirrors `delta_kernel::committer::Committer`.
+
+use std::sync::{Arc, OnceLock};
+
+use object_store::{Attributes, Error as ObjectStoreError, ObjectStore, PutOptions, TagSet};
+use tracing::*;
+
+use super::CommitOrBytes;
+use super::storage::utils::commit_uri_from_version;
+use crate::DeltaTableError;
+use crate::kernel::Version;
+use crate::kernel::transaction::TransactionError;
+
+/// How a caller must prepare the payload it hands to [`Committer::commit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayloadKind {
+    /// The committer accepts the serialized commit as bytes and writes them atomically.
+    Bytes,
+    /// The committer expects a temporary file under `_delta_log/` and moves it into place.
+    TmpCommit,
+}
+
+/// Outcome of one commit attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitResponse {
+    /// The version was ratified.
+    Committed,
+    /// Another writer already ratified this version. The caller checks for conflicts and retries.
+    Conflict {
+        /// The version that already exists.
+        version: Version,
+    },
+}
+
+/// Ratifies commit versions for a Delta table.
+///
+/// Implementations must be atomic per version: exactly one caller can commit a given version,
+/// every other caller receives [`CommitResponse::Conflict`]. Implementations must not retry.
+#[async_trait::async_trait]
+pub trait Committer: Send + Sync {
+    /// Commit `payload` as `version`. Returns [`CommitResponse::Conflict`] when the version
+    /// already exists.
+    async fn commit(
+        &self,
+        version: Version,
+        payload: CommitOrBytes,
+    ) -> Result<CommitResponse, TransactionError>;
+
+    /// Release the resources of a commit attempt that did not succeed, for example a temporary
+    /// commit file. Never called for an attempt that returned [`CommitResponse::Conflict`] while
+    /// the caller still retries with the same payload.
+    async fn abort(&self, version: Version, payload: CommitOrBytes)
+    -> Result<(), TransactionError>;
+
+    /// How the caller must prepare the payload.
+    fn payload_kind(&self) -> PayloadKind;
+}
+
+/// How a [`FileSystemCommitter`] writes the commit file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitStrategy {
+    /// Put the commit bytes with a create-only (put-if-absent) request.
+    ConditionalPut,
+    /// Rename a temporary commit file into place with rename-if-not-exists.
+    TmpCommit,
+}
+
+impl CommitStrategy {
+    /// The payload the strategy needs.
+    pub fn payload_kind(self) -> PayloadKind {
+        match self {
+            CommitStrategy::ConditionalPut => PayloadKind::Bytes,
+            CommitStrategy::TmpCommit => PayloadKind::TmpCommit,
+        }
+    }
+}
+
+fn put_options() -> &'static PutOptions {
+    static PUT_OPTS: OnceLock<PutOptions> = OnceLock::new();
+    PUT_OPTS.get_or_init(|| PutOptions {
+        mode: object_store::PutMode::Create,
+        tags: TagSet::default(),
+        attributes: Attributes::default(),
+        extensions: Default::default(),
+    })
+}
+
+/// [`Committer`] that ratifies versions through the atomic primitives of an [`ObjectStore`]
+/// rooted at the table root. This is the commit authority of every store that is not managed by
+/// a catalog.
+#[derive(Debug, Clone)]
+pub struct FileSystemCommitter {
+    store: Arc<dyn ObjectStore>,
+    strategy: CommitStrategy,
+}
+
+impl FileSystemCommitter {
+    /// Create a committer over `store`, which must be rooted at the table root.
+    pub fn new(store: Arc<dyn ObjectStore>, strategy: CommitStrategy) -> Self {
+        Self { store, strategy }
+    }
+
+    /// The strategy this committer uses.
+    pub fn strategy(&self) -> CommitStrategy {
+        self.strategy
+    }
+}
+
+fn payload_mismatch(expected: PayloadKind, strategy: CommitStrategy) -> TransactionError {
+    let msg = format!(
+        "commit payload does not match the committer: {strategy:?} requires a {expected:?} payload"
+    );
+    TransactionError::LogStoreError {
+        source: Box::new(DeltaTableError::Generic(msg.clone())),
+        msg,
+    }
+}
+
+#[async_trait::async_trait]
+impl Committer for FileSystemCommitter {
+    async fn commit(
+        &self,
+        version: Version,
+        payload: CommitOrBytes,
+    ) -> Result<CommitResponse, TransactionError> {
+        match (self.strategy, payload) {
+            (CommitStrategy::ConditionalPut, CommitOrBytes::LogBytes(bytes)) => {
+                match self
+                    .store
+                    .put_opts(
+                        &commit_uri_from_version(Some(version)),
+                        bytes.into(),
+                        put_options().clone(),
+                    )
+                    .await
+                {
+                    Ok(_) => Ok(CommitResponse::Committed),
+                    Err(ObjectStoreError::AlreadyExists { .. }) => {
+                        warn!(version, "commit entry already exists");
+                        Ok(CommitResponse::Conflict { version })
+                    }
+                    Err(err) => Err(TransactionError::from(err)),
+                }
+            }
+            (CommitStrategy::TmpCommit, CommitOrBytes::TmpCommit(tmp_commit)) => {
+                match super::write_commit_entry(self.store.as_ref(), version, &tmp_commit).await {
+                    Ok(()) => Ok(CommitResponse::Committed),
+                    Err(TransactionError::VersionAlreadyExists(version)) => {
+                        Ok(CommitResponse::Conflict { version })
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            (strategy, _) => Err(payload_mismatch(strategy.payload_kind(), strategy)),
+        }
+    }
+
+    async fn abort(
+        &self,
+        version: Version,
+        payload: CommitOrBytes,
+    ) -> Result<(), TransactionError> {
+        match payload {
+            CommitOrBytes::LogBytes(_) => Ok(()),
+            CommitOrBytes::TmpCommit(tmp_commit) => {
+                super::abort_commit_entry(self.store.as_ref(), version, &tmp_commit).await
+            }
+        }
+    }
+
+    fn payload_kind(&self) -> PayloadKind {
+        self.strategy.payload_kind()
+    }
+}

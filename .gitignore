@@ -69,3 +69,5 @@ scripts/bench/libp2p-kad/out/
 # TiKV reference checkout (pinned by third_party/tikv.lock; fetch with scripts/fetch_tikv.sh)
 third_party/tikv/
 scripts/bench/tikv/out/
+# delta-rs reference checkout (pinned by third_party/delta-rs.lock; fetch with scripts/fetch_deltars.sh)
+third_party/delta-rs/

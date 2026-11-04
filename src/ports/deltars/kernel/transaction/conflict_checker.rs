@@ -1,0 +1,826 @@
+//! [DL1] Port of delta-rs `crates/core/src/kernel/transaction/conflict_checker.rs` (lines 1-741) at the pin of third_party/delta-rs.lock.
+//! Edits are marked `[port, T..]` and registered in docs/ghost-log/delta-rs/port-audit.md.
+
+//! Helper module to check if a transaction can be committed in case of conflicting commits.
+use std::collections::HashSet;
+
+use crate::ports::deltars::shims::delta_kernel::table_features::TableFeature; // [port, T9-import]
+use crate::ports::deltars::shims::delta_kernel::table_properties::IsolationLevel; // [port, T9-import]
+
+use super::CommitInfo;
+use crate::ports::deltars::DeltaTableError; // [port, T9-import]
+#[cfg(all())] // [port, DT0] feature "datafusion" on
+use crate::ports::deltars::delta_datafusion::DataFusionMixins; // [port, T9-import]
+use crate::ports::deltars::errors::DeltaResult; // [port, T9-import]
+use crate::ports::deltars::kernel::{ // [port, T9-import]
+    Action, Add, ConflictReadSet, Metadata, Protocol, ProtocolExt as _, Remove, Transaction,
+    Version,
+};
+use crate::ports::deltars::logstore::{LogStoreHandle as LogStore, get_actions}; // [port, T9-import, T4]
+use crate::ports::deltars::protocol::DeltaOperation; // [port, T9-import]
+use crate::ports::deltars::table::config::TablePropertiesExt as _; // [port, T9-import]
+
+#[cfg(all())] // [port, DT0] feature "datafusion" on
+use super::state::AddContainer;
+#[cfg(all())] // [port, DT0] feature "datafusion" on
+use crate::ports::deltars::shims::datafusion::logical_expr::Expr; // [port, T9-import]
+use crate::ports::deltars::shims::itertools::Either; // [port, T9-import]
+use crate::ports::deltars::shims::DynError; // [port, DT1]
+use crate::ports::deltars::shims::cfg_if; // [port, T1]
+use vstd::prelude::*; // [port]
+
+verus! { // [port, T8] the module is inside `verus!`; Display impls after it
+
+broadcast use {
+    crate::ports::deltars::shims::axiom_string_obeys_key_model,
+    crate::ports::deltars::shims::delta_kernel::table_features::axiom_table_feature_obeys_key_model,
+}; // [port, diff-2]
+
+/// Exceptions raised during commit conflict resolution
+#[derive(Debug)] // [port, T8] `thiserror::Error`: Display below, after `verus!`
+pub enum CommitConflictError {
+    /// This exception occurs when a concurrent operation adds files in the same partition
+    /// (or anywhere in an un-partitioned table) that your operation reads. The file additions
+    /// can be caused by INSERT, DELETE, UPDATE, or MERGE operations.
+    ConcurrentAppend,
+
+    /// This exception occurs when a concurrent operation deleted a file that your operation read.
+    /// Common causes are a DELETE, UPDATE, or MERGE operation that rewrites files.
+    ConcurrentDeleteRead,
+
+    /// This exception occurs when a concurrent operation deleted a file that your operation also deletes.
+    /// This could be caused by two concurrent compaction operations rewriting the same files.
+    ConcurrentDeleteDelete,
+
+    /// This exception occurs when a concurrent transaction updates the metadata of a Delta table.
+    /// Common causes are ALTER TABLE operations or writes to your Delta table that update the schema of the table.
+    MetadataChanged,
+
+    /// If a streaming query using the same checkpoint location is started multiple times concurrently
+    /// and tries to write to the Delta table at the same time. You should never have two streaming
+    /// queries use the same checkpoint location and run at the same time.
+    ConcurrentTransaction,
+
+    /// This exception can occur in the following cases:
+    /// - When your Delta table is upgraded to a new version. For future operations to succeed
+    ///   you may need to upgrade your Delta Lake version.
+    /// - When multiple writers are creating or replacing a table at the same time.
+    /// - When multiple writers are writing to an empty path at the same time.
+    ProtocolChanged(String),
+
+    /// Error returned when the table requires an unsupported writer version
+    UnsupportedWriterVersion(i32),
+
+    /// Error returned when the table requires an unsupported writer version
+    UnsupportedReaderVersion(i32),
+
+    /// Error returned when the snapshot has missing or corrupted data
+    CorruptedState {
+        /// Source error
+        source: DynError, // [port, DT1]
+    },
+
+    /// Error returned when evaluating predicate
+    Predicate {
+        /// Source error
+        source: DynError, // [port, DT1]
+    },
+
+    /// Error returned when no metadata was found in the DeltaTable.
+    NoMetadata,
+}
+
+/// A struct representing different attributes of current transaction needed for conflict detection.
+#[allow(unused)]
+pub(crate) struct TransactionInfo<'a> {
+    txn_id: String,
+    /// partition predicates by which files have been queried by the transaction
+    ///
+    /// If any new data files or removed data files match this predicate, the
+    /// transaction should fail.
+    #[cfg(any())] // [port, DT0] feature "datafusion" on
+    read_predicates: Option<String>,
+    /// partition predicates by which files have been queried by the transaction
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
+    read_predicates: Option<Expr>,
+    /// appIds that have been seen by the transaction
+    read_app_ids: HashSet<String>,
+    /// delta log actions that the transaction wants to commit
+    actions: &'a [Action],
+    /// read [`DeltaTableState`] used for the transaction
+    read_snapshot: ConflictReadSet<'a>,
+    /// Whether the transaction tainted the whole table
+    read_whole_table: bool,
+    /// Files read by the transaction, if known. Otherwise derived from `read_predicates`
+    read_files: Option<&'a [Add]>,
+}
+
+impl<'a> TransactionInfo<'a> {
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
+    pub fn try_new(
+        read_snapshot: ConflictReadSet<'a>,
+        read_predicates: Option<String>,
+        actions: &'a [Action],
+        read_whole_table: bool,
+    ) -> DeltaResult<Self> {
+        use crate::ports::deltars::shims::datafusion::prelude::SessionContext; // [port, T9-import]
+
+        let session = SessionContext::new();
+        let log_data = read_snapshot.log_data();
+        let read_predicates = match read_predicates { // [port, T3] `.map(..).transpose()?`
+            Some(pred) => Some(log_data.parse_predicate_expression(pred, &session.state())?),
+            None => None,
+        };
+
+        // read_app_ids is computed from `actions` inside Self::new; no need to duplicate it here.
+        Ok(Self::new(
+            read_snapshot,
+            read_predicates,
+            actions,
+            read_whole_table,
+        ))
+    }
+
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
+    pub fn new(
+        read_snapshot: ConflictReadSet<'a>,
+        read_predicates: Option<Expr>,
+        actions: &'a [Action],
+        read_whole_table: bool,
+    ) -> Self {
+        let mut read_app_ids = HashSet::<String>::new();
+        for action in actions.iter() {
+            if let Action::Txn(Transaction { app_id, .. }) = action {
+                read_app_ids.insert(app_id.clone());
+            }
+        }
+        Self {
+            txn_id: "".into(),
+            read_predicates,
+            read_app_ids,
+            actions,
+            read_snapshot,
+            read_whole_table,
+            read_files: None,
+        }
+    }
+
+    #[cfg(any())] // [port, DT0] feature "datafusion" on
+    pub fn try_new(
+        read_snapshot: ConflictReadSet<'a>,
+        read_predicates: Option<String>,
+        actions: &'a Vec<Action>,
+        read_whole_table: bool,
+    ) -> DeltaResult<Self> {
+        let mut read_app_ids = HashSet::<String>::new();
+        for action in actions.iter() {
+            if let Action::Txn(Transaction { app_id, .. }) = action {
+                read_app_ids.insert(app_id.clone());
+            }
+        }
+        Ok(Self {
+            txn_id: "".into(),
+            read_predicates,
+            read_app_ids,
+            actions,
+            read_snapshot,
+            read_whole_table,
+            read_files: None,
+        })
+    }
+
+    /// Set the files read by the transaction
+    pub fn with_read_files(mut self, read_files: Option<&'a [Add]>) -> Self {
+        self.read_files = read_files;
+        self
+    }
+
+    /// Whether the transaction changed the tables metadatas
+    pub fn metadata_changed(&self) -> bool {
+        let mut changed = false; // [port, T3] `.iter().any(|a| matches!(a, Action::Metadata(_)))`
+        for a in self.actions.iter() {
+            if matches!(a, Action::Metadata(_)) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
+    /// Files read by the transaction
+    pub fn read_files(&self) -> Result<Vec<Add>, CommitConflictError> { // [port, T4] `impl Iterator`
+        use crate::ports::deltars::delta_datafusion::files_matching_predicate; // [port, T9-import]
+
+        if let Some(read_files) = self.read_files {
+            Ok(read_files.to_vec()) // [port, T4] `Either::Left(read_files.iter().cloned())`
+        } else if let Some(predicate) = &self.read_predicates {
+            Ok( // [port, T4] `Either::Right(Either::Left(`
+                match files_matching_predicate( // [port, T3] `.map_err(..)?`
+                    self.read_snapshot.log_data(),
+                    std::slice::from_ref(predicate),
+                ) {
+                    Ok(files) => files,
+                    Err(err) => return Err(CommitConflictError::Predicate {
+                    source: DynError::new(err), // [port, DT1]
+                }),
+                },
+            )
+        } else {
+            Ok( // [port, T4] `Either::Right(Either::Right(`
+                self.read_snapshot
+                    .log_data()
+                    .file_adds(), // [port, T11] `.into_iter().map(|f| f.to_add())`
+            )
+        }
+    }
+
+    #[cfg(any())] // [port, DT0] feature "datafusion" on
+    /// Files read by the transaction
+    pub fn read_files(&self) -> Result<impl Iterator<Item = Add> + '_, CommitConflictError> {
+        if let Some(read_files) = self.read_files {
+            Ok(Either::Left(read_files.iter().cloned()))
+        } else {
+            Ok(Either::Right(
+                self.read_snapshot
+                    .log_data()
+                    .into_iter()
+                    .map(|f| f.to_add()),
+            ))
+        }
+    }
+
+    /// Whether the whole table was read during the transaction
+    pub fn read_whole_table(&self) -> bool {
+        self.read_whole_table
+    }
+}
+
+/// Summary of the Winning commit against which we want to check the conflict
+#[derive(Debug)]
+pub(crate) struct WinningCommitSummary {
+    pub actions: Vec<Action>,
+    pub commit_info: Option<CommitInfo>,
+}
+
+impl WinningCommitSummary {
+    pub async fn try_new(
+        log_store: &LogStore, // [port, T4] `&dyn LogStore`
+        read_version: Version,
+        winning_commit_version: Version,
+    ) -> DeltaResult<Self>
+        requires
+            winning_commit_version == read_version + 1, // [port, diff-2] the caller's (the commit loop's) obligation
+    {
+        // NOTE using assert, since a wrong version would right now mean a bug in our code.
+        assert!(winning_commit_version == read_version + 1); // [port, T9] `assert_eq!(..)`: same panic, Verus has no `assert_eq!`
+
+        let commit_log_bytes = log_store.read_commit_entry(winning_commit_version).await?;
+        match commit_log_bytes {
+            Some(bytes) => {
+                let actions = get_actions(winning_commit_version, &bytes)?; // ← ADD ? HERE
+                let mut commit_info = None; // [port, T3] `.iter().find(..).map(..)`: the first CommitInfo
+                for action in actions.iter() {
+                    if commit_info.is_none() {
+                        if let Action::CommitInfo(info) = action {
+                            commit_info = Some(info.clone());
+                        }
+                    }
+                }
+
+                Ok(Self {
+                    actions,
+                    commit_info,
+                })
+            }
+            None => Err(DeltaTableError::InvalidVersion(winning_commit_version)),
+        }
+    }
+
+    pub fn metadata_updates(&self) -> Vec<Metadata> {
+        let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
+        for action in self.actions.iter() {
+            if let Action::Metadata(metadata) = action {
+                out.push(metadata.clone());
+            }
+        }
+        out
+    }
+
+    pub fn app_level_transactions(&self) -> HashSet<String> {
+        let mut out = HashSet::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
+        for action in self.actions.iter() {
+            if let Action::Txn(txn) = action {
+                out.insert(txn.app_id.clone());
+            }
+        }
+        out
+    }
+
+    pub fn protocol(&self) -> Vec<Protocol> {
+        let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
+        for action in self.actions.iter() {
+            if let Action::Protocol(protocol) = action {
+                out.push(protocol.clone());
+            }
+        }
+        out
+    }
+
+    pub fn removed_files(&self) -> Vec<Remove> {
+        let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
+        for action in self.actions.iter() {
+            if let Action::Remove(remove) = action {
+                out.push(remove.clone());
+            }
+        }
+        out
+    }
+
+    pub fn added_files(&self) -> Vec<Add> {
+        let mut out = Vec::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
+        for action in self.actions.iter() {
+            if let Action::Add(add) = action {
+                out.push(add.clone());
+            }
+        }
+        out
+    }
+
+    pub fn blind_append_added_files(&self) -> Vec<Add> {
+        if self.is_blind_append().unwrap_or(false) {
+            self.added_files()
+        } else {
+            vec![]
+        }
+    }
+
+    pub fn changed_data_added_files(&self) -> Vec<Add> {
+        if self.is_blind_append().unwrap_or(false) {
+            vec![]
+        } else {
+            self.added_files()
+        }
+    }
+
+    pub fn is_blind_append(&self) -> Option<bool> {
+        match &self.commit_info { // [port, T3] `.as_ref().map(..)`
+            Some(opt) => Some(opt.is_blind_append.unwrap_or(false)),
+            None => None,
+        }
+    }
+}
+
+/// Checks if a failed commit may be committed after a conflicting winning commit
+pub(crate) struct ConflictChecker<'a> {
+    /// transaction information for current transaction at start of check
+    txn_info: TransactionInfo<'a>,
+    /// Summary of the transaction, that has been committed ahead of the current transaction
+    winning_commit_summary: WinningCommitSummary,
+    /// Isolation level for the current transaction
+    isolation_level: IsolationLevel,
+}
+
+impl<'a> ConflictChecker<'a> {
+    pub fn new(
+        transaction_info: TransactionInfo<'a>,
+        winning_commit_summary: WinningCommitSummary,
+        operation: Option<&DeltaOperation>,
+    ) -> ConflictChecker<'a> {
+        let downgraded = match operation { // [port, T3] `operation.and_then(|op| ..)`
+            Some(op) => {
+                if can_downgrade_to_snapshot_isolation(
+                    &winning_commit_summary.actions,
+                    op,
+                    &transaction_info
+                        .read_snapshot
+                        .log_data()
+                        .table_properties()
+                        .isolation_level(),
+                ) {
+                    Some(IsolationLevel::SnapshotIsolation)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let isolation_level = match downgraded { // [port, T3] `.unwrap_or_else(|| ..)`
+            Some(level) => level,
+            None => {
+                transaction_info
+                    .read_snapshot
+                    .log_data()
+                    .table_properties()
+                    .isolation_level()
+            }
+        };
+
+        Self {
+            txn_info: transaction_info,
+            winning_commit_summary,
+            isolation_level,
+        }
+    }
+
+    /// This function checks conflict of the `initial_current_transaction_info` against the
+    /// `winning_commit_version` and returns an updated [`TransactionInfo`] that represents
+    /// the transaction as if it had started while reading the `winning_commit_version`.
+    pub fn check_conflicts(&self) -> Result<(), CommitConflictError> {
+        self.check_protocol_compatibility()?;
+        self.check_no_metadata_updates()?;
+        self.check_for_added_files_that_should_have_been_read_by_current_txn()?;
+        self.check_for_deleted_files_against_current_txn_read_files()?;
+        self.check_for_deleted_files_against_current_txn_deleted_files()?;
+        self.check_for_updated_application_transaction_ids_that_current_txn_depends_on()?;
+        Ok(())
+    }
+
+    /// Asserts that the client is up to date with the protocol and is allowed
+    /// to read and write against the protocol set by the committed transaction.
+    fn check_protocol_compatibility(&self) -> Result<(), CommitConflictError> {
+        for p in self.winning_commit_summary.protocol() {
+            let (win_read, curr_read) = (
+                p.min_reader_version(),
+                self.txn_info
+                    .read_snapshot
+                    .log_data()
+                    .protocol()
+                    .min_reader_version(),
+            );
+            let (win_write, curr_write) = (
+                p.min_writer_version(),
+                self.txn_info
+                    .read_snapshot
+                    .log_data()
+                    .protocol()
+                    .min_writer_version(),
+            );
+            // curr_read < win_read: our reader capability is below the new minimum — can't read this format.
+            // curr_write < win_write: our writer capability is below the new minimum — can't safely write.
+            if curr_read < win_read || curr_write < win_write {
+                return Err(CommitConflictError::ProtocolChanged(fmt_versions( // [port, T8] `format!`
+                    win_read, win_write, curr_read, curr_write
+                )));
+            };
+
+            // A table feature can be enabled without moving the protocol versions, in which
+            // case the comparison above sees nothing. Enabling one still changes what a valid
+            // commit looks like, and the requirement may live outside the Metadata action that
+            // `check_no_metadata_updates` guards: clustering, for example, carries its
+            // per-column statistics requirement in a DomainMetadata action. Our transaction was
+            // built without knowing about the feature, so treat it as a protocol change.
+            let curr_reader_features = self
+                .txn_info
+                .read_snapshot
+                .log_data()
+                .protocol()
+                .reader_features_set();
+            let curr_writer_features = self
+                .txn_info
+                .read_snapshot
+                .log_data()
+                .protocol()
+                .writer_features_set();
+            let added_reader =
+                newly_enabled_features(&p.reader_features_set(), &curr_reader_features);
+            let added_writer =
+                newly_enabled_features(&p.writer_features_set(), &curr_writer_features);
+            if !added_reader.is_empty() || !added_writer.is_empty() {
+                return Err(CommitConflictError::ProtocolChanged(fmt_features( // [port, T8] `format!`
+                    &added_reader,
+                    &added_writer
+                )));
+            };
+        }
+        let mut txn_sets_protocol = false; // [port, T3] `.iter().any(|a| matches!(a, Action::Protocol(_)))`
+        for a in self.txn_info.actions.iter() {
+            if matches!(a, Action::Protocol(_)) {
+                txn_sets_protocol = true;
+            }
+        }
+        if !self.winning_commit_summary.protocol().is_empty()
+            && txn_sets_protocol
+        {
+            return Err(CommitConflictError::ProtocolChanged(
+                String::from("protocol changed"), // [port, T9] `"protocol changed".into()`
+            ));
+        };
+        Ok(())
+    }
+
+    /// Check if the committed transaction has changed metadata.
+    fn check_no_metadata_updates(&self) -> Result<(), CommitConflictError> {
+        // Fail if the metadata is different than what the txn read.
+        if !self.winning_commit_summary.metadata_updates().is_empty() {
+            Err(CommitConflictError::MetadataChanged)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Check if the new files added by the already committed transactions
+    /// should have been read by the current transaction.
+    fn check_for_added_files_that_should_have_been_read_by_current_txn(
+        &self,
+    ) -> Result<(), CommitConflictError> {
+        // Skip check, if the operation can be downgraded to snapshot isolation
+        if matches!(self.isolation_level, IsolationLevel::SnapshotIsolation) {
+            return Ok(());
+        }
+
+        // Fail if new files have been added that the txn should have read.
+        let added_files_to_check = match self.isolation_level {
+            IsolationLevel::WriteSerializable if !self.txn_info.metadata_changed() => {
+                // don't conflict with blind appends
+                self.winning_commit_summary.changed_data_added_files()
+            }
+            IsolationLevel::Serializable | IsolationLevel::WriteSerializable => {
+                let mut files = self.winning_commit_summary.changed_data_added_files();
+                let blind = self.winning_commit_summary.blind_append_added_files(); // [port, T3] `files.extend(..)`
+                for f in blind.iter() {
+                    files.push(f.clone());
+                }
+                files
+            }
+            IsolationLevel::SnapshotIsolation => vec![],
+        };
+
+        // Here we need to check if the current transaction would have read the
+        // added files. for this we need to be able to evaluate predicates. Err on the safe side is
+        // to assume all files match
+        cfg_if::cfg_if! {
+            if #[cfg(all())] { // [port, DT0] feature "datafusion" on
+                let added_files_matching_predicates = if let (Some(predicate), false) = (
+                    &self.txn_info.read_predicates,
+                    self.txn_info.read_whole_table(),
+                ) {
+                    let read_snapshot = self.txn_info.read_snapshot.log_data();
+                    let arrow_schema = read_snapshot.read_schema();
+                    let partition_columns = self
+                        .txn_info
+                        .read_snapshot
+                        .log_data()
+                        .metadata()
+                        .partition_columns()
+                        .to_vec();
+                    match AddContainer::new(&added_files_to_check, &partition_columns, arrow_schema)
+                        .predicate_matches(predicate.clone())
+                    { // [port, T3] `.map_err(..)?.cloned().collect()`
+                        Ok(matched) => cloned_adds(&matched),
+                        Err(err) => return Err(CommitConflictError::Predicate {
+                            source: DynError::new(err), // [port, DT1]
+                        }),
+                    }
+                } else if self.txn_info.read_whole_table() {
+                    added_files_to_check
+                } else {
+                    vec![]
+                };
+            } else {
+                let added_files_matching_predicates = if self.txn_info.read_whole_table()
+                {
+                    added_files_to_check
+                } else {
+                    vec![]
+                };
+            }
+        }
+
+        if !added_files_matching_predicates.is_empty() {
+            Err(CommitConflictError::ConcurrentAppend)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Check if [Remove] actions added by already committed transactions
+    /// conflicts with files read by the current transaction.
+    fn check_for_deleted_files_against_current_txn_read_files(
+        &self,
+    ) -> Result<(), CommitConflictError> {
+        // Fail if files have been deleted that the txn read.
+        let mut read_file_path: HashSet<String> = HashSet::new(); // [port, T3] `.read_files()?.map(..).collect()`
+        let read_files = self.txn_info.read_files()?;
+        for f in read_files.iter() {
+            read_file_path.insert(f.path.clone());
+        }
+
+        // Only consider removals with data_change = true as conflicts.
+        // Removals with data_change = false (e.g., from OPTIMIZE/compaction)
+        // don't change the logical data, only the physical layout, so they
+        // shouldn't conflict with concurrent read operations.
+        let mut removed_files_with_data_change: Vec<Remove> = Vec::new(); // [port, T3] `.into_iter().filter(..).collect()`
+        let removed = self.winning_commit_summary.removed_files();
+        for r in removed.iter() {
+            if r.data_change {
+                removed_files_with_data_change.push(r.clone());
+            }
+        }
+
+        let mut deleted_read_overlap: Option<&Remove> = None; // [port, T3] `.iter().find(..)`
+        for f in removed_files_with_data_change.iter() {
+            if deleted_read_overlap.is_none() && read_file_path.contains(&f.path) {
+                deleted_read_overlap = Some(f);
+            }
+        }
+
+        if deleted_read_overlap.is_some()
+            || (!removed_files_with_data_change.is_empty() && self.txn_info.read_whole_table())
+        {
+            Err(CommitConflictError::ConcurrentDeleteRead)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Check if [Remove] actions added by already committed transactions conflicts
+    /// with [Remove] actions this transaction is trying to add.
+    fn check_for_deleted_files_against_current_txn_deleted_files(
+        &self,
+    ) -> Result<(), CommitConflictError> {
+        // Fail if a file is deleted twice.
+        let mut txn_deleted_files: HashSet<String> = HashSet::new(); // [port, T3] `.iter().cloned().filter_map(..).collect()`
+        for action in self.txn_info.actions.iter() {
+            if let Action::Remove(remove) = action {
+                txn_deleted_files.insert(remove.path.clone());
+            }
+        }
+        let mut winning_deleted_files: HashSet<String> = HashSet::new(); // [port, T3] `.iter().filter(..).map(..).collect()`
+        let removed = self.winning_commit_summary.removed_files();
+        for r in removed.iter() {
+            if r.data_change {
+                winning_deleted_files.insert(r.path.clone());
+            }
+        }
+        let mut intersection: HashSet<&String> = HashSet::new(); // [port, T3] `.intersection(..).collect()`
+        for path in txn_deleted_files.iter() {
+            if winning_deleted_files.contains(path) {
+                intersection.insert(path);
+            }
+        }
+
+        if !intersection.is_empty() {
+            Err(CommitConflictError::ConcurrentDeleteDelete)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Checks if the winning transaction corresponds to some AppId on which
+    /// current transaction also depends.
+    fn check_for_updated_application_transaction_ids_that_current_txn_depends_on(
+        &self,
+    ) -> Result<(), CommitConflictError> {
+        // Fail if the appIds seen by the current transaction has been updated by the winning
+        // transaction i.e. the winning transaction have [Txn] corresponding to
+        // some appId on which current transaction depends on. Example - This can happen when
+        // multiple instances of the same streaming query are running at the same time.
+        let winning_txns = self.winning_commit_summary.app_level_transactions();
+        let mut txn_overlap: HashSet<&String> = HashSet::new(); // [port, T3] `.intersection(..).collect()`
+        for app_id in winning_txns.iter() {
+            if self.txn_info.read_app_ids.contains(app_id) {
+                txn_overlap.insert(app_id);
+            }
+        }
+        if !txn_overlap.is_empty() {
+            Err(CommitConflictError::ConcurrentTransaction)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Names of the features present in `winning` but not in `current`, sorted for a stable message.
+fn newly_enabled_features(
+    winning: &Option<HashSet<TableFeature>>,
+    current: &Option<HashSet<TableFeature>>,
+) -> Vec<String> {
+    let Some(winning) = winning else {
+        return Vec::new();
+    };
+    let empty = HashSet::new();
+    let current = match current { // [port, T3] `.as_ref().unwrap_or(&empty)`
+        Some(c) => c,
+        None => &empty,
+    };
+    let mut added: Vec<String> = Vec::new(); // [port, T3] `.difference(current).map(..).collect()`
+    for feature in winning.iter() {
+        if !current.contains(feature) {
+            added.push(feature_name(feature)); // [port, T8] `feature.to_string()`
+        }
+    }
+    sort_strings(&mut added); // [port, T6] `added.sort()`
+    added
+}
+
+// implementation and comments adopted from
+// https://github.com/delta-io/delta/blob/1c18c1d972e37d314711b3a485e6fb7c98fce96d/core/src/main/scala/org/apache/spark/sql/delta/OptimisticTransaction.scala#L1268
+//
+// For no-data-change transactions such as OPTIMIZE/Auto Compaction/ZorderBY, we can
+// change the isolation level to SnapshotIsolation. SnapshotIsolation allows reduced conflict
+// detection by skipping the
+// [ConflictChecker::check_for_added_files_that_should_have_been_read_by_current_txn] check i.e.
+// don't worry about concurrent appends.
+//
+// We can also use SnapshotIsolation for empty transactions. e.g. consider a commit:
+// t0 - Initial state of table
+// t1 - Q1, Q2 starts
+// t2 - Q1 commits
+// t3 - Q2 is empty and wants to commit.
+// In this scenario, we can always allow Q2 to commit without worrying about new files
+// generated by Q1.
+//
+// The final order which satisfies both Serializability and WriteSerializability is: Q2, Q1
+// Note that Metadata only update transactions shouldn't be considered empty. If Q2 above has
+// a Metadata update (say schema change/identity column high watermark update), then Q2 can't
+// be moved above Q1 in the final SERIALIZABLE order. This is because if Q2 is moved above Q1,
+// then Q1 should see the updates from Q2 - which actually didn't happen.
+pub(super) fn can_downgrade_to_snapshot_isolation<'a>(
+    actions: &'a Vec<Action>, // [port, T4] `impl IntoIterator<Item = &'a Action>`
+    operation: &DeltaOperation,
+    isolation_level: &IsolationLevel,
+) -> bool {
+    let mut data_changed = false;
+    let mut has_non_file_actions = false;
+    for action in actions.iter() { // [port, T4]
+        match action {
+            Action::Add(act) if act.data_change => data_changed = true,
+            Action::Remove(rem) if rem.data_change => data_changed = true,
+            _ => has_non_file_actions = true,
+        }
+    }
+
+    if has_non_file_actions {
+        // if Non-file-actions are present (e.g. METADATA etc.), then don't downgrade the isolation level.
+        return false;
+    }
+
+    match isolation_level {
+        IsolationLevel::Serializable => !data_changed,
+        IsolationLevel::WriteSerializable => !data_changed && !operation.changes_data(),
+        IsolationLevel::SnapshotIsolation => false, // this case should never happen, since spanpshot isolation cannot be configured on table
+    }
+}
+
+// [port, T3] `.cloned().collect()` of `check_for_added_files_that_should_have_been_read_by_current_txn` (a `for` loop
+// cannot sit inside the `cfg_if!` expansion)
+fn cloned_adds(matched: &Vec<&Add>) -> Vec<Add> {
+    let mut out: Vec<Add> = Vec::new();
+    for a in matched.iter() {
+        out.push((*a).clone());
+    }
+    out
+}
+
+// [port, T8] the messages of the `format!`s above; [port, T6] the sort
+#[verifier::external_body]
+fn fmt_versions(win_read: i32, win_write: i32, curr_read: i32, curr_write: i32) -> String {
+    format!(
+        "required read/write {win_read}/{win_write}, current read/write {curr_read}/{curr_write}"
+    )
+}
+
+#[verifier::external_body]
+fn fmt_features(added_reader: &Vec<String>, added_writer: &Vec<String>) -> String {
+    format!(
+        "winning commit enabled table features, reader [{}], writer [{}]",
+        added_reader.join(", "),
+        added_writer.join(", ")
+    )
+}
+
+#[verifier::external_body]
+fn feature_name(feature: &TableFeature) -> String {
+    feature.to_string()
+}
+
+#[verifier::external_body]
+fn sort_strings(v: &mut Vec<String>)
+    ensures
+        final(v)@.len() == old(v)@.len(),
+{
+    v.sort();
+}
+
+} // verus! [port, T8]
+
+// [port, T8] `thiserror::Error` for `CommitConflictError`: the messages of the dropped `#[error]` attributes
+impl std::fmt::Display for CommitConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CommitConflictError::ConcurrentAppend => write!(f, "Commit failed: a concurrent transactions added new data.\nHelp: This transaction's query must be rerun to include the new data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation."),
+            CommitConflictError::ConcurrentDeleteRead => write!(f, "Commit failed: a concurrent transaction deleted data this operation read.\nHelp: This transaction's query must be rerun to exclude the removed data. Also, if you don't care to require this check to pass in the future, the isolation level can be set to Snapshot Isolation."),
+            CommitConflictError::ConcurrentDeleteDelete => write!(f, "Commit failed: a concurrent transaction deleted the same data your transaction deletes.\nHelp: you should retry this write operation. If it was based on data contained in the table, you should rerun the query generating the data."),
+            CommitConflictError::MetadataChanged => write!(f, "Metadata changed since last commit."),
+            CommitConflictError::ConcurrentTransaction => write!(f, "Concurrent transaction failed."),
+            CommitConflictError::ProtocolChanged(m) => write!(f, "Protocol changed since last commit: {m}"),
+            CommitConflictError::UnsupportedWriterVersion(v) => write!(f, "Delta-rs does not support writer version {v}"),
+            CommitConflictError::UnsupportedReaderVersion(v) => write!(f, "Delta-rs does not support reader version {v}"),
+            CommitConflictError::CorruptedState { source } => write!(f, "Snapshot is corrupted: {source}"),
+            CommitConflictError::Predicate { source } => write!(f, "Error evaluating predicate: {source}"),
+            CommitConflictError::NoMetadata => write!(f, "No metadata found, please make sure table is loaded."),
+        }
+    }
+}
+
+impl std::error::Error for CommitConflictError {}
