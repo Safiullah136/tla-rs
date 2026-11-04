@@ -180,30 +180,10 @@ pub open spec fn unique_adds(acts: Seq<Action>) -> bool {
         && file_id(#[trigger] adds_of(acts)[i].path) == file_id(#[trigger] adds_of(acts)[j].path) ==> i == j
 }
 
-/// The rely on the versions of writers other than `me` (each a verified writer's guarantee; gate class 2 until the
-/// composition, step 3c, discharges it): P5b, new Adds, one Add per file.
-pub open spec fn env_ok(h: Seq<Bytes>, me: int) -> bool {
-    forall|k: int| 0 <= k < h.len() && owner(#[trigger] h[k]) != me ==> entry_ok(abs_log(h), k) && unique_adds(decode(h[k]))
-}
-
-/// Every version of the history is `entry_ok` when none is `me`'s.
-pub proof fn lemma_env_all(h: Seq<Bytes>, me: int)
-    requires
-        env_ok(h, me),
-        forall|k: int| 0 <= k < h.len() ==> owner(#[trigger] h[k]) != me,
-    ensures
-        forall|k: int| 0 <= k < abs_log(h).len() ==> entry_ok(abs_log(h), k),
-{
-    assert forall|k: int| 0 <= k < abs_log(h).len() implies entry_ok(abs_log(h), k) by {
-        assert(owner(h[k]) != me);
-    }
-}
-
 /// Two Adds of the history with the same file are the same Add (one version adds a file, once).
-pub proof fn lemma_unique_add(h: Seq<Bytes>, me: int, k1: int, i1: int, k2: int, i2: int)
+pub proof fn lemma_unique_add(h: Seq<Bytes>, k1: int, i1: int, k2: int, i2: int)
     requires
-        env_ok(h, me),
-        forall|k: int| 0 <= k < h.len() ==> owner(#[trigger] h[k]) != me,
+        rely(h),
         0 <= k1 < h.len(),
         0 <= k2 < h.len(),
         0 <= i1 < adds_of(decode(h[k1])).len(),
@@ -220,13 +200,73 @@ pub proof fn lemma_unique_add(h: Seq<Bytes>, me: int, k1: int, i1: int, k2: int,
     assert(log[k2] == abs_commit(h[k2]));
     assert(log[k1].adds.contains_key(f));
     assert(log[k2].adds.contains_key(f));
-    assert(owner(h[k1]) != me && owner(h[k2]) != me);
     if k1 < k2 {
         assert(entry_ok(log, k2));
     } else if k2 < k1 {
         assert(entry_ok(log, k1));
     } else {
         assert(unique_adds(decode(h[k1])));
+    }
+}
+
+/// The rely, owner-free (step 3c): every version removes only live files and adds only new ones, with one Add per
+/// file, and version 0 (the table's creation) carries a Protocol. The composition proves it of every prefix of the
+/// store's history from the writers' guarantees (`coupling/compose.rs`).
+pub open spec fn rely(h: Seq<Bytes>) -> bool {
+    &&& forall|k: int| 0 <= k < h.len() ==> entry_ok(abs_log(h), k) && unique_adds(decode(#[trigger] h[k]))
+    &&& (h.len() > 0 ==> protocols_of(decode(h[0])).len() > 0)
+}
+
+/// Two action sequences with the same views make the same spec commit (the commit's bytes and the prepared actions:
+/// the retry count the loop rewrites is in neither).
+pub open spec fn views_eq(a: Seq<Action>, b: Seq<Action>) -> bool {
+    &&& adds_of(a) == adds_of(b)
+    &&& removes_of(a) == removes_of(b)
+    &&& metadatas_of(a) == metadatas_of(b)
+    &&& protocols_of(a) == protocols_of(b)
+    &&& app_ids_of(a) == app_ids_of(b)
+    &&& blind_of(a) == blind_of(b)
+}
+
+/// The spec log's protocol after n versions is the replay's.
+pub proof fn lemma_proto_at_abs(h: Seq<Bytes>, n: int)
+    requires
+        0 <= n <= h.len(),
+    ensures
+        model::proto_at(abs_log(h), n) == (match proto_last(h.take(n)) {
+            Some(p) => Some(proto_id(p)),
+            None => None,
+        }),
+    decreases n,
+{
+    if n > 0 {
+        lemma_proto_at_abs(h, n - 1);
+        let hn = h.take(n);
+        assert(hn.drop_last() =~= h.take(n - 1));
+        assert(hn.last() == h[n - 1]);
+        let ps = protocols_of(decode(h[n - 1]));
+        if ps.len() > 0 {
+            assert(abs_log(h)[n - 1].proto == Some(proto_id(ps.last())));
+        }
+    } else {
+        assert(h.take(0) =~= Seq::<Bytes>::empty());
+    }
+}
+
+/// When version 0 carries a Protocol, the replay of any nonempty prefix has one.
+pub proof fn lemma_proto_last_some(h: Seq<Bytes>, n: int)
+    requires
+        1 <= n <= h.len(),
+        protocols_of(decode(h[0])).len() > 0,
+    ensures
+        proto_last(h.take(n)) is Some,
+    decreases n,
+{
+    let hn = h.take(n);
+    assert(hn.drop_last() =~= h.take(n - 1));
+    assert(hn.last() == h[n - 1]);
+    if n > 1 {
+        lemma_proto_last_some(h, n - 1);
     }
 }
 

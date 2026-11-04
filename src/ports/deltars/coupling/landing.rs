@@ -12,7 +12,7 @@
 //! P5b and new Adds) shows that version k cannot remove that file again (`lemma_removed_once`).
 use crate::ports::deltars::coupling::checker::*;
 use crate::ports::deltars::coupling::history::*;
-use crate::ports::deltars::coupling::store::{absent, mine_at, owner};
+use crate::ports::deltars::coupling::store::{absent, mine_at, owner, grows_except, StoreView};
 use crate::ports::deltars::coupling::views::*;
 use crate::ports::deltars::delta_datafusion::{expr_matches, matching_files, axiom_matching_files};
 use crate::ports::deltars::kernel::{Action, Add, IsolationLevel, Protocol, Remove};
@@ -98,6 +98,19 @@ pub open spec fn prepared_ok(K: TxnIn, h: Seq<Bytes>) -> bool {
     &&& forall|f: int| #[trigger] remove_ids(K.acts).contains(f) ==> model::live(abs_log(h), K.r0 + 1).contains(f)
     // the files it names as read are live at r0
     &&& (K.rf matches Some(rf) ==> forall|i: int| 0 <= i < rf.len() ==> model::live(abs_log(h), K.r0 + 1).contains(file_id(#[trigger] rf[i].path)))
+    // [3c] one reconciling action per file: it never adds and removes a file, and adds a file once
+    &&& add_ids(K.acts).disjoint(remove_ids(K.acts))
+    &&& unique_adds(K.acts)
+    // [3c] a creator writes the table's Metadata and Protocol
+    &&& (K.r0 == -1 ==> metadatas_of(K.acts).len() > 0 && protocols_of(K.acts).len() > 0)
+    // [3c] the table is not configured with snapshot isolation (Spark: not a table setting; the checker's downgrade
+    // is separate)
+    &&& K.iso != IsolationLevel::SnapshotIsolation
+    // [3c] the application's isBlindAppend claim is true: no read predicate, no files named as read, not the whole
+    // table, only Adds with dataChange
+    &&& (blind_of(K.acts) ==> K.pred is None && K.rf is None && !K.whole && removes_of(K.acts).len() == 0
+        && metadatas_of(K.acts).len() == 0 && protocols_of(K.acts).len() == 0
+        && forall|i: int| 0 <= i < adds_of(K.acts).len() ==> (#[trigger] adds_of(K.acts)[i]).data_change)
 }
 
 /// The loop's fixed inputs, read off the prepared commit: the read snapshot's version (-1 for a creator, which read no
@@ -176,15 +189,13 @@ pub proof fn lemma_live_prefix(a: Seq<Bytes>, b: Seq<Bytes>, n: int)
 }
 
 /// The loop's facts hold of the history's prefix up to `m`.
-pub proof fn lemma_take_facts(K: TxnIn, h: Seq<Bytes>, me: int, m: int)
+pub proof fn lemma_take_facts(K: TxnIn, h: Seq<Bytes>, m: int)
     requires
         K.r0 < m <= h.len(),
         prepared_ok(K, h),
-        env_ok(h, me),
         forall|k: int| K.r0 < k < m ==> #[trigger] checked(K, h, k),
     ensures
         prepared_ok(K, h.take(m)),
-        env_ok(h.take(m), me),
         forall|k: int| K.r0 < k < m ==> #[trigger] checked(K, h.take(m), k),
 {
     let hm = h.take(m);
@@ -198,12 +209,6 @@ pub proof fn lemma_take_facts(K: TxnIn, h: Seq<Bytes>, me: int, m: int)
         assert(hm[k] == h[k]);
         assert(check_at(K, hm, s, k) == check_at(K, h, s, k));
         assert(check_ok_at(K, hm, s, k));
-    }
-    assert forall|k: int| 0 <= k < hm.len() && owner(#[trigger] hm[k]) != me implies entry_ok(abs_log(hm), k) && unique_adds(decode(hm[k])) by {
-        assert(hm[k] == h[k]);
-        assert(entry_ok(abs_log(h), k));
-        lemma_entry_ok_take(abs_log(h), m, k);
-        assert(abs_log(hm) =~= abs_log(h).take(m));
     }
 }
 
@@ -340,6 +345,7 @@ pub open spec fn abs_txn(K: TxnIn, h: Seq<Bytes>) -> model::Txn {
         app: K.app_ids.map(app_int_fn()),
         iso: iso_of(K.iso),
         supports: abs_supports(K, h),
+        blind: blind_of(K.acts),
     }
 }
 
@@ -391,10 +397,9 @@ pub proof fn lemma_proto_le_trans(a: Protocol, b: Protocol, c: Protocol)
 
 /// The transaction's view of a check of version k (step 3b): `txn_rel` holds for the spec transaction and version
 /// k's spec commit.
-pub proof fn lemma_txn_rel_at(K: TxnIn, h: Seq<Bytes>, me: int, s: int, k: int)
+pub proof fn lemma_txn_rel_at(K: TxnIn, h: Seq<Bytes>, s: int, k: int)
     requires
-        env_ok(h, me),
-        absent(h, me),
+        rely(h),
         prepared_ok(K, h),
         check_ok_at(K, h, s, k),
         facts(check_at(K, h, s, k), true),
@@ -407,7 +412,7 @@ pub proof fn lemma_txn_rel_at(K: TxnIn, h: Seq<Bytes>, me: int, s: int, k: int)
     let log = abs_log(h);
     let w = log[k];
     let reads = model::reads(log, t);
-    lemma_env_all(h, me);
+    lemma_rely_all(h);
     lemma_abs_commit_rel(h[k]);
     assert(w == abs_commit(h[k]));
     lemma_has_metadata(K.acts);
@@ -490,7 +495,7 @@ pub proof fn lemma_txn_rel_at(K: TxnIn, h: Seq<Bytes>, me: int, s: int, k: int)
                 let it = choose|it: int| 0 <= it < tf.len() && file_id(#[trigger] tf[it].path) == f;
                 let (k3, j3) = choose|k3: int, j3: int| 0 <= k3 < hs.len() && 0 <= j3 < adds_of(decode(hs[k3])).len() && tf[it] == #[trigger] adds_of(decode(hs[k3]))[j3];
                 assert(hs[k3] == h[k3]);
-                lemma_unique_add(h, me, k3, j3, k2, i2);
+                lemma_unique_add(h, k3, j3, k2, i2);
                 assert(expr_matches(p, tf[it]));
                 axiom_matching_files(tf, p);
                 let j = choose|j: int| 0 <= j < matching_files(tf, seq![p]).len() && #[trigger] matching_files(tf, seq![p])[j] == tf[it];
@@ -511,7 +516,7 @@ pub proof fn lemma_txn_rel_at(K: TxnIn, h: Seq<Bytes>, me: int, s: int, k: int)
         let (k2, i2) = choose|k2: int, i2: int| #![trigger adds_of(decode(h[k2]))[i2]]
             0 <= k2 < h.len() && 0 <= i2 < adds_of(decode(h[k2])).len()
             && file_id(adds_of(decode(h[k2]))[i2].path) == f && expr_matches(p, adds_of(decode(h[k2]))[i2]);
-        lemma_unique_add(h, me, k, i, k2, i2);
+        lemma_unique_add(h, k, i, k2, i2);
     }
     // the supported protocols, on version k's protocols
     assert forall|i: int| 0 <= i < protocols_of(c.w).len() && proto_le(#[trigger] protocols_of(c.w)[i], c.proto) implies
@@ -522,10 +527,9 @@ pub proof fn lemma_txn_rel_at(K: TxnIn, h: Seq<Bytes>, me: int, s: int, k: int)
 }
 
 /// The landing obligation: every version after r0 passed a check, so none conflicts with the spec transaction.
-pub proof fn lemma_landing(K: TxnIn, h: Seq<Bytes>, me: int)
+pub proof fn lemma_landing(K: TxnIn, h: Seq<Bytes>)
     requires
-        env_ok(h, me),
-        absent(h, me),
+        rely(h),
         prepared_ok(K, h),
         forall|k: int| K.r0 < k < h.len() ==> #[trigger] checked(K, h, k),
     ensures
@@ -540,33 +544,159 @@ pub proof fn lemma_landing(K: TxnIn, h: Seq<Bytes>, me: int)
         if decode(h[k]).len() == 0 {
             lemma_empty_commit(h[k]);
         } else {
-            lemma_txn_rel_at(K, h, me, s, k);
+            lemma_txn_rel_at(K, h, s, k);
             lemma_checker_sound(check_at(K, h, s, k), log, t, log[k]);
         }
     }
 }
 
-/// The landing obligation at a put that landed at v: from the loop's facts before the put (history `a`), and the
-/// history `b` after it, where version v is the transaction's and no other is.
-pub proof fn lemma_land_obligation(K: TxnIn, a: Seq<Bytes>, b: Seq<Bytes>, me: int, v: int)
+/// Every version of a history satisfying the rely is `entry_ok`.
+pub proof fn lemma_rely_all(h: Seq<Bytes>)
     requires
-        a.is_prefix_of(b),
-        env_ok(b, me),
-        prepared_ok(K, a),
-        K.iso == tp_iso(table_props(a.take(K.r0 + 1))),
-        K.r0 < v <= a.len(),
-        forall|k: int| K.r0 < k < v ==> #[trigger] checked(K, a, k),
-        mine_at(b, me, v),
+        rely(h),
     ensures
-        model::no_conflict(abs_log(b.take(v)), abs_txn(K, b.take(v))),
+        forall|i: int| 0 <= i < abs_log(h).len() ==> entry_ok(abs_log(h), i),
 {
-    lemma_grow(K, a, b, v);
-    lemma_take_facts(K, b, me, v);
-    let bv = b.take(v);
-    assert forall|k: int| 0 <= k < bv.len() implies owner(#[trigger] bv[k]) != me by {
-        assert(bv[k] == b[k]);
+    assert forall|i: int| 0 <= i < abs_log(h).len() implies entry_ok(abs_log(h), i) by {
+        assert(unique_adds(decode(h[i])));
     }
-    lemma_landing(K, bv, me);
+}
+
+/// [3c] The writer's guarantee for bytes `b` at version `hv.len()`: if the versions below satisfy the rely, then `b`
+/// there is a landed commit of the spec transaction, with one Add per file, and a Protocol if it is version 0.
+pub open spec fn lands(K: TxnIn, hv: Seq<Bytes>, b: Bytes) -> bool {
+    rely(hv) ==> {
+        &&& crate::protocol::Delta::compose::landed(abs_log(hv.push(b)), hv.len() as int, abs_txn(K, hv))
+        &&& unique_adds(decode(b))
+        &&& (hv.len() == 0 ==> protocols_of(decode(b)).len() > 0)
+    }
+}
+
+/// [3c] The bytes of the transaction's commit make its spec commit.
+pub proof fn lemma_abs_commit_txn(K: TxnIn, hv: Seq<Bytes>, b: Bytes)
+    requires
+        views_eq(decode(b), K.acts),
+        K.app_ids == app_ids_of(K.acts).to_set(),
+    ensures
+        abs_commit(b) == model::commit_of(owner(b), abs_txn(K, hv)),
+{
+    let d = decode(b);
+    let w = abs_commit(b);
+    let t = abs_txn(K, hv);
+    assert(add_ids(d) == add_ids(K.acts));
+    assert(remove_ids(d) == remove_ids(K.acts));
+    assert(w.adds =~= t.adds);
+    assert(w.removes =~= t.removes);
+    assert forall|a: int| w.app.contains(a) <==> t.app.contains(a) by {
+        let ids = app_ids_of(K.acts);
+        K.app_ids.lemma_map_contains(app_int_fn(), a);
+        let pids = ids.map_values(|x: String| app_int(x));
+        if w.app.contains(a) {
+            assert(pids.contains(a));
+            let i = choose|i: int| 0 <= i < pids.len() && #[trigger] pids[i] == a;
+            assert(K.app_ids.contains(ids[i]));
+            assert(app_int_fn()(ids[i]) == a);
+        }
+        if t.app.contains(a) {
+            let x = choose|x: String| K.app_ids.contains(x) && a == app_int_fn()(x);
+            assert(ids.contains(x));
+            let i = choose|i: int| 0 <= i < ids.len() && ids[i] == x;
+            assert(pids[i] == a);
+        }
+    }
+    assert(w.app =~= t.app);
+}
+
+/// [3c] The guarantee, proved before the put of bytes `b` at version v: from the loop's facts on history `a`.
+pub proof fn lemma_lands(K: TxnIn, a: Seq<Bytes>, v: int, b: Bytes)
+    requires
+        prepared_ok(K, a),
+        K.r0 < v <= a.len(),
+        K.r0 == -1 ==> v == 0,
+        forall|k: int| K.r0 < k < v ==> #[trigger] checked(K, a, k),
+        views_eq(decode(b), K.acts),
+        K.app_ids == app_ids_of(K.acts).to_set(),
+    ensures
+        lands(K, a.take(v), b),
+{
+    let hv = a.take(v);
+    if rely(hv) {
+        lemma_take_facts(K, a, v);
+        lemma_landing(K, hv);
+        let t = abs_txn(K, hv);
+        let log = abs_log(hv.push(b));
+        assert(log.take(v) =~= abs_log(hv));
+        assert(log[v] == abs_commit(b));
+        lemma_abs_commit_txn(K, hv, b);
+        // its removes are among its reads
+        assert forall|f: int| #[trigger] t.removes.contains_key(f) implies model::reads(log.take(v), t).contains(f) by {
+            assert(remove_ids(K.acts).contains(f));
+            assert(abs_pred(K, hv).contains(f));
+        }
+        // the protocol at its read version, which it supports
+        if K.r0 >= 0 {
+            lemma_proto_at_abs(hv, K.r0 + 1);
+            lemma_proto_last_some(hv, K.r0 + 1);
+            assert(table_proto(hv.take(K.r0 + 1)) == proto_last(hv.take(K.r0 + 1))->0);
+            assert(t.supports.contains(proto_id(K.proto0)));
+        }
+        // its own protocol
+        let ps = protocols_of(K.acts);
+        if ps.len() > 0 {
+            assert(ps.to_set().contains(ps[ps.len() - 1]));
+            ps.to_set().lemma_map_contains(|x: Protocol| proto_id(x), proto_id(ps[ps.len() - 1]));
+        }
+        // a blind claim is true
+        if t.blind {
+            assert(removes_of(K.acts) =~= Seq::<Remove>::empty());
+            assert(remove_ids(K.acts) =~= Set::<int>::empty());
+            assert(t.pred =~= Set::<int>::empty());
+            let aids = adds_of(K.acts).map_values(|a: Add| file_id(a.path));
+            assert forall|f: int| t.adds.dom().contains(f) implies model::data_change(t.adds).contains(f) by {
+                assert(aids.contains(f));
+                let i = choose|i: int| 0 <= i < aids.len() && #[trigger] aids[i] == f;
+                assert(adds_of(K.acts)[i].data_change);
+                assert(has_dc_add(K.acts, f));
+            }
+            assert(model::data_change(t.adds) =~= t.adds.dom());
+        }
+        assert(crate::protocol::Delta::compose::landed(log, v, t));
+    }
+}
+
+/// [3c] After the put of `b` at v: the only version that may be the writer's is v, and it carries the guarantee.
+pub proof fn lemma_mine_lands(K: TxnIn, a: StoreView, n: StoreView, v: int, b: Bytes)
+    requires
+        grows_except(a, n, Some((v, b))),
+        absent(a.h@, a.me@),
+        0 <= v <= a.h@.len(),
+        lands(K, a.h@.take(v), b),
+    ensures
+        forall|k: int| 0 <= k < n.h@.len() && owner(#[trigger] n.h@[k]) == n.me@ ==> lands(K, n.h@.take(k), n.h@[k]),
+{
+    assert forall|k: int| 0 <= k < n.h@.len() && owner(#[trigger] n.h@[k]) == n.me@ implies lands(K, n.h@.take(k), n.h@[k]) by {
+        if k < a.h@.len() {
+            assert(n.h@[k] == a.h@[k]);
+        } else {
+            assert(k == v && n.h@[k] == b);
+            assert(n.h@.take(k) =~= a.h@.take(v));
+        }
+    }
+}
+
+/// [3c] Growth by others keeps the guarantee of the writer's version.
+pub proof fn lemma_mine_lands_grow(K: TxnIn, a: StoreView, n: StoreView)
+    requires
+        grows_except(a, n, None),
+        forall|k: int| 0 <= k < a.h@.len() && owner(#[trigger] a.h@[k]) == a.me@ ==> lands(K, a.h@.take(k), a.h@[k]),
+    ensures
+        forall|k: int| 0 <= k < n.h@.len() && owner(#[trigger] n.h@[k]) == n.me@ ==> lands(K, n.h@.take(k), n.h@[k]),
+{
+    assert forall|k: int| 0 <= k < n.h@.len() && owner(#[trigger] n.h@[k]) == n.me@ implies lands(K, n.h@.take(k), n.h@[k]) by {
+        assert(k < a.h@.len());
+        assert(n.h@[k] == a.h@[k]);
+        assert(n.h@.take(k) =~= a.h@.take(k));
+    }
 }
 
 /// The fixed inputs depend on the history only through its prefix up to the read version.

@@ -2,3 +2,4 @@
 pub mod model;
 pub mod safety;
 pub mod live;
+pub mod compose;

@@ -36,12 +36,11 @@ pub open spec fn mine_at(h: Seq<Bytes>, me: int, v: int) -> bool {
     &&& forall|k: int| 0 <= k < h.len() && owner(#[trigger] h[k]) == me ==> k == v
 }
 
-/// `new` is `old` grown by other writers' entries, and by `me`'s only at `put`, with bytes `b`. Other writers' entries
-/// keep the rely (`env_ok`, step 3b).
+/// `new` is `old` grown by other writers' entries, and by `me`'s only at `put`, with bytes `b`.
 pub open spec fn grows_except(old: StoreView, new: StoreView, put: Option<(int, Bytes)>) -> bool {
     &&& new.me@ == old.me@
     &&& old.h@.is_prefix_of(new.h@)
-    &&& (crate::ports::deltars::coupling::history::env_ok(old.h@, old.me@) ==> crate::ports::deltars::coupling::history::env_ok(new.h@, old.me@))
+    &&& forall|k: int| 0 <= k < old.h@.len() ==> #[trigger] new.h@[k] == old.h@[k]
     &&& forall|k: int| old.h@.len() <= k < new.h@.len() && owner(#[trigger] new.h@[k]) == old.me@ ==>
             (put matches Some((v, b)) && k == v && new.h@[k] == b)
 }

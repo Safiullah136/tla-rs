@@ -46,6 +46,9 @@ pub struct Txn {
     pub iso: Iso,
     /// The protocol values its writer supports.
     pub supports: Set<int>,
+    /// Its commit's `commitInfo.isBlindAppend` claim. Spark computes it; delta-rs takes it from the application's
+    /// commit metadata, and leaves it unset (not blind) otherwise. Readers trust it, so it must be true when made.
+    pub blind: bool,
 }
 
 /// One version of the log.
@@ -149,7 +152,7 @@ pub open spec fn commit_of(id: int, t: Txn) -> Commit {
         meta: t.meta,
         proto: t.proto,
         app: t.app,
-        blind: is_blind(t),
+        blind: t.blind,
     }
 }
 
@@ -217,6 +220,8 @@ pub open spec fn txn_ok(s: State, t: Txn) -> bool {
     &&& (t.iso == Iso::SnapshotIsolation ==> data_change(t.adds).is_empty() && data_change(
         t.removes,
     ).is_empty())
+    // a blind-append claim is true
+    &&& (t.blind ==> is_blind(t))
 }
 
 // ---------------------------------------------------------------- actions
