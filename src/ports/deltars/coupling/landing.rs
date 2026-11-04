@@ -699,6 +699,93 @@ pub proof fn lemma_mine_lands_grow(K: TxnIn, a: StoreView, n: StoreView)
     }
 }
 
+// ---------------------------------------------------------------- the put record (3c, IOMatch)
+
+/// Every put the writer issued carries the guarantee, is the writer's, and was issued on a prefix of the history.
+pub open spec fn puts_ok(K: TxnIn, sv: StoreView) -> bool {
+    forall|i: int| #![trigger sv.puts@[i]] 0 <= i < sv.puts@.len() ==> {
+        let (hv, b) = sv.puts@[i];
+        &&& lands(K, hv, b)
+        &&& owner(b) == sv.me@
+        &&& hv.len() <= sv.h@.len()
+        &&& forall|j: int| 0 <= j < hv.len() ==> #[trigger] sv.h@[j] == hv[j]
+    }
+}
+
+/// Put i did not land: its version is another writer's.
+pub open spec fn put_lost(sv: StoreView, i: int) -> bool {
+    &&& sv.puts@[i].0.len() < sv.h@.len()
+    &&& owner(sv.h@[sv.puts@[i].0.len() as int]) != sv.me@
+}
+
+/// Every put is lost.
+pub open spec fn puts_lost(sv: StoreView) -> bool {
+    forall|i: int| #![trigger sv.puts@[i]] 0 <= i < sv.puts@.len() ==> put_lost(sv, i)
+}
+
+/// Growth by others keeps the record's facts.
+pub proof fn lemma_puts_grow(K: TxnIn, a: StoreView, n: StoreView)
+    requires
+        grows_except(a, n, None),
+        puts_ok(K, a),
+    ensures
+        puts_ok(K, n),
+        forall|i: int| 0 <= i < a.puts@.len() && put_lost(a, i) ==> #[trigger] put_lost(n, i),
+{
+    assert forall|i: int| #![trigger n.puts@[i]] 0 <= i < n.puts@.len() implies ({
+        let (hv, b) = n.puts@[i];
+        &&& lands(K, hv, b)
+        &&& owner(b) == n.me@
+        &&& hv.len() <= n.h@.len()
+        &&& forall|j: int| 0 <= j < hv.len() ==> #[trigger] n.h@[j] == hv[j]
+    }) by {
+        assert(n.puts@[i] == a.puts@[i]);
+        let (hv, b) = a.puts@[i];
+        assert forall|j: int| 0 <= j < hv.len() implies #[trigger] n.h@[j] == hv[j] by {
+            assert(a.h@[j] == hv[j]);
+        }
+    }
+    assert forall|i: int| 0 <= i < a.puts@.len() && put_lost(a, i) implies #[trigger] put_lost(n, i) by {
+        assert(n.puts@[i] == a.puts@[i]);
+    }
+}
+
+/// After a put of `b` at v on history `a` with the guarantee: the record's facts hold of the new put too.
+pub proof fn lemma_puts_push(K: TxnIn, a: StoreView, n: StoreView, v: int, b: Bytes)
+    requires
+        grows_except(a, n, Some((v, b))),
+        puts_ok(K, a),
+        0 <= v <= a.h@.len(),
+        lands(K, a.h@.take(v), b),
+        owner(b) == a.me@,
+    ensures
+        puts_ok(K, n),
+        n.puts@.len() == a.puts@.len() + 1,
+        n.puts@.last().0.len() == v,
+        forall|i: int| 0 <= i < a.puts@.len() && put_lost(a, i) ==> #[trigger] put_lost(n, i),
+{
+    assert forall|i: int| #![trigger n.puts@[i]] 0 <= i < n.puts@.len() implies ({
+        let (hv, bb) = n.puts@[i];
+        &&& lands(K, hv, bb)
+        &&& owner(bb) == n.me@
+        &&& hv.len() <= n.h@.len()
+        &&& forall|j: int| 0 <= j < hv.len() ==> #[trigger] n.h@[j] == hv[j]
+    }) by {
+        if i < a.puts@.len() {
+            assert(n.puts@[i] == a.puts@[i]);
+            let (hv, bb) = a.puts@[i];
+            assert forall|j: int| 0 <= j < hv.len() implies #[trigger] n.h@[j] == hv[j] by {
+                assert(a.h@[j] == hv[j]);
+            }
+        } else {
+            assert(n.puts@[i] == (a.h@.take(v), b));
+        }
+    }
+    assert forall|i: int| 0 <= i < a.puts@.len() && put_lost(a, i) implies #[trigger] put_lost(n, i) by {
+        assert(n.puts@[i] == a.puts@[i]);
+    }
+}
+
 /// The fixed inputs depend on the history only through its prefix up to the read version.
 pub proof fn lemma_txn_in_of_stable(table_data: Option<&EagerSnapshot>, data: &CommitData, read_files: &Option<Arc<[Add]>>, a: Seq<Bytes>, b: Seq<Bytes>)
     requires

@@ -5,3 +5,4 @@ pub mod checker;
 pub mod store;
 pub mod history;
 pub mod landing;
+pub mod compose;

@@ -3,3 +3,4 @@ pub mod model;
 pub mod safety;
 pub mod live;
 pub mod compose;
+pub mod ghost_log;

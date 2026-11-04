@@ -194,3 +194,23 @@ end to end on 1.6.6, plus the 1.2.1 control.
 
 **Not run.** A commit-level control at `6f105c61` and its parent: those revisions use `object_store` 0.12, whose
 `ObjectStore` trait the harness does not implement.
+
+## Observations (not bugs at the pin)
+
+### O1. `isBlindAppend` is the application's claim, and the checker trusts it
+
+**Found while writing the composition (DL2 step 3c).** Spark computes `commitInfo.isBlindAppend` from the
+transaction: no read predicate, only data-change Adds. delta-rs never computes it. `assign_commit_info_metadata`
+(`kernel/transaction/mod.rs:375-383` at the pin) copies it from the application's commit metadata
+(`CommitProperties.custom_metadata["isBlindAppend"]`, checked only for being a boolean, `python/src/lib.rs:2982`),
+and leaves it unset otherwise.
+
+The conflict checker trusts the flag. Under WriteSerializable, a winning commit marked blind has its Adds skipped
+(`conflict_checker.rs:349-357`). An application that marks a commit blind although the transaction read data (a MERGE
+that inserts when no row matches) lets a concurrent WriteSerializable transaction with an overlapping predicate miss
+its rows.
+
+**Status.** A contract-exposed hazard, not witnessed. Unset (the default), the flag is conservative. The verified
+port states the contract (`prepared_ok`: a blind claim is true), and the model admits only true claims
+(`spec.md`).
+

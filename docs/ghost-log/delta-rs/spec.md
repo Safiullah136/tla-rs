@@ -65,7 +65,7 @@ delta-rs refuses tables with that writer feature (`protocol.rs`).
 | A read predicate over file statistics and partition values | its extension, a set of files | Conflict checking evaluates the predicate only on files (DataFusion's evaluation is a trusted pure function, roadmap §2) |
 | Metadata, Protocol actions | opaque `int`s; `supports` is the writer's set | Version and feature comparison collapses to "supported" |
 | Isolation level and Spark's downgrade | the effective `iso` of the transaction | Downgrade (`can_downgrade_to_snapshot_isolation`) is code-level, checked in the coupling. In delta-rs it never fires (`port-audit.md` §7), and the default level is Serializable |
-| `commitInfo.isBlindAppend` | `is_blind(t)` | Spark's definition: read nothing, only data-change adds |
+| `commitInfo.isBlindAppend` | the transaction's claim `t.blind`; `txn_ok` asks `t.blind ==> is_blind(t)` | Spark computes the flag by its definition (read nothing, only data-change adds); delta-rs copies it from the application's metadata (`findings.md` O1). Readers trust it, so the model admits only true claims |
 | Data files' content | abstract, for P3 only (DL3) | P1, P2, P4, P5 are about the file sets of versions. P3 is about rows: a commit whose actions all lack `dataChange` preserves the content, and a predicate's extension contains every file holding a row it selects (§4) |
 
 **Why serializability is not a guard.** The commit guard is the rule set above, and serializability (P3) is a

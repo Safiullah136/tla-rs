@@ -15,12 +15,16 @@ pub struct StoreView {
     pub h: Ghost<Seq<Bytes>>,
     /// This writer's transaction.
     pub me: Ghost<int>,
+    /// [3c] The PUTs this writer issued, in order: the history it knew below the version it put (the version is that
+    /// prefix's length), and the bytes. A PUT may still land after the call that issued it returned (a request
+    /// delayed in the network); the record is what the composition reads (IOMatch, the output half).
+    pub puts: Ghost<Seq<(Seq<Bytes>, Bytes)>>,
 }
 
 impl StoreView {
     /// A fresh view (the host glue's; in a verification build the caller's precondition fixes `h` and `me`).
     pub fn new() -> Self {
-        StoreView { h: Ghost(Seq::empty()), me: Ghost(0) }
+        StoreView { h: Ghost(Seq::empty()), me: Ghost(0), puts: Ghost(Seq::empty()) }
     }
 }
 
@@ -41,6 +45,11 @@ pub open spec fn grows_except(old: StoreView, new: StoreView, put: Option<(int, 
     &&& new.me@ == old.me@
     &&& old.h@.is_prefix_of(new.h@)
     &&& forall|k: int| 0 <= k < old.h@.len() ==> #[trigger] new.h@[k] == old.h@[k]
+    // [3c] a put is recorded with the history below its version
+    &&& new.puts@ == (match put {
+        Some((v, b)) => old.puts@.push((old.h@.take(v), b)),
+        None => old.puts@,
+    })
     &&& forall|k: int| old.h@.len() <= k < new.h@.len() && owner(#[trigger] new.h@[k]) == old.me@ ==>
             (put matches Some((v, b)) && k == v && new.h@[k] == b)
 }

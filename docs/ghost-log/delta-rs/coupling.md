@@ -152,8 +152,8 @@ and in the full crate (all 35 delta-rs modules). `into_future_body` now also ens
   its own. The fixed port lands a creator only at version 0.
 
 Trusted additions of the step (host contracts, gate class 2):
-- **The rely on other writers' versions** (`env_ok`): P5b, new Adds, one Add per file. `grows_except` carries it.
-  Step 3c discharges it, since each verified writer guarantees it for its own version.
+- **The rely on other writers' versions** (`env_ok`): P5b, new Adds, one Add per file. `grows_except` carried it.
+  Step 3c removed it from the store contract and proves it (below).
 - **Decode and replay:**
   - `get_actions` returns `decode(bytes)`;
   - the snapshot calls expose the history prefix they replay (`snap_h`, `crs_h`, ...);
@@ -178,12 +178,69 @@ Negative controls (`scripts/deltars/negative_controls.py`). Each fails at exactl
 | `d3` | D3's fix | the remove-vs-remove loop invariant |
 | `nocheck` | the conflict check (vacuity): every version is accepted unchecked | the assertion that the version is `checked` |
 
-**Next: step 3c.** The composition lemma (LogRefines): a history whose every version is some writer's landed commit
-(`landed_ok`, `mine_at`) is a run of the spec. It discharges `env_ok`:
-- each writer's version removes only live files, from `prepared` and the remove-vs-remove checks;
-- it adds only new files, from the host's fresh paths.
+**Step 3c landed, 2026-11-04: the composition (LogRefines) and the put record (IOMatch).** 189 verified, 0 errors.
+- **The spec side** (`src/protocol/Delta/compose.rs`):
+  - `landed(log, k, t)` means version k is `commit_of(id, t)`, t satisfies at k what `txn_ok` asks at preparation,
+    and the commit guard `no_conflict` holds over the versions before k.
+  - `theorem_compose`: a log whose every version is landed, with distinct owners and fresh Adds, is the log of a
+    behaviour of the spec (`run_of`, `is_run`: each transaction prepared right before its commit). Its final state
+    satisfies `inv`, so P1, P2, P4 and P5 hold of it.
+  - `lemma_landed_removes_live`: a landed version removes only live files (P5b).
+- **The commit's `isBlindAppend` is a claim.** It is the transaction's field `blind`, and `txn_ok` asks that it be
+  true. Spark computes the flag. delta-rs never does: it copies the application's commit metadata and leaves the
+  flag unset otherwise (`findings.md`, O1).
+- **The writer's guarantee, for every outcome.** Before each put, the loop proves `lands(K, h.take(v), b)` for the
+  bytes `b` it puts (`lemma_lands`): if the versions below v satisfy the rely, then `b` at v is a landed commit of
+  the spec transaction, with one Add per file, and with a Protocol if v = 0. The rely is now an explicit hypothesis
+  on the versions below, not a store contract. A writer's version is a landed commit whatever the writer reports;
+  this matters when a put lands and the read-back fails.
+- **The put record (IOMatch, the output half).** A PUT can land after the call that issued it returned (a request
+  delayed in the network), so the store view records every put: the history below its version, and its bytes
+  (`StoreView::puts`, kept by `grows_except`). `into_future_body` ensures `writer_ok`:
+  - every put carries the guarantee and the writer's id (`puts_ok`);
+  - every put but the last was lost, its version another writer's (`put_lost`);
+  - after a conflict verdict every put was lost, so no delayed put can land;
+  - `Ok(v)` names the last put's version.
+- **The composition at the store** (`coupling/compose.rs`, `theorem_store`). The world (`world_ok`) is closed:
+  - every version is some writer's put (`src` names it);
+  - every writer's view is a prefix of the store's history;
+  - transaction ids are fresh, and so are data file paths.
 
-Then the `LogProtocol` instance for Delta.
+  From the writers' `writer_ok` the theorem proves:
+  - owners are distinct (P1), because a writer's two versions would include a lost put;
+  - the rely of every prefix, by induction over versions;
+  - every version is landed, so the store's spec log is the log of a spec behaviour satisfying `inv`;
+  - every report agrees with it: `Committed(v)` is the writer's version, and after `Conflict` the writer is in no
+    version, delayed puts included.
+- **New preparation contracts** (`prepared_ok`, gate class 2):
+  - one reconciling action per file (no file both added and removed, one Add per file);
+  - a creator writes Metadata and Protocol;
+  - the table is not configured with snapshot isolation;
+  - an application's `isBlindAppend` claim is true;
+  - the commit's bytes have the views of its actions (`views_eq`), and the retry rewrite keeps them.
+
+The negative controls still fail, each at D-specific obligations:
+- `d1` fails at the assertion that the put which got `AlreadyExists` was lost (`put_lost`): without the read-back,
+  the writer cannot know whether its version is another writer's;
+- `d2` fails at two loop-entry invariants, both D2's obligation: the transaction read a table (`K.r0 >= 0`), and
+  every version after its read version was checked;
+- `d3` and `nocheck` fail as in 3b.
+
+**The `LogProtocol` instance** (`src/protocol/Delta/ghost_log.rs`). Delta has one shared history, so the node of the
+composition is the table:
+- Its state is the spec's `State`; its fields are the log, and each transaction's entry, phase and report.
+- Each spec action is a closed segment: its field writes, then a `Close` whose label is the action. `action_holds`
+  is the action's relation in `model.rs`, with no sends.
+- The table's ghost log of a landed history (`glog`) has, per version, its transaction's `Prepare` segment and its
+  `Commit` segment.
+- `lemma_glog` builds it with the core's push lemmas and proves it certified (`log_inv`) and fully closed, replaying
+  to the run's state.
+- `theorem_log_refines` of the core makes its trace a behaviour of the spec.
+
+`theorem_store` states this too, so the store-level theorem is LogRefines in the core's terms.
+
+**Not covered yet:** the writers' reports as `Respond` steps of the run. `theorem_store` proves they agree with the
+history directly, which gives P2 at the store.
 
 ## 5. Steps
 

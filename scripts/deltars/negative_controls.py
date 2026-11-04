@@ -25,15 +25,18 @@ def undo_d2(port):
     (the pin's code, `mod.rs:836-844`), instead of reporting the conflict. The proof steps unrelated to D2 are kept."""
     p = os.path.join(port, "kernel/transaction/mod.rs")
     s = open(p).read()
-    fix = ("                            proof { lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); } // [port, diff-2]\n"
+    fix = ("                            proof { // [port, diff-2]\n"
+           "                                lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0);\n"
+           "                                assert(put_lost(*sv, 0));\n"
+           "                            }\n"
            "                            return Err(TransactionError::CommitConflict(CommitConflictError::MetadataChanged).into());\n")
     assert s.count(fix) == 1
-    pin = ("                            proof { lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); }\n"
+    pin = ("                            proof { lemma_not_landed(sv0, *sv, 0, commit_or_bytes->LogBytes_0); assert(put_lost(*sv, 0)); }\n"
            "                            attempt_number = 2;\n"
            "                            let latest_version: Version = log_store.get_latest_version(0).await?;\n"
            "                            let ghost sv2 = *sv;\n"
            "                            let snap = EagerSnapshot::try_new(log_store.as_ref(), Some(latest_version), sv).await?;\n"
-           "                            proof { lemma_grows_absent(sv2, *sv); lemma_prefix_trans(sv0.h@, sv2.h@, sv.h@); }\n"
+           "                            proof { lemma_grows_absent(sv2, *sv); lemma_prefix_trans(sv0.h@, sv2.h@, sv.h@); lemma_puts_grow(K, sv2, *sv); }\n"
            "                            snap\n")
     s = s.replace(fix, pin)
     open(p, "w").write(s)
@@ -66,7 +69,8 @@ def run(name, verus):
     shutil.copytree(os.path.join(ROOT, "src/protocol/Delta"), os.path.join(work, "Delta"))
     open(os.path.join(work, "lib.rs"), "w").write(
         "#![feature(allocator_api)]\n#![allow(unused_imports, non_snake_case, dead_code, unused_variables, unused_mut, non_camel_case_types)]\n"
-        "use vstd::prelude::*;\npub mod protocol {\n    #[path = \"" + work + "/Delta/mod.rs\"]\n    pub mod Delta;\n}\n"
+        "use vstd::prelude::*;\npub mod protocol {\n    #[path = \"" + work + "/Delta/mod.rs\"]\n    pub mod Delta;\n"
+        "    #[path = \"" + os.path.join(ROOT, "src/protocol/ghost_log_core.rs") + "\"]\n    pub mod ghost_log_core;\n}\n"
         "pub mod ports {\n    #[path = \"" + work + "/deltars/mod.rs\"]\n    pub mod deltars;\n}\n")
     CONTROLS[name](os.path.join(work, "deltars"))
     r = subprocess.run([verus, "--crate-type=lib", "lib.rs", "--cfg", "deltars_standalone"], cwd=work,
