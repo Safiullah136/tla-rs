@@ -180,9 +180,9 @@ verus! {
                 assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, st.sent));
             },
             // [A8] the read kinds send read messages only
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
+            StepKind::ReadRequest { ctx, tag, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
-                    lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+                    lemma_read_request_sends(s, s_, c, ctx, tag, has_origin, origin, st.sent, i);
                 }
             },
             StepKind::ReadRecvAck { term, ctx, voter, .. } => {
@@ -336,8 +336,8 @@ verus! {
                 assert(p.msg == LRaftMessage::CommitInfo { term: s.current_term, commit, commit_term });
             },
             // [A8] the read kinds send read messages only
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
-                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+            StepKind::ReadRequest { ctx, tag, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, tag, has_origin, origin, st.sent, i);
                 assert(p.msg is ReadIndexResp);
             },
             StepKind::ReadRecvAck { term, ctx, voter, .. } => {
@@ -396,7 +396,7 @@ verus! {
                 let e = choose |e: LReadyRead| #![trigger ds_.ready_reads.contains(e)]
                     ds_.ready_reads.contains(e)
                     && e.term == p.msg->ReadIndexResp_term
-                    && e.ctx == p.msg->ReadIndexResp_ctx
+                    && e.tag == p.msg->ReadIndexResp_ctx
                     && e.index == p.msg->ReadIndexResp_index;
                 assert(ds_.term_log.dom().contains(e.term) && e.index <= ds_.term_commit[e.term]);
             } else if ds.network.contains(p) {

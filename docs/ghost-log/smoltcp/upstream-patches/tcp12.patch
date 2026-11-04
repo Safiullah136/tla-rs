@@ -1,0 +1,15 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..57a1ac5 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -2828,7 +2828,9 @@ impl<'a> Socket<'a> {
+         // couldn't fill the sequence space with anything.
+         let is_keep_alive;
+         if self.timer.should_keep_alive(cx.now()) && repr.is_empty() {
+-            repr.seq_number = repr.seq_number - 1;
++            // SND.UNA - 1, not SND.NXT - 1: with text in flight the garbage octet then lies in
++            // acknowledged sequence space, not on a byte the peer may not have received.
++            repr.seq_number = self.local_seq_no - 1;
+             repr.payload = b"\x00"; // RFC 1122 says we should do this
+             is_keep_alive = true;
+         } else {

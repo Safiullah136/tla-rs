@@ -140,7 +140,9 @@ impl IOId
         }
     }
 
-    pub(crate) fn leader_id(&self) -> &LeaderIdOf {
+    pub(crate) fn leader_id(&self) -> (r: &LeaderIdOf)
+        ensures *r == self.io_vote_parts().0,   // [fix, F-O1]
+    {
         match self {
             Self::Vote(uncommitted_vote) => uncommitted_vote.leader_id(),
             Self::Log(log_io_id) => log_io_id.leader_id(),

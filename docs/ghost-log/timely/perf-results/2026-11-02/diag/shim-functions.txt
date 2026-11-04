@@ -1,0 +1,30 @@
+# barrier 20000 -w 1, callgrind (self cost per function, inlined code counted where it lands), M instructions
+# ms = fork with the maybe_shutdown buffer handed back (shim SmallVec); sv2 = the same with the smallvec crate
+# diff = ms - sv2, sorted; totals: ms 258.7 M, sv2 231.4 M
+  +8.12  sv2   0.00  ms   8.12  <timely::shims::smallvec::SmallVec<[((timely::progress::Location, usize), i64); 2]>>::push
+  +7.15  sv2   0.00  ms   7.15  <timely::shims::smallvec::SmallVec<[(usize, i64); 2]>>::retain_ext::<<timely::shims::smallvec::SmallVec<[(usize, i64); 2]>>::retain_nonzero<usize>::{closure#0}>
+  +5.80  sv2  16.19  ms  21.99  <timely::progress::subgraph::Subgraph<(), usize>>::propagate_pointstamps
+  +4.22  sv2   0.00  ms   4.22  <timely::progress::change_batch::ChangeBatch<(timely::progress::Location, usize)>>::maintain_bounds
+  +4.08  sv2   0.00  ms   4.08  <timely::shims::smallvec::SmallVec<[((timely::progress::Location, usize), i64); 2]>>::extend::<timely::shims::smallvec::Drain<[((timely::progress::Location, usize), i64); 2]>>
+  +3.52  sv2   0.00  ms   3.52  <timely::shims::smallvec::SmallVec<[((timely::progress::Location, usize), i64); 2]>>::retain_ext::<<timely::shims::smallvec::SmallVec<[((timely::progress::Location, usize), i64); 2]>>::retain_nonzero<(timely::progress::L
+  +1.62  sv2   7.20  ms   8.82  <timely::dataflow::operators::generic::builder_raw::OperatorCore<usize, <timely::dataflow::operators::generic::builder_rc::OperatorBuilder<usize>>::build_reschedule_typed<alloc::boxed::Box<dyn core::ops::function::FnOnce
+  +1.56  sv2   0.00  ms   1.56  <timely::shims::smallvec::SmallVec<[(usize, i64); 2]>>::push
+  +1.22  sv2   9.86  ms  11.08  <timely::progress::change_batch::ChangeBatch<(timely::progress::Location, usize)>>::compact
+  +1.22  sv2   0.00  ms   1.22  <timely::shims::smallvec::SmallVec<[((timely::progress::Source, usize), i64); 2]>>::push
+  +0.86  sv2   0.00  ms   0.86  <timely::progress::reachability::Tracker<usize>>::tracking_anything
+  +0.60  sv2   0.00  ms   0.60  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<((timely::progress::Source, usize), i64), <[((timely::progress::Source, usize), i64)]>::sort_unstable_by<<timely::shims::smallvec::SmallVec<[((timely::pro
+  +0.54  sv2   4.42  ms   4.96  <timely::progress::subgraph::PerOperatorState<usize>>::extract_progress
+  +0.30  sv2   0.00  ms   0.30  :Heap(v) => { v[i].1 = d; }
+  +0.28  sv2   1.80  ms   2.08  <timely::progress::broadcast::Progcaster<usize>>::recv
+  +0.26  sv2   2.02  ms   2.28  alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::filter_map::FilterMap<alloc::vec::into_iter::IntoIter<timely::dataflow::operators::capability::Capability<usize>>, barrier::main::{closure#0}::{clo
+  -0.30  sv2   4.46  ms   4.16  <timely::progress::subgraph::Subgraph<(), usize> as timely::scheduling::Schedule>::schedule
+  -0.34  sv2  13.70  ms  13.36  <timely::progress::frontier::MutableAntichain<usize>>::update_iter::<timely::shims::collections::Once<(usize, i64)>>
+  -0.36  sv2  14.58  ms  14.22  <timely::progress::frontier::MutableAntichain<usize>>::rebuild
+  -0.46  sv2   0.46  ms   0.00  :Heap { ptr, len } => (*ptr, len),
+  -0.54  sv2   0.54  ms   0.00  <std::sync::mpmc::Receiver<alloc::vec::Vec<usize>>>::try_recv
+  -0.62  sv2  38.94  ms  38.32  <timely::progress::reachability::Tracker<usize>>::propagate_all
+  -0.68  sv2   0.68  ms   0.00  <timely::dataflow::operators::capability::Capability<usize> as core::ops::drop::Drop>::drop
+  -1.70  sv2   1.70  ms   0.00  <smallvec::SmallVec<[(usize, i64); 2]> as core::iter::traits::collect::Extend<(usize, i64)>>::extend::<smallvec::Drain<[(usize, i64); 2]>>
+  -2.24  sv2   2.24  ms   0.00  <smallvec::SmallVec<[((timely::progress::Location, usize), i64); 2]> as core::iter::traits::collect::Extend<((timely::progress::Location, usize), i64)>>::extend::<smallvec::Drain<[((timely::progress::Location, usize), i6
+  -2.41  sv2   2.41  ms   0.00  :Heap { ptr, len } => (ConstNonNull(*ptr), *len),
+  -4.57  sv2  33.75  ms  29.18  <timely::progress::change_batch::ChangeBatch<usize>>::compact

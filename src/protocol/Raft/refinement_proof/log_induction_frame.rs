@@ -56,9 +56,9 @@ verus! {
             StepKind::SendSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is Snapshot); },
             StepKind::InstallSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             // [A8] the read kinds send read messages only
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
+            StepKind::ReadRequest { ctx, tag, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
-                    lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+                    lemma_read_request_sends(s, s_, c, ctx, tag, has_origin, origin, st.sent, i);
                 }
             },
             StepKind::ReadRecvAck { term, ctx, voter, .. } => {

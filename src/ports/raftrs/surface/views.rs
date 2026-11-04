@@ -250,6 +250,7 @@ pub open spec fn read_req_view_of(ro: crate::ports::raftrs::read_only::ReadOnly,
     let st = ro.status_at(i);
     LReadReq {
         ctx: ctx_view(ro.ctx_at(i)),
+        tag: ctx_view(st.req.entries@[0].data@),   // [fix F9] the requester's context
         read_index: st.index as int,
         has_origin: st.req.from != INVALID_ID && st.req.from != id,
         origin: rank(voters, st.req.from),

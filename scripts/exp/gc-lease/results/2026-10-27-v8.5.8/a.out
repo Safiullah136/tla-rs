@@ -1,0 +1,51 @@
+--------------
+BEGIN OPTIMISTIC
+--------------
+
+Query OK, 0 rows affected (0.00 sec)
+
+--------------
+SELECT v FROM t WHERE k = 1
+--------------
+
++------+
+|  100 |
++------+
+1 row in set (0.01 sec)
+
+--------------
+SELECT @@tidb_current_ts AS start_ts
+--------------
+
++--------------------+
+| 470042049432780803 |
++--------------------+
+1 row in set (0.00 sec)
+
+--------------
+SELECT v FROM t WHERE k = 1
+--------------
+
++------+
+|  100 |
++------+
+1 row in set (0.01 sec)
+
+--------------
+INSERT INTO t VALUES (1, 101)
+--------------
+
+Query OK, 1 row affected (0.00 sec)
+
+--------------
+COMMIT
+--------------
+
+Query OK, 0 rows affected (0.03 sec)
+
+--------------
+EXIT
+--------------
+
+ERROR 1064 (42000) at line 7: You have an error in your SQL syntax; check the manual that corresponds to your TiDB version for the right syntax to use line 1 column 4 near "EXIT" 
+Bye

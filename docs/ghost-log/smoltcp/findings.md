@@ -15,6 +15,17 @@
 > (`fixes.md`): TCP-13 #1231, TCP-14 #1232, TCP-10 #1233, TCP-11 #1234, TCP-02 #1235 (smoltcp-rs/smoltcp).
 > The issue texts are in `reports/upstream-drafts/smoltcp/`. TCP-05 and TCP-09 were reported by others
 > (#1227, #1228); TCP-06 and TCP-12 are fixed on upstream `main`.
+>
+> **Fixed in the port, second batch (2026-10-31, `fixes.md` §4):** TCP-05 to TCP-09 and TCP-12, with their
+> premises removed and a patch against upstream `main` for each. Not reported. Of the code premises only P4's
+> (NG-tw) is left, kept as a deliberate deviation (`fixes.md` §4.4).
+>
+> **Contract audit (2026-10-31, §5).** Six findings, each witnessed on the pin and on `master`: TCP-01 and
+> TCP-03 (earlier candidates, now witnessed), TCP-15 (failure-log #4, reclassified), and the new TCP-16,
+> TCP-17 and TCP-18. Not reported upstream. The audit is how they were found; what they are differs
+> (2026-11-01): TCP-01, TCP-03, TCP-15 and TCP-16 are bugs of the socket's own, verified code, each with a
+> failing obligation (failure-log #1, #3, #17, #16); TCP-17 is code outside the region breaking a contract;
+> TCP-18 is in the trusted Cubic and on 32-bit targets only.
 
 ## 1. Summary
 
@@ -33,10 +44,15 @@
 | P4 / NG-tw | #9 | TIME-WAIT ends 10 s after the peer's FIN arrived, however late its ACK went out. In the witness the ACK leaves at 9.5 s and the socket closes 0.5 s later | honest network; a deliberate constant (`CLOSE_DELAY`) | RFC 9293 §3.10.7.4 TIME-WAIT, MUST-13 (2·MSL) | `witness_p4_timewait_from_fin_not_last_ack` |
 | TCP-02 | #2 | a keep-alive interval near `i64::MAX` µs overflows `Instant + Duration`: a panic in a debug build, a wrapped instant in a release build | local caller (configuration) | — | `witness_tcp02_huge_keepalive_overflows` |
 
-Not witnessed:
-- TCP-01 (#1): an RTT sample above 2^29 ms needs a host that stalls for days.
-- TCP-03 (#3): needs a transmit buffer above 2 GiB, filled.
-- #4 is an observation, not a candidate.
+Not witnessed at N5:
+- TCP-01 (#1): judged then to need a host that stalls for days. Witnessed on 2026-10-31 (§5): a clock step
+  is enough, since `Instant::now()` is the wall clock.
+- TCP-03 (#3): needs a transmit buffer above 2 GiB, filled. Witnessed on 2026-10-31 (§5).
+- #4 was an observation. On 2026-10-31 it became TCP-15 (§5): the shift of 15 breaks RFC 7323 and the
+  composition's view agreement. On 2026-11-01 the verifier confirmed it (failure-log #17).
+
+The contract audit of 2026-10-31 adds TCP-16 to TCP-18 (§5), found by checking the external contracts of the
+proof against the code that has to meet them.
 
 ## 2. How each was found
 
@@ -135,3 +151,56 @@ cargo 1.98.0. The system cargo, 1.75, cannot parse upstream's edition-2024 manif
   - TCP-13: the send queue is emptied, and nothing is sent.
   - TCP-14: 5 octets after the FIN are read.
   - P4, TCP-07 and TCP-08 are unchanged.
+
+## 5. Contract audit (2026-10-31): bugs found by checking the external contracts
+
+**How these were found.** The proof of the verified region rests on contracts about the code
+outside it: trusted rows (NG-host, NG-clock, NG-cubic, the axiom `axiom_rtt_sample_bounded`) and premises on
+the caller (`Socket::new`'s buffers, NG-app). On 2026-10-31 every such contract was checked against the code
+outside the region, on the pin and on `master` `24bda3b4`: the interface, the device documentation, the
+`Instant` helpers, the ring buffer, Cubic, and what the public API lets an application do
+(`coupling.md` §11 has the full table). The findings below are the contracts that a legitimate outside does
+**not** meet. TCP-01, TCP-03 and TCP-15 had failure-log rows (#1, #3, #4) from N2, where an overflow or window
+obligation led to the contract; each was then judged environmental or an observation and left unwitnessed. The
+audit established that the contract does not hold, and the witnesses below show the consequence.
+
+**What they are** (2026-11-01). The audit is how they were found, not what they are. Where the faulty code
+is decides:
+- TCP-01, TCP-03, TCP-15 and TCP-16 are bugs of the socket's own code, inside the verified region:
+  `RttEstimator::sample`'s arithmetic, the sequence arithmetic with `Socket::new`'s unchecked transmit buffer,
+  the shift computed in `Socket::new` and `reset`, and `Socket::new` taking any receive buffer. The premise
+  that gated each (a 3b row: a legitimate use breaks it, and the socket then fails) hid an obligation that
+  fails without it: failure-log #1 and #3 (N2), #16 and #17 (2026-11-01).
+- TCP-17 is code outside the region breaking a contract the proof hands it: `Instant::now()` (feature `std`,
+  not in the verified build) is the wall clock, while the clock the application passes must not go back.
+- TCP-18 is in Cubic, which is trusted (`external_body`), and happens on 32-bit targets only, outside the
+  proof's scope.
+
+The witnesses are in `scripts/bench/smoltcp/witness/witness.rs` (section "Contract audit"), run by
+`run.sh`; TCP-18 needs a 32-bit target and is run by `run_32bit.sh` (i686-unknown-linux-musl, the official
+`rust-std` package in a private sysroot, linked with `rust-lld`). All were run on the pin `87b463f5` and on
+`master` `24bda3b4`, in debug and release builds, with cargo 1.98.1; the results are the same on both.
+
+| Finding | Contract (row) | Who breaks it | Consequence | Trigger | Witness |
+|---|---|---|---|---|---|
+| **TCP-01** (#1) | `axiom_rtt_sample_bounded`, NG-clock: an RTT sample is at most 2^29 ms | the sample is a difference of two clock readings, in ms, truncated to `u32`; nothing bounds it | debug build: `RttEstimator::sample` panics ("attempt to add with overflow" / "attempt to multiply with overflow"). Release build: `srtt` is left at the bogus sample (1.7e9 and 2.4e9 ms here) and the RTO is held at its 60 s maximum until enough samples dilute it | the first RTT sample of a connection (the SYN's or the SYN|ACK's) is above about 1.43e9 ms (16.6 days), or later samples about 2^31 ms. Two ways: a host suspended in the handshake; a clock step, since `Instant::now()` is the wall clock, the truncation makes the sample the step modulo 2^32 ms (49.7 days), and about two thirds of all step sizes overflow | `witness_tcp01_late_handshake_ack_overflows_rtte` (ACK 20 days late), `witness_tcp01_wall_clock_step_overflows_rtte` (SYN|ACK 10 s after a boot at the epoch, clock then set by SNTP to 2026-10-31) |
+| **TCP-03** (#3) | NG-config, `Socket::new`: the transmit buffer is at most 1 GiB (what the proof needs: at most 2^31 − 1 octets queued) | `Socket::new` bounds only the receive buffer | once more than `i32::MAX` octets are queued, the next ACK panics in `SeqNumber + usize` ("attempt to add to sequence number with unsigned overflow"), **in release builds too** (an explicit `panic!`) | an application with a transmit buffer above 2 GiB that fills it | `witness_tcp03_tx_over_2gib_panics_on_ack` |
+| **TCP-15** (#4) | the composition's view agreement (`lemma_view_agree`): the receiver scales a window by the shift the sender advertised; RFC 7323 §2.3: a shift is at most 14 | `Socket::new` rejects only `rx_capacity > 1 << 30`; at exactly 2^30 octets `rx_cap_log2` is 31 and the shift 15 | smoltcp advertises window scale 15. A peer, smoltcp's own parser included, uses 14 and reads every window smoltcp advertises at half. No safety consequence (the peer under-sends); throughput halved; the two ends' readings of the window differ, so the composition's premise fails between two smoltcp sockets | a receive buffer of exactly 1 GiB | `witness_tcp15_rx_1gib_advertises_wscale_15` |
+| **TCP-16** | NG-app, `Socket::new`: the receive buffer starts empty | `Socket::new` takes any `SocketBuffer` (a public `RingBuffer`), and `may_recv` is true in **any** state while the receive buffer holds octets | a socket built with octets already in its receive buffer returns them from `recv_slice` while CLOSED, as received data that no peer sent. `listen` and `connect` discard them (`reset`) | an application that hands `Socket::new` a buffer it has written to | `witness_tcp16_prefilled_rx_read_while_closed` |
+| **TCP-17** | NG-clock: the clock does not go back (`log_now() <= cx.now`); upstream's `Instant` is documented as "monotonically increasing" | `Instant::now()` (feature `std`), which every example uses, is `SystemTime::now()`, the wall clock, which a clock correction moves back | every timer is postponed by the size of the step: here the retransmission due 1 s after the send goes out 1001 s later, and `poll_at` asks the interface to sleep until the clock is back at 1001 s. Retransmission, keep-alive, the user timeout, the delayed ACK and TIME-WAIT all stall the same way. RTT samples become the absolute difference | a backward correction of the system clock while a connection is open | `witness_tcp17_clock_set_back_stalls_retransmission` (text sent at 1000 s, clock set back by 1000 s) |
+| **TCP-18** | NG-cubic: Cubic is trusted on the ground that it only decides how much to send | Cubic's congestion-avoidance step computes `(w_cubic_target − cwnd) * segment` in `usize` (`cubic.rs:172` at the pin) | on a 32-bit target, a debug build panics ("attempt to multiply with overflow"); a release build wraps, and the window grows by 116 octets instead of 730 per ACK | a 32-bit target with Cubic, cwnd near 7 MB, MSS 1460 (`(cwnd / 2) * segment > 2^32`); the whole proof assumes 64-bit `usize` (`global size_of usize == 8`), so the region never covered this | `witness_tcp18_cubic_32bit_overflow` (a loss with 10 MB in flight, the ACK that ends fast recovery, an ACK 60 s into congestion avoidance) |
+
+**Reported upstream?** No (checked 2026-10-31). The closest is #468 (2021, "tcp rtte: attempt to multiply
+with overflow"), fixed by casting the RTO doubling to `u32`; TCP-01 is a different expression (the sample's
+arithmetic) and is still on `master`. #1227 (TCP-05) concerns window scaling but not the shift of 15.
+
+**Fixes, if wanted** (not made; each would remove the contract or the premise it breaks):
+- TCP-01: bound the sample before the `u32` cast (for instance at the RTO's maximum, 60 s), then
+  `axiom_rtt_sample_bounded` goes.
+- TCP-03: bound the transmit buffer in `Socket::new` as the receive buffer is, or at `i32::MAX`.
+- TCP-15: reject `rx_capacity >= 1 << 30`, or cap the shift at 14.
+- TCP-16: clear the receive buffer in `Socket::new`, or make `may_recv` false in CLOSED and LISTEN.
+- TCP-17: make `Instant::now()` monotonic (`std::time::Instant` against a process-wide origin), or say in
+  its documentation that it is the wall clock and must not be used where `Instant` is required to be
+  monotonic.
+- TCP-18: compute the increment in `u64` (or saturating).

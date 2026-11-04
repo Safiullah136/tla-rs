@@ -33,7 +33,7 @@ pub open spec fn lift_log(l: Seq<R::LLogEntry>) -> Seq<O::LLogEntry> {
 }
 
 pub open spec fn lift_read(r: R::LReadReq) -> O::LReadReq {
-    O::LReadReq { ctx: r.ctx, read_index: r.read_index, has_origin: r.has_origin, origin: r.origin, acks: r.acks }
+    O::LReadReq { ctx: r.ctx, tag: r.tag, read_index: r.read_index, has_origin: r.has_origin, origin: r.origin, acks: r.acks }
 }
 
 pub open spec fn lift_reads(rs: Seq<R::LReadReq>) -> Seq<O::LReadReq> {

@@ -142,6 +142,7 @@ verus! {
         pub leader: int,
         pub term: int,
         pub ctx: int,
+        pub tag: int,   // [fix F9] the requester's tag, returned with the answer
         pub index: int,
         pub snap: int,
         /// [S7, RaftOR] a forwarded read (answered by a ReadIndexResp, adopted as a commit position)
@@ -292,8 +293,8 @@ verus! {
             ||| (received_from is None && target is None && LStepAside(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets))) // broadcast
             // [A8] a read request (local or forwarded: not a modeled packet)
-            ||| (received_from is None && target is None && (exists |ctx: int, ri: int, ho: bool, o: int|
-                    LReadRequest(s, s_, c, ctx, ri, ho, o, sent_packets)))
+            ||| (received_from is None && target is None && (exists |ctx: int, rt: int, ri: int, ho: bool, o: int|
+                    LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent_packets)))
             ||| (received_from is None && target is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             // [S8] a flush: spontaneous, no message
             ||| (received_from is None && target is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets)))
@@ -334,7 +335,7 @@ verus! {
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && LStepAside(s, s_, c, sent_packets))
             ||| (received_from is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets)))
-            ||| (received_from is None && (exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent_packets))) // [A8]
+            ||| (received_from is None && (exists |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             ||| (received_from is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets))) // [S8]
             ||| (received_from is None && (exists |r: bool, nc: int| LRestart(s, s_, c, r, nc, sent_packets))) // [S8-2]
@@ -652,13 +653,13 @@ verus! {
         if read_ctxs(s.pending_reads).contains(ctx) {
             let j = read_pos(s.pending_reads, ctx);
             LReadyRead {
-                leader: i, term: s.current_term, ctx: ctx,
+                leader: i, term: s.current_term, ctx: ctx, tag: s.pending_reads[j].tag,
                 index: s.pending_reads[j].read_index, snap: ds.read_snaps[(i, ctx)],
                 forwarded: s.pending_reads[j].has_origin,
             }
         } else {
             LReadyRead {
-                leader: i, term: s.current_term, ctx: ctx,
+                leader: i, term: s.current_term, ctx: ctx, tag: 0,
                 index: s.commit_index, snap: ds.commit_log.len() as int,
                 forwarded: false,
             }
@@ -800,7 +801,7 @@ verus! {
     /// [A8] The read actions leave the election state alone.
     pub proof fn lemma_read_actions_frame(s: LState, s_: LState, c: LConstants)
         ensures
-            ((exists |ctx: int, ri: int, ho: bool, o: int, sent: Seq<LRaftMessage>| LReadRequest(s, s_, c, ctx, ri, ho, o, sent))
+            ((exists |ctx: int, rt: int, ri: int, ho: bool, o: int, sent: Seq<LRaftMessage>| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent))
              || (exists |t: int, ctx: int, v: int, lo: int, sent: Seq<LRaftMessage>| LReadRecvAck(s, s_, c, t, ctx, v, lo, sent)))
             ==> (s_.role == s.role && s_.current_term == s.current_term && s_.votes_granted == s.votes_granted
                  && s_.has_voted == s.has_voted && s_.voted_for == s.voted_for && s_.log == s.log
@@ -824,13 +825,13 @@ verus! {
     pub proof fn lemma_read_actions_send_reads(s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>, i: int)
         requires
             0 <= i < sent.len(),
-            (exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent))
+            (exists |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent))
             || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)),
         ensures sent[i] is ReadIndexResp,
     {
-        if exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent) {
-            let (ctx, ri, ho, o) = choose |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent);
-            lemma_read_request_sends(s, s_, c, ctx, ri, ho, o, sent, i);
+        if exists |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent) {
+            let (ctx, rt, ri, ho, o) = choose |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent);
+            lemma_read_request_sends(s, s_, c, ctx, rt, ri, ho, o, sent, i);
         } else if exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent) {
             let ctx = choose |ctx: int| LReadAnswer(s, s_, c, ctx, sent);
             lemma_read_answer_sends(s, s_, c, ctx, sent, i);
@@ -851,13 +852,13 @@ verus! {
             0 <= i < sent.len(),
             !(sent[i] is ReadIndexResp),
         ensures
-            !(exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent)),
+            !(exists |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent)),
             !(exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)),
             forall |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)]
                 ds.network.contains(pkt) && RaftMessageAction(s, s_, c, pkt.msg, sent)
                 ==> !(pkt.msg is ReadIndexResp),
     {
-        if (exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent))
+        if (exists |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent))
             || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)) {
             lemma_read_actions_send_reads(s, s_, c, sent, i);
         }

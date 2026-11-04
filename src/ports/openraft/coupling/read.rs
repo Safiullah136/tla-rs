@@ -482,11 +482,11 @@ impl Engine {
         let ghost s = replay(self.state.glog());
         let ghost c = self.state.gc();
         let ghost ctx = self.state.gs.next_ctx_g@;
-        let ghost req = LReadReq { ctx: ctx, read_index: ri, has_origin: false, origin: 0int, acks: Set::<int>::empty().insert(c.my_id) };
+        let ghost req = LReadReq { ctx: ctx, tag: ctx, read_index: ri, has_origin: false, origin: 0int, acks: Set::<int>::empty().insert(c.my_id) };   // [F9] a local read: its tag is its context
         let ghost reads = s.pending_reads.push(req);
         let ghost sets = seq![(LogField::PendingReads, LogValue::VReads(reads))];
         let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
-        let ghost label = ActionLabel::ReadRequest { ctx: ctx, read_index: ri, has_origin: false, origin: 0int };
+        let ghost label = ActionLabel::ReadRequest { ctx: ctx, tag: ctx, read_index: ri, has_origin: false, origin: 0int };
         proof {
             assert(s == pre.alpha());
             lemma_read_ctxs_contains(s.pending_reads, ctx);
@@ -501,7 +501,7 @@ impl Engine {
             lemma_apply_sets_empty(s);
             lemma_apply_sets_push(s, Seq::<(LogField, LogValue)>::empty(), (LogField::PendingReads, LogValue::VReads(reads)));
             assert(apply_sets(s, sets) == LState { pending_reads: reads, ..s });
-            assert(LReadRequest(s, apply_sets(s, sets), c, ctx, ri, false, 0int, send_msgs(no_sends)));
+            assert(LReadRequest(s, apply_sets(s, sets), c, ctx, ctx, ri, false, 0int, send_msgs(no_sends)));
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
@@ -926,38 +926,34 @@ impl Engine {
         } }
     }
 
-    /// [O4-7, B row 51] A single voter: the universe is this node alone, so its own acknowledgement is a majority.
+    /// [B row 51, restated 2026-10-31] The active configuration is this node alone, and the outgoing one is empty or
+    /// this node alone. This is what upstream's `is_self_quorum` (the read clock has one voter, the leader) means: the
+    /// clock counts the effective membership's voters (`qs_inv`), and a joint membership's halves are non-empty. The
+    /// row first said the universe is this node alone, which is false once a membership change leaves one voter.
+    pub(crate) open spec fn self_conf(&self) -> bool {
+        let one = Set::<int>::empty().insert(self.state.gc().my_id);
+        &&& self.alpha().config =~= one
+        &&& (self.alpha().outgoing =~= Set::<int>::empty() || self.alpha().outgoing =~= one)
+    }
+
+    /// [O4-7, B row 51] A self quorum: the active configuration is this node alone (and so is the outgoing one, if
+    /// any), so its own acknowledgement is a majority of each.
     pub(crate) proof fn lemma_self_quorum(&self, k: int)
         requires
             self.inv(),
             0 <= k < self.state.gs.reads_g@.len(),
-            self.state.universe().len() == 1,
+            self.self_conf(),
         ensures
             quorum_ok(self.state.gs.reads_g@[k].acks, self.alpha().config, self.alpha().outgoing),
     {
         let u = self.state.universe();
         let acks = self.state.gs.reads_g@[k].acks;
-        let servers = self.state.gc().servers;
+        let me = self.state.gc().my_id;
+        let one = Set::<int>::empty().insert(me);
         lemma_rank_bounds(u, self.config.id);
-        assert(acks.contains(self.state.gc().my_id));
-        assert(acks.contains(0int));
-        if self.state.eff_index() >= 1 {
-            // [O8-3d] the active configuration is a membership entry's: a non-empty subset of the one node
-            crate::ports::openraft::coupling::member::lemma_mem_view_single(u, crate::ports::openraft::coupling::member::eff_mem(self.state), acks);
-        } else {
-            // [O8-4] the initial configuration: a non-empty subset of the one node's index space, so {0}
-            let cfg = self.state.gc().init_config;
-            vstd::set_lib::lemma_set_empty_equivalency_len(cfg);
-            let x = cfg.choose();
-            assert(cfg.contains(x));
-            assert(servers.contains(x));
-            assert forall|y: int| cfg.contains(y) implies y == 0int by { assert(servers.contains(y)); }
-            assert(cfg =~= Set::<int>::empty().insert(0int));
-            assert(acks.intersect(cfg).contains(0int));
-            vstd::set_lib::lemma_int_range(0, 1);
-            assert(Set::<int>::empty().insert(0int).subset_of(acks.intersect(cfg)));
-            vstd::set_lib::lemma_len_subset(Set::<int>::empty().insert(0int), acks.intersect(cfg));
-        }
+        assert(acks.contains(me));
+        assert(acks.intersect(one) =~= one);
+        assert(one.len() == 1) by { broadcast use vstd::set::lemma_set_empty_len; vstd::set::lemma_set_insert_len(Set::<int>::empty(), me); }
     }
 }
 

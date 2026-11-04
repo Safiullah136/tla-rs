@@ -425,8 +425,11 @@ impl<T: Storage> RawNode<T> {
         &&& self.raft.inv()
         &&& self.commit_since_index < u64::MAX
         // [0b-0] the apply cursor sits between what is applied and what is committed:
-        // `advance_apply` hands it to `commit_apply`, which aborts outside that range
-        &&& self.raft.r.raft_log.applied <= self.commit_since_index <= self.raft.r.raft_log.committed
+        // `advance_apply` hands it to `commit_apply`, which aborts outside that range;
+        // [fix F1] or, after a restart with the applied index above the commit index, at the
+        // applied index (handing it back is a no-op)
+        &&& self.raft.r.raft_log.applied <= self.commit_since_index
+        &&& (self.commit_since_index <= self.raft.r.raft_log.committed || self.commit_since_index == self.raft.r.raft_log.applied)
         &&& self.raft.r.raft_log.unstable.snapshot is Some ==>
                 self.commit_since_index <= self.raft.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index
     }
@@ -767,7 +770,8 @@ impl<T: Storage> RawNode<T> {
     /// [A11 B46] What the restart constructor decides in exec of the store: the hard
     /// state's term fits; a persisted commit index lies inside the stored log, at or
     /// after the window's start; a never-persisted hard state comes with a fresh
-    /// store; the configured applied index is at most the commit index, and is given
+    /// store; the configured applied index is inside the stored log ([fix F1]: it may lie above the
+    /// commit index), and is given
     /// when the store was compacted (raft-rs's `RawNode::new` would otherwise start
     /// its apply cursor below the applied index).
     pub open spec fn restart_store_ok(c: Config, store: T) -> bool {
@@ -775,7 +779,10 @@ impl<T: Storage> RawNode<T> {
         &&& hs.term < u64::MAX
         &&& (hs != (HardState { term: 0, vote: 0, commit: 0 }) ==> store.spec_first_index() - 1 <= hs.commit && hs.commit <= store.spec_last_index())
         &&& (hs == (HardState { term: 0, vote: 0, commit: 0 }) ==> store.spec_first_index() == 1)
-        &&& c.applied as int <= Self::start_commit(store)
+        // [fix F1] B49 deleted: the applied index may lie above the commit index; the store
+        // holds the applied entries (a store that lost them is outside: the spec has no state for
+        // an application ahead of the log it restarts from)
+        &&& c.applied as int <= store.spec_last_index()
         &&& (c.applied == 0 ==> store.spec_first_index() == 1)
     }
 
@@ -942,8 +949,7 @@ impl<T: Storage> RawNode<T> {
         if fresh && first != 1 {
             return Err(Error::StoreInvalid);
         }
-        let start_commit = if fresh { first - 1 } else { hs.commit };
-        if config.applied > start_commit {
+        if config.applied > last { // [fix F1] (B49 deleted: was `config.applied > start_commit`)
             return Err(Error::StoreInvalid);
         }
         if config.applied == 0 && first != 1 {
@@ -1081,10 +1087,6 @@ impl<T: Storage> RawNode<T> {
     /// covers hosts that deliver through this entry point.
     pub fn step_checked(&mut self, m: Message) -> Result<()>
         requires old(self).wf(),
-            // [A8 B31] a forwarded read's context is fresh at this leader (the
-            // caller's contract, raft-rs's own)
-            (m.msg_type == MessageType::MsgReadIndex && old(self).raft.r.state == StateRole::Leader && m.entries@.len() > 0)
-                ==> old(self).raft.read_ctx_fresh(m.entries@[0].data@),
             // [A9 B34] a configuration proposal names a node of the initial
             // configuration (the universe is ghost: the caller's contract)
             old(self).raft.propose_in_universe(m),
@@ -1160,7 +1162,6 @@ impl<T: Storage> RawNode<T> {
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
         requires old(self).wf(), old(self).raft.headroom(), old(self).raft.singleton_persisted(), // [0b-0 B23]
-            old(self).raft.snapshot_applied(), // [A10 B39]
         ensures self.wf(),
     {
         self.raft.tick()
@@ -1168,9 +1169,8 @@ impl<T: Storage> RawNode<T> {
 
     /// Campaign causes this RawNode to transition to candidate state.
     pub fn campaign(&mut self) -> Result<()>
-        requires old(self).wf(), old(self).raft.headroom(), old(self).raft.r.promotable,
+        requires old(self).wf(), old(self).raft.headroom(),   // [fix F7] no `promotable`
             old(self).raft.singleton_persisted(), // [0b-0 B23]
-            old(self).raft.snapshot_applied(), // [A10 B39]
         ensures self.wf(),
     {
         let mut m = Message::default();
@@ -1939,13 +1939,12 @@ impl<T: Storage> RawNode<T> {
     /// Read State has a read index. Once the application advances further than the read
     /// index, any linearizable read requests issued before the read request can be
     /// processed safely. The read state will have the same rctx attached.
-    // [A8] Inside the gate: a non-empty context (B32) that this node, if it
-    // leads, has not seen at its term (B31: raft-rs asks the caller for a
-    // unique context; the certificate covers exactly that).
+    // [A8] Inside the gate: a non-empty context (B32). [fix F9] Any context, repeated or
+    // not (B31 deleted): a leader names fewer than 2^64 reads in a term.
     pub fn read_index(&mut self, rctx: Vec<u8>) // [port, T2] `impl Into<Bytes>` taken as the `Vec<u8>` callers pass
         requires old(self).wf(),
             rctx@.len() > 0,
-            old(self).raft.r.state == StateRole::Leader ==> old(self).raft.read_ctx_fresh(rctx@),
+            old(self).raft.r.state == StateRole::Leader ==> old(self).raft.r.read_only.next_id < u64::MAX,
         ensures self.wf(),
     {
         let mut m = Message::default();

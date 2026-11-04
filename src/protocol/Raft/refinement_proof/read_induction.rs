@@ -123,7 +123,7 @@ verus! {
             let c = st_c(ds, st);
             let ctx = st.kind->ReadRequest_ctx;
             let req = LReadReq {
-                ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+                ctx: ctx, tag: st.kind->ReadRequest_tag, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
                 origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(st.server_id),
             };
             &&& s.role is Leader
@@ -142,10 +142,10 @@ verus! {
         let ctx = st.kind->ReadRequest_ctx;
         assert(c.my_id == sid);
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+            ctx: ctx, tag: st.kind->ReadRequest_tag, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
         };
-        assert(LReadRequest(s, s_, c, ctx, st.kind->ReadRequest_has_origin, st.kind->ReadRequest_origin, st.sent));
+        assert(LReadRequest(s, s_, c, ctx, st.kind->ReadRequest_tag, st.kind->ReadRequest_has_origin, st.kind->ReadRequest_origin, st.sent));
         let reads = s.pending_reads.push(req);
         lemma_read_ctxs_contains(s.pending_reads, ctx);
         lemma_read_ctxs_push(s.pending_reads, req);
@@ -348,8 +348,8 @@ verus! {
                 assert(p.msg == LRaftMessage::AppendResponse { term: term, success: true, match_index: 0int, follower: c.my_id, read_ctx: read_ctx });
                 assert(c.my_id == sid);
             },
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
-                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
+            StepKind::ReadRequest { ctx, tag, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, tag, has_origin, origin, st.sent, x);
                 assert(false);
             },
             StepKind::ReadRecvAck { term, ctx, voter, .. } => {
@@ -503,8 +503,8 @@ verus! {
                 assert(x == 0);
                 assert(p.msg->AppendEntries_read_ctx == read_ctx);
             },
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
-                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
+            StepKind::ReadRequest { ctx, tag, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, tag, has_origin, origin, st.sent, x);
                 assert(false);
             },
             StepKind::ReadRecvAck { term, ctx, voter, .. } => {
@@ -917,7 +917,7 @@ verus! {
         let ctx = st.kind->ReadRequest_ctx;
         lemma_read_request_facts(ds, ds_, st);
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+            ctx: ctx, tag: st.kind->ReadRequest_tag, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
         };
         let reads = s.pending_reads.push(req);
@@ -1153,7 +1153,7 @@ verus! {
             let s_ = ds_.server_states[st.server_id];
             let ctx = st.kind->ReadRequest_ctx;
             let req = LReadReq {
-                ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+                ctx: ctx, tag: st.kind->ReadRequest_tag, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
                 origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(st.server_id),
             };
             &&& s.role is Leader
@@ -1177,7 +1177,7 @@ verus! {
         let ctx = st.kind->ReadRequest_ctx;
         lemma_read_request_facts(ds, ds_, st);
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+            ctx: ctx, tag: st.kind->ReadRequest_tag, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
         };
         let reads = s.pending_reads.push(req);
@@ -1709,7 +1709,7 @@ verus! {
                             ==> read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx));
                         assert(read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx));
                         let req = LReadReq {
-                            ctx: st.kind->ReadRequest_ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+                            ctx: st.kind->ReadRequest_ctx, tag: st.kind->ReadRequest_tag, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
                             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
                         };
                         let reads = s.pending_reads.push(req);
@@ -1794,8 +1794,8 @@ verus! {
                         assert(pkt.msg is AppendEntries && pkt.msg->AppendEntries_term == term && pkt.msg->AppendEntries_read_ctx == read_ctx);
                         assert(ds_.network.contains(pkt));
                     },
-                    StepKind::ReadRequest { ctx, has_origin, origin } => {
-                        lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
+                    StepKind::ReadRequest { ctx, tag, has_origin, origin } => {
+                        lemma_read_request_sends(s, s_, c, ctx, tag, has_origin, origin, st.sent, x);
                         assert(false);
                     },
                     StepKind::ReadRecvAck { term, ctx, voter, .. } => {
@@ -2019,13 +2019,13 @@ verus! {
                 exists |e: LReadyRead| #![trigger ds_.ready_reads.contains(e)]
                     ds_.ready_reads.contains(e)
                     && e.term == p.msg->ReadIndexResp_term
-                    && e.ctx == p.msg->ReadIndexResp_ctx
+                    && e.tag == p.msg->ReadIndexResp_ctx
                     && e.index == p.msg->ReadIndexResp_index by {
             if ds.network.contains(p) {
                 let e = choose |e: LReadyRead| #![trigger ds.ready_reads.contains(e)]
                     ds.ready_reads.contains(e)
                     && e.term == p.msg->ReadIndexResp_term
-                    && e.ctx == p.msg->ReadIndexResp_ctx
+                    && e.tag == p.msg->ReadIndexResp_ctx
                     && e.index == p.msg->ReadIndexResp_index;
                 assert(ds_.ready_reads.contains(e));
             } else {
@@ -2040,7 +2040,7 @@ verus! {
                 assert(st.sent == read_responses(t, popped));
                 lemma_read_responses_elem(t, popped, x);
                 let y = choose |y: int| 0 <= y < popped.len() && (#[trigger] popped[y]).has_origin
-                    && read_responses(t, popped)[x] == (LRaftMessage::ReadIndexResp { term: t, ctx: popped[y].ctx, index: popped[y].read_index, origin: popped[y].origin });
+                    && read_responses(t, popped)[x] == (LRaftMessage::ReadIndexResp { term: t, ctx: popped[y].tag, index: popped[y].read_index, origin: popped[y].origin });
                 let r = popped[y];
                 assert(r == reads[y]);
                 let n = s.pending_reads.len() as int;
@@ -2054,7 +2054,7 @@ verus! {
                 lemma_ready_of_has(ds, sid, s, s_, r.ctx);
                 let e = ready_read_of(ds, sid, s, r.ctx);
                 assert(ds_.ready_reads.contains(e));
-                assert(e.term == t && e.ctx == r.ctx && e.index == r.read_index);
+                assert(e.term == t && e.ctx == r.ctx && e.tag == r.tag && e.index == r.read_index);
             }
         }
     }

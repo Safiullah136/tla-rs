@@ -127,7 +127,7 @@ pub proof fn lemma_read_responses_lift(term: int, rs: Seq<R::LReadReq>)
         lemma_read_responses_lift(term, rs.drop_last());
         let last = rs.last();
         if last.has_origin {
-            lemma_lift_msgs_push(RR::read_responses(term, rs.drop_last()), R::LRaftMessage::ReadIndexResp { term: term, ctx: last.ctx, index: last.read_index, origin: last.origin });
+            lemma_lift_msgs_push(RR::read_responses(term, rs.drop_last()), R::LRaftMessage::ReadIndexResp { term: term, ctx: last.tag, index: last.read_index, origin: last.origin });
         }
     }
 }

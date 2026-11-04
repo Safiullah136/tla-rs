@@ -1,0 +1,36 @@
+== run 1
+H exclusive lock (start 470196981910732802): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196981910732802 for_update_ts=0
+A (start 470196981923840001) and B (start 470196981923840002) sent at +0ms and +200ms: op=SharedPessimisticLock wake_up_mode=WakeUpModeForceLock
+H's release sent at +400ms
+H releases (pessimistic rollback): errors=[]
+A answered at +405ms (after the release); B answered at +405ms (after the release)
+A (start 470196981923840001): region_error=<nil> errors=[] results=[]
+B (start 470196981923840002): region_error=<nil> errors=[] results=[]
+after the wake-up: k lock type=PessimisticLock start_ts=470196981923840002 for_update_ts=0
+A's pessimistic prewrite of k: region_error=<nil> errors=[abort:"Error(Txn(Error(Mvcc(Error(PessimisticLockNotFound { start_ts: TimeStamp(470196981923840001), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 49, 50, 51, 54, 54, 55, 57, 55, 55, 56, 45, 107], reason: LockTsMismatch })))))" ]
+after A's prewrite: k lock type=PessimisticLock start_ts=470196981923840002 for_update_ts=0
+== run 2
+H exclusive lock (start 470196982500294658): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196982500294658 for_update_ts=0
+A (start 470196982500294659) and B (start 470196982513664001) sent at +0ms and +200ms: op=SharedPessimisticLock wake_up_mode=WakeUpModeForceLock
+H's release sent at +401ms
+H releases (pessimistic rollback): errors=[]
+A answered at +404ms (after the release); B answered at +404ms (after the release)
+A (start 470196982500294659): region_error=<nil> errors=[] results=[]
+B (start 470196982513664001): region_error=<nil> errors=[] results=[]
+after the wake-up: k lock type=PessimisticLock start_ts=470196982513664001 for_update_ts=0
+A's pessimistic prewrite of k: region_error=<nil> errors=[abort:"Error(Txn(Error(Mvcc(Error(PessimisticLockNotFound { start_ts: TimeStamp(470196982500294659), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 51, 52, 57, 49, 52, 50, 50, 54, 55, 57, 45, 107], reason: LockTsMismatch })))))" ]
+after A's prewrite: k lock type=PessimisticLock start_ts=470196982513664001 for_update_ts=0
+== run 3
+H exclusive lock (start 470196983090380802): region_error=<nil> errors=[] results=[]
+after H's lock: k lock type=PessimisticLock start_ts=470196983090380802 for_update_ts=0
+A (start 470196983090380803) and B (start 470196983090380804) sent at +0ms and +200ms: op=SharedPessimisticLock wake_up_mode=WakeUpModeForceLock
+H's release sent at +400ms
+H releases (pessimistic rollback): errors=[]
+A answered at +403ms (after the release); B answered at +403ms (after the release)
+A (start 470196983090380803): region_error=<nil> errors=[] results=[]
+B (start 470196983090380804): region_error=<nil> errors=[] results=[]
+after the wake-up: k lock type=PessimisticLock start_ts=470196983090380804 for_update_ts=0
+A's pessimistic prewrite of k: region_error=<nil> errors=[abort:"Error(Txn(Error(Mvcc(Error(PessimisticLockNotFound { start_ts: TimeStamp(470196983090380803), key: [115, 108, 49, 45, 49, 55, 57, 51, 54, 53, 57, 49, 52, 53, 55, 51, 51, 56, 52, 49, 57, 55, 55, 45, 107], reason: LockTsMismatch })))))" ]
+after A's prewrite: k lock type=PessimisticLock start_ts=470196983090380804 for_update_ts=0

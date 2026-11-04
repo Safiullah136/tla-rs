@@ -1198,7 +1198,7 @@ verus! {
             conf_index: if resume { conf_after_cut(c, s, s.durable_len).2 } else { restart_conf_index(c, dlog, new_commit) },
             // [S9 §4f] openraft rebuilds its known-committed membership from the last two configuration entries
             // of the durable log (`get_membership`), at either role
-            conf_committed: if c.conf_eager { second_last_conf_index(dlog) } else { s.conf_committed },
+            conf_committed: if c.conf_eager { restart_conf_committed(dlog, new_commit) } else { s.conf_committed },
             accepted: if resume { s.durable_len } else { 0int },
             durable_len: s.durable_len,
             sent_len: if resume { s.sent_len } else { 0int },
@@ -1361,6 +1361,14 @@ verus! {
     pub open spec fn second_last_conf_index(log: Seq<LLogEntry>) -> int {
         let k = last_conf_index(log);
         if k == 0 { 0int } else { last_conf_index(log.take(k - 1)) }
+    }
+
+    /// [S9 §4f, widened 2026-10-31] The known-committed configuration entry after an eager restart, as openraft's
+    /// `get_membership` rebuilds it: the durable log's last configuration entry when it lies within the saved
+    /// committed prefix (it is applied), else the one before it. The first form took the one before it always,
+    /// which openraft does only while the last entry is above the applied prefix.
+    pub open spec fn restart_conf_committed(dlog: Seq<LLogEntry>, new_commit: int) -> int {
+        if last_conf_index(dlog) <= new_commit { last_conf_index(dlog) } else { second_last_conf_index(dlog) }
     }
 
     /// [S9, RaftOR] The active configuration entry after a follower's restart: the last

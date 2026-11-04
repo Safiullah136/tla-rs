@@ -73,8 +73,8 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.universe@ == self.universe()
         // conf-index-committed (invariant): the applied configuration index (`conf_g`, the spec's `conf_index`) is a committed position [A9]
         &&& 0 <= self.conf_g() <= self.r.raft_log.committed
-        // applied-le-committed (invariant): raft-rs's `applied_to` contract
-        &&& self.r.raft_log.applied <= self.r.raft_log.committed
+        // applied-in-log (invariant): the applied entries are in the log: at or below the commit index, or, after a restart with `Config::applied` above the stored commit index, at or below the log's end [fix F1]
+        &&& self.r.raft_log.applied <= self.r.raft_log.spec_last_index()
         // confs-applied (invariant): every configuration entry up to the applied cursor, or up to the snapshot the log was last restored from, has been applied (the host applies them in log order, `apply_conf_change`, before it advances `applied`: `apply_ok`) [A9, A10]
         &&& log_conf_free(self.log_view(), self.conf_g(), self.conf_applied_floor())
         // initial-conf (invariant): until the first configuration entry is applied, the configuration is the initial one, and stable [A9-2]
@@ -109,9 +109,9 @@ impl<T: Storage> Raft<T> {
                 && self.prs.progress@[id].pending_snapshot <= self.r.raft_log.spec_last_index()
         // confs-below-pending (invariant): a leader's configuration entries sit at or below `pending_conf_index` (raft-rs sets it to the last index on election, to the entry's index on a proposal): what makes "no pending change" mean "every one applied" [A9]
         &&& self.r.state == StateRole::Leader ==> log_conf_free(self.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())
-        // no-unapplied-conf-at-candidate (invariant): a (pre-)candidate found no committed configuration entry waiting to be applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down): the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the campaign's segment closes; stated from the applied configuration's index, so a snapshot's configuration counts as applied [A9, A10, B39]
+        // no-unapplied-conf-at-candidate (invariant): a (pre-)candidate found no committed configuration entry waiting to be applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down): the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the campaign's segment closes; stated from the applied configuration's index, so a snapshot's configuration counts as applied [A9, A10]
         &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==> log_conf_free(self.log_view(), self.conf_g(), self.r.raft_log.committed as int)
-        // leader-is-voter (feature): a leader is a voter of its configuration: it has not applied its own removal (raft-rs keeps such a leader in office without a progress of its own and aborts on the next commit or persist; findings.md 5 and 6). What the host promises through `apply_pre` [B35]
+        // leader-is-voter (invariant): a leader is a voter of its configuration: a leader that applies its own removal or demotion steps down in `post_conf_change` (fix F5, F6; until then raft-rs kept it in office without a progress of its own and it aborted on the next commit or persist, findings.md 5 and 6, gate row B35, deleted)
         &&& self.r.state == StateRole::Leader ==> self.r.promotable
     }
 }

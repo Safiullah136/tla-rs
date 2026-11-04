@@ -1,0 +1,40 @@
+    11.79%  [.] <std::sync::mpmc::list::Channel<usize>>::try_recv
+    10.46%  [.] 0x000000000000099a
+     6.35%  [.] <std::sync::mpmc::list::Channel<alloc::vec::Vec<usize>>>::try_recv
+     6.23%  [.] std::sys::backtrace::__rust_begin_short_backtrace::<timely_communication::initialize::initialize_from<(), timely::execute::execute_from<(), openloop::main::{closure#0}>::{closure#0}>::{closure#0}, ()>
+     5.50%  [.] <std::sync::mpmc::list::Channel<timely::ports::timely::shims::Bincode<(usize, usize, timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>)>>>::send
+     4.77%  [.] <std::sync::mpmc::list::Channel<usize>>::send
+     4.08%  [.] <std::sync::mpmc::list::Channel<timely::ports::timely::shims::Bincode<(usize, usize, timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>)>>>::try_recv
+     3.36%  [.] 0x00000000001986a5
+     3.02%  [.] <timely::ports::timely::progress::reachability::Tracker<u64>>::propagate_all
+     2.79%  [.] <timely::worker::Worker>::step_or_park
+     2.75%  [.] <timely::worker::Worker>::poll_events
+     1.91%  [.] <std::sys::pal::unix::time::Timespec>::sub_timespec
+     1.85%  [.] <timely::ports::timely::progress::change_batch::ChangeBatch<u64>>::compact
+     1.40%  [.] <timely::scheduling::activate::Activations>::advance
+     1.37%  [.] <timely::ports::timely::progress::frontier::MutableAntichain<u64>>::update_iter::<timely::ports::timely::shims::collections::Once<(u64, i64)>>
+     1.35%  [.] <timely::scheduling::activate::Activations>::for_extensions::<<timely::worker::Worker>::step_or_park::{closure#1}>
+     1.18%  [.] <timely_communication::buzzer::Buzzer>::buzz
+     1.09%  [.] <timely::ports::timely::progress::subgraph::Subgraph<(), u64>>::propagate_pointstamps
+     1.06%  [.] <timely::dataflow::stream::Stream<u64, alloc::vec::Vec<usize>> as timely::dataflow::operators::core::probe::Probe<u64, alloc::vec::Vec<usize>>>::probe_with::{closure#0}
+     0.99%  [.] <timely::ports::timely::progress::frontier::MutableAntichain<u64>>::rebuild
+     0.98%  [.] <std::time::Instant>::elapsed
+     0.96%  [.] <timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>>::compact
+     0.95%  [.] <core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<(usize, usize)>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::adapters::map::map_try_fold<(usize, usize), &[usize], (), core::ops::control_flow::ControlFlow<core::ops::try_trait::NeverShortCircuit<()>>, <timely::scheduling::activate::Activations>::for_extensions<<timely::worker::Worker>::step_or_park::{closure#1}>::{closure#1}, <core::iter::adapters::take_while::TakeWhile<_, _> as core::iter::traits::iterator::Iterator>::try_fold::check<&[usize], (), core::ops::try_trait::NeverShortCircuit<()>, <timely::scheduling::activate::Activations>::for_extensions<<timely::worker::Worker>::step_or_park::{closure#1}>::{closure#2}, <core::ops::try_trait::NeverShortCircuit<()>>::wrap_mut_2<(), &[usize], core::iter::traits::iterator::Iterator::for_each::call<&[usize], <timely::scheduling::activate::Activations>::for_extensions<<timely::worker::Worker>::step_or_park::{closure#1}>::{closure#3}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::try_trait::NeverShortCircuit<()>>>
+     0.84%  [.] <smallvec::SmallVec<[((timely::ports::timely::progress::Location, u64), i64); 2]> as core::iter::traits::collect::Extend<((timely::ports::timely::progress::Location, u64), i64)>>::extend::<smallvec::Drain<[((timely::ports::timely::progress::Location, u64), i64); 2]>>
+     0.69%  [.] <timely::ports::timely::progress::subgraph::Subgraph<(), u64> as timely::scheduling::Schedule>::schedule
+     0.67%  [.] core::slice::sort::shared::smallsort::insertion_sort_shift_left::<((timely::ports::timely::progress::Location, u64), i64), <[((timely::ports::timely::progress::Location, u64), i64)]>::sort_unstable_by<<timely::ports::timely::shims::smallvec::SmallVec<[((timely::ports::timely::progress::Location, u64), i64); 2]>>::sort_by_first_key<(timely::ports::timely::progress::Location, u64), i64>::{closure#0}>::{closure#0}>
+     0.59%  [.] <timely::ports::timely::progress::subgraph::PerOperatorState<u64>>::extract_progress
+     0.57%  [.] <alloc::vec::Vec<(usize, usize)>>::dedup_by::<<alloc::vec::Vec<(usize, usize)>>::dedup_by_key<<timely::scheduling::activate::Activations>::advance::{closure#2}, &[usize]>::{closure#0}>
+     0.57%  [.] <timely_communication::allocator::process::Process as timely_communication::allocator::Allocate>::receive
+     0.53%  [.] malloc
+     0.51%  [.] <std::sync::mpmc::Receiver<alloc::vec::Vec<usize>>>::try_recv
+     0.51%  [.] <timely_communication::allocator::generic::Allocator>::release
+     0.51%  [.] <alloc::collections::binary_heap::BinaryHeap<timely::ports::timely::shims::collections::Reverse<(u64, timely::ports::timely::progress::Location, i64)>>>::pop
+     0.51%  [.] <timely::dataflow::operators::core::input::Handle<u64, timely_container::CapacityContainerBuilder<alloc::vec::Vec<usize>>>>::close_epoch
+     0.50%  [.] <timely::scheduling::activate::Activations>::empty_for
+     0.50%  [.] <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&usize>
+     0.47%  [.] <timely::dataflow::operators::generic::handles::InputHandleCore<u64, alloc::vec::Vec<usize>, timely::dataflow::channels::pact::push_pull::LogPuller<timely_communication::allocator::counters::Puller<timely::dataflow::channels::Message<u64, alloc::vec::Vec<usize>>, timely_communication::allocator::thread::Puller<timely::dataflow::channels::Message<u64, alloc::vec::Vec<usize>>>>>>>::for_each_stamp::<<timely::dataflow::stream::Stream<u64, alloc::vec::Vec<usize>> as timely::dataflow::operators::vec::filter::Filter<usize>>::filter<openloop::main::{closure#0}::{closure#0}::{closure#0}>::{closure#0}::{closure#0}::{closure#0}>
+     0.45%  [.] <timely_communication::allocator::Broadcaster<timely::ports::timely::shims::Bincode<(usize, usize, timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>)>> as timely_communication::Push<timely::ports::timely::shims::Bincode<(usize, usize, timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>)>>>::push
+     0.39%  [.] <timely::ports::timely::progress::reachability::Tracker<u64>>::is_global
+     0.37%  [.] <timely_communication::allocator::counters::ArcPusher<timely::ports::timely::shims::Bincode<(usize, usize, timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>)>, timely_communication::allocator::process::Pusher<timely::ports::timely::shims::Bincode<(usize, usize, timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>)>>> as timely_communication::Push<timely::ports::timely::shims::Bincode<(usize, usize, timely::ports::timely::progress::change_batch::ChangeBatch<(timely::ports::timely::progress::Location, u64)>)>>>::push

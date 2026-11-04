@@ -65,11 +65,13 @@ pub open spec fn read_answer_msg(m: LRaftMessage, ctx: int, index: int) -> bool 
 /// leader answered it locally, or its trigger is the answer's receipt.
 pub open spec fn read_witness(ctx: int, index: int) -> Witness<RaftP> {
     Witness {
+        // [fix F9] `ctx` is the requester's context: the read's tag; the read is answered
+        // under the context the leader named it by
         states: |pre: LState, post: LState| {
             &&& pre.role is Leader
-            &&& exists|j: int| 0 <= j < pre.pending_reads.len() && (#[trigger] pre.pending_reads[j]).ctx == ctx
+            &&& exists|j: int| 0 <= j < pre.pending_reads.len() && (#[trigger] pre.pending_reads[j]).tag == ctx
                     && pre.pending_reads[j].read_index == index && !pre.pending_reads[j].has_origin
-            &&& post.served_ctxs.contains(ctx)
+                    && post.served_ctxs.contains(pre.pending_reads[j].ctx)
         },
         trigger: |e: GEntry| match e {
             GEntry::Recv(_, m) => read_answer_msg(m, ctx, index),

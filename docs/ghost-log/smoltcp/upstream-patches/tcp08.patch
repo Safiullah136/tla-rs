@@ -1,0 +1,19 @@
+diff --git a/src/socket/tcp.rs b/src/socket/tcp.rs
+index 4ea9cc6..f968841 100644
+--- a/src/socket/tcp.rs
++++ b/src/socket/tcp.rs
+@@ -1786,6 +1786,14 @@ impl<'a> Socket<'a> {
+         } else {
+             window_start
+         };
++        // A right edge before RCV.NXT (a FIN taken at the edge of a zero window, or the peer's SYN taken
++        // in SYN-SENT before our SYN advertised a window) is an empty window. Without this, a segment
++        // 2^31 - 1 past RCV.NXT passes the test below.
++        let window_end = if window_end < window_start {
++            window_start
++        } else {
++            window_end
++        };
+         let segment_start = repr.seq_number;
+         let segment_end = repr.seq_number + repr.payload.len();
+ 

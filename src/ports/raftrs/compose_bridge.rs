@@ -91,28 +91,30 @@ proof fn lemma_local_read_recorded(ds: RaftDistributedState, i: int, log: Seq<GE
         local_read_seg(log, k0, ctx, index),
     ensures
         exists|e: LReadyRead| #[trigger] ready_of(ds, i, seg_pre(log, k0), seg_post(log, k0)).contains(e)
-            && e.ctx == ctx && e.index == index,
+            && e.tag == ctx && e.index == index,
 {
     let s = seg_pre(log, k0);
     let s_ = seg_post(log, k0);
     let b = boundaries(log);
     assert(seg_lo(log, k0) == b[k0] && seg_hi(log, k0) == b[k0 + 1]);
     assert(s.role is Leader);
-    let j = choose|j: int| 0 <= j < s.pending_reads.len() && (#[trigger] s.pending_reads[j]).ctx == ctx
-        && s.pending_reads[j].read_index == index && !s.pending_reads[j].has_origin;
+    // [fix F9] the read carries the requester's context as its tag and is answered under its own
+    let j = choose|j: int| 0 <= j < s.pending_reads.len() && (#[trigger] s.pending_reads[j]).tag == ctx
+        && s.pending_reads[j].read_index == index && !s.pending_reads[j].has_origin
+        && s_.served_ctxs.contains(s.pending_reads[j].ctx);
+    let rc = s.pending_reads[j].ctx;
     assert(ds.server_states[i].pending_reads[j] == s.pending_reads[j]);
     assert(pending_read_ok(ds, i, s, j));
-    assert(!s.served_ctxs.contains(ctx));
-    assert(s_.served_ctxs.contains(ctx));
-    lemma_read_ctxs_contains(s.pending_reads, ctx);
-    assert(read_ctxs(s.pending_reads).contains(ctx));
-    let jp = read_pos(s.pending_reads, ctx);
-    assert(0 <= jp < s.pending_reads.len() && s.pending_reads[jp].ctx == ctx);
+    assert(!s.served_ctxs.contains(rc));
+    lemma_read_ctxs_contains(s.pending_reads, rc);
+    assert(read_ctxs(s.pending_reads).contains(rc));
+    let jp = read_pos(s.pending_reads, rc);
+    assert(0 <= jp < s.pending_reads.len() && s.pending_reads[jp].ctx == rc);
     assert(jp == j);
-    let e = ready_read_of(ds, i, s, ctx);
-    assert(e.ctx == ctx && e.index == index);
+    let e = ready_read_of(ds, i, s, rc);
+    assert(e.tag == ctx && e.index == index);
     let ctxs = s_.served_ctxs.filter(|c: int| !s.served_ctxs.contains(c));
-    assert(ctxs.contains(ctx));
+    assert(ctxs.contains(rc));
     assert(ready_of(ds, i, s, s_).contains(e));
 }
 
@@ -127,7 +129,7 @@ proof fn lemma_taken_read_recorded(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int
         crate::protocol::Raft::ghost_log::wf(logs[i]),
     ensures
         exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, k1).ready_reads.contains(e)
-            && e.ctx == ctx && e.index == index,
+            && e.tag == ctx && e.index == index,
 {
     let log = logs[i];
     let ds = ds_at(logs, n, cfg0, sched, k1);
@@ -150,14 +152,14 @@ proof fn lemma_taken_read_recorded(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int
     assert(ds.network.contains(p));
     assert(p.msg is ReadIndexResp);
     let e = choose|e: LReadyRead| #![trigger ds.ready_reads.contains(e)] ds.ready_reads.contains(e)
-        && e.term == p.msg->ReadIndexResp_term && e.ctx == p.msg->ReadIndexResp_ctx && e.index == p.msg->ReadIndexResp_index;
-    assert(e.ctx == ctx && e.index == index);
+        && e.term == p.msg->ReadIndexResp_term && e.tag == p.msg->ReadIndexResp_ctx && e.index == p.msg->ReadIndexResp_index;
+    assert(e.tag == ctx && e.index == index);
 }
 
 /// [A13 F2] Every read output a node hands its host names a read the cluster
 /// completed. With the witness (segment `k0` of node `i`'s log, `read_out_at`) run by
 /// step `k` of the schedule, the distributed state at `k` records a ready read with
-/// this context and index, and (`ReadyReadsOk`: `ReadsLinearizable`) nothing beyond
+/// this context ([fix F9] the read's tag) and index, and (`ReadyReadsOk`: `ReadsLinearizable`) nothing beyond
 /// that index was committed anywhere when the read was requested. A received
 /// answer's segment is a receive in the composition's sense by W2 of the ghost log's
 /// `wf`: no spontaneous label closes a group a read answer opened (`label_compatible`).
@@ -170,7 +172,7 @@ pub proof fn theorem_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>,
         k0 < count(sched, i, k),
     ensures
         exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, k).ready_reads.contains(e)
-            && e.ctx == ctx && e.index == index && e.snap <= e.index,
+            && e.tag == ctx && e.index == index && e.snap <= e.index,
 {
     let log = logs[i];
     lemma_count_scheduled(sched, i, k, k0);
@@ -182,15 +184,15 @@ pub proof fn theorem_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>,
     if local_read_seg(log, k0, ctx, index) {
         lemma_local_read_recorded(ds, i, log, k0, ctx, index);
         let e = choose|e: LReadyRead| #[trigger] ready_of(ds, i, seg_pre(log, k0), seg_post(log, k0)).contains(e)
-            && e.ctx == ctx && e.index == index;
+            && e.tag == ctx && e.index == index;
         assert(ds2.ready_reads.contains(e));
     } else {
         assert(crate::protocol::Raft::ghost_log_compose::node_cert(log, n, cfg0, i));
         lemma_taken_read_recorded(logs, n, cfg0, sched, k1, i, k0, ctx, index);
-        let e = choose|e: LReadyRead| #[trigger] ds.ready_reads.contains(e) && e.ctx == ctx && e.index == index;
+        let e = choose|e: LReadyRead| #[trigger] ds.ready_reads.contains(e) && e.tag == ctx && e.index == index;
         assert(ds2.ready_reads.contains(e));
     }
-    let e = choose|e: LReadyRead| #[trigger] ds2.ready_reads.contains(e) && e.ctx == ctx && e.index == index;
+    let e = choose|e: LReadyRead| #[trigger] ds2.ready_reads.contains(e) && e.tag == ctx && e.index == index;
     lemma_ready_reads_monotone(logs, n, cfg0, sched, k1 + 1, k);
     assert(ds_at(logs, n, cfg0, sched, k).ready_reads.contains(e));
     lemma_reads_at(logs, n, cfg0, sched, k);
@@ -211,7 +213,7 @@ pub proof fn theorem_run_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<i
         sched_ok(logs, n, cfg0, sched),
         causal(logs, n, cfg0, sched),
         exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, sched.len() as int).ready_reads.contains(e)
-            && e.ctx == ctx && e.index == index && e.snap <= e.index,
+            && e.tag == ctx && e.index == index && e.snap <= e.index,
 {
     let sched = theorem_run_safety(logs, n, cfg0, stamp);
     assert(count(sched, i, sched.len() as int) == nsegs(logs[i]));

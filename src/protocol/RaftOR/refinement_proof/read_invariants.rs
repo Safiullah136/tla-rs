@@ -156,7 +156,7 @@ verus! {
                 exists |e: LReadyRead| #![trigger ds.ready_reads.contains(e)]
                     ds.ready_reads.contains(e)
                     && e.term == p.msg->ReadIndexResp_term
-                    && e.ctx == p.msg->ReadIndexResp_ctx
+                    && e.tag == p.msg->ReadIndexResp_ctx
                     && e.index == p.msg->ReadIndexResp_index
                     && e.forwarded
     }

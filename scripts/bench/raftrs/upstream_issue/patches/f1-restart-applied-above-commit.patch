@@ -1,0 +1,39 @@
+diff --git a/src/raft.rs b/src/raft.rs
+index 1af7a7b..4aa6b86 100644
+--- a/src/raft.rs
++++ b/src/raft.rs
+@@ -2662,6 +2662,18 @@ impl<T: Storage> Raft<T> {
+             return false;
+         }
+ 
++        // A snapshot below the applied index would take the application back. A node restarted
++        // with its applied index above the commit index (`Config::applied`) declines it.
++        if snap_index < self.raft_log.applied {
++            info!(
++                self.logger,
++                "declined snapshot below the applied index";
++                "applied" => self.raft_log.applied,
++                "snapshot_index" => snap_index,
++            );
++            return false;
++        }
++
+         self.raft_log.restore(snap);
+         let cs = self
+             .r
+diff --git a/src/raft_log.rs b/src/raft_log.rs
+index 8733a18..fe7c908 100644
+--- a/src/raft_log.rs
++++ b/src/raft_log.rs
+@@ -320,7 +320,10 @@ impl<T: Storage> RaftLog<T> {
+     #[deprecated = "Call raft::commit_apply(idx) instead. Joint Consensus requires an on-apply hook to
+     finalize a configuration change. This will become internal API in future versions."]
+     pub fn applied_to(&mut self, idx: u64) {
+-        if idx == 0 {
++        // Applying the applied index again changes nothing. After a restart the applied index
++        // may lie above the commit index (`Config::applied`), and the first `advance` passes it
++        // back.
++        if idx == 0 || idx == self.applied {
+             return;
+         }
+         // NOTE: here we must use `commmitted` instead of `min(committed, perssited + max_apply_unpersisted_log_limit)`

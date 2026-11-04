@@ -552,18 +552,6 @@ impl<T: Storage> Raft<T> {
         &&& self.index_headroom()
     }
 
-    /// [A7 B25] raft-rs #511, recorded as a host assumption: a node still at term 0
-    /// answers a pre-vote it refuses with term 0, which `send` aborts on. The refusal
-    /// happens iff the candidate's log is not up to date or, at an equal last index,
-    /// its priority is lower. The certificate covers term-0 nodes only for pre-votes
-    /// they would grant; `valid_incoming` decides the condition and drops the rest.
-    pub open spec fn prevote_refused_at_term0(&self, m: Message) -> bool {
-        let last = self.r.raft_log.spec_last_index();
-        let my_last_term: int = if last == 0 { 0int } else { self.r.raft_log.spec_term_at(last) };
-        let up_to_date = m.log_term as int > my_last_term || (m.log_term as int == my_last_term && m.index as int >= last);
-        !(up_to_date && (m.index as int > last || self.r.priority as int <= spec_get_priority(m)))
-    }
-
     /// [A7 B26] raft-rs consumes the commit position a PreVote carries even when the
     /// request's term is above the node's: `maybe_commit_by_vote` runs in the refusal
     /// branch, and a PreVote never moves the term. The request reads as a CommitInfo
@@ -612,13 +600,12 @@ impl<T: Storage> Raft<T> {
         // [A8 B32] a read request names a non-empty context (raft-rs never answers an
         // empty one: its heartbeats carry it as "no context") and comes from a voter or
         // is local (its answer is addressed to the sender)
-        &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@[0].data@.len() > 0 && m.term == 0
+        &&& m.msg_type == MessageType::MsgReadIndex ==> (m.entries@.len() > 0 ==> m.entries@[0].data@.len() > 0) && m.term == 0
             && (m.from == INVALID_ID || self.prs.progress@.contains_key(m.from))   // [A9-2] a tracked node: a learner forwards reads too
-        // [A8 B31] a read context is fresh at a leader: neither pending nor already
-        // answered at this term (raft-rs's documented contract for the caller; the
-        // network-boundary validator cannot decide it, the caller supplies it)
+        // [fix F9] a leader names fewer than 2^64 reads in a term (its request ids); B31,
+        // the caller's fresh context, is deleted: the leader names its reads itself
         &&& (m.msg_type == MessageType::MsgReadIndex && self.r.state == StateRole::Leader)
-            ==> self.read_ctx_fresh(m.entries@[0].data@)
+            ==> self.r.read_only.next_id < u64::MAX
         // [0b-0 pre-audit B22] a heartbeat's commit does not run past this log: raft-rs's
         // `commit_to` aborts otherwise (a correct leader sends min(matched, committed))
         &&& m.msg_type == MessageType::MsgHeartbeat ==> m.commit <= self.r.raft_log.spec_last_index()
@@ -644,8 +631,8 @@ impl<T: Storage> Raft<T> {
         // [A10 B39] a campaign scans the log from the applied cursor (or from a pending
         // snapshot's end): a persisted but unapplied snapshot has compacted that away
         // and raft-rs's `hup` aborts (`snapshot_applied`)
-        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1 && self.snapshot_applied()
-        &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1 && self.snapshot_applied()
+        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && m.term < u64::MAX - 1   // [fix F7, F8] no `promotable`, no `snapshot_applied` (B36, B39 deleted)
+        &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1
         // [A7-4 B28] a transfer's messages carry a term at most this node's: the leader's
         // MsgTimeoutNow reaches a follower that matched its log (so at its term or above), a
         // forwarded MsgTransferLeader reaches the leader it was addressed to. Neither type is
@@ -673,8 +660,7 @@ impl<T: Storage> Raft<T> {
         &&& (m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject) ==> m.commit == 0 && m.commit_term == 0
         &&& (m.msg_type == MessageType::MsgRequestPreVoteResponse && self.r.state == StateRole::PreCandidate)
             ==> self.headroom() && self.singleton_persisted()
-        // [A7 B25] raft-rs #511: a term-0 node must not be asked a pre-vote it would refuse
-        &&& (m.msg_type == MessageType::MsgRequestPreVote && self.r.term == 0) ==> !self.prevote_refused_at_term0(m)
+        // [fix F3] B25 deleted: a term-0 node does not send the refusal of a pre-vote (raft-rs #511)
         // [A7 B26] a PreVote asked from above this node's term carries no commit position
         // this node would adopt (its asker is at `m.term - 1`)
         &&& (m.msg_type == MessageType::MsgRequestPreVote && m.term > self.r.term + 1) ==> !self.would_commit_by_vote(m)
@@ -700,8 +686,16 @@ impl<T: Storage> Raft<T> {
             // compacted position (a store keeps the term of its snapshot's position only)
             && (m.index >= self.r.raft_log.committed && self.r.raft_log.committed >= self.r.raft_log.spec_first_index()
                 ==> self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) <= m.log_term)
-        // a read-index request carries its context as the single entry (raft-rs indexes it)
-        &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@.len() > 0
+            // [fix F1 B50] an append overwrites nothing at or below the applied index (the applied
+            // entries are committed, and a correct leader holds them); it binds only after a restart
+            // with the applied index above the commit index, where the stale-append shortcut does
+            // not cover the applied entries
+            && (m.index >= self.r.raft_log.committed ==>
+                forall|i: int| 0 <= i < m.entries@.len() && m.entries@[i].index <= self.r.raft_log.applied
+                    ==> #[trigger] m.entries@[i].index <= self.r.raft_log.spec_last_index()
+                        && self.r.raft_log.spec_match_term(m.entries@[i].index as int, m.entries@[i].term as int))
+        // [fix F2] a read-index request without entries is dropped by the leader (its context is
+        // the first entry): no condition
     }
 
     /// Creates a new raft for use on the node.
@@ -2079,7 +2073,8 @@ impl<T: Storage> Raft<T> {
             old(self).inv(),
             // the automatic joint-config leave appends an entry (confchange gate)
             old(self).prs.conf.auto_leave && old(self).r.state == StateRole::Leader ==> old(self).index_headroom(),
-            old(self).r.raft_log.applied <= applied && applied <= old(self).r.raft_log.committed, // [0b-0]
+            old(self).r.raft_log.applied <= applied, // [0b-0]
+            applied <= old(self).r.raft_log.committed || applied == old(self).r.raft_log.applied, // [fix F1] a repeat is a no-op
             old(self).apply_ok(applied as int), // [A9]
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
@@ -2107,9 +2102,11 @@ impl<T: Storage> Raft<T> {
             // [0b-0] raft-rs's two checks: a non-zero initial applied index, and otherwise a
             // monotone apply that never runs past commit
             skip_check ==> applied > 0,
-            !skip_check ==> old(self).r.raft_log.applied <= applied && applied <= old(self).r.raft_log.committed,
-            // [A9] the init path (`Raft::new`, outside the gate's construction): a follower, inside the commit
-            skip_check ==> old(self).r.state == StateRole::Follower && applied <= old(self).r.raft_log.committed,
+            !skip_check ==> old(self).r.raft_log.applied <= applied
+                && (applied <= old(self).r.raft_log.committed || applied == old(self).r.raft_log.applied), // [fix F1]
+            // [A9] the init path (`Raft::new`, outside the gate's construction): a follower, inside the log
+            // ([fix F1] possibly above the commit index: `Config::applied`)
+            skip_check ==> old(self).r.state == StateRole::Follower && applied <= old(self).r.raft_log.spec_last_index(),
             old(self).apply_ok(applied as int), // [A9] every configuration entry up to `applied` was applied
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
@@ -2636,7 +2633,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// Returns true to indicate that there will probably be some readiness need to be handled.
     pub fn tick(&mut self) -> bool
         requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
-            old(self).snapshot_applied(), // [A10 B39]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -2656,7 +2652,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // in `poll` through the MsgHup self-step.
     pub fn tick_election(&mut self) -> bool
         requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
-            old(self).snapshot_applied(), // [A10 B39]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -3049,7 +3044,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // body takes `CampaignType`; this entry point keeps raft-rs's signature.
     #[verifier::external_body]
     pub fn campaign(&mut self, campaign_type: &'static [u8])
-        requires old(self).wf(), old(self).headroom(), old(self).r.promotable, old(self).snapshot_applied(), // [A10 B39]
+        requires old(self).wf(), old(self).headroom(), old(self).r.promotable,
         ensures self.wf(),
     {
         let kind = if campaign_type == CAMPAIGN_PRE_ELECTION {
@@ -3276,12 +3271,45 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         true
     }
 
+    /// [fix F1 B50] `step_pre`'s applied clause, decided: every entry of the append at or below
+    /// the applied index is one this log holds, with the same term.
+    fn append_keeps_applied(&self, m: &Message) -> (r: bool)
+        requires self.inv(),
+        ensures r ==> forall|i: int| 0 <= i < m.entries@.len() && m.entries@[i].index <= self.r.raft_log.applied
+            ==> #[trigger] m.entries@[i].index <= self.r.raft_log.spec_last_index()
+                && self.r.raft_log.spec_match_term(m.entries@[i].index as int, m.entries@[i].term as int),
+    {
+        let first = self.raft_log.first_index();
+        let last = self.raft_log.last_index();
+        let n = m.entries.len();
+        let mut i: usize = 0;
+        while i < n
+            invariant
+                0 <= i <= n, n == m.entries@.len(), self.inv(),
+                first as int == self.r.raft_log.spec_first_index(), last as int == self.r.raft_log.spec_last_index(),
+                forall|j: int| 0 <= j < i && m.entries@[j].index <= self.r.raft_log.applied
+                    ==> #[trigger] m.entries@[j].index <= self.r.raft_log.spec_last_index()
+                        && self.r.raft_log.spec_match_term(m.entries@[j].index as int, m.entries@[j].term as int),
+            decreases n - i,
+        {
+            let e = &m.entries[i];
+            if e.index <= self.raft_log.applied {
+                if e.index < first || e.index > last {
+                    return false;
+                }
+                match self.raft_log.term(e.index) {
+                    Ok(t) => { if t != e.term { return false; } }
+                    Err(_) => { return false; }
+                }
+            }
+            i += 1;
+        }
+        true
+    }
+
     pub fn valid_incoming(&self, m: &Message) -> (r: bool)
         requires
-            self.inv(), // [A7] the B25 / B26 checks read the log under the gate
-            // [A8 B31] a read context is the caller's to keep fresh
-            (m.msg_type == MessageType::MsgReadIndex && self.r.state == StateRole::Leader && m.entries@.len() > 0)
-                ==> self.read_ctx_fresh(m.entries@[0].data@),
+            self.inv(), // [A7] the B26 check reads the log under the gate
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
                 ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(self.universe(), self.c@, m.snapshot.unwrap()),
@@ -3318,12 +3346,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let last = self.raft_log.last_index();
         match m.get_msg_type() {
             MessageType::MsgHup =>
-                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && self.promotable && m.term < u64::MAX - 1
-                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last) // [0b-0 B23]
-                && (self.raft_log.unstable.snapshot.is_some() || self.raft_log.applied + 1 >= self.raft_log.first_index()), // [A10 B39]
+                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1   // [fix F7, F8] no `promotable`, no applied snapshot
+                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last), // [0b-0 B23]
             MessageType::MsgTimeoutNow =>
-                (!self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1
-                    && (self.raft_log.unstable.snapshot.is_some() || self.raft_log.applied + 1 >= self.raft_log.first_index()))) // [A10 B39]
+                (!self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1)) // [fix F8] no applied snapshot
                 && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last) // [0b-0 B23]
                 && m.term <= self.term, // [A7-4 B28]
             // [A7-4 B28 / B29]
@@ -3346,18 +3372,16 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 append_msg_ok(m) && (m.index == 0 || m.log_term > 0) && (m.index != 0 || m.log_term == 0)
                 // [A10 B38] the committed entry's term is at most the prev's (or prev is below commit)
                 && (m.index < self.raft_log.committed || self.raft_log.committed < self.raft_log.first_index()
-                    || (match self.raft_log.term(self.raft_log.committed) { Ok(t) => t <= m.log_term, Err(_) => false })),
+                    || (match self.raft_log.term(self.raft_log.committed) { Ok(t) => t <= m.log_term, Err(_) => false }))
+                && (m.index < self.raft_log.committed || self.append_keeps_applied(m)), // [fix F1 B50]
             // [A8 B32] (B31, the context's freshness, is the caller's: `requires`)
-            MessageType::MsgReadIndex => m.entries.len() > 0 && m.entries[0].get_data().len() > 0 && m.term == 0 // [port, T3] `.len()` through the `Arc` has no spec
+            MessageType::MsgReadIndex => (m.entries.len() == 0 || m.entries[0].get_data().len() > 0) && m.term == 0 // [fix F2] no entries: dropped by the leader
+                && (self.state != StateRole::Leader || self.read_only.next_id < u64::MAX) // [fix F9] // [port, T3] `.len()` through the `Arc` has no spec
                 && (m.from == INVALID_ID || self.prs.progress.contains_key(&m.from)),
-            // [A7 B25] raft-rs #511: at term 0 only a pre-vote this node would grant;
             // [A7 B26] asked from above this node's term, only one whose commit position this
-            // node would not adopt
+            // node would not adopt ([fix F3] B25 deleted)
             MessageType::MsgRequestPreVote =>
-                (self.term != 0
-                    || (self.raft_log.is_up_to_date(m.index, m.log_term)
-                        && (m.index > last || self.priority <= get_priority(m))))
-                && (m.term - 1 <= self.term
+                (m.term - 1 <= self.term
                     || !(m.commit != 0 && m.commit_term != 0 && m.commit > self.raft_log.committed
                         && self.state != StateRole::Leader && self.raft_log.match_term(m.commit, m.commit_term))),
             MessageType::MsgHeartbeat => m.commit <= last,
@@ -3375,8 +3399,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// being a precondition the caller has to discharge.
     pub fn step_checked(&mut self, m: Message) -> Result<()>
         requires old(self).inv(),
-            (m.msg_type == MessageType::MsgReadIndex && old(self).r.state == StateRole::Leader && m.entries@.len() > 0)
-                ==> old(self).read_ctx_fresh(m.entries@[0].data@), // [A8 B31]
             old(self).propose_in_universe(m), // [A9 B34]
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
@@ -3739,6 +3761,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // request's group is dropped by `settle` below
         } else {
             self.log_vote_reject(&m);
+            // [fix F3] A node at term 0 has not joined a term: it has no term to refuse
+            // with (term 0 marks a local message, and `send` aborts on it). Only a pre-vote
+            // reaches here at term 0 (a vote request moves the term first), so the refusal
+            // is not sent and the pre-candidate treats it as a lost reply. Such a node holds
+            // no entry of a non-zero term, so it has no commit position to learn either.
+            if self.term == 0 {
+                return;
+            }
             let mut to_send =
                 new_message(m.from, vote_resp_msg_type(m.get_msg_type()), None);
             to_send.reject = true;
@@ -3807,8 +3837,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     }
 
     fn hup(&mut self, transfer_leader: bool)
-        requires old(self).snapshot_applied(), // [A10 B39]
-            old(self).inv(), old(self).headroom(), old(self).r.promotable,
+        requires   // [fix F8] no `snapshot_applied` (B39 deleted)
+            old(self).inv(), old(self).headroom(),   // [fix F7] `promotable` is checked below, not required
             old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
@@ -3821,6 +3851,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             return;
         }
 
+        // [fix F7] a node that is not a voter of its configuration (e.g. one that applied its
+        // own removal) does not campaign, as in etcd/raft; raft-rs checked this only in
+        // `tick_election` and for `MsgTimeoutNow`, so a winner aborted in `become_leader`
+        if !self.promotable {
+            warn!(self.logger, "is unpromotable and can not campaign");
+            return;
+        }
+
         // Scan all unapplied committed entries to find a config change.
         // Paginate the scan, to avoid a potentially unlimited memory spike.
         //
@@ -3828,9 +3866,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // `maybe_first_index`. Note that snapshot updates configuration
         // already, so as long as pending entries don't contain conf change
         // it's safe to start campaign.
+        //
+        // [fix F8] Without a pending snapshot the scan starts at the applied cursor, but not
+        // below the log's first index: a snapshot persisted and not yet applied has compacted
+        // the entries in between, and its configuration is in effect already.
         let low = match self.raft_log.unstable.maybe_first_index() {
             Some(idx) => idx,
-            None => self.raft_log.applied + 1,
+            None => cmp::max(self.raft_log.applied + 1, self.raft_log.first_index()), // [fix F8]
         };
         let high = self.raft_log.committed + 1;
         let ctx = GetEntriesContext(GetEntriesFor::TransferLeader);
@@ -3881,7 +3923,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         requires self.wf(),
             // [0b-0] the scan's two `fatal!`s: a synchronous store answers every page of a
             // range inside its window with at least one entry ([A10] `lo` at or above the
-            // window: raft-rs aborts on a scan into compacted positions, B39)
+            // window: raft-rs aborts on a scan into compacted positions; `hup` starts there since fix F8)
             self.r.raft_log.store.synchronous(),
             lo >= 1, lo >= self.r.raft_log.spec_first_index(), hi <= self.r.raft_log.spec_last_index() + 1,
         ensures
@@ -4513,6 +4555,25 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost served1 = self.served_g().union(read_ctxs(popped));
         self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
         self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(served1)));
+        proof {
+            // [fix F9] the contexts answered now name ids below the next one (the queue's)
+            assert(self.r.read_only.next_id == pre_adv.r.read_only.next_id);
+            assert forall|c: int| #[trigger] self.served_g().contains(c) implies
+                exists|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)] n < self.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n)) by {
+                if pre_adv.served_g().contains(c) {
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)] n < pre_adv.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n));
+                } else {
+                    assert(read_ctxs(popped).contains(c));
+                    lemma_read_ctxs_contains(popped, c);
+                    let x = choose|x: int| 0 <= x < popped.len() && (#[trigger] popped[x]).ctx == c;
+                    assert(popped[x] == reads0[x]);
+                    assert(reads0[x] == pre_adv.read_req_view(x));
+                    assert(pre_adv.r.read_only.status_at(x).req.entries@.len() > 0);
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)] n < pre_adv.r.read_only.next_id && pre_adv.r.read_only.ctx_at(x) == crate::ports::raftrs::read_only::id_bytes(n);
+                    assert(c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n)));
+                }
+            }
+        }
         let ghost s_settled = replay(self.log@);
         let ghost pre_loop = *self;
         let ghost n0 = pre_loop.r.read_states@.len();
@@ -4536,7 +4597,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.inv_mid_no_outs(), self.r.state == StateRole::Leader,
                 self.r.read_states@.len() >= n0, self.r.read_states@.take(n0 as int) == pre_loop.r.read_states@,
                 forall|t: int| n0 <= t < self.r.read_states@.len() ==>
-                    exists|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).ctx == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
+                    exists|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).tag == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
                         && popped[j].read_index == self.r.read_states@[t].index as int && !popped[j].has_origin,
                 log_grows(pre_loop.log@, self.log@),
                 (self.c == pre_loop.c && self.universe == pre_loop.universe), self.voters() == voters, self.universe() == u, self.c@.my_id == rank(u, self.r.id),
@@ -4595,21 +4656,20 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(sent.term as int == term);
                     assert(sent.entries == rs.req.entries);
                     assert(sent.entries@.len() > 0);
-                    assert(sent.entries@[0].data@ == pre_adv.r.read_only.ctx_at(j as int));
-                    assert(ctx_view(sent.entries@[0].data@) == rv.ctx);
+                    assert(ctx_view(sent.entries@[0].data@) == rv.tag);   // [fix F9] the answer returns the tag
                     assert(sent.index as int == rv.read_index);
                     assert(sent.to == rs.req.from);
                     assert(pre_adv.voters() == voters && pre_adv.universe() == self.universe());
                     assert(rank(u, sent.to) == rv.origin);
                     assert(msg_view(u, self.msgs@.last()) == (LRaftMessage::ReadIndexResp {
-                        term: term, ctx: rv.ctx, index: rv.read_index, origin: rv.origin }));
+                        term: term, ctx: rv.tag, index: rv.read_index, origin: rv.origin }));
                     assert(rv.has_origin);
                     let pt = popped.take(j as int + 1);
                     assert(pt.len() == j + 1);
                     assert(pt.drop_last() == popped.take(j as int));
                     assert(pt.last() == rv);
                     assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)).push(LRaftMessage::ReadIndexResp {
-                        term: term, ctx: rv.ctx, index: rv.read_index, origin: rv.origin }));
+                        term: term, ctx: rv.tag, index: rv.read_index, origin: rv.origin }));
                     assert(seg_sends(self.log@) == seg_sends(pre_send.log@).push(msg_view(u, self.msgs@.last())));
                     assert(seg_sends(self.log@) =~= read_responses(term, popped.take(j as int + 1)));
                 }
@@ -4619,13 +4679,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(!rv.has_origin);
                     // [A13 F2] the output is the local read `popped[j]` (witnessed at the close)
                     let out = self.r.read_states@.last();
-                    assert(req0.entries@[0].data@ == pre_adv.r.read_only.ctx_at(j as int));
-                    assert(ctx_view(out.request_ctx@) == rv.ctx);
+                    assert(ctx_view(out.request_ctx@) == rv.tag);   // [fix F9]
                     assert(out.index as int == rv.read_index);
                     assert(self.r.read_states@ == pre_call.r.read_states@.push(out));
                     assert(self.r.read_states@.take(n0 as int) =~= pre_call.r.read_states@.take(n0 as int));
                     assert forall|t: int| n0 <= t < self.r.read_states@.len() implies
-                        exists|j2: int| 0 <= j2 < popped.len() && (#[trigger] popped[j2]).ctx == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
+                        exists|j2: int| 0 <= j2 < popped.len() && (#[trigger] popped[j2]).tag == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
                             && popped[j2].read_index == self.r.read_states@[t].index as int && !popped[j2].has_origin by {
                         if t == self.r.read_states@.len() - 1 {
                             assert(popped[j as int] == rv);
@@ -4682,13 +4741,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(seg_state(pre_close.log@) == s0);
             assert(s0.role is Leader);
             assert forall|t: int| n0 <= t < rs.len() implies crate::ports::raftrs::outputs::read_out_ok(l, #[trigger] rs[t]) by {
-                let j = choose|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).ctx == ctx_view(rs[t].request_ctx@)
+                let j = choose|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).tag == ctx_view(rs[t].request_ctx@)
                     && popped[j].read_index == rs[t].index as int && !popped[j].has_origin;
                 assert(popped[j] == reads0[j]);
                 assert(s0.pending_reads[j] == reads0[j]);
                 lemma_read_ctxs_contains(popped, popped[j].ctx);
                 assert(read_ctxs(popped).contains(popped[j].ctx));
-                assert(replay(l).served_ctxs.contains(ctx_view(rs[t].request_ctx@)));
+                assert(replay(l).served_ctxs.contains(popped[j].ctx));
                 crate::ports::raftrs::outputs::lemma_local_out_closed(l, rs[t], j);
             }
             assert(pre_loop.read_outs_ok());
@@ -4911,6 +4970,16 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
     {
+        // [fix F2] the context is the first entry: a request without entries is dropped
+        if m.entries.len() == 0 {
+            error!(
+                self.logger,
+                "invalid format of MsgReadIndex from {}",
+                m.from;
+                "entries count" => m.entries.len(),
+            );
+            return;
+        }
         if !self.commit_to_current_term() {
             // Reject read only request when this leader has not committed any log entry
             // in its term.
@@ -4927,55 +4996,86 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // the read is answered at once
         let ghost voters = self.universe();
         let ghost cur_voters = self.prs.progress@.dom();   // [A9-2] a forwarder is a tracked node (a voter of either half, or a learner)
-        let ghost cv = ctx_view(m.entries@[0].data@);
+        // [fix F9] the read is named by the id the leader assigns (`cv`); the requester's
+        // context is its tag (`tv`); a request whose context is pending is merged into
+        // that read and records nothing (`dup`)
+        let ghost tv = ctx_view(m.entries@[0].data@);
+        let ghost mfrom = m.from;
+        let ghost dup = self.r.read_only.has_tag(m.entries@[0].data@);
+        let ghost idb = crate::ports::raftrs::read_only::id_bytes(self.r.read_only.next_id);
+        let ghost cv = ctx_view(idb);
         let ghost has_origin = m.from != INVALID_ID && m.from != self.r.id;
         let ghost origin = rank(voters, m.from);
-        let ghost label = ActionLabel::ReadRequest { ctx: cv, has_origin, origin };
+        let ghost label = ActionLabel::ReadRequest { ctx: cv, tag: tv, has_origin, origin };
         let ghost s0 = replay(self.log@);
         let ghost req = LReadReq {
-            ctx: cv, read_index: s0.commit_index, has_origin, origin,
+            ctx: cv, tag: tv, read_index: s0.commit_index, has_origin, origin,
             acks: Set::<int>::empty().insert(self.c@.my_id),
         };
         proof {
             assert(committed_at_current_term(s0));
-            crate::ports::raftrs::coupling::lemma_ctx_view_nonneg(m.entries@[0].data@); // the gate: a non-empty context
-            // [B31] fresh on the view ==> not pending in the queue
-            if self.r.read_only.has_ctx(m.entries@[0].data@) {
-                self.lemma_reads_view_pos(m.entries@[0].data@);
-                assert(false);
+            crate::ports::raftrs::coupling::lemma_ctx_view_nonneg(idb); // eight bytes: a non-zero context
+            // [fix F9] the id is fresh: no pending read is filed under it (they are below
+            // `next_id`) and no answered one was (`served_ids_ok`)
+            assert(!self.r.read_only.has_ctx(idb)) by {
+                if self.r.read_only.has_ctx(idb) {
+                    let j = choose|j: int| 0 <= j < self.r.read_only.len() && #[trigger] self.r.read_only.ctx_at(j) == idb;
+                    assert(self.r.read_only.status_at(j).req.entries@.len() > 0);
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                        n < self.r.read_only.next_id && self.r.read_only.ctx_at(j) == crate::ports::raftrs::read_only::id_bytes(n);
+                    crate::ports::raftrs::read_only::lemma_id_bytes_injective(n, self.r.read_only.next_id);
+                }
+            }
+            self.lemma_reads_view_absent(idb);
+            assert(!self.served_g().contains(cv)) by {
+                if self.served_g().contains(cv) {
+                    let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                        n < self.r.read_only.next_id && cv == ctx_view(crate::ports::raftrs::read_only::id_bytes(n));
+                    crate::ports::raftrs::coupling::lemma_ctx_view_injective(crate::ports::raftrs::read_only::id_bytes(n), idb);
+                    crate::ports::raftrs::read_only::lemma_id_bytes_injective(n, self.r.read_only.next_id);
+                }
             }
         }
-        self.open_tick();
+        self.open_tick_if(Ghost(!dup));
 
         // [port, T3] raft-rs answers a single server's read on the spot without
         // queueing it; here the read joins the queue first (LReadRequest) and the
         // single server's own acknowledgement, a quorum, answers it at once
         // (LReadAnswer): the same re-check as after a configuration change. The
         // observable effect is the same: the same answer, an empty queue after.
-        // thinking: use an internally defined context instead of the user given context.
-        // We can express this in terms of the term and index instead of
-        // a user-supplied value.
-        // This would allow multiple reads to piggyback on the same message.
+        // The heartbeats carry an id the leader assigns to the request, not
+        // the user given context, which may repeat (see `add_request`).
         match self.read_only.option {
             ReadOnlyOption::Safe => {
-                let ctx = crate::ports::raftrs::shims::slice_to_vec(m.entries[0].data.as_slice()); // [port, T3] `.to_vec()`
                 let ghost pre_q = *self;
-                self.r
-                    .read_only
-                    .add_request(self.r.raft_log.committed, m, self.r.id);
-                proof { self.lemma_reads_view_after_request(&pre_q, req, ctx@); }
-                self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+                let ctx = self.r.read_only.add_request(self.r.raft_log.committed, m, self.r.id);
                 proof {
-                    assert(s0.pending_reads == pre_q.reads_view());
-                    assert(!read_ctxs(s0.pending_reads).contains(cv));
-                    assert(!s0.served_ctxs.contains(cv));
-                    assert(replay(self.log@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
-                    assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
-                    if has_origin { assert(cur_voters.contains(m.from)); assert(voters.contains(m.from)); lemma_rank_bounds(voters, m.from); assert(self.c@.servers.contains(origin)); }
-                    assert(LReadRequest(s0, replay(self.log@), self.c@, cv, has_origin, origin, seg_sends(self.log@)));
-                    self.lemma_seg_dsts_ok_no_sends(label);
+                    if !dup {
+                        self.lemma_reads_view_after_request(&pre_q, req, ctx@);
+                        // the answered contexts stay below the (larger) next id
+                        assert forall|c: int| #[trigger] self.served_g().contains(c) implies
+                            exists|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                                n < self.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n)) by {
+                            assert(pre_q.served_g().contains(c));
+                            let n = choose|n: u64| #![trigger crate::ports::raftrs::read_only::id_bytes(n)]
+                                n < pre_q.r.read_only.next_id && c == ctx_view(crate::ports::raftrs::read_only::id_bytes(n));
+                        }
+                    }
                 }
-                self.close_seg(Ghost(label));
+                self.ghost_set_if(Ghost(!dup), Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+                proof {
+                    if !dup {
+                        assert(s0.pending_reads == pre_q.reads_view());
+                        assert(!read_ctxs(s0.pending_reads).contains(cv));
+                        assert(!s0.served_ctxs.contains(cv));
+                        assert(replay(self.log@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
+                        assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
+                        if has_origin { assert(cur_voters.contains(mfrom)); assert(voters.contains(mfrom)); lemma_rank_bounds(voters, mfrom); assert(self.c@.servers.contains(origin)); }
+                        assert(LReadRequest(s0, replay(self.log@), self.c@, cv, tv, has_origin, origin, seg_sends(self.log@)));
+                        self.lemma_seg_dsts_ok_no_sends(label);
+                    }
+                }
+                self.close_seg_if(Ghost(!dup), Ghost(label));
                 proof { self.lemma_reads_view_pos(ctx@); }
                 if self.prs().is_singleton() {
                     // [port, T3] the single server's immediate answer (see above)
@@ -5919,6 +6019,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // [A10 B38] the reject scan stops at the commit index at the latest
             (m.index >= old(self).r.raft_log.committed && old(self).r.raft_log.committed >= old(self).r.raft_log.spec_first_index()
                 ==> old(self).r.raft_log.spec_term_at(old(self).r.raft_log.committed as int) <= m.log_term),
+            // [fix F1 B50] the append overwrites nothing at or below the applied index
+            m.index >= old(self).r.raft_log.committed ==>
+                forall|i: int| 0 <= i < m.entries@.len() && m.entries@[i].index <= old(self).r.raft_log.applied
+                    ==> #[trigger] m.entries@[i].index <= old(self).r.raft_log.spec_last_index()
+                        && old(self).r.raft_log.spec_match_term(m.entries@[i].index as int, m.entries@[i].term as int),
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -5991,11 +6096,19 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                             assert(1 <= idx + 1 + j <= rl0.spec_last_index() && rl0.log_view_over(self.base())[idx + j].term == e.term as int);
                         }
                     }
-                    // [A10] the floor (the applied cursor or a pending snapshot's end) sits at or below the commit index
-                    assert(self.conf_applied_floor() <= rl0.committed as int);
+                    // [A10] the floor (the applied cursor or the window's start) sits below the conflict:
+                    // the window starts at or below the commit index, and [fix F1 B50] the entries at
+                    // or below the applied index match (after a restart it may lie above the commit index)
+                    assert(conflict > rl0.applied) by {
+                        if conflict <= rl0.applied {
+                            let j = conflict - m.index - 1;
+                            assert(m.entries@[j].index == conflict);
+                            assert(rl0.spec_match_term(m.entries@[j].index as int, m.entries@[j].term as int));
+                        }
+                    }
+                    assert(self.conf_applied_floor() < conflict);
                     assert forall|k: int| self.conf_g() < k <= self.conf_applied_floor() && 1 <= k <= log1.len() implies k <= log0.len() && #[trigger] log1[k - 1] == log0[k - 1] by {
-                        // the floor <= committed (the gate) < conflict; the commit index sits inside the old log
-                        assert(rl0.applied <= rl0.committed);
+                        // the floor < conflict; the commit index sits inside the old log
                         assert(rl0.committed < conflict);
                         assert(rl0.committed <= rl0.spec_last_index());
                         assert(k <= log0.len());
@@ -6396,6 +6509,27 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             return false;
         }
 
+        // [fix F1] A snapshot below the applied index would take the application back. A node
+        // restarted with its applied index above the commit index (`Config::applied`) declines it.
+        if snap_index < self.raft_log.applied {
+            info!(
+                self.logger,
+                "declined snapshot below the applied index";
+                "applied" => self.raft_log.applied,
+                "snapshot_index" => snap_index,
+            );
+            // outcome (i): declined
+            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            proof {
+                assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
+                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_to(src, label);
+            }
+            self.close_seg(Ghost(label));
+            proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
+            return false;
+        }
+
         // outcome (iii): the log becomes the prefix, the configuration is recomputed from it
         proof { assert(!self.r.raft_log.spec_match_term(index, snap_term)); }
         let ghost pre_install = *self;
@@ -6687,9 +6821,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     #[verifier::rlimit(60)] // [A10] the returned ConfState's contract (was 40)
     pub fn post_conf_change(&mut self) -> (cs: ConfState)
         requires old(self).inv_sans_promotable(),   // [A9] `promotable` lags the table until it is set below
-            // [A9] a leader or (pre-)candidate is still a voter after the change (`apply_pre`:
-            // a leader does not apply its own removal; a (pre-)candidate applies nothing)
-            old(self).r.state != StateRole::Follower ==> old(self).all_voters().contains(old(self).r.id),
+            // [A9] a (pre-)candidate is still a voter after the change (it applies nothing); [fix F5,
+            // F6] a leader need not be: it steps down below (B35 deleted)
+            (old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate)
+                ==> old(self).all_voters().contains(old(self).r.id),
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
             // [A10] a follower runs no follow-up: only `promotable` moves
@@ -6708,19 +6843,24 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let cs = self.prs.conf().to_conf_state();
         let is_voter = self.prs.conf().voters.contains(self.id);
         self.r.promotable = is_voter;
-        proof { assert(self.inv()); }
         if !is_voter && self.state == StateRole::Leader {
-            // This node is leader and was removed or demoted. We prevent demotions
-            // at the time writing but hypothetically we handle them the same way as
-            // removing the leader: stepping down into the next Term.
-            //
-            // TODO(tbg): step down (for sanity) and ask follower with largest Match
-            // to TimeoutNow (to avoid interruption). This might still drop some
-            // proposals but it's better than nothing.
-            //
-            // TODO(tbg): test this branch. It is untested at the time of writing.
+            // This node is leader and was removed or demoted, step down immediately
+            // so that heartbeats stop and remaining voters can elect a new leader.
+            // [fix F5, F6] LStepAside at its own term, in a group of its own (raft-rs kept such a
+            // leader in office without a progress of its own: it aborted on the next commit or persist)
+            let term = self.term;
+            self.open_tick_core();
+            let ghost s0 = replay(self.log@);
+            self.become_follower(term, INVALID_ID);
+            proof {
+                assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
+            }
+            self.close_seg(Ghost(ActionLabel::StepAside));
+            proof { assert(self.inv()); }
             return cs;
         }
+        proof { assert(self.inv()); }
 
         // The remaining steps only make sense if this node is the leader and there
         // are other nodes.
@@ -7178,13 +7318,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 if voters1.len() == 0 { voters1.lemma_len0_is_empty(); }
                 crate::ports::raftrs::coupling::lemma_idx_view_empty_iff(u, voters1);
             }
-            // a leader keeps its seat: the change is not its own removal or demotion, nor a leave
-            // it is not a voter after (`apply_pre`); on entering joint it is a voter of the outgoing half
-            if self.r.state == StateRole::Leader {
-                assert(pre.r.promotable);
-                assert(voters0.contains(pre.r.id) || out0.contains(pre.r.id));
-                assert(self.all_voters().contains(self.r.id));
-            }
+            // [fix F5, F6] a leader may lose its seat here; `post_conf_change` steps it down
             assert(log_conf_free(self.log_view(), i, self.conf_applied_floor())) by {
                         // [A10] the entry sits above the floor: everything up to the floor was applied
                         if i <= self.conf_applied_floor() { assert(s0.log[i - 1].change is NoChange); }

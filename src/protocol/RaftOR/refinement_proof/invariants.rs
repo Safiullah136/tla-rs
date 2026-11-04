@@ -614,7 +614,7 @@ verus! {
             let c = ds.server_constants[sid];
             let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
             assert(c.my_id == sid);
-            if (exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sp))
+            if (exists |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sp))
                 || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sp)) {
                 lemma_read_actions_send_reads(s, s_, c, sp, i);
             }

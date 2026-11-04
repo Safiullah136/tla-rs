@@ -1,0 +1,1 @@
+Release Version: v8.5.8\nEdition: Community\nGit Commit Hash: 8b857efa20363d50a8fa2ea7dd9809a85a61b115\nGit Branch: HEAD\nUTC Build Time: 2026-08-27 07:20:33\nGoVersion: go1.25.12\nRace Enabled: false\nCheck Table Before Drop: false\nStore: tikv

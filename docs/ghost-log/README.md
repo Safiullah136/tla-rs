@@ -6,8 +6,8 @@ represents the code and that its certified parts form legal spec actions. Shared
 connect those actions to node executions and distributed safety properties.
 
 The project develops this method in Verus, with case studies in raft-rs, Mako, Kademlia, Timely,
-OpenRaft, and smoltcp. Each result has a defined scope, a particular specification, and explicit host
-assumptions.
+OpenRaft, smoltcp, and TiKV's transaction layer. Each result has a defined scope, a particular
+specification, and explicit host assumptions.
 The code and documentation on `main` include both established proofs and ongoing extensions.
 
 **Start here:** the [verification guide](verification-guide.md) explains how to apply the method to a
@@ -93,7 +93,8 @@ segment validity alone does not prove distributed safety or liveness.
 | The schedule built from a run, so that composition rests on per-call and per-packet contracts (A18) | [ghost_log_run.rs](../../src/protocol/ghost_log_run.rs) |
 
 Protocol instances live under [Raft](../../src/protocol/Raft/), [RaftOR](../../src/protocol/RaftOR/),
-[Kademlia](../../src/protocol/Kademlia/), [Timely](../../src/protocol/Timely/), and [TCP](../../src/protocol/Tcp/). They supply event
+[Kademlia](../../src/protocol/Kademlia/), [Timely](../../src/protocol/Timely/), [TCP](../../src/protocol/Tcp/), and
+[TiKV](../../src/protocol/TiKV/) (Percolator transactions). They supply event
 semantics, action predicates, and the connection to the protocol's distributed model. Implementation
 views, coupling, bindings, and path proofs live with each port.
 
@@ -167,21 +168,23 @@ interpreting a result; inclusion in the repository does not mean every extension
 | **Mako** | [Rust Raft core](../../src/ports/mako/) in a separate crate, with node certificates and Raft safety composition | [Roadmap](mako/roadmap.md), [host contract](mako/host-contract.md), [audit surface](mako/audit-surface.md). Core scope, static membership, no snapshots; its exported spec is pinned separately |
 | **libp2p-kad** | [Kademlia port](../../src/ports/kad/) covering routing, lookups, records, providers, and maintenance, with distributed property proofs | [Roadmap](libp2p/roadmap.md), [host assumptions](libp2p/gate.md), [audit surface](libp2p/audit-surface.md). The current port includes [documented fixes](libp2p/fixes.md); transport contracts and topology premises qualify the results |
 | **Timely** | [Progress-core port](../../src/ports/timely/) connected to the Combined model and composed frontier safety | [Roadmap](timely/roadmap.md), [gate](timely/gate.md), [audit surface](timely/audit-surface.md). Root-scope execution, timestamp laws, and operator/transport contracts define the main result; nested-scope results retain additional interface assumptions |
-| **OpenRaft** | [Engine/carrier port](../../src/ports/openraft/), RaftOR spec, and composition proofs. Every Engine entry point and `RaftCore` method keeps the coupling; I/O matching covers inbound requests, replication streams, heartbeats, and replies; follower AppendEntries is certified through tickets | [Roadmap](openraft/roadmap.md), [coupling](openraft/coupling.md). Host contracts (K rows) are trusted. Cross-node facts (B rows 37, 38, 40, 47) and two local rows (B 51, the snapshot cursor) remain open. Finding rows exclude the reproduced defects F-O1 and F-O2 and the candidate F-O4, so the code does not refine the spec at those points |
-| **smoltcp** | [TCP socket port](../../src/ports/smoltcp/) refined against an RFC 9293 [endpoint spec](../../src/protocol/Tcp/), with robustness against any peer (R1–R4) and two-endpoint byte-stream safety (S1–S3) | [Roadmap](smoltcp/roadmap.md), [coupling](smoltcp/coupling.md), [spec notes](smoltcp/spec.md). The interface, the wire codec, the clock and Cubic congestion control are trusted. The port carries five documented fixes, all proved and reported upstream ([fixes](smoltcp/fixes.md)); premises exclude the other reproduced defects. S1–S3 cover one incarnation of a connection; S4 (reusing a 4-tuple) and an audit surface remain open |
+| **OpenRaft** | [Engine/carrier port](../../src/ports/openraft/), RaftOR spec, and composition proofs. Every Engine entry point and `RaftCore` method keeps the coupling; I/O matching covers inbound requests, replication streams, heartbeats, and replies; follower AppendEntries is certified through tickets. The port carries verified fixes for F-O1, F-O3 and F-O5 (reported upstream) and upstream's own fixes for F-O2, F-O4 and #2169, so no finding row remains ([fixes](openraft/fixes.md)) | [Roadmap](openraft/roadmap.md), [coupling](openraft/coupling.md). Host contracts (K rows) are trusted, and so are 13 of the 27 O3 boundary rows (12 are proved and 2 are gone with fixes). Cross-node facts (B rows 37, 38, 40, 47) and two local rows (B 51, the snapshot cursor) also remain open, and F-O3's verified crediting is not yet connected to the read path (K row 49). The [contract audit](openraft/contract-audit.md) checks every trusted row against upstream |
+| **smoltcp** | [TCP socket port](../../src/ports/smoltcp/) refined against an RFC 9293 [endpoint spec](../../src/protocol/Tcp/), with robustness against any peer (R1–R4) and two-endpoint byte-stream safety (S1–S3) | [Roadmap](smoltcp/roadmap.md), [coupling](smoltcp/coupling.md), [spec notes](smoltcp/spec.md). The interface, the wire codec, the clock and Cubic congestion control are trusted. The port carries eleven documented fixes, all proved ([fixes](smoltcp/fixes.md)): five reported upstream, and TCP-05 to TCP-09 and TCP-12, not reported. Premises exclude the other reproduced defects (TCP-01, TCP-03, TCP-15 and TCP-16, fixes deferred); TIME-WAIT's timer (P4) is kept as a deliberate deviation from RFC 9293. S1–S3 cover one incarnation of a connection; S4 (reusing a 4-tuple) and an audit surface remain open |
+| **TiKV** | [Transaction-layer port](../../src/ports/tikv/) of TiKV v8.5.8 (MVCC, the command actions, the latches and the scheduler) refined against a [Percolator spec](../../src/protocol/TiKV/) with atomicity and snapshot isolation. The spec extends Shuai Mu's classic two-phase model with async commit, one-phase commit, pessimistic transactions and GC, with safety re-proved. A sequential host and a concurrent host run the commands; in the concurrent host, worker threads share the latches and the scheduler. Several stores are composed | [Roadmap](tikv/roadmap.md), [coupling](tikv/coupling.md), [host contract](tikv/host-contract.md), [audit surface](tikv/audit-surface.md). The engine and raftstore, the codec, the concurrency manager, and the client and TSO are trusted contracts. In-memory pessimistic locks, lock waiting, scans and several write features are outside the gate, and the concurrent host admits no pessimistic acquire. The port carries verified fixes of T-4 and, in part, T-3 ([fixes](tikv/fixes.md)), not yet reported upstream; premises exclude the remaining reproduced defects |
 
 For fidelity and defect evidence, consult the case's port audit and findings:
 [raft-rs](raftrs/port-audit.md) / [findings](raftrs/findings.md),
 [Mako](mako/roadmap.md) / [findings](mako/findings.md),
 [Kad](libp2p/port-audit.md) / [findings](libp2p/findings.md),
 [Timely](timely/port-audit.md) / [findings](timely/findings.md),
-[OpenRaft](openraft/port-audit.md) / [findings](openraft/findings.md), and
-[smoltcp](smoltcp/port-audit.md) / [findings](smoltcp/findings.md).
+[OpenRaft](openraft/port-audit.md) / [findings](openraft/findings.md),
+[smoltcp](smoltcp/port-audit.md) / [findings](smoltcp/findings.md), and
+[TiKV](tikv/port-audit.md) / [findings](tikv/findings.md).
 These records distinguish proof failures, reproduced defects, fixes, and other discovery methods.
 
-Additional systems, including TiKV transaction processing, appear in the
-[case-study research](case-studies/selection.md). Those studies and branch experiments are separate
-from the ports listed above. Verification of raft-rs does not establish verification of TiKV as a whole.
+Additional systems appear in the [case-study research](case-studies/selection.md). Those studies and
+branch experiments are separate from the ports listed above. Neither raft-rs nor the TiKV case establishes
+verification of TiKV as a whole: raftstore, the storage engine and TiDB are outside both.
 
 ## 5. Docs map
 
@@ -190,7 +193,7 @@ from the ports listed above. Verification of raft-rs does not establish verifica
 | Verify a new Rust system | [Verification guide](verification-guide.md) |
 | Read the proof contracts | [Contract framework](theory/contract-framework.md), then the shared library source in §2 |
 | Understand the abstraction and its limits | [Theory notes](theory/README.md), [log abstraction](theory/log-abstraction.md), [rule-based refactoring](theory/rule-based-refactoring.md) |
-| Inspect protocol models | [Raft spec](spec/raft-spec.md), [RaftOR spec and changes](spec/openraft-spec.md), [Kademlia spec](libp2p/spec.md), [Timely spec](spec/timely-spec.md), [TCP endpoint spec](smoltcp/spec.md) |
+| Inspect protocol models | [Raft spec](spec/raft-spec.md), [RaftOR spec and changes](spec/openraft-spec.md), [Kademlia spec](libp2p/spec.md), [Timely spec](spec/timely-spec.md), [TCP endpoint spec](smoltcp/spec.md), [Percolator spec (TiKV)](../../src/protocol/TiKV/model.rs) with its [coupling](tikv/coupling.md) |
 | Review an implementation proof | The case's audit surface, gate, views, host contracts, and port audit linked in §4 |
 | Check proof-size measurements | [Dated library and case-study audit](theory/library-audit.md) |
 | Read earlier design discussions | [Method design](method/design.md), [implementation patterns](method/failure-patterns.md); use the current guide and framework for the proof interfaces |
@@ -227,6 +230,7 @@ completion records, and outstanding work; this page does not duplicate their sta
 | OpenRaft (`O`) | [OpenRaft roadmap](openraft/roadmap.md) |
 | Mako | [Mako roadmap](mako/roadmap.md) |
 | smoltcp (`N`) | [smoltcp roadmap](smoltcp/roadmap.md) |
+| TiKV's transaction layer (`T`, with the `1PC`, `MS`, `GC`, `C` and `CS` steps) | [TiKV roadmap](tikv/roadmap.md) |
 
 Roadmaps retain earlier plans and results. Read later progress entries alongside the current code:
 an old branch label, exclusion, or verification count may describe a superseded stage.

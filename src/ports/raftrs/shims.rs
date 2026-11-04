@@ -180,6 +180,14 @@ pub fn bytes_eq(a: &[u8], b: &[u8]) -> (r: bool)
     a == b
 }
 
+/// [fix F9] `n.to_le_bytes().to_vec()` (T3: `to_le_bytes` has no vstd spec). Trusted one-liner.
+#[verifier::external_body]
+pub fn u64_le_bytes(n: u64) -> (out: Vec<u8>)
+    ensures out@ == crate::ports::raftrs::read_only::id_bytes(n),
+{
+    n.to_le_bytes().to_vec()
+}
+
 /// `v[lo..hi].to_vec()` (T3: `to_vec` has no vstd spec). Trusted one-liner.
 #[verifier::external_body]
 pub fn vec_subrange_clone<T: Clone>(v: &Vec<T>, lo: usize, hi: usize) -> (out: Vec<T>)

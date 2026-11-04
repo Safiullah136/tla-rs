@@ -11,7 +11,7 @@ subject), or a function whose body contains `admit()` (on its own line or inline
 
 Manifest line: `<file>:<name>[*<count>]  <kind>  <reason>`; `#` starts a comment. The file is relative to
 the port directory; the count is for a name trusted more than once in a file (protobuf accessors of several
-message types); the kind is external_body / external_type (an `external_body` attribute on a type: a std type the shim hides) / assume_spec / uninterp / admit / assume (an `assume(..)` in a proof body).
+message types); the kind is external_body / external_type (an `external_body` attribute on a type: a std type the shim hides) / assume_spec / uninterp / admit / assume (an `assume(..)` in a proof body) / unsafe_impl (an `unsafe impl Send/Sync for T`: a Rust-level claim the verifier does not check).
 """
 import glob, os, re, sys
 from collections import Counter
@@ -61,6 +61,11 @@ def scan():
                 name = [s.strip() for s in path.split('::') if s.strip()][-1]   # `get_mut::<Q>` leaves a trailing `::`
                 found[(rel, name, 'assume_spec')] += 1
                 docs.setdefault((rel, name), doc_at(lines, i))
+            elif re.match(r'unsafe impl\b', s):                 # `unsafe impl<..> Send/Sync for T<..>`: a marker the verifier does not check
+                m = re.search(r'\bfor\s+([A-Za-z_][A-Za-z0-9_]*)', s.split('//')[0])
+                if m:
+                    found[(rel, m.group(1), 'unsafe_impl')] += 1
+                    docs.setdefault((rel, m.group(1)), doc_at(lines, i))
             elif re.match(r'(pub(\([a-z]+\))? )?uninterp spec fn', s):
                 name = FN.search(s).group(1)
                 found[(rel, name, 'uninterp')] += 1

@@ -348,6 +348,7 @@ verus! {
     /// term ([S8-2] a resume cuts the log to its durable prefix, which holds the
     /// published one); its commit lies within the prefix.
     #[verifier::spinoff_prover]
+    #[verifier::rlimit(120)]   // at the default limit's edge after main's F9 (`LReadReq.tag`) met K54's widened restart
     proof fn lemma_lotl_same_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_ok(ds, ds_, st),
@@ -369,6 +370,7 @@ verus! {
         }),
     {
         hide(accepted_after_step_aside);   // [O9] the step-aside rule is not read here; its unfolding tips the rolling release over its limit
+        hide(restart_conf_committed);   // [S9 §4f] nor the restart's known-committed entry (widened 2026-10-31)
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let sid = st.server_id;

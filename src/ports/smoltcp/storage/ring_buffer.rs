@@ -729,7 +729,7 @@ impl<'a, T: 'a> RingBuffer<'a, T> {
     pub fn read_allocated(&mut self, offset: usize, data: &mut [T]) -> (r: usize)
     where
         T: Copy,
-        requires old(self).wf(), offset + old(data)@.len() <= isize::MAX, // [N2]
+        requires old(self).wf(), offset <= isize::MAX, // [N2]; [contract audit] not `offset + data.len()`: the amount read is within the buffer
         ensures *self == *old(self), r <= old(data)@.len(),
             data@.len() == old(data)@.len(), // [N3] the elements from `offset`, copied
             offset <= old(self).spec_len() ==> offset + r <= old(self).spec_len()

@@ -1,0 +1,403 @@
+# The trusted surface of the TiKV port (T0, 2026-10-20): what the verifier takes on faith in src/ports/tikv, one
+# line each, with why. `<file>:<name>[*count]  <kind>  <reason>`, the file relative to src/ports/tikv. Checked by
+# scripts/trusted_manifest_lint.py --port src/ports/tikv --manifest src/ports/tikv/surface/trusted.txt (the lint
+# job): an unlisted trusted item fails, and so does a listed one that is no longer trusted. Kinds: external_body,
+# external_type, assume_spec, uninterp, admit, assume. Expected from T1a (roadmap §0, §3.6): the codec's two
+# contracts (`Key` order-preserving encoding; `Lock`/`Write` parse∘to_bytes = id, injective), the `Snapshot` /
+# `Engine` shims with the write-effect append, the clock. The index: docs/ghost-log/tikv/audit-surface.md.
+#
+# T1a (2026-10-20): the port compiles outside `verus!`, so the verifier sees no item of it yet and the list of
+# trusted items is still empty. What will be trusted when the files enter `verus!` (T-slice, T1b) is already
+# fixed by the file disposition of docs/ghost-log/tikv/port-audit.md §3: the shims below (hand-written
+# stand-ins for the external crates, and the two codecs and farmhash carried verbatim), `storage/kv/`
+# (the `Snapshot` host trait and the cursor), `storage/mvcc/metrics.rs` (no-ops).
+# shims/kvproto.rs            shims/tikv_util/{mod,memory}.rs   shims/engine_traits.rs   shims/raftstore.rs
+# shims/concurrency_manager.rs shims/collections.rs             shims/bitflags.rs        shims/byteorder.rs
+# shims/error_code.rs         shims/thiserror.rs                shims/pd_client.rs       shims/slog.rs
+# shims/log_wrappers.rs       shims/resource_metering.rs        shims/static_assertions.rs shims/macros.rs
+# shims/tikv_util/codec/ (verbatim)  shims/codec/ (verbatim)   shims/farmhash/ (verbatim)
+# storage/kv/{mod,stats}.rs   storage/kv/cursor.rs (verbatim)   storage/mvcc/metrics.rs
+# T-slice round: shims/{crossbeam,parking_lot,tracker,protobuf,futures_executor}.rs, shims/fxhash/ (verbatim),
+# shims/tikv_util/{deadline,lru}.rs (verbatim); subsets storage/{mod,metrics}.rs, storage/txn/{scheduler,sched_pool}.rs
+# (sched_pool::tls_can_enable = a host parameter), storage/mvcc/reader/scanner.rs, storage/lock_manager/lock_wait_context.rs,
+# server/mod.rs; the concurrency manager's lock-table calls refuse (unreachable!) = the gate's exclusion of async commit.
+#
+# T-slice (2026-10-20): the slice's files are in `verus!`; the trusted items, by file. The codec contract of
+# roadmap §0 is `surface/codec.rs` (uninterp + admit); the cursor contract `storage/kv/cursor.rs`; the rest are
+# host types, excluded features at the signature level, and the error conversions the verifier rejects.
+
+# -- storage/errors.rs --
+storage/errors.rs:error_from                               uninterp       what a conversion into the storage `Error` yields (the subject of the axiom below)
+storage/errors.rs:axiom_error_from_inner                   admit          converting an `ErrorInner` boxes it (the blanket `From` impl's one visible case)
+storage/errors.rs:from                                     assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside (a specialization pair the verifier rejects)
+
+# -- storage/kv/cursor.rs --
+storage/kv/cursor.rs:Cursor                                external_type  the engine iterator (host): opaque; its state is the three spec functions below
+storage/kv/cursor.rs:cur_cf                                uninterp       the column family the cursor walks (the snapshot's, restricted to the builder's range)
+storage/kv/cursor.rs:cur_pos                               uninterp       the key the cursor is on (`None`: invalid)
+storage/kv/cursor.rs:cur_prefix                            uninterp       whether seeks stay within the target's user key (RocksDB prefix seek)
+storage/kv/cursor.rs:seek                                  external_body  host seek: lands on the least key at or above the target (`seek_result`), the cursor contract of roadmap §3.6 (c)
+storage/kv/cursor.rs:near_seek                             external_body  a seek that first steps from the current position; the same result (`seek_result`)
+storage/kv/cursor.rs:get                                   external_body  a point read through the cursor: the column family's value at the key
+storage/kv/cursor.rs:key                                   external_body  the key at the cursor's position (requires valid)
+storage/kv/cursor.rs:value                                 external_body  the value at the cursor's position (requires valid)
+storage/kv/cursor.rs:next                                  external_body  a step to the next key of the column family (`next_result`)
+storage/kv/cursor.rs:valid                                 external_body  whether the cursor is on a key
+storage/kv/cursor.rs:CursorBuilder                         external_type  the builder (host): opaque; its settings are the `cb_*` spec functions
+storage/kv/cursor.rs:cb_view                               uninterp       the snapshot's view the builder reads
+storage/kv/cursor.rs:cb_cf                                 uninterp       the column family chosen
+storage/kv/cursor.rs:cb_lower                              uninterp       the lower bound chosen
+storage/kv/cursor.rs:cb_upper                              uninterp       the upper bound chosen
+storage/kv/cursor.rs:cb_prefix                             uninterp       whether prefix seek is on
+storage/kv/cursor.rs:cb_mem                        uninterp       [PL-8] the builder's snapshot's in-memory lock keys (a CF_LOCK cursor misses them, `raw_cf`)
+storage/kv/cursor.rs:new                                   external_body  a builder over a snapshot's column family
+storage/kv/cursor.rs:fill_cache                            external_body  a cache hint (no effect on the view)
+storage/kv/cursor.rs:prefix_seek                           external_body  sets prefix seek (`cb_prefix`)
+storage/kv/cursor.rs:scan_mode                             external_body  the scan mode hint (no effect on the view)
+storage/kv/cursor.rs:range                                 external_body  sets the bounds (`cb_lower`, `cb_upper`)
+storage/kv/cursor.rs:hint_min_ts                           external_body  a timestamp hint for the engine's filters (no effect on the view: the slice passes `None`)
+storage/kv/cursor.rs:hint_max_ts                           external_body  a timestamp hint (no effect on the view)
+storage/kv/cursor.rs:key_only                              external_body  a read option (no effect on the view)
+storage/kv/cursor.rs:max_skippable_internal_keys           external_body  an engine option (no effect on the view)
+storage/kv/cursor.rs:missing_range                         external_body  an engine option (no effect on the view)
+storage/kv/cursor.rs:build                                 external_body  the cursor over `restrict(cb_view's cf, bounds)`, invalid, with the prefix flag
+
+# -- storage/kv/mod.rs --
+storage/kv/mod.rs:size                                     external_body  `Modify::size`: the bytes a batch entry is charged (`modify_size`); `str::len` of the column family name
+storage/kv/mod.rs:from_modifies                            external_body  `TxnExtra::default()` (a derived `Default` over a `HashMap`, unspecified by vstd); the fields as stated
+
+# -- storage/kv/stats.rs --
+storage/kv/stats.rs:mut_cf_statistics                      external_body  the column-family dispatch on names (`match` over `&str`)
+
+# -- storage/mvcc/mod.rs --
+storage/mvcc/mod.rs:error_from                             uninterp       what a conversion into the MVCC `Error` yields (the subject of the axiom below)
+storage/mvcc/mod.rs:axiom_error_from_inner                 admit          converting an `ErrorInner` boxes it
+storage/mvcc/mod.rs:axiom_error_from_kv                 admit          [T4c-H3f] converting a kv error yields `Kv`, never `NotInShrinkMode` [F-WR] nor `CommitTsTooLarge` (the `From` impl)
+storage/mvcc/mod.rs:axiom_error_from_codec              admit          [T4c-H3f] converting a codec error yields `Codec`, never `NotInShrinkMode` [F-WR] nor `CommitTsTooLarge` (the `From` impl)
+storage/mvcc/mod.rs:axiom_error_from_txn_types          admit          [T4c-H3f] converting a txn_types error yields `Io` / `Codec` / its own variant, never `NotInShrinkMode` [F-WR] nor `CommitTsTooLarge` (the `From` impl)
+storage/mvcc/mod.rs:from                                   assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
+
+# -- storage/mvcc/reader/reader.rs --
+storage/mvcc/reader/reader.rs:key_exist                    external_body  not on the slice's paths
+storage/mvcc/reader/reader.rs:get*2                        external_body  the value readers (the point getter reads values; not on the slice's write paths); [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value); [T4c-H3f] the snapshot reader's: its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/mvcc/reader/reader.rs:load_data*2                  external_body  not on the slice's paths; [T4b] the snapshot reader's: a read leaves the reader's state as it was (the acquire's value); [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/mvcc/reader/reader.rs:get_old_value                external_body  old values are not requested under the gate (`extra_op = Noop`); [T4b] a read leaves the reader's state as it was; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/mvcc/reader/reader.rs:take_statistics              external_body  `mem::take` of the counters; the reader is otherwise unchanged
+storage/mvcc/reader/reader.rs:get_value                    external_body  not on the slice's paths
+storage/mvcc/reader/reader.rs:load_in_memory_pessimistic_lock external_body  RL1 (`gate.md`): the peer's in-memory pessimistic-lock table holds nothing under the gate, so a successful lookup finds no lock; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/mvcc/reader/reader.rs:create_data_cursor           external_body  the data cursor is not built by a point reader (`scan_mode` None)
+storage/mvcc/reader/reader.rs:create_lock_cursor_if_not_exist external_body  the lock cursor is not built by a point reader
+
+# -- storage/mvcc/txn.rs --
+storage/mvcc/txn.rs:take_guards                            external_body  `mem::take` of the key-handle guards (host objects)
+storage/mvcc/txn.rs:take_locks_for_1pc                     external_body  [1PC-2] `mem::take` of the pending 1PC locks (vstd: no spec of the default left)
+storage/mvcc/txn.rs:take_new_locks                         external_body  `mem::take` of the new-lock list
+storage/mvcc/txn.rs:put_pessimistic_lock                   external_body  [T4b] appends `Modify::PessimisticLock(key, lock)` (and, for a new lock, its `LockInfo` to `new_locks`, built outside the verifier's view)
+storage/mvcc/txn.rs:put_shared_locks                       external_body  shared locks: outside the gate (signature level)
+
+# -- storage/txn/commands/mod.rs --
+storage/txn/commands/mod.rs:new                            external_body  `ReleasedLocks::new`: the derived default, an empty vector
+
+# -- storage/txn/mod.rs --
+storage/txn/mod.rs:error_from                              uninterp       what a conversion into the txn `Error` yields (the subject of the axiom below)
+storage/txn/mod.rs:axiom_error_from_inner                  admit          converting an `ErrorInner` boxes it
+storage/txn/mod.rs:from                                    assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
+
+# -- surface/codec.rs --
+surface/codec.rs:enc_key                                   uninterp       `Key::from_raw`: the memcomparable encoding (codec contract, roadmap §0)
+surface/codec.rs:dec_key                                   uninterp       `Key::to_raw`: the raw key an encoded key came from
+surface/codec.rs:with_ts                                   uninterp       `Key::append_ts`: the encoded key with a timestamp appended
+surface/codec.rs:ts_of                                     uninterp       `Key::decode_ts_from`: the timestamp a timestamped key carries
+surface/codec.rs:user_of                                   uninterp       `Key::truncate_ts`: the user key of a timestamped key
+surface/codec.rs:lex_lt                                    uninterp       the engine's byte order on keys
+surface/codec.rs:key_hash                                  uninterp       `Key::gen_hash`: farmhash's fingerprint (the latch slot of T2)
+surface/codec.rs:axiom_enc_dec                             admit          decode inverts encode (codec contract)
+surface/codec.rs:lock_enc                                  uninterp       [1PC-3b] a lock record's encoding (Lock::to_bytes; the subject of the axiom below)
+surface/codec.rs:axiom_lock_enc                            admit          [1PC-3b] every lock record has an encoding lock_of reads back (Lock::to_bytes round trip)
+surface/codec.rs:pess_lock_bytes                           uninterp       [T4b] the bytes of a pessimistic lock's record (`lock.into_lock().to_bytes()`; the subject of the axiom below)
+surface/codec.rs:axiom_pess_lock_bytes                     admit          [T4b] they read back as the record `into_lock` builds (the codec's round trip)
+surface/codec.rs:axiom_with_ts                             admit          a timestamped key decodes to its parts and is eight bytes longer (codec contract)
+surface/codec.rs:axiom_with_ts_order_same                  admit          same user key: versions descend by timestamp in the engine's order (codec contract)
+surface/codec.rs:axiom_with_ts_order_diff                  admit          different user keys: timestamped keys order as the user keys do (prefix-free encoding; codec contract)
+surface/codec.rs:axiom_lex_lt_order                        admit          the engine's order is a strict total order
+surface/codec.rs:axiom_lex_lt_trans                        admit          ... and transitive
+surface/codec.rs:lock_of                                   uninterp       `Lock::parse`: the lock record a byte string encodes
+surface/codec.rs:lock_bytes_len                            uninterp       the length of a lock record's encoding (the buffer's byte counter)
+surface/codec.rs:write_of                                  uninterp       `WriteRef::parse`: the write record a byte string encodes
+surface/codec.rs:kid                                       uninterp       the spec's key for an encoded user key (`coupling.md` §2)
+surface/codec.rs:kof                                       uninterp       its inverse on the encoded keys
+surface/codec.rs:axiom_kid                                 admit          `kof ∘ kid` is the identity on encoded keys (injectivity)
+surface/codec.rs:axiom_kof                                 admit          `kid ∘ kof` is the identity and `kof` yields encoded keys (a bijection of two countably infinite sets)
+surface/codec.rs:write_bytes_len                           uninterp       the length of a write record's encoding
+surface/codec.rs:axiom_write_bytes_len                     admit          a write record's encoding is at most 64 bytes plus its short value (`WriteRef::to_bytes`)
+
+# -- surface/host_types.rs --
+surface/host_types.rs:ExDynError                           external_type  `Box<dyn Error + Send + Sync>` behind a newtype (the error payloads)
+surface/host_types.rs:ExEngineTraitsError                  external_type  the engine's error (host)
+surface/host_types.rs:ExProtobufError                      external_type  protobuf's error (host)
+surface/host_types.rs:ExInvalidMaxTsUpdate                 external_type  the concurrency manager's error (host; async commit is outside the gate)
+surface/host_types.rs:ExWaitForEntry                       external_type  a deadlock-detector message (host)
+surface/host_types.rs:ExTxnStatusCache                     external_type  the status cache (a cache of stable facts, T1c); opaque in the write context
+surface/host_types.rs:ExWriteResultLockInfo                external_type  a pessimistic command's lock-wait info (outside the gate; a write-result field)
+surface/host_types.rs:ExMvccInfo                           external_type  the debug read's payload (outside the slice; a process-result variant)
+surface/host_types.rs:ExPessimisticLockResults             external_type  pessimistic results (outside the gate; a process-result variant)
+surface/host_types.rs:ExPessimisticLockKeyResult           external_type  [T4b] the acquire's per-key reply (the client's; no decision reads it)
+surface/host_types.rs:new_success                          assume_spec    [T4b] builds the acquire's per-key reply
+surface/host_types.rs:with_capacity                        assume_spec    [T4c-H3f] builds the acquire command's reply list (no decision reads it)
+surface/host_types.rs:push                                 assume_spec    [T4c-H3f] appends to the acquire command's reply list (no decision reads it)
+surface/host_types.rs:default                              assume_spec    [T4c-H3f] the derived `Default` of `WriteData`: no entry (`make_write_data`'s empty branch)
+surface/host_types.rs:ExRegionEpoch                        external_type  the region epoch (protobuf, host)
+surface/host_types.rs:get_version                          assume_spec    the epoch's version (host fact)
+surface/host_types.rs:ExCodecError                         external_type  the codec's error (host)
+surface/host_types.rs:ExKvError                            external_type  the engine layer's error (host)
+surface/host_types.rs:ExLockInfo                           external_type  the protobuf lock info (host)
+surface/host_types.rs:ExSstMeta                            external_type  an SST's metadata (ingest: outside the slice)
+surface/host_types.rs:ExDeadline                           external_type  a command's deadline (host clock)
+surface/host_types.rs:ExTxnExt                             external_type  the peer's transaction extension (the in-memory pessimistic-lock table, RL1)
+surface/host_types.rs:ExConcurrencyManager                 external_type  the concurrency manager (its lock table is empty under the gate; `max_ts` only bumped)
+surface/host_types.rs:ExRawKeyGuard                       external_type  [T3b-1] the concurrency manager's key lock (host; the `verus!` guard wraps it)
+surface/host_types.rs:ExRawSlotGuard                      external_type  [T3b-1] the concurrency manager's slot lock (host; the `verus!` guard wraps it)
+surface/host_types.rs:ExIterOptions                        external_type  engine iterator options (host)
+surface/host_types.rs:ExReadOptions                        external_type  engine read options (host)
+surface/host_types.rs:ExWaitTimeout                        external_type  [T4b] an acquire's lock-wait timeout (lock waiting: the gate's shim)
+
+# -- surface/views.rs --
+surface/views.rs:least_ge                                  uninterp       the least key of a map at or above a target in the engine's order (the cursor's seek)
+surface/views.rs:least_gt                                  uninterp       the least key strictly above (the cursor's next)
+surface/views.rs:axiom_least_ge                            admit          `least_ge` is the minimum of the keys at or above the target, or `None` when there is none
+surface/views.rs:axiom_least_gt                            admit          `least_gt` likewise for strictly above
+
+# -- txn_types/lock.rs --
+txn_types/lock.rs:to_bytes                                 external_body  codec (trusted): the encoding reads back as this lock, with length `lock_bytes_len`
+txn_types/lock.rs:cow_lock_ref                             external_body  `Cow::as_ref` on a `Cow<LockOrSharedLocks>` (vstd's spec would have to be generic in the borrowed type)
+txn_types/lock.rs:cow_lock_owned                           external_body  `Cow::into_owned` likewise
+txn_types/lock.rs:check_ts_conflict_rc_check_ts            external_body  RC isolation: outside the slice (signature level)
+txn_types/lock.rs:parse_lock                               external_body  codec (trusted): the lock a byte string encodes (`lock_of`), or a shared-locks record
+txn_types/lock.rs:parse                                    external_body  codec (trusted): `Lock::parse` (`lock_of`)
+txn_types/lock.rs:into_lock_info                           external_body  builds the protobuf `LockInfo` (host type) from a lock
+txn_types/lock.rs:ExSharedLocks                            external_type  shared locks: outside the gate; opaque
+txn_types/lock.rs:contains_start_ts                        assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:get_lock                                 assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:remove_lock                              assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:is_empty                                 assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:into_lock_info                           assume_spec    builds the protobuf `LockInfo` (host type) from a lock
+txn_types/lock.rs:update_lock                              assume_spec    shared locks: outside the gate (signature level)
+txn_types/lock.rs:to_bytes                                 assume_spec    codec (trusted): the encoding reads back as this lock, with length `lock_bytes_len`
+txn_types/lock.rs:is_shrink_only                           assume_spec    [T4b] shared locks: outside the gate (signature level)
+txn_types/lock.rs:new                                      assume_spec    [T4b] shared locks: outside the gate (signature level)
+txn_types/lock.rs:insert_lock                              assume_spec    [T4b] shared locks: outside the gate (signature level)
+txn_types/lock.rs:into_lock                                assume_spec    [T4b] a pessimistic lock into a shared-locks entry: outside the gate (signature level)
+
+# -- txn_types/mod.rs --
+txn_types/mod.rs:error_from                                uninterp       what a conversion into the txn_types `Error` yields (the subject of the axiom below)
+txn_types/mod.rs:axiom_error_from_inner                    admit          converting an `ErrorInner` boxes it
+txn_types/mod.rs:from                                      assume_spec    the blanket `From<T: Into<ErrorInner>>` impl, specified from outside
+
+# -- txn_types/timestamp.rs --
+txn_types/timestamp.rs:ExTsSet                             external_type  the bypass set of a read (`TsSet`: a hash set behind an `Arc`); opaque, read through `ts_set_has`
+txn_types/timestamp.rs:ts_set_has                          uninterp       membership in a `TsSet`
+txn_types/timestamp.rs:contains                            assume_spec    `TsSet::contains` is `ts_set_has`
+txn_types/timestamp.rs:default                             assume_spec    `TsSet::default()`: the empty set
+
+# -- txn_types/types.rs --
+txn_types/types.rs:eq                                      external_body  `Key == Key`: byte equality of the encodings (vstd specifies `Vec` equality, not the hand impl)
+txn_types/types.rs:from_raw                                external_body  codec (trusted): `enc_key`
+txn_types/types.rs:into_raw                                external_body  codec (trusted): `dec_key`
+txn_types/types.rs:to_raw                                  external_body  codec (trusted): `dec_key`
+txn_types/types.rs:from_encoded_slice                      external_body  a copy of encoded bytes
+txn_types/types.rs:append_ts                               external_body  codec (trusted): `with_ts`
+txn_types/types.rs:append_ts_inplace                       external_body  codec (trusted): `with_ts`, in place
+txn_types/types.rs:decode_ts                               external_body  codec (trusted): `ts_of`
+txn_types/types.rs:truncate_ts                             external_body  codec (trusted): `user_of`
+txn_types/types.rs:decode_ts_from                          external_body  codec (trusted): `ts_of` of a byte slice
+txn_types/types.rs:is_user_key_eq                          external_body  codec (trusted): `user_of(k) == user` by a length check and a prefix compare
+txn_types/types.rs:gen_hash                                external_body  farmhash's fingerprint (`key_hash`)
+txn_types/types.rs:clone                                   external_body  `Key::clone`: a copy with extra capacity (`Vec::with_capacity` + `extend_from_slice`)
+txn_types/types.rs:insert_old_value_if_resolved            external_body  old values: outside the gate (`extra_op = Noop`)
+txn_types/types.rs:is_encoded_from                         external_body  codec (trusted): the chunk-wise compare decides `self.0 == enc_key(raw)` (T1c)
+
+# -- txn_types/write.rs --
+txn_types/write.rs:as_ref                                  external_body  the borrowed view of a write record (`write_ref_is`)
+txn_types/write.rs:parse                                   external_body  codec (trusted): `WriteRef::parse` (`write_of`)
+txn_types/write.rs:to_bytes                                external_body  codec (trusted): the encoding reads back as this record, with length `write_bytes_len`
+txn_types/write.rs:to_owned                                external_body  the owned copy of a borrowed write record (`write_ref_is`)
+txn_types/write.rs:protected_marker_vec                    external_body  the protected-rollback marker's bytes (`b"p"`, a constant outside `verus!`; `protected_marker`) (T1c)
+txn_types/write.rs:is_protected                            external_body  the marker compare (a closure over the constant): `protected_ref` (T1c)
+
+# -- T-slice, the prewrite action (2026-10-20) --
+storage/txn/actions/common.rs:next_last_change_info        external_body  the last-change hint for a new lock (a read optimization): computed through a second reader over the snapshot; never written under the gate (H1), the reader's shape kept; [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm) [F-WR] nor `CommitTsTooLarge`
+storage/txn/actions/acquire_pessimistic_lock.rs:update_max_ts_acquire  external_body  [T4b] `cm.update_max_ts(for_update_ts, || format!(..))`: `max_ts` bumped to the lock's `for_update_ts`; the closure is the diagnostic label (no `format!` in the verifier); [T4c-H3f] its error is never `NotInShrinkMode` (the acquire's shared-lock arm)
+storage/txn/actions/acquire_pessimistic_lock.rs:primary_to_vec  external_body  [T4b] `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
+storage/txn/actions/acquire_pessimistic_lock.rs:primary_box  external_body  [T4b] `primary.into()`: the primary's bytes boxed (vstd has no `From<&[u8]> for Box<[u8]>` spec)
+storage/txn/actions/acquire_pessimistic_lock.rs:last_change_ts_enabled  external_body  [T4b] `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1)
+storage/txn/commands/acquire_pessimistic_lock.rs:multi_key_conflict_error  external_body  [T4c-H3f] the multi-key `allow_lock_with_conflict` refusal (`box_err!`: no `format!` in the verifier); an error reply
+storage/txn/commands/acquire_pessimistic_lock.rs:old_values_default  external_body  [T4c-H3f] `OldValues::default()` (a `HashMap`'s); the old values are not read by the certificate
+storage/txn/commands/acquire_pessimistic_lock.rs:waiter_lock_info  external_body  [T4c-H3f] the waiter's record of the `KeyIsLocked` arm (`PessimisticLockParameters`, `WriteResultLockInfo::new`): the lock-wait queues are the gate's shim
+storage/txn/commands/acquire_pessimistic_lock.rs:results_waiting  external_body  [T4c-H3f] `res.0.clear(); res.push(Waiting)`: the reply list, opaque to the verifier, no decision reads it
+storage/txn/commands/acquire_pessimistic_lock.rs:shrink_arm  external_body  [T4c-H3f] the `NotInShrinkMode` arm's body, forwarded whole: dead under the gate (proved: the action's error is never that variant)
+storage/txn/commands/acquire_pessimistic_lock.rs:no_wait_reply  external_body  [T4c-H3f] the reply when a lock was met and the request does not wait (`drain(..)`, `as_mut().unwrap()`): the reply alone
+storage/txn/commands/acquire_pessimistic_lock.rs:record_reply_size  external_body  [T4c-H3f] the reply-size metric (`record_network_out_bytes`)
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:extend_vec  external_body  [PL-6b] `v.extend(other)` with a vector: the elements appended in order (vstd does not specify `Extend::extend`)
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:waiting_arm  external_body  [PL-6b] the `KeyIsLocked` arm's body (the waiter's record `WriteResultLockInfo`, the reply list): the item waits again, no entry written
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:shrink_arm  external_body  [PL-6b] the `NotInShrinkMode` arm's body, forwarded whole: dead under the gate (proved: the action's error is never that variant)
+storage/txn/commands/acquire_pessimistic_lock_resumed.rs:failed_arm  external_body  [PL-6b] the error arm's body (the error converted to the reply's shared error): the item fails alone, no entry written
+storage/txn/actions/prewrite.rs:update_max_ts_prewrite     external_body  `cm.update_max_ts(ts, || format!(..))`: `max_ts` bumped, never read for a decision under the gate; the closure is the diagnostic label (no `format!` in the verifier); [F-WR] its error (`InvalidMaxTsUpdate`) is not `CommitTsTooLarge` or `NotInShrinkMode`
+storage/txn/actions/prewrite.rs:primary_to_vec             external_body  `primary.to_vec()`: a copy of the primary's bytes (vstd has no `[T]::to_vec` spec)
+storage/txn/actions/prewrite.rs:last_change_ts_enabled     external_body  `tls_can_enable(LAST_CHANGE_TS)`: the host's feature switch (H1); the feature constant lives outside `verus!`
+storage/txn/actions/prewrite.rs:box_error                  external_body  `box_err!(msg)` as an error (the macro formats the location); [F-WR] contract: an `Other`, neither `CommitTsTooLarge` nor `NotInShrinkMode`
+storage/txn/actions/prewrite.rs:other_error                external_body  `ErrorInner::Other(box_err!(msg)).into()` (shared-lock paths, outside the gate); [F-WR] contract: an `Other`, neither `CommitTsTooLarge` nor `NotInShrinkMode`
+storage/txn/actions/prewrite.rs:other_error_generation     external_body  `ErrorInner::Other(box_err!(.., generation)).into()` (shared-lock paths, outside the gate)
+storage/txn/actions/prewrite.rs:lock_info                  external_body  builds the protobuf `LockInfo` for the `KeyIsLocked` reply (host type); [F-WR] contract: its error (the key's decoding, `Codec`) is neither `CommitTsTooLarge` nor `NotInShrinkMode`
+storage/txn/actions/prewrite.rs:write_conflict_error       external_body  builds the `WriteConflict` error (the reply); contract: an `Err`, [F-WR] neither `CommitTsTooLarge` nor `NotInShrinkMode`
+storage/txn/actions/prewrite.rs:check_assertion            external_body  data assertions: outside the gate (`assertion_level = Off` returns at once; contract: with `Off`, `Ok((None, false))` and nothing changed)
+storage/txn/actions/prewrite.rs:assertion_failed_error     external_body  builds the `AssertionFailed` error (the reply); contract: an `Err`
+storage/txn/actions/prewrite.rs:clone_secondaries          external_body  [T3b-2] `secondary_keys.to_owned()`: a copy of the secondaries (vstd has no `to_owned` spec)
+storage/txn/actions/prewrite.rs:clone_lock                 external_body  [T3b-2] `lock.clone()` (the derived clone has no specification): the same lock
+storage/txn/actions/prewrite.rs:commit_ts_too_large        external_body  [T3b-2] `ErrorInner::CommitTsTooLarge { .. }` through the closure's `?`: an error of that kind
+storage/txn/actions/check_txn_status.rs:unexpected_txn_record  external_body  the original's `panic!` arm of `rollback_lock` (`requires false`: shown unreachable by `lock_consistent`) (T1c)
+storage/txn/actions/check_txn_status.rs:rollback_shared_lock  external_body  shared locks: outside the gate (signature level) (T1c)
+storage/txn/mod.rs:from_mvcc                               external_body  `Error::from_mvcc`: the mvcc error wrapped (named on the dead shared-lock arm of `CheckTxnStatus`) (T1c)
+storage/txn/commands/check_txn_status.rs:update_max_ts_check  external_body  `cm.update_max_ts(new_max_ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate (T1c)
+storage/types.rs:push                                  external_body  [T3b-3] `SecondaryLocksStatus::push`: the `panic!` arm is dead under the contract (`Locked` only); the vector gains the lock info
+storage/txn/commands/check_secondary_locks.rs:update_max_ts_csl  external_body  [T3b-3] `cm.update_max_ts(ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate
+storage/txn/commands/check_secondary_locks.rs:meter_lock_info  external_body  [T3b-3] `result_size += lock_info.compute_size() as u64`: the reply-size metric (the shim's `compute_size` is 0)
+storage/txn/commands/check_secondary_locks.rs:meter_network_out  external_body  [T3b-3] `record_network_out_bytes(result_size)`: the reply-size metric (a no-op shim)
+storage/txn/commands/check_secondary_locks.rs:unwrap_none_checked  external_body  [T3b-3, T4c] `TxnCommitRecord::unwrap_none(region_id)` on the pessimistic path: the variant's overlapped write (panics on a record; the caller shows there is none)
+storage/txn/commands/resolve_lock.rs:axiom_timestamp_key_model  assume  `TimeStamp` obeys vstd's hash-table key model (a newtype over `u64`, derived `Hash`/`Eq`); vstd asks the user to assume it for a custom key type (T1c)
+storage/txn/commands/resolve_lock.rs:sort_dedup_known        external_body  `known_txn_status.sort(); dedup()`: the entries as a set unchanged (vstd has no `sort`/`dedup` spec) (T1c)
+storage/txn/commands/resolve_lock.rs:next_read_phase         external_body  the continuation (`ResolveLockReadPhase` as a `Command`, a host type) built as a process result (T1c)
+storage/txn/commands/cleanup.rs:update_max_ts_cleanup      external_body  `cm.update_max_ts(ts, MaxTsUpdateSource::new(|| format!(..)).require_request_origin_check(..))`: `max_ts` bumped, never read for a decision under the gate; the closure builds the label (T1c)
+storage/txn/sched_pool.rs:tls_can_enable                   external_body  the host's feature switch (an atomic): a host parameter, `features_enabled()` (H1)
+surface/codec.rs:axiom_lock_bytes_len                      admit          a lock record without secondaries or rollback timestamps encodes in at most 128 bytes plus its primary and short value (`Lock::to_bytes`)
+surface/host_types.rs:ExLockWaitContextSharedState      external_type  [PL-6b] a woken waiter's shared state (its callback, cancellation, error channel), carried by a resumed acquire's item; read by no decision
+surface/host_types.rs:replace                            assume_spec    [PL-6b] `Option::replace`: the old value returned, the new one in place (vstd specifies `take` only)
+surface/host_types.rs:take                                 assume_spec    `mem::take` returns the value; what it leaves is unspecified (never read by the slice)
+surface/host_types.rs:drop                                 assume_spec    `mem::drop` drops the value (`on_write_finished` drops the key-handle guards it was handed)
+surface/host_types.rs:features_enabled                     uninterp       the host's feature switch, as a spec constant (`gate.md` H1)
+surface/host_types.rs:ExFeature                            external_type  a cluster feature (pd_client), opaque
+
+# -- T-slice, the prewrite command (2026-10-20) --
+storage/mvcc/reader/scanner.rs:has_data_in_range           external_body  whether CF_WRITE holds a key in `[left, right)`: a seek on a bounded cursor; contract: `false` means no key of the range (the cursor contract would prove it; the engine may report `true` early)
+storage/txn/commands/prewrite.rs:old_values_default        external_body  `OldValues::default()`: an empty map (a `HashMap` behind a type alias)
+storage/txn/commands/prewrite.rs:into_prewriter            external_body  [T4c-H3g] `PrewritePessimistic::into_prewriter`: the mutations mapped into pessimistic ones (`map(Into::into).collect()`), the `for_update_ts` constraints attached (`box_err!` on a bad index); specified for a request without constraints (`matches_p`)
+storage/txn/commands/prewrite.rs:snapshot_clone            external_body  `snapshot.clone()`: a snapshot's clone reads the same state (host contract C3)
+storage/txn/commands/prewrite.rs:sort_mutations_by_key     external_body  `mutations.sort_by(|a, b| a.key().cmp(b.key()))`: the same mutations, sorted by key (`Key`'s `Ord` is the engine's byte order)
+storage/txn/commands/prewrite.rs:status_cache_committed    external_body  `txn_status_cache.get_committed_no_promote(..)`: read on the pessimistic path only (outside the gate)
+storage/txn/commands/prewrite.rs:write_data_default        external_body  `WriteData::default()`: an empty batch (a derived `Default`)
+surface/codec.rs:axiom_with_ts_prefix                      admit          a user key sits before its own versions (its encoding is a prefix of its timestamped keys; shorter-prefix-first)
+
+# -- T-slice, the point read (2026-10-20) --
+storage/mvcc/mod.rs:default_not_found_error                external_body  the `DefaultNotFound` error (a reply, or a panic by configuration); trusted at the signature
+storage/mvcc/reader/point_getter.rs:bytes_to_vec           external_body  `value.to_vec()`: a copy of the short value (vstd has no `[T]::to_vec` spec)
+storage/mvcc/reader/point_getter.rs:slice_ge               external_body  `>=` on byte slices (the near-seek path, outside the gate)
+storage/mvcc/reader/point_getter.rs:rc_check_ts_conflict_error external_body  the `WriteConflict { .. }.into()` of an RC-check-TS read (outside the gate)
+storage/mvcc/reader/point_getter.rs:load_data_from_lock    external_body  reading through an access lock: outside the gate (no access locks; signature level)
+storage/txn/latch.rs:take_at                                external_body  `it.take()` on the `iter_mut` element at a position: the entry taken, a hole left (an index-loop forward, T3)
+storage/txn/latch.rs:shrink_if_small                        external_body  `capacity()` / `shrink_to_fit()`: the allocation, not the contents (no specification in vstd)
+storage/txn/latch.rs:hash_key                               external_body  `Lock::hash` at `Key`: the codec's uninterpreted `key_hash` (the generic hasher has no specification)
+storage/txn/latch.rs:sort_dedup                             external_body  `sort_unstable` + `dedup`: strictly sorted, the same set (no specification in vstd)
+storage/txn/latch.rs:take_slot                              external_body  the slot mutex's `lock()`: the slot taken out of the vector (`mem::take`; std's `Mutex` has no specification)
+storage/txn/latch.rs:put_slot                               external_body  the slot mutex's unlock (the guard's drop): the slot put back (`v[idx] = latch`)
+storage/txn/latch.rs:next_power_of_two                      external_body  `usize::next_power_of_two` (no specification in vstd): at least the size, positive
+# [T2-3b] The scheduler's synchronous parts in `verus!` (storage/txn/scheduler.rs, task.rs, sched_pool.rs): the bodies are
+# `external_body` until verified one by one in T2-3b (iii); the host and shim types their signatures name are opaque.
+storage/txn/scheduler.rs:new                                external_body  `SchedulerDetails::new` (the clock, a default statistics record)
+storage/txn/scheduler.rs:execute                            external_body  `SchedulerTaskCallback::execute`: the reply to the client (host)
+storage/txn/scheduler.rs:unwrap_normal_request_callback     external_body  the callback's normal variant (`panic!` on the pessimistic one)
+storage/txn/scheduler.rs:take_task_cb                       external_body  the pipelined path's callback (outside the gate)
+storage/txn/scheduler.rs:store_lock_changes                 external_body  the pessimistic path's woken requests (outside the gate)
+storage/txn/scheduler.rs:schedule_awakened_pessimistic_locks external_body  stub: the pessimistic path (`unreachable!`; T9-stub, dead under the gate)
+storage/txn/scheduler.rs:wake_pessimistic_port*2              external_body  stub: the pessimistic wake-up branch of `on_write_finished`, verbatim (T9-stub, `requires false`: the list is empty under the gate)
+storage/txn/scheduler.rs:put_back_lock_wait_entries*2       external_body  stub (and its `&self` twin on the concurrent scheduler, T2-4b): the pessimistic lock-wait queues (T9-stub, `requires false`: the list is empty under the gate)
+storage/txn/scheduler.rs:on_acquired_locks_finished         assume_spec    the pessimistic-lock bookkeeping after a write (an `async` block): with no lock acquired it returns at once, the scheduler untouched (T9-stub)
+storage/txn/scheduler.rs:get_sched_pool                     external_body  the pool (a field); verified in T2-3b (iii)
+storage/txn/scheduler.rs:is_undetermined_error*2              external_body  the engine error's kind (host)
+storage/txn/scheduler.rs:get_txn_status_cache               external_body  the cache handle (a field)
+storage/txn/scheduler.rs:new_for_port                       external_body  the constructor (T9-ctor: the shims' values)
+storage/txn/scheduler.rs:cmisc_fields                       external_body  the concurrent scheduler's shim fields (T9-ctor: the shims' values; the parts the proofs read are `cnew_parts`, verified)
+storage/txn/task.rs:force_create                            external_body  a task from a command (the TLS tracker token)
+storage/txn/task.rs:tracker_token                           external_body  accessor (an opaque token)
+storage/txn/task.rs:cmd_mut                                 external_body  accessor
+storage/txn/task.rs:process_write                           external_body  the command's dispatch to its `process_write` (the driver calls the verified trait method instead)
+storage/txn/task.rs:process_read                            external_body  the command's dispatch to its `process_read` (the read phase is a trusted `ReadCommand`)
+storage/txn/sched_pool.rs:new                               assume_spec    `SpawnedFutures::new`: the opaque future queue
+storage/txn/sched_pool.rs:poll_spawned                      external_body  the queued futures polled once (host)
+surface/host_types.rs:ExStorageCallback                     external_type  the client's callback (host)
+surface/host_types.rs:ExPessimisticLockKeyCallback          external_type  the pessimistic path's callback (outside the gate)
+surface/host_types.rs:ExTaskMetadata                        external_type  the pool's task label (shim)
+surface/host_types.rs:ExLockWaitEntry                       external_type  a waiting pessimistic request (outside the gate)
+surface/host_types.rs:ExLockWaitQueues                      external_type  the pessimistic lock-wait queues (empty under the gate)
+surface/host_types.rs:ExSpawnedFutures                      external_type  the pool's queued futures (host)
+surface/host_types.rs:ExOwnedAllocated                      external_type  the task's memory allocation (host accounting)
+surface/host_types.rs:ExMemoryQuota                         external_type  the memory quota (host accounting)
+surface/host_types.rs:ExQuotaLimiter                        external_type  the request quota (host)
+surface/host_types.rs:ExInstant                             external_type  the clock (host)
+surface/host_types.rs:ExTrackerToken                        external_type  the request tracker's token (host metrics)
+surface/host_types.rs:ExRequestType                         external_type  the request-type label (host metrics)
+surface/host_types.rs:ExResourceGroupManager                external_type  resource control (host; never constructed)
+surface/host_types.rs:ExFlowController                      external_type  write flow control (host; never read)
+surface/host_types.rs:ExCausalTsProviderImpl                external_type  API v2's timestamp provider (never constructed)
+surface/host_types.rs:ExTokioMutex                          external_type  the pessimistic-lock control mutex (never locked)
+surface/host_types.rs:ExResourceTagFactory                  external_type  resource metering (host; never used)
+surface/host_types.rs:ExFeatureGate                         external_type  the cluster feature gate (never read: `tls_can_enable` is the switch)
+surface/host_types.rs:gen_lock                              assume_spec    `Command::gen_lock`: `Lock::new` over the command's keys — well formed, nothing acquired (the keys' coverage is stated per command when the driver needs it)
+surface/host_types.rs:tag                                   assume_spec    `Command::tag` (a label)
+surface/host_types.rs:readonly                              assume_spec    `Command::readonly`
+surface/host_types.rs:write_bytes                           assume_spec    `Command::write_bytes` (accounting)
+surface/host_types.rs:priority                              assume_spec    `Command::priority` (a label)
+surface/host_types.rs:deadline                              assume_spec    `Command::deadline` (host clock)
+surface/host_types.rs:request_type                          assume_spec    `Command::request_type` (a label)
+surface/host_types.rs:incr_cmd_metric                       assume_spec    `Command::incr_cmd_metric` (a metric)
+surface/host_types.rs:ctx                                   assume_spec    `Command::ctx` (the request context)
+surface/host_types.rs:resource_control_ctx                  assume_spec    `Command::resource_control_ctx` (the request's resource group)
+# [T2-3b (iii)] the inner sync parts verified (`TaskContext::new`, `on_schedule`, `gen_id`, `new_task_context`,
+# `dequeue_task_context`, `try_own_and_take_cb`, `acquire_lock_on_wakeup`; the task's accessors): their lines are gone;
+# what they call is declared here
+shims/tracker.rs:with_tracker                               external_body  the tracker slab (host metrics): runs the closure on no tracker, as upstream for an invalid token
+shims/tracker.rs:set_tls_tracker_token                      external_body  the TLS tracker token (host metrics)
+shims/tracker.rs:get_tls_tracker_token                      external_body  the TLS tracker token (host metrics)
+storage/metrics.rs:observe                                  external_body  a histogram sample (an `f64`; no-op)
+storage/txn/scheduler.rs:write_lock_expected                external_body  the `panic!` of a write command without a lock: unreachable (`gen_lock`'s contract: write requests carry keys)
+storage/txn/scheduler.rs:unreachable_no_task                external_body  the `unwrap` of a taken task: unreachable (the callers require it present)
+storage/txn/scheduler.rs:unreachable_no_ctx                 external_body  the `unwrap` of a missing context: unreachable (`agree_hook` requires the cid slotted) [T2-3c]
+storage/txn/scheduler.rs:panic_undetermined                 external_body  upstream's `panic!` on an undetermined engine error: unreachable under the host contract (`on_write_finished` requires determined outcomes)
+storage/txn/scheduler.rs:unreachable_cb_taken               external_body  upstream's `assert!(pipelined || async_apply_prewrite)` on a taken callback: unreachable under the host contract (the finishing path owns the callback)
+storage/txn/scheduler.rs:assert_cb_taken_early   external_body  [PL-7] upstream's `assert!(pipelined || async_apply_prewrite)` on a callback already taken: required, not assumed (the early reply's `Done` flag gives it)
+storage/txn/scheduler.rs:pipelined_for           external_body  [PL-7] `cmd.can_be_pipelined() && pessimistic_lock_mode() == Pipelined` ([PL-8] the mode: not in `InMemory`): the command's property and the dynamic switches; decides only when the reply goes out (no certificate reads it)
+storage/txn/scheduler.rs:in_memory_for           external_body  [PL-8] the acquire kinds in `InMemory` mode (`handle_non_persistent_write_result`'s check): decides only where the batch goes (the effect's contract is the same either way)
+storage/txn/scheduler.rs:take_map                           external_body  the slot map taken out of the vector (`mem::take`): the verifier's form of `&mut v[idx]`
+storage/txn/scheduler.rs:put_map                            external_body  the slot map put back (`v[idx] = m`)
+storage/txn/scheduler.rs:gen_id                            assume         [T2-4b] the cid allocator does not reach u64::MAX within a run (upstream's fetch_add wraps silently, which would repeat cids; host-contract.md §3.x)
+storage/txn/scheduler.rs:add_running_write_bytes            external_body  [T2-4b] `running_write_bytes.fetch_add` and the gauges (metrics; `new_task_context`'s, concurrent)
+storage/txn/scheduler.rs:sub_running_write_bytes            external_body  [T2-4b] `running_write_bytes.fetch_sub` and the gauges (metrics; `dequeue_task_context`'s, concurrent)
+storage/txn/scheduler.rs:on_acquired_locks_finished        external_body  [T2-4b] the concurrent scheduler's: with no lock acquired upstream returns at once; the rest (lock-wait queues, a high-priority spawn) is outside the gate
+storage/txn/task.rs:unreachable_no_cmd                      external_body  the `unwrap` of a taken command: unreachable (`cmd()` requires it present)
+storage/txn/task.rs:unreachable_no_cmd_val                  external_body  the `unwrap` of a taken command, by value: unreachable (`into_cmd` requires it present) [T2-3c]
+surface/host_types.rs:cmd_readonly                          uninterp       `Command::readonly`, as the specifications read it
+surface/host_types.rs:undetermined                          uninterp       the engine error's undetermined kind (`is_undetermined_error`); the model's steps assume determined outcomes
+surface/host_types.rs:ExDeadlineError                       external_type  the deadline error (host clock)
+surface/host_types.rs:ExSystemTime                          external_type  the wall clock the status cache stamps entries with (host)
+surface/host_types.rs:now*2                                 assume_spec    `Instant::now`, `SystemTime::now` (host clocks)
+surface/host_types.rs:saturating_elapsed_nanos              assume_spec    the clock (a metric)
+surface/host_types.rs:saturating_nanos_since                assume_spec    the clock (a metric)
+surface/host_types.rs:saturating_elapsed_secs               assume_spec    the clock (a metric)
+surface/host_types.rs:check                                 assume_spec    `Deadline::check`: a host clock decision (either outcome possible)
+surface/host_types.rs:from_ctx                              assume_spec    `TaskMetadata::from_ctx`: the pool's task label (shim)
+surface/host_types.rs:insert_committed                      assume_spec    `TxnStatusCache::insert_committed`: a committed status cached (a stable fact; the cache is opaque)
+surface/pess_async.rs:premise_pess_async_rb                 external_body  [T4d-4b] no protected rollback at or above the minimum of each async record a pessimistic async chain wrote, those before a fallback too (T9-premise: host-contract.md §3.u, as Engine::rb_fenced; the user's decision of 2026-10-31)
+surface/onepc_pess_host.rs:premise_pess_1pc_rb              external_body  [T4d-5e] no protected rollback at or above each reported minimum of a pessimistic one-phase chain (T9-premise: host-contract.md §3.u, as premise_pess_async_rb)
+surface/onepc_pess_host.rs:premise_pess_1pc_fresh           external_body  [T4d-5e] no rollback record at the one-phase commit timestamp on a converted key (T9-premise: host-contract.md §3.u; candidate P-4, pessimistic.md §5.7)
+surface/ready.rs:premise_not_given_up                 external_body  [PL-2] the client contract at an effect: a commit, a resolver's commit or a one-phase write is not of a transaction its client gave up (TiKV's stated assumption, commands/rollback.rs; pessimistic.md §5.9; category 2)
+storage/txn/scheduler.rs:run_next                           assume         [T2-4c] the check's byte bound at its snapshot, [T4d-4b] a pessimistic request's P-3 (T9-premise: host-contract.md §3.y; the sequential host's `run_next` precondition, which no caller of the concurrent host can state of the shared view)
+storage/txn/scheduler.rs:TaskSlotCell                       unsafe_impl    [T2-4c (3)] the task-slot cell holds callbacks (Send, not Sync); the lock is taken with acquire_write only, so the cell is never shared by reference (T9-sync)
+storage/txn/scheduler.rs:PoolCell                           unsafe_impl    [T2-4c (3)] the pool cell holds tasks' callbacks and the pool's futures; acquire_write only (T9-sync)
+shims/tikv_util/lru.rs:LruCache                            unsafe_impl    upstream's own `unsafe impl Send` on the LRU cache (verbatim; a shim)
+storage/txn/txn_status_cache.rs:TxnStatusCache               unsafe_impl    upstream's own `unsafe impl Sync` on the status cache (verbatim)
+storage/txn/scheduler.rs:TxnScheduler                       unsafe_impl    upstream's own `unsafe impl Send/Sync` on the scheduler handle (verbatim)
+shims/concurrency_manager.rs:cm_lock_key                  external_body  [T3b-1] the key's lock acquired (upstream `lock_key`, blocked on): the guard's key, nothing published
+shims/concurrency_manager.rs:cm_lock_slot                 external_body  [T3b-1] the key's slot acquired (upstream: entering `with_lock`); the slot holds what the key published
+shims/concurrency_manager.rs:slot_max_ts                  external_body  [T3b-1] `max_ts` read under the slot (upstream `concurrency_manager.max_ts()` inside `with_lock`); recorded as `max_ts_seen`
+shims/concurrency_manager.rs:slot_set                     external_body  [T3b-1] the memory lock published (upstream `*l = Some(lock)`); requires its minimum above `max_ts_seen` — the fence argument's premise
+shims/concurrency_manager.rs:cm_unlock_slot               external_body  [T3b-1] the slot released (upstream: leaving `with_lock`); the key now holds what the slot stored
+shims/concurrency_manager.rs:cm_peek_key                  external_body  [T3b-1] a read's check (upstream `update_max_ts(ts)` then `read_key_check`): the memory lock found and the fence token (key, ts, saw)
+shims/concurrency_manager.rs:lemma_fence                  external_body  [T3b-1] THE FENCE ARGUMENT: a fence at a key whose guard holds a published lock is below the lock's minimum or saw that lock (roadmap T3b-1)

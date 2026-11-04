@@ -597,6 +597,27 @@ record whose packet never left (the `Err` arm before its restore, or a crash bet
 reads as a lost packet, which the network model allows. The socket module verifies unchanged: 221 items, 0
 errors.
 
+## 5.21 Ledger, contract audit (2026-10-31): one contract eliminated
+
+Proof-only changes; the code is unchanged. `coupling.md` §11 has the audit they come from.
+
+| Site | Change | Category |
+|---|---|---|
+| `RingBuffer::read_allocated` | `requires offset + data.len() <= isize::MAX` → `requires offset <= isize::MAX`: the octets it reads lie within the buffer, so `offset + read` stays below the buffer's own bound | ghost only (contract) |
+| `Socket::peek_slice` | `requires data.len() <= isize::MAX` deleted (no caller obligation is left) | ghost only (contract) |
+
+Verification after the change: `ring_buffer` and `socket::tcp` verify on Verus 0.2026.10.18, 0 errors, 0
+trigger notes.
+
+**Tried and set aside: the clock's lower bound.** `now_ok` and `instant_ok` with a lower bound of
+`now_min()` = −2^60 µs instead of 0, and the spec time of a reading `tv(t)` = `t.micros − now_min()` (a
+`closed spec fn`) at the record times and in the clock premise. `process_update_remote` and
+`process_payload` then needed `spinoff_prover`; `dispatch_send` exceeded its rlimit of 120 with the time
+passed in as a `Ghost<nat>` and with `spinoff_prover`. Its profile shows the cost in its fuel axiom and the
+`From`/`Into` trait bounds, not in the clock terms, and two experiments of unrelated, equally small edits
+also tipped it over: the function sits at the solver's limit. The change is reverted; the bound stays
+(`coupling.md` §11, held with `std`).
+
 ## 5.11 N2: the expected rewrites still to apply
 
 These are the N1 spike's findings (roadmap §7.1), to be applied as each module enters `verus!`:
@@ -615,6 +636,10 @@ Plan: roadmap §8. Performance (§6.1) and fidelity (§6.2) are done (2026-10-09
 code size, and the `server`/`client` examples, which need a tap device.
 
 ### 6.1 Performance
+
+Redone on 2026-11-02 with the current port and every fix, on a dedicated machine with 10 repetitions and
+intervals, through the whole stack and against Linux over TAP: [perf.md](perf.md). It reaches the same
+conclusions as below.
 
 **Setup** (`scripts/bench/smoltcp/perf/`, `run.sh`). One body (`bench_common.rs`) is compiled three
 times:

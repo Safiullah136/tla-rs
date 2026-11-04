@@ -122,6 +122,7 @@ where CLID: RaftCommittedLeaderId
         ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged,
             self.keeps_leaders(*old(self)), self.new_range_at(old(self).last_index_view(), new_ids.last as int, new_ids.committed_leader_id),   // [O4] the leaders at the indices
             old(self).last_spec() is Some ==> self.at_view(0) == old(self).at_view(0),   // [O4-4] the initialization entry stays
+            crate::ports::openraft::coupling::view::appended_view(*old(self), *self, LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }),   // [contract audit, B row 15] every id, as stated
     {
         proof { reveal(LogIdList::wf); }
         // [O2, T4] the ids of one leader are a range `[first, last]`: its first and last elements
@@ -278,7 +279,7 @@ where CLID: RaftCommittedLeaderId
     /// - Set the `purged` field to `upto`
     /// - Remove entries whose last index <= upto.index
     pub(crate) fn purge(&mut self, upto: &LogId<CLID>)
-        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), upto.index >= <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.last_spec()) ==> match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
+        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
         ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (upto.index as int) <= old(self).last_index_view() && old(self).at_view(upto.index as int) == Some(*upto)) ==> (self.wf() && self.purged == Some(*upto)
             && (forall|j: int| #![trigger self.at_view(j)] j >= upto.index ==> self.at_view(j) == old(self).at_view(j))
             && (forall|j: int| #![trigger self.at_view(j)] j < upto.index ==> self.at_view(j) is None)
@@ -299,7 +300,9 @@ where CLID: RaftCommittedLeaderId
                     assert(pre.last_index_view() >= pre.purged.unwrap().index as int);
                 }
             }
-            crate::ports::openraft::shims::verus_glue::debug_assert!(Some(upto) > self.last());
+            // [fix, F-O5] upstream asserted `Some(upto) > self.last()` here. A snapshot whose last included entry
+            // belongs to an older term can reach past uncommitted entries of a newer term, which it replaces; its log
+            // id is then the smaller one. The index order the purge needs is the branch's condition.
             self.purged = Some(upto.clone());
             self.key_log_ids.clear();
             return;

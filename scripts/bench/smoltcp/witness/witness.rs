@@ -404,3 +404,160 @@ fn witness_tcp02_huge_keepalive_overflows() {
     }));
     println!("WITNESS TCP-02: keep-alive of 2^63-1 us: panicked = {} (debug_assertions = {})", r.is_err(), cfg!(debug_assertions));
 }
+
+// ================================================================================================
+// Contract audit (2026-10-31): bugs found where an external contract of the proof (a trusted row or a
+// premise on the caller) is not met by the code outside the verified region. `findings.md` §5.
+
+/// A server socket up to the peer's SYN and our SYN|ACK, sent at `t` ms. Returns our ISN.
+fn synack_sent(w: &mut W, t: i64) -> i32 {
+    w.s.listen(LP).unwrap();
+    w.feed(t, seg(TcpControl::Syn, PEER_ISN, None, 1000, &[]));
+    let synack = w.poll(t).expect("SYN|ACK");
+    assert_eq!(synack.control, TcpControl::Syn);
+    synack.seq.0
+}
+
+fn panic_text(r: &std::thread::Result<()>) -> String {
+    match r {
+        Ok(()) => "no panic".into(),
+        Err(e) => e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_default(),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// TCP-01 (failure-log #1, `axiom_rtt_sample_bounded`): the first RTT sample is the SYN|ACK's. A
+// handshake ACK processed 20 days later (a host suspended during the handshake) is a sample of
+// 1.728e9 ms; `srtt + margin` overflows `u32`.
+#[test]
+fn witness_tcp01_late_handshake_ack_overflows_rtte() {
+    let mut w = W::new(64, 64);
+    let iss = synack_sent(&mut w, 0);
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        w.feed(20 * 24 * 3600 * 1000, seg(TcpControl::None, PEER_ISN + 1, Some(iss + 1), 1000, &[]));
+    }));
+    println!("WITNESS TCP-01 (ACK 20 days late, debug_assertions = {}): {}; srtt = {} ms, rto = {} ms",
+        cfg!(debug_assertions), panic_text(&r), w.s.rtte.srtt, w.s.rtte.rto);
+    if cfg!(debug_assertions) { assert!(r.is_err()); } else { assert_eq!(w.s.rtte.rto, RTTE_MAX_RTO); }
+}
+
+// TCP-01 by a wall-clock step. `Instant::now()` is `SystemTime::now()`. The SYN|ACK goes out 10 s
+// after a boot at the epoch (no real-time clock); the clock is then set (SNTP) to 2026-10-31T00:00Z
+// and the handshake ACK is processed. The sample is the difference in ms truncated to `u32`.
+#[test]
+fn witness_tcp01_wall_clock_step_overflows_rtte() {
+    let mut w = W::new(64, 64);
+    let iss = synack_sent(&mut w, 10_000);
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        w.feed(1_793_404_800_000, seg(TcpControl::None, PEER_ISN + 1, Some(iss + 1), 1000, &[]));
+    }));
+    println!("WITNESS TCP-01 (clock set from 1970 to 2026-10-31, debug_assertions = {}): {}; srtt = {} ms, rto = {} ms",
+        cfg!(debug_assertions), panic_text(&r), w.s.rtte.srtt, w.s.rtte.rto);
+    if cfg!(debug_assertions) { assert!(r.is_err()); } else { assert_eq!(w.s.rtte.rto, RTTE_MAX_RTO); }
+}
+
+// ------------------------------------------------------------------------------------------------
+// TCP-03 (failure-log #3, NG-config): a transmit buffer above 2 GiB is accepted (only the receive
+// buffer is bounded). Once more than i32::MAX octets are queued, the next ACK panics in the sequence
+// arithmetic, in release builds too. The closure API queues the octets without writing them.
+#[test]
+fn witness_tcp03_tx_over_2gib_panics_on_ack() {
+    let (mut w, iss) = established((1usize << 31) + 4096, 64, 65535);
+    let queued = w.s.send(|buf| (buf.len(), buf.len())).unwrap_or(0);
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        w.feed(10, seg(TcpControl::None, PEER_ISN + 1, Some(iss + 1), 65535, &[]));
+    }));
+    println!("WITNESS TCP-03: {} octets queued (i32::MAX = {}); the next ACK: {} (debug_assertions = {})",
+        queued, i32::MAX, panic_text(&r), cfg!(debug_assertions));
+    assert!(queued > i32::MAX as usize && r.is_err());
+}
+
+// ------------------------------------------------------------------------------------------------
+// TCP-15 (failure-log #4, the composition's window-scale premise): a receive buffer of exactly 1 GiB
+// passes `Socket::new` (only `> 1 << 30` panics) and makes smoltcp advertise a window scale of 15.
+// RFC 7323 §2.3 caps it at 14; a peer, smoltcp's own parser included, uses 14 and reads every window
+// at half.
+#[test]
+fn witness_tcp15_rx_1gib_advertises_wscale_15() {
+    let mut w = W::new(64, 1 << 30);
+    w.s.listen(LP).unwrap();
+    let mut syn = seg(TcpControl::Syn, PEER_ISN, None, 1000, &[]);
+    syn.window_scale = Some(0);
+    w.feed(0, syn);
+    w.at(0);
+    let mut ws = None;
+    let _: Result<(), ()> = w.s.dispatch(&mut w.cx, |_, _, (_, t)| {
+        ws = Some(t.window_scale);
+        Ok(())
+    });
+    println!("WITNESS TCP-15: receive buffer 2^30 octets; the SYN|ACK's window scale = {:?} (RFC 7323: at most 14)", ws.flatten());
+    assert_eq!(ws, Some(Some(15)));
+}
+
+// ------------------------------------------------------------------------------------------------
+// TCP-16 (NG-app, "the receive buffer starts empty"): `Socket::new` takes any `SocketBuffer`, and
+// `may_recv` is true in any state while the receive buffer holds octets. A socket built with a
+// receive buffer that already holds octets returns them from `recv_slice` while CLOSED, as if a peer
+// had sent them. `listen` / `connect` discard them (`reset`).
+#[test]
+fn witness_tcp16_prefilled_rx_read_while_closed() {
+    let mut rx = SocketBuffer::new(vec![0; 64]);
+    rx.enqueue_slice(b"no peer sent this");
+    let mut s = Socket::new(rx, SocketBuffer::new(vec![0; 64]));
+    let mut buf = [0u8; 64];
+    let r = s.recv_slice(&mut buf);
+    println!("WITNESS TCP-16: state {}, recv_slice = {:?}, octets {:?}", s.state(), r,
+        core::str::from_utf8(&buf[..r.unwrap_or(0)]).unwrap_or("?"));
+    assert_eq!(s.state(), State::Closed);
+    assert_eq!(r, Ok(17));
+}
+
+// ------------------------------------------------------------------------------------------------
+// TCP-17 (NG-clock, "the clock does not go back"): `Instant` is documented as monotonic, but
+// `Instant::now()` (feature `std`) is `SystemTime::now()`, which a clock correction moves back. Here
+// text is sent at 1000 s and the clock is then set back by 1000 s. The retransmission due 1 s after
+// the send goes out only when the clock reaches 1001 s again, 1000 s later, and `poll_at` asks the
+// interface to sleep until then.
+#[test]
+fn witness_tcp17_clock_set_back_stalls_retransmission() {
+    let (mut w, _iss) = established(256, 64, 1000);
+    w.s.send_slice(&[7u8; 100]).unwrap();
+    let first = w.poll(1_000_000).expect("the text goes out at 1000 s");
+    assert_eq!(first.payload.len(), 100);
+    // the clock is set back by 1000 s; real time goes on: 2 s, 500 s and 1000.5 s after the send
+    let at_2 = w.poll(2_000).map(|o| o.payload.len());
+    let wake = w.s.poll_at(&mut w.cx);
+    let at_500 = w.poll(500_000).map(|o| o.payload.len());
+    let at_1000 = w.poll(1_000_500).map(|o| o.payload.len());
+    let at_1001 = w.poll(1_001_100).map(|o| o.payload.len());
+    println!("WITNESS TCP-17: sent at 1000 s, clock set back by 1000 s; poll_at = {:?}; retransmission at clock 2 s: {:?}, 500 s: {:?}, 1000.5 s: {:?}, 1001.1 s: {:?}",
+        wake, at_2, at_500, at_1000, at_1001);
+    assert_eq!((at_2, at_500, at_1000), (None, None, None));
+    assert_eq!(at_1001, Some(100));
+}
+
+// ------------------------------------------------------------------------------------------------
+// TCP-18 (NG-cubic, trusted code): Cubic's congestion-avoidance step computes
+// `(w_cubic_target - cwnd) * segment` in `usize`. On a 32-bit target it overflows once cwnd is near
+// 7 MB with an MSS of 1460. Driven through the controller calls the socket makes: a loss with 10 MB
+// in flight, the ACK that ends fast recovery, then an ACK 60 s into congestion avoidance.
+// Run with `--features socket-tcp-cubic`; the overflow needs `target_pointer_width = "32"`.
+#[cfg(feature = "socket-tcp-cubic")]
+#[test]
+fn witness_tcp18_cubic_32bit_overflow() {
+    use super::congestion::Controller;
+    let mut c = super::congestion::cubic::Cubic::new();
+    let rtt = RttEstimator::default();
+    c.set_mss(1460);
+    c.set_remote_window(64 << 20);
+    let t0 = Instant::from_secs(1);
+    c.on_loss(t0, 10_000_000);
+    c.on_ack(t0 + Duration::from_millis(1), 1460, 10_000_000, &rtt);
+    let before = c.window();
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        c.on_ack(t0 + Duration::from_secs(60), 1460, 10_000_000, &rtt);
+    }));
+    println!("WITNESS TCP-18 (usize = {} bits, debug_assertions = {}): cwnd {} before the ACK; {}; cwnd after = {}",
+        usize::BITS, cfg!(debug_assertions), before, panic_text(&r), c.window());
+    if usize::BITS == 32 && cfg!(debug_assertions) { assert!(r.is_err()); } else { assert!(r.is_ok()); }
+}

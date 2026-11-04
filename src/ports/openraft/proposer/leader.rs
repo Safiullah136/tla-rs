@@ -92,6 +92,12 @@ pub struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfi
     pub clock_progress: VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>, QS>,
 }
 
+/// [contract audit, B row 14] Every entry's search window ends at most one past `last` (`Leader::ends_ok`).
+#[verifier::opaque]
+pub(crate) open spec fn ends_le(entries: Seq<ProgressEntry>, last: Option<LogIdOf>) -> bool {
+    forall|j: int| #![trigger entries[j]] 0 <= j < entries.len() ==> entries[j].data.searching_end <= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&last)
+}
+
 impl<QS> Leader<QS>
 where
     QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + Clone + fmt::Debug + 'static,
@@ -104,6 +110,14 @@ where
         self.progress.wf() && self.clock_progress.wf()
             && self.progress.inv()   // [O4-3] the replication progress's quorum invariant (O4-Q)
             && self.clock_progress.inv()   // [O4-7] the read clock's quorum invariant (O4-Q)
+            && self.ends_ok()   // [contract audit, B row 14]
+    }
+
+    /// [contract audit, B row 14] Every progress entry's search window ends at most one past this leader's last log
+    /// id (upstream's `next_send` debug check; a new entry starts there, an acknowledgement moves it to at most one
+    /// past an id of the log, a conflict only lowers it).
+    pub(crate) open spec fn ends_ok(&self) -> bool {
+        ends_le(self.progress.entries@, self.last_log_id)
     }
 
     // leader_id: Copy is feature gated
@@ -125,7 +139,7 @@ where
             forall|t: int| 0 <= t < r.clock_progress.entries@.len() ==> (#[trigger] r.clock_progress.entries@[t]).val is None || r.clock_progress.entries@[t].id == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id),   // [O4-7] a new leader's clock: only its own ([O8-3d] per entry, a learner's too)
             match last_leader_log_ids { None => r.noop_log_id.index == 0, Some(l) => if l.committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id) { r.noop_log_id.index == l.first } else { r.noop_log_id.index == crate::ports::openraft::shims::verus_glue::succ_spec(l.last) } },
     {
-        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); reveal(ends_le); }
         let cl_id = vote.committed_leader_id();
 
         if let Some(log_ids) = &last_leader_log_ids {
@@ -162,7 +176,7 @@ where
         let last_log_id = match last_ref { Some(r) => Some(r.into_log_id()), None => None };
 
         proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id(); }   // [O4-3]
-        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| -> (e: ProgressEntry) ensures e.id == id, e.matching is None {   // [O4-3, T3] the closure's contract: a fresh entry matches nothing
+        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| -> (e: ProgressEntry) ensures e.id == id, e.matching is None, e.data.searching_end == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&last_log_id) {   // [O4-3, T3] the closure's contract: a fresh entry matches nothing
             let stream_id = StreamId::new(id_gen.next_id());
             ProgressEntry::empty(id, stream_id, last_log_id.next_index())
         });
@@ -172,6 +186,8 @@ where
             broadcast use vstd::laws_cmp::group_laws_cmp;
             assert(vstd::laws_cmp::obeys_cmp::<u64>());
             assert forall|j: int| 0 <= j < progress.entries@.len() implies (#[trigger] progress.entries@[j]).matching is None by {}
+            // [contract audit, B row 14] a fresh entry's search window ends one past the last log id
+            assert forall|j: int| 0 <= j < progress.entries@.len() implies (#[trigger] progress.entries@[j]).data.searching_end == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&last_log_id) by {}
         }
         let mut clock_progress = VecProgress::new(quorum_set, learner_ids, |id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| -> (e: IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>) ensures e.id == id, e.val is None { IdVal::new(id, None) });   // [O4-7, T3] `IdVal::new_default` as the closure it is (`Option::default()` is `None`), with its contract
         proof {   // [O4-7] no voter has a clock yet
@@ -253,7 +269,9 @@ where
                 && r.unwrap().first == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(self).last_log_id) && r.unwrap().first <= r.unwrap().last
                 && self.last_log_id == Some(crate::ports::openraft::log_id::LogId { leader_id: r.unwrap().committed_leader_id, index: r.unwrap().last }),
             self.committed_vote == old(self).committed_vote, self.transfer_to == old(self).transfer_to, self.progress == old(self).progress, self.clock_progress == old(self).clock_progress, self.noop_log_id == old(self).noop_log_id, r is Some && r.unwrap().first as int + count as int - 1 <= u64::MAX as int ==> r.unwrap().last as int == r.unwrap().first as int + count as int - 1,
+            old(self).ends_ok() ==> self.ends_ok(),   // [contract audit, B row 14] the last log id only grows
     {
+        proof { reveal(ends_le); }
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.transfer_to.is_none(), "leader is disabled to propose new log");
 
         if count == 0 {

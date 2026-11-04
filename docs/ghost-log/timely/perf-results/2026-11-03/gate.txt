@@ -1,0 +1,12 @@
+ci-local 20261103-033052 + 20261103-034559 on 4cc015a9 (gate-tperf worktree):
+format pass 2s
+test pass 78s
+lint pass 78s
+rolling pass 907s
+mako pass 907s
+drift pass 4s
+verification results:: 7222 verified, 0 errors
+verify: verification results:: 413 verified, 0 errors (18 s, log /home/users/zihao/ghost-log-refinement/.claude/worktrees/gate-tperf/ci-local/20261103-033052/mako-spec/verify-core.log)
+| notes | 0 |
+| trigger choices | 0 |
+timely: audit surface matches the index (468 items, 4 roots, 4 entry points, 20 host-trait methods)

@@ -337,16 +337,16 @@ pub proof fn case_share_commit(ds: RS::RaftDistributedState, DS: OS::RaftDistrib
     lemma_nso_plain(i, ds, s, s_, S, S, sp, None);
 }
 
-pub proof fn case_read_request(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, ctx: int, ho: bool, o: int) -> (S_: O::LState)
-    requires case_pre(i, s, c, S, C), RR::LReadRequest(s, s_, c, ctx, ho, o, sp),
+pub proof fn case_read_request(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, ctx: int, tag: int, ho: bool, o: int) -> (S_: O::LState)
+    requires case_pre(i, s, c, S, C), RR::LReadRequest(s, s_, c, ctx, tag, ho, o, sp),
     ensures
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
 {
-    lift_read_request(S, s, s_, c, ctx, ho, o, sp);
+    lift_read_request(S, s, s_, c, ctx, tag, ho, o, sp);
     let S_ = lift_state(s_, aux_of(S));
-    assert(OR::LReadRequest(S, S_, C, ctx, s.commit_index, ho, o, lift_msgs(sp)));
+    assert(OR::LReadRequest(S, S_, C, ctx, tag, s.commit_index, ho, o, lift_msgs(sp)));
     lemma_match_kept_clause(i, ds, s, s_);
     lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
     S_
@@ -464,9 +464,9 @@ pub proof fn lemma_lift_spontaneous(ds: RS::RaftDistributedState, DS: OS::RaftDi
         let (cm, ct) = choose|cm: int, ct: int| RA::LShareCommit(s, s_, c, cm, ct, sp);
         case_share_commit(ds, DS, i, s, c, S, C, s_, sp, cm, ct);
         (S, S)
-    } else if tg is None && exists|ctx: int, ho: bool, o: int| RR::LReadRequest(s, s_, c, ctx, ho, o, sp) {
-        let (ctx, ho, o) = choose|ctx: int, ho: bool, o: int| RR::LReadRequest(s, s_, c, ctx, ho, o, sp);
-        (S, case_read_request(ds, DS, i, s, c, S, C, s_, sp, ctx, ho, o))
+    } else if tg is None && exists|ctx: int, rt: int, ho: bool, o: int| RR::LReadRequest(s, s_, c, ctx, rt, ho, o, sp) {
+        let (ctx, rt, ho, o) = choose|ctx: int, rt: int, ho: bool, o: int| RR::LReadRequest(s, s_, c, ctx, rt, ho, o, sp);
+        (S, case_read_request(ds, DS, i, s, c, S, C, s_, sp, ctx, rt, ho, o))
     } else if tg is None && exists|ctx: int| RR::LReadAnswer(s, s_, c, ctx, sp) {
         let ctx = choose|ctx: int| RR::LReadAnswer(s, s_, c, ctx, sp);
         (S, case_read_answer(ds, DS, i, s, c, S, C, s_, sp, ctx))

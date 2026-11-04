@@ -74,7 +74,7 @@ feature.
 | N7 | Widening the gate | not started |
 | N8 | Evaluation: the fork against real peers and a real user | not started |
 | N9 | `main` merged in; the rolling Verus | **done** (2026-10-29). The branch, until then local only, pushed to `origin/smoltcp`; `main` (917590c1: the shared ghost-log library, openraft, kad and the later lines) merged in, three conflicts in module lists and `.gitignore`. Verus 0.2026.10.18 (the release `main` gates on): `Option::copied` is vstd's now, `cmp::min` / `cmp::max` are the crate-wide specifications of `ports/openraft/shims/verus_glue.rs`, `Duration` gains a `PartialOrdSpecImpl` (vstd's `Ord::min` needs both order specifications); port and spec 481 items, 0 errors, as on verus-1004. The TiKV 2PC files this branch carried from `work/tikv-2pc` removed (user's decision; three of their proofs exceed the default rlimit on 1018; the line lives on its own branch). Whole-crate gate at 69e4f2b8: format, lint, test, rolling (7,120 verified, 0 errors, 0 trigger notes) and drift pass. This closes N2's open item on the rolling Verus |
-| N11 | The fixes, proved; reported upstream | **done** (2026-10-31, `fixes.md`). The witnesses re-run on upstream's new `main` (`24bda3b4`, `findings.md` §4): TCP-06 and TCP-12 are fixed there, TCP-05 and TCP-09 reported by others (#1227, #1228). The five still open (TCP-02, TCP-10, TCP-11, TCP-13, TCP-14) are fixed in the port with their premises removed: socket module 228 items, 0 errors, no trigger notes. Each fix, written against upstream `main`, passes upstream's 681 library tests and removes its witness's behaviour. Reported as smoltcp-rs/smoltcp #1231–#1235, issues only (no PRs) |
+| N11 | The fixes, proved; reported upstream | **done** (2026-10-31, `fixes.md`). The witnesses re-run on upstream's new `main` (`24bda3b4`, `findings.md` §4): TCP-06 and TCP-12 are fixed there, TCP-05 and TCP-09 reported by others (#1227, #1228). The five still open (TCP-02, TCP-10, TCP-11, TCP-13, TCP-14) are fixed in the port with their premises removed: socket module 228 items, 0 errors, no trigger notes. Each fix, written against upstream `main`, passes upstream's 681 library tests and removes its witness's behaviour. Reported as smoltcp-rs/smoltcp #1231–#1235, issues only (no PRs). **Second batch** (2026-10-31, branch `smoltcp-contracts`, `fixes.md` §4): TCP-05 to TCP-09 and TCP-12 fixed and proved as well, their premises removed; of the code premises only NG-tw (P4) is left, kept as a deliberate deviation from RFC 9293 (decided 2026-11-01). Five more patches against upstream `main`, each and together passing the 681 library tests |
 | N10 | The shared library, and IOMatch in the contracts | **done** (2026-10-29, `coupling.md` §9). The endpoint log is the shared core's (`TcpP: LogProtocol + LocalInv`, a segment = `Tick` / whole-endpoint `Set` / `Send`? / `Close`); the composition is the library's (`TcpP: ComposeProtocol`, `theorem_compose` over its fold; the line's own fold retired). Every entry point in the gate states its records as I/O: `process` consumes `in_seg(repr)` (one record does) and sends exactly its reply; `dispatch` puts on the wire exactly its `Send` (through `emit`'s contract on `Context::wire`, NG-host made formal); the application calls receive and send nothing, `send_slice` / `recv_slice` record the application's bytes; the setters record nothing. 515 items, 0 errors, no `assume` |
 
 **Merged into `main`** on 2026-10-29 by fast-forward from `917590c1` (user's decision), at the state of
@@ -88,6 +88,16 @@ branch `smoltcp` is kept. Still open:
 - an audit surface like the other cases'.
 
 The witness re-run on upstream's new `main` was done in N11.
+
+**`smoltcp-contracts` merged into `main`** on 2026-11-02 (user's decision, before the performance study, which
+measures the port with every fix): the contract audit (`findings.md` §5, `coupling.md` §11), N11's second batch
+(TCP-05 to TCP-09 and TCP-12, `fixes.md` §4), P4 kept as a deliberate deviation, and the 2026-11-01 records of
+TCP-01, TCP-03, TCP-15 and TCP-16 as bugs of the socket's own code. No conflicts. Gate at the merge `7711b6da`
+(reported as its GitHub statuses): format, lint, rolling (8,663 verified, 0 errors, 0 trigger notes), drift and
+Mako pass; test passes once the transpiler's release build is made first (the integration tests' parallel builds
+had lost two runs to rustc SIGBUS). `main` fast-forwarded to it; `smoltcp-contracts` deleted. Verifying the
+assembler module alone (`--verify-module`) runs `Assembler::add_at` past its rlimit, on `main` `743bf7ca` too;
+the whole crate, which the gate verifies, passes.
 
 **A18-2 (2026-10-30, branch `run-theorem`).** The composition's schedule-level premise (`net_contract`)
 is derived from per-call and per-packet contracts by the library's run theorem; the two-endpoint model
@@ -312,16 +322,24 @@ violation names its failure-log row. Each was confirmed by an obligation that fa
 
 | Row | Where | Premise | Failure log | Kind |
 |---|---|---|---|---|
-| NG-clock | `dispatch`, `process`; `axiom_rtt_sample_bounded` | the clock is in range and does not go back (`log_now() <= cx.now`); RTT samples below 2^29 ms | #1 | environment |
-| NG-config | `Socket::new`; `set_timeout`, `set_keep_alive`, `set_ack_delay` | buffers at most 1 GiB; durations at most 2^60 µs | #2, #3 | application |
-| NG-app | `Socket::new`; `send(f)`, `recv(f)` | the receive buffer starts empty; a closure returns at most its slice's length | — | application |
-| NG-window | `process` (`ng_syn_window`), `dispatch` (`ng_synack_window`) | the receive-window relation after a SYN (TCP-05 to TCP-07) | #5 to #7 | code |
-| NG-fin-edge | `process` (`ng_fin_edge`) | no segment 2^31 past RCV.NXT after a FIN past the right edge (TCP-08) | #8 | code |
-| NG-tw | `dispatch` (`ng_tw`) | TIME-WAIT's end is 2·MSL after both FINs and the last emission (P4) | #9 | code or configuration, N5 decides |
-| NG-send | `dispatch` (`ng_send`) | no FIN on the ISN (TCP-10); no fast retransmission past the window (TCP-11); no keep-alive with text in flight (TCP-12) | #10 to #12 | code |
-| NG-peer | `process` (`ng_fw1_syn`, `ng_ack`, `ng_after_fin`, `ng_fin_text`) | not FIN-WAIT-1 with the SYN unacknowledged (TCP-10); no ACK of unsent data (TCP-13); no text after the FIN (TCP-14); an in-order FIN with all its text (TCP-09) | #10, #13 to #15 | code (the peer's behaviour triggers it, except TCP-09 and TCP-10) |
+| NG-clock | `dispatch`, `process`; `axiom_rtt_sample_bounded` | the clock is in range and does not go back (`log_now() <= cx.now`); RTT samples below 2^29 ms | #1 | environment. **Audit 2026-10-31:** both halves broken by the outside: `Instant::now()` is the wall clock (TCP-17), and the RTT sample is unbounded (TCP-01); the range's lower bound, 0, holds with `std` but is narrower than upstream's documented domain; its elimination is deferred (`coupling.md` §11) |
+| NG-config | `Socket::new`; `set_timeout`, `set_keep_alive`, `set_ack_delay` | buffers at most 1 GiB; durations at most 2^60 µs | #2, #3 | application. **Audit 2026-10-31:** the transmit-buffer bound is not checked upstream (TCP-03), and a receive buffer of exactly 1 GiB advertises a shift of 15 (TCP-15); the durations were removed by the TCP-02 fix |
+| NG-app | `Socket::new`; `send(f)`, `recv(f)` | the receive buffer starts empty; a closure returns at most its slice's length | — | application. **Audit 2026-10-31:** the first is not checked upstream and a pre-filled buffer is readable while CLOSED (TCP-16); the second is enforced by upstream's `assert!` |
+| NG-window | `process` (`ng_syn_window`), `dispatch` (`ng_synack_window`) | the receive-window relation after a SYN (TCP-05 to TCP-07) | #5 to #7 | code. **Gone** with the fixes TCP-05 to TCP-07 (`fixes.md` §4) |
+| NG-fin-edge | `process` (`ng_fin_edge`) | no segment 2^31 past RCV.NXT after a FIN past the right edge (TCP-08) | #8 | code. **Gone** with the fix TCP-08 |
+| NG-tw | `dispatch` (`ng_tw`) | TIME-WAIT's end is 2·MSL after both FINs and the last emission (P4) | #9 | a deliberate constant upstream: **kept** as a premise, a documented deviation from RFC 9293 MUST-13 (decided 2026-11-01, `fixes.md` §4.4) |
+| NG-send | `dispatch` (`ng_send`) | no FIN on the ISN (TCP-10); no fast retransmission past the window (TCP-11); no keep-alive with text in flight (TCP-12) | #10 to #12 | code. **Gone**: #10 and #11 with the first batch, #12 with the fix TCP-12 |
+| NG-peer | `process` (`ng_fw1_syn`, `ng_ack`, `ng_after_fin`, `ng_fin_text`) | not FIN-WAIT-1 with the SYN unacknowledged (TCP-10); no ACK of unsent data (TCP-13); no text after the FIN (TCP-14); an in-order FIN with all its text (TCP-09) | #10, #13 to #15 | code (the peer's behaviour triggers it, except TCP-09 and TCP-10). **Gone**: TCP-10, TCP-13, TCP-14 with the first batch, TCP-09 with the second |
 | NG-host | `dispatch`'s `emit`; `Context::has_ip_addr`, `get_source_address` | the interface emits what it is given and keeps its context in range; since N10 `emit` also records the packet it sends on `Context::wire`, and only it (the IOMatch contract at the interface); the address queries are trusted | — | trusted boundary |
-| NG-cubic | `congestion/cubic.rs` | Cubic is `external_body`; it decides only how much to send, which `Emit` allows | — | trusted |
+| NG-cubic | `congestion/cubic.rs` | Cubic is `external_body`; it decides only how much to send, which `Emit` allows | — | trusted. **Audit 2026-10-31:** its arithmetic overflows on a 32-bit target (TCP-18) |
+
+**Contract audit (2026-10-31).** Every row above that is a contract on the outside was checked against the
+code that has to meet it, on the pin and on upstream `master` (`coupling.md` §11). Six are broken by the
+outside, each witnessed: TCP-01, TCP-03, TCP-15, TCP-16, TCP-17, TCP-18 (`findings.md` §5). TCP-01, TCP-03,
+TCP-15 and TCP-16 are bugs of the socket's own code, confirmed by the verifier (failure-log #1, #3, #17, #16);
+TCP-17 is code outside the region; TCP-18 is in the trusted Cubic. One was narrower than needed and is eliminated: `peek_slice`'s slice bound. The clock's lower bound
+of 0 is also narrower than upstream's documented domain, but its elimination pushes `dispatch_send` past its
+rlimit and is deferred (`port-audit.md` §5.21).
 
 ## 6. The evidence protocol for detection and for bug confirmation
 
@@ -434,6 +452,14 @@ later phases; they will be added here.
 
 Every difference is attributed to a T/NT category, as Timely's P-1/P-2 were. A slowdown caused by a
 transformation is either fixed with verified code or recorded.
+
+**Performance study (2026-11-02, branch `smoltcp-perf`, [perf.md](perf.md)).** The port with every fix against the
+original at the pin, on a dedicated machine with repetitions and intervals: S1 the socket alone, S2 upstream's
+`loopback_benchmark`, S3 upstream's `benchmark` against the Linux stack over TAP (user's choice; the Cortex-M build
+and a many-connection latency study are not done).
+Measured 2026-11-02 on an AWS c7i.8xlarge (1,140 runs). No end-to-end figure is worse in the fork: S2 is within
+1.5%, S3 within its 2-5% resolution. The socket alone is 0-0.7% faster in throughput and 1-3% in round trips.
+`process` with 4 KiB buffers is 2-4% slower per call, which is code layout; it is recorded, not fixed (perf.md §5).
 
 ## 9. End state
 

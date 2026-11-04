@@ -11,6 +11,8 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 cp -r "$ROOT/third_party/timely" "$OUT/timely"; rm -rf "$OUT/timely/target"
 T="$OUT/timely/timely"; mkdir -p "$T/src/ports" "$T/src/protocol"
 cp -r "$ROOT/src/ports/timely" "$T/src/ports/timely"; cp -r "$ROOT/src/protocol/Timely" "$T/src/protocol/Timely"
+# [perf 2026-11-02] the common ghost-log library the instance has used since R2 (ghost only, erased by rustc)
+cp "$ROOT"/src/protocol/ghost_log_*.rs "$T/src/protocol/"
 python3 "$G/fork_layout.py" "$T"
 cp "$G/fork_impls.rs" "$T/src/fork_impls.rs"
 python3 "$G/fork_shims.py" "$ROOT/src/ports/timely/shims.rs" "$T/src/ports/timely/shims.rs"
@@ -24,7 +26,7 @@ t = t[:i] + "// [D5 fork] the dataflow construction stubs are not needed (the po
 open(p, "w").write(t)
 PY
 python3 "$G/fork_derives.py" "$ROOT/third_party/timely/timely/src" "$T/src/ports/timely"
-python3 "$G/fork_ghost_imports.py" "$T/src/ports/timely" "$T/src/protocol/Timely"
+python3 "$G/fork_ghost_imports.py" "$T/src/ports/timely" "$T/src/protocol"
 # `#[verifier::...]` written outside `verus!` is Verus's only: under rustc it is a cfg_attr
 grep -rl '^#\[verifier::external\]$' "$T/src/ports/timely" | xargs -r sed -i 's/^#\[verifier::external\]$/#[cfg_attr(verus_keep_ghost, verifier::external)]/'
 echo "fork ready: $T"

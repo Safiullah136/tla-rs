@@ -39,6 +39,8 @@ use crate::ports::openraft::progress::entry::ProgressEntry;
 use crate::ports::openraft::progress::inflight_id::InflightId;
 use crate::ports::openraft::progress::stream_id::StreamId;
 use crate::ports::openraft::raft_state::IOId;
+#[allow(unused_imports)]
+use crate::ports::openraft::raft::VoteRequest;   // [fix, F-O2] upstream #2236's tests
 use crate::ports::openraft::replication::replicate::Replicate;
 use crate::ports::openraft::type_config::TypeConfigExt;
 use crate::ports::openraft::type_config::alias::EntryOf;
@@ -76,7 +78,7 @@ fn test_startup_as_leader_without_logs() -> anyhow::Result<()> {
         m23(),
     )));
     eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 3)]);
-    // Committed vote makes it a leader at startup.
+    // The persisted vote identifies node 2 as the former leader.
     eng.state.vote = Leased::new(
         C::now(),
         Duration::from_millis(500),
@@ -85,33 +87,20 @@ fn test_startup_as_leader_without_logs() -> anyhow::Result<()> {
 
     eng.startup();
 
-    assert_eq!(ServerState::Leader, eng.state.server_state);
-    let leader = eng.leader_ref().unwrap();
-    assert_eq!(leader.noop_log_id(), &log_id(2, 2, 4));
-    assert_eq!(leader.last_log_id(), Some(&log_id(2, 2, 4)));
+    // [fix, F-O2] upstream #2236: a former leader campaigns in a higher term instead of restoring leadership
+    assert_eq!(ServerState::Candidate, eng.state.server_state);
+    assert!(eng.leader_ref().is_none());
+    assert_eq!(&Vote::new(3, 2), eng.state.vote_ref());
     assert_eq!(
         vec![
-            Command::UpdateIOProgress {
-                when: None,
-                io_id: IOId::new_log_io(Vote::new(2, 2).to_committed(), Some(log_id(1, 1, 3)))
+            Command::SaveVote { vote: Vote::new(3, 2) },
+            Command::SendVote {
+                vote_req: VoteRequest {
+                    vote: Vote::new(3, 2),
+                    last_log_id: Some(log_id(1, 1, 3)),
+                    leadership_transfer: false,
+                },
             },
-            Command::RebuildReplicationStreams {
-                leader_vote: Vote::new(2, 2).to_committed(),
-                targets: vec![TargetProgress {
-                    target: 3,
-                    target_node: crate::ports::openraft::EmptyNode {},
-                    progress: ProgressEntry::empty(3, StreamId::new(2), 4),
-                }],
-                close_old_streams: true,
-            },
-            Command::AppendEntries {
-                committed_vote: Vote::new(2, 2).to_committed(),
-                entries: Batch::of([EntryOf::new_blank(log_id(2, 2, 4))]),
-            },
-            Command::Replicate {
-                target: 3,
-                req: Replicate::new_probe(LogIdRange::new(None, Some(log_id(2, 2, 4))), InflightId::new(1)),
-            }
         ],
         eng.output.take_commands()
     );
@@ -121,7 +110,7 @@ fn test_startup_as_leader_without_logs() -> anyhow::Result<()> {
 
 #[test]
 fn test_startup_as_leader_with_proposed_logs() -> anyhow::Result<()> {
-    crate::ports::openraft::shims::tracing::info!("--- a leader proposed logs and restarted, reuse noop_log_id");
+    crate::ports::openraft::shims::tracing::info!("--- a leader proposed logs and restarted, campaign in a new term");
     let mut eng = eng();
     // self.id==2 is a voter:
     eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::new(
@@ -130,7 +119,7 @@ fn test_startup_as_leader_with_proposed_logs() -> anyhow::Result<()> {
     )));
     // Last-per-leader format: leader (1,1) last at index 3, leader (1,2) last at index 6
     eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 3), log_id(1, 2, 6)]);
-    // Committed vote makes it a leader at startup.
+    // The persisted vote identifies node 2 as the former leader.
     eng.state.vote = Leased::new(
         C::now(),
         Duration::from_millis(500),
@@ -139,29 +128,20 @@ fn test_startup_as_leader_with_proposed_logs() -> anyhow::Result<()> {
 
     eng.startup();
 
-    assert_eq!(ServerState::Leader, eng.state.server_state);
-    let leader = eng.leader_ref().unwrap();
-    assert_eq!(leader.noop_log_id(), &log_id(1, 2, 4));
-    assert_eq!(leader.last_log_id(), Some(&log_id(1, 2, 6)));
+    // [fix, F-O2] upstream #2236: a former leader campaigns in a higher term instead of restoring leadership
+    assert_eq!(ServerState::Candidate, eng.state.server_state);
+    assert!(eng.leader_ref().is_none());
+    assert_eq!(&Vote::new(2, 2), eng.state.vote_ref());
     assert_eq!(
         vec![
-            Command::UpdateIOProgress {
-                when: None,
-                io_id: IOId::new_log_io(Vote::new(1, 2).to_committed(), Some(log_id(1, 2, 6)))
+            Command::SaveVote { vote: Vote::new(2, 2) },
+            Command::SendVote {
+                vote_req: VoteRequest {
+                    vote: Vote::new(2, 2),
+                    last_log_id: Some(log_id(1, 2, 6)),
+                    leadership_transfer: false,
+                },
             },
-            Command::RebuildReplicationStreams {
-                leader_vote: Vote::new(1, 2).to_committed(),
-                targets: vec![TargetProgress {
-                    target: 3,
-                    target_node: crate::ports::openraft::EmptyNode {},
-                    progress: ProgressEntry::empty(3, StreamId::new(2), 7),
-                }],
-                close_old_streams: true,
-            },
-            Command::Replicate {
-                target: 3,
-                req: Replicate::new_probe(LogIdRange::new(None, Some(log_id(1, 2, 6))), InflightId::new(1))
-            }
         ],
         eng.output.take_commands()
     );
@@ -279,10 +259,11 @@ fn test_startup_as_leader_leader_restore_disabled() -> anyhow::Result<()> {
 #[test]
 fn test_startup_leader_removed_from_effective_membership() {
     for (restore, committed_index, retain_as_learner, expected_state, expected_vote) in [
-        (true, 3, false, ServerState::Leader, Vote::new_committed(2, 2)),
+        // [fix, F-O2] upstream #2236's expectations
+        (true, 3, false, ServerState::Candidate, Vote::new(3, 2)),
         (false, 3, false, ServerState::Learner, Vote::new(2, 2)),
         (true, 5, false, ServerState::Learner, Vote::new_committed(2, 2)),
-        (true, 5, true, ServerState::Leader, Vote::new_committed(2, 2)),
+        (true, 5, true, ServerState::Learner, Vote::new(2, 2)),
     ] {
         crate::ports::openraft::shims::tracing::info!(
             restore,
@@ -312,12 +293,26 @@ fn test_startup_leader_removed_from_effective_membership() {
 
             assert_eq!(expected_state, eng.state.server_state);
             assert_eq!(&expected_vote, eng.state.vote_ref());
-            assert!(eng.candidate_ref().is_none());
-            if expected_state == ServerState::Leader {
-                assert!(!eng.leader_ref().unwrap().is_self_quorum());
+            let expect_candidate = expected_state == ServerState::Candidate;
+            assert_eq!(expect_candidate, eng.candidate_ref().is_some());
+            assert!(eng.leader_ref().is_none());
+            let commands = eng.output.take_commands();
+            if expect_candidate {
+                assert_eq!(
+                    vec![
+                        Command::SaveVote { vote: expected_vote },
+                        Command::SendVote {
+                            vote_req: VoteRequest {
+                                vote: expected_vote,
+                                last_log_id: Some(log_id(1, 3, 5)),
+                                leadership_transfer: false,
+                            },
+                        },
+                    ],
+                    commands
+                );
             } else {
-                assert!(eng.leader_ref().is_none());
-                assert!(eng.output.take_commands().is_empty());
+                assert!(commands.is_empty());
             }
         }
     }

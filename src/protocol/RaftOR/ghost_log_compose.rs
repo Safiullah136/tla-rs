@@ -560,8 +560,8 @@ pub proof fn lemma_seg_action(
         ActionLabel::StepAside => {
             assert(LStepAside(s, s_, c, sent));
         },
-        ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } => {
-            assert(LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent));
+        ActionLabel::ReadRequest { ctx, tag, read_index, has_origin, origin } => {
+            assert(LReadRequest(s, s_, c, ctx, tag, read_index, has_origin, origin, sent));
         },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
@@ -821,8 +821,8 @@ impl ComposeProtocol for RaftOrP {
                         vstd::set_lib::lemma_int_range(0, n);
                         assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
                     },
-                    ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } => {
-                        assert(LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent));
+                    ActionLabel::ReadRequest { ctx, tag, read_index, has_origin, origin } => {
+                        assert(LReadRequest(s, s_, c, ctx, tag, read_index, has_origin, origin, sent));
                         assert(sent == Seq::<LRaftMessage>::empty());
                         assert(false);
                     },

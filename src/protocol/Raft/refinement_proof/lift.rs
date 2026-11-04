@@ -96,8 +96,8 @@ pub open spec fn RawActionProducesT(
             ||| (received_from is None && target is None && LStepAside(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets))) // broadcast
             // [A8] a read request (local or forwarded: not a modeled packet)
-            ||| (received_from is None && target is None && (exists |ctx: int, ho: bool, o: int|
-                    LReadRequest(s, s_, c, ctx, ho, o, sent_packets)))
+            ||| (received_from is None && target is None && (exists |ctx: int, tg: int, ho: bool, o: int|
+                    LReadRequest(s, s_, c, ctx, tg, ho, o, sent_packets)))
             ||| (received_from is None && target is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             // [A9] membership: load at construction, one proposed change, one applied change
             ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))

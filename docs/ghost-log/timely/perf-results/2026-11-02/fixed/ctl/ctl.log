@@ -1,0 +1,500 @@
+02:15:18 exchange     1000000 200            w=1  orig rep=0 ok wall=0.449 
+02:15:18 exchange     1000000 200            w=1  fork rep=0 ok wall=0.339 
+02:15:18 exchange     1000000 200            w=1  fork rep=1 ok wall=0.336 
+02:15:19 exchange     1000000 200            w=1  orig rep=1 ok wall=0.408 
+02:15:19 exchange     1000000 200            w=1  orig rep=2 ok wall=0.411 
+02:15:20 exchange     1000000 200            w=1  fork rep=2 ok wall=0.337 
+02:15:20 exchange     1000000 200            w=1  fork rep=3 ok wall=0.338 
+02:15:20 exchange     1000000 200            w=1  orig rep=3 ok wall=0.402 
+02:15:21 exchange     1000000 200            w=1  orig rep=4 ok wall=0.407 
+02:15:21 exchange     1000000 200            w=1  fork rep=4 ok wall=0.335 
+02:15:21 exchange     1000000 200            w=1  fork rep=5 ok wall=0.336 
+02:15:22 exchange     1000000 200            w=1  orig rep=5 ok wall=0.409 
+02:15:22 exchange     1000000 200            w=1  orig rep=6 ok wall=0.402 
+02:15:23 exchange     1000000 200            w=1  fork rep=6 ok wall=0.341 
+02:15:23 exchange     1000000 200            w=1  fork rep=7 ok wall=0.337 
+02:15:23 exchange     1000000 200            w=1  orig rep=7 ok wall=0.407 
+02:15:24 exchange     1000000 200            w=1  orig rep=8 ok wall=0.408 
+02:15:24 exchange     1000000 200            w=1  fork rep=8 ok wall=0.337 
+02:15:24 exchange     1000000 200            w=1  fork rep=9 ok wall=0.341 
+02:15:25 exchange     1000000 200            w=1  orig rep=9 ok wall=0.412 
+02:15:26 exchange     1000000 200            w=2  orig rep=0 ok wall=1.023 
+02:15:27 exchange     1000000 200            w=2  fork rep=0 ok wall=0.870 
+02:15:28 exchange     1000000 200            w=2  fork rep=1 ok wall=0.873 
+02:15:29 exchange     1000000 200            w=2  orig rep=1 ok wall=1.024 
+02:15:30 exchange     1000000 200            w=2  orig rep=2 ok wall=1.026 
+02:15:31 exchange     1000000 200            w=2  fork rep=2 ok wall=0.868 
+02:15:31 exchange     1000000 200            w=2  fork rep=3 ok wall=0.873 
+02:15:32 exchange     1000000 200            w=2  orig rep=3 ok wall=1.027 
+02:15:33 exchange     1000000 200            w=2  orig rep=4 ok wall=1.034 
+02:15:34 exchange     1000000 200            w=2  fork rep=4 ok wall=0.878 
+02:15:35 exchange     1000000 200            w=2  fork rep=5 ok wall=0.868 
+02:15:36 exchange     1000000 200            w=2  orig rep=5 ok wall=1.028 
+02:15:37 exchange     1000000 200            w=2  orig rep=6 ok wall=1.030 
+02:15:38 exchange     1000000 200            w=2  fork rep=6 ok wall=0.866 
+02:15:39 exchange     1000000 200            w=2  fork rep=7 ok wall=0.865 
+02:15:40 exchange     1000000 200            w=2  orig rep=7 ok wall=1.024 
+02:15:41 exchange     1000000 200            w=2  orig rep=8 ok wall=1.023 
+02:15:42 exchange     1000000 200            w=2  fork rep=8 ok wall=0.872 
+02:15:43 exchange     1000000 200            w=2  fork rep=9 ok wall=0.871 
+02:15:44 exchange     1000000 200            w=2  orig rep=9 ok wall=1.021 
+02:15:45 exchange     1000000 200            w=4  orig rep=0 ok wall=1.185 
+02:15:46 exchange     1000000 200            w=4  fork rep=0 ok wall=1.076 
+02:15:47 exchange     1000000 200            w=4  fork rep=1 ok wall=1.085 
+02:15:48 exchange     1000000 200            w=4  orig rep=1 ok wall=1.196 
+02:15:50 exchange     1000000 200            w=4  orig rep=2 ok wall=1.186 
+02:15:51 exchange     1000000 200            w=4  fork rep=2 ok wall=1.074 
+02:15:52 exchange     1000000 200            w=4  fork rep=3 ok wall=1.079 
+02:15:53 exchange     1000000 200            w=4  orig rep=3 ok wall=1.191 
+02:15:54 exchange     1000000 200            w=4  orig rep=4 ok wall=1.182 
+02:15:55 exchange     1000000 200            w=4  fork rep=4 ok wall=1.076 
+02:15:56 exchange     1000000 200            w=4  fork rep=5 ok wall=1.074 
+02:15:57 exchange     1000000 200            w=4  orig rep=5 ok wall=1.186 
+02:15:59 exchange     1000000 200            w=4  orig rep=6 ok wall=1.204 
+02:16:00 exchange     1000000 200            w=4  fork rep=6 ok wall=1.079 
+02:16:01 exchange     1000000 200            w=4  fork rep=7 ok wall=1.081 
+02:16:02 exchange     1000000 200            w=4  orig rep=7 ok wall=1.188 
+02:16:03 exchange     1000000 200            w=4  orig rep=8 ok wall=1.192 
+02:16:04 exchange     1000000 200            w=4  fork rep=8 ok wall=1.066 
+02:16:05 exchange     1000000 200            w=4  fork rep=9 ok wall=1.082 
+02:16:07 exchange     1000000 200            w=4  orig rep=9 ok wall=1.186 
+02:16:08 exchange     1000000 200            w=8  orig rep=0 ok wall=1.344 
+02:16:09 exchange     1000000 200            w=8  fork rep=0 ok wall=1.265 
+02:16:10 exchange     1000000 200            w=8  fork rep=1 ok wall=1.235 
+02:16:12 exchange     1000000 200            w=8  orig rep=1 ok wall=1.354 
+02:16:13 exchange     1000000 200            w=8  orig rep=2 ok wall=1.372 
+02:16:14 exchange     1000000 200            w=8  fork rep=2 ok wall=1.241 
+02:16:16 exchange     1000000 200            w=8  fork rep=3 ok wall=1.242 
+02:16:17 exchange     1000000 200            w=8  orig rep=3 ok wall=1.351 
+02:16:18 exchange     1000000 200            w=8  orig rep=4 ok wall=1.348 
+02:16:20 exchange     1000000 200            w=8  fork rep=4 ok wall=1.251 
+02:16:21 exchange     1000000 200            w=8  fork rep=5 ok wall=1.252 
+02:16:22 exchange     1000000 200            w=8  orig rep=5 ok wall=1.346 
+02:16:24 exchange     1000000 200            w=8  orig rep=6 ok wall=1.371 
+02:16:25 exchange     1000000 200            w=8  fork rep=6 ok wall=1.240 
+02:16:26 exchange     1000000 200            w=8  fork rep=7 ok wall=1.256 
+02:16:27 exchange     1000000 200            w=8  orig rep=7 ok wall=1.368 
+02:16:29 exchange     1000000 200            w=8  orig rep=8 ok wall=1.354 
+02:16:30 exchange     1000000 200            w=8  fork rep=8 ok wall=1.264 
+02:16:31 exchange     1000000 200            w=8  fork rep=9 ok wall=1.291 
+02:16:33 exchange     1000000 200            w=8  orig rep=9 ok wall=1.363 
+02:16:35 exchange     1000000 200            w=16 orig rep=0 ok wall=1.969 
+02:16:36 exchange     1000000 200            w=16 fork rep=0 ok wall=1.403 
+02:16:37 exchange     1000000 200            w=16 fork rep=1 ok wall=1.411 
+02:16:39 exchange     1000000 200            w=16 orig rep=1 ok wall=1.507 
+02:16:41 exchange     1000000 200            w=16 orig rep=2 ok wall=1.546 
+02:16:42 exchange     1000000 200            w=16 fork rep=2 ok wall=1.445 
+02:16:43 exchange     1000000 200            w=16 fork rep=3 ok wall=1.444 
+02:16:45 exchange     1000000 200            w=16 orig rep=3 ok wall=1.493 
+02:16:46 exchange     1000000 200            w=16 orig rep=4 ok wall=1.501 
+02:16:48 exchange     1000000 200            w=16 fork rep=4 ok wall=1.455 
+02:16:49 exchange     1000000 200            w=16 fork rep=5 ok wall=1.439 
+02:16:51 exchange     1000000 200            w=16 orig rep=5 ok wall=1.531 
+02:16:52 exchange     1000000 200            w=16 orig rep=6 ok wall=1.531 
+02:16:54 exchange     1000000 200            w=16 fork rep=6 ok wall=1.438 
+02:16:55 exchange     1000000 200            w=16 fork rep=7 ok wall=1.414 
+02:16:57 exchange     1000000 200            w=16 orig rep=7 ok wall=1.502 
+02:16:59 exchange     1000000 200            w=16 orig rep=8 ok wall=1.961 
+02:17:01 exchange     1000000 200            w=16 fork rep=8 ok wall=1.883 
+02:17:02 exchange     1000000 200            w=16 fork rep=9 ok wall=1.396 
+02:17:04 exchange     1000000 200            w=16 orig rep=9 ok wall=1.513 
+02:17:05 pagerank     50000 500000           w=1  orig rep=0 ok wall=1.502 
+02:17:07 pagerank     50000 500000           w=1  fork rep=0 ok wall=1.518 
+02:17:08 pagerank     50000 500000           w=1  fork rep=1 ok wall=1.502 
+02:17:10 pagerank     50000 500000           w=1  orig rep=1 ok wall=1.492 
+02:17:11 pagerank     50000 500000           w=1  orig rep=2 ok wall=1.490 
+02:17:13 pagerank     50000 500000           w=1  fork rep=2 ok wall=1.485 
+02:17:14 pagerank     50000 500000           w=1  fork rep=3 ok wall=1.488 
+02:17:15 pagerank     50000 500000           w=1  orig rep=3 ok wall=1.485 
+02:17:17 pagerank     50000 500000           w=1  orig rep=4 ok wall=1.494 
+02:17:18 pagerank     50000 500000           w=1  fork rep=4 ok wall=1.502 
+02:17:20 pagerank     50000 500000           w=1  fork rep=5 ok wall=1.492 
+02:17:21 pagerank     50000 500000           w=1  orig rep=5 ok wall=1.494 
+02:17:23 pagerank     50000 500000           w=1  orig rep=6 ok wall=1.468 
+02:17:24 pagerank     50000 500000           w=1  fork rep=6 ok wall=1.511 
+02:17:26 pagerank     50000 500000           w=1  fork rep=7 ok wall=1.496 
+02:17:27 pagerank     50000 500000           w=1  orig rep=7 ok wall=1.486 
+02:17:29 pagerank     50000 500000           w=1  orig rep=8 ok wall=1.483 
+02:17:30 pagerank     50000 500000           w=1  fork rep=8 ok wall=1.477 
+02:17:32 pagerank     50000 500000           w=1  fork rep=9 ok wall=1.483 
+02:17:33 pagerank     50000 500000           w=1  orig rep=9 ok wall=1.481 
+02:17:34 pagerank     50000 500000           w=2  orig rep=0 ok wall=0.965 
+02:17:35 pagerank     50000 500000           w=2  fork rep=0 ok wall=0.956 
+02:17:36 pagerank     50000 500000           w=2  fork rep=1 ok wall=0.956 
+02:17:37 pagerank     50000 500000           w=2  orig rep=1 ok wall=0.950 
+02:17:38 pagerank     50000 500000           w=2  orig rep=2 ok wall=0.959 
+02:17:39 pagerank     50000 500000           w=2  fork rep=2 ok wall=0.967 
+02:17:40 pagerank     50000 500000           w=2  fork rep=3 ok wall=0.966 
+02:17:41 pagerank     50000 500000           w=2  orig rep=3 ok wall=0.961 
+02:17:42 pagerank     50000 500000           w=2  orig rep=4 ok wall=1.022 
+02:17:43 pagerank     50000 500000           w=2  fork rep=4 ok wall=0.966 
+02:17:44 pagerank     50000 500000           w=2  fork rep=5 ok wall=0.967 
+02:17:45 pagerank     50000 500000           w=2  orig rep=5 ok wall=0.964 
+02:17:46 pagerank     50000 500000           w=2  orig rep=6 ok wall=0.974 
+02:17:47 pagerank     50000 500000           w=2  fork rep=6 ok wall=0.965 
+02:17:48 pagerank     50000 500000           w=2  fork rep=7 ok wall=0.964 
+02:17:49 pagerank     50000 500000           w=2  orig rep=7 ok wall=0.958 
+02:17:50 pagerank     50000 500000           w=2  orig rep=8 ok wall=0.984 
+02:17:51 pagerank     50000 500000           w=2  fork rep=8 ok wall=0.980 
+02:17:52 pagerank     50000 500000           w=2  fork rep=9 ok wall=0.984 
+02:17:53 pagerank     50000 500000           w=2  orig rep=9 ok wall=0.967 
+02:17:53 pagerank     50000 500000           w=4  orig rep=0 ok wall=0.711 
+02:17:54 pagerank     50000 500000           w=4  fork rep=0 ok wall=0.700 
+02:17:55 pagerank     50000 500000           w=4  fork rep=1 ok wall=0.702 
+02:17:56 pagerank     50000 500000           w=4  orig rep=1 ok wall=0.710 
+02:17:56 pagerank     50000 500000           w=4  orig rep=2 ok wall=0.705 
+02:17:57 pagerank     50000 500000           w=4  fork rep=2 ok wall=0.709 
+02:17:58 pagerank     50000 500000           w=4  fork rep=3 ok wall=0.702 
+02:17:58 pagerank     50000 500000           w=4  orig rep=3 ok wall=0.709 
+02:17:59 pagerank     50000 500000           w=4  orig rep=4 ok wall=0.703 
+02:18:00 pagerank     50000 500000           w=4  fork rep=4 ok wall=0.706 
+02:18:01 pagerank     50000 500000           w=4  fork rep=5 ok wall=0.703 
+02:18:01 pagerank     50000 500000           w=4  orig rep=5 ok wall=0.712 
+02:18:02 pagerank     50000 500000           w=4  orig rep=6 ok wall=0.717 
+02:18:03 pagerank     50000 500000           w=4  fork rep=6 ok wall=0.710 
+02:18:03 pagerank     50000 500000           w=4  fork rep=7 ok wall=0.714 
+02:18:04 pagerank     50000 500000           w=4  orig rep=7 ok wall=0.713 
+02:18:05 pagerank     50000 500000           w=4  orig rep=8 ok wall=0.710 
+02:18:06 pagerank     50000 500000           w=4  fork rep=8 ok wall=0.706 
+02:18:06 pagerank     50000 500000           w=4  fork rep=9 ok wall=0.709 
+02:18:07 pagerank     50000 500000           w=4  orig rep=9 ok wall=0.712 
+02:18:08 pagerank     50000 500000           w=8  orig rep=0 ok wall=0.634 
+02:18:08 pagerank     50000 500000           w=8  fork rep=0 ok wall=0.628 
+02:18:09 pagerank     50000 500000           w=8  fork rep=1 ok wall=0.631 
+02:18:10 pagerank     50000 500000           w=8  orig rep=1 ok wall=0.641 
+02:18:10 pagerank     50000 500000           w=8  orig rep=2 ok wall=0.630 
+02:18:11 pagerank     50000 500000           w=8  fork rep=2 ok wall=0.632 
+02:18:11 pagerank     50000 500000           w=8  fork rep=3 ok wall=0.632 
+02:18:12 pagerank     50000 500000           w=8  orig rep=3 ok wall=0.634 
+02:18:13 pagerank     50000 500000           w=8  orig rep=4 ok wall=0.629 
+02:18:13 pagerank     50000 500000           w=8  fork rep=4 ok wall=0.637 
+02:18:14 pagerank     50000 500000           w=8  fork rep=5 ok wall=0.629 
+02:18:15 pagerank     50000 500000           w=8  orig rep=5 ok wall=0.633 
+02:18:15 pagerank     50000 500000           w=8  orig rep=6 ok wall=0.636 
+02:18:16 pagerank     50000 500000           w=8  fork rep=6 ok wall=0.630 
+02:18:16 pagerank     50000 500000           w=8  fork rep=7 ok wall=0.626 
+02:18:17 pagerank     50000 500000           w=8  orig rep=7 ok wall=0.643 
+02:18:18 pagerank     50000 500000           w=8  orig rep=8 ok wall=0.642 
+02:18:18 pagerank     50000 500000           w=8  fork rep=8 ok wall=0.636 
+02:18:19 pagerank     50000 500000           w=8  fork rep=9 ok wall=0.632 
+02:18:20 pagerank     50000 500000           w=8  orig rep=9 ok wall=0.636 
+02:18:20 pagerank     50000 500000           w=16 orig rep=0 ok wall=0.702 
+02:18:21 pagerank     50000 500000           w=16 fork rep=0 ok wall=0.710 
+02:18:22 pagerank     50000 500000           w=16 fork rep=1 ok wall=0.724 
+02:18:23 pagerank     50000 500000           w=16 orig rep=1 ok wall=0.736 
+02:18:23 pagerank     50000 500000           w=16 orig rep=2 ok wall=0.713 
+02:18:24 pagerank     50000 500000           w=16 fork rep=2 ok wall=0.703 
+02:18:25 pagerank     50000 500000           w=16 fork rep=3 ok wall=0.697 
+02:18:25 pagerank     50000 500000           w=16 orig rep=3 ok wall=0.718 
+02:18:26 pagerank     50000 500000           w=16 orig rep=4 ok wall=0.714 
+02:18:27 pagerank     50000 500000           w=16 fork rep=4 ok wall=0.728 
+02:18:28 pagerank     50000 500000           w=16 fork rep=5 ok wall=0.730 
+02:18:28 pagerank     50000 500000           w=16 orig rep=5 ok wall=0.710 
+02:18:29 pagerank     50000 500000           w=16 orig rep=6 ok wall=0.707 
+02:18:30 pagerank     50000 500000           w=16 fork rep=6 ok wall=0.719 
+02:18:30 pagerank     50000 500000           w=16 fork rep=7 ok wall=0.716 
+02:18:31 pagerank     50000 500000           w=16 orig rep=7 ok wall=0.704 
+02:18:32 pagerank     50000 500000           w=16 orig rep=8 ok wall=0.712 
+02:18:33 pagerank     50000 500000           w=16 fork rep=8 ok wall=0.707 
+02:18:33 pagerank     50000 500000           w=16 fork rep=9 ok wall=0.724 
+02:18:34 pagerank     50000 500000           w=16 orig rep=9 ok wall=0.720 
+02:18:38 bfs          10000000 100000000     w=1  orig rep=0 ok wall=3.642 
+02:18:41 bfs          10000000 100000000     w=1  fork rep=0 ok wall=3.656 
+02:18:45 bfs          10000000 100000000     w=1  fork rep=1 ok wall=3.669 
+02:18:49 bfs          10000000 100000000     w=1  orig rep=1 ok wall=3.623 
+02:18:52 bfs          10000000 100000000     w=1  orig rep=2 ok wall=3.614 
+02:18:56 bfs          10000000 100000000     w=1  fork rep=2 ok wall=3.651 
+02:18:59 bfs          10000000 100000000     w=1  fork rep=3 ok wall=3.644 
+02:19:03 bfs          10000000 100000000     w=1  orig rep=3 ok wall=3.681 
+02:19:07 bfs          10000000 100000000     w=1  orig rep=4 ok wall=3.661 
+02:19:11 bfs          10000000 100000000     w=1  fork rep=4 ok wall=3.664 
+02:19:14 bfs          10000000 100000000     w=1  fork rep=5 ok wall=3.628 
+02:19:18 bfs          10000000 100000000     w=1  orig rep=5 ok wall=3.642 
+02:19:21 bfs          10000000 100000000     w=1  orig rep=6 ok wall=3.634 
+02:19:25 bfs          10000000 100000000     w=1  fork rep=6 ok wall=3.643 
+02:19:29 bfs          10000000 100000000     w=1  fork rep=7 ok wall=3.631 
+02:19:32 bfs          10000000 100000000     w=1  orig rep=7 ok wall=3.614 
+02:19:36 bfs          10000000 100000000     w=1  orig rep=8 ok wall=3.613 
+02:19:40 bfs          10000000 100000000     w=1  fork rep=8 ok wall=3.661 
+02:19:43 bfs          10000000 100000000     w=1  fork rep=9 ok wall=3.646 
+02:19:47 bfs          10000000 100000000     w=1  orig rep=9 ok wall=3.614 
+02:19:49 bfs          10000000 100000000     w=2  orig rep=0 ok wall=2.080 
+02:19:51 bfs          10000000 100000000     w=2  fork rep=0 ok wall=2.063 
+02:19:53 bfs          10000000 100000000     w=2  fork rep=1 ok wall=2.065 
+02:19:55 bfs          10000000 100000000     w=2  orig rep=1 ok wall=2.069 
+02:19:57 bfs          10000000 100000000     w=2  orig rep=2 ok wall=2.064 
+02:19:59 bfs          10000000 100000000     w=2  fork rep=2 ok wall=2.068 
+02:20:01 bfs          10000000 100000000     w=2  fork rep=3 ok wall=2.091 
+02:20:03 bfs          10000000 100000000     w=2  orig rep=3 ok wall=2.084 
+02:20:06 bfs          10000000 100000000     w=2  orig rep=4 ok wall=2.068 
+02:20:08 bfs          10000000 100000000     w=2  fork rep=4 ok wall=2.066 
+02:20:10 bfs          10000000 100000000     w=2  fork rep=5 ok wall=2.105 
+02:20:12 bfs          10000000 100000000     w=2  orig rep=5 ok wall=2.071 
+02:20:14 bfs          10000000 100000000     w=2  orig rep=6 ok wall=2.077 
+02:20:16 bfs          10000000 100000000     w=2  fork rep=6 ok wall=2.075 
+02:20:18 bfs          10000000 100000000     w=2  fork rep=7 ok wall=2.098 
+02:20:20 bfs          10000000 100000000     w=2  orig rep=7 ok wall=2.057 
+02:20:22 bfs          10000000 100000000     w=2  orig rep=8 ok wall=2.069 
+02:20:24 bfs          10000000 100000000     w=2  fork rep=8 ok wall=2.077 
+02:20:26 bfs          10000000 100000000     w=2  fork rep=9 ok wall=2.068 
+02:20:28 bfs          10000000 100000000     w=2  orig rep=9 ok wall=2.082 
+02:20:29 bfs          10000000 100000000     w=4  orig rep=0 ok wall=1.124 
+02:20:31 bfs          10000000 100000000     w=4  fork rep=0 ok wall=1.115 
+02:20:32 bfs          10000000 100000000     w=4  fork rep=1 ok wall=1.111 
+02:20:33 bfs          10000000 100000000     w=4  orig rep=1 ok wall=1.113 
+02:20:34 bfs          10000000 100000000     w=4  orig rep=2 ok wall=1.103 
+02:20:35 bfs          10000000 100000000     w=4  fork rep=2 ok wall=1.117 
+02:20:36 bfs          10000000 100000000     w=4  fork rep=3 ok wall=1.114 
+02:20:37 bfs          10000000 100000000     w=4  orig rep=3 ok wall=1.105 
+02:20:38 bfs          10000000 100000000     w=4  orig rep=4 ok wall=1.103 
+02:20:39 bfs          10000000 100000000     w=4  fork rep=4 ok wall=1.112 
+02:20:41 bfs          10000000 100000000     w=4  fork rep=5 ok wall=1.104 
+02:20:42 bfs          10000000 100000000     w=4  orig rep=5 ok wall=1.106 
+02:20:43 bfs          10000000 100000000     w=4  orig rep=6 ok wall=1.102 
+02:20:44 bfs          10000000 100000000     w=4  fork rep=6 ok wall=1.123 
+02:20:45 bfs          10000000 100000000     w=4  fork rep=7 ok wall=1.104 
+02:20:46 bfs          10000000 100000000     w=4  orig rep=7 ok wall=1.109 
+02:20:47 bfs          10000000 100000000     w=4  orig rep=8 ok wall=1.111 
+02:20:48 bfs          10000000 100000000     w=4  fork rep=8 ok wall=1.120 
+02:20:49 bfs          10000000 100000000     w=4  fork rep=9 ok wall=1.113 
+02:20:51 bfs          10000000 100000000     w=4  orig rep=9 ok wall=1.110 
+02:20:51 bfs          10000000 100000000     w=8  orig rep=0 ok wall=0.640 
+02:20:52 bfs          10000000 100000000     w=8  fork rep=0 ok wall=0.640 
+02:20:53 bfs          10000000 100000000     w=8  fork rep=1 ok wall=0.641 
+02:20:53 bfs          10000000 100000000     w=8  orig rep=1 ok wall=0.640 
+02:20:54 bfs          10000000 100000000     w=8  orig rep=2 ok wall=0.640 
+02:20:54 bfs          10000000 100000000     w=8  fork rep=2 ok wall=0.636 
+02:20:55 bfs          10000000 100000000     w=8  fork rep=3 ok wall=0.632 
+02:20:56 bfs          10000000 100000000     w=8  orig rep=3 ok wall=0.630 
+02:20:56 bfs          10000000 100000000     w=8  orig rep=4 ok wall=0.641 
+02:20:57 bfs          10000000 100000000     w=8  fork rep=4 ok wall=0.631 
+02:20:58 bfs          10000000 100000000     w=8  fork rep=5 ok wall=0.642 
+02:20:58 bfs          10000000 100000000     w=8  orig rep=5 ok wall=0.637 
+02:20:59 bfs          10000000 100000000     w=8  orig rep=6 ok wall=0.632 
+02:21:00 bfs          10000000 100000000     w=8  fork rep=6 ok wall=0.640 
+02:21:00 bfs          10000000 100000000     w=8  fork rep=7 ok wall=0.644 
+02:21:01 bfs          10000000 100000000     w=8  orig rep=7 ok wall=0.643 
+02:21:01 bfs          10000000 100000000     w=8  orig rep=8 ok wall=0.648 
+02:21:02 bfs          10000000 100000000     w=8  fork rep=8 ok wall=0.654 
+02:21:03 bfs          10000000 100000000     w=8  fork rep=9 ok wall=0.640 
+02:21:03 bfs          10000000 100000000     w=8  orig rep=9 ok wall=0.646 
+02:21:04 bfs          10000000 100000000     w=16 orig rep=0 ok wall=0.388 
+02:21:04 bfs          10000000 100000000     w=16 fork rep=0 ok wall=0.389 
+02:21:05 bfs          10000000 100000000     w=16 fork rep=1 ok wall=0.405 
+02:21:05 bfs          10000000 100000000     w=16 orig rep=1 ok wall=0.399 
+02:21:05 bfs          10000000 100000000     w=16 orig rep=2 ok wall=0.409 
+02:21:06 bfs          10000000 100000000     w=16 fork rep=2 ok wall=0.397 
+02:21:06 bfs          10000000 100000000     w=16 fork rep=3 ok wall=0.395 
+02:21:07 bfs          10000000 100000000     w=16 orig rep=3 ok wall=0.392 
+02:21:07 bfs          10000000 100000000     w=16 orig rep=4 ok wall=0.402 
+02:21:07 bfs          10000000 100000000     w=16 fork rep=4 ok wall=0.391 
+02:21:08 bfs          10000000 100000000     w=16 fork rep=5 ok wall=0.397 
+02:21:08 bfs          10000000 100000000     w=16 orig rep=5 ok wall=0.390 
+02:21:09 bfs          10000000 100000000     w=16 orig rep=6 ok wall=0.401 
+02:21:09 bfs          10000000 100000000     w=16 fork rep=6 ok wall=0.396 
+02:21:09 bfs          10000000 100000000     w=16 fork rep=7 ok wall=0.405 
+02:21:10 bfs          10000000 100000000     w=16 orig rep=7 ok wall=0.416 
+02:21:10 bfs          10000000 100000000     w=16 orig rep=8 ok wall=0.424 
+02:21:11 bfs          10000000 100000000     w=16 fork rep=8 ok wall=0.389 
+02:21:11 bfs          10000000 100000000     w=16 fork rep=9 ok wall=0.383 
+02:21:11 bfs          10000000 100000000     w=16 orig rep=9 ok wall=0.394 
+02:21:15 hashjoin     100000 4000000 10000   w=1  orig rep=0 ok wall=3.128 
+02:21:18 hashjoin     100000 4000000 10000   w=1  fork rep=0 ok wall=3.055 
+02:21:21 hashjoin     100000 4000000 10000   w=1  fork rep=1 ok wall=2.958 
+02:21:24 hashjoin     100000 4000000 10000   w=1  orig rep=1 ok wall=3.153 
+02:21:27 hashjoin     100000 4000000 10000   w=1  orig rep=2 ok wall=3.009 
+02:21:30 hashjoin     100000 4000000 10000   w=1  fork rep=2 ok wall=3.015 
+02:21:33 hashjoin     100000 4000000 10000   w=1  fork rep=3 ok wall=3.022 
+02:21:36 hashjoin     100000 4000000 10000   w=1  orig rep=3 ok wall=3.018 
+02:21:39 hashjoin     100000 4000000 10000   w=1  orig rep=4 ok wall=3.105 
+02:21:42 hashjoin     100000 4000000 10000   w=1  fork rep=4 ok wall=2.994 
+02:21:45 hashjoin     100000 4000000 10000   w=1  fork rep=5 ok wall=3.080 
+02:21:48 hashjoin     100000 4000000 10000   w=1  orig rep=5 ok wall=3.011 
+02:21:51 hashjoin     100000 4000000 10000   w=1  orig rep=6 ok wall=3.154 
+02:21:54 hashjoin     100000 4000000 10000   w=1  fork rep=6 ok wall=3.024 
+02:21:57 hashjoin     100000 4000000 10000   w=1  fork rep=7 ok wall=3.016 
+02:22:00 hashjoin     100000 4000000 10000   w=1  orig rep=7 ok wall=3.062 
+02:22:03 hashjoin     100000 4000000 10000   w=1  orig rep=8 ok wall=3.059 
+02:22:06 hashjoin     100000 4000000 10000   w=1  fork rep=8 ok wall=3.147 
+02:22:10 hashjoin     100000 4000000 10000   w=1  fork rep=9 ok wall=3.223 
+02:22:13 hashjoin     100000 4000000 10000   w=1  orig rep=9 ok wall=3.207 
+02:22:14 hashjoin     100000 4000000 10000   w=2  orig rep=0 ok wall=1.319 
+02:22:16 hashjoin     100000 4000000 10000   w=2  fork rep=0 ok wall=1.328 
+02:22:17 hashjoin     100000 4000000 10000   w=2  fork rep=1 ok wall=1.350 
+02:22:18 hashjoin     100000 4000000 10000   w=2  orig rep=1 ok wall=1.371 
+02:22:20 hashjoin     100000 4000000 10000   w=2  orig rep=2 ok wall=1.356 
+02:22:21 hashjoin     100000 4000000 10000   w=2  fork rep=2 ok wall=1.325 
+02:22:22 hashjoin     100000 4000000 10000   w=2  fork rep=3 ok wall=1.319 
+02:22:24 hashjoin     100000 4000000 10000   w=2  orig rep=3 ok wall=1.329 
+02:22:25 hashjoin     100000 4000000 10000   w=2  orig rep=4 ok wall=1.329 
+02:22:26 hashjoin     100000 4000000 10000   w=2  fork rep=4 ok wall=1.334 
+02:22:28 hashjoin     100000 4000000 10000   w=2  fork rep=5 ok wall=1.335 
+02:22:29 hashjoin     100000 4000000 10000   w=2  orig rep=5 ok wall=1.319 
+02:22:30 hashjoin     100000 4000000 10000   w=2  orig rep=6 ok wall=1.350 
+02:22:32 hashjoin     100000 4000000 10000   w=2  fork rep=6 ok wall=1.374 
+02:22:33 hashjoin     100000 4000000 10000   w=2  fork rep=7 ok wall=1.320 
+02:22:34 hashjoin     100000 4000000 10000   w=2  orig rep=7 ok wall=1.314 
+02:22:36 hashjoin     100000 4000000 10000   w=2  orig rep=8 ok wall=1.308 
+02:22:37 hashjoin     100000 4000000 10000   w=2  fork rep=8 ok wall=1.357 
+02:22:38 hashjoin     100000 4000000 10000   w=2  fork rep=9 ok wall=1.338 
+02:22:40 hashjoin     100000 4000000 10000   w=2  orig rep=9 ok wall=1.350 
+02:22:40 hashjoin     100000 4000000 10000   w=4  orig rep=0 ok wall=0.634 
+02:22:41 hashjoin     100000 4000000 10000   w=4  fork rep=0 ok wall=0.629 
+02:22:42 hashjoin     100000 4000000 10000   w=4  fork rep=1 ok wall=0.631 
+02:22:42 hashjoin     100000 4000000 10000   w=4  orig rep=1 ok wall=0.637 
+02:22:43 hashjoin     100000 4000000 10000   w=4  orig rep=2 ok wall=0.642 
+02:22:43 hashjoin     100000 4000000 10000   w=4  fork rep=2 ok wall=0.650 
+02:22:44 hashjoin     100000 4000000 10000   w=4  fork rep=3 ok wall=0.631 
+02:22:45 hashjoin     100000 4000000 10000   w=4  orig rep=3 ok wall=0.627 
+02:22:45 hashjoin     100000 4000000 10000   w=4  orig rep=4 ok wall=0.642 
+02:22:46 hashjoin     100000 4000000 10000   w=4  fork rep=4 ok wall=0.612 
+02:22:47 hashjoin     100000 4000000 10000   w=4  fork rep=5 ok wall=0.626 
+02:22:47 hashjoin     100000 4000000 10000   w=4  orig rep=5 ok wall=0.623 
+02:22:48 hashjoin     100000 4000000 10000   w=4  orig rep=6 ok wall=0.647 
+02:22:49 hashjoin     100000 4000000 10000   w=4  fork rep=6 ok wall=0.664 
+02:22:49 hashjoin     100000 4000000 10000   w=4  fork rep=7 ok wall=0.642 
+02:22:50 hashjoin     100000 4000000 10000   w=4  orig rep=7 ok wall=0.652 
+02:22:50 hashjoin     100000 4000000 10000   w=4  orig rep=8 ok wall=0.654 
+02:22:51 hashjoin     100000 4000000 10000   w=4  fork rep=8 ok wall=0.650 
+02:22:52 hashjoin     100000 4000000 10000   w=4  fork rep=9 ok wall=0.639 
+02:22:52 hashjoin     100000 4000000 10000   w=4  orig rep=9 ok wall=0.639 
+02:22:53 hashjoin     100000 4000000 10000   w=8  orig rep=0 ok wall=0.399 
+02:22:53 hashjoin     100000 4000000 10000   w=8  fork rep=0 ok wall=0.388 
+02:22:54 hashjoin     100000 4000000 10000   w=8  fork rep=1 ok wall=0.375 
+02:22:54 hashjoin     100000 4000000 10000   w=8  orig rep=1 ok wall=0.376 
+02:22:54 hashjoin     100000 4000000 10000   w=8  orig rep=2 ok wall=0.387 
+02:22:55 hashjoin     100000 4000000 10000   w=8  fork rep=2 ok wall=0.391 
+02:22:55 hashjoin     100000 4000000 10000   w=8  fork rep=3 ok wall=0.370 
+02:22:56 hashjoin     100000 4000000 10000   w=8  orig rep=3 ok wall=0.389 
+02:22:56 hashjoin     100000 4000000 10000   w=8  orig rep=4 ok wall=0.393 
+02:22:56 hashjoin     100000 4000000 10000   w=8  fork rep=4 ok wall=0.378 
+02:22:57 hashjoin     100000 4000000 10000   w=8  fork rep=5 ok wall=0.374 
+02:22:57 hashjoin     100000 4000000 10000   w=8  orig rep=5 ok wall=0.378 
+02:22:57 hashjoin     100000 4000000 10000   w=8  orig rep=6 ok wall=0.389 
+02:22:58 hashjoin     100000 4000000 10000   w=8  fork rep=6 ok wall=0.400 
+02:22:58 hashjoin     100000 4000000 10000   w=8  fork rep=7 ok wall=0.390 
+02:22:59 hashjoin     100000 4000000 10000   w=8  orig rep=7 ok wall=0.370 
+02:22:59 hashjoin     100000 4000000 10000   w=8  orig rep=8 ok wall=0.386 
+02:22:59 hashjoin     100000 4000000 10000   w=8  fork rep=8 ok wall=0.384 
+02:23:00 hashjoin     100000 4000000 10000   w=8  fork rep=9 ok wall=0.409 
+02:23:00 hashjoin     100000 4000000 10000   w=8  orig rep=9 ok wall=0.367 
+02:23:00 hashjoin     100000 4000000 10000   w=16 orig rep=0 ok wall=0.240 
+02:23:01 hashjoin     100000 4000000 10000   w=16 fork rep=0 ok wall=0.262 
+02:23:01 hashjoin     100000 4000000 10000   w=16 fork rep=1 ok wall=0.245 
+02:23:01 hashjoin     100000 4000000 10000   w=16 orig rep=1 ok wall=0.253 
+02:23:01 hashjoin     100000 4000000 10000   w=16 orig rep=2 ok wall=0.257 
+02:23:02 hashjoin     100000 4000000 10000   w=16 fork rep=2 ok wall=0.249 
+02:23:02 hashjoin     100000 4000000 10000   w=16 fork rep=3 ok wall=0.238 
+02:23:02 hashjoin     100000 4000000 10000   w=16 orig rep=3 ok wall=0.251 
+02:23:02 hashjoin     100000 4000000 10000   w=16 orig rep=4 ok wall=0.250 
+02:23:03 hashjoin     100000 4000000 10000   w=16 fork rep=4 ok wall=0.254 
+02:23:03 hashjoin     100000 4000000 10000   w=16 fork rep=5 ok wall=0.257 
+02:23:03 hashjoin     100000 4000000 10000   w=16 orig rep=5 ok wall=0.252 
+02:23:03 hashjoin     100000 4000000 10000   w=16 orig rep=6 ok wall=0.257 
+02:23:04 hashjoin     100000 4000000 10000   w=16 fork rep=6 ok wall=0.251 
+02:23:04 hashjoin     100000 4000000 10000   w=16 fork rep=7 ok wall=0.247 
+02:23:04 hashjoin     100000 4000000 10000   w=16 orig rep=7 ok wall=0.259 
+02:23:04 hashjoin     100000 4000000 10000   w=16 orig rep=8 ok wall=0.251 
+02:23:05 hashjoin     100000 4000000 10000   w=16 fork rep=8 ok wall=0.248 
+02:23:05 hashjoin     100000 4000000 10000   w=16 fork rep=9 ok wall=0.246 
+02:23:05 hashjoin     100000 4000000 10000   w=16 orig rep=9 ok wall=0.241 
+02:23:06 unionfind    1000000 10000000 100000 w=1  orig rep=0 ok wall=0.958 
+02:23:07 unionfind    1000000 10000000 100000 w=1  fork rep=0 ok wall=0.937 
+02:23:08 unionfind    1000000 10000000 100000 w=1  fork rep=1 ok wall=0.941 
+02:23:09 unionfind    1000000 10000000 100000 w=1  orig rep=1 ok wall=0.958 
+02:23:10 unionfind    1000000 10000000 100000 w=1  orig rep=2 ok wall=0.950 
+02:23:11 unionfind    1000000 10000000 100000 w=1  fork rep=2 ok wall=0.933 
+02:23:12 unionfind    1000000 10000000 100000 w=1  fork rep=3 ok wall=0.943 
+02:23:13 unionfind    1000000 10000000 100000 w=1  orig rep=3 ok wall=0.937 
+02:23:14 unionfind    1000000 10000000 100000 w=1  orig rep=4 ok wall=0.938 
+02:23:15 unionfind    1000000 10000000 100000 w=1  fork rep=4 ok wall=0.952 
+02:23:16 unionfind    1000000 10000000 100000 w=1  fork rep=5 ok wall=0.951 
+02:23:17 unionfind    1000000 10000000 100000 w=1  orig rep=5 ok wall=0.952 
+02:23:17 unionfind    1000000 10000000 100000 w=1  orig rep=6 ok wall=0.947 
+02:23:18 unionfind    1000000 10000000 100000 w=1  fork rep=6 ok wall=0.934 
+02:23:19 unionfind    1000000 10000000 100000 w=1  fork rep=7 ok wall=0.967 
+02:23:20 unionfind    1000000 10000000 100000 w=1  orig rep=7 ok wall=0.952 
+02:23:21 unionfind    1000000 10000000 100000 w=1  orig rep=8 ok wall=0.949 
+02:23:22 unionfind    1000000 10000000 100000 w=1  fork rep=8 ok wall=0.945 
+02:23:23 unionfind    1000000 10000000 100000 w=1  fork rep=9 ok wall=0.939 
+02:23:24 unionfind    1000000 10000000 100000 w=1  orig rep=9 ok wall=0.957 
+02:23:25 unionfind    1000000 10000000 100000 w=2  orig rep=0 ok wall=0.567 
+02:23:25 unionfind    1000000 10000000 100000 w=2  fork rep=0 ok wall=0.571 
+02:23:26 unionfind    1000000 10000000 100000 w=2  fork rep=1 ok wall=0.545 
+02:23:26 unionfind    1000000 10000000 100000 w=2  orig rep=1 ok wall=0.564 
+02:23:27 unionfind    1000000 10000000 100000 w=2  orig rep=2 ok wall=0.576 
+02:23:28 unionfind    1000000 10000000 100000 w=2  fork rep=2 ok wall=0.543 
+02:23:28 unionfind    1000000 10000000 100000 w=2  fork rep=3 ok wall=0.569 
+02:23:29 unionfind    1000000 10000000 100000 w=2  orig rep=3 ok wall=0.564 
+02:23:29 unionfind    1000000 10000000 100000 w=2  orig rep=4 ok wall=0.569 
+02:23:30 unionfind    1000000 10000000 100000 w=2  fork rep=4 ok wall=0.556 
+02:23:30 unionfind    1000000 10000000 100000 w=2  fork rep=5 ok wall=0.567 
+02:23:31 unionfind    1000000 10000000 100000 w=2  orig rep=5 ok wall=0.548 
+02:23:31 unionfind    1000000 10000000 100000 w=2  orig rep=6 ok wall=0.556 
+02:23:32 unionfind    1000000 10000000 100000 w=2  fork rep=6 ok wall=0.573 
+02:23:33 unionfind    1000000 10000000 100000 w=2  fork rep=7 ok wall=0.578 
+02:23:33 unionfind    1000000 10000000 100000 w=2  orig rep=7 ok wall=0.564 
+02:23:34 unionfind    1000000 10000000 100000 w=2  orig rep=8 ok wall=0.566 
+02:23:34 unionfind    1000000 10000000 100000 w=2  fork rep=8 ok wall=0.563 
+02:23:35 unionfind    1000000 10000000 100000 w=2  fork rep=9 ok wall=0.551 
+02:23:35 unionfind    1000000 10000000 100000 w=2  orig rep=9 ok wall=0.567 
+02:23:36 unionfind    1000000 10000000 100000 w=4  orig rep=0 ok wall=0.491 
+02:23:36 unionfind    1000000 10000000 100000 w=4  fork rep=0 ok wall=0.466 
+02:23:37 unionfind    1000000 10000000 100000 w=4  fork rep=1 ok wall=0.492 
+02:23:37 unionfind    1000000 10000000 100000 w=4  orig rep=1 ok wall=0.503 
+02:23:38 unionfind    1000000 10000000 100000 w=4  orig rep=2 ok wall=0.488 
+02:23:38 unionfind    1000000 10000000 100000 w=4  fork rep=2 ok wall=0.464 
+02:23:39 unionfind    1000000 10000000 100000 w=4  fork rep=3 ok wall=0.471 
+02:23:39 unionfind    1000000 10000000 100000 w=4  orig rep=3 ok wall=0.488 
+02:23:40 unionfind    1000000 10000000 100000 w=4  orig rep=4 ok wall=0.477 
+02:23:40 unionfind    1000000 10000000 100000 w=4  fork rep=4 ok wall=0.463 
+02:23:41 unionfind    1000000 10000000 100000 w=4  fork rep=5 ok wall=0.479 
+02:23:41 unionfind    1000000 10000000 100000 w=4  orig rep=5 ok wall=0.479 
+02:23:42 unionfind    1000000 10000000 100000 w=4  orig rep=6 ok wall=0.472 
+02:23:42 unionfind    1000000 10000000 100000 w=4  fork rep=6 ok wall=0.469 
+02:23:43 unionfind    1000000 10000000 100000 w=4  fork rep=7 ok wall=0.488 
+02:23:43 unionfind    1000000 10000000 100000 w=4  orig rep=7 ok wall=0.467 
+02:23:44 unionfind    1000000 10000000 100000 w=4  orig rep=8 ok wall=0.471 
+02:23:44 unionfind    1000000 10000000 100000 w=4  fork rep=8 ok wall=0.491 
+02:23:45 unionfind    1000000 10000000 100000 w=4  fork rep=9 ok wall=0.488 
+02:23:45 unionfind    1000000 10000000 100000 w=4  orig rep=9 ok wall=0.466 
+02:23:46 unionfind    1000000 10000000 100000 w=8  orig rep=0 ok wall=0.575 
+02:23:46 unionfind    1000000 10000000 100000 w=8  fork rep=0 ok wall=0.573 
+02:23:47 unionfind    1000000 10000000 100000 w=8  fork rep=1 ok wall=0.572 
+02:23:47 unionfind    1000000 10000000 100000 w=8  orig rep=1 ok wall=0.618 
+02:23:48 unionfind    1000000 10000000 100000 w=8  orig rep=2 ok wall=0.584 
+02:23:49 unionfind    1000000 10000000 100000 w=8  fork rep=2 ok wall=0.557 
+02:23:49 unionfind    1000000 10000000 100000 w=8  fork rep=3 ok wall=0.578 
+02:23:50 unionfind    1000000 10000000 100000 w=8  orig rep=3 ok wall=0.579 
+02:23:50 unionfind    1000000 10000000 100000 w=8  orig rep=4 ok wall=0.579 
+02:23:51 unionfind    1000000 10000000 100000 w=8  fork rep=4 ok wall=0.577 
+02:23:51 unionfind    1000000 10000000 100000 w=8  fork rep=5 ok wall=0.562 
+02:23:52 unionfind    1000000 10000000 100000 w=8  orig rep=5 ok wall=0.569 
+02:23:53 unionfind    1000000 10000000 100000 w=8  orig rep=6 ok wall=0.598 
+02:23:53 unionfind    1000000 10000000 100000 w=8  fork rep=6 ok wall=0.577 
+02:23:54 unionfind    1000000 10000000 100000 w=8  fork rep=7 ok wall=0.572 
+02:23:54 unionfind    1000000 10000000 100000 w=8  orig rep=7 ok wall=0.580 
+02:23:55 unionfind    1000000 10000000 100000 w=8  orig rep=8 ok wall=0.580 
+02:23:55 unionfind    1000000 10000000 100000 w=8  fork rep=8 ok wall=0.596 
+02:23:56 unionfind    1000000 10000000 100000 w=8  fork rep=9 ok wall=0.580 
+02:23:57 unionfind    1000000 10000000 100000 w=8  orig rep=9 ok wall=0.575 
+02:23:57 unionfind    1000000 10000000 100000 w=16 orig rep=0 ok wall=0.688 
+02:23:58 unionfind    1000000 10000000 100000 w=16 fork rep=0 ok wall=0.703 
+02:23:59 unionfind    1000000 10000000 100000 w=16 fork rep=1 ok wall=0.688 
+02:23:59 unionfind    1000000 10000000 100000 w=16 orig rep=1 ok wall=0.685 
+02:24:00 unionfind    1000000 10000000 100000 w=16 orig rep=2 ok wall=0.689 
+02:24:01 unionfind    1000000 10000000 100000 w=16 fork rep=2 ok wall=0.707 
+02:24:01 unionfind    1000000 10000000 100000 w=16 fork rep=3 ok wall=0.695 
+02:24:02 unionfind    1000000 10000000 100000 w=16 orig rep=3 ok wall=0.691 
+02:24:03 unionfind    1000000 10000000 100000 w=16 orig rep=4 ok wall=0.714 
+02:24:04 unionfind    1000000 10000000 100000 w=16 fork rep=4 ok wall=0.719 
+02:24:04 unionfind    1000000 10000000 100000 w=16 fork rep=5 ok wall=0.694 
+02:24:05 unionfind    1000000 10000000 100000 w=16 orig rep=5 ok wall=0.695 
+02:24:06 unionfind    1000000 10000000 100000 w=16 orig rep=6 ok wall=0.693 
+02:24:06 unionfind    1000000 10000000 100000 w=16 fork rep=6 ok wall=0.704 
+02:24:07 unionfind    1000000 10000000 100000 w=16 fork rep=7 ok wall=0.691 
+02:24:08 unionfind    1000000 10000000 100000 w=16 orig rep=7 ok wall=0.695 
+02:24:08 unionfind    1000000 10000000 100000 w=16 orig rep=8 ok wall=0.695 
+02:24:09 unionfind    1000000 10000000 100000 w=16 fork rep=8 ok wall=0.695 
+02:24:10 unionfind    1000000 10000000 100000 w=16 fork rep=9 ok wall=0.703 
+02:24:11 unionfind    1000000 10000000 100000 w=16 orig rep=9 ok wall=0.686 

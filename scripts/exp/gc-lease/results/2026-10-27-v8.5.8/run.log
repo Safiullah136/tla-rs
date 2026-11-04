@@ -1,0 +1,36 @@
+[02:26:34] starting a playground: 1 PD, 1 TiKV (compaction filter off), 2 TiDB (v8.5.8)
+[02:28:35] gc leader: host:zoo-002, pid:3281250, start at 2026-10-27 02:28:08.009918142 +0000 UTC m=+89.845041018
+[02:28:35] A = tidb on port 4001 (pid 3281262), B = tidb on port 4000 (gc leader)
+[02:28:48] A: BEGIN at start_ts=470042049432780803, read k=1 -> +------+
+[02:28:48] B: DELETE k=1 (autocommit)
+[02:28:48] B sees: 0
+[02:28:48] A keeps its transaction open; the safe point must stay below A's start_ts while A reports (first GC round ~10 min)
+[02:39:49] safe point after the first round: '20261027-02:28:09.001 +0000' (a time; A's start_ts 470042049432780803 = 2026-10-27 02:28:40.700000)
+[02:39:49] freezing A (SIGSTOP 3281262): its etcd session lapses, its min start ts entry expires
+[02:48:22] safe point '20261027-02:38:09.150 +0000' passed A's start (2026-10-27 02:28:40.700000)
+[02:48:22] waiting 90 s for TiKV's GC manager to collect k's versions (legacy gc, poll 10 s)
+[02:49:52] resuming A (SIGCONT) and letting it reconnect
+[02:50:48] A's commit transcript:
+SELECT v FROM t WHERE k = 1
+--------------
+
++------+
+|  100 |
++------+
+1 row in set (0.01 sec)
+
+--------------
+INSERT INTO t VALUES (1, 101)
+--------------
+
+Query OK, 1 row affected (0.00 sec)
+
+--------------
+COMMIT
+--------------
+
+Query OK, 0 rows affected (0.03 sec)
+
+[02:50:48] B sees after A's commit: 1	101
+[02:50:48] verdict: k RESURRECTED by A: the live transaction committed below the safe point
+[02:50:50] done; transcript in /tmp/claude-1017/-home-users-zihao-ghost-log-refinement/d3efdb33-dafd-467a-b327-d3128f1dd8b4/scratchpad/gclease/run.log, A's session in /tmp/claude-1017/-home-users-zihao-ghost-log-refinement/d3efdb33-dafd-467a-b327-d3128f1dd8b4/scratchpad/gclease/a.out

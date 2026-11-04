@@ -97,14 +97,19 @@ impl<'x> LeaderHandler<'x>
             state.accept_vote_ok(leader.committed_vote),
             state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,
             <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) as int + payloads.len() as int <= u64::MAX as int,   // [K row] the appended batch fits below u64::MAX
+            state.probe_ok(),   // [contract audit, B row 15] (`initiate_replication`)
             // [O8-3d] a membership payload comes after `ensure_committed`: the effective membership is the committed one (the parent is known committed)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*state.membership_state.effective).log_id == (*state.membership_state.committed).log_id,
-            crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(*state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(*state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])), 
+            // [contract audit, B row 10] with a membership payload: the effective membership lies at or below the last
+            // log id, of a leader at most this one's (`mem_ids_in`; the caller states it)
+            crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> crate::ports::openraft::coupling::member::eff_below_vote(*state),  // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
         ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,
             r is Some ==> r.unwrap().first == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(leader).last_log_id),   // [O8-3d] the batch starts past the leader's last log id (`assign_log_ids`)
+            r is Some ==> r.unwrap().committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&old(leader).committed_vote.leader_id),   // [contract audit] at the leader's own id (`assign_log_ids`)
             forall|k1: int, k2: int| #![trigger payloads@[k1], payloads@[k2]] 0 <= k1 < k2 < payloads@.len() && payloads@[k1] is Membership ==> !(payloads@[k2] is Membership),   // [O8-3d] one membership entry per batch (B row 17)
             // [O8-3d] no membership payload: the membership and the progress stay; one: it is appended (the previous effective membership committed, the entry at its position in the batch effective), the progress rebuilt on it, and the proposal's guards hold
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is None ==> state.membership_state == old(state).membership_state && leader.progress.same_values(old(leader).progress) && leader.clock_progress == old(leader).clock_progress,
@@ -134,6 +139,10 @@ impl<'x> LeaderHandler<'x>
         let log_ids = leader.assign_log_ids(payloads.len())?;
 
         state.extend_log_ids_from_same_leader(log_ids.clone());
+        proof {   // [contract audit, B row 15] the batch is at this leader's id, at least the log's last leader (`log_below_vote`)
+            reveal(RaftState::wf);
+            RaftState::lemma_probe_ok_append(*old(state), *state, crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: log_ids.last });
+        }
 
         let mut membership_entry: Option<(crate::ports::openraft::type_config::alias::LogIdOf, crate::ports::openraft::Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>)> = None;   // [O8-3d, T3] the type, named for the loop invariant
         let mut entries: BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry> = Vec::new();
@@ -190,6 +199,12 @@ impl<'x> LeaderHandler<'x>
             proof {   // [O8-3d] the proposal's guards (S9 `LProposeConfChange`): the membership names nodes of the universe with non-empty configurations (row 55: K1, `ensure_quorum_defined`); its quorums meet the active configuration's (row 56: `bridge_to`); F-O4's clause is the caller's (`write_entries`)
                 crate::ports::openraft::shims::verus_glue::boundary_row(55, crate::ports::openraft::coupling::member::mem_wf(state.universe(), m));
                 crate::ports::openraft::shims::verus_glue::boundary_row(56, crate::protocol::RaftOR::raft::quorums_meet(crate::ports::openraft::coupling::member::mem_view(state.universe(), m).0, crate::ports::openraft::coupling::member::mem_view(state.universe(), m).1, state.active_conf().0, state.active_conf().1));
+            }
+            proof {   // [contract audit, B row 10] the entry is past the old last log id, at this leader's id
+                assert(log_id == (crate::ports::openraft::log_id::LogId { leader_id: log_ids.committed_leader_id, index: log_id.index }));
+                assert(log_ids.committed_leader_id == state.vote.data.leader_id);
+                assert(log_ids.first as int == old(state).log_ids.last_index_view() + 1);
+                assert(log_id.index >= log_ids.first);
             }
             ReplicationHandler::append_membership(config, leader, state, output, &log_id, &m);
             proof {   // [O8-3d] the entry appended is the batch's membership payload's, at its position; the guards, on the effective membership

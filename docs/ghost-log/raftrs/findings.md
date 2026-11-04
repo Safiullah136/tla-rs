@@ -36,7 +36,9 @@ recorded boundary assumption rather than hidden.
 
 ## Finding 1: first `advance()` aborts when the applied index is ahead of the stored commit index
 
-**Status:** verifier-flagged, witnessed on upstream. Not yet reported upstream.
+**Status:** verifier-flagged, witnessed on upstream. Not yet reported upstream. **Fixed and verified
+2026-11-02 (fix F1, `fixes.md`)**, together with a second abort the fix work found in the same state
+(below, "Second abort").
 
 **Site.** `RawNode::advance` → `advance_apply_to(commit_since_index)` → `Raft::commit_apply` →
 `RaftLog::applied_to` (upstream `raft_log.rs:322-336`), which aborts with
@@ -104,14 +106,29 @@ the `advance` loop does not tolerate it. The certificate refuses such a store (B
 modeling the state: with the applied configuration possibly past the persisted commit index, the spec
 has no state to read it as.
 
-**Suggested fix.** Either make `Config::validate`-time or `RawNode::new`-time policy explicit
-(reject `applied > hard_state.commit`, contradicting the comment in `Raft::new`), or make
-`applied_to` tolerate an initial `applied` beyond `committed` by clamping `commit_since_index`
-to `committed` in `RawNode::new`. The second matches the comment's intent.
+**Second abort (found 2026-11-02, while proving fix F1).** In the same state, a snapshot whose index
+lies between the commit index and the applied index is restored (`restore` refuses only snapshots below
+the commit index), and the next `ready()` aborts on `assert!(self.commit_since_index <=
+rd.snapshot.get_metadata().index)` (`raw_node.rs:528`): the apply cursor starts at the applied index. It
+needs a store that lacks the entry at the snapshot's position (otherwise `restore` only fast-forwards the
+commit index), which is what a leader that applied unpersisted entries leaves. Witness on upstream
+`ad13f3d`: `scripts/bench/raftrs/upstream_issue/restart_snapshot_below_applied.rs` (entries 1 and 2
+stored, commit 2, applied 5, a snapshot at 4 from the new leader). The verifier found it as the
+`RawNode` invariant "the apply cursor is at most a pending snapshot's index", once the restart allowed the
+applied index above the commit index.
+
+**Suggested fix.** Make an apply to the current applied index a no-op (`applied_to` returning before
+its range check when `idx == applied`, or `advance` skipping `advance_apply_to` when nothing was handed
+out): `next_entries_since` hands out nothing until `committed` catches up, so the node waits, as the
+comment in `Raft::new` intends. Not tested. *Correction (2026-11-01):* this entry earlier suggested
+clamping `commit_since_index` to `committed` in `RawNode::new`; that does not work, since `applied_to`
+then rejects the index as below `prev_applied`. Rejecting `applied > hard_state.commit` at construction
+would contradict the comment and the apply-unpersisted feature.
 
 ## Finding 2: a `MsgReadIndex` without entries aborts the leader
 
-**Status:** verifier-flagged (at A2, record R2c), witnessed on upstream. Robustness-class; a
+**Status:** verifier-flagged (at A2, record R2c), witnessed on upstream. **Fixed and verified
+2026-11-02 (fix F2, `fixes.md`; the same change as PR #596).** Robustness-class; a
 report should present it as an unvalidated-input crash, not a protocol bug. Reported independently
 upstream as tikv/raft-rs#595 (2026-09-28, not by us), with fix PR #596 (open); our witness is from
 2026-09-22 but was not published.
@@ -146,7 +163,9 @@ with no entries at the top of `step`, as is already done for other malformed cas
 
 ## Finding 3: a term-0 node that refuses a pre-vote sends a message with term 0 and aborts
 
-**Status:** verifier-flagged 2026-09-22 (when pre-vote and priority entered the gate). Reachability
+**Status:** **Fixed and verified 2026-11-02 (fix F3, `fixes.md`)**; the regression test
+`fixed/f3_term0_prevote_refusal.rs` is also the first witness on upstream (it panics on `ad13f3d`).
+Verifier-flagged 2026-09-22 (when pre-vote and priority entered the gate). Reachability
 is established by upstream issue tikv/raft-rs#511 (reported by GuyLewin in 2023, still open; Specula
 lists it as previously known); no new witness
 test was written. Recorded in the port as boundary assumption B25.
@@ -167,14 +186,20 @@ grant (the refusal condition transcribed as a spec, `prevote_refused_at_term0`);
 never reaches the abort. The certificate therefore covers term-0 nodes only for pre-votes they
 grant.
 
-**Suggested fix.** Answer a refused pre-vote with `max(self.term, 1)`, or skip the term assertion
-for pre-vote responses, as etcd does (etcd sends `m.Term = r.Term` and its `send` does not assert
-on term 0 for `MsgPreVoteResp`).
+**Suggested fix.** *Corrected 2026-11-02:* this entry earlier claimed that etcd's `send` does not
+assert on term 0 for `MsgPreVoteResp`. It does (`raft.go`, "term should be set when sending"), and etcd
+also refuses with `Term: r.Term`; etcd is not exposed because bootstrapping puts every node at term 1
+(`bootstrap.go`: `becomeFollower(1, None)`). The fix made (F3): a node at term 0 does not send the
+refusal, which the pre-candidate treats as a lost reply. Answering with `max(self.term, 1)` would hand
+the pre-candidate a term it never reached, and a refused pre-vote at a higher term makes it step down to
+that term. Upstream's #513 instead rejects term 0 at construction once the configuration is non-empty.
 
 ## Finding 4: commit-by-vote from a higher-term pre-vote undermines the stale-append shortcut
 
 **Status:** verifier-flagged at the spec level 2026-09-22; not a panic, no witness test. Analysed
 by hand as not a safety violation; excluded from the certificate as boundary assumption B26.
+**Decided 2026-11-02 (the author): not a defect.** The spec is stricter than raft-rs needs, so B26 is
+the spec's scope (category 3a), not a gate on a known bug; lifting it is the proof project below.
 2026-09-24: the spec's pre-vote machinery was replaced by a general `CommitInfo` message
 (`LShareCommit` / `LLearnCommit`); the guard now reads `info_term <= current_term` on
 `LLearnCommit`, where a pre-vote request's `info_term` is the asker's own term (`m.term - 1`), so
@@ -217,7 +242,7 @@ the log check instead of the shortcut when the commit index was advanced by a vo
 
 ## Finding 5: a leader that applies its own removal aborts on the next persisted entry
 
-**Status:** witnessed on upstream by the differential harness (2026-09-24); the port reproduces
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F5/F6, `fixes.md`; the gate row it needed is deleted). Before that: witnessed on upstream by the differential harness (2026-09-24); the port reproduces
 it byte for byte. Verifier-flagged 2026-09-27: once `apply_pre` admitted a node's own removal, the
 `unwrap()` below failed its precondition, and the precondition that discharges it lands on
 `RawNode::apply_conf_change_v2` (a leader does not apply its own removal: gate row B35, narrowed
@@ -250,7 +275,7 @@ removal was applied is still uncommitted, the next response reaches `maybe_commi
 
 ## Finding 6: a leader that applies its own removal aborts on the next commit
 
-**Status:** verifier-flagged 2026-09-27 (the same admission as Finding 5; the site is the
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F5/F6, `fixes.md`; the gate row it needed is deleted). Before that: verifier-flagged 2026-09-27 (the same admission as Finding 5; the site is the
 `unwrap()` the candidate list had named since 2026-09-22), witnessed on upstream. Not yet
 reported upstream.
 
@@ -273,7 +298,7 @@ neighbours do.
 
 ## Finding 7: a removed node asked to campaign aborts on winning
 
-**Status:** verifier-flagged at A2 (`hup` carries a port-added `requires promotable`, recorded as
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F7, `fixes.md`; the gate row it needed is deleted). Before that: verifier-flagged at A2 (`hup` carries a port-added `requires promotable`, recorded as
 a candidate "non-voter receiving MsgHup" since 2026-09-22 with no end-to-end path); reachable
 since 2026-09-27, when a follower's own removal came inside the gate; witnessed on upstream. The
 port refuses `MsgHup` at a non-promotable node in `valid_incoming` (gate row B36). Not yet
@@ -295,7 +320,7 @@ contract's way), applies it, is asked to `campaign()`, becomes a candidate, and 
 
 ## Finding 8: a campaign after a persisted, unapplied snapshot aborts
 
-**Status:** verifier-flagged at A10-2 (the port's `has_unapplied_conf_changes` needs its scan to start
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F8, `fixes.md`; the gate row it needed is deleted). Before that: verifier-flagged at A10-2 (the port's `has_unapplied_conf_changes` needs its scan to start
 inside the store's window: gate row B39); witnessed on upstream 2026-09-28. The port refuses `MsgHup` and
 `MsgTimeoutNow` at such a node in `valid_incoming` and asks `tick` / `campaign` for the applied snapshot
 (`snapshot_applied`). Not reported upstream (by decision).
@@ -323,7 +348,7 @@ applied when the snapshot is restored, as the pending case already assumes), or 
 
 ## Finding 9: a reused read context lets a stale echo answer a read at a deposed leader
 
-**Status:** verifier-flagged at A8 (2026-09-23) as the spec guard `!pending ∧ !served` on `LReadRequest`,
+**Status:** fixed and verified on branch `raftrs-reports` (2026-11-01, fix F9, `fixes.md`: a read is queued under an id the leader assigns; gate row B31 deleted; the spec's read gained the requester's tag). Before that: verifier-flagged at A8 (2026-09-23) as the spec guard `!pending ∧ !served` on `LReadRequest`,
 carried by the port as the caller precondition `read_ctx_fresh` of `RawNode::read_index` and
 `step_checked` (row B31) and listed below as "not a defect" because upstream documents context
 uniqueness as the caller's duty. Re-examined 2026-10-04 after finding that the sibling implementation
@@ -716,7 +741,7 @@ liveness or panic issues. "Confirmed" in that report means reproduced by their o
 | Specula's bug | Class | Upstream | Ours |
 |---|---|---|---|
 | A term-0 node that refuses a lower-priority pre-vote panics | panic, previously known | issue #511 (2023, by GuyLewin; open) | Finding 3 |
-| A leader removed from the voter set stays leader, and its heartbeats suppress elections (marked "approved") | liveness | PR #584 (2026-03-25, by Specula's first author; open). It began as a step-down fix; at a maintainer's suggestion it became a port of etcd-io/raft#79, opt-in through a config option. No review since | Findings 5 and 6 go further: the leader aborts on its next persisted entry or commit |
+| A leader removed from the voter set stays leader, and its heartbeats suppress elections (marked "approved") | liveness | PR #584 (2026-03-25, by Specula's first author; open). Its change (one commit, 186842e4) steps the removed leader down unconditionally. A maintainer suggested porting etcd-io/raft#79 instead; the author replied that the PR now made it opt-in through a config option, but no such commit was pushed (checked 2026-11-01 against the PR's diff; this row earlier repeated the reply). No review since | Findings 5 and 6 go further: the leader aborts on its next persisted entry or commit |
 | A transfer to a lower-priority node fails: transfer votes bypass the lease check but not the priority check, so the term is left without a leader | liveness | PR #597 (2026-10-01, by sukanya1426, who says they used Specula; open, no maintainer response) | outside our method, which proves safety only |
 | Only the leader proposes the automatic leave of a joint configuration; if it crashes, the cluster can stay joint | liveness | none found | outside our method |
 
@@ -829,3 +854,15 @@ upstream status of each finding, checked on 2026-10-07:
 
 Filing early also matters for priority: Finding 2 is already public under someone else's name, while
 Findings 7, 8 and 9 still have no public record.
+
+*Drafts (2026-11-01).* Upstream re-checked: raft-rs master is still `ad13f3d`, and Findings 1, 7, 8 and 9
+are still unreported; TiKV master `2ee9caf3` has the same read path as `c61d92c2`. Issue drafts for
+Findings 9 (raft-rs and TiKV), 7 and 8, the comment for #584 (Findings 5 and 6) and an optional one for
+Finding 1 are in `reports/upstream-drafts/raftrs/`, with their tests in `scripts/bench/raftrs/upstream_issue/`.
+Finding 7's test there replaces the witness above with three real nodes: the witness injected vote grants
+from a node whose real log would have refused. All 9 tests reproduce on upstream `ad13f3d` (`run.sh`,
+2026-11-01, rustc 1.98.1), the new ones included. Revised after a review the same day: Finding 1's two tests
+now follow the documented loop (the node is restarted as a voter of three, keeps the term and vote it had
+reported persisted, and handles the first Ready its election timer produces) and still panic. The TiKV draft
+calls its run a controlled scenario: the election is forced, and natural timing is analysed, not reproduced.
+The #584 comment describes the PR's actual change. Not posted.

@@ -84,6 +84,7 @@ impl ProgressEntry
     /// It's going to initiate a binary search to find the minimal matching log id.
     pub(crate) fn empty(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, stream_id: StreamId, end: u64) -> (r: Self)
         ensures r.id == id, r.matching is None,   // [O4-3]
+            r.data.searching_end == end,   // [contract audit, B row 14]
     {
         Self {
             id,
@@ -110,14 +111,19 @@ impl ProgressEntry
         this
     }
 
-    pub(crate) fn new_updater<'a>(&'a mut self, engine_config: &'a EngineConfig) -> Updater<'a> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]   // [contract audit, B rows 11/14] `final` names the entry the handle writes through to
+    pub(crate) fn new_updater<'a>(&'a mut self, engine_config: &'a EngineConfig) -> (r: Updater<'a>)
+        ensures r.engine_config == engine_config, *r.entry == *old(self), *final(r.entry) == *final(self),   // [contract audit, B rows 11/14] the handle writes through to the entry
+    {
         Updater::new(engine_config, self)
     }
 }
 
 impl ProgressData
 {
-    pub(crate) fn new(stream_id: StreamId, searching_end: u64) -> Self {
+    pub(crate) fn new(stream_id: StreamId, searching_end: u64) -> (r: Self)
+        ensures r.searching_end == searching_end,   // [contract audit, B row 14]
+    {
         Self {
             stream_id,
             inflight: Inflight::None,
@@ -239,10 +245,13 @@ impl ProgressEntry
         &mut self,
         log_state: &mut RaftState,
         max_entries: u64,
-    ) -> Result<&Inflight, &Inflight>
+    ) -> (r: Result<&Inflight, &Inflight>)
         requires self.data.searching_end <= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&log_state.log_ids.last_spec()),
+            old(log_state).log_ids.wf(), old(log_state).log_ids.last_index_view() < u64::MAX, old(log_state).probe_ok(),   // [contract audit, B row 15] the probe range's ends are ids of the log, in order
         ensures log_state.gs == old(log_state).gs, log_state.snapshot_meta == old(log_state).snapshot_meta, log_state.purge_upto == old(log_state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(log_state).membership_state, log_state.membership_state), log_state.membership_state == old(log_state).membership_state, log_state.vote == old(log_state).vote, log_state.log_ids == old(log_state).log_ids, log_state.membership_state == old(log_state).membership_state, log_state.io_state == old(log_state).io_state,
             self.id == old(self).id, self.matching == old(self).matching,   // [O4-3] only the inflight state changes
+            self.data.searching_end == old(self).data.searching_end,   // [contract audit, B row 14]
+            r matches Ok(i) ==> !(*i is None),   // [contract audit, B row 15] an inflight handed out is not empty
     {
         if !self.data.inflight.is_none() {
             return Err(&self.data.inflight);
@@ -285,6 +294,27 @@ impl ProgressEntry
 
             let prev = log_state.prev_log_id(start);
             let last = log_state.prev_log_id(end);
+            proof {   // [contract audit, B row 15, proved] the range is non-empty: `start < end` (`searching_end` bounds `start`,
+                // row 14), both ends are ids of the log (at or above the purge, `probe_ok`), and its leaders do not decrease
+                reveal(crate::ports::openraft::engine::LogIdList::wf);
+                reveal(crate::ports::openraft::coupling::view::probe_ok_of);
+                broadcast use vstd::laws_cmp::group_laws_cmp;
+                assert(vstd::laws_cmp::obeys_cmp::<u64>());
+                crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+                crate::ports::openraft::coupling::quorum::lemma_clone_clid();
+                let l = log_state.log_ids;
+                assert(start < end);
+                assert(l.last_spec() is Some);
+                let b = (end - 1) as int;
+                assert(l.at_view(b) is Some);
+                assert(last == l.at_view(b));
+                if start > 0 {
+                    let a = (start - 1) as int;
+                    assert(l.at_view(a) is Some);
+                    assert(prev == l.at_view(a));
+                    assert(crate::ports::openraft::coupling::quorum::p_ge(l.at_view(b).unwrap().leader_id, l.at_view(a).unwrap().leader_id));
+                }
+            }
             self.data.inflight = Inflight::probe(prev, last, inflight_id);
         } else {
             // Pipeline: stream every log after the known matching point.
@@ -309,12 +339,14 @@ impl ProgressEntry
         (mid, self.data.searching_end)
     }
 
-    fn calc_mid(matching_next: u64, end: u64) -> u64
+    fn calc_mid(matching_next: u64, end: u64) -> (r: u64)
         requires matching_next <= end,
+        ensures matching_next <= r <= end,   // [contract audit, B row 15] the midpoint lies in the window
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(matching_next <= end);
         let d = crate::ports::openraft::shims::verus_glue::sub_sat(end, matching_next);
         let offset = d / 16 * 8;
+        proof { assert(offset <= d) by (nonlinear_arith) requires offset == d / 16 * 8; }   // [contract audit, B row 15]
         matching_next + offset
     }
 }
