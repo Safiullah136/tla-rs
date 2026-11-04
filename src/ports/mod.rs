@@ -11,6 +11,8 @@ pub mod openraft;
 pub mod kad; // [K1] rust-libp2p protocols/kad, unmodified upstream (docs/ghost-log/libp2p/port-audit.md)
 /// [T0] The TiKV transaction-layer port (docs/ghost-log/tikv/roadmap.md).
 pub mod tikv;
+/// [DL1] The delta-rs commit path: conflict checker, commit loop, committer (docs/ghost-log/delta-rs/port-audit.md).
+pub mod deltars;
 /// [A4] raft-rs port -> composition-theorem certificate (verification-only; see file).
 #[path = "raftrs/compose_bridge.rs"]
 pub mod raftrs_compose_bridge;

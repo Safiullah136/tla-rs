@@ -4,17 +4,20 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
+// [port] trusted (gate class 1b): the protocol checker is outside `verus!`; its result is the spec's `supports`
+use crate::ports::deltars::shims::{delta_kernel, tracing}; // [port, T1] the external crates are the shims
+
 use delta_kernel::table_features::TableFeature;
 
 use super::{TableReference, TransactionError};
 #[cfg(feature = "nanosecond-timestamps")]
 use crate::kernel::contains_timestamp_nanos;
-use crate::kernel::{
+use crate::ports::deltars::kernel::{ // [port, T9-import]
     Action, EagerSnapshot, Protocol, ProtocolExt as _, Schema, contains_timestampntz,
     contains_variant,
 };
-use crate::protocol::DeltaOperation;
-use crate::table::config::TablePropertiesExt as _;
+use crate::ports::deltars::protocol::DeltaOperation; // [port, T9-import]
+use crate::ports::deltars::table::config::TablePropertiesExt as _; // [port, T9-import]
 
 use tracing::log::*;
 
@@ -22,12 +25,12 @@ static READER_V2: LazyLock<HashSet<TableFeature>> =
     LazyLock::new(|| HashSet::from_iter([TableFeature::ColumnMapping]));
 static READER_V3: LazyLock<HashSet<TableFeature>> =
     LazyLock::new(|| HashSet::from_iter([TableFeature::DeletionVectors]));
-#[cfg(feature = "datafusion")]
+#[cfg(all())] // [port, DT0] feature "datafusion" on
 static WRITER_V2: LazyLock<HashSet<TableFeature>> =
     LazyLock::new(|| HashSet::from_iter([TableFeature::AppendOnly, TableFeature::Invariants]));
 // Invariants cannot work in the default builds where datafusion is not present currently, this
 // feature configuration ensures that the writer doesn't pretend otherwise
-#[cfg(not(feature = "datafusion"))]
+#[cfg(any())] // [port, DT0] feature "datafusion" on
 static WRITER_V2: LazyLock<HashSet<TableFeature>> =
     LazyLock::new(|| HashSet::from_iter([TableFeature::AppendOnly]));
 static WRITER_V3: LazyLock<HashSet<TableFeature>> = LazyLock::new(|| {
@@ -319,7 +322,7 @@ pub static INSTANCE: LazyLock<ProtocolChecker> = LazyLock::new(|| {
     reader_features.insert(TableFeature::VacuumProtocolCheck);
     #[cfg(feature = "nanosecond-timestamps")]
     reader_features.insert(TableFeature::TimestampNanos);
-    #[cfg(feature = "datafusion")]
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
     {
         reader_features.insert(TableFeature::ColumnMapping);
     }
@@ -332,7 +335,7 @@ pub static INSTANCE: LazyLock<ProtocolChecker> = LazyLock::new(|| {
     writer_features.insert(TableFeature::VariantType);
     writer_features.insert(TableFeature::VariantTypePreview);
     writer_features.insert(TableFeature::V2Checkpoint);
-    #[cfg(feature = "datafusion")]
+    #[cfg(all())] // [port, DT0] feature "datafusion" on
     {
         writer_features.insert(TableFeature::ChangeDataFeed);
         writer_features.insert(TableFeature::Invariants);

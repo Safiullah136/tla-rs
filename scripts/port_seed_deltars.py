@@ -8,6 +8,7 @@ pieces of transaction/mod.rs outside the commit path are not carried.
 
   scripts/port_seed_deltars.py           # seed missing files
   scripts/port_seed_deltars.py --force   # reseed every file (drops hand edits)
+  scripts/port_seed_deltars.py --force kernel/transaction/mod.rs   # reseed the files named
 """
 import os, sys
 
@@ -20,7 +21,7 @@ FILES = {
     "kernel/transaction/conflict_checker.rs": ("crates/core/src/kernel/transaction/conflict_checker.rs", [(1, 741)]),
     "kernel/transaction/protocol.rs": ("crates/core/src/kernel/transaction/protocol.rs", [(1, 351)]),
     "kernel/transaction/mod.rs": ("crates/core/src/kernel/transaction/mod.rs",
-                                  [(171, 223), (302, 313), (450, 545), (626, 1047)]),
+                                  [(171, 223), (302, 313), (538, 545), (626, 720), (778, 1047)]),
     "logstore/committer.rs": ("crates/core/src/logstore/committer.rs", [(1, 182)]),
 }
 
@@ -49,7 +50,10 @@ def header(rel):
 
 def main():
     force = "--force" in sys.argv
+    named = [a for a in sys.argv[1:] if not a.startswith("--")]
     for rel in FILES:
+        if named and rel not in named:
+            continue
         dst = os.path.join(PORT, rel)
         if os.path.exists(dst) and not force:
             print(f"keep  {rel}")

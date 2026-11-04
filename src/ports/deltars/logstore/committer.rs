@@ -12,14 +12,19 @@
 
 use std::sync::{Arc, OnceLock};
 
-use object_store::{Attributes, Error as ObjectStoreError, ObjectStore, PutOptions, TagSet};
+use crate::ports::deltars::shims::{object_store, tracing}; // [port, T1] the external crates are the shims
+use vstd::prelude::*; // [port]
+
+use object_store::{Attributes, Error as ObjectStoreError, DynObjectStore as ObjectStore, PutOptions, TagSet}; // [port, T4]
 use tracing::*;
 
 use super::CommitOrBytes;
 use super::storage::utils::commit_uri_from_version;
-use crate::DeltaTableError;
-use crate::kernel::Version;
-use crate::kernel::transaction::TransactionError;
+use crate::ports::deltars::DeltaTableError; // [port, T9-import]
+use crate::ports::deltars::kernel::Version; // [port, T9-import]
+use crate::ports::deltars::kernel::transaction::TransactionError; // [port, T9-import]
+
+verus! { // [port, T8]
 
 /// How a caller must prepare the payload it hands to [`Committer::commit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,12 +47,13 @@ pub enum CommitResponse {
     },
 }
 
+} // verus! [port, T4] Verus has no `async fn` in a trait: the trait is outside, its one impl is inherent below
+
 /// Ratifies commit versions for a Delta table.
 ///
 /// Implementations must be atomic per version: exactly one caller can commit a given version,
 /// every other caller receives [`CommitResponse::Conflict`]. Implementations must not retry.
-#[async_trait::async_trait]
-pub trait Committer: Send + Sync {
+pub trait Committer: Send + Sync { // [port, T4] `#[async_trait]` dropped
     /// Commit `payload` as `version`. Returns [`CommitResponse::Conflict`] when the version
     /// already exists.
     async fn commit(
@@ -65,6 +71,8 @@ pub trait Committer: Send + Sync {
     /// How the caller must prepare the payload.
     fn payload_kind(&self) -> PayloadKind;
 }
+
+verus! { // [port, T8]
 
 /// How a [`FileSystemCommitter`] writes the commit file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +93,11 @@ impl CommitStrategy {
     }
 }
 
-fn put_options() -> &'static PutOptions {
+#[verifier::external_body] // [port, T6] a `static OnceLock`
+fn put_options() -> (r: &'static PutOptions) // [port, diff-2]
+    ensures
+        r.mode is Create,
+{
     static PUT_OPTS: OnceLock<PutOptions> = OnceLock::new();
     PUT_OPTS.get_or_init(|| PutOptions {
         mode: object_store::PutMode::Create,
@@ -100,13 +112,13 @@ fn put_options() -> &'static PutOptions {
 /// a catalog.
 #[derive(Debug, Clone)]
 pub struct FileSystemCommitter {
-    store: Arc<dyn ObjectStore>,
+    store: Arc<ObjectStore>, // [port, T4] `dyn ObjectStore`
     strategy: CommitStrategy,
 }
 
 impl FileSystemCommitter {
     /// Create a committer over `store`, which must be rooted at the table root.
-    pub fn new(store: Arc<dyn ObjectStore>, strategy: CommitStrategy) -> Self {
+    pub fn new(store: Arc<ObjectStore>, strategy: CommitStrategy) -> Self { // [port, T4] `dyn ObjectStore`
         Self { store, strategy }
     }
 
@@ -116,19 +128,19 @@ impl FileSystemCommitter {
     }
 }
 
+#[verifier::external_body] // [port, T8] `format!`
 fn payload_mismatch(expected: PayloadKind, strategy: CommitStrategy) -> TransactionError {
     let msg = format!(
         "commit payload does not match the committer: {strategy:?} requires a {expected:?} payload"
     );
     TransactionError::LogStoreError {
-        source: Box::new(DeltaTableError::Generic(msg.clone())),
+        source: crate::ports::deltars::shims::DynError::new(DeltaTableError::Generic(msg.clone())), // [port, DT1]
         msg,
     }
 }
 
-#[async_trait::async_trait]
-impl Committer for FileSystemCommitter {
-    async fn commit(
+impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter`
+    pub async fn commit(
         &self,
         version: Version,
         payload: CommitOrBytes,
@@ -165,7 +177,7 @@ impl Committer for FileSystemCommitter {
         }
     }
 
-    async fn abort(
+    pub async fn abort( // [port, T4] `pub`
         &self,
         version: Version,
         payload: CommitOrBytes,
@@ -178,7 +190,9 @@ impl Committer for FileSystemCommitter {
         }
     }
 
-    fn payload_kind(&self) -> PayloadKind {
+    pub fn payload_kind(&self) -> PayloadKind { // [port, T4] `pub`
         self.strategy.payload_kind()
     }
 }
+
+} // verus! [port, T8]

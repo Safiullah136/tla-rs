@@ -48,9 +48,20 @@ pub assume_specification[ <EagerSnapshot as Clone>::clone ](s: &EagerSnapshot) -
     ensures
         r == *s;
 
+/// The version a snapshot is at (host view, DL1).
+pub uninterp spec fn snapshot_version(s: &EagerSnapshot) -> Version;
+
 impl EagerSnapshot {
+    /// `TableReference::eager_snapshot` for the one implementation the verified code sees (T4).
+    pub fn eager_snapshot(&self) -> &EagerSnapshot {
+        self
+    }
+
     #[verifier::external_body]
-    pub fn version(&self) -> Version {
+    pub fn version(&self) -> (r: Version)
+        ensures
+            r == snapshot_version(self),
+    {
         unimplemented!("host: snapshot")
     }
 
@@ -76,13 +87,20 @@ impl EagerSnapshot {
 
     /// `EagerSnapshot::try_new`: the snapshot at `version` (the latest if `None`).
     #[verifier::external_body]
-    pub async fn try_new(log_store: &LogStoreHandle, version: Option<Version>) -> DeltaResult<Self> {
+    pub async fn try_new(log_store: &LogStoreHandle, version: Option<Version>) -> (r: DeltaResult<Self>)
+        ensures
+            r matches Ok(s) ==> (version matches Some(v) ==> snapshot_version(&s) == v),
+    {
         unimplemented!("host: snapshot replay")
     }
 
     /// `EagerSnapshot::update`: advance to `version`.
     #[verifier::external_body]
-    pub async fn update(&mut self, log_store: &LogStoreHandle, version: Option<Version>) -> DeltaResult<()> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub async fn update(&mut self, log_store: &LogStoreHandle, version: Option<Version>) -> (r: DeltaResult<()>)
+        ensures
+            r is Ok ==> (version matches Some(v) ==> snapshot_version(final(self)) == v),
+    {
         unimplemented!("host: snapshot replay")
     }
 }

@@ -60,7 +60,7 @@ delta-rs refuses tables with that writer feature (`protocol.rs`).
 | A file action's `(path, deletion vector)` | an `int` | PROTOCOL.md reconciles actions by this key |
 | A read predicate over file statistics and partition values | its extension, a set of files | Conflict checking evaluates the predicate only on files (DataFusion's evaluation is a trusted pure function, roadmap §2) |
 | Metadata, Protocol actions | opaque `int`s; `supports` is the writer's set | Version and feature comparison collapses to "supported" |
-| Isolation level and Spark's downgrade | the effective `iso` of the transaction | Downgrade (`can_downgrade_to_snapshot_isolation`) is code-level, checked in the coupling |
+| Isolation level and Spark's downgrade | the effective `iso` of the transaction | Downgrade (`can_downgrade_to_snapshot_isolation`) is code-level, checked in the coupling. In delta-rs it never fires (`port-audit.md` §7), and the default level is Serializable |
 | `commitInfo.isBlindAppend` | `is_blind(t)` | Spark's definition: read nothing, only data-change adds |
 | Data files' content | not modelled | The properties are about the file sets of versions; rows follow from live files |
 

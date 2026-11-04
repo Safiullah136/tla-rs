@@ -37,7 +37,13 @@ pub enum CommitOrBytes {
 impl LogStoreHandle {
     /// `LogStore::get_latest_version`: listing (host contract, roadmap §2).
     #[verifier::external_body]
-    pub async fn get_latest_version(&self, current_version: Version) -> DeltaResult<Version> {
+    ///
+    /// Contract: a version between `current_version` and the true latest. Gate (port-audit.md §5): versions stay below
+    /// `u64::MAX`, and the log grows by fewer than 2^31 versions while one commit retries.
+    pub async fn get_latest_version(&self, current_version: Version) -> (r: DeltaResult<Version>)
+        ensures
+            r matches Ok(v) ==> current_version <= v < u64::MAX && v - current_version < 0x7fff_ffff,
+    {
         unimplemented!("host: listing")
     }
 
@@ -58,6 +64,19 @@ impl LogStoreHandle {
     pub fn committer(&self) -> Arc<FileSystemCommitter> {
         unimplemented!("host: log store")
     }
+}
+
+/// delta-rs `logstore/mod.rs:903`: rename a temporary commit file into place with rename-if-not-exists (the
+/// `TmpCommit` strategy; the default log store does not use it). Host.
+#[verifier::external_body]
+pub async fn write_commit_entry(storage: &DynObjectStore, version: Version, tmp_commit: &Path) -> Result<(), crate::ports::deltars::kernel::transaction::TransactionError> {
+    unimplemented!("host: object store")
+}
+
+/// delta-rs `logstore/mod.rs:931`: delete a temporary commit file. Host.
+#[verifier::external_body]
+pub async fn abort_commit_entry(storage: &DynObjectStore, version: Version, tmp_commit: &Path) -> Result<(), crate::ports::deltars::kernel::transaction::TransactionError> {
+    unimplemented!("host: object store")
 }
 
 /// delta-rs `logstore/mod.rs:714`: decode a commit entry (trusted: JSON).

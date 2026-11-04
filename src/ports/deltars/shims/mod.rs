@@ -91,9 +91,24 @@ pub mod tracing {
     } // verus!
 }
 
-/// serde_json: `Value` is opaque to the port (commit metadata, operation parameters).
+/// serde_json: `Value` and `Error` are opaque to the port (commit metadata, operation parameters).
 pub mod serde_json {
     use vstd::prelude::*;
+
+    pub mod error {
+        use vstd::prelude::*;
+
+        #[derive(Debug)]
+        pub struct Error(pub String);
+
+        verus! {
+
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExError(Error);
+
+        } // verus!
+    }
 
     #[derive(Debug, Clone)]
     pub struct Value(());

@@ -795,6 +795,7 @@ fn feature_name(feature: &TableFeature) -> String {
 }
 
 #[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
 fn sort_strings(v: &mut Vec<String>)
     ensures
         final(v)@.len() == old(v)@.len(),

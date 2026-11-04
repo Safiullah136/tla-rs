@@ -135,7 +135,7 @@ measured after the port.
 
 | Step | Dates | Content |
 |---|---|---|
-| DL1 port | 11-04 – 11-08 | diff-1 of the four files (§6), port-audit.md with the T ledger, the host shims and their contracts |
+| DL1 port | 11-04 – 11-08 | **done 11-04** (`port-audit.md`): conflict checker, commit loop, committer in `verus!`, protocol checker trusted; 85.4% verbatim; 114 verified, 0 errors (termination, no overflow or panic under the gate) |
 | DL2 coupling | 11-08 – 11-13 | ghost history per writer, `StateMatch` (snapshot view = `live`), `IOMatch` (each PUT and its answer, each report), the incremental-check lemma (the loop checks r..latest, then latest..v with the updated snapshot) |
 | DL3 P3, P5b | 11-10 – 11-16 | the serializability theorem and the commutation lemma (spec.md §4), in parallel with DL2 |
 | DL4 fixes | 11-14 – 11-18 | verified fixes for D1 (recognise one's own entry), D2 (check against 0..latest), D3 (count every Remove); the refinement closes on the fixed port; witnesses rerun on the fix |
@@ -151,3 +151,4 @@ measured after the port.
 | 2026-11-03 | D1 and D2 witnessed end to end with PyPI `deltalake` 1.6.6 (W2: 40 rows of 30; W3: deleted rows back; W5: B's rows read as null) | `53bbf507` | `witness/e2e/` (moto S3 + fault proxy) |
 | 2026-11-04 | D3 (`dataChange = false` removes ignored; known, #4851) witnessed on the pin, `rust-v1.1.2` and 1.6.6, with a 1.2.1 control; spec draft `src/protocol/Delta/` with P1, P2, P4, P5 proved | this commit | `findings.md` D3, `spec.md` |
 | 2026-11-04 | Phase 1 steps 4–5: port boundary (§6), decision **go**, plan DL1–DL6 (§7) | this commit | Phase 1 done |
+| 2026-11-04 | DL1: the port (`src/ports/deltars`, `port-audit.md`): 114 verified, 0 errors, 85.4% verbatim | this commit | Next: DL2 coupling |

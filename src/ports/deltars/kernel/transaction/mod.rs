@@ -1,58 +1,177 @@
-//! [DL1] Port of delta-rs `crates/core/src/kernel/transaction/mod.rs` (lines 171-223, 302-313, 450-545, 626-1047) at the pin of third_party/delta-rs.lock.
+//! [DL1] Port of delta-rs `crates/core/src/kernel/transaction/mod.rs` (lines 171-223, 302-313, 538-545, 626-720, 778-1047) at the pin of third_party/delta-rs.lock.
 //! Edits are marked `[port, T..]` and registered in docs/ghost-log/delta-rs/port-audit.md.
 
-#[derive(thiserror::Error, Debug)]
+// [port] The module's declarations and imports (delta-rs `kernel/transaction/mod.rs:1-120`, not carried: they name
+// the module tree and crates of delta-rs; these are the port's), and the items the carried code names from the rest of
+// the module: `CommitMetrics` (137-143), `TableReference` (251-300, host; T4: the verified code reads `EagerSnapshot`),
+// and `CommitData`'s methods (450-536, host: JSON and commit-info normalization).
+use std::collections::HashMap;
+use std::future::IntoFuture;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use crate::ports::deltars::shims::{bytes, object_store, serde_json, tracing};
+use bytes::Bytes;
+use serde_json::Value;
+use tracing::*;
+
+use crate::ports::deltars::errors::{DeltaResult, DeltaTableError};
+use crate::ports::deltars::kernel::snapshot::snapshot_version; // [port, diff-2]
+use crate::ports::deltars::kernel::{
+    Action, Add, CommitInfo, EagerSnapshot, IsolationLevel, Metadata, Protocol, TableFeature, Transaction, Version,
+};
+use crate::ports::deltars::logstore::{CommitOrBytes, CommitResponse, FileSystemCommitter, LogStoreRef, PayloadKind};
+use crate::ports::deltars::protocol::DeltaOperation;
+use crate::ports::deltars::shims::delta_kernel::table_properties::TableProperties;
+use crate::ports::deltars::shims::object_store::Error as ObjectStoreError;
+use crate::ports::deltars::shims::DynError;
+use self::conflict_checker::{ConflictChecker, TransactionInfo, WinningCommitSummary};
+use vstd::prelude::*;
+
+pub use self::conflict_checker::CommitConflictError;
+pub use self::protocol::INSTANCE as PROTOCOL;
+
+pub mod conflict_checker;
+pub mod protocol;
+pub mod state;
+
+
+/// `futures::future::BoxFuture`.
+pub type BoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// delta-rs `mod.rs:251-300` (host).
+pub trait TableReference: Send + Sync {
+    fn config(&self) -> &TableProperties;
+    fn protocol(&self) -> &Protocol;
+    fn metadata(&self) -> &Metadata;
+    fn eager_snapshot(&self) -> &EagerSnapshot;
+}
+
+impl TableReference for EagerSnapshot {
+    fn protocol(&self) -> &Protocol {
+        EagerSnapshot::protocol(self)
+    }
+    fn metadata(&self) -> &Metadata {
+        EagerSnapshot::metadata(self)
+    }
+    fn config(&self) -> &TableProperties {
+        self.table_properties()
+    }
+    fn eager_snapshot(&self) -> &EagerSnapshot {
+        self
+    }
+}
+
+verus! {
+
+/// delta-rs `mod.rs:119-120`.
+const DELTA_LOG_FOLDER: &'static str = "_delta_log"; // `&str` (Verus needs the lifetime)
+pub(crate) const DEFAULT_RETRIES: usize = 15;
+
+/// delta-rs `mod.rs:137-143`.
+#[derive(Default, Debug, PartialEq, Clone)]
+pub struct CommitMetrics {
+    pub num_retries: u64,
+}
+
+impl CommitData {
+    /// delta-rs `mod.rs:452-489` (host: commit-info normalization; `CommitInfo` first, app transactions appended).
+    #[verifier::external_body]
+    pub fn new(
+        actions: Vec<Action>,
+        operation: DeltaOperation,
+        app_metadata: HashMap<String, Value>,
+        app_transactions: Vec<Transaction>,
+    ) -> Self {
+        unimplemented!("host: CommitData::new")
+    }
+
+    /// delta-rs `mod.rs:492-500` (host: JSON).
+    #[verifier::external_body]
+    pub fn get_bytes(&self) -> Result<Bytes, TransactionError> {
+        unimplemented!("host: JSON")
+    }
+
+    /// delta-rs `mod.rs:504-536` (host: JSON; rewrites `operationMetrics.num_retries` in the commitInfo line).
+    #[verifier::external_body]
+    pub fn update_retry_count_in_bytes(bytes: &Bytes, num_retries: u64) -> Result<Bytes, TransactionError> {
+        unimplemented!("host: JSON")
+    }
+}
+
+#[derive(Debug)] // [port, T8] `thiserror::Error`: Display below, after `verus!`
 pub enum TransactionError {
     /// Version already exists
-    #[error("Tried committing existing table version: {0}")]
     VersionAlreadyExists(Version),
 
     /// Error returned when reading the delta log object failed.
-    #[error("Error serializing commit log to json: {json_err}")]
     SerializeLogJson {
         /// Commit log record JSON serialization error.
         json_err: serde_json::error::Error,
     },
 
     /// Error returned when reading the delta log object failed.
-    #[error("Log storage error: {}", .source)]
     ObjectStore {
         /// Storage error details when reading the delta log object failed.
-        #[from]
-        source: ObjectStoreError,
+        source: ObjectStoreError, // [port, T8] `#[from]`: From below
     },
 
     /// Error returned when a commit conflict occurred
-    #[error("Failed to commit transaction: {0}")]
-    CommitConflict(#[from] CommitConflictError),
+    CommitConflict(CommitConflictError), // [port, T8] `#[from]`: From below
 
     /// Error returned when maximum number of commit trioals is exceeded
-    #[error("Failed to commit transaction: {0}")]
     MaxCommitAttempts(i32),
 
     /// The transaction includes Remove action with data change but Delta table is append-only
-    #[error(
-        "The transaction includes Remove action with data change but Delta table is append-only"
-    )]
     DeltaTableAppendOnly,
 
     /// Error returned when unsupported table features are required
-    #[error("Unsupported table features required: {0:?}")]
     UnsupportedTableFeatures(Vec<TableFeature>),
 
     /// Error returned when table features are required but not specified
-    #[error("Table features must be specified, please specify: {0:?}")]
     TableFeaturesRequired(TableFeature),
 
     /// The transaction failed to commit due to an error in an implementation-specific layer.
     /// Currently used by DynamoDb-backed S3 log store when database operations fail.
-    #[error("Transaction failed: {msg}")]
     LogStoreError {
         /// Detailed message for the commit failure.
         msg: String,
         /// underlying error in the log store transactional layer.
-        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+        source: DynError, // [port, DT1]
     },
+}
+
+// [port, T8] the `From` impls of the dropped `#[from]` attributes, with their conversion spec
+impl From<ObjectStoreError> for TransactionError {
+    fn from(source: ObjectStoreError) -> Self {
+        TransactionError::ObjectStore { source }
+    }
+}
+
+impl vstd::std_specs::convert::FromSpecImpl<ObjectStoreError> for TransactionError {
+    open spec fn obeys_from_spec() -> bool {
+        true
+    }
+
+    open spec fn from_spec(source: ObjectStoreError) -> Self {
+        TransactionError::ObjectStore { source }
+    }
+}
+
+impl From<CommitConflictError> for TransactionError {
+    fn from(e: CommitConflictError) -> Self {
+        TransactionError::CommitConflict(e)
+    }
+}
+
+impl vstd::std_specs::convert::FromSpecImpl<CommitConflictError> for TransactionError {
+    open spec fn obeys_from_spec() -> bool {
+        true
+    }
+
+    open spec fn from_spec(e: CommitConflictError) -> Self {
+        TransactionError::CommitConflict(e)
+    }
 }
 #[derive(Debug)]
 pub struct CommitData {
@@ -64,94 +183,6 @@ pub struct CommitData {
     pub app_metadata: HashMap<String, Value>,
     /// Application specific transaction
     pub app_transactions: Vec<Transaction>,
-}
-
-impl CommitData {
-    /// Create new data to be committed
-    pub fn new(
-        mut actions: Vec<Action>,
-        operation: DeltaOperation,
-        mut app_metadata: HashMap<String, Value>,
-        app_transactions: Vec<Transaction>,
-    ) -> Self {
-        if let Some(Action::CommitInfo(commit_info)) = actions
-            .iter_mut()
-            .find(|action| matches!(action, Action::CommitInfo(..)))
-        {
-            // Callers that provide a CommitInfo action own generated typed fields such as
-            // timestamp and engineInfo. Flattened app metadata overrides custom keys, and callers
-            // may provide clientVersion for compatibility.
-            assign_commit_info_metadata(commit_info, &mut app_metadata);
-        } else {
-            let mut commit_info = operation.get_commit_info();
-            commit_info.timestamp = Some(Utc::now().timestamp_millis());
-            // clientVersion is provenance metadata, but it is not reserved. Callers can override it
-            // while engineInfo remains a generated typed CommitInfo field.
-            app_metadata
-                .entry("clientVersion".to_string())
-                .or_insert(Value::String(format!("delta-rs.{}", crate_version())));
-            assign_commit_info_metadata(&mut commit_info, &mut app_metadata);
-            // commit info should be the first action to support in-commit timestamps.
-            actions.insert(0, Action::CommitInfo(commit_info));
-        }
-
-        for txn in &app_transactions {
-            actions.push(Action::Txn(txn.clone()))
-        }
-
-        CommitData {
-            actions,
-            operation,
-            app_metadata,
-            app_transactions,
-        }
-    }
-
-    /// Obtain the byte representation of the commit.
-    pub fn get_bytes(&self) -> Result<bytes::Bytes, TransactionError> {
-        let mut jsons = Vec::<String>::new();
-        for action in &self.actions {
-            let json = serde_json::to_string(action)
-                .map_err(|e| TransactionError::SerializeLogJson { json_err: e })?;
-            jsons.push(json);
-        }
-        Ok(bytes::Bytes::from(jsons.join("\n")))
-    }
-
-    /// Update num_retries in operationMetrics within serialized bytes.
-    /// This allows updating the retry count without re-serializing all actions.
-    pub fn update_retry_count_in_bytes(
-        bytes: &Bytes,
-        num_retries: u64,
-    ) -> Result<Bytes, TransactionError> {
-        let bytes_str = std::str::from_utf8(bytes.as_ref())
-            .expect("Delta log bytes should always be valid UTF-8");
-
-        let lines: Vec<&str> = bytes_str.split('\n').collect();
-        let mut updated_lines = Vec::with_capacity(lines.len());
-
-        for line in lines {
-            if line.contains("\"commitInfo\"") {
-                let mut action: Value = serde_json::from_str(line)
-                    .map_err(|e| TransactionError::SerializeLogJson { json_err: e })?;
-
-                if let Some(commit_info) = action.get_mut("commitInfo")
-                    && let Some(Value::Object(metrics)) = commit_info.get_mut("operationMetrics")
-                {
-                    metrics.insert("num_retries".to_string(), Value::Number(num_retries.into()));
-                }
-                // Serialize just this updated line
-                let updated_line = serde_json::to_string(&action)
-                    .map_err(|e| TransactionError::SerializeLogJson { json_err: e })?;
-                updated_lines.push(updated_line);
-            } else {
-                // Keep other action lines unchanged (Add, Remove, etc.)
-                updated_lines.push(line.to_string());
-            }
-        }
-
-        Ok(Bytes::from(updated_lines.join("\n")))
-    }
 }
 
 #[derive(Clone, Debug, Copy)]
@@ -215,7 +246,7 @@ impl<'a> CommitBuilder {
     /// files in the table if there is none. Concurrently added files are still checked against
     /// the read predicate. Files not listed are not checked, so an incomplete list can let a
     /// conflicting commit through.
-    pub fn with_read_files(mut self, read_files: impl Into<Arc<[Add]>>) -> Self {
+    pub fn with_read_files(mut self, read_files: Arc<[Add]>) -> Self { // [port, T4] `impl Into<Arc<[Add]>>`
         self.read_files = Some(read_files.into());
         self
     }
@@ -226,7 +257,7 @@ impl<'a> CommitBuilder {
     /// operation-scoped store; a standalone commit writes through the table's store directly.
     pub fn build(
         self,
-        table_data: Option<&'a dyn TableReference>,
+        table_data: Option<&'a EagerSnapshot>, // [port, T4] `dyn TableReference`
         log_store: LogStoreRef,
         operation: DeltaOperation,
     ) -> PreCommit<'a> {
@@ -250,76 +281,19 @@ impl<'a> CommitBuilder {
 /// Represents a commit that has not yet started but all details are finalized
 pub struct PreCommit<'a> {
     log_store: LogStoreRef,
-    table_data: Option<&'a dyn TableReference>,
+    table_data: Option<&'a EagerSnapshot>, // [port, T4] `dyn TableReference`
     data: CommitData,
     max_retries: usize,
     post_commit_hook: Option<PostCommitHookProperties>,
     read_files: Option<Arc<[Add]>>,
 }
 
-impl<'a> IntoFuture for PreCommit<'a> {
-    type Output = DeltaResult<FinalizedCommit>;
-    type IntoFuture = BoxFuture<'a, Self::Output>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.into_prepared_commit_future().await?.await?.await })
-    }
-}
-
-impl<'a> PreCommit<'a> {
-    /// Prepare the commit but do not finalize it
-    pub fn into_prepared_commit_future(self) -> BoxFuture<'a, DeltaResult<PreparedCommit<'a>>> {
-        let this = self;
-
-        // Write delta log entry as temporary file to storage. For the actual commit,
-        // the temporary file is moved (atomic rename) to the delta log folder within `commit` function.
-        async fn write_tmp_commit(
-            log_entry: Bytes,
-            store: ObjectStoreRef,
-        ) -> DeltaResult<CommitOrBytes> {
-            let token = uuid::Uuid::new_v4().to_string();
-            let path = Path::from_iter([DELTA_LOG_FOLDER, &format!("_commit_{token}.json.tmp")]);
-            store.put(&path, log_entry.into()).await?;
-            Ok(CommitOrBytes::TmpCommit(path))
-        }
-
-        Box::pin(async move {
-            if let Some(table_reference) = this.table_data {
-                PROTOCOL.can_commit(table_reference, &this.data.actions, &this.data.operation)?;
-            }
-            let log_entry = this.data.get_bytes()?;
-
-            // The committer decides how the payload is prepared: conditional-put stores take the
-            // bytes, rename-based stores need a temporary commit file first.
-            let committer = this.log_store.committer();
-            let commit_or_bytes = match committer.payload_kind() {
-                PayloadKind::Bytes => CommitOrBytes::LogBytes(log_entry),
-                PayloadKind::TmpCommit => {
-                    write_tmp_commit(log_entry, this.log_store.object_store()).await?
-                }
-            };
-
-            Ok(PreparedCommit {
-                commit_or_bytes,
-                committer,
-                log_store: this.log_store,
-                table_data: this.table_data,
-                max_retries: this.max_retries,
-                data: this.data,
-                post_commit: this.post_commit_hook,
-                read_files: this.read_files,
-            })
-        })
-    }
-}
-
-/// Represents an inflight commit
 pub struct PreparedCommit<'a> {
     commit_or_bytes: CommitOrBytes,
-    committer: Arc<dyn Committer>,
+    committer: Arc<FileSystemCommitter>, // [port, T4] `dyn Committer`
     log_store: LogStoreRef,
     data: CommitData,
-    table_data: Option<&'a dyn TableReference>,
+    table_data: Option<&'a EagerSnapshot>, // [port, T4] `dyn TableReference`
     max_retries: usize,
     post_commit: Option<PostCommitHookProperties>,
     read_files: Option<Arc<[Add]>>,
@@ -332,14 +306,20 @@ impl PreparedCommit<'_> {
     }
 }
 
-impl<'a> IntoFuture for PreparedCommit<'a> {
-    type Output = DeltaResult<PostCommit>;
-    type IntoFuture = BoxFuture<'a, Self::Output>;
+impl<'a> PreparedCommit<'a> { // [port, diff-2] the configuration gate
+    pub closed spec fn gate_ok(&self) -> bool {
+        self.max_retries < usize::MAX - 1
+    }
+}
 
-    fn into_future(self) -> Self::IntoFuture {
+impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host glue after `verus!`
+    pub async fn into_future_body(self) -> DeltaResult<PostCommit> // [port, DT2] `fn into_future(self) -> Self::IntoFuture {`
+        requires
+            self.gate_ok(), // [port, diff-2] gate (port-audit.md §5)
+    {
         let this = self;
 
-        Box::pin(async move {
+        { // [port, DT2] `Box::pin(async move {`
             let commit_or_bytes = this.commit_or_bytes;
             let committer = this.committer;
             let log_store = this.log_store;
@@ -352,11 +332,24 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
             // attempt so that temporary commit files and staged commit entries do not leak.
             let mut attempted_version: Version = 0;
 
-            let result: DeltaResult<PostCommit> = async {
+            async fn commit_with_retries<'a>( // [port, DT2] `let result: DeltaResult<PostCommit> = async {`
+                table_data: Option<&'a EagerSnapshot>,
+                committer: &Arc<FileSystemCommitter>,
+                commit_or_bytes: &CommitOrBytes,
+                log_store: LogStoreRef,
+                data: CommitData,
+                post_commit: Option<PostCommitHookProperties>,
+                max_retries: usize,
+                read_files: Option<Arc<[Add]>>,
+                attempted_version: &mut Version,
+            ) -> DeltaResult<PostCommit>
+                requires
+                    max_retries < usize::MAX - 1, // [port, diff-2]
+            {
                 let mut attempt_number: usize = 1;
 
                 // Handle the case where table doesn't exist yet (initial table creation)
-                let read_snapshot: EagerSnapshot = if let Some(table_data) = this.table_data {
+                let read_snapshot: EagerSnapshot = if let Some(table_data) = table_data { // [port, DT2] `this.table_data`
                     table_data.eager_snapshot().clone()
                 } else {
                     debug!("committing initial table version 0");
@@ -396,9 +389,15 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
                     conflicts_checked = 0
                 );
 
-                async {
+                { // [port, DT2] `async {`
                     let total_retries = max_retries + 1;
-                    while attempt_number <= total_retries {
+                    while attempt_number <= total_retries
+                        invariant // [port, diff-2]
+                            1 <= attempt_number,
+                            total_retries == max_retries + 1,
+                            max_retries < usize::MAX - 1,
+                        decreases total_retries + 1 - attempt_number,
+                    {
                         Span::current().record("attempt", attempt_number);
                         let latest_version = log_store
                             .get_latest_version(read_snapshot.version())
@@ -426,10 +425,18 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
                             );
                             let mut steps = latest_version - read_snapshot.version();
                             let mut conflicts_checked = 0;
+                            let ghost initial_steps = steps; // [port, diff-2]
 
                             // Need to check for conflicts with each version between the read_snapshot and
                             // the latest!
-                            while steps != 0 {
+                            while steps != 0
+                                invariant // [port, diff-2]
+                                    steps <= latest_version - snapshot_version(&read_snapshot),
+                                    snapshot_version(&read_snapshot) < latest_version < u64::MAX,
+                                    initial_steps < 0x7fff_ffff,
+                                    conflicts_checked + steps == initial_steps,
+                                decreases steps,
+                            {
                                 conflicts_checked += 1;
                                 let summary = WinningCommitSummary::try_new(
                                     log_store.as_ref(),
@@ -478,7 +485,7 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
                                 .await?;
                         }
                         let version: Version = latest_version + 1;
-                        attempted_version = version;
+                        *attempted_version = version; // [port, DT2] `attempted_version = version;`
                         Span::current().record("target_version", version);
 
                         // Calculate current retry count (attempt 1 = 0 retries, attempt 2 = 1 retry, etc.)
@@ -511,12 +518,14 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
                                 return Ok(PostCommit {
                                     version,
                                     data,
-                                    create_checkpoint: post_commit
-                                        .map(|v| v.create_checkpoint)
-                                        .unwrap_or_default(),
-                                    cleanup_expired_logs: post_commit
-                                        .map(|v| v.cleanup_expired_logs)
-                                        .unwrap_or_default(),
+                                    create_checkpoint: match post_commit { // [port, T3] `.map(..).unwrap_or_default()`
+                                        Some(v) => v.create_checkpoint,
+                                        None => false,
+                                    },
+                                    cleanup_expired_logs: match post_commit { // [port, T3] `.map(..).unwrap_or_default()`
+                                        Some(v) => v.cleanup_expired_logs,
+                                        None => None,
+                                    },
                                     log_store,
                                     table_data: Some(Box::new(read_snapshot)),
                                     metrics: CommitMetrics {
@@ -551,10 +560,19 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
                         "exceeded maximum commit attempts"
                     );
                     Err(TransactionError::MaxCommitAttempts(max_retries as i32).into())
-                }
-                .instrument(commit_span)
-                .await
+                } // [port, DT2] `.instrument(commit_span).await`
             }
+            let result: DeltaResult<PostCommit> = commit_with_retries( // [port, DT2] the block's captures, passed
+                this.table_data,
+                &committer,
+                &commit_or_bytes,
+                log_store,
+                data,
+                post_commit,
+                max_retries,
+                read_files,
+                &mut attempted_version,
+            )
             .await;
 
             match result {
@@ -568,7 +586,7 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
                     Err(err)
                 }
             }
-        })
+        } // [port, DT2] `})`
     }
 }
 
@@ -581,6 +599,31 @@ pub struct PostCommit {
     create_checkpoint: bool,
     cleanup_expired_logs: Option<bool>,
     log_store: LogStoreRef,
-    table_data: Option<Box<dyn TableReference>>,
+    table_data: Option<Box<EagerSnapshot>>, // [port, T4] `dyn TableReference`
     metrics: CommitMetrics,
 }
+
+// [port, DT2] the `IntoFuture` impl of `PreparedCommit` (host glue, not verified): its body is `into_future_body`.
+// Compiled in ordinary builds only: in a verification build, rustc's `Send` check of the boxed future reaches into the
+// async fn before Verus's erasure is set up (an internal Verus error).
+#[cfg(not(verus_keep_ghost))]
+#[verifier::external]
+impl<'a> IntoFuture for PreparedCommit<'a> {
+    type Output = DeltaResult<PostCommit>;
+    type IntoFuture = BoxFuture<'a, Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.into_future_body())
+    }
+}
+
+} // verus! [port, T8]
+
+// [port, T8] `thiserror::Error` for `TransactionError`
+impl std::fmt::Display for TransactionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
+}
+
+impl std::error::Error for TransactionError {}

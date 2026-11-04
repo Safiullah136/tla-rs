@@ -13,7 +13,7 @@ pub enum DeltaTableError {
     InvalidJsonLog { line: String, version: Version },
     InvalidVersion(Version),
     VersionAlreadyExists(Version),
-    SerializeLogJson { json_err: String },
+    SerializeLogJson { json_err: crate::ports::deltars::shims::serde_json::error::Error },
     Transaction { source: TransactionError },
     Generic(String),
 }
