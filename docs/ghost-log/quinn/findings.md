@@ -9,8 +9,8 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3) and `evidence
 | Q1 | P3, credit returned once | release 0.11.19 (latest) | fixed on main by `6c69f9f4` (2026-10-20), not released | known |
 | Q2 | P1, stream limit | 0.11.0–0.11.18 (GHSA-53rm-773f-4q8c) | fixed in 0.11.19 (`73114d82`) and on main (`3eb7465d`) | known |
 | Q3 | P1, stream limit | the pin (#2650, open) | open: STOP_SENDING above the limit is ignored, not rejected | known, open |
-| Q4 | P5, final size; no panic; P3 | the pin and release 0.11.19 | open; no upstream report found (2026-11-04 searches) | new (witnessed, not reported) |
-| Q5 | no panic (connection credit) | the pin and release 0.11.19 | open; no upstream report found (2026-11-04 searches) | new (witnessed, not reported) |
+| Q4 | P5, final size; no panic; P3 | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q4) and verified | new (witnessed, found by verification, not reported) |
+| Q5 | no panic (connection credit) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q5) and verified | new (witnessed, found by verification, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
@@ -92,6 +92,11 @@ quinn's issues and pull requests for final-size reports, "subtract with overflow
 on 2026-11-04. #966 (2021, closed) is a different `received_reset` panic, on final offsets near 2^62; none covers
 this one.
 
+**Through verification.** With the pin's code in `verus!`, Verus rejects `received_reset`'s `final_offset - end` and
+`final_offset - credited` as possible underflows, and nothing else in the receive path apart from Q5
+(`evidence/q2-verus-pin.txt`). The receive part's invariant at the pin can only state `final size <= end` for a FIN.
+With fix F-Q4 (`port-audit.md` §4.10) it states RFC 9000 §4.5 exactly, and the receive path verifies.
+
 ## Q5: the connection-level credit check overflows (pin and 0.11.19)
 
 Found in Q2 while discharging the overflow obligation of `Recv::credit_consumed_by` (`recv.rs`): it checks
@@ -114,4 +119,8 @@ then freed by the application, about 16.8 million for a 1 TiB window. Without ov
 effect: the credit the peer would exceed was already granted. The fix is the same saturating arithmetic the
 counter uses (`received.saturating_add(new_bytes) > max_data`). Searched quinn's issues and pull requests on
 2026-11-04 ("subtract with overflow", `data_recvd`, flow control): none covers it.
+
+**Through verification.** With the pin's code in `verus!`, and with the credit check's precondition being what the
+state's invariant gives (`received <= max_data`), Verus reports `received + new_bytes` as a possible overflow
+(`evidence/q2-verus-pin.txt`). With fix F-Q5 (`new_bytes > max_data - received`, `port-audit.md` §4.10) it verifies.
 

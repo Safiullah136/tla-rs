@@ -195,6 +195,52 @@ inside `verus!`. With all the quinn modules: 85 verified, 0 errors, no trigger n
   specification (`IteratorSpecImpl`). The five `for dir in Dir::iter()` loops and the `find` in `poll` are unchanged.
 - **NT6:** `Side`, `Dir` and `StreamId` derive `Structural`.
 
+### 4.9 Q2, part 7 (2026-11-04): `StreamsState`, the receive path
+
+`connection/streams/state.rs` is inside `verus!`, its receive path verified (with `recv.rs`, the support
+specifications and `varint.rs`: 34 verified, 0 errors, after the two fixes of §4.10; all quinn modules together: 105
+verified, 0 errors, no trigger notes).
+- **Invariant (`StreamsState::wf`, closed):** every stream's receive part, in the map and in the free list, satisfies
+  `Recv::wf` and `window_ok` for the state's `stream_receive_window`, a `VarInt`. A free-list part is `Free`. The
+  connection's received-bytes counter is at most its limit (`data_recvd <= local_max_data`), and so is the last
+  limit announced (`sent_max_data`). Contracts outside the module use closed accessors (`spec_window`,
+  `spec_data_recvd`, `spec_local_max_data`, `spec_recv`, `spec_free_recv`, `spec_next`): some fields are private.
+- **Verified:** `new`, `received`, `received_reset`, `received_max_data`, `validate_receive_id` (its result states the
+  stream-limit check, for P1 later), `add_read_credits` (the limit only grows; the difference to the last
+  announcement cannot underflow), `set_receive_window`, `stream_recv_freed`, `StreamRecv`'s methods, and the
+  predicates `can_send_data_blocked`, `is_local_unopened`, `max_concurrent`, `max_send_data`, `set_send_window`.
+- **Pending (trusted for a stated specification until the stream-count step):** `insert_remote` and `stream_freed`.
+  Their bodies change only the stream slots and counters. The specification states that the receive side's
+  invariant and the credit counters are kept.
+- **Later steps (`#[verifier::external]` for now):** the send path and the frame writers (`write_control_frames`,
+  `write_stream_frames`, `received_ack_of`, `retransmit`, `retransmit_all_for_0rtt`, `received_max_stream_data`,
+  `received_stop_sending`, `reset_acked`, `write_limit`, `poll`, `zero_rtt_rejected`, `set_params`), the stream counts
+  (`ensure_remote_streams`, `set_max_concurrent`, `queue_max_stream_id`, `received_max_streams`, `insert_local`), and
+  the queries `can_send_stream_data`, `can_send_flow_control`, `stream_data_blocked_limit`.
+- **T3:** in `received` and `received_reset`, `get_mut(&id).map(|opt| get_or_insert_recv(opt, w))` becomes the
+  equivalent `match`: Verus does not carry a closure's `&mut` result through `Option::map`.
+- **QT4:** `get_or_insert_recv` (two `Option` combinators and a projection) is trusted for its specification: an
+  existing part is opened and keeps its state, a missing one is fresh, and the slot ends up holding the returned
+  part.
+- **Support:** `ResetStream` (`frame.rs`) inside `verus!` (a transparent external type cannot have crate-private
+  fields of a public struct). `VarInt::MAX` in its own `impl` block inside `verus!`, its definition unchanged and its
+  value stated. Specifications for `VarInt::from(u32)`, `Option::flatten`, `Result::inspect_err`, and the key model
+  of `StreamId`. `HashMap::get_mut` is the crate-wide specification in `ports::raftrs::shims`. `StreamEvent`,
+  `StreamHalf` (NT6) and an opaque `PendingStreamsQueue` (scheduling only) are inside `verus!` in `streams/mod.rs`.
+
+### 4.10 Fixes (Q2, 2026-11-04)
+
+The port's code is the pin's except for these fixes, each closing a finding that the verifier exposed on the pin's
+code. Run with the code unchanged, Verus reports exactly three failures, and nothing else in these modules
+(`evidence/q2-verus-pin.txt`): the credit check in `Recv::credit_consumed_by` (Q5) and the two differences in
+`received_reset` (Q4). With the two fixes the same modules verify. The verbatim measure (§4.1) is of the code
+before fixes.
+
+| Fix | Where | Change | Closes |
+|---|---|---|---|
+| F-Q4 | `recv.rs`, `Recv::ingest` | a FIN whose end lies below the largest offset received is a FINAL_SIZE_ERROR (`if frame.fin && end < self.end`), as `reset` already does for RESET_STREAM | Q4 (both consequences). `Recv::wf` now states RFC 9000 §4.5 exactly: a FIN's final size equals the largest offset, a reset's is at least it. That makes `received_reset`'s `final_offset - end` and `final_offset - credited` safe. |
+| F-Q5 | `recv.rs`, `Recv::credit_consumed_by` | `received + new_bytes > max_data` becomes `new_bytes > max_data - received` | Q5. `received <= max_data` is the state's invariant: every accepted frame passed this check, and the limit only grows. |
+
 ## 5. Into `verus!` (phase 2): the expected changes
 
 Each will be a registered transformation with its own ledger entry:

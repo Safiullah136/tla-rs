@@ -58,6 +58,19 @@ pub struct ExStreamMeta(crate::ports::quinn::frame::StreamMeta);
 #[verifier::external_type_specification]
 pub struct ExStream(crate::ports::quinn::frame::Stream);
 
+/// `VarInt::from(u32)` (varint.rs).
+pub assume_specification[ <VarInt as From<u32>>::from ](x: u32) -> (r: VarInt)
+    ensures vi(r) == x as u64;
+
+/// `StreamId` (a `u64` with derived `Eq` and `Hash`) obeys the hash-table key model, and std's default hasher builds
+/// valid hashers (the shim's `FxHashMap` is std's `HashMap`).
+pub broadcast proof fn axiom_stream_id_key_model()
+    ensures
+        #[trigger] vstd::std_specs::hash::obeys_key_model::<crate::ports::quinn::StreamId>(),
+{
+    admit();
+}
+
 // ---- the transport error (transport_error.rs): its constructors, by RFC 9000 error code (§20.1)
 
 #[verifier::external_type_specification]
@@ -84,6 +97,19 @@ pub assume_specification<T: Into<String>>[ TransportError::FINAL_SIZE_ERROR::<T>
 
 pub assume_specification<T: Into<String>>[ TransportError::FRAME_ENCODING_ERROR::<T> ](reason: T) -> (r: TransportError)
     ensures te_code(r) == 0x7;
+
+// ---- std collections and combinators (T7)
+
+// `HashMap::get_mut` is specified crate-wide in `ports::raftrs::shims` (with `key_of`/`axiom_key_of`).
+
+/// `Option::flatten`.
+pub assume_specification<T>[ Option::<Option<T>>::flatten ](o: Option<Option<T>>) -> (r: Option<T>)
+    ensures r == (match o { Some(x) => x, None => None });
+
+/// `Result::inspect_err`: calls `f` on the error, returns the result unchanged.
+pub assume_specification<T, E, F: FnOnce(&E)>[ Result::<T, E>::inspect_err ](r: Result<T, E>, f: F) -> (ret: Result<T, E>)
+    requires r matches Err(e) ==> f.requires((&e,)),
+    ensures ret == r;
 
 // ---- std integers (T7)
 

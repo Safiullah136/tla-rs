@@ -381,7 +381,11 @@ impl<'a> SendStream<'a> {
     }
 }
 
+verus! {
+
 /// A queue of streams with pending outgoing data, sorted by priority
+// [port, Q2] opaque to Verus: the scheduling order is not a safety property
+#[verifier::external_body]
 struct PendingStreamsQueue {
     streams: BinaryHeap<PendingStream>,
     /// The next stream to write out. This is `Some` when `TransportConfig::send_fairness(false)` and writing a stream is
@@ -391,6 +395,10 @@ struct PendingStreamsQueue {
     /// Underflowing is not a practical concern, as it is initialized to u64::MAX and only decremented by 1 in `push_pending`
     recency: u64,
 }
+
+assume_specification[ PendingStreamsQueue::new ]() -> PendingStreamsQueue;
+
+} // verus!
 
 impl PendingStreamsQueue {
     fn new() -> Self {
@@ -468,6 +476,8 @@ struct PendingStream {
     id: StreamId,
 }
 
+verus! {
+
 /// Application events about streams
 #[derive(Debug, PartialEq, Eq)]
 pub enum StreamEvent {
@@ -509,6 +519,8 @@ pub enum StreamEvent {
     },
 }
 
+} // verus!
+
 verus! {
 
 /// Indicates whether a frame needs to be transmitted
@@ -540,8 +552,12 @@ impl From<ClosedStream> for io::Error {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+verus! {
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Structural)] // [port, NT6] `Structural`
 enum StreamHalf {
     Send,
     Recv,
 }
+
+} // verus!

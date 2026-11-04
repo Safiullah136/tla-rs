@@ -29,17 +29,18 @@ pub(super) struct Recv {
 
 impl Recv {
     /// [port, Q2] The receive part's invariant: the largest offset received is below 2^62 and within the stream-level
-    /// credit announced; the assembler holds nothing past it; a final size from a FIN is at most that offset, and one
-    /// from a reset is a `VarInt` within the credit. (RFC 9000 §4.5 makes a FIN's final size equal to the largest
-    /// offset; the code at the pin keeps only `<=`, see finding Q4.)
+    /// credit announced; the assembler holds nothing past it; a final size from a FIN equals that offset, and one from
+    /// a reset is a `VarInt` within the credit and at least that offset (RFC 9000 §4.5; with fix Q4 -- the code at the
+    /// pin keeps only `<=` for a FIN and nothing for a reset).
     pub(super) open spec fn wf(&self) -> bool {
         &&& self.end < varint_bound()
         &&& asm_end(&self.assembler) <= self.end
         &&& self.end <= self.sent_max_stream_data
         &&& match self.state {
-            RecvState::Recv { size: Some(s) } => s <= self.end,
+            RecvState::Recv { size: Some(s) } => s == self.end,
             RecvState::Recv { size: None } => true,
-            RecvState::ResetRecvd { size, .. } => size < varint_bound() && size <= self.sent_max_stream_data,
+            RecvState::ResetRecvd { size, .. } => size < varint_bound() && size <= self.sent_max_stream_data
+                && self.end <= size,
         }
     }
 
@@ -108,7 +109,7 @@ impl Recv {
         requires
             old(self).wf(),
             frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
-            received <= u64::MAX - varint_bound(),
+            received <= max_data,
         ensures
             self.wf(),
             self.stopped == old(self).stopped,
@@ -139,6 +140,11 @@ impl Recv {
                 debug!(end, final_offset, "final size error");
                 return Err(TransportError::FINAL_SIZE_ERROR(""));
             }
+        }
+        // [fix Q4] a FIN below data already received would set a final size smaller than the stream's largest
+        // offset (RFC 9000 §4.5: FINAL_SIZE_ERROR), as `reset` already rejects for RESET_STREAM
+        if frame.fin && end < self.end {
+            return Err(TransportError::FINAL_SIZE_ERROR("lower than high water mark"));
         }
 
         let new_bytes = self.credit_consumed_by(end, received, max_data)?;
@@ -290,7 +296,7 @@ impl Recv {
         received: u64,
         max_data: u64,
     ) -> (r: Result<bool, TransportError>)
-        requires old(self).wf(), received <= u64::MAX - varint_bound(),
+        requires old(self).wf(), received <= max_data,
         ensures
             self.wf(),
             self.end == old(self).end, self.stopped == old(self).stopped,
@@ -352,7 +358,7 @@ impl Recv {
         received: u64,
         max_data: u64,
     ) -> (r: Result<u64, TransportError>)
-        requires offset < varint_bound(), received <= u64::MAX - varint_bound(),
+        requires offset < varint_bound(), received <= max_data,
         ensures
             r matches Ok(n) ==> n == self.new_bytes(offset) && offset <= self.sent_max_stream_data
                 && received + n <= max_data,
@@ -361,7 +367,9 @@ impl Recv {
     {
         let prev_end = self.end;
         let new_bytes = offset.saturating_sub(prev_end);
-        if offset > self.sent_max_stream_data || received + new_bytes > max_data {
+        // [fix Q5] `received + new_bytes > max_data` overflows once the connection's counter nears `u64::MAX`
+        // (`received <= max_data` always holds: every accepted frame passed this check)
+        if offset > self.sent_max_stream_data || new_bytes > max_data - received {
             debug!(
                 received,
                 new_bytes,

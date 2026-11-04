@@ -19,6 +19,17 @@ use crate::ports::quinn::{
     frame::{self, FrameStruct, StreamMetaVec},
     transport_parameters::TransportParameters,
 };
+use super::recv::RecvState;
+use crate::ports::quinn::support_specs::{axiom_stream_id_key_model, axiom_varint_bound, te_code, varint_bound, vi};
+use crate::ports::raftrs::shims::axiom_key_of;
+use crate::ports::quinn::connection::assembler::axiom_asm_read_le_end;
+
+use vstd::prelude::*;
+
+verus! {
+
+broadcast use axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, axiom_asm_read_le_end,
+    vstd::std_specs::hash::group_hash_axioms;
 
 /// Wrapper around `Recv` that facilitates reusing `Recv` instances
 #[derive(Debug)]
@@ -30,8 +41,18 @@ pub(super) enum StreamRecv {
 }
 
 impl StreamRecv {
+    /// [port, Q2] The `Recv` inside, whichever the variant.
+    pub(super) open spec fn inner(&self) -> Recv {
+        match *self {
+            StreamRecv::Free(r) => *r,
+            StreamRecv::Open(r) => *r,
+        }
+    }
+
     /// Returns a reference to the inner `Recv` if the stream is open
-    pub(super) fn as_open_recv(&self) -> Option<&Recv> {
+    pub(super) fn as_open_recv(&self) -> (r: Option<&Recv>)
+        ensures (r is Some) == (*self is Open), r matches Some(x) ==> *x == self.inner(),
+    {
         match self {
             Self::Open(r) => Some(r),
             _ => None,
@@ -39,7 +60,13 @@ impl StreamRecv {
     }
 
     // Returns a mutable reference to the inner `Recv` if the stream is open
-    pub(super) fn as_open_recv_mut(&mut self) -> Option<&mut Recv> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub(super) fn as_open_recv_mut(&mut self) -> (r: Option<&mut Recv>)
+        ensures
+            (r is Some) == (*old(self) is Open),
+            r matches Some(x) ==> *x == old(self).inner() && *final(self) is Open && final(self).inner() == *final(x),
+            r is None ==> *final(self) == *old(self),
+    {
         match self {
             Self::Open(r) => Some(r),
             _ => None,
@@ -47,14 +74,19 @@ impl StreamRecv {
     }
 
     // Returns the inner `Recv`
-    pub(super) fn into_inner(self) -> Box<Recv> {
+    pub(super) fn into_inner(self) -> (r: Box<Recv>)
+        ensures *r == self.inner(),
+    {
         match self {
             Self::Free(r) | Self::Open(r) => r,
         }
     }
 
     // Reinitialize the stream so the inner `Recv` can be reused
-    pub(super) fn free(self, initial_max_data: u64) -> Self {
+    pub(super) fn free(self, initial_max_data: u64) -> (r: Self)
+        requires self is Open,
+        ensures r is Free, r.inner().fresh(initial_max_data), r.inner().wf(),
+    {
         match self {
             Self::Free(_) => unreachable!("Self::Free on reinit()"),
             Self::Open(mut recv) => {
@@ -145,7 +177,32 @@ pub struct StreamsState {
     pub(super) data_blocked_limit: Option<u64>,
 }
 
+/// [port, Q2] A stream's receive part is consistent and its announced credit fits window `w`.
+pub(super) open spec fn slot_ok(sr: StreamRecv, w: u64) -> bool {
+    sr.inner().wf() && sr.inner().window_ok(w)
+}
+
 impl StreamsState {
+    /// [port, Q2] The state's invariant, receive side: every stream's receive part is consistent; the window is a
+    /// `VarInt`; the connection has consumed no more credit than its limit, and announced no more than its limit.
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.stream_receive_window < varint_bound()
+        &&& forall|id: StreamId| #[trigger] self.recv@.contains_key(id) && self.recv@[id] is Some
+            ==> slot_ok(self.recv@[id]->0, self.stream_receive_window)
+        &&& forall|i: int| 0 <= i < self.free_recv@.len()
+            ==> (#[trigger] self.free_recv@[i]) is Free && slot_ok(self.free_recv@[i], self.stream_receive_window)
+        &&& self.data_recvd <= self.local_max_data
+        &&& vi(self.sent_max_data) <= self.local_max_data
+    }
+
+    /// [port, Q2] Accessors for contracts outside this module (some fields are private to it).
+    pub closed spec fn spec_window(&self) -> u64 { self.stream_receive_window }
+    pub closed spec fn spec_data_recvd(&self) -> u64 { self.data_recvd }
+    pub closed spec fn spec_local_max_data(&self) -> u64 { self.local_max_data }
+    pub(super) closed spec fn spec_recv(&self) -> Map<StreamId, Option<StreamRecv>> { self.recv@ }
+    pub(super) closed spec fn spec_free_recv(&self) -> Seq<StreamRecv> { self.free_recv@ }
+    pub closed spec fn spec_next(&self, d: Dir) -> u64 { self.next[d as int] }
+
     #[allow(unreachable_pub)] // fuzzing only
     pub fn new(
         side: Side,
@@ -154,7 +211,9 @@ impl StreamsState {
         send_window: u64,
         receive_window: VarInt,
         stream_receive_window: VarInt,
-    ) -> Self {
+    ) -> (r: Self)
+        ensures r.wf(),
+    {
         Self {
             side,
             send: FxHashMap::default(),
@@ -192,6 +251,7 @@ impl StreamsState {
         }
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn set_params(&mut self, params: &TransportParameters) {
         self.initial_max_stream_data_uni = params.initial_max_stream_data_uni;
         self.initial_max_stream_data_bidi_local = params.initial_max_stream_data_bidi_local;
@@ -211,6 +271,7 @@ impl StreamsState {
 
     /// Ensure we have space for at least a full flow control window of remotely-initiated streams
     /// to be open, and notify the peer if the window has moved
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     fn ensure_remote_streams(&mut self, dir: Dir) {
         let new_count = self.max_concurrent_remote_count[dir as usize]
             .saturating_sub(self.allocated_remote_count[dir as usize]);
@@ -218,6 +279,7 @@ impl StreamsState {
         self.max_remote[dir as usize] += new_count;
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn zero_rtt_rejected(&mut self) {
         // Revert to initial state for outgoing streams
         for dir in Dir::iter() {
@@ -254,7 +316,13 @@ impl StreamsState {
         &mut self,
         frame: frame::Stream,
         payload_len: usize,
-    ) -> Result<ShouldTransmit, TransportError> {
+    ) -> (r: Result<ShouldTransmit, TransportError>)
+        requires
+            old(self).wf(),
+            // host contract (the frame decoder): an offset is a `VarInt`, a payload fits a datagram
+            frame.offset < varint_bound(), frame.data@.len() < varint_bound(),
+        ensures self.wf(),
+    {
         let id = frame.id;
         self.validate_receive_id(id).inspect_err(|_| {
             debug!("received illegal STREAM frame");
@@ -262,10 +330,12 @@ impl StreamsState {
 
         self.insert_remote(id);
 
-        let Some(rs) = self
-            .recv
-            .get_mut(&id)
-            .map(|opt| get_or_insert_recv(opt, self.stream_receive_window))
+        // [port, T3] `.map(|opt| get_or_insert_recv(opt, w))` -> the equivalent `match` (Verus does not carry a
+        // closure's `&mut` result through `Option::map`)
+        let Some(rs) = (match self.recv.get_mut(&id) {
+            Some(opt) => Some(get_or_insert_recv(opt, self.stream_receive_window)),
+            None => None,
+        })
         else {
             trace!("dropping frame for closed stream");
             return Ok(ShouldTransmit(false));
@@ -302,7 +372,10 @@ impl StreamsState {
     pub fn received_reset(
         &mut self,
         frame: frame::ResetStream,
-    ) -> Result<ShouldTransmit, TransportError> {
+    ) -> (r: Result<ShouldTransmit, TransportError>)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let frame::ResetStream {
             id,
             error_code,
@@ -314,10 +387,11 @@ impl StreamsState {
 
         self.insert_remote(id);
 
-        let Some(rs) = self
-            .recv
-            .get_mut(&id)
-            .map(|opt| get_or_insert_recv(opt, self.stream_receive_window))
+        // [port, T3] `.map(..)` -> `match`, as in `received`
+        let Some(rs) = (match self.recv.get_mut(&id) {
+            Some(opt) => Some(get_or_insert_recv(opt, self.stream_receive_window)),
+            None => None,
+        })
         else {
             trace!("received RESET_STREAM on closed stream");
             return Ok(ShouldTransmit(false));
@@ -360,6 +434,7 @@ impl StreamsState {
 
     /// Process incoming `STOP_SENDING` frame
     #[allow(unreachable_pub)] // fuzzing only
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub fn received_stop_sending(&mut self, id: StreamId, error_code: VarInt) {
         self.insert_remote(id);
 
@@ -375,6 +450,7 @@ impl StreamsState {
         }
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn reset_acked(&mut self, id: StreamId) {
         match self.send.entry(id) {
             hash_map::Entry::Vacant(_) => {}
@@ -388,6 +464,7 @@ impl StreamsState {
     }
 
     /// Whether any stream data is queued, regardless of control frames
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn can_send_stream_data(&self) -> bool {
         // Reset streams may linger in the pending stream list, but will never produce stream frames
         self.pending.iter().any(|stream| {
@@ -399,6 +476,7 @@ impl StreamsState {
     }
 
     /// Whether MAX_STREAM_DATA frames could be sent for stream `id`
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn can_send_flow_control(&self, id: StreamId) -> bool {
         self.recv
             .get(&id)
@@ -416,6 +494,7 @@ impl StreamsState {
     ///
     /// `None` if the stream is no longer writable, was stopped by the peer, or the peer has raised
     /// the limit since the frame was queued.
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn stream_data_blocked_limit(&self, id: StreamId) -> Option<u64> {
         let stream = self.send.get(&id)?.as_ref()?;
         stream.data_blocked_limit.filter(|&limit| {
@@ -423,6 +502,7 @@ impl StreamsState {
         })
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(in crate::ports::quinn::connection) fn write_control_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -605,6 +685,7 @@ impl StreamsState {
         }
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn write_stream_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -681,6 +762,7 @@ impl StreamsState {
         stream_frames
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn received_ack_of(&mut self, frame: frame::StreamMeta) {
         let mut entry = match self.send.entry(frame.id) {
             hash_map::Entry::Vacant(_) => return,
@@ -713,6 +795,7 @@ impl StreamsState {
         self.events.push_back(StreamEvent::Finished { id });
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn retransmit(&mut self, frame: frame::StreamMeta) {
         let Some(stream) = self.send.get_mut(&frame.id).and_then(|s| s.as_mut()) else {
             // Loss of data on a closed stream is a noop
@@ -728,6 +811,7 @@ impl StreamsState {
         stream.pending.retransmit(frame.offsets);
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn retransmit_all_for_0rtt(&mut self) {
         for dir in Dir::iter() {
             for index in 0..self.next[dir as usize] {
@@ -748,6 +832,7 @@ impl StreamsState {
         }
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn received_max_streams(
         &mut self,
         dir: Dir,
@@ -770,10 +855,14 @@ impl StreamsState {
     }
 
     /// Handle increase to connection-level flow control limit
-    pub(crate) fn received_max_data(&mut self, n: VarInt) {
+    pub(crate) fn received_max_data(&mut self, n: VarInt)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.max_data = self.max_data.max(n.into());
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn received_max_stream_data(
         &mut self,
         id: StreamId,
@@ -820,6 +909,7 @@ impl StreamsState {
     }
 
     /// Returns the maximum amount of data this is allowed to be written on the connection
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn write_limit(&self) -> u64 {
         (self.max_data - self.data_sent)
             // `send_window` can be set after construction to something *less* than `buffered_data`
@@ -827,6 +917,7 @@ impl StreamsState {
     }
 
     /// Yield stream events
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn poll(&mut self) -> Option<StreamEvent> {
         if let Some(dir) = Dir::iter().find(|&i| mem::replace(&mut self.opened[i as usize], false))
         {
@@ -856,6 +947,7 @@ impl StreamsState {
     /// Queues MAX_STREAM_ID frames in `pending` if needed
     ///
     /// Returns whether any frames were queued.
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn queue_max_stream_id(&mut self, pending: &mut Retransmits) -> bool {
         let mut queued = false;
         for dir in Dir::iter() {
@@ -871,7 +963,13 @@ impl StreamsState {
     }
 
     /// Check for errors entailed by the peer's use of `id` as a send stream
-    fn validate_receive_id(&mut self, id: StreamId) -> Result<(), TransportError> {
+    fn validate_receive_id(&mut self, id: StreamId) -> (r: Result<(), TransportError>)
+        ensures
+            *self == *old(self),
+            r is Ok ==> (id.spec_initiator() != self.side ==> id.spec_index() < self.max_remote[id.spec_dir() as int]),
+            r is Ok ==> (id.spec_initiator() == self.side ==> id.spec_dir() == Dir::Bi
+                && id.spec_index() < self.next[Dir::Bi as int]),
+    {
         if self.side == id.initiator() {
             match id.dir() {
                 Dir::Uni => {
@@ -896,10 +994,13 @@ impl StreamsState {
     }
 
     /// Whether a locally initiated stream has never been open
-    pub(crate) fn is_local_unopened(&self, id: StreamId) -> bool {
+    pub(crate) fn is_local_unopened(&self, id: StreamId) -> (r: bool)
+        ensures r == (id.spec_index() >= self.spec_next(id.spec_dir())),
+    {
         id.index() >= self.next[id.dir() as usize]
     }
 
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(crate) fn set_max_concurrent(&mut self, dir: Dir, count: VarInt) {
         self.flow_control_adjusted = true;
         self.max_concurrent_remote_count[dir as usize] = count.into();
@@ -910,13 +1011,19 @@ impl StreamsState {
         self.allocated_remote_count[dir as usize]
     }
 
-    pub(crate) fn set_send_window(&mut self, send_window: u64) {
+    pub(crate) fn set_send_window(&mut self, send_window: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.send_window = send_window;
     }
 
     /// Set the receive_window and returns whether the receive_window has been
     /// expanded or shrunk: true if expanded, false if shrunk.
-    pub(crate) fn set_receive_window(&mut self, receive_window: VarInt) -> bool {
+    pub(crate) fn set_receive_window(&mut self, receive_window: VarInt) -> (r: bool)
+        requires old(self).wf(),
+        ensures self.wf(), self.spec_local_max_data() >= old(self).spec_local_max_data(),
+    {
         let receive_window = receive_window.into();
         let mut expanded = false;
         if receive_window > self.receive_window {
@@ -933,6 +1040,7 @@ impl StreamsState {
     }
 
     /// Allocate state for a locally-initiated stream
+    #[verifier::external] // [port, Q2] verified in a later Q2 step
     pub(super) fn insert_local(&mut self, id: StreamId) {
         debug_assert_eq!(id.initiator(), self.side);
         assert!(self.send.insert(id, None).is_none());
@@ -945,7 +1053,15 @@ impl StreamsState {
     /// Allocate state for remotely-initiated streams up to and including `id`
     ///
     /// A frame for index N implicitly opens `0..N`, so the skipped indices need slots too.
-    fn insert_remote(&mut self, id: StreamId) {
+    // [port, Q2, pending] trusted for this specification until the stream-count step (its body inserts slots holding
+    // `None` or a `Free` part from `free_recv`, which keeps the receive side's invariant)
+    #[verifier::external_body]
+    fn insert_remote(&mut self, id: StreamId)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.data_recvd == old(self).data_recvd, self.local_max_data == old(self).local_max_data,
+            self.stream_receive_window == old(self).stream_receive_window,
+    {
         let dir_idx = id.dir() as usize;
 
         if id.initiator() == self.side
@@ -977,7 +1093,13 @@ impl StreamsState {
     /// queued, the [`Recv::record_sent_max_stream_data`] function should be called to
     /// suppress sending further updates until the window increases significantly
     /// again.
-    pub(super) fn add_read_credits(&mut self, credits: u64) -> ShouldTransmit {
+    pub(super) fn add_read_credits(&mut self, credits: u64) -> (r: ShouldTransmit)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.spec_local_max_data() >= old(self).spec_local_max_data(),
+            self.spec_data_recvd() == old(self).spec_data_recvd(), self.spec_recv() == old(self).spec_recv(),
+            self.spec_free_recv() == old(self).spec_free_recv(), self.spec_window() == old(self).spec_window(),
+    {
         if credits > self.receive_window_shrink_debt {
             let net_credits = credits - self.receive_window_shrink_debt;
             self.local_max_data = self.local_max_data.saturating_add(net_credits);
@@ -1000,7 +1122,16 @@ impl StreamsState {
     }
 
     /// Update counters for removal of a stream
-    pub(super) fn stream_freed(&mut self, id: StreamId, half: StreamHalf) {
+    // [port, Q2, pending] trusted for this specification until the stream-count step (its body changes only the
+    // stream counters)
+    #[verifier::external_body]
+    pub(super) fn stream_freed(&mut self, id: StreamId, half: StreamHalf)
+        requires old(self).wf(),
+        ensures
+            self.wf(), self.spec_data_recvd() == old(self).spec_data_recvd(),
+            self.spec_local_max_data() == old(self).spec_local_max_data(), self.spec_recv() == old(self).spec_recv(),
+            self.spec_free_recv() == old(self).spec_free_recv(), self.spec_window() == old(self).spec_window(),
+    {
         if id.initiator() != self.side {
             let fully_free = id.dir() == Dir::Uni
                 || match half {
@@ -1017,12 +1148,20 @@ impl StreamsState {
         }
     }
 
-    pub(super) fn stream_recv_freed(&mut self, id: StreamId, recv: StreamRecv) {
+    pub(super) fn stream_recv_freed(&mut self, id: StreamId, recv: StreamRecv)
+        requires old(self).wf(), recv is Open, slot_ok(recv, old(self).spec_window()),
+        ensures
+            self.wf(), self.spec_data_recvd() == old(self).spec_data_recvd(),
+            self.spec_local_max_data() == old(self).spec_local_max_data(), self.spec_recv() == old(self).spec_recv(),
+            self.spec_window() == old(self).spec_window(),
+    {
         self.free_recv.push(recv.free(self.stream_receive_window));
         self.stream_freed(id, StreamHalf::Recv);
     }
 
-    pub(super) fn max_send_data(&self, id: StreamId) -> VarInt {
+    pub(super) fn max_send_data(&self, id: StreamId) -> (r: VarInt)
+        ensures true,
+    {
         let remote = self.side != id.initiator();
         match id.dir() {
             Dir::Uni => self.initial_max_stream_data_uni,
@@ -1034,8 +1173,18 @@ impl StreamsState {
     }
 }
 
+// [port, Q2, QT4] two std `Option` combinators (`take().map(..)`, `get_or_insert_with(..)`) and a variant
+// projection, kept verbatim and trusted for this specification: an existing part is opened (a `Free` one becomes
+// `Open`, keeping its state), a missing one is created fresh, and the slot ends up holding the returned part, open.
 #[inline]
-pub(super) fn get_or_insert_recv(opt: &mut Option<StreamRecv>, initial_max_data: u64) -> &mut Recv {
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub(super) fn get_or_insert_recv(opt: &mut Option<StreamRecv>, initial_max_data: u64) -> (r: &mut Recv)
+    ensures
+        *old(opt) matches Some(sr) ==> *r == sr.inner(),
+        *old(opt) is None ==> r.fresh(initial_max_data) && r.wf(),
+        *final(opt) matches Some(sr) && sr is Open && sr.inner() == *final(r),
+{
     *opt = opt.take().map(|s| match s {
         StreamRecv::Free(recv) => StreamRecv::Open(recv),
         s => s,
@@ -1045,3 +1194,4 @@ pub(super) fn get_or_insert_recv(opt: &mut Option<StreamRecv>, initial_max_data:
         .unwrap()
 }
 
+} // verus!

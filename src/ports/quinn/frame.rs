@@ -189,6 +189,10 @@ impl StreamMeta {
 pub(crate) type StreamMetaVec = TinyVec<[StreamMeta; 1]>;
 
 // ---- frame.rs lines 838-876
+vstd::prelude::verus! {
+
+// [port, Q2] inside `verus!` (the core destructures it; a transparent external type cannot have crate-private
+// fields of a public struct)
 #[allow(unreachable_pub)] // fuzzing only
 #[cfg_attr(feature = "arbitrary", derive(Arbitrary))]
 #[derive(Debug, Copy, Clone)]
@@ -197,6 +201,8 @@ pub struct ResetStream {
     pub(crate) error_code: VarInt,
     pub(crate) final_offset: VarInt,
 }
+
+} // verus!
 
 impl FrameStruct for ResetStream {
     const SIZE_BOUND: usize = 1 + 8 + 8 + 8;

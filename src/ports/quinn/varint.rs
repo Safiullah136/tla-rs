@@ -16,9 +16,23 @@ use arbitrary::Arbitrary;
 #[derive(Default, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct VarInt(pub(crate) u64);
 
+use vstd::prelude::*;
+
+verus! {
+
+// [port, Q2] `MAX` in its own `impl` block inside `verus!`, its definition unchanged and its value stated
+// (`VarInt` is opaque to Verus).
 impl VarInt {
     /// The largest representable value
-    pub const MAX: Self = Self((1 << 62) - 1);
+    #[verifier::external_body]
+    pub exec const MAX: Self ensures crate::ports::quinn::support_specs::vi(Self::MAX) == 0x3fff_ffff_ffff_ffffu64 {
+        Self((1 << 62) - 1)
+    }
+}
+
+} // verus!
+
+impl VarInt {
     /// The largest encoded value length
     pub const MAX_SIZE: usize = 8;
 
