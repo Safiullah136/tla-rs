@@ -52,13 +52,14 @@ has three layers:
 |---|---|
 | D1 | The put of the retry: after `AlreadyExists` with an unknown `landed`, "t is in no entry" is not provable. W4: the report `CommitConflict` needs "t in no entry" as well |
 | D2 | A landing put of a creator: `no_conflict` over entries 0..v, but the loop checked none of them |
-| D3 | The checker's soundness: `Ok` must imply `!conflict(log, abs(t), abs(w))`, but the code skips Removes with `dataChange = false`, which the spec rule counts |
+| D3 | The checker's soundness: `Ok` must imply `!conflict(log, abs(t), abs(w))`, but the remove-vs-remove check skips Removes with `dataChange = false`, which the spec rule counts |
 
 The fixes of DL4 are what make these obligations provable:
 - **D1:** read entry v back on `AlreadyExists`; if it is this transaction's, report `Committed(v)`. This needs the
   payload to identify the transaction (`commitInfo.txnId`).
 - **D2:** check entries 0..latest after losing version 0.
-- **D3:** count every Remove, as Spark does.
+- **D3:** count every Remove in the remove-vs-remove check, as Spark and upstream's PR #4943 do. The read-vs-remove
+  check keeps the filter, and so does the spec's rule (decision B, `fixes.md`).
 
 ## 4. Status
 
@@ -73,12 +74,13 @@ in the full crate. The pieces:
   - DataFusion's predicate extension (`expr_matches`, with the contract that an empty `predicate_matches` means no
     file matches);
   - the winning commit's views (`removes_of`, `adds_of`, `metadatas_of`, `protocols_of`, `app_ids_of`).
-- **`lemma_checker_sound`.** From `facts(c, true)`, where every Remove counts as in Spark's checker, and the
+- **`lemma_checker_sound`.** From `facts(c, true)`, where the remove-vs-remove check counts every Remove, and the
   abstraction (`commit_rel`, `txn_rel`: file ids by path, app ids, protocols, with the predicate and the supported
   protocols constrained on the winning commit's files and protocols), it derives `!model::conflict(log, t, w)`.
 - **`lemma_d3`.** The pin's facts `facts(c, false)` hold for a winning commit whose only action is a Remove with
-  `dataChange = false` of a file the transaction read, while `model::conflict` holds. D3 is thus a theorem about the
-  verified code's own postcondition, not only a test.
+  `dataChange = false` of a file the transaction also removes, while `model::conflict` holds. D3 is thus a theorem
+  about the verified code's own postcondition, not only a test. (Before decision B the lemma used a file the
+  transaction read; that rule now counts only Removes with `dataChange`.)
 
 Trusted additions of the step:
 - `file_id` and `app_int` injective (axioms, the codec contract);
@@ -110,9 +112,15 @@ Two design points:
 rejects one obligation: the loop invariant `absent(sv.h@, sv.me@)` at the end of the body. After `AlreadyExists` the loop
 cannot show the transaction is not already in the history, and the next iteration's put would need it.
 
-**D3's fix landed, 2026-11-04**: every Remove counts in both removal checks, and `check_conflicts` ensures
-`facts(check_in, true)`; 131 verified. Negative control `d3`: putting the filter back makes Verus reject the two checks'
-invariants. `fixes.md` records the three fixes and the open decision on the delete/read half.
+**D3's fix landed, 2026-11-04**: every Remove counts in the remove-vs-remove check, and `check_conflicts` ensures
+`facts(check_in, true)`; 131 verified, 0 errors, no auto-chosen triggers. The read-vs-remove check is the pin's code
+(user decision B, `fixes.md`): the spec's rule counts only Removes with `dataChange`, `facts` does the same in that
+clause, and `commit_rel` carries the `dataChange` flags. Negative control `d3`: putting the filter back into the
+remove-vs-remove check makes Verus reject that loop's invariant (`conflict_checker.rs:895`).
+In the full crate, the changed modules (`--verify-module` for the checker, the store view, the loop, the committer
+and the spec) give 96 verified, 0 errors. Step 3a had been checked stand-alone only; the full crate's default
+mut-ref style also needs `deprecated_postcondition_mut_ref_style(false)` on the committer's `commit` and on
+`commit_with_retries`, added with this change.
 
 **Step 3b, the design (next).** The landing obligation: when the put at v lands (`Committed`, or D1's own-entry case),
 every version k in (r0, v) passed the checks, where r0 is the read version. The loop checks in segments, each against
@@ -128,8 +136,9 @@ the snapshot it last updated to, so these are carried across iterations as ghost
 - **Isolation level and metadata.** Unchanged, since a passing check excludes Metadata actions.
 
 New host views: `decode(bytes)` (with `get_actions`), and the snapshot's files, protocol and table properties as
-functions of the history's prefix (the replay contract). D3's fix, counting every Remove in both removal checks, makes
-the checks' facts `facts(c, true)`. After 3b, step 3c is the composition lemma (LogRefines) and the D2/D3 negative
+functions of the history's prefix (the replay contract). The checks' facts are `facts(c, true)` (D3's fix). Read
+coverage needs care with decision B: a checked version may remove a read file without data change. The read set is
+then covered up to content, which is P3's level, not the file-level coverage above. After 3b, step 3c is the composition lemma (LogRefines) and the D2/D3 negative
 controls.
 
 ## 5. Steps

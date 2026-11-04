@@ -45,12 +45,16 @@ refines the model, because its extra conflicts map to `fail`. Missing a conflict
 | protocol | `checkProtocolCompatibility` | `check_protocol_compatibility` | `w.proto` set and (t also sets one, or t does not support it) |
 | metadata | `checkNoMetadataUpdates` | `check_no_metadata_updates` | `w.meta` set |
 | added files | `checkForAddedFilesThatShouldHaveBeenReadByCurrentTxn`: every Add of w, split by `isBlindAppend`; none for snapshot isolation | same, `:515-582` | `added_to_check(t, w)` meets t's predicate (or t read the whole table) |
-| removed vs read | `checkForDeletedFilesAgainstCurrentTxnReadFiles`: **every** Remove | only `dataChange = true` removes (`:597-606`, #3982) | every Remove of w meets `reads(t)`, or t read the whole table |
-| removed vs removed | `checkForDeletedFilesAgainstCurrentTxnDeletedFiles`: **every** Remove | only `dataChange = true` (`:638-640`, #4568) | every Remove of w meets t's removes |
+| removed vs read | `checkForDeletedFilesAgainstCurrentTxnReadFiles`: **every** Remove | only `dataChange = true` removes (`:597-606`, #3982) | every Remove of w **with `dataChange`** meets `reads(t)`, or t read the whole table (delta-rs's rule, decision B) |
+| removed vs removed | `checkForDeletedFilesAgainstCurrentTxnDeletedFiles`: **every** Remove | only `dataChange = true` (`:638-640`, #4568) | every Remove of w meets t's removes (Spark's rule) |
 | app ids | `checkForUpdatedApplicationTransactionIdsThatCurrentTxnDependsOn` | same | `w.app` meets `t.app` |
 
-The two removal rows differ: delta-rs's filters are D3 (`findings.md`). The model follows Spark, so the port will
-refine it only after the fix. Domain metadata conflicts (`checkIfDomainMetadataConflict`) are left out, because
+The two removal rows differ from Spark. The model takes each from a different side (user decision B, 2026-11-04,
+`fixes.md`):
+- **Removed vs removed: Spark's rule.** delta-rs's filter there is D3 (`findings.md`), so the port refines the model
+  only after the fix.
+- **Removed vs read: delta-rs's rule.** A Remove without data change belongs to a commit that moves rows to new files
+  without changing them. P3 is therefore stated over row content (§4), where such a commit changes nothing. Domain metadata conflicts (`checkIfDomainMetadataConflict`) are left out, because
 delta-rs refuses tables with that writer feature (`protocol.rs`).
 
 **Abstractions.**
@@ -62,7 +66,7 @@ delta-rs refuses tables with that writer feature (`protocol.rs`).
 | Metadata, Protocol actions | opaque `int`s; `supports` is the writer's set | Version and feature comparison collapses to "supported" |
 | Isolation level and Spark's downgrade | the effective `iso` of the transaction | Downgrade (`can_downgrade_to_snapshot_isolation`) is code-level, checked in the coupling. In delta-rs it never fires (`port-audit.md` §7), and the default level is Serializable |
 | `commitInfo.isBlindAppend` | `is_blind(t)` | Spark's definition: read nothing, only data-change adds |
-| Data files' content | not modelled | The properties are about the file sets of versions; rows follow from live files |
+| Data files' content | abstract, for P3 only (DL3) | P1, P2, P4, P5 are about the file sets of versions. P3 is about rows: a commit whose actions all lack `dataChange` preserves the content, and a predicate's extension contains every file holding a row it selects (§4) |
 
 **Why serializability is not a guard.** The commit guard is the rule set above, and serializability (P3) is a
 theorem about the model. A model whose commit guard said "the result is serializable" would contain the
@@ -74,7 +78,7 @@ property to be proved (the transition-relation audit rule).
 |---|---|
 | D1 (ambiguous PUT) | The retry's commit needs `phase[t] = Prepared`. The ghost history knows that the first PUT landed, because the store contract says only "`AlreadyExists` ⇒ an entry exists at v", so `t` is `Committed`. W4's conflict report needs `phase = Failed`. |
 | D2 (version-0 race) | The creator's commit needs `no_conflict` over versions 0..len. Version 0 carries Metadata (`lemma_version0_has_meta`), so the guard is false (`lemma_creator_conflicts`). |
-| D3 (`dataChange = false` removes) | The overwrite's commit needs `no_conflict`. OPTIMIZE's Remove of a file the overwrite read violates the removed-vs-read rule. P5b fails as well. |
+| D3 (`dataChange = false` removes) | The overwrite's commit needs `no_conflict`. OPTIMIZE's Remove of a file the overwrite also removes violates the removed-vs-removed rule. P5b fails as well. |
 
 ## 4. Properties
 
@@ -91,14 +95,23 @@ All proved items are inductive from one invariant (`inv`, `lemma_init`, `lemma_n
 rlimit: 12 verified, 0 errors with verus 0.2026.10.18, both in a scratch crate and in the full crate with
 `--verify-only-module protocol::Delta::{model,safety}`.
 
-**P3, as it will be proved.** Let `obs(t, n)` be what t observes at the table after n versions: `reads` at n,
-`meta_at(n)`, `proto_at(n)` and the app versions of `t.app`. For every committed t with read version r and version
-v:
+**P3, as it will be proved (at the level of content).** The model gets an abstract content layer:
+- `rows(f)`, the rows of file f, and `content(n)`, the union of `rows` over `live(log, n)`;
+- the writer contract of a commit whose actions all lack `dataChange` (OPTIMIZE): it leaves `content` unchanged;
+- the predicate contract: `t.pred` contains every file holding a row that t's row predicate selects. This is the
+  contract the coupling already states for DataFusion (`files_matching_predicate` returns at least the matching files).
+
+Let `obs(t, n)` be what t observes at the table after n versions: the rows of `content(n)` its predicate selects (or
+all, if it read the whole table), `meta_at(n)`, `proto_at(n)` and the app versions of `t.app`. For every committed t
+with read version r and version v:
 - **Serializable.** `obs(t, r+1) = obs(t, v)`, so t's actions are what it would have computed at v.
 - **WriteSerializable.** The same, except for files added in r+1..v-1 by blind appends. A serial order exists in
   which each blind append b moves after every later-committed transaction that read before b and missed b's files.
 - **Snapshot isolation** (OPTIMIZE). Its removes are live at v (P5b) and it changes no data.
 
 The proof needs one commutation lemma: a blind append commutes with a transaction that did not read its files. It
-also needs freshness of added files, so a removed file never returns. Phase 0 estimated the cost as moderate; it is
+also needs freshness of added files, so a removed file never returns. For the removes without data change (decision
+B), the step is: a winning commit that removes a file t read without data change is no blind append, so its new files
+are checked against t's predicate. The files that received t's selected rows are in that predicate's extension, so t
+conflicts unless the commit moved none of t's rows. Phase 0 estimated the cost as moderate; it is
 the main spec-side proof of the case.

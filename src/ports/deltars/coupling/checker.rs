@@ -1,10 +1,11 @@
 //! [DL2] The conflict checker against the spec's conflict rule (coupling.md §1–§3).
 //!
 //! `facts(c, spark)` is what a passing check establishes, over plain data (`CheckIn`, read off a `ConflictChecker`).
-//! With `spark = false` the two removal checks cover Removes with `dataChange = true` only. That is the code at the pin
-//! (`ConflictChecker::check_conflicts` ensures it). With `spark = true` they cover every Remove: Spark's checker, and the
-//! code after D3's fix. `lemma_checker_sound` derives `!model::conflict` from `facts(c, true)` and the abstraction.
-//! From `facts(c, false)` it does not follow; the difference is exactly D3 (findings.md).
+//! The read-vs-remove check covers Removes with `dataChange = true` (#3982, kept; the spec's rule is the same). With
+//! `spark = false` the remove-vs-remove check also covers only those: the code at the pin. With `spark = true` it covers
+//! every Remove: Spark's checker, and the code after D3's fix (`ConflictChecker::check_conflicts` ensures it).
+//! `lemma_checker_sound` derives `!model::conflict` from `facts(c, true)` and the abstraction; `lemma_d3` shows that
+//! `facts(c, false)` admits a spec conflict.
 use crate::ports::deltars::coupling::views::*;
 use crate::ports::deltars::delta_datafusion::expr_matches;
 use crate::ports::deltars::kernel::{Action, Add, IsolationLevel, Protocol, Remove};
@@ -65,8 +66,8 @@ pub open spec fn facts(c: CheckIn, spark: bool) -> bool {
     // check_for_added_files_that_should_have_been_read_by_current_txn
     &&& (c.whole ==> added.len() == 0)
     &&& (c.pred matches Some(p) ==> (!c.whole ==> forall|i: int| 0 <= i < added.len() ==> !expr_matches(p, #[trigger] added[i])))
-    // check_for_deleted_files_against_current_txn_read_files
-    &&& forall|j: int, x: String| #![trigger counted_remove_of(c.w[j], x, spark)] 0 <= j < c.w.len() && counted_remove_of(c.w[j], x, spark)
+    // check_for_deleted_files_against_current_txn_read_files (Removes with dataChange)
+    &&& forall|j: int, x: String| #![trigger is_dc_remove_of(c.w[j], x)] 0 <= j < c.w.len() && is_dc_remove_of(c.w[j], x)
             ==> !c.whole && !reads_path(c.reads, x)
     // check_for_deleted_files_against_current_txn_deleted_files
     &&& forall|i: int, j: int| #![trigger c.t[i], c.w[j]] 0 <= i < c.t.len() && 0 <= j < c.w.len() ==> !(
@@ -110,6 +111,8 @@ pub open spec fn iso_of(l: IsolationLevel) -> model::Iso {
 pub open spec fn commit_rel(acts: Seq<Action>, blind: bool, w: model::Commit) -> bool {
     &&& forall|f: int| #[trigger] w.adds.contains_key(f) <==> exists|i: int| 0 <= i < adds_of(acts).len() && file_id(#[trigger] adds_of(acts)[i].path) == f
     &&& forall|f: int| #[trigger] w.removes.contains_key(f) <==> exists|i: int| 0 <= i < removes_of(acts).len() && file_id(#[trigger] removes_of(acts)[i].path) == f
+    &&& forall|f: int| #[trigger] w.removes.contains_key(f) && w.removes[f] ==>
+            exists|i: int| 0 <= i < removes_of(acts).len() && file_id(#[trigger] removes_of(acts)[i].path) == f && removes_of(acts)[i].data_change
     &&& (w.meta is Some) == (metadatas_of(acts).len() > 0)
     &&& (w.proto is Some) == (protocols_of(acts).len() > 0)
     &&& (w.proto matches Some(x) ==> exists|i: int| 0 <= i < protocols_of(acts).len() && proto_id(#[trigger] protocols_of(acts)[i]) == x)
@@ -213,14 +216,15 @@ pub proof fn lemma_checker_sound(c: CheckIn, log: Seq<model::Commit>, t: model::
             }
         }
     }
-    // removes vs read files
-    assert forall|f: int| !(#[trigger] w.removes.contains_key(f) && (t.whole || model::reads(log, t).contains(f))) by {
-        if w.removes.contains_key(f) {
-            let i = choose|i: int| 0 <= i < removes_of(c.w).len() && file_id(#[trigger] removes_of(c.w)[i].path) == f;
+    // removes (with dataChange) vs read files
+    assert forall|f: int| !(#[trigger] model::data_change(w.removes).contains(f) && (t.whole || model::reads(log, t).contains(f))) by {
+        if model::data_change(w.removes).contains(f) {
+            assert(w.removes.contains_key(f) && w.removes[f]);
+            let i = choose|i: int| 0 <= i < removes_of(c.w).len() && file_id(#[trigger] removes_of(c.w)[i].path) == f && removes_of(c.w)[i].data_change;
             let r = removes_of(c.w)[i];
             lemma_removes_of_index(c.w, i);
             let j = choose|j: int| 0 <= j < c.w.len() && #[trigger] c.w[j] == Action::Remove(r);
-            assert(counted_remove_of(c.w[j], r.path, true));
+            assert(is_dc_remove_of(c.w[j], r.path));
             if model::reads(log, t).contains(f) {
                 let k = choose|k: int| 0 <= k < c.reads.len() && file_id(#[trigger] c.reads[k].path) == f;
                 assert(c.reads[k].path == r.path);
@@ -257,24 +261,22 @@ pub proof fn lemma_checker_sound(c: CheckIn, log: Seq<model::Commit>, t: model::
 }
 
 /// D3, as a theorem: the facts a passing check establishes at the pin (`spark = false`) admit a winning commit that the
-/// spec's rule makes a conflict. The winning commit removes, with `dataChange = false` (an OPTIMIZE), a file the
-/// transaction read; the pin's two removal checks skip it, the spec's rule (Spark's) counts it.
-pub proof fn lemma_d3(r: Remove, a: Add, proto: Protocol, x: model::Commit, w: model::Commit, t: model::Txn)
+/// spec's rule makes a conflict. The winning commit removes, with `dataChange = false` (an OPTIMIZE that compacted the
+/// file), a file the transaction also removes (a full overwrite or DELETE: W7, W8). The pin's remove-vs-remove check
+/// skips it; the spec's rule (Spark's, upstream's #4943) counts it.
+pub proof fn lemma_d3(r: Remove, a: Remove, proto: Protocol, w: model::Commit, t: model::Txn, log: Seq<model::Commit>)
     requires
         !r.data_change,
         a.path == r.path,
-        // the table: one commit that added the file
-        x.adds == map![file_id(a.path) => true],
-        // the transaction read version 0 and matches the file
-        t.read == 0,
-        t.pred == set![file_id(a.path)],
+        // the transaction removes the file and reads nothing by predicate
+        t.removes == map![file_id(a.path) => true],
+        t.pred.is_empty(),
         !t.whole,
-        t.removes.dom().is_empty(),
         t.app.is_empty(),
         t.meta is None,
         t.proto is None,
         t.iso == model::Iso::Serializable,
-        // the winning commit removes it, nothing else
+        // the winning commit removes it too, without data change, and nothing else
         w.adds.dom().is_empty(),
         w.removes == map![file_id(r.path) => false],
         w.meta is None,
@@ -286,15 +288,14 @@ pub proof fn lemma_d3(r: Remove, a: Add, proto: Protocol, x: model::Commit, w: m
             let c = CheckIn {
                 w: seq![Action::Remove(r)],
                 blind: false,
-                t: Seq::empty(),
+                t: seq![Action::Remove(a)],
                 whole: false,
                 pred: None,
-                reads: seq![a],
+                reads: Seq::empty(),
                 app_ids: Set::empty(),
                 iso: IsolationLevel::Serializable,
                 proto,
             };
-            let log = seq![x];
             &&& facts(c, false)
             &&& commit_rel(c.w, c.blind, w)
             &&& txn_rel(c, model::reads(log, t), w, t)
@@ -304,37 +305,49 @@ pub proof fn lemma_d3(r: Remove, a: Add, proto: Protocol, x: model::Commit, w: m
     let c = CheckIn {
         w: seq![Action::Remove(r)],
         blind: false,
-        t: Seq::empty(),
+        t: seq![Action::Remove(a)],
         whole: false,
         pred: None,
-        reads: seq![a],
+        reads: Seq::empty(),
         app_ids: Set::empty(),
         iso: IsolationLevel::Serializable,
         proto,
     };
-    let log = seq![x];
     let f = file_id(a.path);
-    // the views of the winning commit's one action
+    // the views of the one-action sequences
     assert(c.w.drop_last() =~= Seq::<Action>::empty());
+    assert(c.t.drop_last() =~= Seq::<Action>::empty());
     assert(c.w.last() == Action::Remove(r));
+    assert(c.t.last() == Action::Remove(a));
     assert(removes_of(Seq::<Action>::empty()) == Seq::<Remove>::empty());
     assert(adds_of(Seq::<Action>::empty()) == Seq::<Add>::empty());
     assert(metadatas_of(Seq::<Action>::empty()) == Seq::<crate::ports::deltars::kernel::Metadata>::empty());
     assert(protocols_of(Seq::<Action>::empty()) == Seq::<Protocol>::empty());
     assert(app_ids_of(Seq::<Action>::empty()) == Seq::<String>::empty());
     assert(removes_of(c.w) =~= seq![r]);
+    assert(removes_of(c.t) =~= seq![a]);
     assert(adds_of(c.w) =~= Seq::<Add>::empty());
     assert(metadatas_of(c.w) =~= Seq::<crate::ports::deltars::kernel::Metadata>::empty());
     assert(protocols_of(c.w) =~= Seq::<Protocol>::empty());
+    assert(protocols_of(c.t) =~= Seq::<Protocol>::empty());
     assert(app_ids_of(c.w) =~= Seq::<String>::empty());
-    // the spec's read set: the file is live at version 0 and the predicate matches it
-    assert(model::live(log, 0) == Set::<int>::empty());
-    assert(model::live(log, 1) == model::live(log, 0).difference(x.removes.dom()).union(x.adds.dom()));
-    assert(model::live(log, 1).contains(f));
-    assert(model::reads(log, t).contains(f));
-    // the pin's facts hold: the only Remove is not counted
-    assert forall|j: int, y: String| 0 <= j < c.w.len() && counted_remove_of(c.w[j], y, false) implies !c.whole && !reads_path(c.reads, y) by {
+    // the pin's facts hold: the winning Remove has no data change, so neither removal check counts it
+    assert forall|j: int, x: String| 0 <= j < c.w.len() && is_dc_remove_of(c.w[j], x) implies !c.whole && !reads_path(c.reads, x) by {
         assert(c.w[j] == Action::Remove(r));
+    }
+    assert forall|i: int, j: int| 0 <= i < c.t.len() && 0 <= j < c.w.len() implies !(
+        #[trigger] c.t[i] matches Action::Remove(x) && counted_remove_of(#[trigger] c.w[j], x.path, false)) by {
+        assert(c.w[j] == Action::Remove(r));
+    }
+    assert(!has_protocol(c.t)) by {
+        assert forall|k: int| 0 <= k < c.t.len() implies !(#[trigger] c.t[k] is Protocol) by {
+            assert(c.t[k] == Action::Remove(a));
+        }
+    }
+    assert(!has_metadata(c.t)) by {
+        assert forall|k: int| 0 <= k < c.t.len() implies !(#[trigger] c.t[k] is Metadata) by {
+            assert(c.t[k] == Action::Remove(a));
+        }
     }
     assert(facts(c, false));
     // the abstraction
@@ -344,14 +357,17 @@ pub proof fn lemma_d3(r: Remove, a: Add, proto: Protocol, x: model::Commit, w: m
         }
     }
     assert(commit_rel(c.w, c.blind, w));
-    assert forall|g: int| #[trigger] model::reads(log, t).contains(g) implies exists|k: int| 0 <= k < c.reads.len() && file_id(#[trigger] c.reads[k].path) == g by {
+    assert forall|g: int| #[trigger] t.removes.contains_key(g) <==> exists|i: int| 0 <= i < removes_of(c.t).len() && file_id(#[trigger] removes_of(c.t)[i].path) == g by {
+        if t.removes.contains_key(g) {
+            assert(removes_of(c.t)[0] == a);
+        }
+    }
+    assert(model::reads(log, t).is_empty()) by {
         assert(model::reads(log, t).subset_of(t.pred));
-        assert(g == f);
-        assert(c.reads[0] == a);
     }
     assert(txn_rel(c, model::reads(log, t), w, t));
-    // and the spec's rule: the winning commit removes a file the transaction read
-    assert(w.removes.contains_key(f) && model::reads(log, t).contains(f));
+    // and the spec's rule: both commits remove the file
+    assert(w.removes.contains_key(f) && t.removes.contains_key(f));
     assert(model::conflict(log, t, w));
 }
 

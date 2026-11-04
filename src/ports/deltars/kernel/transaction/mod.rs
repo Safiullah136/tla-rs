@@ -371,6 +371,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
             // attempt so that temporary commit files and staged commit entries do not leak.
             let mut attempted_version: Version = 0;
 
+            #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, diff-2]
             async fn commit_with_retries<'a>( // [port, DT2] `let result: DeltaResult<PostCommit> = async {`
                 table_data: Option<&'a EagerSnapshot>,
                 committer: &Arc<FileSystemCommitter>,

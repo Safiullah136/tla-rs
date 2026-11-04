@@ -36,7 +36,7 @@ pins 1.95.0 and 1.95.0 is not installed here. Outputs are in `evidence/`.
 |---|---|---|---|---|
 | D1 | A landed commit is retried as another writer's: duplicates, undone deletes, false conflicts | an ambiguous PUT (a 5xx after the PUT was applied) | no report found | new |
 | D2 | The creator that loses the race for v0 commits with no conflict check | two creators, no fault | no report found | new |
-| D3 | Removes with `dataChange = false` are ignored by both removal checks: a full overwrite or a DELETE without a predicate after a concurrent OPTIMIZE keeps the old rows | an OPTIMIZE in the window, no fault | #4851 (open, 2026-10-10), fix PR #4943 open | known |
+| D3 | Removes with `dataChange = false` are ignored by the remove-vs-remove check: a full overwrite or a DELETE without a predicate after a concurrent OPTIMIZE keeps the old rows | an OPTIMIZE in the window, no fault | #4851 (open, 2026-10-10), fix PR #4943 open | known |
 
 ## D1. A commit that landed is retried as if another writer had won
 
@@ -145,7 +145,7 @@ the existing table for `Ignore` and failing for `ErrorIfExists`.
 "create table concurrently metadata overwritten", "SaveMode::Ignore concurrent create"). The thread of #3505 asked
 only for a retry.
 
-## D3. Removes with `dataChange = false` are ignored by both removal checks (known: #4851)
+## D3. Removes with `dataChange = false` are ignored by the removal checks (known: #4851)
 
 **How we came to it.** Writing the spec's conflict rules from the reference implementation, Spark's
 `ConflictChecker` (delta-io/delta `6a62fd86`, `ConflictChecker.scala:170`, `1216-1263`), showed that Spark counts
@@ -175,11 +175,17 @@ server. W7 fails with `ConcurrentDeleteRead`, and W8 with `ConcurrentAppend`.
 
 **Violates.** Property 3 (serializable writes). The model's rules are Spark's (`src/protocol/Delta/model.rs`).
 
+**Which filter is the bug (decision B, 2026-11-04, `fixes.md`).** Only the remove-vs-remove filter (#4568), as in
+upstream's PR #4943. The read-vs-remove filter (#3982) is sound at the level of content: the OPTIMIZE's new files go
+through the added-files check, which catches every transaction whose predicate selected the moved rows. A transaction
+with no predicate is caught only because it removes the same files. Both witnesses are of that kind, and the fix makes
+both conflict.
+
 **In the proof** (`coupling.md` §4), D3 is a verified theorem, `lemma_d3` in `src/ports/deltars/coupling/checker.rs`.
 `check_conflicts` at the pin establishes `facts(c, false)`. The theorem gives inputs for which those facts hold while
-the spec's rule says conflict: the winning commit removes, with `dataChange = false`, a file the transaction read.
-`lemma_checker_sound` derives the absence of a conflict only from `facts(c, true)`, where every Remove counts, which
-is the fix.
+the spec's rule says conflict: the winning commit removes, with `dataChange = false`, a file the transaction also
+removes (W7, W8). `lemma_checker_sound` derives the absence of a conflict only from `facts(c, true)`, where the
+remove-vs-remove check counts every Remove, which is the fix.
 
 **Upstream.** Reported 2026-10-10 as #4851 by an outside contributor. The report has the same analysis: both
 filters; overwrite and DELETE without a predicate; two concurrent OPTIMIZEs duplicating rows, which we did not run.

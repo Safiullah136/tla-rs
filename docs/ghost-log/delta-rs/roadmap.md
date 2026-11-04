@@ -138,7 +138,7 @@ measured after the port.
 | DL1 port | 11-04 – 11-08 | **done 11-04** (`port-audit.md`): conflict checker, commit loop, committer in `verus!`, protocol checker trusted; 85.4% verbatim; 114 verified, 0 errors (termination, no overflow or panic under the gate) |
 | DL2 coupling | 11-08 – 11-13 | ghost history per writer, `StateMatch` (snapshot view = `live`), `IOMatch` (each PUT and its answer, each report), the incremental-check lemma (the loop checks r..latest, then latest..v with the updated snapshot) |
 | DL3 P3, P5b | 11-10 – 11-16 | the serializability theorem and the commutation lemma (spec.md §4), in parallel with DL2 |
-| DL4 fixes | 11-14 – 11-18 | verified fixes for D1 (recognise one's own entry), D2 (check against 0..latest), D3 (count every Remove); the refinement closes on the fixed port; witnesses rerun on the fix |
+| DL4 fixes | 11-14 – 11-18 | verified fixes for D1 (recognise one's own entry), D2 (check against 0..latest), D3 (count every Remove in the remove-vs-remove check; decision B keeps #3982's read-vs-remove filter); the refinement closes on the fixed port; witnesses rerun on the fix |
 | DL5 performance | 11-18 – 11-21 | original vs fork with the verified files: commit-heavy micro (many small appends, N writers on moto and on a local store) and `crates/benchmarks` write/merge |
 | DL6 gate and table row | 11-21 – 11-24 | gate green; Table 1 row (stars, verbatim, LoC, external contracts, bugs 3 total / 2 new) |
 
@@ -152,3 +152,7 @@ measured after the port.
 | 2026-11-04 | D3 (`dataChange = false` removes ignored; known, #4851) witnessed on the pin, `rust-v1.1.2` and 1.6.6, with a 1.2.1 control; spec draft `src/protocol/Delta/` with P1, P2, P4, P5 proved | this commit | `findings.md` D3, `spec.md` |
 | 2026-11-04 | Phase 1 steps 4–5: port boundary (§6), decision **go**, plan DL1–DL6 (§7) | this commit | Phase 1 done |
 | 2026-11-04 | DL1: the port (`src/ports/deltars`, `port-audit.md`): 114 verified, 0 errors, 85.4% verbatim | this commit | Next: DL2 coupling |
+| 2026-11-04 | DL2 step 2: the six checks' facts, `lemma_checker_sound`, `lemma_d3` | `cfab0963` | `coupling.md` §4 |
+| 2026-11-04 | DL2 step 3a with D1's and D2's fixes: at most once and P2 on the commit loop (ghost `StoreView`); negative control d1 | `5861d6ec`, `b200d0ba` | `coupling.md` §4, `fixes.md` |
+| 2026-11-04 | D3's fix in the port; negative control d3 | `d3091725` | `fixes.md` |
+| 2026-11-04 | Decision B (user): the read-vs-remove check and the spec's rule keep #3982's `dataChange` filter, D3's fix is the remove-vs-remove check only (as #4943), P3 at the level of content; `lemma_d3` now the remove-vs-remove counterexample; 131 verified, 0 errors; port 83.1% verbatim | this commit | `fixes.md`, `spec.md` §2, §4 |

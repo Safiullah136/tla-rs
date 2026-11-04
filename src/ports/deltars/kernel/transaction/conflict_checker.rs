@@ -563,7 +563,7 @@ impl<'a> ConflictChecker<'a> {
         &&& (self.txn_info.read_predicates matches Some(p) ==> (!self.txn_info.whole_spec() ==>
                 forall|i: int| 0 <= i < added.len() ==> !crate::ports::deltars::delta_datafusion::expr_matches(p, #[trigger] added[i])))
         &&& forall|j: int| #![trigger w[j]] 0 <= j < w.len() ==> match w[j] {
-                Action::Remove(b) => !self.txn_info.whole_spec() && !reads_path(self.txn_info.read_files_spec(), b.path),
+                Action::Remove(b) => b.data_change ==> !self.txn_info.whole_spec() && !reads_path(self.txn_info.read_files_spec(), b.path),
                 _ => true,
             }
         &&& forall|i: int, j: int| #![trigger t[i], w[j]] 0 <= i < t.len() && 0 <= j < w.len() ==> !(
@@ -592,7 +592,7 @@ impl<'a> ConflictChecker<'a> {
         if protocols_of(w).len() > 0 {
             assert(!has_protocol(t));
         }
-        assert forall|j: int, x: String| 0 <= j < w.len() && #[trigger] counted_remove_of(w[j], x, true)
+        assert forall|j: int, x: String| 0 <= j < w.len() && #[trigger] is_dc_remove_of(w[j], x)
             implies !c.whole && !reads_path(c.reads, x) by {
             match w[j] {
                 Action::Remove(b) => {},
@@ -826,7 +826,7 @@ impl<'a> ConflictChecker<'a> {
         ensures
             r is Ok ==> forall|j: int| #![trigger self.winning_commit_summary.actions@[j]]
                 0 <= j < self.winning_commit_summary.actions@.len() ==> match self.winning_commit_summary.actions@[j] {
-                    Action::Remove(b) => !self.txn_info.whole_spec() && !reads_path(self.txn_info.read_files_spec(), b.path),
+                    Action::Remove(b) => b.data_change ==> !self.txn_info.whole_spec() && !reads_path(self.txn_info.read_files_spec(), b.path),
                     _ => true,
                 },
     {
@@ -854,15 +854,15 @@ impl<'a> ConflictChecker<'a> {
                 it.history@.len() <= self.winning_commit_summary.actions@.len(),
                 forall|k: int| 0 <= k < it.history@.len() ==> #[trigger] it.history@[k] == self.winning_commit_summary.actions@[k],
                 forall|x: String| #[trigger] read_file_path@.contains(x) <==> reads_path(self.txn_info.read_files_spec(), x),
-                (removed_files_with_data_change@.len() == 0) <==> forall|j: int| 0 <= j < it.history@.len() ==> !(#[trigger] self.winning_commit_summary.actions@[j] is Remove),
-                deleted_read_overlap is None <==> forall|j: int| 0 <= j < it.history@.len() ==> !(#[trigger] self.winning_commit_summary.actions@[j] matches Action::Remove(b) && read_file_path@.contains(b.path)),
+                (removed_files_with_data_change@.len() == 0) <==> forall|j: int| 0 <= j < it.history@.len() ==> !(#[trigger] self.winning_commit_summary.actions@[j] matches Action::Remove(b) && b.data_change),
+                deleted_read_overlap is None <==> forall|j: int| 0 <= j < it.history@.len() ==> !(#[trigger] self.winning_commit_summary.actions@[j] matches Action::Remove(b) && b.data_change && read_file_path@.contains(b.path)),
         {
             if let Action::Remove(r) = action {
-                // [fix D3] Every Remove counts, as in Spark's checker (`ConflictChecker.scala:1216-1237`): a Remove with
-                // `dataChange = false` (OPTIMIZE) still took away a file this transaction read.
-                removed_files_with_data_change.push(r.clone());
-                if deleted_read_overlap.is_none() && read_file_path.contains(&r.path) {
-                    deleted_read_overlap = Some(r.clone());
+                if r.data_change {
+                    removed_files_with_data_change.push(r.clone());
+                    if deleted_read_overlap.is_none() && read_file_path.contains(&r.path) {
+                        deleted_read_overlap = Some(r.clone());
+                    }
                 }
             }
         }

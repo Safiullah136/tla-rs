@@ -146,6 +146,7 @@ fn payload_mismatch(expected: PayloadKind, strategy: CommitStrategy) -> Transact
 }
 
 impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter`
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, diff-2]
     pub async fn commit(
         &self,
         version: Version,

@@ -20,15 +20,10 @@ def undo_d1(port):
     open(p, "w").write(s)
 
 def undo_d3(port):
-    """D3: count only Removes with dataChange = true in both removal checks (the pin's code)."""
+    """D3: count only Removes with dataChange = true in the remove-vs-remove check (the pin's code). The read-vs-remove
+    check keeps that filter in the fixed port too (#3982, fixes.md decision B)."""
     p = os.path.join(port, "kernel/transaction/conflict_checker.rs")
     s = open(p).read()
-    a = ("                removed_files_with_data_change.push(r.clone());\n"
-         "                if deleted_read_overlap.is_none() && read_file_path.contains(&r.path) {\n"
-         "                    deleted_read_overlap = Some(r.clone());\n"
-         "                }\n")
-    assert s.count(a) == 1
-    s = s.replace(a, "                if r.data_change {\n" + a + "                }\n")
     b = "                winning_deleted_files.insert(r.path.clone());\n"
     assert s.count(b) == 1
     s = s.replace(b, "                if r.data_change {\n" + b + "                }\n")

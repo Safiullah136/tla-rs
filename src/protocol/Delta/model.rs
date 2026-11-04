@@ -6,8 +6,9 @@
 //! `ConflictChecker`, delta-io/delta `6a62fd86`, spark/.../ConflictChecker.scala:326-357, 1183-1290), stated over
 //! abstract files and predicates. They are the protocol's rules, not its guarantee: serializability is a theorem
 //! about this model (safety.rs), not a guard in it. Spark counts every Add and Remove of a winning commit,
-//! whatever its `dataChange`; delta-rs filters the removes (findings.md D3), so the port refines these rules only
-//! once that is fixed.
+//! whatever its `dataChange`. The one difference: the read-vs-remove rule counts only Removes with `dataChange`, as
+//! delta-rs does since #3982 (the user's decision, fixes.md). The remove-vs-remove rule counts every Remove, which
+//! delta-rs does only with D3's fix (findings.md D3, upstream's #4943).
 //!
 //! Abstractions.
 //! - A file is an `int`: its reconciliation key (`path`, deletion vector). Data files are written before the
@@ -174,8 +175,11 @@ pub open spec fn conflict(log: Seq<Commit>, t: Txn, w: Commit) -> bool {
     || w.meta is Some
     // check_for_added_files_that_should_have_been_read_by_current_txn
     || (exists|f: int| #[trigger] added_to_check(t, w).contains(f) && (t.whole || t.pred.contains(f)))
-    // check_for_deleted_files_against_current_txn_read_files (every Remove, as Spark)
-    || (exists|f: int| #[trigger] w.removes.contains_key(f) && (t.whole || reads(log, t).contains(f)))
+    // check_for_deleted_files_against_current_txn_read_files: Removes with `dataChange` only. Spark counts every Remove;
+    // delta-rs (#3982) skips those without data change, which rewrite files without changing their content (an
+    // OPTIMIZE), so the rows a transaction read are still there. The user chose this rule (2026-11-04, fixes.md);
+    // serializability then holds at the level of content (spec.md §4).
+    || (exists|f: int| #[trigger] data_change(w.removes).contains(f) && (t.whole || reads(log, t).contains(f)))
     // check_for_deleted_files_against_current_txn_deleted_files (every Remove, as Spark)
     || (exists|f: int| #[trigger] w.removes.contains_key(f) && t.removes.contains_key(f))
     // check_for_updated_application_transaction_ids_that_current_txn_depends_on
