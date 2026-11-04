@@ -10,12 +10,51 @@ use std::{
     },
 };
 
+use vstd::prelude::*;
+
+verus! {
+
+// ---- [port, Q2] the specification of a range set (own)
+
+/// The ranges `start..end` a map holds, in normal form: none empty, and between two of them a gap (`insert` and
+/// `replace` merge overlapping and adjacent ranges, which is what `Replace::next` relies on).
+pub open spec fn rs_wf(m: Map<u64, u64>) -> bool {
+    &&& forall|k: u64| #[trigger] m.contains_key(k) ==> k < m[k]
+    &&& forall|k1: u64, k2: u64| #[trigger] m.contains_key(k1) && #[trigger] m.contains_key(k2) && k1 < k2 ==> m[k1] < k2
+}
+
+/// `x` is in one of the ranges.
+pub open spec fn rs_has(m: Map<u64, u64>, x: u64) -> bool {
+    exists|k: u64| #[trigger] m.contains_key(k) && k <= x && x < m[k]
+}
+
+/// `y` is in one of the ranges or in `s..e`.
+pub open spec fn rs_cov(m: Map<u64, u64>, s: u64, e: u64, y: u64) -> bool {
+    rs_has(m, y) || (s <= y && y < e)
+}
+
 /// A set of u64 values optimized for long runs and random insert/delete/contains
 #[derive(Debug, Default, Clone)]
 pub(crate) struct RangeSet(BTreeMap<u64, u64>);
 
 impl RangeSet {
-    pub(crate) fn new() -> Self {
+    pub(crate) closed spec fn view(&self) -> Map<u64, u64> {
+        self.0@
+    }
+
+    pub(crate) open spec fn wf(&self) -> bool {
+        rs_wf(self@)
+    }
+
+    pub(crate) open spec fn has(&self, x: u64) -> bool {
+        rs_has(self@, x)
+    }
+
+    // [port, QT4] `Default::default()` (the derived `Default`, an empty `BTreeMap`): trusted for this specification
+    #[verifier::external_body]
+    pub(crate) fn new() -> (r: Self)
+        ensures r@ == Map::<u64, u64>::empty(), r.wf(),
+    {
         Default::default()
     }
 
@@ -61,34 +100,116 @@ impl RangeSet {
         true
     }
 
-    pub(crate) fn insert(&mut self, mut x: Range<u64>) -> bool {
-        if x.is_empty() {
+    pub(crate) fn insert(&mut self, mut x: Range<u64>) -> (r: bool)
+        requires old(self).wf(),
+        ensures
+            self.wf(),
+            forall|y: u64| #[trigger] self.has(y) == (old(self).has(y) || (x.start <= y && y < x.end)),
+            !r ==> self@ == old(self)@,
+    {
+        let ghost x0 = x;
+        let ghost m0 = self@;
+        // [port, T3] `x.is_empty()` -> std's definition, `!(x.start < x.end)` (Verus has no specification of
+        // `Range::is_empty` and one cannot be given: its trait bound does not match)
+        if !(x.start < x.end) {
             return false;
         }
         if let Some((start, end)) = self.pred(x.start) {
             if end >= x.end {
                 // Wholly contained
+                proof {
+                    assert(self@ == old(self)@);
+                    assert(x == x0 && start <= x.start && end == self@[start] && self@.contains_key(start));
+                    assert forall|y: u64| #[trigger] self.has(y) == (old(self).has(y) || (x0.start <= y && y < x0.end)) by {
+                        if x0.start <= y && y < x0.end {
+                    assert(self@.contains_key(start) && start <= y && y < self@[start]);
+                    assert(rs_has(self@, y));
+                }
+                    }
+                }
                 return false;
             } else if end >= x.start {
                 // Extend overlapping predecessor
+                let ghost mp = self@;
                 self.0.remove(&start);
+                proof { lemma_wf_remove(mp, start); }
                 x.start = start;
+                proof {
+                    assert forall|y: u64| #[trigger] rs_cov(self@, x.start, x.end, y) == rs_cov(m0, x0.start, x0.end, y) by {
+                        lemma_has_remove(mp, start, y);
+                    }
+                }
             }
         }
-        while let Some((next_start, next_end)) = self.succ(x.start) {
+        proof {
+            // keys at or below `x.start` end before it
+            assert forall|k: u64| #[trigger] self@.contains_key(k) && k <= x.start implies self@[k] < x.start by {
+                if !(self@[k] < x.start) {
+                    assert(m0.contains_key(k));
+                }
+            }
+        }
+        while let Some((next_start, next_end)) = self.succ(x.start)
+            invariant
+                self.wf(),
+                x.start < x.end,
+                forall|k: u64| #[trigger] self@.contains_key(k) && k <= x.start ==> self@[k] < x.start,
+                forall|y: u64| #[trigger] rs_cov(self@, x.start, x.end, y) == rs_cov(m0, x0.start, x0.end, y),
+            ensures
+                self.wf(),
+                x.start < x.end,
+                forall|k: u64| #[trigger] self@.contains_key(k) && k <= x.start ==> self@[k] < x.start,
+                forall|y: u64| #[trigger] rs_cov(self@, x.start, x.end, y) == rs_cov(m0, x0.start, x0.end, y),
+                // past the loop, every key above `x.start` lies above `x.end`
+                forall|k: u64| #[trigger] self@.contains_key(k) && k > x.start ==> k > x.end,
+            decreases self@.dom().len(),
+        {
+            proof { self.lemma_finite(); }
             if next_start > x.end {
                 break;
             }
             // Overlaps with successor
+            let ghost mp = self@;
+            let ghost xe = x.end;
             self.0.remove(&next_start);
+            proof { lemma_wf_remove(mp, next_start); }
             x.end = cmp::max(next_end, x.end);
+            proof {
+                assert forall|y: u64| #[trigger] rs_cov(self@, x.start, x.end, y) == rs_cov(m0, x0.start, x0.end, y) by {
+                    lemma_has_remove(mp, next_start, y);
+                    assert(rs_cov(mp, x.start, xe, y) == rs_cov(m0, x0.start, x0.end, y));
+                }
+            }
+        }
+        let ghost mb = self@;
+        proof {
+            assert(forall|y: u64| #[trigger] rs_cov(mb, x.start, x.end, y) == rs_cov(m0, x0.start, x0.end, y));
+            assert(forall|k: u64| #[trigger] mb.contains_key(k) && k > x.start ==> k > x.end);
         }
         self.0.insert(x.start, x.end);
+        proof {
+            lemma_wf_insert(mb, x.start, x.end);
+            assert(m0 == old(self)@);
+            assert forall|y: u64| #[trigger] self.has(y) == (old(self).has(y) || (x0.start <= y && y < x0.end)) by {
+                lemma_has_insert(mb, x.start, x.end, y);
+                assert(rs_cov(mb, x.start, x.end, y) == rs_cov(m0, x0.start, x0.end, y));
+            }
+        }
         true
     }
 
     /// Find closest range to `x` that begins at or before it
-    fn pred(&self, x: u64) -> Option<(u64, u64)> {
+    // [port, QT4] the body is one std call chain Verus does not model (`range` with bounds, `next_back`, a closure):
+    // kept verbatim and trusted for this specification
+    #[verifier::external_body]
+    fn pred(&self, x: u64) -> (r: Option<(u64, u64)>)
+        ensures
+            match r {
+                Some((k, v)) => self@.contains_key(k) && k <= x && v == self@[k]
+                    && forall|j: u64| #[trigger] self@.contains_key(j) && j <= x ==> j <= k,
+                None => forall|j: u64| #[trigger] self@.contains_key(j) ==> j > x,
+            },
+    {
         self.0
             .range((Included(0), Included(x)))
             .next_back()
@@ -96,7 +217,16 @@ impl RangeSet {
     }
 
     /// Find the closest range to `x` that begins after it
-    fn succ(&self, x: u64) -> Option<(u64, u64)> {
+    // [port, QT4] as `pred`
+    #[verifier::external_body]
+    fn succ(&self, x: u64) -> (r: Option<(u64, u64)>)
+        ensures
+            match r {
+                Some((k, v)) => self@.contains_key(k) && k > x && v == self@[k]
+                    && forall|j: u64| #[trigger] self@.contains_key(j) && j > x ==> j >= k,
+                None => forall|j: u64| #[trigger] self@.contains_key(j) ==> j <= x,
+            },
+    {
         self.0
             .range((Excluded(x), Included(u64::MAX)))
             .next()
@@ -142,50 +272,182 @@ impl RangeSet {
     }
 
     /// Add a range to the set, returning the intersection of current ranges with the new one
-    pub(crate) fn replace(&mut self, mut range: Range<u64>) -> Replace<'_> {
-        let pred = if let Some((prev_start, prev_end)) = self
-            .pred(range.start)
-            .filter(|&(_, end)| end >= range.start)
-        {
-            self.0.remove(&prev_start);
-            let replaced_start = range.start;
-            range.start = range.start.min(prev_start);
-            let replaced_end = range.end.min(prev_end);
-            range.end = range.end.max(prev_end);
-            if replaced_start != replaced_end {
-                Some(replaced_start..replaced_end)
-            } else {
-                None
+    // [port, QT3] returns the iterator's state without the borrow of the set (`Replace` below); its `next` and `Drop`
+    // are `replace_next` and `replace_finish`
+    pub(crate) fn replace(&mut self, mut range: Range<u64>) -> (r: Replace)
+        requires old(self).wf(),
+        ensures
+            r.ok(self@), r.m0@ == old(self)@, r.r0@ == range,
+    {
+        let ghost r0 = range;
+        let ghost m0 = self@;
+        // [port, T3] `if let Some((s, e)) = opt.filter(|&(_, end)| end >= range.start) { A } else { B }` -> a `match`
+        // with the same guard (Verus has no specification of `Option::filter` with a closure)
+        let pred = match self.pred(range.start) {
+            Some((prev_start, prev_end)) if prev_end >= range.start => {
+                self.0.remove(&prev_start);
+                proof { lemma_wf_remove(m0, prev_start); }
+                let replaced_start = range.start;
+                range.start = range.start.min(prev_start);
+                let replaced_end = range.end.min(prev_end);
+                range.end = range.end.max(prev_end);
+                proof {
+                    assert forall|y: u64| #[trigger] rs_cov(self@, range.start, range.end, y) == rs_cov(m0, r0.start, r0.end, y) by {
+                        lemma_has_remove(m0, prev_start, y);
+                    }
+                }
+                if replaced_start != replaced_end {
+                    Some(replaced_start..replaced_end)
+                } else {
+                    None
+                }
             }
-        } else {
-            None
+            _ => None,
         };
+        proof {
+            assert forall|k: u64| #[trigger] self@.contains_key(k) && k <= range.start implies self@[k] < range.start by {
+                assert(m0.contains_key(k));
+            }
+        }
         Replace {
-            set: self,
             range,
             pred,
+            m0: Ghost(m0), // [port, QT3] ghost
+            r0: Ghost(r0),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn add(&mut self, other: &Self) {
-        for (&start, &end) in &other.0 {
-            self.insert(start..end);
+    /// `Replace::next`: the next part of the intersection
+    // [port, QT3] the body of `impl Iterator for Replace<'_>`'s `next`, with `self.set` as `self` and the iterator as
+    // `it`
+    pub(crate) fn replace_next(&mut self, it: &mut Replace) -> (r: Option<Range<u64>>)
+        requires old(it).ok(old(self)@),
+        ensures
+            it.ok(self@), it.m0 == old(it).m0, it.r0 == old(it).r0,
+            it.range.start == old(it).range.start, it.range.end >= old(it).range.end,
+            r is None ==> old(it).pred is None && forall|k: u64| #[trigger] self@.contains_key(k) && k > it.range.start ==> k > it.range.end,
+            self@.dom().len() + (if it.pred is Some { 1int } else { 0int })
+                < old(self)@.dom().len() + (if old(it).pred is Some { 1int } else { 0int }) || r is None,
+    {
+        if let Some(pred) = it.pred.take() {
+            // If a range starting before the inserted range overlapped with it, return the
+            // corresponding overlap first
+            proof {
+                assert(it.range == old(it).range && it.m0 == old(it).m0 && it.r0 == old(it).r0);
+                assert(rs_wf(self@));
+                assert(forall|k: u64| #[trigger] self@.contains_key(k) && k <= it.range.start ==> self@[k] < it.range.start);
+                assert forall|y: u64| #[trigger] rs_cov(self@, it.range.start, it.range.end, y) == rs_cov(it.m0@, it.r0@.start, it.r0@.end, y) by {
+                    assert(rs_cov(old(self)@, old(it).range.start, old(it).range.end, y)
+                        == rs_cov(old(it).m0@, old(it).r0@.start, old(it).r0@.end, y));
+                }
+                assert(it.ok(self@));
+            }
+            return Some(pred);
+        }
+
+        proof { assert(it.range == old(it).range && it.m0 == old(it).m0 && it.r0 == old(it).r0); assert(it.ok(self@)); }
+        let (next_start, next_end) = self.succ(it.range.start)?;
+        if next_start > it.range.end {
+            // If the next successor range starts after the current range ends, there can be no more
+            // overlaps. This is sound even when `self.range.end` is increased because `RangeSet` is
+            // guaranteed not to contain pairs of ranges that could be simplified.
+            return None;
+        }
+        // Remove the redundant range...
+        let ghost mp = self@;
+        let ghost re = it.range.end;
+        self.0.remove(&next_start);
+        proof { lemma_wf_remove(mp, next_start); self.lemma_finite(); }
+        // ...and handle the case where the redundant range ends later than the new range.
+        let replaced_end = it.range.end.min(next_end);
+        it.range.end = it.range.end.max(next_end);
+        proof {
+            assert forall|y: u64| #[trigger] rs_cov(self@, it.range.start, it.range.end, y) == rs_cov(it.m0@, it.r0@.start, it.r0@.end, y) by {
+                lemma_has_remove(mp, next_start, y);
+                assert(rs_cov(mp, it.range.start, re, y) == rs_cov(it.m0@, it.r0@.start, it.r0@.end, y));
+            }
+            if next_start == replaced_end {
+                // adjacent: every later key lies past the removed range's end, which is now the range's end
+                assert forall|k: u64| #[trigger] self@.contains_key(k) && k > it.range.start implies k > it.range.end by {
+                    assert(mp.contains_key(k) && mp.contains_key(next_start));
+                }
+            }
+        }
+        proof {
+            assert(rs_wf(self@));
+            assert forall|k: u64| #[trigger] self@.contains_key(k) && k <= it.range.start implies self@[k] < it.range.start by {
+                assert(mp.contains_key(k));
+            }
+            assert(it.ok(self@));
+        }
+        if next_start == replaced_end {
+            // If the redundant range started exactly where the new range ended, there was no
+            // overlap with it or any later range.
+            None
+        } else {
+            Some(next_start..replaced_end)
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn subtract(&mut self, other: &Self) {
-        for (&start, &end) in &other.0 {
-            self.remove(start..end);
+    /// `Replace`'s `Drop`: drain the remaining overlaps and insert the aggregate range
+    // [port, QT3] the body of `impl Drop for Replace<'_>`, with `self.set` as `self`; `self.range.is_empty()` is std's
+    // definition (T3) and `for _ in &mut *self {}` the same drain as a `while let` (T3)
+    pub(crate) fn replace_finish(&mut self, mut it: Replace)
+        requires it.ok(old(self)@),
+        ensures
+            self.wf(),
+            forall|y: u64| #[trigger] self.has(y) == (rs_has(it.m0@, y) || (it.r0@.start <= y && y < it.r0@.end)),
+    {
+        let ghost it0 = it;
+        if !(it.range.start < it.range.end) {
+            proof {
+                assert forall|y: u64| #[trigger] self.has(y) == (rs_has(it0.m0@, y) || (it0.r0@.start <= y && y < it0.r0@.end)) by {
+                    assert(rs_cov(self@, it.range.start, it.range.end, y) == rs_cov(it0.m0@, it0.r0@.start, it0.r0@.end, y));
+                }
+            }
+            return;
+        }
+        // Ensure we drain all remaining overlapping ranges
+        proof { self.lemma_finite(); }
+        while let Some(_) = self.replace_next(&mut it)
+            invariant
+                it.ok(self@), it.m0 == it0.m0, it.r0 == it0.r0,
+                it.range.start < it.range.end,
+            ensures
+                it.ok(self@), it.m0 == it0.m0, it.r0 == it0.r0,
+                it.range.start < it.range.end,
+                forall|k: u64| #[trigger] self@.contains_key(k) && k > it.range.start ==> k > it.range.end,
+            decreases self@.dom().len() + (if it.pred is Some { 1int } else { 0int }),
+        {
+            proof { self.lemma_finite(); }
+        }
+        // Insert the final aggregate range
+        let ghost mb = self@;
+        self.0.insert(it.range.start, it.range.end);
+        proof {
+            lemma_wf_insert(mb, it.range.start, it.range.end);
+            assert forall|y: u64| #[trigger] self.has(y) == (rs_has(it0.m0@, y) || (it0.r0@.start <= y && y < it0.r0@.end)) by {
+                lemma_has_insert(mb, it.range.start, it.range.end, y);
+                assert(rs_cov(mb, it.range.start, it.range.end, y) == rs_cov(it.m0@, it.r0@.start, it.r0@.end, y));
+            }
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> (r: bool)
+        ensures r == (self@.dom().len() == 0),
+    {
         self.0.is_empty()
     }
 
-    pub(crate) fn min(&self) -> Option<u64> {
+    // [port, QT4] `first_key_value` and a closure: trusted for this specification
+    #[verifier::external_body]
+    pub(crate) fn min(&self) -> (r: Option<u64>)
+        ensures
+            match r {
+                Some(k) => self@.contains_key(k) && forall|j: u64| #[trigger] self@.contains_key(j) ==> k <= j,
+                None => self@.dom().len() == 0,
+            },
+    {
         self.0.first_key_value().map(|(&start, _)| start)
     }
 
@@ -199,9 +461,6 @@ impl RangeSet {
         self.0.len()
     }
 
-    pub(crate) fn iter(&self) -> Iter<'_> {
-        Iter(self.0.iter())
-    }
 
     #[cfg(test)]
     pub(super) fn elts(&self) -> EltIter<'_> {
@@ -212,15 +471,136 @@ impl RangeSet {
         }
     }
 
-    pub(crate) fn peek_min(&self) -> Option<Range<u64>> {
+    // [port, QT4] `iter().next()` and a destructuring `let ... ?`: trusted for this specification
+    #[verifier::external_body]
+    pub(crate) fn peek_min(&self) -> (r: Option<Range<u64>>)
+        ensures
+            match r {
+                Some(rg) => self@.contains_key(rg.start) && rg.end == self@[rg.start]
+                    && forall|j: u64| #[trigger] self@.contains_key(j) ==> rg.start <= j,
+                None => self@.dom().len() == 0,
+            },
+    {
         let (&start, &end) = self.0.iter().next()?;
         Some(start..end)
     }
 
-    pub(crate) fn pop_min(&mut self) -> Option<Range<u64>> {
+    pub(crate) fn pop_min(&mut self) -> (r: Option<Range<u64>>)
+        requires old(self).wf(),
+        ensures
+            self.wf(),
+            match r {
+                Some(rg) => old(self)@.contains_key(rg.start) && rg.end == old(self)@[rg.start]
+                    && (forall|j: u64| #[trigger] old(self)@.contains_key(j) ==> rg.start <= j)
+                    && self@ == old(self)@.remove(rg.start),
+                None => self@ == old(self)@ && old(self)@.dom().len() == 0,
+            },
+    {
         let result = self.peek_min()?;
+        let ghost m = self@;
         self.0.remove(&result.start);
+        proof { lemma_wf_remove(m, result.start); }
         Some(result)
+    }
+
+    /// The map a `BTreeMap` holds is finite.
+    pub(crate) proof fn lemma_finite(&self)
+        ensures self@.dom().finite(),
+    {
+        crate::ports::quinn::shims::axiom_btree_finite(&self.0);
+    }
+}
+
+/// Iterator returned by `RangeSet::replace`
+// [port, QT3] `Replace<'a>` without its `set: &'a mut RangeSet` (Verus has no mutable references in structs); the
+// set is passed to `replace_next` and `replace_finish`
+pub(crate) struct Replace {
+    /// Portion of the intersection arising from a range beginning at or before the newly inserted
+    /// range
+    pub(crate) pred: Option<Range<u64>>, // [port, NT5] was private: the specifications below name it
+    /// Union of the input range and all ranges that have been visited by the iterator so far
+    pub(crate) range: Range<u64>, // [port, NT5]
+    /// [port, QT3] ghost: the set and the range the `replace` started from
+    pub(crate) m0: Ghost<Map<u64, u64>>,
+    pub(crate) r0: Ghost<Range<u64>>,
+}
+
+impl Replace {
+    /// [port, Q2] the iterator's state against the set `m`: `m` is in normal form, every key at or below
+    /// `range.start` ends before it, and `m` with `range` is the starting set with the starting range
+    pub(crate) open spec fn ok(&self, m: Map<u64, u64>) -> bool {
+        &&& rs_wf(m)
+        &&& forall|k: u64| #[trigger] m.contains_key(k) && k <= self.range.start ==> m[k] < self.range.start
+        &&& forall|y: u64| #[trigger] rs_cov(m, self.range.start, self.range.end, y) == rs_cov(self.m0@, self.r0@.start, self.r0@.end, y)
+    }
+}
+
+// ---- [port, Q2] lemmas of the specification (own)
+
+pub proof fn lemma_has_remove(m: Map<u64, u64>, k: u64, y: u64)
+    requires m.contains_key(k),
+    ensures rs_has(m.remove(k), y) || (k <= y && y < m[k]) <==> rs_has(m, y),
+{
+    if rs_has(m, y) {
+        let j = choose|j: u64| #[trigger] m.contains_key(j) && j <= y && y < m[j];
+        if j != k { assert(m.remove(k).contains_key(j)); }
+    }
+    if rs_has(m.remove(k), y) {
+        let j = choose|j: u64| #[trigger] m.remove(k).contains_key(j) && j <= y && y < m.remove(k)[j];
+        assert(m.contains_key(j));
+    }
+}
+
+pub proof fn lemma_has_insert(m: Map<u64, u64>, s: u64, e: u64, y: u64)
+    requires !m.contains_key(s),
+    ensures rs_has(m.insert(s, e), y) == (rs_has(m, y) || (s <= y && y < e)),
+{
+    if rs_has(m, y) {
+        let j = choose|j: u64| #[trigger] m.contains_key(j) && j <= y && y < m[j];
+        assert(m.insert(s, e).contains_key(j));
+    }
+    if s <= y && y < e {
+        assert(m.insert(s, e).contains_key(s));
+    }
+    if rs_has(m.insert(s, e), y) {
+        let j = choose|j: u64| #[trigger] m.insert(s, e).contains_key(j) && j <= y && y < m.insert(s, e)[j];
+        if j != s { assert(m.contains_key(j)); }
+    }
+}
+
+pub proof fn lemma_wf_remove(m: Map<u64, u64>, k: u64)
+    requires rs_wf(m),
+    ensures rs_wf(m.remove(k)),
+{
+    assert forall|k1: u64, k2: u64| #[trigger] m.remove(k).contains_key(k1) && #[trigger] m.remove(k).contains_key(k2)
+        && k1 < k2 implies m.remove(k)[k1] < k2 by {
+        assert(m.contains_key(k1) && m.contains_key(k2));
+    }
+}
+
+/// Inserting `s..e` keeps the normal form when it is not empty, no key at or below `s` reaches it, and no key above
+/// `s` starts before `e` ends.
+pub proof fn lemma_wf_insert(m: Map<u64, u64>, s: u64, e: u64)
+    requires
+        rs_wf(m), s < e,
+        forall|k: u64| #[trigger] m.contains_key(k) && k <= s ==> m[k] < s,
+        forall|k: u64| #[trigger] m.contains_key(k) && k > s ==> k > e,
+    ensures rs_wf(m.insert(s, e)), !m.contains_key(s),
+{
+    let m2 = m.insert(s, e);
+    assert forall|k1: u64, k2: u64| #[trigger] m2.contains_key(k1) && #[trigger] m2.contains_key(k2) && k1 < k2
+        implies m2[k1] < k2 by {
+        if k1 == s { assert(m.contains_key(k2)); } else if k2 == s { assert(m.contains_key(k1)); } else {
+            assert(m.contains_key(k1) && m.contains_key(k2));
+        }
+    }
+}
+
+} // verus!
+
+impl RangeSet {
+    pub(crate) fn iter(&self) -> Iter<'_> {
+        Iter(self.0.iter())
     }
 }
 
@@ -283,57 +663,3 @@ impl DoubleEndedIterator for EltIter<'_> {
         Some(self.end)
     }
 }
-
-/// Iterator returned by `RangeSet::replace`
-pub(crate) struct Replace<'a> {
-    set: &'a mut RangeSet,
-    /// Portion of the intersection arising from a range beginning at or before the newly inserted
-    /// range
-    pred: Option<Range<u64>>,
-    /// Union of the input range and all ranges that have been visited by the iterator so far
-    range: Range<u64>,
-}
-
-impl Iterator for Replace<'_> {
-    type Item = Range<u64>;
-    fn next(&mut self) -> Option<Range<u64>> {
-        if let Some(pred) = self.pred.take() {
-            // If a range starting before the inserted range overlapped with it, return the
-            // corresponding overlap first
-            return Some(pred);
-        }
-
-        let (next_start, next_end) = self.set.succ(self.range.start)?;
-        if next_start > self.range.end {
-            // If the next successor range starts after the current range ends, there can be no more
-            // overlaps. This is sound even when `self.range.end` is increased because `RangeSet` is
-            // guaranteed not to contain pairs of ranges that could be simplified.
-            return None;
-        }
-        // Remove the redundant range...
-        self.set.0.remove(&next_start);
-        // ...and handle the case where the redundant range ends later than the new range.
-        let replaced_end = self.range.end.min(next_end);
-        self.range.end = self.range.end.max(next_end);
-        if next_start == replaced_end {
-            // If the redundant range started exactly where the new range ended, there was no
-            // overlap with it or any later range.
-            None
-        } else {
-            Some(next_start..replaced_end)
-        }
-    }
-}
-
-impl Drop for Replace<'_> {
-    fn drop(&mut self) {
-        if self.range.is_empty() {
-            return;
-        }
-        // Ensure we drain all remaining overlapping ranges
-        for _ in &mut *self {}
-        // Insert the final aggregate range
-        self.set.0.insert(self.range.start, self.range.end);
-    }
-}
-

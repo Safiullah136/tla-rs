@@ -173,7 +173,10 @@ impl Assembler {
         self.end = self.end.max(offset + bytes.len() as u64);
         if let State::Unordered { recvd } = &mut self.state {
             // Discard duplicate data
-            for duplicate in recvd.replace(offset..offset + bytes.len() as u64) {
+            // [port, QT3] `for d in recvd.replace(r) { .. }` -> the iterator's `next` and `Drop` called explicitly:
+            // `replace_next` until `None`, then `replace_finish` (where the `for` loop dropped the iterator)
+            let mut replace = recvd.replace(offset..offset + bytes.len() as u64);
+            while let Some(duplicate) = recvd.replace_next(&mut replace) {
                 if duplicate.start > offset {
                     let buffer = Buffer::new(
                         offset,
@@ -188,6 +191,7 @@ impl Assembler {
                 bytes.advance((duplicate.end - offset) as usize);
                 offset = duplicate.end;
             }
+            recvd.replace_finish(replace);
         } else if offset < self.bytes_read {
             if (offset + bytes.len() as u64) <= self.bytes_read {
                 return Ok(());

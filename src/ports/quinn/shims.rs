@@ -113,3 +113,16 @@ pub mod bytes {
         fn put_slice(&mut self, src: &[u8]) { self.extend_from_slice(src) }
     }
 }
+
+use vstd::prelude::*;
+
+verus! {
+
+/// [port, Q2] A `BTreeMap` holds finitely many entries (std; vstd's view does not state it).
+pub proof fn axiom_btree_finite<K, V>(m: &std::collections::BTreeMap<K, V>)
+    ensures m@.dom().finite(),
+{
+    admit();
+}
+
+} // verus!
