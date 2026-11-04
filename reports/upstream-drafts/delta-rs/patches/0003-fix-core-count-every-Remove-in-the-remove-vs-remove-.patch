@@ -1,4 +1,4 @@
-From 747ad81d1421ea60bbd95d2f88e57d4c66954a26 Mon Sep 17 00:00:00 2001
+From f1025b664caa62c5b9d8e3a737a61c9020336e6f Mon Sep 17 00:00:00 2001
 From: ZhangZihao270 <zhangzihao270@gmail.com>
 Date: Wed, 4 Nov 2026 04:55:51 +0000
 Subject: [PATCH 3/3] fix(core): count every Remove in the remove-vs-remove
@@ -7,13 +7,16 @@ Subject: [PATCH 3/3] fix(core): count every Remove in the remove-vs-remove
 check_for_deleted_files_against_current_txn_deleted_files skipped the winning commit's Removes
 with dataChange = false. A full overwrite or a DELETE without a predicate that loses its version
 to an OPTIMIZE of the files it removes then committed, leaving the compacted file (the old rows)
-live. Spark's ConflictChecker counts every Remove here. Same change as #4943 (issue #4851).
+live. Spark's ConflictChecker counts every Remove here. Same change as #4943 (issue #4851),
+including its update of #4568's two tests, which asserted the old behaviour: both now expect
+ConcurrentDeleteDelete, and test_compaction_remove_does_not_conflict_with_real_delete is renamed
+test_compaction_remove_conflicts_with_real_delete.
 ---
- crates/core/src/kernel/transaction/conflict_checker.rs | 3 ++-
- 1 file changed, 2 insertions(+), 1 deletion(-)
+ .../kernel/transaction/conflict_checker.rs    | 24 +++++++++----------
+ 1 file changed, 11 insertions(+), 13 deletions(-)
 
 diff --git a/crates/core/src/kernel/transaction/conflict_checker.rs b/crates/core/src/kernel/transaction/conflict_checker.rs
-index 0b5fe6c9..71f04e34 100644
+index 0b5fe6c9..7bce64be 100644
 --- a/crates/core/src/kernel/transaction/conflict_checker.rs
 +++ b/crates/core/src/kernel/transaction/conflict_checker.rs
 @@ -633,11 +633,12 @@ impl<'a> ConflictChecker<'a> {
@@ -30,6 +33,49 @@ index 0b5fe6c9..71f04e34 100644
              .map(|r| r.path.clone())
              .collect();
          let intersection: HashSet<&String> = txn_deleted_files
+@@ -1292,21 +1293,20 @@ mod tests {
+             false,
+         )
+         .await;
+-        // Should succeed because two compaction removes (data_change=false) on the same file
+-        // are physical-layout-only and do not logically delete anything — mirroring the filter
+-        // on the read-delete check and matching the Spark reference implementation.
++        // Must conflict: both compactions rewrite the file's rows into their own new file, so
++        // letting both commit duplicates those rows. Spark checks every RemoveFile here too.
+         assert!(
+-            result.is_ok(),
+-            "Concurrent compaction removes (data_change=false) on the same file should not raise ConcurrentDeleteDelete: {result:?}"
++            matches!(result, Err(CommitConflictError::ConcurrentDeleteDelete)),
++            "Concurrent compaction removes (data_change=false) on the same file should raise ConcurrentDeleteDelete: {result:?}"
+         );
+     }
+ 
+     #[tokio::test]
+     #[cfg(feature = "datafusion")]
+-    async fn test_compaction_remove_does_not_conflict_with_real_delete() {
+-        // OPTIMIZE compaction removed file F (data_change=false).
++    async fn test_compaction_remove_conflicts_with_real_delete() {
++        // OPTIMIZE compaction removed file F (data_change=false) and moved its rows into a new file.
+         // Current transaction also wants to delete F (data_change=true, real logical delete).
+-        // With the old unfiltered check this raised ConcurrentDeleteDelete spuriously.
++        // Removing F again would not delete those rows, so this must conflict.
+         let file = simple_add(true, "1", "10");
+         let mut setup_actions = init_table_actions();
+         setup_actions.push(file.clone().into());
+@@ -1325,11 +1325,9 @@ mod tests {
+             false,
+         )
+         .await;
+-        // The compaction removed the file physically but not logically; our real delete
+-        // should be allowed through (idempotent — the file is gone either way).
+         assert!(
+-            result.is_ok(),
+-            "Compaction remove (data_change=false) should not conflict with a concurrent real delete: {result:?}"
++            matches!(result, Err(CommitConflictError::ConcurrentDeleteDelete)),
++            "Compaction remove (data_change=false) should conflict with a concurrent real delete: {result:?}"
+         );
+     }
+ 
 -- 
 2.43.0
 

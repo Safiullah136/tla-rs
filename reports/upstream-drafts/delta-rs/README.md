@@ -9,10 +9,11 @@ reporting upstream is the maintainer's (our) decision.
 |---|---|---|
 | `0001-fix-core-recognise-one-s-own-commit-after-an-ambiguo.patch` | D1 (new) | `CommitData::new` puts a fresh `txnId` into the commitInfo (Spark's field). On `Conflict` / `AlreadyExists`, the commit loop and the creator's branch read the version back (`is_own_commit`) and report it as committed when it carries this transaction's id. Both payload kinds (`LogBytes`, `TmpCommit`) |
 | `0002-fix-core-fail-the-creator-that-loses-the-race-for-ve.patch` | D2 (new) | The creator that loses version 0 to another creator, and finds version 0 is not its own, reports `CommitConflict(MetadataChanged)`, the verdict of the check against version 0. It no longer continues from a snapshot at the latest version |
-| `0003-fix-core-count-every-Remove-in-the-remove-vs-remove-.patch` | D3 (known: #4851) | The remove-vs-remove check counts every Remove, whatever its `dataChange`. Same change as the open PR #4943 |
+| `0003-fix-core-count-every-Remove-in-the-remove-vs-remove-.patch` | D3 (known: #4851) | The remove-vs-remove check counts every Remove, whatever its `dataChange`. Same change as the open PR #4943, with its update of #4568's two tests |
 
-Applied in order, the three patches give the tree of commit `206dee95` (local, in the scratch clone)
-that the tests below ran on.
+Applied in order, the three patches give the scratch clone's branch `ghostlog-fixes-split` (`f1025b66`). Its library
+code is that of commit `206dee95`, which the tests below and the performance runs (`docs/ghost-log/delta-rs/perf.md`)
+used; patch 0003 has since gained the two tests' update (2026-11-04).
 
 ## Tests
 
@@ -38,10 +39,13 @@ delta-rs's own library tests (`cargo test -p deltalake-core --lib`): 548 passed 
 same on the pin. The 32 failures are the same set on both, test-data paths relative to the workspace root. The 19
 `kernel::transaction` tests, which include the conflict checker's, all pass.
 
-With the `datafusion` feature, 1,253 passed and 122 failed. Two of the failures are in the checker:
+With the `datafusion` feature, 1,253 passed and 122 failed on `206dee95`. Two of the failures are in the checker:
 `test_compaction_remove_does_not_conflict_with_real_delete` and `test_concurrent_compaction_double_delete_still_conflicts`.
 They are #4568's tests of the behaviour D3 fixes, and assert that a compaction's `dataChange = false` Remove does
-not count in the remove-vs-remove check. Patch 0003 must change them, as #4943 does; this is not done yet. The other
-120 are test-data paths.
+not count in the remove-vs-remove check. Patch 0003 now changes them as #4943 does: both expect
+`ConcurrentDeleteDelete`, and the first is renamed `test_compaction_remove_conflicts_with_real_delete`. With them,
+the checker's tests pass: 29 passed, 0 failed (`cargo test --release -p deltalake-core --features datafusion --lib
+kernel::transaction::conflict_checker`, `docs/ghost-log/delta-rs/evidence/regression-fix-checker-tests-2026-11-04.txt`;
+the one ignored test is the performance micro-benchmark). The other 120 failures are test-data paths.
 
 Not run: the end-to-end scenarios with the Python package (they need a wheel built from the patched tree).

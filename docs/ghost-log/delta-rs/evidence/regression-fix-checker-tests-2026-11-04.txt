@@ -1,0 +1,35 @@
+# cargo test --release -p deltalake-core --features datafusion --lib kernel::transaction::conflict_checker
+# tree: 206dee95 with patch 0003's test update (PR #4943's), 2026-11-04
+running 30 tests
+test kernel::transaction::conflict_checker::tests::dl5_checker_bench ... ignored
+test kernel::transaction::conflict_checker::tests::test_can_downgrade_to_snapshot_isolation ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_metadata_change ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_writer_feature_enabled_without_version_bump ... ok
+test kernel::transaction::conflict_checker::tests::test_compaction_remove_conflicts_with_real_delete ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_compaction_double_delete_still_conflicts ... ok
+test kernel::transaction::conflict_checker::tests::test_conflicting_app_transactions ... ok
+test kernel::transaction::conflict_checker::tests::test_explicit_read_files_still_conflict_when_read_whole_table ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_protocol_rewrite_without_new_features_is_allowed ... ok
+test kernel::transaction::conflict_checker::tests::test_non_conflicting_different_app_transactions ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_append_append ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_delete_delete ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_protocol_upgrade ... ok
+test kernel::transaction::conflict_checker::tests::test_compaction_does_not_conflict_with_whole_table_read ... ok
+test kernel::transaction::conflict_checker::tests::test_read_whole_table_disallows_concurrent_remove ... ok
+test kernel::transaction::conflict_checker::tests::test_protocol_writer_upgrade_conflicts_with_lower_version_writer ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_reader_writer_feature_enabled_without_version_bump ... ok
+test kernel::transaction::conflict_checker::tests::test_read_whole_table_disallows_concurrent_append ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_add_conflicts_with_read_and_write ... ok
+test kernel::transaction::conflict_checker::tests::test_disjoint_add_read ... ok
+test kernel::transaction::conflict_checker::tests::test_disjoint_delete_read ... ok
+test kernel::transaction::conflict_checker::tests::test_replace_where_initial_empty_conflicts_on_concurrent_add ... ok
+test kernel::transaction::conflict_checker::tests::test_replace_where_disjoint_empty_allows_commit ... ok
+test kernel::transaction::conflict_checker::tests::test_disjoint_partitions_add_and_write ... ok
+test kernel::transaction::conflict_checker::tests::test_data_delete_conflicts_with_read ... ok
+test kernel::transaction::conflict_checker::tests::test_compaction_remove_does_not_conflict_with_read ... ok
+test kernel::transaction::conflict_checker::tests::test_multiple_compaction_removes_do_not_conflict ... ok
+test kernel::transaction::conflict_checker::tests::test_disjoint_partitions_read_write_different_ranges ... ok
+test kernel::transaction::conflict_checker::tests::test_mixed_removes_conflict_if_any_data_change ... ok
+test kernel::transaction::conflict_checker::tests::test_concurrent_delete_conflicts_with_read ... ok
+test result: ok. 29 passed; 0 failed; 1 ignored; 0 measured; 1347 filtered out; finished in 0.04s
+exit 0

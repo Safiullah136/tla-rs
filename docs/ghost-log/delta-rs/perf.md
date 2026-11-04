@@ -54,7 +54,8 @@ branches verbatim but does not verify them (DT0).
     from.
   - The other 2, `test_compaction_remove_does_not_conflict_with_real_delete` and
     `test_concurrent_compaction_double_delete_still_conflicts`, are #4568's tests of the behaviour D3 fixes. They
-    fail on `fix` too: patch 0003 must change them, as #4943 does.
+    fail on `fix` too. Patch 0003 now changes them, as #4943 does (`reports/upstream-drafts/delta-rs/README.md`);
+    the fork keeps `206dee95`'s versions.
 - The witnesses as regression tests (`commit_witness.rs`, `DELTA_WITNESS_FIXED`): 8 of 8 pass on the fork.
 
 ## 3. Benchmarks
