@@ -201,6 +201,11 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
   - D8 is a spec widening: MAX_DATA is bounded by the largest window configured.
   - QW is finding Q9.
   - STREAM frames are done (§8.8). Their data clause is Q3b's.
-  - Next: acknowledgements and retransmission.
+  - Acknowledgements and retransmission are done (§8.8, part 3). Q3-5 is complete.
+- **Next: Q3-6 (Q3b, contents).**
+  - The send side: the unacknowledged segments hold `out[base..]`, and `buf` holds a STREAM frame's data.
+  - The receive side: the assembler's buffers against `data` and `delivered`, and the reads (`Chunks`: `Read`,
+    `ReadAny`, `Free`).
+  - Then Q3-7, IOMatch.
 
 

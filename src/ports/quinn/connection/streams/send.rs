@@ -203,6 +203,7 @@ impl Send {
             forall|y: u64| frame.offsets.start <= y && y < frame.offsets.end ==> !#[trigger] old(self).pending.spec_lost(y),
         ensures
             self.wf(), self.connection_blocked == old(self).connection_blocked, self.max_data == old(self).max_data,
+            self.stop_reason == old(self).stop_reason,
             self.pending.spec_offset() == old(self).pending.spec_offset(),
             self.pending.spec_unsent() == old(self).pending.spec_unsent(),
             self.pending.spec_buffered() <= old(self).pending.spec_buffered(),

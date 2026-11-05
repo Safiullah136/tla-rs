@@ -396,7 +396,7 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
     requires
         rel(s0, g, c), s0.wf(), conn_same(s0, s1), s1.recv@ == s0.recv@, id.spec_value() < varint_bound(),
         s1.send@.contains_key(id) ==> s1.send@ == s0.send@.insert(id, s1.send@[id]),
-        !s1.send@.contains_key(id) ==> s1.send@ == s0.send@,
+        !s1.send@.contains_key(id) ==> s1.send@ == s0.send@.remove(id),
         qe::can_send(g.me, sid(id)), qe::opened(g, sid(id)),
         tx_view_ok(s1.send@.get(id), t, init_credit(s0, id)),
         s1.data_sent == s0.data_sent + t.out.len() - qe::tx_of(g, sid(id)).out.len(),
@@ -407,6 +407,7 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
     lemma_stream_id_of_fields(id);
     assert forall|y: StreamId| y != id implies #[trigger] s1.send@.get(y) == s0.send@.get(y) by {
         if s1.send@.contains_key(id) { assert(s1.send@ == s0.send@.insert(id, s1.send@[id])); }
+        else { assert(s1.send@ == s0.send@.remove(id)); }
     }
     let x = sid(id);
     let i0 = x.index as int;

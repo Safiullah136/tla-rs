@@ -486,3 +486,16 @@ Q2 invariants.
 - **rlimit:** `write_stream_frames` carries `#[verifier::rlimit(30)]`.
 
 Quinn modules + Quic spec: 370 verified, 0 errors, no trigger notes.
+
+Part 3, acknowledgement and retransmission. `received_ack_of`, `retransmit` and `reset_acked` take no step and keep
+the coupling, as §4 says.
+- **The spec keeps every send part.** A part the code frees reads as `sent_hw <= out.len()`. This covers a fully
+  acknowledged finished stream and an acknowledged reset. `lemma_rel_tx_update` now also covers a removed slot.
+- **An acknowledgement** moves only what the view leaves out: the acknowledged prefix and `finish_acked`.
+  `Send::ack` now also states that it keeps `stop_reason`.
+- **A retransmission** queues a range below `unsent`, by the host's contract `lost_ok`, so the clause of part 2
+  holds.
+
+This completes Q3-5: every entry point that writes frames or takes acknowledgements is coupled.
+
+Quinn modules + Quic spec: 370 verified, 0 errors, no trigger notes.

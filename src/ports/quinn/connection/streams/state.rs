@@ -1698,8 +1698,12 @@ impl StreamsState {
     pub(crate) fn reset_acked(&mut self, id: StreamId)
         requires old(self).wf(),
         ensures self.wf(),
+            // [Q3] no step: the spec keeps the reset part (its largest offset sent is its final size)
+            old(self).coupled_live() ==> self.coupled_live() && self.gsame(old(self)),
     {
+        let ghost live = old(self).coupled_live();
         let ghost s0 = *self;
+        proof { if live { Self::lemma_live_same_forall(s0); } }
         match self.send.entry(id) {
             hash_map::Entry::Vacant(_) => {}
             hash_map::Entry::Occupied(e) => {
@@ -1713,6 +1717,18 @@ impl StreamsState {
                         Self::lemma_send_removed(s0, *self, id);
                     }
                     self.stream_freed(id, StreamHalf::Send);
+                    // [port, Q3] the reset part is freed: the spec keeps it
+                    proof {
+                        if live {
+                            let g = s0.g@;
+                            Self::lemma_coupled_parts(s0);
+                            couple::lemma_rel_tx_held(s0, g, s0.gc@, id);
+                            couple::lemma_with_tx_same(g, couple::sid(id));
+                            assert(self.send@ =~= s0.send@.remove(id));
+                            couple::lemma_rel_tx_update(s0, *self, id, g, s0.gc@, qe::tx_of(g, couple::sid(id)));
+                            Self::lemma_coupled_intro(*self);
+                        }
+                    }
                 }
             }
         }
@@ -2311,8 +2327,22 @@ impl StreamsState {
     pub(crate) fn received_ack_of(&mut self, frame: frame::StreamMeta)
         requires old(self).wf(), old(self).ack_ok(frame),
         ensures self.wf(),
+            // [Q3] no step: the spec keeps every send part; the code's acknowledged bytes and a freed part are not in
+            // the view (a freed part sent nothing past what was written)
+            old(self).coupled_live() ==> self.coupled_live() && self.gsame(old(self)),
     {
+        let ghost live = old(self).coupled_live();
         let ghost s0 = *self;
+        proof {
+            if live {
+                Self::lemma_live_same_forall(s0);
+                if s0.send@.contains_key(frame.id) {
+                    Self::lemma_coupled_parts(s0);
+                    couple::lemma_rel_tx_held(s0, s0.g@, s0.gc@, frame.id);
+                    Self::lemma_live_tx_view_forall(s0, frame.id);
+                }
+            }
+        }
         let mut entry = match self.send.entry(frame.id) {
             hash_map::Entry::Vacant(_) => return,
             hash_map::Entry::Occupied(e) => e,
@@ -2345,13 +2375,37 @@ impl StreamsState {
         proof { Self::lemma_send_removed(s0, *self, id); }
         self.stream_freed(id, StreamHalf::Send);
         self.events.push_back(StreamEvent::Finished { id });
+        // [port, Q3] the part is freed: the spec keeps it, with nothing sent past what was written
+        proof {
+            if live {
+                let g = s0.g@;
+                couple::lemma_with_tx_same(g, couple::sid(id));
+                couple::lemma_send_part_le(*s0.send@[id]->0, qe::tx_of(g, couple::sid(id)));
+                assert(self.send@ =~= s0.send@.remove(id));
+                couple::lemma_rel_tx_update(s0, *self, id, g, s0.gc@, qe::tx_of(g, couple::sid(id)));
+                Self::lemma_coupled_intro(*self);
+            }
+        }
     }
 
     pub(crate) fn retransmit(&mut self, frame: frame::StreamMeta)
         requires old(self).wf(), old(self).lost_ok(frame),
         ensures self.wf(),
+            // [Q3] no step: a lost range was sent (the host's contract), so queueing it moves nothing in the view
+            old(self).coupled_live() ==> self.coupled_live() && self.gsame(old(self)),
     {
+        let ghost live = old(self).coupled_live();
         let ghost s0 = *self;
+        proof {
+            if live {
+                Self::lemma_live_same_forall(s0);
+                if s0.send@.contains_key(frame.id) {
+                    Self::lemma_coupled_parts(s0);
+                    couple::lemma_rel_tx_held(s0, s0.g@, s0.gc@, frame.id);
+                    Self::lemma_live_tx_view_forall(s0, frame.id);
+                }
+            }
+        }
         // [port, T3] `.and_then(|s| s.as_mut())` -> the equivalent `match`, as in `received`
         let Some(stream) = (match self.send.get_mut(&frame.id) {
             Some(s) => s.as_mut(),
