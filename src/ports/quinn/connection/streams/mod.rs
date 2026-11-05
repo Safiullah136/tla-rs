@@ -31,7 +31,7 @@ mod state;
 pub use state::StreamsState;
 
 // [port, own, Q3] the coupling with the spec (docs/ghost-log/quinn/coupling.md)
-mod couple;
+pub(crate) mod couple;
 
 verus! {
 

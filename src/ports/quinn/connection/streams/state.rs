@@ -345,11 +345,84 @@ impl StreamsState {
     }
 
     pub(super) open spec fn coupled_open(&self) -> bool {
-        &&& self.gon@
-        &&& ql::fresh_endpoint(self.g0@)
-        &&& ql::log_inv(self.gc@, self.g0@, self.glog@)
-        &&& self.g@ == ql::replay(self.g0@, self.glog@)
+        &&& couple::coupled_ghost(self.gon@, self.g0@, self.gc@, self.glog@, self.g@)
         &&& self.g@.closed is None ==> couple::rel(*self, self.g@, self.gc@)
+    }
+
+    /// [port, Q3] Coupled, and the connection open (no stream-layer error yet).
+    pub closed spec fn coupled_live(&self) -> bool {
+        self.coupled() && self.g@.closed is None
+    }
+
+    /// [port, Q3] The connection error the spec closed with, if any.
+    pub closed spec fn conn_err(&self) -> Option<qt::Error> {
+        self.g@.closed
+    }
+
+    /// [port, Q3] IOMatch for a frame handed in: the log is `o`'s with one more reception step, consuming `f`, to the
+    /// spec endpoint now held.
+    pub closed spec fn logged_recv(&self, o: &Self, f: qt::Frame) -> bool {
+        self.glog@ == o.glog@ + ql::rec_entries(couple::recv_rec(f, self.g@))
+    }
+
+    /// [port, Q3] Premise D10 (coupling.md §6): a peer stream a frame names lies below the MAX_STREAMS we advertised
+    /// (the code checks the internal limit `max_remote`, which runs ahead of it).
+    pub closed spec fn peer_id_ok(&self, id: StreamId) -> bool {
+        id.spec_initiator() != self.side ==> id.spec_index() < self.sent_max_remote[id.spec_dir() as int]
+    }
+
+    /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
+    pub closed spec fn gsame(&self, o: &Self) -> bool {
+        self.g == o.g && self.g0 == o.g0 && self.glog == o.glog && self.gc == o.gc && self.gon == o.gon
+    }
+
+    /// [port, Q3] `insert_remote(id)`'s effect, from `self` to `s`: nothing, unless `id` is a peer stream at or above
+    /// those opened and below the internal limit; then the peer's streams of its kind up to it exist, with fresh or
+    /// recycled receive slots and empty send slots, and the free list lost some of its last elements.
+    pub(super) open spec fn remote_opened_by(&self, s: StreamsState, id: StreamId) -> bool {
+        let d = id.spec_dir();
+        let peer = peer_of(self.side);
+        &&& s == (StreamsState { recv: s.recv, send: s.send, free_recv: s.free_recv, next_remote: s.next_remote,
+                opened: s.opened, ..*self })
+        &&& if id.spec_initiator() == self.side || id.spec_index() >= self.max_remote[d as int]
+                || id.spec_index() < self.next_remote[d as int] {
+                s == *self
+            } else {
+                &&& s.next_remote[d as int] == id.spec_index() + 1
+                &&& s.next_remote[1 - d as int] == self.next_remote[1 - d as int]
+                &&& forall|x: StreamId| #[trigger] s.recv@.contains_key(x) <==> (self.recv@.contains_key(x)
+                    || (x.spec_initiator() == peer && x.spec_dir() == d
+                        && self.next_remote[d as int] <= x.spec_index() <= id.spec_index()))
+                &&& forall|x: StreamId| #[trigger] s.send@.contains_key(x) <==> (self.send@.contains_key(x)
+                    || (d == Dir::Bi && x.spec_initiator() == peer && x.spec_dir() == d
+                        && self.next_remote[d as int] <= x.spec_index() <= id.spec_index()))
+                &&& forall|x: StreamId| self.recv@.contains_key(x) ==> #[trigger] s.recv@[x] == self.recv@[x]
+                &&& forall|x: StreamId| self.send@.contains_key(x) ==> #[trigger] s.send@[x] == self.send@[x]
+                &&& forall|x: StreamId| #[trigger] s.send@.contains_key(x) && !self.send@.contains_key(x)
+                    ==> s.send@[x] is None
+                &&& forall|x: StreamId| #[trigger] s.recv@.contains_key(x) && !self.recv@.contains_key(x)
+                    ==> s.recv@[x] is None || self.free_recv@.contains(s.recv@[x]->0)
+            }
+        &&& s.free_recv@.len() <= self.free_recv@.len()
+        &&& forall|j: int| 0 <= j < s.free_recv@.len() ==> #[trigger] s.free_recv@[j] == self.free_recv@[j]
+    }
+
+    /// [port, Q3] Logs the reception step of `f` from `g` (proof of `log_inv` and `replay`); used at a handler's entry.
+    pub(super) proof fn lemma_log_recv(s: StreamsState, f: qt::Frame)
+        requires s.coupled_open(), s.g@.closed is None,
+        ensures ({
+            let g1 = couple::recv_post(s.gc@, s.g@, f);
+            let l1 = s.glog@ + ql::rec_entries(couple::recv_rec(f, g1));
+            &&& couple::coupled_ghost(true, s.g0@, s.gc@, l1, g1)
+            &&& qe::endpoint_step(s.gc@, s.g@, g1, Some(f), None, qe::Step::Recv)
+            &&& s.gon@ && couple::rel(s, s.g@, s.gc@)
+        }),
+    {
+        reveal(couple::coupled_ghost);
+        reveal(couple::recv_post);
+        let g1 = couple::recv_post(s.gc@, s.g@, f);
+        assert(qe::endpoint_step(s.gc@, s.g@, g1, Some(f), None, qe::Step::Recv));
+        ql::lemma_push(s.gc@, s.g0@, s.glog@, couple::recv_rec(f, g1));
     }
 
     /// [port, Q3] The state `new` leaves, before the coupling starts.
@@ -498,6 +571,11 @@ impl StreamsState {
         &&& (phase <= 5 ==> stats.streams_blocked_uni <= u64::MAX - 2 && stats.streams_blocked_bidi <= u64::MAX - 2)
         &&& (phase <= 6 ==> stats.data_blocked < u64::MAX)
         &&& (phase <= 7 ==> stats.stream_data_blocked + pending.stream_data_blocked@.len() <= u64::MAX)
+    }
+
+    /// [port, Q3] `self` is `o` but for the peer's connection-level limit and the coupling's log.
+    pub closed spec fn same_but_max_data_log(&self, o: &Self) -> bool {
+        *self == (StreamsState { max_data: self.max_data, g: self.g, glog: self.glog, ..*o })
     }
 
     /// [port, Q2] `self` is `o` but for the peer's connection-level limit.
@@ -906,6 +984,8 @@ impl StreamsState {
         self.gc = Ghost(c); // [port, Q3, ghost]
         self.gon = Ghost(start); // [port, Q3, ghost]
         proof {
+            reveal(couple::coupled_ghost);
+            reveal(couple::rel);
             ql::lemma_empty_log(c, g0);
             assert(ql::fresh_endpoint(g0));
             if start {
@@ -1705,9 +1785,24 @@ impl StreamsState {
         count: u64,
     ) -> (r: Result<(), TransportError>)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [Q3] one reception step (IOMatch: the frame handed in), the error iff the spec's
+            old(self).coupled_live() ==> self.coupled()
+                && self.logged_recv(old(self), qt::Frame::MaxStreams { dir: couple::dir_v(dir), max: count as nat })
+                && (r is Err <==> self.conn_err() is Some) && (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e))),
+            !old(self).coupled_live() ==> self.gsame(old(self)),
     {
         proof { crate::ports::quinn::lemma_max_stream_count(); }
+        // [port, Q3, ghost] the step, logged first (coupling.md §4)
+        let ghost live = old(self).coupled_live();
+        let ghost f = qt::Frame::MaxStreams { dir: couple::dir_v(dir), max: count as nat };
+        let ghost g1 = couple::recv_post(self.gc@, self.g@, f);
+        let ghost s0 = *self;
+        proof { if live { Self::lemma_log_recv(*self, f); } }
+        self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
+        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof { if live { couple::lemma_recv_post_max_streams(s0.gc@, s0.g@, dir, count); } }
         if count > MAX_STREAM_COUNT {
             return Err(TransportError::FRAME_ENCODING_ERROR(
                 "unrepresentable stream limit",
@@ -1721,17 +1816,33 @@ impl StreamsState {
             self.events.push_back(StreamEvent::Available { dir });
         }
 
+        proof { if live { couple::lemma_max_streams(s0, *self, s0.g@, s0.gc@, dir, count); } }
         Ok(())
     }
 
     /// Handle increase to connection-level flow control limit
     pub(crate) fn received_max_data(&mut self, n: VarInt)
         requires old(self).wf(),
-        ensures self.wf(), self.same_but_max_data(old(self)),
+        ensures
+            self.wf(), self.same_but_max_data_log(old(self)),
+            !old(self).coupled_live() ==> self.same_but_max_data(old(self)),
+            // [Q3] one reception step (IOMatch: the frame handed in)
+            old(self).coupled_live() ==> self.coupled_live()
+                && self.logged_recv(old(self), qt::Frame::MaxData { max: vi(n) as nat }),
     {
+        // [port, Q3, ghost] the step, logged first (coupling.md §4)
+        let ghost live = old(self).coupled_live();
+        let ghost f = qt::Frame::MaxData { max: vi(n) as nat };
+        let ghost g1 = couple::recv_post(self.gc@, self.g@, f);
+        let ghost s0 = *self;
+        proof { if live { Self::lemma_log_recv(*self, f); } }
+        self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
+        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
         self.max_data = self.max_data.max(n.into());
+        proof { if live { couple::lemma_max_data(s0, *self, s0.g@, s0.gc@, vi(n)); } }
     }
 
+    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof at five exits (passes at 30, not at 15)
     pub(crate) fn received_max_stream_data(
         &mut self,
         id: StreamId,
@@ -1741,8 +1852,29 @@ impl StreamsState {
             old(self).wf(),
             // host contract (decoder): the id and the offset are `VarInt`s
             id.spec_value() < varint_bound(), offset < varint_bound(),
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [Q3] one reception step (IOMatch: the frame handed in), the error iff the spec's; premise D10
+            // (coupling.md §6): the peer names none of its streams at or above the MAX_STREAMS we advertised
+            old(self).coupled_live() && old(self).peer_id_ok(id) ==> self.coupled()
+                && self.logged_recv(old(self), qt::Frame::MaxStreamData { id: couple::sid(id), max: offset as nat })
+                && (r is Err <==> self.conn_err() is Some) && (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e))),
+            !old(self).coupled_live() ==> self.gsame(old(self)),
     {
+        // [port, Q3, ghost] the step, logged first (coupling.md §4)
+        let ghost live = old(self).coupled_live();
+        let ghost f = qt::Frame::MaxStreamData { id: couple::sid(id), max: offset as nat };
+        let ghost premise = old(self).peer_id_ok(id);
+        let ghost g0 = self.g@;
+        let ghost c = self.gc@;
+        let ghost g1 = couple::recv_post(c, g0, f);
+        let ghost s_in = *self;
+        let ghost gm = qe::open_remote(c, g0, couple::sid(id));
+        let ghost t2 = qe::Tx { peer_credit: qe::max_nat(qe::tx_of(gm, couple::sid(id)).peer_credit, offset as nat),
+            ..qe::tx_of(gm, couple::sid(id)) };
+        proof { if live { Self::lemma_log_recv(*self, f); couple::lemma_recv_post_msd(*self, g0, c, id, offset); } }
+        self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
+        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
         if id.initiator() != self.side && id.dir() == Dir::Uni {
             debug!("got MAX_STREAM_DATA on recv-only {}", id);
             return Err(TransportError::STREAM_STATE_ERROR(
@@ -1756,7 +1888,16 @@ impl StreamsState {
             })?;
         }
 
+        let ghost s_pre = *self;
+        proof { couple::lemma_rel_code(s_in, s_pre, g0, c); }
         self.insert_remote(id);
+        let ghost s_a = *self;
+        proof {
+            if live && g1.closed is None {
+                couple::lemma_rel_open_remote(s_pre, s_a, id, g0, c);
+                couple::lemma_rel_tx_slot(s_a, gm, c, id);
+            }
+        }
 
         let write_limit = self.write_limit();
         let max_send_data = self.max_send_data(id);
@@ -1765,6 +1906,8 @@ impl StreamsState {
             // [port, Q2] the closure's specification (an annotation)
             let ss = ss_opt.get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0,
+                    r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
+                    r.stop_reason is None,
             { Send::new(max_send_data) });
             if ss.increase_max_data(offset) {
                 if write_limit > 0 {
@@ -1784,6 +1927,13 @@ impl StreamsState {
                 }
             }
             proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
+            proof {
+                if live && g1.closed is None {
+                    assert(couple::raised(s_a.send@[id], *self.send@[id]->0, couple::init_credit(s_a, id), offset));
+                    couple::lemma_raised(s_a.send@[id], *self.send@[id]->0, qe::tx_of(gm, couple::sid(id)),
+                        couple::init_credit(s_a, id), offset);
+                }
+            }
         } else if id.initiator() == self.side && self.is_local_unopened(id) {
             debug!("got MAX_STREAM_DATA on unopened {}", id);
             return Err(TransportError::STREAM_STATE_ERROR(
@@ -1791,6 +1941,12 @@ impl StreamsState {
             ));
         }
 
+        proof {
+            // [port, Q3] the code's effect is the spec's: the streams opened, then the credit raised
+            if live && g1.closed is None {
+                couple::lemma_rel_tx_update(s_a, *self, id, gm, c, t2);
+            }
+        }
         Ok(())
     }
 
@@ -1884,6 +2040,11 @@ impl StreamsState {
             r is Ok ==> (id.spec_initiator() != self.side ==> id.spec_index() < self.max_remote[id.spec_dir() as int]),
             r is Ok ==> (id.spec_initiator() == self.side ==> id.spec_dir() == Dir::Bi
                 && id.spec_index() < self.next[Dir::Bi as int]),
+            // [port, Q3] exactly, and which error
+            r is Ok <== (if id.spec_initiator() == self.side { id.spec_dir() == Dir::Bi
+                && id.spec_index() < self.next[Dir::Bi as int] } else {
+                id.spec_index() < self.max_remote[id.spec_dir() as int] }),
+            r matches Err(e) ==> te_code(e) == (if id.spec_initiator() == self.side { 0x5u64 } else { 0x4u64 }),
     {
         if self.side == id.initiator() {
             match id.dir() {
@@ -1989,6 +2150,8 @@ impl StreamsState {
         ensures
             self.wf(), self.data_recvd == old(self).data_recvd, self.local_max_data == old(self).local_max_data,
             self.stream_receive_window == old(self).stream_receive_window, self.side == old(self).side,
+            // [port, Q3] the effect, for the coupling (the spec's `open_remote`)
+            self.gsame(old(self)), old(self).remote_opened_by(*self, id),
     {
         let dir_idx = id.dir() as usize;
 
@@ -2026,6 +2189,11 @@ impl StreamsState {
                     ==> slot_ok(self.recv@[x]->0, self.stream_receive_window),
                 forall|j: int| 0 <= j < self.free_recv@.len() ==> (#[trigger] self.free_recv@[j]) is Free
                     && slot_ok(self.free_recv@[j], self.stream_receive_window),
+                // [port, Q3] the new receive slots are empty or recycled parts; the free list shrinks from its end
+                forall|x: StreamId| #[trigger] self.recv@.contains_key(x) && !s0.recv@.contains_key(x)
+                    ==> self.recv@[x] is None || s0.free_recv@.contains(self.recv@[x]->0),
+                self.free_recv@.len() <= s0.free_recv@.len(),
+                forall|j: int| 0 <= j < self.free_recv@.len() ==> #[trigger] self.free_recv@[j] == s0.free_recv@[j],
         {
             let tid = StreamId::new(!self.side, id.dir(), i);
             proof {
@@ -2035,7 +2203,14 @@ impl StreamsState {
                 if s0.recv@.contains_key(tid) { assert(s0.id_ok(tid)); }
                 if s0.send@.contains_key(tid) { assert(s0.id_ok(tid)); }
             }
+            let ghost fr0 = self.free_recv@;
             let recv = self.free_recv.pop();
+            proof {
+                if fr0.len() > 0 {
+                    assert(fr0.contains(fr0[fr0.len() - 1]));
+                    assert(s0.free_recv@.contains(fr0[fr0.len() - 1])) by { assert(s0.free_recv@[fr0.len() - 1] == fr0[fr0.len() - 1]); }
+                }
+            }
             assert!(self.recv.insert(tid, recv).is_none());
             let ghost send0 = self.send@;
             if id.dir() == Dir::Bi {
@@ -2177,7 +2352,7 @@ impl StreamsState {
     }
 
     pub(super) fn max_send_data(&self, id: StreamId) -> (r: VarInt)
-        ensures true,
+        ensures vi(r) == couple::init_credit(*self, id),
     {
         let remote = self.side != id.initiator();
         match id.dir() {

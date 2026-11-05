@@ -213,3 +213,41 @@ Not expected to fail:
 
 A predicted failure is not patched around. The obligation is left failing on its path and recorded (premise, spec
 widening, or finding), as smoltcp's N4 did. Departures that need a decision are brought to the user.
+
+## 8. Record (predictions against what failed)
+
+### 8.1 Q3-3, part 1 (2026-11-05): MAX_DATA, MAX_STREAMS, MAX_STREAM_DATA
+
+Quinn modules + the Quic spec: 323 verified, 0 errors, no trigger notes.
+- **Pattern.**
+  - A handler logs its step at entry. The ghost endpoint becomes `recv_post(c, g, f)`: nothing for a frame on a freed
+    stream, else the spec's error, else its effect.
+  - Every exit must then match the logged endpoint: the code's state reads as it (`rel`), and the code returns an
+    error exactly when the spec closed, with the same error.
+  - Exits through `?` need no code change.
+  - The coupling clause is conditional on `coupled_live()` (no new precondition for the host). A handler called
+    outside the coupling (0-RTT's second `set_params`) keeps the ghost fields (`gsame`).
+- **Proof structure.**
+  - `rel`, `recv_post` and the ghost part of `coupled` (`coupled_ghost`: started, `log_inv`, `replay`) are opaque.
+  - Each frame kind has an outcome lemma: the spec's result in the code's terms (`lemma_recv_post_msd`,
+    `lemma_max_streams`, `lemma_max_data`).
+  - Two lemmas carry the state relation through the code's effects:
+    - `lemma_rel_open_remote`: `insert_remote` is the spec's `open_remote`;
+    - `lemma_rel_tx_update`: one send slot changes.
+  - Helpers whose contracts did not pin their effect now do:
+    - `insert_remote`: `remote_opened_by`;
+    - `validate_receive_id`: the exact Ok condition and which error;
+    - `increase_max_data`, `max_send_data`.
+  - `received_max_stream_data` carries `#[verifier::rlimit(30)]` (five exits; it passes at 30, not at 15).
+- **D10 confirmed at MAX_STREAM_DATA.** The one failing obligation was "the spec closed ⇒ the code returned an
+  error", at the Ok exit. A diagnostic run with the premise assumed verified, which confirms the failure is exactly
+  the predicted path: a peer bidirectional stream between the advertised MAX_STREAMS (`sent_max_remote`) and the
+  internal limit (`max_remote`). For now the premise is explicit in the contract (`peer_id_ok`); the decision
+  (premise, widening or finding) is pending, with D1.
+- **D16 withdrawn (a wrong prediction).** `received_max_stream_data` does reject an unopened local stream: its last
+  branch, `else if id.initiator() == self.side && self.is_local_unopened(id)`, returns STREAM_STATE_ERROR. The
+  prediction was made from a truncated reading of the function.
+- **D17 (view, not a failure).** `increase_max_data` raises a send part's credit only while it is `Ready`. The view
+  is therefore "the code's credit is at most the spec's" (`send_ok`), which every emission guard needs (`end <=
+  peer_credit`).
+

@@ -8,7 +8,8 @@ use crate::protocol::Quic::types as qt;
 use crate::protocol::Quic::endpoint as qe;
 use crate::protocol::Quic::sums::sum_of;
 use crate::ports::quinn::{Dir, Side, StreamId, VarInt};
-use crate::ports::quinn::support_specs::vi;
+use crate::ports::quinn::support_specs::{varint_bound, vi};
+use crate::ports::quinn::{lemma_spec_new_fields, lemma_stream_id_of_fields};
 use crate::ports::quinn::connection::assembler::asm_read;
 
 use super::recv::{Recv, RecvState};
@@ -33,9 +34,51 @@ pub open spec fn dir_v(d: Dir) -> qt::Dir {
     }
 }
 
+/// `side_v` is one-to-one.
+pub proof fn lemma_side_v(a: Side, b: Side)
+    ensures (side_v(a) == side_v(b)) == (a == b),
+{
+}
+
 /// A stream id as the spec's (initiator, directionality, index).
 pub open spec fn sid(id: StreamId) -> qt::Sid {
     qt::Sid { initiator: side_v(id.spec_initiator()), dir: dir_v(id.spec_dir()), index: id.spec_index() as nat }
+}
+
+/// A connection error as the spec's (coupling.md §3); the codes the stream layer raises.
+pub open spec fn err_v(e: crate::ports::quinn::TransportError) -> qt::Error {
+    let c = crate::ports::quinn::support_specs::te_code(e);
+    if c == 0x3 { qt::Error::FlowControl } else if c == 0x4 { qt::Error::StreamLimit } else if c == 0x5 {
+        qt::Error::StreamState } else if c == 0x6 { qt::Error::FinalSize } else { qt::Error::FrameEncoding }
+}
+
+/// The coupling's ghost part (coupling.md §1): started; the log is a run of spec steps from a fresh endpoint and
+/// replays to `g`. Opaque: it depends on the ghost fields only, which every helper keeps.
+#[verifier::opaque]
+pub open spec fn coupled_ghost(on: bool, g0: qe::Endpoint, c: qe::Config, log: Seq<crate::protocol::Quic::ghost_log::Entry>,
+    g: qe::Endpoint) -> bool
+{
+    &&& on
+    &&& crate::protocol::Quic::ghost_log::fresh_endpoint(g0)
+    &&& crate::protocol::Quic::ghost_log::log_inv(c, g0, log)
+    &&& g == crate::protocol::Quic::ghost_log::replay(g0, log)
+}
+
+/// One reception step of the log: the frame consumed and the endpoint after it.
+pub open spec fn recv_rec(f: qt::Frame, post: qe::Endpoint) -> crate::protocol::Quic::ghost_log::Rec {
+    crate::protocol::Quic::ghost_log::Rec { step: qe::Step::Recv, recv: Some(f), sent: None, post }
+}
+
+/// The endpoint after the spec's reception of `f` (coupling.md §4): nothing for a frame on a freed stream, else the
+/// error it requires, else its effect. Opaque: each frame kind has an outcome lemma below.
+#[verifier::opaque]
+pub open spec fn recv_post(c: qe::Config, s: qe::Endpoint, f: qt::Frame) -> qe::Endpoint {
+    if qe::ignorable(s, f) { s } else {
+        match qe::frame_error(c, s, f) {
+            Some(e) => qe::close(s, e),
+            None => qe::frame_apply(c, s, f),
+        }
+    }
 }
 
 // ---- stream parts
@@ -69,7 +112,8 @@ pub(super) open spec fn rx_view_ok(slot: Option<Option<StreamRecv>>, r: qe::Rx, 
 /// (whose final size is everything written), and before a reset the FIN and the largest offset sent.
 pub(super) open spec fn send_ok(s: Send, t: qe::Tx) -> bool {
     &&& t.out.len() == s.pending.spec_offset() as nat
-    &&& t.peer_credit == s.max_data as nat
+    // the code raises the credit only while `Ready` (a finished or reset stream sends nothing new)
+    &&& s.max_data as nat <= t.peer_credit
     &&& t.stop_rcvd == (s.stop_reason is Some)
     &&& t.reset == (if s.state == SendState::ResetSent { Some(t.out.len()) } else { None })
     &&& s.state == SendState::ResetSent ==> t.sent_hw == t.out.len()
@@ -108,11 +152,42 @@ pub(super) open spec fn config_ok(s: StreamsState, c: qe::Config) -> bool {
     &&& c.tx_init_remote_bi == vi(s.initial_max_stream_data_bidi_local) as nat
 }
 
-/// `rel` (coupling.md §2): the code's fields read as the ghost endpoint `g`.
+/// The peer's initial credit for a send part of `id`'s kind (the transport parameters are named from the peer's
+/// side: our bidirectional streams are its remote ones).
+pub(super) open spec fn init_credit(s: StreamsState, id: StreamId) -> u64 {
+    match id.spec_dir() {
+        Dir::Uni => vi(s.initial_max_stream_data_uni),
+        Dir::Bi => if id.spec_initiator() != s.side { vi(s.initial_max_stream_data_bidi_local) } else {
+            vi(s.initial_max_stream_data_bidi_remote) },
+    }
+}
+
+/// The connection-level fields `rel` reads, but for the maps and `data_sent`, are `s0`'s.
+pub(super) open spec fn conn_same(s0: StreamsState, s1: StreamsState) -> bool {
+    &&& s1.side == s0.side && s1.max == s0.max && s1.sent_max_remote == s0.sent_max_remote
+    &&& s1.sent_max_data == s0.sent_max_data && s1.max_data == s0.max_data && s1.receive_window == s0.receive_window
+    &&& s1.data_recvd == s0.data_recvd && s1.local_max_data == s0.local_max_data
+    &&& s1.receive_window_shrink_debt == s0.receive_window_shrink_debt
+    &&& s1.next == s0.next && s1.next_remote == s0.next_remote && s1.stream_receive_window == s0.stream_receive_window
+    &&& s1.initial_max_stream_data_uni == s0.initial_max_stream_data_uni
+    &&& s1.initial_max_stream_data_bidi_local == s0.initial_max_stream_data_bidi_local
+    &&& s1.initial_max_stream_data_bidi_remote == s0.initial_max_stream_data_bidi_remote
+    &&& s1.free_recv == s0.free_recv
+}
+
+/// The recycled receive parts are fresh.
+pub(super) open spec fn free_ok(s: StreamsState) -> bool {
+    forall|j: int| 0 <= j < s.free_recv@.len() ==> (#[trigger] s.free_recv@[j]) is Free
+        && s.free_recv@[j].inner().fresh(s.stream_receive_window)
+}
+
+/// `rel` (coupling.md §2): the code's fields read as the ghost endpoint `g`. Opaque: the lemmas below reveal it.
+#[verifier::opaque]
 pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> bool {
     let me = s.side;
     let peer = peer_of(s.side);
     &&& config_ok(s, c)
+    &&& free_ok(s)
     &&& g.me == side_v(me)
     &&& g.local_limit == (qt::DirPair { bi: s.max[0] as nat, uni: s.max[1] as nat })
     &&& g.remote_limit == (qt::DirPair { bi: s.sent_max_remote[0] as nat, uni: s.sent_max_remote[1] as nat })
@@ -148,6 +223,329 @@ pub(super) open spec fn pristine(s: StreamsState) -> bool {
     &&& s.data_recvd == 0 && s.data_sent == 0 && s.max_data == 0
     &&& s.local_max_data == s.receive_window && vi(s.sent_max_data) == s.receive_window
     &&& s.receive_window_shrink_debt == 0
+    &&& s.free_recv@.len() == 0
+}
+
+// ---- lemmas
+
+/// A fresh receive part reads as a fresh spec part.
+pub(super) proof fn lemma_fresh_recv(rs: Recv, w: u64)
+    requires rs.fresh(w),
+    ensures recv_ok(rs, qe::fresh_rx(w as nat)),
+{
+}
+
+/// `insert_remote(id)` is the spec's `open_remote`: the streams it opens are fresh on both sides, and nothing else
+/// changes that `rel` reads.
+pub(super) proof fn lemma_rel_open_remote(s0: StreamsState, s1: StreamsState, id: StreamId, g: qe::Endpoint,
+    c: qe::Config)
+    requires
+        rel(s0, g, c), s0.wf(), s0.remote_opened_by(s1, id), id.spec_value() < varint_bound(),
+        id.spec_initiator() == s0.side || id.spec_index() < s0.max_remote[id.spec_dir() as int],
+    ensures rel(s1, qe::open_remote(c, g, sid(id)), c),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    lemma_stream_id_of_fields(id);
+    let d = id.spec_dir();
+    let me = s0.side;
+    let peer = peer_of(s0.side);
+    let n0 = s0.next_remote[d as int];
+    let w = s0.stream_receive_window;
+    if id.spec_initiator() == me || id.spec_index() < n0 {
+        assert(s1 == s0);
+        if id.spec_initiator() != me {
+            assert(qe::remote_opened(g, dir_v(d)) == n0) by { if d == Dir::Bi {} else {} }
+        }
+        assert(qe::open_remote(c, g, sid(id)) == g);
+        return;
+    }
+    let g1 = qe::open_remote(c, g, sid(id));
+    let top = id.spec_index();
+    assert(qe::remote_opened(g, dir_v(d)) == n0) by { if d == Dir::Bi {} else {} }
+    let k = (top + 1 - n0) as nat;
+    // the slots of ids the call did not open are unchanged
+    assert forall|x: StreamId| !(x.spec_initiator() == peer && x.spec_dir() == d && n0 <= x.spec_index())
+        implies #[trigger] s1.recv@.get(x) == s0.recv@.get(x) && s1.send@.get(x) == s0.send@.get(x) by {
+        if s1.recv@.contains_key(x) { assert(s0.recv@.contains_key(x)); }
+        if s1.send@.contains_key(x) { assert(s0.send@.contains_key(x)); }
+    }
+    // the ones it opened are new, fresh or recycled (fresh) receive slots and empty send slots
+    assert forall|j: u64| n0 <= j <= top implies {
+        let x = #[trigger] StreamId::spec_new(peer, d, j);
+        &&& rx_view_ok(s1.recv@.get(x), qe::fresh_rx(w as nat), w)
+        &&& d == Dir::Bi ==> s1.send@.get(x) == Some(None::<Box<Send>>)
+    } by {
+        let x = StreamId::spec_new(peer, d, j);
+        lemma_spec_new_fields(peer, d, j);
+        assert(!s0.recv@.contains_key(x)) by { if s0.recv@.contains_key(x) { assert(s0.id_ok(x)); } }
+        assert(!s0.send@.contains_key(x)) by { if s0.send@.contains_key(x) { assert(s0.id_ok(x)); } }
+        assert(s1.recv@.contains_key(x));
+        if s1.recv@[x] is Some {
+            let sr = s1.recv@[x]->0;
+            assert(s0.free_recv@.contains(sr));
+            let jj = choose|jj: int| 0 <= jj < s0.free_recv@.len() && s0.free_recv@[jj] == sr;
+            assert(sr.inner().fresh(w));
+            lemma_fresh_recv(sr.inner(), w);
+        }
+        if d == Dir::Bi { assert(s1.send@.contains_key(x)); }
+    }
+    // the totals: the parts appended are fresh, so they add nothing
+    if d == Dir::Bi {
+        let tr = Seq::new(k, |i: int| qe::fresh_rx(c.rx_init_remote_bi));
+        let tt = Seq::new(k, |i: int| qe::fresh_tx(c.tx_init_remote_bi));
+        crate::protocol::Quic::sums::lemma_sum_append_zero(g.rx_rb, qe::f_extent(), tr);
+        crate::protocol::Quic::sums::lemma_sum_append_zero(g.rx_rb, qe::f_consumed(), tr);
+        crate::protocol::Quic::sums::lemma_sum_append_zero(g.tx_rb, f_out(), tt);
+        assert forall|i: int| 0 <= i < g1.rx_rb.len() implies rx_view_ok(
+            s1.recv@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.rx_rb[i], w) by {
+            lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+            if i >= n0 { assert(n0 <= i as u64 <= top); }
+        }
+        assert forall|i: int| 0 <= i < g1.tx_rb.len() implies tx_view_ok(
+            s1.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.tx_rb[i],
+            vi(s1.initial_max_stream_data_bidi_local)) by {
+            lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+            if i >= n0 { assert(n0 <= i as u64 <= top); }
+        }
+        assert forall|i: int| 0 <= i < g1.rx_ru.len() implies rx_view_ok(
+            s1.recv@.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g1.rx_ru[i], w) by {
+            lemma_spec_new_fields(peer, Dir::Uni, i as u64);
+        }
+    } else {
+        let tr = Seq::new(k, |i: int| qe::fresh_rx(c.rx_init_remote_uni));
+        crate::protocol::Quic::sums::lemma_sum_append_zero(g.rx_ru, qe::f_extent(), tr);
+        crate::protocol::Quic::sums::lemma_sum_append_zero(g.rx_ru, qe::f_consumed(), tr);
+        assert forall|i: int| 0 <= i < g1.rx_ru.len() implies rx_view_ok(
+            s1.recv@.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g1.rx_ru[i], w) by {
+            lemma_spec_new_fields(peer, Dir::Uni, i as u64);
+            if i >= n0 { assert(n0 <= i as u64 <= top); }
+        }
+        assert forall|i: int| 0 <= i < g1.rx_rb.len() implies rx_view_ok(
+            s1.recv@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.rx_rb[i], w) by {
+            lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+        }
+        assert forall|i: int| 0 <= i < g1.tx_rb.len() implies tx_view_ok(
+            s1.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.tx_rb[i],
+            vi(s1.initial_max_stream_data_bidi_local)) by {
+            lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+        }
+    }
+    assert forall|i: int| 0 <= i < g1.rx_lb.len() implies rx_view_ok(
+        s1.recv@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.rx_lb[i], w) by {
+        lemma_spec_new_fields(me, Dir::Bi, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.tx_lb.len() implies tx_view_ok(
+        s1.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.tx_lb[i],
+        vi(s1.initial_max_stream_data_bidi_remote)) by {
+        lemma_spec_new_fields(me, Dir::Bi, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.tx_lu.len() implies tx_view_ok(
+        s1.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), #[trigger] g1.tx_lu[i],
+        vi(s1.initial_max_stream_data_uni)) by {
+        lemma_spec_new_fields(me, Dir::Uni, i as u64);
+    }
+    assert(free_ok(s1)) by {
+        assert forall|j: int| 0 <= j < s1.free_recv@.len() implies (#[trigger] s1.free_recv@[j]) is Free
+            && s1.free_recv@[j].inner().fresh(s1.stream_receive_window) by {
+            assert(s1.free_recv@[j] == s0.free_recv@[j]);
+        }
+    }
+}
+
+/// One send slot changes, to one that reads as `t`: `rel` holds of the endpoint with `t` for that stream (and the
+/// bytes written move by what `t` adds).
+pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: StreamId, g: qe::Endpoint,
+    c: qe::Config, t: qe::Tx)
+    requires
+        rel(s0, g, c), s0.wf(), conn_same(s0, s1), s1.recv@ == s0.recv@, id.spec_value() < varint_bound(),
+        forall|x: StreamId| x != id ==> #[trigger] s1.send@.get(x) == s0.send@.get(x),
+        qe::can_send(g.me, sid(id)), qe::opened(g, sid(id)),
+        tx_view_ok(s1.send@.get(id), t, init_credit(s0, id)),
+        s1.data_sent == s0.data_sent + t.out.len() - qe::tx_of(g, sid(id)).out.len(),
+    ensures rel(s1, qe::with_tx(g, sid(id), t), c),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    lemma_stream_id_of_fields(id);
+    let x = sid(id);
+    let i0 = x.index as int;
+    let g1 = qe::with_tx(g, x, t);
+    let me = s0.side;
+    let peer = peer_of(s0.side);
+    let w = s0.stream_receive_window;
+    assert(id.spec_initiator() == me <==> x.initiator == g.me) by {
+        if id.spec_initiator() != me { assert(side_v(id.spec_initiator()) != side_v(me)) by {
+            if me == Side::Client {} else {} } }
+    }
+    match qe::kind(g.me, x) {
+        qe::Kind::LocalBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lb, f_out(), i0, t);
+            assert(id.spec_dir() == Dir::Bi && id.spec_initiator() == me);
+            assert forall|i: int| 0 <= i < g1.tx_lb.len() implies tx_view_ok(
+                s1.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.tx_lb[i],
+                vi(s1.initial_max_stream_data_bidi_remote)) by {
+                lemma_spec_new_fields(me, Dir::Bi, i as u64);
+            }
+        },
+        qe::Kind::LocalUni => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lu, f_out(), i0, t);
+            assert(id.spec_dir() == Dir::Uni && id.spec_initiator() == me);
+            assert forall|i: int| 0 <= i < g1.tx_lu.len() implies tx_view_ok(
+                s1.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), #[trigger] g1.tx_lu[i],
+                vi(s1.initial_max_stream_data_uni)) by {
+                lemma_spec_new_fields(me, Dir::Uni, i as u64);
+            }
+        },
+        qe::Kind::RemoteBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_rb, f_out(), i0, t);
+            assert(id.spec_dir() == Dir::Bi && id.spec_initiator() == peer) by {
+                if me == Side::Client { assert(id.spec_initiator() == Side::Server); } else {}
+            }
+            assert forall|i: int| 0 <= i < g1.tx_rb.len() implies tx_view_ok(
+                s1.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.tx_rb[i],
+                vi(s1.initial_max_stream_data_bidi_local)) by {
+                lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+            }
+        },
+        qe::Kind::RemoteUni => {},
+    }
+    assert forall|i: int| 0 <= i < g1.tx_lb.len() implies tx_view_ok(
+        s1.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.tx_lb[i],
+        vi(s1.initial_max_stream_data_bidi_remote)) by {
+        lemma_spec_new_fields(me, Dir::Bi, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.tx_lu.len() implies tx_view_ok(
+        s1.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), #[trigger] g1.tx_lu[i],
+        vi(s1.initial_max_stream_data_uni)) by {
+        lemma_spec_new_fields(me, Dir::Uni, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.tx_rb.len() implies tx_view_ok(
+        s1.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.tx_rb[i],
+        vi(s1.initial_max_stream_data_bidi_local)) by {
+        lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+    }
+}
+
+/// `rel` reads the code's fields only (not the ghost ones).
+pub(super) proof fn lemma_rel_code(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config)
+    requires s1 == (StreamsState { g: s1.g, g0: s1.g0, glog: s1.glog, gc: s1.gc, gon: s1.gon, ..s0 }),
+    ensures rel(s1, g, c) == rel(s0, g, c),
+{
+    reveal(rel);
+}
+
+/// One send slot's view, out of `rel`.
+pub(super) proof fn lemma_rel_tx_slot(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId)
+    requires rel(s, g, c), s.wf(), id.spec_value() < varint_bound(),
+        qe::can_send(g.me, sid(id)), qe::opened(g, sid(id)),
+    ensures tx_view_ok(s.send@.get(id), qe::tx_of(g, sid(id)), init_credit(s, id)),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    lemma_stream_id_of_fields(id);
+    lemma_side_v(s.side, id.spec_initiator());
+    let x = sid(id);
+    if id.spec_initiator() == s.side {
+        if id.spec_dir() == Dir::Bi { assert(g.tx_lb[x.index as int] == qe::tx_of(g, x)); }
+        else { assert(g.tx_lu[x.index as int] == qe::tx_of(g, x)); }
+    } else {
+        assert(id.spec_initiator() == peer_of(s.side)) by { if s.side == Side::Client {} else {} }
+        assert(g.tx_rb[x.index as int] == qe::tx_of(g, x));
+    }
+}
+
+/// The spec's view of a send part `ss` whose credit `increase_max_data` raised to `offset`, from the slot `old`
+/// read as `t` (an empty slot is a new part with the initial credit).
+pub(super) open spec fn raised(old: Option<Box<Send>>, ss: Send, init: u64, offset: u64) -> bool {
+    let base_max = match old { Some(b) => b.max_data, None => init };
+    let base_ready = match old { Some(b) => b.state == SendState::Ready, None => true };
+    &&& ss.max_data == (if offset > base_max && base_ready { offset } else { base_max })
+    &&& match old {
+        Some(b) => ss.pending.spec_offset() == b.pending.spec_offset() && ss.pending.spec_unsent() == b.pending.spec_unsent()
+            && ss.state == b.state && ss.stop_reason == b.stop_reason,
+        None => ss.pending.spec_offset() == 0 && ss.pending.spec_unsent() == 0 && ss.state == SendState::Ready
+            && ss.stop_reason is None,
+    }
+}
+
+pub(super) proof fn lemma_raised(old: Option<Box<Send>>, ss: Send, t: qe::Tx, init: u64, offset: u64)
+    requires tx_view_ok(Some(old), t, init), raised(old, ss, init, offset),
+    ensures send_ok(ss, qe::Tx { peer_credit: qe::max_nat(t.peer_credit, offset as nat), ..t }),
+{
+}
+
+/// What the spec does with a MAX_STREAM_DATA (`send_id_error`, then `open_remote` and the credit), in the code's
+/// terms.
+pub(super) proof fn lemma_recv_post_msd(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId, offset: u64)
+    requires rel(s, g, c), g.closed is None,
+    ensures ({
+        let x = sid(id);
+        let d = id.spec_dir();
+        let f = qt::Frame::MaxStreamData { id: x, max: offset as nat };
+        recv_post(c, g, f) == if id.spec_initiator() != s.side && d == Dir::Uni {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() == s.side && id.spec_index() >= s.next[d as int] {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() != s.side && id.spec_index() >= s.sent_max_remote[d as int] {
+            qe::close(g, qt::Error::StreamLimit)
+        } else {
+            let gm = qe::open_remote(c, g, x);
+            let t = qe::tx_of(gm, x);
+            qe::with_tx(gm, x, qe::Tx { peer_credit: qe::max_nat(t.peer_credit, offset as nat), ..t })
+        }
+    }),
+{
+    reveal(rel);
+    reveal(recv_post);
+    lemma_side_v(s.side, id.spec_initiator());
+    let d = id.spec_dir();
+    if d == Dir::Bi {} else {}
+}
+
+/// MAX_DATA raises the peer's limit; the code's `received_max_data` does that.
+pub(super) proof fn lemma_max_data(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config, n: u64)
+    requires
+        rel(s0, g, c), g.closed is None, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
+        s1 == (StreamsState { max_data: s1.max_data, send: s1.send, recv: s1.recv, g: s1.g, glog: s1.glog, ..s0 }),
+        s1.max_data == (if s0.max_data >= n { s0.max_data } else { n }),
+    ensures ({
+        let g1 = recv_post(c, g, qt::Frame::MaxData { max: n as nat });
+        &&& g1 == (qe::Endpoint { peer_max_data: qe::max_nat(g.peer_max_data, n as nat), ..g })
+        &&& rel(s1, g1, c)
+    }),
+{
+    reveal(rel);
+    reveal(recv_post);
+}
+
+/// MAX_STREAMS past 2^60 is an encoding error.
+pub(super) proof fn lemma_recv_post_max_streams(c: qe::Config, g: qe::Endpoint, dir: Dir, count: u64)
+    ensures
+        count > 0x1000_0000_0000_0000 ==> recv_post(c, g, qt::Frame::MaxStreams { dir: dir_v(dir), max: count as nat })
+            == qe::close(g, qt::Error::FrameEncoding),
+{
+    reveal(recv_post);
+}
+
+/// MAX_STREAMS: past 2^60 an encoding error, else it raises the limit for our streams.
+pub(super) proof fn lemma_max_streams(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config, dir: Dir,
+    count: u64)
+    requires
+        rel(s0, g, c), g.closed is None, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
+        s1 == (StreamsState { max: s1.max, send: s1.send, recv: s1.recv, streams_blocked: s1.streams_blocked,
+            events: s1.events, g: s1.g, glog: s1.glog, ..s0 }),
+        count <= 0x1000_0000_0000_0000 ==> s1.max[dir as int] == (if count > s0.max[dir as int] { count } else {
+            s0.max[dir as int] }) && s1.max[1 - dir as int] == s0.max[1 - dir as int],
+    ensures ({
+        let g1 = recv_post(c, g, qt::Frame::MaxStreams { dir: dir_v(dir), max: count as nat });
+        &&& count > 0x1000_0000_0000_0000 ==> g1 == qe::close(g, qt::Error::FrameEncoding)
+        &&& count <= 0x1000_0000_0000_0000 ==> g1.closed is None && rel(s1, g1, c)
+    }),
+{
+    reveal(rel);
+    reveal(recv_post);
+    if dir == Dir::Bi {} else {}
 }
 
 } // verus!

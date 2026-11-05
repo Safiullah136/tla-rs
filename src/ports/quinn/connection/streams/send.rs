@@ -215,6 +215,10 @@ impl Send {
         requires old(self).wf(), offset < varint_bound(),
         ensures self.wf(), self.connection_blocked == old(self).connection_blocked, self.pending == old(self).pending, self.state == old(self).state,
             self.max_data >= old(self).max_data,
+            // [port, Q3] raised to `offset` only while `Ready`
+            self.max_data == (if offset > old(self).max_data && old(self).state == SendState::Ready { offset } else {
+                old(self).max_data }),
+            self.stop_reason == old(self).stop_reason, self.fin_pending == old(self).fin_pending,
     {
         if offset <= self.max_data || self.state != SendState::Ready {
             return false;
