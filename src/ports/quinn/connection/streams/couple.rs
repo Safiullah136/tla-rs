@@ -245,6 +245,7 @@ pub(super) proof fn lemma_rel_open_remote(s0: StreamsState, s1: StreamsState, id
     ensures rel(s1, qe::open_remote(c, g, sid(id)), c),
 {
     reveal(rel);
+    reveal(StreamsState::remote_opened_by);
     broadcast use super::state::lemma_wf_def;
     lemma_stream_id_of_fields(id);
     let d = id.spec_dir();
@@ -359,7 +360,8 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
     c: qe::Config, t: qe::Tx)
     requires
         rel(s0, g, c), s0.wf(), conn_same(s0, s1), s1.recv@ == s0.recv@, id.spec_value() < varint_bound(),
-        forall|x: StreamId| x != id ==> #[trigger] s1.send@.get(x) == s0.send@.get(x),
+        s1.send@.contains_key(id) ==> s1.send@ == s0.send@.insert(id, s1.send@[id]),
+        !s1.send@.contains_key(id) ==> s1.send@ == s0.send@,
         qe::can_send(g.me, sid(id)), qe::opened(g, sid(id)),
         tx_view_ok(s1.send@.get(id), t, init_credit(s0, id)),
         s1.data_sent == s0.data_sent + t.out.len() - qe::tx_of(g, sid(id)).out.len(),
@@ -368,6 +370,9 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
     reveal(rel);
     broadcast use super::state::lemma_wf_def;
     lemma_stream_id_of_fields(id);
+    assert forall|y: StreamId| y != id implies #[trigger] s1.send@.get(y) == s0.send@.get(y) by {
+        if s1.send@.contains_key(id) { assert(s1.send@ == s0.send@.insert(id, s1.send@[id])); }
+    }
     let x = sid(id);
     let i0 = x.index as int;
     let g1 = qe::with_tx(g, x, t);
@@ -430,6 +435,15 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
 /// `rel` reads the code's fields only (not the ghost ones).
 pub(super) proof fn lemma_rel_code(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config)
     requires s1 == (StreamsState { g: s1.g, g0: s1.g0, glog: s1.glog, gc: s1.gc, gon: s1.gon, ..s0 }),
+    ensures rel(s1, g, c) == rel(s0, g, c),
+{
+    reveal(rel);
+}
+
+/// `rel` reads the maps through their views.
+pub(super) proof fn lemma_rel_views(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config)
+    requires
+        conn_same(s0, s1), s1.data_sent == s0.data_sent, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
     ensures rel(s1, g, c) == rel(s0, g, c),
 {
     reveal(rel);
@@ -548,4 +562,46 @@ pub(super) proof fn lemma_max_streams(s0: StreamsState, s1: StreamsState, g: qe:
     if dir == Dir::Bi {} else {}
 }
 
+/// What the spec does with a STOP_SENDING, in the code's terms.
+pub(super) proof fn lemma_recv_post_stop(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId)
+    requires rel(s, g, c), g.closed is None,
+    ensures ({
+        let x = sid(id);
+        let d = id.spec_dir();
+        recv_post(c, g, qt::Frame::StopSending { id: x }) == if id.spec_initiator() != s.side && d == Dir::Uni {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() == s.side && id.spec_index() >= s.next[d as int] {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() != s.side && id.spec_index() >= s.sent_max_remote[d as int] {
+            qe::close(g, qt::Error::StreamLimit)
+        } else {
+            let gm = qe::open_remote(c, g, x);
+            qe::with_tx(gm, x, qe::Tx { stop_rcvd: true, ..qe::tx_of(gm, x) })
+        }
+    }),
+{
+    reveal(rel);
+    reveal(recv_post);
+    lemma_side_v(s.side, id.spec_initiator());
+    if id.spec_dir() == Dir::Bi {} else {}
+}
+
+/// The spec's view of a send part `ss` that STOP_SENDING marked, from the slot `old` (an empty slot is a new part).
+pub(super) open spec fn stop_marked(old: Option<Box<Send>>, ss: Send, init: u64) -> bool {
+    &&& ss.stop_reason is Some
+    &&& match old {
+        Some(b) => ss.pending.spec_offset() == b.pending.spec_offset() && ss.pending.spec_unsent() == b.pending.spec_unsent()
+            && ss.state == b.state && ss.max_data == b.max_data,
+        None => ss.pending.spec_offset() == 0 && ss.pending.spec_unsent() == 0 && ss.state == SendState::Ready
+            && ss.max_data == init,
+    }
+}
+
+pub(super) proof fn lemma_stop_marked(old: Option<Box<Send>>, ss: Send, t: qe::Tx, init: u64)
+    requires tx_view_ok(Some(old), t, init), stop_marked(old, ss, init),
+    ensures send_ok(ss, qe::Tx { stop_rcvd: true, ..t }),
+{
+}
+
 } // verus!
+

@@ -251,3 +251,24 @@ Quinn modules + the Quic spec: 323 verified, 0 errors, no trigger notes.
   is therefore "the code's credit is at most the spec's" (`send_ok`), which every emission guard needs (`end <=
   peer_credit`).
 
+### 8.2 Q3-3, part 2 (2026-11-05): STOP_SENDING
+
+Quinn modules + the Quic spec: 326 verified, 0 errors, no trigger notes.
+- **Host contract** (`stop_sending_checked`): `Connection` rejects a STOP_SENDING for a receive-only stream and for an
+  unopened local one, with the errors the spec requires, before it calls `received_stop_sending`. These are its two
+  checks, verbatim. The coupling clause assumes them rather than moving them into a wrapper, which would be a new
+  function in the port.
+- **Premise D10 covers #2650 too.**
+  - The one error left to the core is STREAM_LIMIT_ERROR for a peer stream at or above the advertised MAX_STREAMS,
+    and the code raises none.
+  - Between the advertised and the internal limit, the code opens the streams and marks the send part (D10).
+  - At or above the internal limit, it ignores the frame (#2650, known).
+  - Both are excluded by the same premise `peer_id_ok`, and the clause is proved under it.
+- **Cost.** The first cut exceeded the rlimit. The profile showed `wf`'s send-map quantifiers instantiated thousands
+  of times, fed by the open `remote_opened_by` in `insert_remote`'s contract. Making it opaque, and stating
+  `lemma_rel_tx_update`'s premise as map equalities instead of a quantifier, brought `received_stop_sending` to the
+  default rlimit. `received_max_stream_data` passes at 15 and keeps `rlimit(30)`.
+- **Ghost code in an else block.** The exit for a freed send part is the `let ... else { return; }` of
+  `get_mut`. A one-line proof block there carries `rel` across `get_mut` (which keeps the map's view, not its
+  value; `lemma_rel_views`).
+

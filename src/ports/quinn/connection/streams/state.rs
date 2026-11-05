@@ -371,6 +371,13 @@ impl StreamsState {
         id.spec_initiator() != self.side ==> id.spec_index() < self.sent_max_remote[id.spec_dir() as int]
     }
 
+    /// [port, Q3] Host contract for STOP_SENDING: `Connection` rejects one for a receive-only stream (the peer's
+    /// unidirectional) and for an unopened local one before it calls the core.
+    pub closed spec fn stop_sending_checked(&self, id: StreamId) -> bool {
+        &&& !(id.spec_initiator() != self.side && id.spec_dir() == Dir::Uni)
+        &&& !(id.spec_initiator() == self.side && id.spec_index() >= self.next[id.spec_dir() as int])
+    }
+
     /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         self.g == o.g && self.g0 == o.g0 && self.glog == o.glog && self.gc == o.gc && self.gon == o.gon
@@ -379,6 +386,7 @@ impl StreamsState {
     /// [port, Q3] `insert_remote(id)`'s effect, from `self` to `s`: nothing, unless `id` is a peer stream at or above
     /// those opened and below the internal limit; then the peer's streams of its kind up to it exist, with fresh or
     /// recycled receive slots and empty send slots, and the free list lost some of its last elements.
+    #[verifier::opaque]
     pub(super) open spec fn remote_opened_by(&self, s: StreamsState, id: StreamId) -> bool {
         let d = id.spec_dir();
         let peer = peer_of(self.side);
@@ -1271,18 +1279,54 @@ impl StreamsState {
     #[allow(unreachable_pub)] // fuzzing only
     pub fn received_stop_sending(&mut self, id: StreamId, error_code: VarInt)
         requires old(self).wf(), id.spec_value() < varint_bound(), // host contract (decoder): a `VarInt` id
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [Q3] one reception step (IOMatch: the frame handed in). Host contract: `Connection` has already rejected
+            // a STOP_SENDING for a receive-only stream and for an unopened local one (its two checks before this
+            // call). Premise D10, which also excludes #2650 (coupling.md §6): the peer names none of its streams at
+            // or above the MAX_STREAMS we advertised
+            old(self).coupled_live() && old(self).stop_sending_checked(id) && old(self).peer_id_ok(id)
+                ==> self.coupled_live() && self.logged_recv(old(self), qt::Frame::StopSending { id: couple::sid(id) }),
+            !old(self).coupled_live() ==> self.gsame(old(self)),
     {
+        // [port, Q3, ghost] the step, logged first (coupling.md §4)
+        let ghost live = old(self).coupled_live();
+        let ghost ok = live && old(self).stop_sending_checked(id) && old(self).peer_id_ok(id);
+        let ghost f = qt::Frame::StopSending { id: couple::sid(id) };
+        let ghost g0 = self.g@;
+        let ghost c = self.gc@;
+        let ghost g1 = couple::recv_post(c, g0, f);
+        let ghost s_in = *self;
+        let ghost gm = qe::open_remote(c, g0, couple::sid(id));
+        let ghost t2 = qe::Tx { stop_rcvd: true, ..qe::tx_of(gm, couple::sid(id)) };
+        proof { if live { Self::lemma_log_recv(*self, f); couple::lemma_recv_post_stop(*self, g0, c, id); } }
+        self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
+        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
+        let ghost s_pre = *self;
+        proof { couple::lemma_rel_code(s_in, s_pre, g0, c); }
         self.insert_remote(id);
+        let ghost s_a = *self;
+        proof {
+            if ok {
+                couple::lemma_rel_open_remote(s_pre, s_a, id, g0, c);
+                // a freed send part: nothing changes in the code
+                if !self.send@.contains_key(id) {
+                    couple::lemma_rel_tx_update(s_a, s_a, id, gm, c, t2);
+                }
+            }
+        }
 
         let max_send_data = self.max_send_data(id);
         let ghost s1 = *self;
         let Some(stream_opt) = self.send.get_mut(&id) else {
+            proof { if ok { couple::lemma_rel_views(s_a, *self, couple::recv_post(c, g0, f), c); } } // [port, Q3]
             return;
         };
         // [port, Q2] the closure's specification (an annotation)
         let stream = stream_opt.get_or_insert_with(|| -> (r: Box<Send>)
             ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0,
+                r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
+                r.stop_reason is None,
         { Send::new(max_send_data) });
 
         if stream.try_stop(error_code) {
@@ -1290,6 +1334,15 @@ impl StreamsState {
                 .push_back(StreamEvent::Stopped { id, error_code });
         }
         proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
+        proof {
+            if ok {
+                couple::lemma_rel_tx_slot(s_a, gm, c, id);
+                assert(couple::stop_marked(s_a.send@[id], *self.send@[id]->0, couple::init_credit(s_a, id)));
+                couple::lemma_stop_marked(s_a.send@[id], *self.send@[id]->0, qe::tx_of(gm, couple::sid(id)),
+                    couple::init_credit(s_a, id));
+                couple::lemma_rel_tx_update(s_a, *self, id, gm, c, t2);
+            }
+        }
     }
 
     pub(crate) fn reset_acked(&mut self, id: StreamId)
@@ -1842,7 +1895,7 @@ impl StreamsState {
         proof { if live { couple::lemma_max_data(s0, *self, s0.g@, s0.gc@, vi(n)); } }
     }
 
-    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof at five exits (passes at 30, not at 15)
+    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof at five exits (passes at 15, not at the default 10)
     pub(crate) fn received_max_stream_data(
         &mut self,
         id: StreamId,
@@ -2152,7 +2205,10 @@ impl StreamsState {
             self.stream_receive_window == old(self).stream_receive_window, self.side == old(self).side,
             // [port, Q3] the effect, for the coupling (the spec's `open_remote`)
             self.gsame(old(self)), old(self).remote_opened_by(*self, id),
+            self.next == old(self).next, self.max_remote == old(self).max_remote,
+            self.sent_max_remote == old(self).sent_max_remote, self.max == old(self).max,
     {
+        proof { reveal(StreamsState::remote_opened_by); }
         let dir_idx = id.dir() as usize;
 
         if id.initiator() == self.side
