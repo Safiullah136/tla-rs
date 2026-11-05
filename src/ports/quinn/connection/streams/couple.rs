@@ -794,5 +794,49 @@ pub proof fn lemma_with_rx_twice(g: qe::Endpoint, x: qt::Sid, a: qe::Rx, b: qe::
     }
 }
 
+/// The spec's receive part after a STREAM frame `off..off + data.len()` (`frame_apply`'s update, with the consumed
+/// bytes of a stopped stream).
+pub open spec fn stream_rx(r: qe::Rx, off: nat, data: Seq<u8>, fin: bool) -> qe::Rx {
+    let end = qt::frame_end(off, data);
+    let r1 = qe::Rx {
+        data: if r.stopped { r.data } else { qe::store(r.data, off, data, data.len()) },
+        hw: qe::max_nat(r.hw, end),
+        final_size: if fin { Some(end) } else { r.final_size },
+        ..r
+    };
+    qe::Rx { consumed: if r.stopped { qe::extent(r1) } else { r.consumed }, ..r1 }
+}
+
+/// What the spec does with a STREAM frame, in the code's terms for the stream id.
+pub(super) proof fn lemma_recv_post_stream(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId, off: nat,
+    data: Seq<u8>, fin: bool)
+    requires rel(s, g, c), g.closed is None,
+    ensures ({
+        let x = sid(id);
+        let d = id.spec_dir();
+        let f = qt::Frame::Stream { id: x, off, data, fin };
+        recv_post(c, g, f) == if qe::ignorable(g, f) {
+            g
+        } else if id.spec_initiator() == s.side && d == Dir::Uni {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() == s.side && id.spec_index() >= s.next[d as int] {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() != s.side && id.spec_index() >= s.sent_max_remote[d as int] {
+            qe::close(g, qt::Error::StreamLimit)
+        } else {
+            let gm = qe::open_remote(c, g, x);
+            match qe::data_error(gm, x, qt::frame_end(off, data), fin) {
+                Some(e) => qe::close(g, e),
+                None => qe::with_rx(gm, x, stream_rx(qe::rx_of(gm, x), off, data, fin)),
+            }
+        }
+    }),
+{
+    reveal(rel);
+    reveal(recv_post);
+    lemma_side_v(s.side, id.spec_initiator());
+    if id.spec_dir() == Dir::Bi {} else {}
+}
+
 } // verus!
 

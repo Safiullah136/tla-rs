@@ -302,3 +302,32 @@ Quinn modules + the Quic spec: 326 verified, 0 errors, no trigger notes.
   - Making `wf_send` opaque outside the send path would remove that cost. That is a refactor of Q2's proofs, left
     for a cleanup pass after Q3.
 
+### 8.4 Q3-3, part 4 (2026-11-05): STREAM; reception complete
+
+- **`received` verifies under its premises.**
+  - D10 and D1: the peer stays within the MAX_STREAMS and MAX_DATA we advertised.
+  - D5, masked: a frame on a reset stream that the spec rejects.
+  - D19: the frame ends below 2^62.
+  - D18: the reassembly limit was not hit, stated on the result.
+  - Like RESET_STREAM, it logs `Free` after `stream_recv_freed` when a stopped stream reaches its FIN.
+- **Every premise is needed, each exactly at its predicted exit.** Diagnostic runs (copies of the tree, not committed)
+  dropped one premise each:
+  - without D5, the obligation fails at the `!rs.is_receiving()` return (a frame on a reset stream dropped
+    unchecked);
+  - without D19, it fails at `rs.ingest(..)?` (FLOW_CONTROL_ERROR where the spec, with a known final size, requires
+    FINAL_SIZE_ERROR);
+  - without D18, it fails at `rs.ingest(..)?` (INTERNAL_ERROR from the reassembly limit, which the spec does not
+    have).
+- **`Recv::ingest`** states which error it returns (2^62, final size, credit, reassembly limit, in that order), the
+  bounds on success, and the final size a FIN sets. The `map_err` closure carries its specification (an annotation).
+- **Cost.** `received` passes at rlimit 30 alone and carries `rlimit(60)`.
+- **Reception is complete.** All six frame handlers are coupled. Every departure found matches a prediction of §6:
+  - D1, D10: tolerance (decision pending);
+  - D5: a skipped SHOULD;
+  - D18: a resource limit;
+  - D19: the wire bound;
+  - #2650: known;
+  - QR: a new candidate finding.
+
+  One prediction was wrong (D16).
+

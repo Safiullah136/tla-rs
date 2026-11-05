@@ -135,6 +135,20 @@ impl Recv {
                 &&& self.end == (if old(self).end >= end { old(self).end } else { end })
                 &&& closed == (frame.fin && self.stopped)
             },
+            // [port, Q3] which error (2^62 first, then the final size, then credit, then the reassembly limit), and on
+            // success the bounds the checks gave and the final size a FIN sets
+            ({
+                let end = frame.offset + frame.data@.len();
+                let fsize = (old(self).spec_final() matches Some(f) && (end > f || (frame.fin && end != f)))
+                    || (frame.fin && end < old(self).end);
+                let credit = end > old(self).sent_max_stream_data
+                    || received + old(self).new_bytes(end as u64) > max_data;
+                &&& r matches Err(e) ==> if end >= varint_bound() { te_code(e) == 0x3 } else if fsize {
+                        te_code(e) == 0x6 } else if credit { te_code(e) == 0x3 } else { te_code(e) == 0x1 }
+                &&& r is Ok ==> end < varint_bound() && !fsize && !credit
+                &&& r is Ok && frame.fin && !old(self).stopped ==> self.state == RecvState::Recv { size: Some(end as u64) }
+                &&& r is Ok && !(frame.fin && !old(self).stopped) ==> self.state == old(self).state
+            }),
     {
         let end = frame.offset + frame.data.len() as u64;
         proof { lemma_pow_2_62(); }
@@ -174,7 +188,9 @@ impl Recv {
         if !self.stopped {
             self.assembler
                 .insert(frame.offset, frame.data, payload_len)
-                .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))?;
+                // [port, Q3] the closure's specification (an annotation)
+                .map_err(|_| -> (r: TransportError) ensures te_code(r) == 0x1 {
+                    TransportError::INTERNAL_ERROR("too many gaps in stream buffer") })?;
         }
 
         Ok((new_bytes, frame.fin && self.stopped))
