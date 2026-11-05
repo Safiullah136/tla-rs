@@ -205,7 +205,7 @@ impl Recv {
             asm_read(&self.assembler) == asm_read(&old(self).assembler),
             asm_end(&self.assembler) == asm_end(&old(self).assembler),
             self.stopped,
-            old(self).stopped ==> r is Err,
+            old(self).stopped ==> r is Err && *self == *old(self),
             !old(self).stopped ==> (r matches Ok((credits, st)) && st.0 == (self.state is Recv) && credits == (
                 if old(self).state is ResetRecvd { 0 } else { (old(self).end - asm_read(&old(self).assembler)) as u64 })),
     {

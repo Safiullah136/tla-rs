@@ -484,6 +484,33 @@ impl StreamsState {
         reveal(couple::coupled_ghost);
     }
 
+    /// [port, Q3] Before an exit that leaves `id`'s send slot reading as its spec part: every such state is coupled.
+    pub(super) proof fn lemma_live_tx_view_forall(s0: StreamsState, id: StreamId)
+        requires s0.coupled_live(), s0.wf(), s0.send@.contains_key(id),
+        ensures forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+            && s2.recv@ == s0.recv@ && s2.send@.contains_key(id) && s2.send@ == s0.send@.insert(id, s2.send@[id])
+            && couple::tx_view_ok(s2.send@.get(id), qe::tx_of(s0.g@, couple::sid(id)), couple::init_credit(s0, id))
+            ==> #[trigger] s2.coupled_live(),
+    {
+        Self::lemma_coupled_parts(s0);
+        couple::lemma_rel_tx_view_forall(s0, id, s0.g@, s0.gc@);
+        reveal(couple::coupled_ghost);
+    }
+
+    /// [port, Q3] Before a `?` whose error leaves `id`'s receive slot reading as its spec part: every such state is
+    /// coupled.
+    pub(super) proof fn lemma_live_rx_forall(s0: StreamsState, id: StreamId)
+        requires s0.coupled_live(), s0.wf(), s0.recv@.contains_key(id),
+        ensures forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+            && s2.send@ == s0.send@ && s2.recv@.contains_key(id) && s2.recv@ == s0.recv@.insert(id, s2.recv@[id])
+            && couple::rx_view_ok(s2.recv@.get(id), qe::rx_of(s0.g@, couple::sid(id)), s0.stream_receive_window)
+            ==> #[trigger] s2.coupled_live(),
+    {
+        Self::lemma_coupled_parts(s0);
+        couple::lemma_rel_rx_forall(s0, id, s0.g@, s0.gc@);
+        reveal(couple::coupled_ghost);
+    }
+
     /// [port, Q3] `coupled` from its parts, for the handles.
     pub(super) proof fn lemma_coupled_intro(s: StreamsState)
         requires couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@),
@@ -2455,7 +2482,12 @@ impl StreamsState {
     pub(crate) fn set_receive_window(&mut self, receive_window: VarInt) -> (r: bool)
         requires old(self).wf(),
         ensures self.wf(), self.spec_local_max_data() >= old(self).spec_local_max_data(),
+            // [Q3] the spec's `SetWindow`
+            old(self).coupled_live() ==> self.coupled_live()
+                && self.logged_app(old(self), qe::Step::SetWindow { window: vi(receive_window) as nat }),
     {
+        let ghost live = old(self).coupled_live();
+        let ghost s0 = *self;
         let receive_window = receive_window.into();
         let mut expanded = false;
         if receive_window > self.receive_window {
@@ -2468,6 +2500,27 @@ impl StreamsState {
             self.receive_window_shrink_debt = self.receive_window_shrink_debt.saturating_add(diff);
         }
         self.receive_window = receive_window;
+        // [port, Q3, ghost] the spec's `SetWindow`
+        let ghost step = qe::Step::SetWindow { window: receive_window as nat };
+        let ghost post = couple::window_post(s0.g@, receive_window as nat);
+        let ghost s2 = *self;
+        proof {
+            if live {
+                Self::lemma_coupled_parts(s0);
+                couple::lemma_rel_counters(s0, s0.g@, s0.gc@);
+                couple::lemma_rel_window(s0, s2, s0.g@, s0.gc@);
+                assert(qe::endpoint_step(s0.gc@, s0.g@, post, None, None, step));
+                couple::lemma_log_app(s0.g0@, s0.gc@, s0.glog@, s0.g@, step, post);
+            }
+        }
+        self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
+        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::app_rec(step, post)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof {
+            if live {
+                couple::lemma_rel_code(s2, *self, post, s0.gc@);
+                Self::lemma_coupled_intro(*self);
+            }
+        }
         expanded
     }
 

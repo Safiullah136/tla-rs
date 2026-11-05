@@ -1013,6 +1013,33 @@ pub(super) proof fn lemma_rel_tx_forall(s0: StreamsState, id: StreamId, g: qe::E
     }
 }
 
+/// Before an exit that leaves the send slot of `id` reading as its spec part (only fields outside the view
+/// changed): every state with those views reads as the same endpoint.
+pub(super) proof fn lemma_rel_tx_view_forall(s0: StreamsState, id: StreamId, g: qe::Endpoint, c: qe::Config)
+    requires rel(s0, g, c), s0.wf(), s0.send@.contains_key(id),
+    ensures
+        forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.recv@ == s0.recv@
+            && s2.send@.contains_key(id) && s2.send@ == s0.send@.insert(id, s2.send@[id])
+            && tx_view_ok(s2.send@.get(id), qe::tx_of(g, sid(id)), init_credit(s0, id))
+            ==> #[trigger] rel(s2, g, c),
+{
+    lemma_rel_tx_held(s0, g, c, id);
+    let x = sid(id);
+    lemma_with_tx_same(g, x);
+    assert forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.recv@ == s0.recv@
+        && s2.send@.contains_key(id) && s2.send@ == s0.send@.insert(id, s2.send@[id])
+        && tx_view_ok(s2.send@.get(id), qe::tx_of(g, x), init_credit(s0, id))
+        implies #[trigger] rel(s2, g, c) by {
+        lemma_rel_tx_update(s0, s2, id, g, c, qe::tx_of(g, x));
+    }
+}
+
+pub proof fn lemma_tx_of_with(g: qe::Endpoint, x: qt::Sid, t: qe::Tx)
+    requires qe::can_send(g.me, x), (x.index as int) < qe::tx_seq(g, qe::kind(g.me, x)).len(),
+    ensures qe::tx_of(qe::with_tx(g, x, t), x) == t, qe::with_tx(g, x, t).me == g.me,
+{
+}
+
 /// The same, for a `?` that changes no view.
 pub(super) proof fn lemma_rel_same_forall(s0: StreamsState, g: qe::Endpoint, c: qe::Config)
     requires rel(s0, g, c),
@@ -1024,6 +1051,121 @@ pub(super) proof fn lemma_rel_same_forall(s0: StreamsState, g: qe::Endpoint, c: 
         && s2.send@ == s0.send@ implies #[trigger] rel(s2, g, c) by {
         lemma_rel_views(s0, s2, g, c);
     }
+}
+
+/// A receive slot the state holds: its stream has a receive part the spec opened, and the slot reads as that part.
+pub(super) proof fn lemma_rel_rx_held(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId)
+    requires rel(s, g, c), s.wf(), s.recv@.contains_key(id),
+    ensures
+        id.spec_value() < varint_bound(), qe::can_recv(g.me, sid(id)), qe::opened(g, sid(id)),
+        (sid(id).index as int) < qe::rx_seq(g, qe::kind(g.me, sid(id))).len(),
+        rx_view_ok(s.recv@.get(id), qe::rx_of(g, sid(id)), s.stream_receive_window),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    assert(s.id_ok(id));
+    lemma_stream_id_of_fields(id);
+    lemma_side_v(s.side, id.spec_initiator());
+    lemma_spec_new_fields(id.spec_initiator(), id.spec_dir(), id.spec_index());
+    if id.spec_initiator() != s.side {
+        assert(id.spec_initiator() == peer_of(s.side)) by { if s.side == Side::Client {} else {} }
+    }
+    lemma_rel_rx_slot(s, g, c, id);
+}
+
+pub proof fn lemma_with_rx_same(g: qe::Endpoint, x: qt::Sid)
+    requires qe::can_recv(g.me, x), (x.index as int) < qe::rx_seq(g, qe::kind(g.me, x)).len(),
+    ensures qe::with_rx(g, x, qe::rx_of(g, x)) == g,
+{
+    let i = x.index as int;
+    match qe::kind(g.me, x) {
+        qe::Kind::LocalBi => { assert(g.rx_lb.update(i, g.rx_lb[i]) =~= g.rx_lb); },
+        qe::Kind::RemoteBi => { assert(g.rx_rb.update(i, g.rx_rb[i]) =~= g.rx_rb); },
+        qe::Kind::RemoteUni => { assert(g.rx_ru.update(i, g.rx_ru[i]) =~= g.rx_ru); },
+        qe::Kind::LocalUni => {},
+    }
+}
+
+/// Before a `?` whose error leaves the receive slot of `id` reading as its spec part (the slot's part re-opened, or
+/// created fresh): every state with those views reads as the same endpoint.
+pub(super) proof fn lemma_rel_rx_forall(s0: StreamsState, id: StreamId, g: qe::Endpoint, c: qe::Config)
+    requires rel(s0, g, c), s0.wf(), s0.recv@.contains_key(id),
+    ensures
+        forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.send@ == s0.send@
+            && s2.recv@.contains_key(id) && s2.recv@ == s0.recv@.insert(id, s2.recv@[id])
+            && rx_view_ok(s2.recv@.get(id), qe::rx_of(g, sid(id)), s0.stream_receive_window)
+            ==> #[trigger] rel(s2, g, c),
+{
+    lemma_rel_rx_held(s0, g, c, id);
+    lemma_rel_counters(s0, g, c);
+    let x = sid(id);
+    lemma_with_rx_same(g, x);
+    lemma_rx_totals(g, x, qe::rx_of(g, x));
+    assert forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.send@ == s0.send@
+        && s2.recv@.contains_key(id) && s2.recv@ == s0.recv@.insert(id, s2.recv@[id])
+        && rx_view_ok(s2.recv@.get(id), qe::rx_of(g, x), s0.stream_receive_window)
+        implies #[trigger] rel(s2, g, c) by {
+        lemma_rel_rx_update(s0, s2, id, g, c, qe::rx_of(g, x));
+    }
+}
+
+/// The spec's endpoint after `SetWindow`.
+pub open spec fn window_post(g: qe::Endpoint, w: nat) -> qe::Endpoint {
+    qe::Endpoint { window: w, window_hi: qe::max_nat(g.window_hi, w), ..g }
+}
+
+/// `set_receive_window`'s update (the window, and the internal limit or the shrink debt) reads as the spec's
+/// `SetWindow`.
+pub(super) proof fn lemma_rel_window(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config)
+    requires
+        rel(s0, g, c),
+        s1 == (StreamsState { receive_window: s1.receive_window, local_max_data: s1.local_max_data,
+            receive_window_shrink_debt: s1.receive_window_shrink_debt, ..s0 }),
+        s1.local_max_data <= s1.receive_window + qe::consumed_total(g) + s1.receive_window_shrink_debt,
+    ensures rel(s1, window_post(g, s1.receive_window as nat), c),
+{
+    reveal(rel);
+}
+
+/// The spec's receive part after `Stop`: stopped, everything received so far consumed.
+pub open spec fn stop_rx(r: qe::Rx) -> qe::Rx {
+    qe::Rx { stopped: true, consumed: qe::max_nat(r.consumed, qe::extent(r)), ..r }
+}
+
+/// `Recv::stop` (`rs0` to `rs1`) reads as the spec's `Stop` (`stop_rx`). The credit it returns is what `Stop` adds to
+/// the consumed bytes, and the part can then be freed exactly when its final size is known.
+pub(super) proof fn lemma_stop_part(rs0: Recv, rs1: Recv, r: qe::Rx)
+    requires
+        recv_ok(rs0, r), rs0.wf(), !rs0.stopped, rs1.stopped,
+        rs1.state == rs0.state, rs1.end == rs0.end, rs1.sent_max_stream_data == rs0.sent_max_stream_data,
+    ensures
+        recv_ok(rs1, stop_rx(r)),
+        stop_rx(r).consumed == qe::extent(r), qe::extent(stop_rx(r)) == qe::extent(r), !r.stopped, !r.freed,
+        stop_rx(r).consumed - r.consumed == (if rs0.state is ResetRecvd { 0 } else {
+            rs0.end - asm_read(&rs0.assembler) }),
+        (rs1.state != RecvState::Recv { size: None }) == (r.final_size is Some),
+{
+    broadcast use crate::ports::quinn::connection::assembler::lemma_asm_read_le_end;
+}
+
+/// The spec's `Stop` on `x`'s receive part, then (when its final size is known) its `Free`.
+pub proof fn lemma_stop_steps(c: qe::Config, g: qe::Endpoint, x: qt::Sid)
+    requires
+        g.closed is None, qe::can_recv(g.me, x), qe::opened(g, x),
+        (x.index as int) < qe::rx_seq(g, qe::kind(g.me, x)).len(),
+        !qe::rx_of(g, x).freed, !qe::rx_of(g, x).stopped,
+    ensures ({
+        let r1 = stop_rx(qe::rx_of(g, x));
+        let g1 = qe::with_rx(g, x, r1);
+        let rf = qe::Rx { freed: true, ..r1 };
+        &&& qe::endpoint_step(c, g, g1, None, None, qe::Step::Stop { id: x })
+        &&& qe::with_rx(g1, x, rf) == qe::with_rx(g, x, rf)
+        &&& (r1.final_size is Some && r1.consumed == qe::extent(r1)
+            ==> qe::endpoint_step(c, g1, qe::with_rx(g, x, rf), None, None, qe::Step::Free { id: x }))
+    }),
+{
+    let r1 = stop_rx(qe::rx_of(g, x));
+    lemma_with_rx_twice(g, x, r1, qe::Rx { freed: true, ..r1 });
 }
 
 /// Every send part has sent no more than was written (`rel` and the parts' invariants).

@@ -98,7 +98,12 @@ impl Send {
             forall|y: u64| #[trigger] self.pending.spec_lost(y) == old(self).pending.spec_lost(y),
             match r {
                 Ok(w) => self.pending.spec_offset() == old(self).pending.spec_offset() + w.bytes
-                    && self.pending.spec_buffered() == old(self).pending.spec_buffered() + w.bytes && w.bytes <= limit,
+                    && self.pending.spec_buffered() == old(self).pending.spec_buffered() + w.bytes && w.bytes <= limit
+                    // [port, Q3] a writable stream; the bytes held grow by the bytes written
+                    && old(self).state == SendState::Ready
+                    && self.pending.spec_data().len() == old(self).pending.spec_data().len() + w.bytes
+                    && self.pending.spec_data().subrange(0, old(self).pending.spec_data().len() as int)
+                        == old(self).pending.spec_data(),
                 Err(_) => self.pending == old(self).pending,
             },
     {
@@ -117,8 +122,10 @@ impl Send {
         let mut result = Written::default();
         let ghost limit0 = limit;
         let ghost count0 = source.count();
+        let ghost mut wb: Seq<u8> = Seq::empty(); // [port, Q3, ghost] the bytes written so far
         loop
             invariant
+                self.pending.spec_data() == old(self).pending.spec_data() + wb, wb.len() == result.bytes,
                 self.pending.wf(), self.pending.spec_offset() <= self.max_data, self.max_data < varint_bound(),
                 self.max_data == old(self).max_data, self.state == old(self).state,
                 self.stop_reason == old(self).stop_reason, self.connection_blocked == old(self).connection_blocked,
@@ -141,7 +148,12 @@ impl Send {
             }
 
             limit -= chunk.len();
+            proof { wb = wb + chunk@; } // [port, Q3, ghost]
             self.pending.write(chunk);
+        }
+        proof {
+            assert(self.pending.spec_data().subrange(0, old(self).pending.spec_data().len() as int)
+                =~= old(self).pending.spec_data());
         }
 
         Ok(result)

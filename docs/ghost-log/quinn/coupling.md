@@ -151,7 +151,8 @@ These are left out of the view:
 | `write_control_frames` | one `Emit` per RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA, MAX_STREAMS written |
 | `write_stream_frames` | one `Emit(Stream)` per STREAM frame written |
 | `Streams::open` | `Open { dir }` |
-| `Streams::accept`, `poll`, `priority`, `stopped`, `received_reset` (the handle's query) | nothing |
+| `Streams::accept`, `poll`, `priority`, `stopped` | nothing |
+| `RecvStream::received_reset` (the handle's query) | `Free { id }` when it reports the reset (the code disposes of the state then; corrected in §8.6), else nothing |
 | `SendStream::write`, `write_chunks` | `Write { id, bytes }` with the bytes taken (none when blocked: nothing) |
 | `SendStream::finish` | `Finish { id }` |
 | `SendStream::reset` | `Reset { id, final_size: out.len() }` |
@@ -346,9 +347,9 @@ Quinn modules + the Quic spec: 326 verified, 0 errors, no trigger notes.
 - **D19** stays a scope premise (3a).
 - **D5** stays masked (3b, a skipped SHOULD).
 
-### 8.6 Q3-4, part 1 (2026-11-05): open, finish, reset
+### 8.6 Q3-4 (2026-11-05): open, write, finish, reset, stop, the reset query, the window
 
-No departure; no prediction covered these three calls.
+No departure; no prediction covered these calls.
 
 - **`Streams::open`** logs `Open` after `insert_local`. Its result is the stream the spec opens: initiator,
   directionality, and index `local_opened`. The two early returns change nothing in the view, because
@@ -370,4 +371,37 @@ No departure; no prediction covered these three calls.
   views is coupled (`lemma_live_same_forall`, `lemma_live_tx_forall`).
 
 Quinn modules + Quic spec: 351 verified, 0 errors.
+
+Part 2 adds the rest of the calls:
+
+- **`SendStream::write`, `write_chunks`** (through `write_source`) log `Write` with the bytes the send buffer took.
+  Errors log nothing: the blocked exits change only fields outside the view (`lemma_live_tx_view_forall`).
+  - The bytes come from a content view of the send buffer, `spec_data()`: the unacknowledged segments, concatenated
+    (`seg_bytes`). `Send::write` states that its old content is a prefix of the new one, and that the content grew
+    by the bytes written. The `Write` bytes are that suffix.
+  - This is the first piece of Q3b, the send side's content view, taken early because `Write` must name its bytes.
+    `send_ok` still ties only `out.len()`. The clause "the segments hold `out[base..]`" comes with emission and
+    acknowledgement (Q3-5, Q3b).
+  - A ghost field holding the bytes written was not possible. `Ghost` implements neither `Debug` nor `Default`,
+    which `Send` and `SendBuffer` derive. The segments already hold the bytes, so no field is needed.
+- **`RecvStream::stop`** logs `Stop`. When the final size is known, it also logs `Free`, because the code then
+  disposes of the state at once.
+  - The credit `Recv::stop` returns (the unread bytes, or 0 after a reset) is exactly what `Stop` adds to the
+    consumed bytes (`lemma_stop_part`).
+  - The `Free` guard (everything up to the final size consumed) follows: the spec's consumed bytes never pass
+    `extent` (`lemma_stop_steps`).
+- **`RecvStream::received_reset`**, the handle's query, logs `Free` when it reports a reset. The code disposes of
+  the state at that point, and the spec's guard holds: a reset part's consumed bytes are its final size. §4 listed
+  this call as closing nothing; that row is corrected.
+- **`set_receive_window`** logs `SetWindow`. The credit clause of `rel` survives both branches:
+  - growing raises the internal limit by at most the growth;
+  - shrinking adds the difference to the debt (saturating, which only lowers the bound needed).
+- **Contract changes (annotations, no logic):**
+  - `Recv::stop` states that an error leaves the part unchanged.
+  - `Send::write` states that a successful write found the stream `Ready`.
+  - `SendBuffer::write` states that the content grew by the chunk.
+- **rlimit:** `stop` and `write_source` carry `#[verifier::rlimit(30)]`. The cost is the state invariant over
+  several versions of the state, as in §8.3.
+
+Quinn modules + Quic spec: 365 verified, 0 errors, no trigger notes.
 

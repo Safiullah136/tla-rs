@@ -22,7 +22,7 @@ use crate::protocol::Quic::endpoint as qe;
 use crate::protocol::Quic::ghost_log as ql;
 
 mod recv;
-use recv::Recv;
+use recv::{Recv, RecvState};
 pub use recv::{Chunks, ReadError, ReadableError};
 
 mod send;
@@ -214,6 +214,33 @@ impl RecvStream<'_> {
         self.state.wf()
     }
 
+    /// [port, Q3] The coupling and the log, as the handle sees them (as `SendStream`'s).
+    pub closed spec fn coupled_live(&self) -> bool {
+        self.state.coupled_live()
+    }
+
+    pub closed spec fn gsame(&self, o: &Self) -> bool {
+        &&& self.state.g == o.state.g && self.state.g0 == o.state.g0 && self.state.glog == o.state.glog
+        &&& self.state.gc == o.state.gc && self.state.gon == o.state.gon
+    }
+
+    pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
+        self.state.glog@ == o.state.glog@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+    }
+
+    pub closed spec fn spec_id(&self) -> StreamId {
+        self.id
+    }
+
+    /// [port, Q3] The spec's `Stop`, then `Free` when the code disposed of the state at once.
+    pub closed spec fn logged_stop(&self, o: &Self) -> bool {
+        let x = couple::sid(o.id);
+        let mid = qe::with_rx(o.state.g@, x, couple::stop_rx(qe::rx_of(o.state.g@, x)));
+        ||| self.state.glog@ == o.state.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, self.state.g@))
+        ||| self.state.glog@ == o.state.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, mid))
+            + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.state.g@))
+    }
+
     /// Read from the given recv stream
     ///
     /// `max_length` limits the maximum size of the returned `Bytes` value; passing `usize::MAX`
@@ -242,16 +269,41 @@ impl RecvStream<'_> {
     /// Discards unread data and notifies the peer to stop transmitting. Once stopped, further
     /// attempts to operate on a stream will yield `ClosedStream` errors.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof
     pub fn stop(&mut self, error_code: VarInt) -> (r: Result<(), ClosedStream>)
         requires old(self).ok(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] the spec's `Stop` (and `Free` when the final size is known) on success, nothing on an error
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(_) => final(self).logged_stop(old(self)),
+                Err(_) => final(self).gsame(old(self)),
+            },
     {
+        let ghost live = old(self).coupled_live();
         let ghost s0 = *self.state;
+        proof {
+            if live { StreamsState::lemma_live_same_forall(s0); }
+            if !s0.recv@.contains_key(self.id) { lemma_remove_absent(s0.recv@, self.id); }
+        }
         let mut entry = match self.state.recv.entry(self.id) {
             hash_map::Entry::Occupied(s) => s,
             hash_map::Entry::Vacant(_) => return Err(ClosedStream { _private: () }),
         };
         let stream = get_or_insert_recv(entry.get_mut(), self.state.stream_receive_window);
+        let ghost rs0 = *stream;
+        let ghost x = couple::sid(self.id);
+        let ghost r = qe::rx_of(s0.g@, x);
+        proof {
+            if live {
+                // the slot's part (re-opened, or created fresh) reads as the spec's
+                StreamsState::lemma_coupled_parts(s0);
+                couple::lemma_rel_rx_held(s0, s0.g@, s0.gc@, self.id);
+                if s0.recv@[self.id] is None { couple::lemma_fresh_recv(rs0, s0.stream_receive_window); }
+                assert(couple::recv_ok(rs0, r));
+                StreamsState::lemma_live_rx_forall(s0, self.id);
+            }
+        }
 
         let (read_credits, stop_sending) = stream.stop()?;
         if stop_sending.should_transmit() {
@@ -259,6 +311,20 @@ impl RecvStream<'_> {
                 id: self.id,
                 error_code,
             });
+        }
+        // [port, Q3, ghost] the spec's `Stop`
+        let ghost r1 = couple::stop_rx(r);
+        let ghost g1 = qe::with_rx(s0.g@, x, r1);
+        let ghost freed = stream.state != RecvState::Recv { size: None };
+        let ghost rf = if freed { qe::Rx { freed: true, ..r1 } } else { r1 };
+        let ghost gend = qe::with_rx(s0.g@, x, rf);
+        let ghost log1 = s0.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, g1));
+        proof {
+            if live {
+                couple::lemma_stop_part(rs0, *stream, r);
+                couple::lemma_stop_steps(s0.gc@, s0.g@, x);
+                couple::lemma_log_app(s0.g0@, s0.gc@, s0.glog@, s0.g@, qe::Step::Stop { id: x }, g1);
+            }
         }
 
         // We need to keep stopped streams around until they're finished or reset so we can update
@@ -268,10 +334,30 @@ impl RecvStream<'_> {
             let recv = entry.remove().expect("must have recv when stopping");
             proof { StreamsState::lemma_recv_removed(s0, *self.state, self.id); }
             self.state.stream_recv_freed(self.id, recv);
+            // [port, Q3, ghost] the code disposed of the stream: the spec's `Free`
+            proof { if live { couple::lemma_log_app(s0.g0@, s0.gc@, log1, g1, qe::Step::Free { id: x }, gend); } }
         }
 
         if self.state.add_read_credits(read_credits).should_transmit() {
             self.pending.max_data = true;
+        }
+        let ghost s2 = *self.state;
+        proof {
+            if live {
+                if freed { assert(s2.recv@ =~= s0.recv@.remove(self.id)); }
+                couple::lemma_rel_counters(s0, s0.g@, s0.gc@);
+                couple::lemma_rx_totals(s0.g@, x, rf);
+                couple::lemma_rel_rx_update(s0, s2, self.id, s0.g@, s0.gc@, rf);
+            }
+        }
+        self.state.g = Ghost(if live { gend } else { self.state.g@ }); // [port, Q3, ghost]
+        self.state.glog = Ghost(if !live { self.state.glog@ } else if freed {
+            log1 + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, gend)) } else { log1 }); // [port, Q3, ghost]
+        proof {
+            if live {
+                couple::lemma_rel_code(s2, *self.state, gend, s0.gc@);
+                StreamsState::lemma_coupled_intro(*self.state);
+            }
         }
 
         Ok(())
@@ -284,9 +370,17 @@ impl RecvStream<'_> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn received_reset(&mut self) -> (r: Result<Option<VarInt>, ClosedStream>)
         requires old(self).ok(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] the spec's `Free` when the reset is reported (the code disposes of the state), nothing otherwise
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(Some(_)) => final(self).logged_app(old(self), qe::Step::Free { id: couple::sid(old(self).spec_id()) }),
+                _ => final(self).gsame(old(self)),
+            },
     {
+        let ghost live = old(self).coupled_live();
         let ghost s0 = *self.state;
+        proof { if live { StreamsState::lemma_live_same_forall(s0); } }
         let hash_map::Entry::Occupied(entry) = self.state.recv.entry(self.id) else {
             return Err(ClosedStream { _private: () });
         };
@@ -311,6 +405,35 @@ impl RecvStream<'_> {
         self.state
             .stream_recv_freed(self.id, recv.expect("must have recv on reset"));
         self.state.queue_max_stream_id(self.pending);
+        // [port, Q3, ghost] the code disposed of a reset stream: the spec's `Free` (its final size known, all of it
+        // counted as consumed)
+        let ghost x = couple::sid(self.id);
+        let ghost r = qe::rx_of(s0.g@, x);
+        let ghost rf = qe::Rx { freed: true, ..r };
+        let ghost gend = qe::with_rx(s0.g@, x, rf);
+        let ghost s2 = *self.state;
+        proof {
+            if live {
+                StreamsState::lemma_coupled_parts(s0);
+                couple::lemma_rel_rx_held(s0, s0.g@, s0.gc@, self.id);
+                couple::lemma_rel_counters(s0, s0.g@, s0.gc@);
+                couple::lemma_with_rx_twice(s0.g@, x, r, rf);
+                assert(qe::endpoint_step(s0.gc@, s0.g@, gend, None, None, qe::Step::Free { id: x }));
+                couple::lemma_log_app(s0.g0@, s0.gc@, s0.glog@, s0.g@, qe::Step::Free { id: x }, gend);
+                assert(s2.recv@ =~= s0.recv@.remove(self.id));
+                couple::lemma_rx_totals(s0.g@, x, rf);
+                couple::lemma_rel_rx_update(s0, s2, self.id, s0.g@, s0.gc@, rf);
+            }
+        }
+        self.state.g = Ghost(if live { gend } else { self.state.g@ }); // [port, Q3, ghost]
+        self.state.glog = Ghost(if live { self.state.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
+            gend)) } else { self.state.glog@ }); // [port, Q3, ghost]
+        proof {
+            if live {
+                couple::lemma_rel_code(s2, *self.state, gend, s0.gc@);
+                StreamsState::lemma_coupled_intro(*self.state);
+            }
+        }
 
         Ok(Some(code))
     }
@@ -377,13 +500,28 @@ impl<'a> SendStream<'a> {
         self.state.g@
     }
 
+    /// [port, Q3] The bytes the spec's send part of the stream gained from `o` (a `Write`'s bytes).
+    pub closed spec fn wrote(&self, o: &Self) -> Seq<u8> {
+        let x = couple::sid(o.id);
+        let a = qe::tx_of(o.state.g@, x).out;
+        let b = qe::tx_of(self.state.g@, x).out;
+        b.subrange(a.len() as int, b.len() as int)
+    }
+
     /// Send data on the given stream
     ///
     /// Returns the number of bytes successfully written.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn write(&mut self, data: &[u8]) -> (r: Result<usize, WriteError>)
         requires old(self).ok(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] the spec's `Write` with the bytes taken on success, nothing on an error
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(n) => final(self).logged_app(old(self), qe::Step::Write { id: couple::sid(old(self).spec_id()),
+                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == n,
+                Err(_) => final(self).gsame(old(self)),
+            },
     {
         Ok(self.write_source(&mut ByteSlice::from_slice(data))?.bytes)
     }
@@ -397,16 +535,32 @@ impl<'a> SendStream<'a> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn write_chunks(&mut self, data: &mut [Bytes]) -> (r: Result<Written, WriteError>)
         requires old(self).ok(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] as `write`
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(w) => final(self).logged_app(old(self), qe::Step::Write { id: couple::sid(old(self).spec_id()),
+                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == w.bytes,
+                Err(_) => final(self).gsame(old(self)),
+            },
     {
         self.write_source(&mut BytesArray::from_chunks(data))
     }
 
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof
     fn write_source<B: BytesSource>(&mut self, source: &mut B) -> (r: Result<Written, WriteError>)
         requires old(self).ok(), old(source).count() <= usize::MAX,
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] the spec's `Write` with the bytes taken on success, nothing on an error
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(w) => final(self).logged_app(old(self), qe::Step::Write { id: couple::sid(old(self).spec_id()),
+                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == w.bytes,
+                Err(_) => final(self).gsame(old(self)),
+            },
     {
+        let ghost live = old(self).coupled_live();
         if self.conn_state.is_closed() {
             trace!(%self.id, "write blocked; connection draining");
             return Err(WriteError::Blocked);
@@ -417,6 +571,7 @@ impl<'a> SendStream<'a> {
         let max_send_data = self.state.max_send_data(self.id);
 
         let ghost s1 = *self.state;
+        proof { if live { StreamsState::lemma_live_same_forall(s1); } }
         // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
@@ -429,6 +584,18 @@ impl<'a> SendStream<'a> {
                     r.stop_reason is None,
             { Send::new(max_send_data) });
 
+        let ghost b0 = *stream;
+        let ghost x = couple::sid(self.id);
+        let ghost t = qe::tx_of(s1.g@, x);
+        proof {
+            if live {
+                // the slot now holds `b0` (a new part, or the old one), which reads as the spec's part; the exits
+                // below change only fields outside the view
+                StreamsState::lemma_coupled_parts(s1);
+                couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                StreamsState::lemma_live_tx_view_forall(s1, self.id);
+            }
+        }
         if limit == 0 {
             trace!(
                 stream = %self.id, max_data = self.state.max_data, data_sent = self.state.data_sent,
@@ -478,6 +645,31 @@ impl<'a> SendStream<'a> {
             self.state.pending.push_pending(self.id, stream.priority);
         }
         proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
+        // [port, Q3, ghost] the spec's `Write`, with the bytes the send buffer took
+        let ghost d0 = b0.pending.spec_data();
+        let ghost d1 = self.state.send@[self.id]->0.pending.spec_data();
+        let ghost bytes = d1.subrange(d0.len() as int, d1.len() as int);
+        let ghost tw = qe::Tx { out: t.out + bytes, ..t };
+        let ghost post = qe::with_tx(s1.g@, x, tw);
+        let ghost s2 = *self.state;
+        proof {
+            if live {
+                couple::lemma_rel_tx_update(s1, s2, self.id, s1.g@, s1.gc@, tw);
+                assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, None, qe::Step::Write { id: x, bytes }));
+                couple::lemma_log_app(s1.g0@, s1.gc@, s1.glog@, s1.g@, qe::Step::Write { id: x, bytes }, post);
+                couple::lemma_tx_of_with(s1.g@, x, tw);
+                assert(tw.out.subrange(t.out.len() as int, tw.out.len() as int) =~= bytes);
+            }
+        }
+        self.state.g = Ghost(if live { post } else { self.state.g@ }); // [port, Q3, ghost]
+        self.state.glog = Ghost(if live { self.state.glog@ + ql::rec_entries(couple::app_rec(
+            qe::Step::Write { id: x, bytes }, post)) } else { self.state.glog@ }); // [port, Q3, ghost]
+        proof {
+            if live {
+                couple::lemma_rel_code(s2, *self.state, post, s1.gc@);
+                StreamsState::lemma_coupled_intro(*self.state);
+            }
+        }
         Ok(written)
     }
 

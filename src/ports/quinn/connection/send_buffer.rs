@@ -38,6 +38,39 @@ proof fn lemma_sum_lens_push(q: Seq<Bytes>, b: Bytes)
     }
 }
 
+/// [port, Q3] The bytes the segments hold, in order.
+pub open spec fn seg_bytes(q: Seq<Bytes>) -> Seq<u8>
+    decreases q.len(),
+{
+    if q.len() == 0 { Seq::empty() } else { q[0]@ + seg_bytes(q.drop_first()) }
+}
+
+proof fn lemma_seg_bytes_push(q: Seq<Bytes>, b: Bytes)
+    ensures seg_bytes(q.push(b)) == seg_bytes(q) + b@,
+    decreases q.len(),
+{
+    let p = q.push(b);
+    if q.len() > 0 {
+        assert(p.drop_first() =~= q.drop_first().push(b));
+        assert(p[0] == q[0]);
+        lemma_seg_bytes_push(q.drop_first(), b);
+        assert(seg_bytes(p) =~= seg_bytes(q) + b@);
+    } else {
+        assert(p.drop_first() =~= Seq::<Bytes>::empty());
+        assert(p[0] == b);
+        assert(seg_bytes(p.drop_first()) == Seq::<u8>::empty());
+        assert(seg_bytes(q) == Seq::<u8>::empty());
+        assert(seg_bytes(p) =~= seg_bytes(q) + b@);
+    }
+}
+
+proof fn lemma_seg_bytes_len(q: Seq<Bytes>)
+    ensures seg_bytes(q).len() == sum_lens(q),
+    decreases q.len(),
+{
+    if q.len() > 0 { lemma_seg_bytes_len(q.drop_first()); }
+}
+
 /// A segment count is at most the total length when no segment is empty.
 proof fn lemma_count_le_sum(q: Seq<Bytes>)
     requires forall|i: int| 0 <= i < q.len() ==> (#[trigger] q[i])@.len() > 0,
@@ -108,6 +141,16 @@ impl SendBuffer {
     pub(super) closed spec fn spec_buffered(&self) -> nat { (self.unacked_len + self.front_trimmed) as nat }
     /// `y` is queued for retransmission.
     pub(super) closed spec fn spec_lost(&self, y: u64) -> bool { rs_has(self.retransmits@, y) }
+    /// [port, Q3] The bytes the unacknowledged segments hold: the stream's bytes from `spec_base()` on.
+    pub(super) closed spec fn spec_data(&self) -> Seq<u8> { seg_bytes(self.unacked_segments@) }
+
+    /// [port, Q3] The unacknowledged bytes number `spec_unacked()`.
+    pub(super) proof fn lemma_data_len(&self)
+        requires self.wf(),
+        ensures self.spec_data().len() == self.spec_unacked(),
+    {
+        lemma_seg_bytes_len(self.unacked_segments@);
+    }
 
     /// Construct an empty buffer at the initial offset
     // [port, QT4] `Self::default()` (the derived `Default`): trusted for this specification
@@ -131,12 +174,14 @@ impl SendBuffer {
             self.spec_base() == old(self).spec_base(),
             self.spec_buffered() == old(self).spec_buffered() + data@.len(),
             forall|y: u64| #[trigger] self.spec_lost(y) == old(self).spec_lost(y),
+            self.spec_data() == old(self).spec_data() + data@, // [port, Q3]
     {
         let ghost q = self.unacked_segments@;
         self.unacked_len += data.len();
         self.offset += data.len() as u64;
         self.unacked_segments.push_back(data);
         proof {
+            lemma_seg_bytes_push(q, data);
             lemma_sum_lens_push(q, data);
             assert forall|i: int| 0 <= i < self.unacked_segments@.len() implies (#[trigger] self.unacked_segments@[i])@.len() > 0 by {
                 if i < q.len() { assert(self.unacked_segments@[i] == q[i]); }
