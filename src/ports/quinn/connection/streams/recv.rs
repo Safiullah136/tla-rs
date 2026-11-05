@@ -314,6 +314,12 @@ impl Recv {
             asm_read(&self.assembler) == asm_read(&old(self).assembler),
             asm_end(&self.assembler) == asm_end(&old(self).assembler),
             r is Err ==> self.state == old(self).state,
+            // [port, Q3] which error: a final size that changed or lies below the data received, else credit
+            r matches Err(e) ==> if (old(self).spec_final() matches Some(f) && f != vi(final_offset))
+                || (old(self).spec_final() is None && old(self).end > vi(final_offset)) { te_code(e) == 0x6 } else {
+                te_code(e) == 0x3 && (vi(final_offset) > old(self).sent_max_stream_data
+                    || received + old(self).new_bytes(vi(final_offset)) > max_data) },
+            r is Ok ==> vi(final_offset) <= old(self).sent_max_stream_data,
             r matches Ok(fresh) ==> {
                 &&& (old(self).spec_final() matches Some(f) ==> f == vi(final_offset))
                 &&& (old(self).spec_final() is None ==> old(self).end <= vi(final_offset))

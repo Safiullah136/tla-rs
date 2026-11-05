@@ -273,3 +273,30 @@ Quinn modules + the Quic spec: 326 verified, 0 errors, no trigger notes.
   `get_mut`. A one-line proof block there carries `rel` across `get_mut` (which keeps the map's view, not its
   value; `lemma_rel_views`).
 
+### 8.3 Q3-3, part 3 (2026-11-05): RESET_STREAM; QR confirmed
+
+- **QR confirmed, exactly on its predicted path.** With D10 and D1 as premises, `received_reset` verifies except at
+  one exit: `rs.reset(..)?`, where the code returns FLOW_CONTROL_ERROR and the spec does nothing.
+  - A diagnostic run assuming the stream is not already in "Reset Recvd" verified, so the failure is the repeated
+    RESET_STREAM.
+  - A second run, assuming only that the repeated final size passes the code's own credit check, also verified.
+  - The obligation therefore fails exactly when the first reset's `final - end` is counted again and the connection
+    credit is used up. That is QR as predicted in §6.
+- **Masked, one row.** The coupling clause carries `!qr_masked(id, final)`: the stream is in "Reset Recvd" and
+  `data_recvd + new_bytes(final) > local_max_data`. It excludes this case and nothing else (the gate taxonomy's 3b:
+  a masked finding, one row). QR goes to Q5: witness on the pin and on 0.11.19, then fix and verify.
+- **Two steps in one call.** A stopped stream is freed on reset. The handler logs the reception step at entry and the
+  spec's `Free` after `stream_recv_freed` (a proof block and two ghost assignments after the call). The IOMatch clause
+  is `logged_recv || logged_recv_free`.
+- **The relation gained one clause** (`recv_ok`): after a reset the spec's largest offset stays within the final size
+  (`hw <= final`). This is a spec invariant (P5) that a repeated RESET_STREAM's proof needs.
+- **Contracts made precise**:
+  - `Recv::reset`: which error, and the credit bound on success.
+  - `insert_remote`: the slot of the id it is called with, kept or new (empty or a recycled part).
+- **Cost.**
+  - `received_reset` passes at rlimit 60 on its own and carries `rlimit(120)`.
+  - The profile puts 50% of the quantifier instantiations in Q2's `wf_send` and `ids_ok` send-map clauses, which this
+    handler never touches. They are instantiated once per version of the state.
+  - Making `wf_send` opaque outside the send path would remove that cost. That is a refactor of Q2's proofs, left
+    for a cleanup pass after Q3.
+

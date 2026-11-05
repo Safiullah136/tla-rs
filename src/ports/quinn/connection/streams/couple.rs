@@ -64,6 +64,11 @@ pub open spec fn coupled_ghost(on: bool, g0: qe::Endpoint, c: qe::Config, log: S
     &&& g == crate::protocol::Quic::ghost_log::replay(g0, log)
 }
 
+/// One application step of the log (no frame consumed or emitted).
+pub open spec fn app_rec(step: qe::Step, post: qe::Endpoint) -> crate::protocol::Quic::ghost_log::Rec {
+    crate::protocol::Quic::ghost_log::Rec { step, recv: None, sent: None, post }
+}
+
 /// One reception step of the log: the frame consumed and the endpoint after it.
 pub open spec fn recv_rec(f: qt::Frame, post: qe::Endpoint) -> crate::protocol::Quic::ghost_log::Rec {
     crate::protocol::Quic::ghost_log::Rec { step: qe::Step::Recv, recv: Some(f), sent: None, post }
@@ -93,6 +98,8 @@ pub(super) open spec fn recv_ok(rs: Recv, r: qe::Rx) -> bool {
     &&& r.reset == (rs.state is ResetRecvd)
     &&& r.final_size == (match rs.spec_final() { Some(f) => Some(f as nat), None => None })
     &&& !r.reset ==> r.hw == rs.end as nat
+    // after a reset only the final size counts; the spec's largest offset stays within it
+    &&& r.reset ==> (r.final_size matches Some(f) && r.hw <= f)
     &&& r.consumed == (match rs.state {
             RecvState::ResetRecvd { size, .. } => size as nat,
             RecvState::Recv { .. } => if rs.stopped { rs.end as nat } else { asm_read(&rs.assembler) as nat },
@@ -709,6 +716,81 @@ pub(super) proof fn lemma_rel_rx_update(s0: StreamsState, s1: StreamsState, id: 
     assert forall|i: int| 0 <= i < g1.rx_ru.len() implies rx_view_ok(
         s1.recv@.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g1.rx_ru[i], w) by {
         lemma_spec_new_fields(peer, Dir::Uni, i as u64);
+    }
+}
+
+/// Appending an application step that the spec allows keeps the coupling's ghost part.
+pub proof fn lemma_log_app(g0: qe::Endpoint, c: qe::Config, log: Seq<crate::protocol::Quic::ghost_log::Entry>,
+    g: qe::Endpoint, step: qe::Step, post: qe::Endpoint)
+    requires coupled_ghost(true, g0, c, log, g), qe::endpoint_step(c, g, post, None, None, step),
+    ensures coupled_ghost(true, g0, c, log + crate::protocol::Quic::ghost_log::rec_entries(app_rec(step, post)), post),
+{
+    reveal(coupled_ghost);
+    crate::protocol::Quic::ghost_log::lemma_push(c, g0, log, app_rec(step, post));
+}
+
+/// The connection-level clauses of `rel`, out of it.
+pub(super) proof fn lemma_rel_counters(s: StreamsState, g: qe::Endpoint, c: qe::Config)
+    requires rel(s, g, c),
+    ensures
+        s.data_recvd == qe::recv_total(g), s.data_sent == out_total(g),
+        s.local_max_data <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt,
+        g.max_data == vi(s.sent_max_data) as nat, g.me == side_v(s.side), free_ok(s), config_ok(s, c),
+        g.rx_lb.len() == s.next[0], g.tx_lb.len() == s.next[0], g.tx_lu.len() == s.next[1],
+        g.rx_rb.len() == s.next_remote[0], g.tx_rb.len() == s.next_remote[0], g.rx_ru.len() == s.next_remote[1],
+        g.remote_limit == (qt::DirPair { bi: s.sent_max_remote[0] as nat, uni: s.sent_max_remote[1] as nat }),
+{
+    reveal(rel);
+}
+
+/// What the spec does with a RESET_STREAM, in the code's terms for the stream id (the final-size and credit checks
+/// stay the spec's `data_error`).
+pub(super) proof fn lemma_recv_post_reset(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId, fs: nat)
+    requires rel(s, g, c), g.closed is None,
+    ensures ({
+        let x = sid(id);
+        let d = id.spec_dir();
+        let f = qt::Frame::ResetStream { id: x, final_size: fs };
+        recv_post(c, g, f) == if qe::ignorable(g, f) {
+            g
+        } else if id.spec_initiator() == s.side && d == Dir::Uni {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() == s.side && id.spec_index() >= s.next[d as int] {
+            qe::close(g, qt::Error::StreamState)
+        } else if id.spec_initiator() != s.side && id.spec_index() >= s.sent_max_remote[d as int] {
+            qe::close(g, qt::Error::StreamLimit)
+        } else {
+            let gm = qe::open_remote(c, g, x);
+            let r = qe::rx_of(gm, x);
+            match qe::data_error(gm, x, fs, true) {
+                Some(e) => qe::close(g, e),
+                None => qe::with_rx(gm, x, qe::Rx { hw: qe::max_nat(r.hw, fs), final_size: Some(fs), reset: true,
+                    consumed: fs, ..r }),
+            }
+        }
+    }),
+{
+    reveal(rel);
+    reveal(recv_post);
+    lemma_side_v(s.side, id.spec_initiator());
+    if id.spec_dir() == Dir::Bi {} else {}
+}
+
+/// Updating one receive part twice is updating it once, with the second value; reading it back gives the value.
+pub proof fn lemma_with_rx_twice(g: qe::Endpoint, x: qt::Sid, a: qe::Rx, b: qe::Rx)
+    requires qe::can_recv(g.me, x), (x.index as int) < qe::rx_seq(g, qe::kind(g.me, x)).len(),
+    ensures
+        qe::with_rx(qe::with_rx(g, x, a), x, b) == qe::with_rx(g, x, b),
+        qe::rx_of(qe::with_rx(g, x, a), x) == a,
+        qe::opened(qe::with_rx(g, x, a), x) == qe::opened(g, x),
+        qe::with_rx(g, x, a).me == g.me, qe::with_rx(g, x, a).closed == g.closed,
+{
+    let i = x.index as int;
+    match qe::kind(g.me, x) {
+        qe::Kind::LocalBi => { assert(g.rx_lb.update(i, a).update(i, b) =~= g.rx_lb.update(i, b)); },
+        qe::Kind::RemoteBi => { assert(g.rx_rb.update(i, a).update(i, b) =~= g.rx_rb.update(i, b)); },
+        qe::Kind::RemoteUni => { assert(g.rx_ru.update(i, a).update(i, b) =~= g.rx_ru.update(i, b)); },
+        qe::Kind::LocalUni => {},
     }
 }
 

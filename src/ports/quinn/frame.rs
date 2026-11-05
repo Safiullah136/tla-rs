@@ -221,10 +221,18 @@ pub struct ResetStream {
 impl ResetStream {
     /// [port, Q2] The frame's stream id, for contracts of public functions (the field is crate-private).
     pub closed spec fn spec_id(&self) -> StreamId { self.id }
+
+    /// [port, Q3] The frame's final size, for contracts of public functions.
+    pub closed spec fn spec_final_offset(&self) -> VarInt { self.final_offset }
 }
 
 pub(crate) broadcast proof fn lemma_reset_stream_id(f: ResetStream)
     ensures #[trigger] f.spec_id() == f.id,
+{
+}
+
+pub(crate) broadcast proof fn lemma_reset_stream_final(f: ResetStream)
+    ensures #[trigger] f.spec_final_offset() == f.final_offset,
 {
 }
 

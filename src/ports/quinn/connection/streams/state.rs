@@ -38,7 +38,8 @@ use vstd::prelude::*;
 verus! {
 
 broadcast use axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, lemma_asm_read_le_end,
-    crate::ports::quinn::frame::lemma_reset_stream_id, vstd::std_specs::hash::group_hash_axioms,
+    crate::ports::quinn::frame::lemma_reset_stream_id, crate::ports::quinn::frame::lemma_reset_stream_final,
+    vstd::std_specs::hash::group_hash_axioms,
     crate::ports::quinn::support_specs::lemma_insert_existing_dom, crate::ports::quinn::support_specs::lemma_insert_same,
     crate::ports::quinn::support_specs::lemma_remove_absent, crate::ports::quinn::support_specs::axiom_byte_vec_len,
     crate::ports::quinn::support_specs::lemma_unref_head_in_set, Seq::to_set_ensures;
@@ -376,6 +377,35 @@ impl StreamsState {
     pub closed spec fn stop_sending_checked(&self, id: StreamId) -> bool {
         &&& !(id.spec_initiator() != self.side && id.spec_dir() == Dir::Uni)
         &&& !(id.spec_initiator() == self.side && id.spec_index() >= self.next[id.spec_dir() as int])
+    }
+
+    /// [port, Q3] Premise D1 (coupling.md §6): data or a final size reaching `end` on stream `x` stays within the
+    /// MAX_DATA we advertised (the code checks the internal limit `local_max_data`, which runs ahead of it).
+    pub closed spec fn peer_credit_ok(&self, x: qt::Sid, end: nat) -> bool {
+        let s1 = qe::open_remote(self.gc@, self.g@, x);
+        let r = qe::rx_of(s1, x);
+        let grow = if end > r.hw { (end - r.hw) as nat } else { 0nat };
+        qe::recv_total(s1) + grow <= s1.max_data
+    }
+
+    /// [port, Q3] Finding QR, masked (coupling.md §6, §8.3): a repeated RESET_STREAM on a stream already in "Reset
+    /// Recvd" whose final size the code counts against the connection credit a second time, past the limit (the code
+    /// then closes the connection with FLOW_CONTROL_ERROR; the spec does nothing). The coupling clause excludes this
+    /// case and only this case.
+    pub closed spec fn qr_masked(&self, id: StreamId, fs: u64) -> bool {
+        match self.recv@.get(id) {
+            Some(Some(sr)) => sr.inner().state is ResetRecvd
+                && self.data_recvd + sr.inner().new_bytes(fs) > self.local_max_data,
+            _ => false,
+        }
+    }
+
+    /// [port, Q3] IOMatch for a frame handed in after which the code freed the stream's receive state: the reception
+    /// step, then the spec's `Free`.
+    pub closed spec fn logged_recv_free(&self, o: &Self, f: qt::Frame, x: qt::Sid) -> bool {
+        let g1 = couple::recv_post(o.gc@, o.g@, f);
+        self.glog@ == o.glog@ + ql::rec_entries(couple::recv_rec(f, g1))
+            + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.g@))
     }
 
     /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
@@ -1210,23 +1240,75 @@ impl StreamsState {
     ///
     /// If successful, returns whether a `MAX_DATA` frame needs to be transmitted
     #[allow(unreachable_pub)] // fuzzing only
+    #[verifier::rlimit(120)] // [port, Q3] the coupling's proof (passes at 60 alone); the cost is `wf_send`'s send-map quantifiers, instantiated per state version (coupling.md §8.3)
     pub fn received_reset(
         &mut self,
         frame: frame::ResetStream,
     ) -> (r: Result<ShouldTransmit, TransportError>)
         requires old(self).wf(), frame.spec_id().spec_value() < varint_bound(), // host contract (decoder): a `VarInt` id
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [Q3] one reception step (IOMatch: the frame handed in), then `Free` when the code disposes of a stopped
+            // stream; the error iff the spec's. Premises D10 and D1 (coupling.md §6): the peer stays within the
+            // MAX_STREAMS and the MAX_DATA we advertised
+            ({
+                let x = couple::sid(frame.spec_id());
+                let f = qt::Frame::ResetStream { id: x, final_size: vi(frame.spec_final_offset()) as nat };
+                old(self).coupled_live() && old(self).peer_id_ok(frame.spec_id())
+                    && old(self).peer_credit_ok(x, vi(frame.spec_final_offset()) as nat)
+                    && !old(self).qr_masked(frame.spec_id(), vi(frame.spec_final_offset()))
+                ==> self.coupled() && (self.logged_recv(old(self), f) || self.logged_recv_free(old(self), f, x))
+                    && (r is Err <==> self.conn_err() is Some)
+                    && (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e)))
+            }),
+            !old(self).coupled_live() ==> self.gsame(old(self)),
     {
         let frame::ResetStream {
             id,
             error_code,
             final_offset,
         } = frame;
+        // [port, Q3, ghost] the step, logged first (coupling.md §4)
+        let ghost live = old(self).coupled_live();
+        let ghost x = couple::sid(id);
+        let ghost fs = vi(final_offset) as nat;
+        let ghost f = qt::Frame::ResetStream { id: x, final_size: fs };
+        let ghost ok = live && old(self).peer_id_ok(id) && old(self).peer_credit_ok(x, fs)
+            && !old(self).qr_masked(id, vi(final_offset));
+        let ghost g0 = self.g@;
+        let ghost c = self.gc@;
+        let ghost g1 = couple::recv_post(c, g0, f);
+        let ghost s_in = *self;
+        let ghost gm = qe::open_remote(c, g0, x);
+        let ghost r = qe::rx_of(gm, x);
+        let ghost r1 = qe::Rx { hw: qe::max_nat(r.hw, fs), final_size: Some(fs), reset: true, consumed: fs, ..r };
+        let ghost rf = qe::Rx { freed: true, ..r1 };
+        proof {
+            if live {
+                Self::lemma_log_recv(*self, f);
+                couple::lemma_recv_post_reset(*self, g0, c, id, fs);
+                couple::lemma_rel_counters(*self, g0, c);
+                lemma_stream_id_of_fields(id);
+                couple::lemma_side_v(self.side, id.spec_initiator());
+            }
+        }
+        self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
+        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
         self.validate_receive_id(id).inspect_err(|_| {
             debug!("received illegal RESET_STREAM frame");
         })?;
 
+        let ghost s_pre = *self;
+        proof { couple::lemma_rel_code(s_in, s_pre, g0, c); }
         self.insert_remote(id);
+        let ghost s_a = *self;
+        proof {
+            if ok {
+                couple::lemma_rel_open_remote(s_in, s_pre, s_a, id, g0, c);
+                couple::lemma_rel_counters(s_a, gm, c);
+                couple::lemma_rel_rx_slot(s_a, gm, c, id);
+            }
+        }
 
         // [port, T3] `.map(..)` -> `match`, as in `received`
         let Some(rs) = (match self.recv.get_mut(&id) {
@@ -1235,9 +1317,23 @@ impl StreamsState {
         })
         else {
             trace!("received RESET_STREAM on closed stream");
+            proof { if ok { couple::lemma_rel_views(s_a, *self, g1, c); } } // [port, Q3]
             return Ok(ShouldTransmit(false));
         };
 
+        proof {
+            // [port, Q3] premise QR, read on the part the code resets (insert_remote kept an existing slot)
+            if ok && s_in.recv@.contains_key(id) {
+                assert(s_pre.recv@ == s_in.recv@);
+                assert(s_a.recv@[id] == s_in.recv@[id]);
+            }
+            if ok && !s_in.recv@.contains_key(id) && s_a.recv@[id] is Some {
+                // a new slot: a recycled part, fresh
+                let jj = choose|jj: int| 0 <= jj < s_pre.free_recv@.len() && s_pre.free_recv@[jj] == s_a.recv@[id]->0;
+                assert(couple::free_ok(s_in));
+                assert(s_in.free_recv@[jj] == s_pre.free_recv@[jj]);
+            }
+        }
         // State transition
         if !rs.reset(
             error_code,
@@ -1246,6 +1342,12 @@ impl StreamsState {
             self.local_max_data,
         )? {
             // Redundant reset
+            proof {
+                if ok {
+                    couple::lemma_rx_totals(gm, x, r1);
+                    couple::lemma_rel_rx_update(s_a, *self, id, gm, c, r1);
+                }
+            }
             return Ok(ShouldTransmit(false));
         }
         let bytes_read = rs.assembler.bytes_read();
@@ -1253,18 +1355,31 @@ impl StreamsState {
         let end = rs.end;
         // Stopped streams have already returned read credits up to their highest offset.
         let credited = if stopped { end } else { bytes_read };
+        let ghost s_r = *self;
         if stopped {
             // Stopped streams should be disposed immediately on reset
             let ghost s0 = *self;
             let rs = self.recv.remove(&id).flatten().unwrap();
             proof { Self::lemma_recv_removed(s0, *self, id); }
             self.stream_recv_freed(id, rs);
+            // [port, Q3, ghost] the code disposed of the stream: the spec's `Free`
+            proof {
+                if ok {
+                    couple::lemma_with_rx_twice(gm, x, r1, rf);
+                    assert(qe::endpoint_step(c, g1, qe::with_rx(gm, x, rf), None, None, qe::Step::Free { id: x }));
+                    couple::lemma_log_app(self.g0@, c, self.glog@, g1, qe::Step::Free { id: x }, qe::with_rx(gm, x, rf));
+                }
+            }
+            self.g = Ghost(if ok { qe::with_rx(gm, x, rf) } else { self.g@ }); // [port, Q3, ghost]
+            self.glog = Ghost(if ok { self.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
+                qe::with_rx(gm, x, rf))) } else { self.glog@ }); // [port, Q3, ghost]
         } else {
             self.events.push_back(StreamEvent::Readable { id });
         }
 
         // Update connection-level flow control
-        Ok(if credited != final_offset.into_inner() {
+        let ghost rfin = if stopped { rf } else { r1 };
+        let r = Ok(if credited != final_offset.into_inner() {
             // credited is always <= end, so this won't underflow.
             self.data_recvd = self
                 .data_recvd
@@ -1272,7 +1387,15 @@ impl StreamsState {
             self.add_read_credits(u64::from(final_offset) - credited)
         } else {
             ShouldTransmit(false)
-        })
+        });
+        proof {
+            if ok {
+                if stopped { assert(self.recv@ =~= s_a.recv@.remove(id)); }
+                couple::lemma_rx_totals(gm, x, rfin);
+                couple::lemma_rel_rx_update(s_a, *self, id, gm, c, rfin);
+            }
+        }
+        r
     }
 
     /// Process incoming `STOP_SENDING` frame
@@ -2207,6 +2330,9 @@ impl StreamsState {
             self.gsame(old(self)), old(self).remote_opened_by(*self, id),
             self.next == old(self).next, self.max_remote == old(self).max_remote,
             self.sent_max_remote == old(self).sent_max_remote, self.max == old(self).max,
+            old(self).recv@.contains_key(id) ==> self.recv@.contains_key(id) && self.recv@[id] == old(self).recv@[id],
+            !old(self).recv@.contains_key(id) && self.recv@.contains_key(id) ==> self.recv@[id] is None
+                || old(self).free_recv@.contains(self.recv@[id]->0),
     {
         proof { reveal(StreamsState::remote_opened_by); }
         let dir_idx = id.dir() as usize;
