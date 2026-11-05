@@ -68,7 +68,8 @@ impl Send {
         requires old(self).wf(),
         ensures self.wf(), self.connection_blocked == old(self).connection_blocked, self.pending == old(self).pending, self.max_data == old(self).max_data,
             r is Err ==> *self == *old(self), self.state != SendState::ResetSent || old(self).state == SendState::ResetSent,
-            r is Ok ==> old(self).state == SendState::Ready,
+            r is Ok ==> old(self).state == SendState::Ready && self.state is DataSent,
+            self.stop_reason == old(self).stop_reason,
     {
         if let Some(error_code) = self.stop_reason {
             Err(FinishError::Stopped(error_code))
@@ -151,7 +152,7 @@ impl Send {
         requires old(self).wf(),
         ensures
             self.wf(), self.connection_blocked == old(self).connection_blocked, self.max_data == old(self).max_data,
-            self.pending.spec_offset() == old(self).pending.spec_offset(),
+            self.pending.spec_offset() == old(self).pending.spec_offset(), self.stop_reason == old(self).stop_reason,
             old(self).state != SendState::ResetSent ==> self.state == SendState::ResetSent
                 && self.pending.spec_buffered() == 0,
             old(self).state == SendState::ResetSent ==> self.pending == old(self).pending && self.state == old(self).state,

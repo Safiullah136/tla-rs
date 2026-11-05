@@ -93,6 +93,13 @@ impl SendBuffer {
         &&& forall|y: u64| #[trigger] rs_has(self.acks@, y) ==> !rs_has(self.retransmits@, y)
     }
 
+    /// [port, Q3] The bounds `wf` gives, for the coupling: nothing past the end was sent, and the end is a `VarInt`.
+    pub(super) proof fn lemma_wf_bounds(&self)
+        requires self.wf(),
+        ensures self.spec_unsent() <= self.spec_offset(), self.spec_offset() < crate::ports::quinn::support_specs::varint_bound(),
+    {
+    }
+
     pub(super) closed spec fn spec_offset(&self) -> u64 { self.offset }
     pub(super) closed spec fn spec_unsent(&self) -> u64 { self.unsent }
     /// The first offset not yet acknowledged (and discarded).

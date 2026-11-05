@@ -346,3 +346,28 @@ Quinn modules + the Quic spec: 326 verified, 0 errors, no trigger notes.
 - **D19** stays a scope premise (3a).
 - **D5** stays masked (3b, a skipped SHOULD).
 
+### 8.6 Q3-4, part 1 (2026-11-05): open, finish, reset
+
+No departure; no prediction covered these three calls.
+
+- **`Streams::open`** logs `Open` after `insert_local`. Its result is the stream the spec opens: initiator,
+  directionality, and index `local_opened`. The two early returns change nothing in the view, because
+  `streams_blocked` is not in it.
+- **`SendStream::finish`** logs `Finish` on success and nothing on an error.
+  - The code refuses to finish a stopped stream. The spec's `Finish` would allow it, so the code is stricter.
+- **`SendStream::reset`** logs `Reset` with the bytes written as the final size, and nothing on a repeated reset.
+  - The spec's guard needs the final size to cover what was sent and to lie within the stream credit and the
+    connection credit. It holds because the code counts bytes written against MAX_DATA (`data_sent`), and nothing
+    past them is ever sent.
+  - That last fact is now part of the view for a freed send slot: `tx_view_ok`'s `None` arm went from `true` to
+    `sent_hw <= out.len()`. `lemma_sent_le_out` sums it over all send parts.
+- **Contract changes (annotations, no logic):**
+  - The `get_or_insert_with` closures that create a send part state `Send::new`'s full result (credit, empty
+    buffer, no STOP_SENDING), so a new part reads as `fresh_tx`.
+  - `Send::finish` states that it moves to `DataSent`.
+  - `Send::finish` and `Send::reset` keep `stop_reason`.
+- **A `?` exit cannot carry ghost code.** Before the `?`, the handles therefore prove that every state with the same
+  views is coupled (`lemma_live_same_forall`, `lemma_live_tx_forall`).
+
+Quinn modules + Quic spec: 351 verified, 0 errors.
+

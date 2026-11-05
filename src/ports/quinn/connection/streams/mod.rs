@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use state::{buffered_fn, lemma_counted_def, lemma_queue_ok_def, lemma_send_accessors_def, lemma_wf_def};
 use crate::ports::quinn::support_specs::{
     axiom_stream_id_key_model, axiom_varint_bound, lemma_insert_existing_dom, lemma_insert_same, lemma_map_sum_insert,
-    lemma_map_sum_remove, lemma_remove_absent,
+    lemma_map_sum_remove, lemma_remove_absent, vi,
 };
 use crate::ports::raftrs::shims::axiom_key_of;
 // [port, Q3] the spec and its ghost log, for the coupling (docs/ghost-log/quinn/coupling.md)
@@ -355,6 +355,28 @@ impl<'a> SendStream<'a> {
         self.state.counted(self.id)
     }
 
+    /// [port, Q3] The coupling, the log, the spec endpoint and the stream, as the handle sees them.
+    pub closed spec fn coupled_live(&self) -> bool {
+        self.state.coupled_live()
+    }
+
+    pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
+        self.state.glog@ == o.state.glog@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+    }
+
+    pub closed spec fn gsame(&self, o: &Self) -> bool {
+        &&& self.state.g == o.state.g && self.state.g0 == o.state.g0 && self.state.glog == o.state.glog
+        &&& self.state.gc == o.state.gc && self.state.gon == o.state.gon
+    }
+
+    pub closed spec fn spec_id(&self) -> StreamId {
+        self.id
+    }
+
+    pub closed spec fn spec_g(&self) -> qe::Endpoint {
+        self.state.g@
+    }
+
     /// Send data on the given stream
     ///
     /// Returns the number of bytes successfully written.
@@ -403,6 +425,8 @@ impl<'a> SendStream<'a> {
             .ok_or(WriteError::ClosedStream)?
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+                    r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
+                    r.stop_reason is None,
             { Send::new(max_send_data) });
 
         if limit == 0 {
@@ -474,10 +498,18 @@ impl<'a> SendStream<'a> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn finish(&mut self) -> (r: Result<(), FinishError>)
         requires old(self).ok(), old(self).may_close(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] the spec's `Finish` on success, nothing on an error
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(_) => final(self).logged_app(old(self), qe::Step::Finish { id: couple::sid(old(self).spec_id()) }),
+                Err(_) => final(self).gsame(old(self)),
+            },
     {
+        let ghost live = old(self).coupled_live();
         let max_send_data = self.state.max_send_data(self.id);
         let ghost s1 = *self.state;
+        proof { if live { StreamsState::lemma_live_same_forall(s1); } }
         // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
@@ -486,15 +518,48 @@ impl<'a> SendStream<'a> {
             .ok_or(FinishError::ClosedStream)?
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+                    r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
+                    r.stop_reason is None,
             { Send::new(max_send_data) });
 
         let was_pending = stream.is_pending();
         proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, Some(*stream)); }
+        let ghost b0 = *stream;
+        let ghost x = couple::sid(self.id);
+        let ghost t = qe::tx_of(s1.g@, x);
+        proof {
+            if live {
+                // the slot now holds `b0` (a new part, or the old one), which reads as the spec's part
+                StreamsState::lemma_coupled_parts(s1);
+                couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                StreamsState::lemma_live_tx_forall(s1, self.id, Some(b0));
+            }
+        }
         stream.finish()?;
         if !was_pending {
             self.state.pending.push_pending(self.id, stream.priority);
         }
         proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
+        // [port, Q3, ghost] the spec's `Finish`
+        let ghost tf = qe::Tx { fin: true, ..t };
+        let ghost post = qe::with_tx(s1.g@, x, tf);
+        let ghost s2 = *self.state;
+        proof {
+            if live {
+                couple::lemma_rel_tx_update(s1, s2, self.id, s1.g@, s1.gc@, tf);
+                assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, None, qe::Step::Finish { id: x }));
+                couple::lemma_log_app(s1.g0@, s1.gc@, s1.glog@, s1.g@, qe::Step::Finish { id: x }, post);
+            }
+        }
+        self.state.g = Ghost(if live { post } else { self.state.g@ }); // [port, Q3, ghost]
+        self.state.glog = Ghost(if live { self.state.glog@ + ql::rec_entries(couple::app_rec(
+            qe::Step::Finish { id: x }, post)) } else { self.state.glog@ }); // [port, Q3, ghost]
+        proof {
+            if live {
+                couple::lemma_rel_code(s2, *self.state, post, s1.gc@);
+                StreamsState::lemma_coupled_intro(*self.state);
+            }
+        }
 
         Ok(())
     }
@@ -506,10 +571,19 @@ impl<'a> SendStream<'a> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn reset(&mut self, error_code: VarInt) -> (r: Result<(), ClosedStream>)
         requires old(self).ok(), old(self).may_close(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] the spec's `Reset` (final size: the bytes written) on success, nothing on an error
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(_) => final(self).logged_app(old(self), qe::Step::Reset { id: couple::sid(old(self).spec_id()),
+                    final_size: qe::tx_of(old(self).spec_g(), couple::sid(old(self).spec_id())).out.len() }),
+                Err(_) => final(self).gsame(old(self)),
+            },
     {
+        let ghost live = old(self).coupled_live();
         let max_send_data = self.state.max_send_data(self.id);
         let ghost s1 = *self.state;
+        proof { if live { StreamsState::lemma_live_same_forall(s1); } }
         // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
@@ -518,8 +592,20 @@ impl<'a> SendStream<'a> {
             .ok_or(ClosedStream { _private: () })?
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+                    r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
+                    r.stop_reason is None,
             { Send::new(max_send_data) });
 
+        let ghost b0 = *stream;
+        let ghost x = couple::sid(self.id);
+        let ghost t = qe::tx_of(s1.g@, x);
+        proof {
+            if live {
+                StreamsState::lemma_coupled_parts(s1);
+                couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                StreamsState::lemma_live_tx_forall(s1, self.id, Some(b0));
+            }
+        }
         if matches!(stream.state, SendState::ResetSent) {
             // Redundant reset call
             return Err(ClosedStream { _private: () });
@@ -533,6 +619,27 @@ impl<'a> SendStream<'a> {
         stream.reset();
         self.pending.reset_stream.push((self.id, error_code));
         proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
+        // [port, Q3, ghost] the spec's `Reset`, with the bytes written as the final size
+        let ghost fs = t.out.len();
+        let ghost tr = qe::Tx { reset: Some(fs), sent_hw: fs, ..t };
+        let ghost post = qe::with_tx(s1.g@, x, tr);
+        let ghost s2 = *self.state;
+        proof {
+            if live {
+                couple::lemma_reset_step(s1, s1.g@, s1.gc@, self.id, *b0);
+                couple::lemma_rel_tx_update(s1, s2, self.id, s1.g@, s1.gc@, tr);
+                couple::lemma_log_app(s1.g0@, s1.gc@, s1.glog@, s1.g@, qe::Step::Reset { id: x, final_size: fs }, post);
+            }
+        }
+        self.state.g = Ghost(if live { post } else { self.state.g@ }); // [port, Q3, ghost]
+        self.state.glog = Ghost(if live { self.state.glog@ + ql::rec_entries(couple::app_rec(
+            qe::Step::Reset { id: x, final_size: fs }, post)) } else { self.state.glog@ }); // [port, Q3, ghost]
+        proof {
+            if live {
+                couple::lemma_rel_code(s2, *self.state, post, s1.gc@);
+                StreamsState::lemma_coupled_intro(*self.state);
+            }
+        }
 
         // Don't reopen an already-closed stream we haven't forgotten yet
         Ok(())
@@ -557,6 +664,8 @@ impl<'a> SendStream<'a> {
             .ok_or(ClosedStream { _private: () })?
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
+                    r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
+                    r.stop_reason is None,
             { Send::new(max_send_data) });
 
         stream.priority = priority;

@@ -132,7 +132,8 @@ pub(super) open spec fn send_ok(s: Send, t: qe::Tx) -> bool {
 /// is the peer's initial credit for the stream's kind.
 pub(super) open spec fn tx_view_ok(slot: Option<Option<Box<Send>>>, t: qe::Tx, c: u64) -> bool {
     match slot {
-        None => true,
+        // freed (everything acknowledged, or the reset): nothing past the bytes written was sent
+        None => t.sent_hw <= t.out.len(),
         Some(None) => t == qe::fresh_tx(c as nat),
         Some(Some(s)) => send_ok(*s, t),
     }
@@ -958,6 +959,170 @@ pub(super) proof fn lemma_counters_of(s: StreamsState, g: qe::Endpoint, c: qe::C
         g.local_limit == (qt::DirPair { bi: s.max[0] as nat, uni: s.max[1] as nat }),
 {
     reveal(rel);
+}
+
+/// Writing a part back unchanged changes nothing.
+pub proof fn lemma_with_tx_same(g: qe::Endpoint, x: qt::Sid)
+    requires qe::can_send(g.me, x), (x.index as int) < qe::tx_seq(g, qe::kind(g.me, x)).len(),
+    ensures qe::with_tx(g, x, qe::tx_of(g, x)) == g,
+{
+    let i = x.index as int;
+    match qe::kind(g.me, x) {
+        qe::Kind::LocalBi => { assert(g.tx_lb.update(i, g.tx_lb[i]) =~= g.tx_lb); },
+        qe::Kind::LocalUni => { assert(g.tx_lu.update(i, g.tx_lu[i]) =~= g.tx_lu); },
+        qe::Kind::RemoteBi => { assert(g.tx_rb.update(i, g.tx_rb[i]) =~= g.tx_rb); },
+        qe::Kind::RemoteUni => {},
+    }
+}
+
+/// A send slot the state holds: its stream has a send part the spec opened, and the slot reads as that part.
+pub(super) proof fn lemma_rel_tx_held(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId)
+    requires rel(s, g, c), s.wf(), s.send@.contains_key(id),
+    ensures
+        id.spec_value() < varint_bound(), qe::can_send(g.me, sid(id)), qe::opened(g, sid(id)),
+        (sid(id).index as int) < qe::tx_seq(g, qe::kind(g.me, sid(id))).len(),
+        tx_view_ok(s.send@.get(id), qe::tx_of(g, sid(id)), init_credit(s, id)),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    assert(s.id_ok(id));
+    lemma_stream_id_of_fields(id);
+    lemma_side_v(s.side, id.spec_initiator());
+    lemma_spec_new_fields(id.spec_initiator(), id.spec_dir(), id.spec_index());
+    if id.spec_initiator() != s.side {
+        assert(id.spec_initiator() == peer_of(s.side)) by { if s.side == Side::Client {} else {} }
+    }
+    lemma_rel_tx_slot(s, g, c, id);
+}
+
+/// Before a `?` whose error leaves the send slot of `id` holding `v` (reading as `t`): every state with those views
+/// reads as the endpoint with `t`.
+pub(super) proof fn lemma_rel_tx_forall(s0: StreamsState, id: StreamId, g: qe::Endpoint, c: qe::Config,
+    v: Option<Box<Send>>, t: qe::Tx)
+    requires
+        rel(s0, g, c), s0.wf(), s0.send@.contains_key(id), id.spec_value() < varint_bound(),
+        qe::can_send(g.me, sid(id)), qe::opened(g, sid(id)),
+        tx_view_ok(Some(v), t, init_credit(s0, id)), t.out.len() == qe::tx_of(g, sid(id)).out.len(),
+    ensures
+        forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.recv@ == s0.recv@
+            && s2.send@ == s0.send@.insert(id, v) ==> #[trigger] rel(s2, qe::with_tx(g, sid(id), t), c),
+{
+    assert forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.recv@ == s0.recv@
+        && s2.send@ == s0.send@.insert(id, v) implies #[trigger] rel(s2, qe::with_tx(g, sid(id), t), c) by {
+        lemma_rel_tx_update(s0, s2, id, g, c, t);
+    }
+}
+
+/// The same, for a `?` that changes no view.
+pub(super) proof fn lemma_rel_same_forall(s0: StreamsState, g: qe::Endpoint, c: qe::Config)
+    requires rel(s0, g, c),
+    ensures
+        forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.recv@ == s0.recv@
+            && s2.send@ == s0.send@ ==> #[trigger] rel(s2, g, c),
+{
+    assert forall|s2: StreamsState| conn_same(s0, s2) && s2.data_sent == s0.data_sent && s2.recv@ == s0.recv@
+        && s2.send@ == s0.send@ implies #[trigger] rel(s2, g, c) by {
+        lemma_rel_views(s0, s2, g, c);
+    }
+}
+
+/// Every send part has sent no more than was written (`rel` and the parts' invariants).
+pub(super) open spec fn sent_le_out(g: qe::Endpoint) -> bool {
+    &&& forall|i: int| 0 <= i < g.tx_lb.len() ==> (#[trigger] g.tx_lb[i]).sent_hw <= g.tx_lb[i].out.len()
+    &&& forall|i: int| 0 <= i < g.tx_lu.len() ==> (#[trigger] g.tx_lu[i]).sent_hw <= g.tx_lu[i].out.len()
+    &&& forall|i: int| 0 <= i < g.tx_rb.len() ==> (#[trigger] g.tx_rb[i]).sent_hw <= g.tx_rb[i].out.len()
+}
+
+pub(super) proof fn lemma_send_part_le(b: Send, t: qe::Tx)
+    requires send_ok(b, t), b.wf(),
+    ensures t.sent_hw <= t.out.len(), t.out.len() <= t.peer_credit,
+{
+    b.pending.lemma_wf_bounds();
+}
+
+pub(super) proof fn lemma_sent_le_out(s: StreamsState, g: qe::Endpoint, c: qe::Config)
+    requires rel(s, g, c), s.wf(),
+    ensures sent_le_out(g),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    let me = s.side;
+    let peer = peer_of(s.side);
+    assert forall|i: int| 0 <= i < g.tx_lb.len() implies (#[trigger] g.tx_lb[i]).sent_hw <= g.tx_lb[i].out.len() by {
+        let id = StreamId::spec_new(me, Dir::Bi, i as u64);
+        if s.send@.contains_key(id) && s.send@[id] is Some { lemma_send_part_le(*s.send@[id]->0, g.tx_lb[i]); }
+    }
+    assert forall|i: int| 0 <= i < g.tx_lu.len() implies (#[trigger] g.tx_lu[i]).sent_hw <= g.tx_lu[i].out.len() by {
+        let id = StreamId::spec_new(me, Dir::Uni, i as u64);
+        if s.send@.contains_key(id) && s.send@[id] is Some { lemma_send_part_le(*s.send@[id]->0, g.tx_lu[i]); }
+    }
+    assert forall|i: int| 0 <= i < g.tx_rb.len() implies (#[trigger] g.tx_rb[i]).sent_hw <= g.tx_rb[i].out.len() by {
+        let id = StreamId::spec_new(peer, Dir::Bi, i as u64);
+        if s.send@.contains_key(id) && s.send@[id] is Some { lemma_send_part_le(*s.send@[id]->0, g.tx_rb[i]); }
+    }
+}
+
+/// A sequence of send parts each of which sent no more than it wrote sent no more in all.
+pub(super) proof fn lemma_sum_sent_le(q: Seq<qe::Tx>)
+    requires forall|i: int| 0 <= i < q.len() ==> (#[trigger] q[i]).sent_hw <= q[i].out.len(),
+    ensures qe::sum_sent(q) <= crate::protocol::Quic::sums::sum_of(q, f_out()),
+{
+    crate::protocol::Quic::sums::lemma_sum_le(q, qe::f_sent(), f_out());
+}
+
+/// The code's reset of `id`'s send part (`t` its spec part, not reset; `b` the code's part) is the spec's `Reset` with
+/// the bytes written as the final size.
+pub(super) proof fn lemma_reset_step(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId, b: Send)
+    requires
+        rel(s, g, c), s.wf(), g.closed is None, s.send@.contains_key(id),
+        send_ok(b, qe::tx_of(g, sid(id))), b.wf(), b.state != SendState::ResetSent,
+    ensures ({
+        let x = sid(id);
+        let t = qe::tx_of(g, x);
+        let fs = t.out.len();
+        qe::endpoint_step(c, g, qe::with_tx(g, x, qe::Tx { reset: Some(fs), sent_hw: fs, ..t }), None, None,
+            qe::Step::Reset { id: x, final_size: fs })
+    }),
+{
+    let x = sid(id);
+    let t = qe::tx_of(g, x);
+    let fs = t.out.len();
+    let t2 = qe::Tx { reset: Some(fs), sent_hw: fs, ..t };
+    lemma_rel_tx_held(s, g, c, id);
+    lemma_send_part_le(b, t);
+    lemma_sent_le_out(s, g, c);
+    lemma_rel_counters(s, g, c);
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    assert(s.data_sent <= s.max_data);
+    let i = x.index as int;
+    match qe::kind(g.me, x) {
+        qe::Kind::LocalBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lb, qe::f_sent(), i, t2);
+            lemma_sum_sent_le(g.tx_lu); lemma_sum_sent_le(g.tx_rb);
+            assert forall|j: int| 0 <= j < g.tx_lb.update(i, t2).len()
+                implies (#[trigger] g.tx_lb.update(i, t2)[j]).sent_hw <= g.tx_lb.update(i, t2)[j].out.len() by {}
+            lemma_sum_sent_le(g.tx_lb.update(i, t2));
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lb, f_out(), i, t2);
+        },
+        qe::Kind::LocalUni => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lu, qe::f_sent(), i, t2);
+            lemma_sum_sent_le(g.tx_lb); lemma_sum_sent_le(g.tx_rb);
+            assert forall|j: int| 0 <= j < g.tx_lu.update(i, t2).len()
+                implies (#[trigger] g.tx_lu.update(i, t2)[j]).sent_hw <= g.tx_lu.update(i, t2)[j].out.len() by {}
+            lemma_sum_sent_le(g.tx_lu.update(i, t2));
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lu, f_out(), i, t2);
+        },
+        qe::Kind::RemoteBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_rb, qe::f_sent(), i, t2);
+            lemma_sum_sent_le(g.tx_lb); lemma_sum_sent_le(g.tx_lu);
+            assert forall|j: int| 0 <= j < g.tx_rb.update(i, t2).len()
+                implies (#[trigger] g.tx_rb.update(i, t2)[j]).sent_hw <= g.tx_rb.update(i, t2)[j].out.len() by {}
+            lemma_sum_sent_le(g.tx_rb.update(i, t2));
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_rb, f_out(), i, t2);
+        },
+        qe::Kind::RemoteUni => {},
+    }
 }
 
 } // verus!

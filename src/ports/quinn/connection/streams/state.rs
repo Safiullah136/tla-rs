@@ -451,6 +451,39 @@ impl StreamsState {
         reveal(couple::coupled_ghost);
     }
 
+    /// [port, Q3] The ghost fields are `o`'s (open, for the forall lemmas below).
+    pub(super) open spec fn ghost_eq(&self, o: StreamsState) -> bool {
+        self.g == o.g && self.g0 == o.g0 && self.glog == o.glog && self.gc == o.gc && self.gon == o.gon
+    }
+
+    /// [port, Q3] Before a `?` that changes no view: every such state is coupled (the `?` exit's state is one).
+    pub(super) proof fn lemma_live_same_forall(s0: StreamsState)
+        requires s0.coupled_live(),
+        ensures forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+            && s2.recv@ == s0.recv@ && s2.send@ == s0.send@ ==> #[trigger] s2.coupled_live(),
+    {
+        Self::lemma_coupled_parts(s0);
+        couple::lemma_rel_same_forall(s0, s0.g@, s0.gc@);
+        reveal(couple::coupled_ghost);
+    }
+
+    /// [port, Q3] Before a `?` whose error leaves `id`'s send slot holding `v`, a part that reads as the spec's: every
+    /// such state is coupled.
+    pub(super) proof fn lemma_live_tx_forall(s0: StreamsState, id: StreamId, v: Option<Box<Send>>)
+        requires s0.coupled_live(), s0.wf(), s0.send@.contains_key(id),
+            couple::tx_view_ok(Some(v), qe::tx_of(s0.g@, couple::sid(id)), couple::init_credit(s0, id)),
+        ensures forall|s2: StreamsState| s2.ghost_eq(s0) && couple::conn_same(s0, s2) && s2.data_sent == s0.data_sent
+            && s2.recv@ == s0.recv@ && s2.send@ == s0.send@.insert(id, v) ==> #[trigger] s2.coupled_live(),
+    {
+        Self::lemma_coupled_parts(s0);
+        let g = s0.g@;
+        let x = couple::sid(id);
+        couple::lemma_rel_tx_held(s0, g, s0.gc@, id);
+        couple::lemma_with_tx_same(g, x);
+        couple::lemma_rel_tx_forall(s0, id, g, s0.gc@, v, qe::tx_of(g, x));
+        reveal(couple::coupled_ghost);
+    }
+
     /// [port, Q3] `coupled` from its parts, for the handles.
     pub(super) proof fn lemma_coupled_intro(s: StreamsState)
         requires couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@),
@@ -1576,6 +1609,7 @@ impl StreamsState {
                 couple::lemma_rel_open_remote(s_in, s_pre, s_a, id, g0, c);
                 // a freed send part: nothing changes in the code
                 if !self.send@.contains_key(id) {
+                    couple::lemma_rel_tx_slot(s_a, gm, c, id);
                     couple::lemma_rel_tx_update(s_a, s_a, id, gm, c, t2);
                 }
             }

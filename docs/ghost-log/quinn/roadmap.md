@@ -184,7 +184,11 @@ port (F-Q4, F-Q5); Q6 is contract-exposed. Remaining for Q2 (all three done by 2
    All quinn modules: 259 verified, 0 errors, no trigger notes. **Q2 is complete.**
 
 **Q3 status (2026-11-05).** Design in `coupling.md` (ghost log on the shared core, the views, who closes what, and the
-predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7). Q3-1 done: `src/protocol/Quic/ghost_log.rs`
-(23 verified, 0 errors, no trigger notes).
+predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
+
+- **Q3-1 to Q3-3 are done:** the ghost log, the views and `rel`, and reception (all six frame handlers; gate green at
+  7c9913df).
+- **Departures and decisions:** `coupling.md` §8.1–§8.5. They are findings Q7 and Q8 and the `Close` widening.
+- **Q3-4 is in progress.** Open, finish and reset are coupled (§8.6).
 
 
