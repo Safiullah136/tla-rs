@@ -200,7 +200,7 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
   - D20 and D21 are premises.
   - D8 is a spec widening: MAX_DATA is bounded by the largest window configured.
   - QW is finding Q9.
-  - Next: STREAM frames (`write_stream_frames`), with the send side's content clause, then acknowledgements and
-    retransmission.
+  - STREAM frames are done (§8.8). Their data clause is Q3b's.
+  - Next: acknowledgements and retransmission.
 
 

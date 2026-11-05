@@ -337,6 +337,11 @@ impl SendBuffer {
             self.spec_unsent() >= old(self).spec_unsent(),
             // what to send lies past the discarded prefix and in what was written
             self.spec_base() <= r.0.start && r.0.start <= r.0.end && r.0.end <= self.spec_offset(),
+            // [port, Q3] the retransmission queue only shrinks; when it lies below `unsent` (the host's contract on
+            // `retransmit`), `unsent` becomes the larger of itself and the range's end
+            forall|y: u64| #[trigger] self.spec_lost(y) ==> old(self).spec_lost(y),
+            (forall|y: u64| #[trigger] old(self).spec_lost(y) ==> y < old(self).spec_unsent()) ==> self.spec_unsent()
+                == (if r.0.end > old(self).spec_unsent() { r.0.end } else { old(self).spec_unsent() }),
     {
         debug_assert!(max_len >= 8 + 8);
         let mut encode_length = false;
@@ -382,6 +387,11 @@ impl SendBuffer {
                 assert forall|y: u64| #[trigger] rs_has(self.acks@, y) implies !rs_has(self.retransmits@, y) by {
                     if rs_has(self.retransmits@, y) { assert(rs_has(r0, y)); }
                 }
+                assert forall|y: u64| #[trigger] self.spec_lost(y) implies old(self).spec_lost(y) by {
+                    assert(rs_has(r0, y));
+                }
+                // the range's last byte was queued, so below `unsent` when the queue is
+                assert(old(self).spec_lost((range.end - 1) as u64));
             }
             return (range.start..end, encode_length);
         }
@@ -470,11 +480,17 @@ impl SendBuffer {
             self.wf(),
             self.spec_offset() == old(self).spec_offset(), self.spec_unsent() == old(self).spec_unsent(),
             self.spec_base() == old(self).spec_base(), self.spec_buffered() == old(self).spec_buffered(),
+            // [port, Q3] the queue gains the range
+            forall|y: u64| #[trigger] self.spec_lost(y) ==> old(self).spec_lost(y) || (range.start <= y && y < range.end),
     {
         debug_assert!(range.end <= self.unsent, "unsent data can't be lost");
         let ghost r0 = self.retransmits@;
         self.retransmits.insert(range);
         proof {
+            assert forall|y: u64| #[trigger] self.spec_lost(y) implies old(self).spec_lost(y)
+                || (range.start <= y && y < range.end) by {
+                assert(self.retransmits.has(y));
+            }
             assert forall|y: u64| #[trigger] rs_has(self.retransmits@, y) implies
                 self.offset - self.unacked_len <= y && y < self.offset && !rs_has(self.acks@, y) by {
                 assert(self.retransmits.has(y));

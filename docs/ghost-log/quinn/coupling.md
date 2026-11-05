@@ -461,3 +461,28 @@ Instrumenting failed at exactly the two predicted sites, MAX_DATA and MAX_STREAM
   limit after a MAX_DATA (the larger of the two) cannot be stated. `port-audit.md` §4.18.
 
 Quinn modules + Quic spec: 369 verified, 0 errors, no trigger notes.
+
+### 8.8 Q3-5, part 2 (2026-11-05): STREAM frames
+
+`write_stream_frames` logs one `Emit(Stream)` per STREAM frame. No departure, as §6 expected: the credit guards are
+Q2 invariants.
+- **What the record covers.** The frame's data is the spec's bytes at its offsets (`stream_frame`). That `buf`
+  holds the same bytes is the content clause of Q3b, as §7 plans. This part closes the frame's other guards:
+  - the stream is not reset;
+  - the range lies in what was written;
+  - FIN only at the end of a finished stream;
+  - the stream credit: what was written lies within the peer's MAX_STREAM_DATA;
+  - the connection credit: the bytes sent are at most the bytes written, `data_sent`, which lies within the peer's
+    MAX_DATA (`lemma_emit_stream`).
+- **The largest offset sent.** The spec's `sent_hw` becomes the larger of itself and the range's end. In the code,
+  `poll_transmit` advances `unsent` only for new data. A retransmitted range must therefore lie below `unsent`.
+  - The host's contract on `retransmit` already says so: a lost range was sent.
+  - The view (`send_ok`) now carries it as a clause: what is queued for retransmission lies below `unsent`.
+  - It is not in `SendBuffer::wf`, because 0-RTT's `retransmit_all_for_0rtt` resets `unsent` to 0. 0-RTT is outside
+    the coupling.
+  - Supporting contracts (annotations): `poll_transmit` and `retransmit` state how the queue changes, and the first
+    states the new `unsent`. `Send::new`, `Send::reset` and the six closures that create a send part state that the
+    queue is empty.
+- **rlimit:** `write_stream_frames` carries `#[verifier::rlimit(30)]`.
+
+Quinn modules + Quic spec: 370 verified, 0 errors, no trigger notes.

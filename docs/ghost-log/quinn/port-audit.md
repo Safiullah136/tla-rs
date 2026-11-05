@@ -564,5 +564,5 @@ The coupling (`coupling.md`) adds ghost fields, ghost code and contracts, each t
 - **Content view:** `SendBuffer::spec_data` (the unacknowledged segments, concatenated) and its lemmas are proved
   (`seg_bytes`, `lemma_seg_bytes_push`, `lemma_seg_bytes_len`).
 - **rlimit:** per-function `#[verifier::rlimit(N)]` on the coupling's heaviest proofs: `received_max_stream_data`
-  (30), `received` (60), `received_reset` (120), `RecvStream::stop` (30), `SendStream::write_source` (30). The gate
-  otherwise runs at the default.
+  (30), `received` (60), `received_reset` (120), `RecvStream::stop` (30), `SendStream::write_source` (30),
+  `write_stream_frames` (30). The gate otherwise runs at the default.

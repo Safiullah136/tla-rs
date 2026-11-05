@@ -43,7 +43,7 @@ impl Send {
         ensures
             r.wf(), r.max_data == vi(max_data), r.state == SendState::Ready, r.pending.spec_offset() == 0,
             r.pending.spec_unsent() == 0, r.pending.spec_buffered() == 0, r.stop_reason is None,
-            !r.connection_blocked,
+            !r.connection_blocked, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
     {
         Box::new(Self {
             max_data: max_data.into(),
@@ -166,7 +166,7 @@ impl Send {
             self.wf(), self.connection_blocked == old(self).connection_blocked, self.max_data == old(self).max_data,
             self.pending.spec_offset() == old(self).pending.spec_offset(), self.stop_reason == old(self).stop_reason,
             old(self).state != SendState::ResetSent ==> self.state == SendState::ResetSent
-                && self.pending.spec_buffered() == 0,
+                && self.pending.spec_buffered() == 0 && forall|y: u64| !#[trigger] self.pending.spec_lost(y),
             old(self).state == SendState::ResetSent ==> self.pending == old(self).pending && self.state == old(self).state,
     {
         use SendState::*;

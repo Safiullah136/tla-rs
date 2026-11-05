@@ -585,7 +585,7 @@ impl<'a> SendStream<'a> {
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
-                    r.stop_reason is None,
+                    r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
             { Send::new(max_send_data) });
 
         let ghost b0 = *stream;
@@ -715,7 +715,7 @@ impl<'a> SendStream<'a> {
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
-                    r.stop_reason is None,
+                    r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
             { Send::new(max_send_data) });
 
         let was_pending = stream.is_pending();
@@ -789,7 +789,7 @@ impl<'a> SendStream<'a> {
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
-                    r.stop_reason is None,
+                    r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
             { Send::new(max_send_data) });
 
         let ghost b0 = *stream;
@@ -866,7 +866,7 @@ impl<'a> SendStream<'a> {
             .get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
-                    r.stop_reason is None,
+                    r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
             { Send::new(max_send_data) });
 
         proof {

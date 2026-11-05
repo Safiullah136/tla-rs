@@ -128,6 +128,9 @@ pub(super) open spec fn send_ok(s: Send, t: qe::Tx) -> bool {
     &&& t.reset == (if s.state == SendState::ResetSent { Some(t.out.len()) } else { None })
     &&& s.state == SendState::ResetSent ==> t.sent_hw == t.out.len()
     &&& s.state != SendState::ResetSent ==> t.fin == (s.state is DataSent) && t.sent_hw == s.pending.spec_unsent() as nat
+    // what is queued for retransmission was sent (the host's contract on `retransmit`), so a retransmission does not
+    // move the largest offset sent
+    &&& forall|y: u64| #[trigger] s.pending.spec_lost(y) ==> y < s.pending.spec_unsent()
 }
 
 /// A send slot (`send` map entry, `None` once freed: everything acknowledged, or the reset) against its spec part; `c`
@@ -509,9 +512,10 @@ pub(super) open spec fn raised(old: Option<Box<Send>>, ss: Send, init: u64, offs
     &&& ss.max_data == (if offset > base_max && base_ready { offset } else { base_max })
     &&& match old {
         Some(b) => ss.pending.spec_offset() == b.pending.spec_offset() && ss.pending.spec_unsent() == b.pending.spec_unsent()
-            && ss.state == b.state && ss.stop_reason == b.stop_reason,
+            && ss.state == b.state && ss.stop_reason == b.stop_reason
+            && forall|y: u64| #[trigger] ss.pending.spec_lost(y) == b.pending.spec_lost(y),
         None => ss.pending.spec_offset() == 0 && ss.pending.spec_unsent() == 0 && ss.state == SendState::Ready
-            && ss.stop_reason is None,
+            && ss.stop_reason is None && forall|y: u64| !#[trigger] ss.pending.spec_lost(y),
     }
 }
 
@@ -623,9 +627,10 @@ pub(super) open spec fn stop_marked(old: Option<Box<Send>>, ss: Send, init: u64)
     &&& ss.stop_reason is Some
     &&& match old {
         Some(b) => ss.pending.spec_offset() == b.pending.spec_offset() && ss.pending.spec_unsent() == b.pending.spec_unsent()
-            && ss.state == b.state && ss.max_data == b.max_data,
+            && ss.state == b.state && ss.max_data == b.max_data
+            && forall|y: u64| #[trigger] ss.pending.spec_lost(y) == b.pending.spec_lost(y),
         None => ss.pending.spec_offset() == 0 && ss.pending.spec_unsent() == 0 && ss.state == SendState::Ready
-            && ss.max_data == init,
+            && ss.max_data == init && forall|y: u64| !#[trigger] ss.pending.spec_lost(y),
     }
 }
 
@@ -1348,6 +1353,74 @@ pub(super) proof fn lemma_rel_max_streams_sent(s0: StreamsState, s1: StreamsStat
         qe::max_nat(g.remote_limit.get(dir_v(d)), s0.max_remote[d as int] as nat)), ..g };
     assert(g1.remote_limit == (qt::DirPair { bi: s1.sent_max_remote[0] as nat, uni: s1.sent_max_remote[1] as nat }))
         by { if d == Dir::Bi {} else {} }
+}
+
+/// The spec's STREAM frame for the range `start..end` of `id`'s send part: its data the spec's bytes at those offsets
+/// (that `buf` holds the same bytes is Q3b), FIN as the code sets it.
+pub open spec fn stream_frame(g: qe::Endpoint, id: StreamId, start: u64, end: u64, fin: bool) -> qt::Frame {
+    let x = sid(id);
+    qt::Frame::Stream { id: x, off: start as nat, data: qe::tx_of(g, x).out.subrange(start as int, end as int), fin }
+}
+
+/// A send part after sending up to `end`.
+pub open spec fn sent_tx(t: qe::Tx, end: u64) -> qe::Tx {
+    qe::Tx { sent_hw: qe::max_nat(t.sent_hw, end as nat), ..t }
+}
+
+/// A STREAM frame for a range of a held send part that is not reset, FIN only at the end of a finished stream: the
+/// spec's `Emit(Stream)`. Its credit guards are the code's invariants (what was written lies within the peer's
+/// stream credit, and `data_sent`, the bytes written, within its connection credit).
+pub(super) proof fn lemma_emit_stream(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId, start: u64,
+    end: u64, fin: bool)
+    requires
+        rel(s, g, c), s.wf(), g.closed is None, s.send@.get(id) matches Some(Some(_)),
+        s.send@[id]->0.wf(), s.send@[id]->0.state != SendState::ResetSent,
+        start <= end, end <= s.send@[id]->0.pending.spec_offset(),
+        fin ==> end == s.send@[id]->0.pending.spec_offset() && s.send@[id]->0.state is DataSent,
+    ensures
+        qe::endpoint_step(c, g, qe::with_tx(g, sid(id), sent_tx(qe::tx_of(g, sid(id)), end)), None,
+            Some(stream_frame(g, id, start, end, fin)), qe::Step::Emit),
+{
+    let x = sid(id);
+    let t = qe::tx_of(g, x);
+    let b = *s.send@[id]->0;
+    let t2 = sent_tx(t, end);
+    lemma_rel_tx_held(s, g, c, id);
+    lemma_send_part_le(b, t);
+    lemma_sent_le_out(s, g, c);
+    lemma_rel_counters(s, g, c);
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    assert(s.data_sent <= s.max_data);
+    assert(qt::frame_end(start as nat, t.out.subrange(start as int, end as int)) == end as nat);
+    let i = x.index as int;
+    match qe::kind(g.me, x) {
+        qe::Kind::LocalBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lb, qe::f_sent(), i, t2);
+            lemma_sum_sent_le(g.tx_lu); lemma_sum_sent_le(g.tx_rb);
+            assert forall|j: int| 0 <= j < g.tx_lb.update(i, t2).len()
+                implies (#[trigger] g.tx_lb.update(i, t2)[j]).sent_hw <= g.tx_lb.update(i, t2)[j].out.len() by {}
+            lemma_sum_sent_le(g.tx_lb.update(i, t2));
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lb, f_out(), i, t2);
+        },
+        qe::Kind::LocalUni => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lu, qe::f_sent(), i, t2);
+            lemma_sum_sent_le(g.tx_lb); lemma_sum_sent_le(g.tx_rb);
+            assert forall|j: int| 0 <= j < g.tx_lu.update(i, t2).len()
+                implies (#[trigger] g.tx_lu.update(i, t2)[j]).sent_hw <= g.tx_lu.update(i, t2)[j].out.len() by {}
+            lemma_sum_sent_le(g.tx_lu.update(i, t2));
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_lu, f_out(), i, t2);
+        },
+        qe::Kind::RemoteBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_rb, qe::f_sent(), i, t2);
+            lemma_sum_sent_le(g.tx_lb); lemma_sum_sent_le(g.tx_lu);
+            assert forall|j: int| 0 <= j < g.tx_rb.update(i, t2).len()
+                implies (#[trigger] g.tx_rb.update(i, t2)[j]).sent_hw <= g.tx_rb.update(i, t2)[j].out.len() by {}
+            lemma_sum_sent_le(g.tx_rb.update(i, t2));
+            crate::protocol::Quic::sums::lemma_sum_update(g.tx_rb, f_out(), i, t2);
+        },
+        qe::Kind::RemoteUni => {},
+    }
 }
 
 } // verus!

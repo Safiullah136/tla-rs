@@ -1676,7 +1676,7 @@ impl StreamsState {
         let stream = stream_opt.get_or_insert_with(|| -> (r: Box<Send>)
             ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0,
                 r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
-                r.stop_reason is None,
+                r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
         { Send::new(max_send_data) });
 
         if stream.try_stop(error_code) {
@@ -2173,6 +2173,7 @@ impl StreamsState {
     // [port, Q2] the scheduling loop's termination is not proved: it ends when the buffer fills or the (opaque)
     // pending queue empties; every other loop here is proved to terminate
     #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof
     pub(crate) fn write_stream_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -2181,12 +2182,23 @@ impl StreamsState {
     ) -> StreamMetaVec
         requires old(self).wf(),
         ensures self.wf(),
+            // [Q3] one `Emit(Stream)` per STREAM frame written (its data the spec's bytes at its offsets; that `buf`
+            // holds the same bytes is Q3b)
+            old(self).coupled_live() ==> self.coupled_live() && self.logged_emits(old(self)),
     {
+        let ghost live = old(self).coupled_live();
+        let ghost mut erecs: Seq<ql::Rec> = Seq::empty(); // [port, Q3, ghost] the records written so far
+        proof { ql::lemma_grows_nil(self.glog@); }
         let mut stream_frames = StreamMetaVec::new();
         proof { crate::ports::quinn::frame::lemma_size_bounds(); }
         while buf.len() + frame::Stream::SIZE_BOUND < max_buf_size
             invariant self.wf(), frame::Stream::SIZE_BOUND == 25,
+                live == old(self).coupled_live(),
+                live ==> self.coupled_live(),
+                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
         {
+            // [port, Q3] the scheduling queue and the exits below change nothing in the view
+            proof { if live { Self::lemma_live_same_forall(*self); } }
             if max_buf_size
                 .checked_sub(buf.len() + frame::Stream::SIZE_BOUND)
                 .is_none()
@@ -2224,6 +2236,7 @@ impl StreamsState {
             proof { Self::lemma_held_id_value(s1, id); } // `id.into()` is `VarInt::from_u64_unchecked`
             let max_buf_size = max_buf_size - buf.len() - 1 - VarInt::size(id.into());
             let (offsets, encode_length) = stream.pending.poll_transmit(max_buf_size);
+            let ghost (start, end) = (offsets.start, offsets.end);
             let fin = offsets.end == stream.pending.offset()
                 && matches!(stream.state, SendState::DataSent { .. });
             if fin {
@@ -2262,7 +2275,35 @@ impl StreamsState {
             }
             stream_frames.push(meta);
             proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
+            // [port, Q3, ghost] the spec's `Emit(Stream)`: `poll_transmit` moved `unsent` to the larger of itself and
+            // the range's end (what is queued for retransmission lies below it)
+            let ghost x = couple::sid(id);
+            let ghost t2 = couple::sent_tx(qe::tx_of(s1.g@, x), end);
+            let ghost f = couple::stream_frame(s1.g@, id, start, end, fin);
+            let ghost post = qe::with_tx(s1.g@, x, t2);
+            let ghost r = couple::emit_rec(f, post);
+            let ghost s2 = *self;
+            proof {
+                if live {
+                    Self::lemma_coupled_parts(s1);
+                    couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, id);
+                    couple::lemma_emit_stream(s1, s1.g@, s1.gc@, id, start, end, fin);
+                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                    couple::lemma_rel_tx_update(s1, s2, id, s1.g@, s1.gc@, t2);
+                }
+            }
+            self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
+            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof {
+                if live {
+                    erecs = erecs.push(r);
+                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    Self::lemma_coupled_intro(*self);
+                }
+            }
         }
+        proof { if live { assert(ql::grows_by(old(self).glog@, self.glog@, erecs)); } }
 
         stream_frames
     }
@@ -2491,7 +2532,7 @@ impl StreamsState {
             let ss = ss_opt.get_or_insert_with(|| -> (r: Box<Send>)
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
-                    r.stop_reason is None,
+                    r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
             { Send::new(max_send_data) });
             if ss.increase_max_data(offset) {
                 if write_limit > 0 {
