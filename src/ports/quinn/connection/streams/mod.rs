@@ -16,6 +16,10 @@ use crate::ports::quinn::support_specs::{
     lemma_map_sum_remove, lemma_remove_absent,
 };
 use crate::ports::raftrs::shims::axiom_key_of;
+// [port, Q3] the spec and its ghost log, for the coupling (docs/ghost-log/quinn/coupling.md)
+use crate::protocol::Quic::types as qt;
+use crate::protocol::Quic::endpoint as qe;
+use crate::protocol::Quic::ghost_log as ql;
 
 mod recv;
 use recv::Recv;
@@ -61,17 +65,53 @@ impl<'a> Streams<'a> {
     /// Open a single stream if possible
     ///
     /// Returns `None` if the streams in the given direction are currently exhausted.
+    /// [port, Q3] The coupling, the log, and the spec endpoint, as the handle sees the state.
+    pub closed spec fn coupled_live(&self) -> bool {
+        self.state.coupled_live()
+    }
+
+    pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
+        self.state.glog@ == o.state.glog@ + ql::rec_entries(couple::app_rec(step, self.state.g@))
+    }
+
+    pub closed spec fn gsame(&self, o: &Self) -> bool {
+        &&& self.state.g == o.state.g && self.state.g0 == o.state.g0 && self.state.glog == o.state.glog
+        &&& self.state.gc == o.state.gc && self.state.gon == o.state.gon
+    }
+
+    pub closed spec fn spec_g(&self) -> qe::Endpoint {
+        self.state.g@
+    }
+
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn open(&mut self, dir: Dir) -> (r: Option<StreamId>)
         requires old(self).ok(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] the spec's `Open`, and the id returned is the stream it opens (IOMatch); nothing when it fails
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Some(id) => final(self).logged_app(old(self), qe::Step::Open { dir: couple::dir_v(dir) })
+                    && couple::sid(id) == (qt::Sid { initiator: old(self).spec_g().me, dir: couple::dir_v(dir),
+                        index: qe::local_opened(old(self).spec_g(), couple::dir_v(dir)) }),
+                None => final(self).gsame(old(self)),
+            },
     {
+        let ghost live = old(self).coupled_live();
+        let ghost s_in = *self.state;
+        proof { if live { StreamsState::lemma_coupled_parts(s_in); } }
         if self.conn_state.is_closed() {
+            proof { if live { StreamsState::lemma_coupled_intro(*self.state); } } // [port, Q3]
             return None;
         }
 
         if self.state.next[dir as usize] >= self.state.max[dir as usize] {
             self.state.streams_blocked[dir as usize] = true;
+            proof { // [port, Q3] `streams_blocked` is not in the view
+                if live {
+                    couple::lemma_rel_views(s_in, *self.state, s_in.g@, s_in.gc@);
+                    StreamsState::lemma_coupled_intro(*self.state);
+                }
+            }
             return None;
         }
 
@@ -83,6 +123,27 @@ impl<'a> Streams<'a> {
         self.state.insert_local(id);
         self.state.send_streams += 1;
         proof { StreamsState::lemma_opened(s1, *self.state, id); }
+        // [port, Q3, ghost] the spec's `Open`
+        let ghost gpost = couple::open_post(s0.gc@, s0.g@, couple::dir_v(dir));
+        let ghost s2 = *self.state;
+        proof {
+            if live {
+                StreamsState::lemma_coupled_parts(s0);
+                couple::lemma_rel_open_local(s0, s2, id, s0.g@, s0.gc@);
+                couple::lemma_log_app(s0.g0@, s0.gc@, s0.glog@, s0.g@, qe::Step::Open { dir: couple::dir_v(dir) }, gpost);
+                couple::lemma_counters_of(s0, s0.g@, s0.gc@);
+                crate::ports::quinn::lemma_spec_new_fields(s0.side, dir, s0.next[dir as int]);
+            }
+        }
+        self.state.g = Ghost(if live { gpost } else { self.state.g@ }); // [port, Q3, ghost]
+        self.state.glog = Ghost(if live { self.state.glog@ + ql::rec_entries(couple::app_rec(
+            qe::Step::Open { dir: couple::dir_v(dir) }, gpost)) } else { self.state.glog@ }); // [port, Q3, ghost]
+        proof {
+            if live {
+                couple::lemma_rel_code(s2, *self.state, gpost, s0.gc@);
+                StreamsState::lemma_coupled_intro(*self.state);
+            }
+        }
         Some(id)
     }
 

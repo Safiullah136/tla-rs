@@ -435,6 +435,30 @@ impl StreamsState {
         couple::lemma_log_app(s.g0@, s.gc@, s.glog@, s.g@, qe::Step::Close, qe::close(s.g@, qt::Error::Internal));
     }
 
+    /// [port, Q3] IOMatch for an application call: the log is `o`'s with one more application step, to the spec
+    /// endpoint now held.
+    pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
+        self.glog@ == o.glog@ + ql::rec_entries(couple::app_rec(step, self.g@))
+    }
+
+    /// [port, Q3] `coupled_live`'s parts, for the handles (`streams/mod.rs`).
+    pub(super) proof fn lemma_coupled_parts(s: StreamsState)
+        requires s.coupled_live(),
+        ensures
+            couple::rel(s, s.g@, s.gc@), couple::coupled_ghost(true, s.g0@, s.gc@, s.glog@, s.g@), s.gon@,
+            s.g@.closed is None,
+    {
+        reveal(couple::coupled_ghost);
+    }
+
+    /// [port, Q3] `coupled` from its parts, for the handles.
+    pub(super) proof fn lemma_coupled_intro(s: StreamsState)
+        requires couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@),
+            s.g@.closed is None ==> couple::rel(s, s.g@, s.gc@),
+        ensures s.coupled(), s.g@.closed is None ==> s.coupled_live(),
+    {
+    }
+
     /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         self.g == o.g && self.g0 == o.g0 && self.glog == o.glog && self.gc == o.gc && self.gon == o.gon
@@ -2427,10 +2451,14 @@ impl StreamsState {
             id.spec_dir() == Dir::Bi ==> self.recv@ == old(self).recv@.insert(id, self.recv@[id])
                 && (self.recv@[id] matches Some(sr) ==> sr is Free && slot_ok(sr, old(self).stream_receive_window)),
             id.spec_dir() == Dir::Uni ==> self.recv@ == old(self).recv@,
+            // [port, Q3] a receive part, if any, is a recycled one
+            id.spec_dir() == Dir::Bi ==> (self.recv@[id] matches Some(sr) ==> old(self).free_recv@.contains(sr)),
     {
         debug_assert_eq!(id.initiator(), self.side);
         assert!(self.send.insert(id, None).is_none());
         if id.dir() == Dir::Bi {
+            let ghost fr0 = self.free_recv@;
+            proof { if fr0.len() > 0 { assert(fr0.contains(fr0[fr0.len() - 1])); } }
             let recv = self.free_recv.pop();
             assert!(self.recv.insert(id, recv).is_none());
         }

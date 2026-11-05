@@ -839,5 +839,126 @@ pub(super) proof fn lemma_recv_post_stream(s: StreamsState, g: qe::Endpoint, c: 
     if id.spec_dir() == Dir::Bi {} else {}
 }
 
+/// The endpoint after the spec's `Open { dir }` (`endpoint_step`'s update).
+pub open spec fn open_post(c: qe::Config, g: qe::Endpoint, dir: qt::Dir) -> qe::Endpoint {
+    match dir {
+        qt::Dir::Bi => qe::Endpoint {
+            rx_lb: g.rx_lb.push(qe::fresh_rx(c.rx_init_local_bi)),
+            tx_lb: g.tx_lb.push(qe::fresh_tx(c.tx_init_local_bi)),
+            ..g
+        },
+        qt::Dir::Uni => qe::Endpoint { tx_lu: g.tx_lu.push(qe::fresh_tx(c.tx_init_local_uni)), ..g },
+    }
+}
+
+/// `Streams::open`'s effect (the count raised, an empty send slot, a fresh or recycled receive slot for a
+/// bidirectional stream) is the spec's `Open`.
+pub(super) proof fn lemma_rel_open_local(s0: StreamsState, s1: StreamsState, id: StreamId, g: qe::Endpoint,
+    c: qe::Config)
+    requires
+        rel(s0, g, c), s0.wf(), g.closed is None,
+        id.spec_initiator() == s0.side, id.spec_index() == s0.next[id.spec_dir() as int],
+        s0.next[id.spec_dir() as int] < s0.max[id.spec_dir() as int],
+        s1.next[id.spec_dir() as int] == s0.next[id.spec_dir() as int] + 1,
+        s1.next[1 - id.spec_dir() as int] == s0.next[1 - id.spec_dir() as int],
+        s1 == (StreamsState { next: s1.next, send: s1.send, recv: s1.recv, free_recv: s1.free_recv,
+            send_streams: s1.send_streams, ..s0 }),
+        s1.send@ == s0.send@.insert(id, None),
+        id.spec_dir() == Dir::Bi ==> s1.recv@ == s0.recv@.insert(id, s1.recv@[id])
+            && (s1.recv@[id] matches Some(sr) ==> s0.free_recv@.contains(sr)),
+        id.spec_dir() == Dir::Uni ==> s1.recv@ == s0.recv@,
+        s1.free_recv@.len() <= s0.free_recv@.len(),
+        forall|i: int| 0 <= i < s1.free_recv@.len() ==> #[trigger] s1.free_recv@[i] == s0.free_recv@[i],
+    ensures
+        rel(s1, open_post(c, g, dir_v(id.spec_dir())), c),
+        qe::endpoint_step(c, g, open_post(c, g, dir_v(id.spec_dir())), None, None,
+            qe::Step::Open { dir: dir_v(id.spec_dir()) }),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    let d = id.spec_dir();
+    let me = s0.side;
+    let peer = peer_of(s0.side);
+    let w = s0.stream_receive_window;
+    let g1 = open_post(c, g, dir_v(d));
+    lemma_stream_id_of_fields(id);
+    assert(!s0.send@.contains_key(id)) by { if s0.send@.contains_key(id) { assert(s0.id_ok(id)); } }
+    assert(!s0.recv@.contains_key(id)) by { if s0.recv@.contains_key(id) { assert(s0.id_ok(id)); } }
+    assert forall|y: StreamId| y != id implies #[trigger] s1.send@.get(y) == s0.send@.get(y)
+        && s1.recv@.get(y) == s0.recv@.get(y) by {
+        if d == Dir::Bi { assert(s1.recv@ == s0.recv@.insert(id, s1.recv@[id])); }
+    }
+    if d == Dir::Bi {
+        crate::protocol::Quic::sums::lemma_sum_push(g.rx_lb, qe::f_extent(), qe::fresh_rx(c.rx_init_local_bi));
+        crate::protocol::Quic::sums::lemma_sum_push(g.rx_lb, qe::f_consumed(), qe::fresh_rx(c.rx_init_local_bi));
+        crate::protocol::Quic::sums::lemma_sum_push(g.tx_lb, f_out(), qe::fresh_tx(c.tx_init_local_bi));
+        if s1.recv@[id] is Some {
+            let sr = s1.recv@[id]->0;
+            let jj = choose|jj: int| 0 <= jj < s0.free_recv@.len() && s0.free_recv@[jj] == sr;
+            lemma_fresh_recv(sr.inner(), w);
+        }
+        assert forall|i: int| 0 <= i < g1.rx_lb.len() implies rx_view_ok(
+            s1.recv@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.rx_lb[i], w) by {
+            lemma_spec_new_fields(me, Dir::Bi, i as u64);
+        }
+        assert forall|i: int| 0 <= i < g1.tx_lb.len() implies tx_view_ok(
+            s1.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.tx_lb[i],
+            vi(s1.initial_max_stream_data_bidi_remote)) by {
+            lemma_spec_new_fields(me, Dir::Bi, i as u64);
+        }
+        assert forall|i: int| 0 <= i < g1.tx_lu.len() implies tx_view_ok(
+            s1.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), #[trigger] g1.tx_lu[i],
+            vi(s1.initial_max_stream_data_uni)) by {
+            lemma_spec_new_fields(me, Dir::Uni, i as u64);
+        }
+    } else {
+        crate::protocol::Quic::sums::lemma_sum_push(g.tx_lu, f_out(), qe::fresh_tx(c.tx_init_local_uni));
+        assert forall|i: int| 0 <= i < g1.tx_lu.len() implies tx_view_ok(
+            s1.send@.get(StreamId::spec_new(me, Dir::Uni, i as u64)), #[trigger] g1.tx_lu[i],
+            vi(s1.initial_max_stream_data_uni)) by {
+            lemma_spec_new_fields(me, Dir::Uni, i as u64);
+        }
+        assert forall|i: int| 0 <= i < g1.rx_lb.len() implies rx_view_ok(
+            s1.recv@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.rx_lb[i], w) by {
+            lemma_spec_new_fields(me, Dir::Bi, i as u64);
+        }
+        assert forall|i: int| 0 <= i < g1.tx_lb.len() implies tx_view_ok(
+            s1.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.tx_lb[i],
+            vi(s1.initial_max_stream_data_bidi_remote)) by {
+            lemma_spec_new_fields(me, Dir::Bi, i as u64);
+        }
+    }
+    assert forall|i: int| 0 <= i < g1.rx_rb.len() implies rx_view_ok(
+        s1.recv@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.rx_rb[i], w) by {
+        lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.rx_ru.len() implies rx_view_ok(
+        s1.recv@.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g1.rx_ru[i], w) by {
+        lemma_spec_new_fields(peer, Dir::Uni, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.tx_rb.len() implies tx_view_ok(
+        s1.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.tx_rb[i],
+        vi(s1.initial_max_stream_data_bidi_local)) by {
+        lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+    }
+    assert(free_ok(s1)) by {
+        assert forall|j: int| 0 <= j < s1.free_recv@.len() implies (#[trigger] s1.free_recv@[j]) is Free
+            && s1.free_recv@[j].inner().fresh(s1.stream_receive_window) by {
+            assert(s1.free_recv@[j] == s0.free_recv@[j]);
+        }
+    }
+    if d == Dir::Bi {} else {}
+}
+
+/// `lemma_rel_counters`, by another name, for the handles.
+pub(super) proof fn lemma_counters_of(s: StreamsState, g: qe::Endpoint, c: qe::Config)
+    requires rel(s, g, c),
+    ensures
+        g.me == side_v(s.side), g.tx_lb.len() == s.next[0], g.tx_lu.len() == s.next[1],
+        g.local_limit == (qt::DirPair { bi: s.max[0] as nat, uni: s.max[1] as nat }),
+{
+    reveal(rel);
+}
+
 } // verus!
 
