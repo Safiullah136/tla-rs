@@ -1308,7 +1308,7 @@ impl StreamsState {
         let ghost s_a = *self;
         proof {
             if ok {
-                couple::lemma_rel_open_remote(s_pre, s_a, id, g0, c);
+                couple::lemma_rel_open_remote(s_in, s_pre, s_a, id, g0, c);
                 // a freed send part: nothing changes in the code
                 if !self.send@.contains_key(id) {
                     couple::lemma_rel_tx_update(s_a, s_a, id, gm, c, t2);
@@ -1947,7 +1947,7 @@ impl StreamsState {
         let ghost s_a = *self;
         proof {
             if live && g1.closed is None {
-                couple::lemma_rel_open_remote(s_pre, s_a, id, g0, c);
+                couple::lemma_rel_open_remote(s_in, s_pre, s_a, id, g0, c);
                 couple::lemma_rel_tx_slot(s_a, gm, c, id);
             }
         }
@@ -2335,6 +2335,13 @@ impl StreamsState {
             self.wf(), self.spec_local_max_data() >= old(self).spec_local_max_data(),
             self.spec_data_recvd() == old(self).spec_data_recvd(), self.spec_recv() == old(self).spec_recv(),
             self.spec_free_recv() == old(self).spec_free_recv(), self.spec_window() == old(self).spec_window(),
+            // [port, Q3] the credit: past the shrink debt it raises the limit (saturating), else it pays the debt
+            *self == (StreamsState { local_max_data: self.local_max_data,
+                receive_window_shrink_debt: self.receive_window_shrink_debt, ..*old(self) }),
+            credits > old(self).receive_window_shrink_debt ==> self.receive_window_shrink_debt == 0
+                && self.local_max_data <= old(self).local_max_data + credits - old(self).receive_window_shrink_debt,
+            credits <= old(self).receive_window_shrink_debt ==> self.local_max_data == old(self).local_max_data
+                && self.receive_window_shrink_debt == old(self).receive_window_shrink_debt - credits,
     {
         if credits > self.receive_window_shrink_debt {
             let net_credits = credits - self.receive_window_shrink_debt;
@@ -2364,6 +2371,9 @@ impl StreamsState {
             self.wf(), self.spec_data_recvd() == old(self).spec_data_recvd(),
             self.spec_local_max_data() == old(self).spec_local_max_data(), self.spec_recv() == old(self).spec_recv(),
             self.spec_free_recv() == old(self).spec_free_recv(), self.spec_window() == old(self).spec_window(),
+            // [port, Q3] the counts only
+            *self == (StreamsState { allocated_remote_count: self.allocated_remote_count, max_remote: self.max_remote,
+                send_streams: self.send_streams, ..*old(self) }),
     {
         proof {
             let u = self.ids();
@@ -2402,6 +2412,11 @@ impl StreamsState {
             self.wf(), self.spec_data_recvd() == old(self).spec_data_recvd(),
             self.spec_local_max_data() == old(self).spec_local_max_data(), self.spec_recv() == old(self).spec_recv(),
             self.spec_window() == old(self).spec_window(),
+            // [port, Q3] the counts, and a fresh part recycled
+            *self == (StreamsState { free_recv: self.free_recv, allocated_remote_count: self.allocated_remote_count,
+                max_remote: self.max_remote, send_streams: self.send_streams, ..*old(self) }),
+            self.free_recv@ == old(self).free_recv@.push(self.free_recv@.last()),
+            self.free_recv@.last() is Free && self.free_recv@.last().inner().fresh(self.stream_receive_window),
     {
         self.free_recv.push(recv.free(self.stream_receive_window));
         self.stream_freed(id, StreamHalf::Recv);

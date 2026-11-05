@@ -175,6 +175,17 @@ pub(super) open spec fn conn_same(s0: StreamsState, s1: StreamsState) -> bool {
     &&& s1.free_recv == s0.free_recv
 }
 
+/// As `conn_same`, but the receive counters and the free list may move (a receive slot changes).
+pub(super) open spec fn conn_same_rx(s0: StreamsState, s1: StreamsState) -> bool {
+    &&& s1.side == s0.side && s1.max == s0.max && s1.sent_max_remote == s0.sent_max_remote
+    &&& s1.sent_max_data == s0.sent_max_data && s1.max_data == s0.max_data && s1.receive_window == s0.receive_window
+    &&& s1.next == s0.next && s1.next_remote == s0.next_remote && s1.stream_receive_window == s0.stream_receive_window
+    &&& s1.initial_max_stream_data_uni == s0.initial_max_stream_data_uni
+    &&& s1.initial_max_stream_data_bidi_local == s0.initial_max_stream_data_bidi_local
+    &&& s1.initial_max_stream_data_bidi_remote == s0.initial_max_stream_data_bidi_remote
+    &&& s1.data_sent == s0.data_sent
+}
+
 /// The recycled receive parts are fresh.
 pub(super) open spec fn free_ok(s: StreamsState) -> bool {
     forall|j: int| 0 <= j < s.free_recv@.len() ==> (#[trigger] s.free_recv@[j]) is Free
@@ -196,7 +207,9 @@ pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> 
     &&& g.window == s.receive_window as nat
     &&& s.data_recvd == qe::recv_total(g)
     &&& s.data_sent == out_total(g)
-    &&& s.local_max_data == s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt
+    // the internal limit is at most the window beyond what was consumed, plus the shrink debt (saturating arithmetic
+    // only lowers it)
+    &&& s.local_max_data <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt
     // the streams that exist
     &&& g.rx_lb.len() == s.next[0] && g.tx_lb.len() == s.next[0] && g.tx_lu.len() == s.next[1]
     &&& g.rx_rb.len() == s.next_remote[0] && g.tx_rb.len() == s.next_remote[0] && g.rx_ru.len() == s.next_remote[1]
@@ -237,16 +250,21 @@ pub(super) proof fn lemma_fresh_recv(rs: Recv, w: u64)
 
 /// `insert_remote(id)` is the spec's `open_remote`: the streams it opens are fresh on both sides, and nothing else
 /// changes that `rel` reads.
-pub(super) proof fn lemma_rel_open_remote(s0: StreamsState, s1: StreamsState, id: StreamId, g: qe::Endpoint,
-    c: qe::Config)
+/// (`w` witnesses `s0`'s invariant: the same code fields, possibly other ghost ones, so that the caller need not
+/// re-prove it for a state whose ghost fields it just changed.)
+pub(super) proof fn lemma_rel_open_remote(w: StreamsState, s0: StreamsState, s1: StreamsState, id: StreamId,
+    g: qe::Endpoint, c: qe::Config)
     requires
-        rel(s0, g, c), s0.wf(), s0.remote_opened_by(s1, id), id.spec_value() < varint_bound(),
+        w.wf(), s0 == (StreamsState { g: s0.g, g0: s0.g0, glog: s0.glog, gc: s0.gc, gon: s0.gon, ..w }),
+        rel(s0, g, c), s0.remote_opened_by(s1, id), id.spec_value() < varint_bound(),
         id.spec_initiator() == s0.side || id.spec_index() < s0.max_remote[id.spec_dir() as int],
     ensures rel(s1, qe::open_remote(c, g, sid(id)), c),
 {
     reveal(rel);
     reveal(StreamsState::remote_opened_by);
     broadcast use super::state::lemma_wf_def;
+    assert(w.wf_open());
+    assert(s0.ids_ok()) by { assert(w.ids_ok()); }
     lemma_stream_id_of_fields(id);
     let d = id.spec_dir();
     let me = s0.side;
@@ -601,6 +619,97 @@ pub(super) proof fn lemma_stop_marked(old: Option<Box<Send>>, ss: Send, t: qe::T
     requires tx_view_ok(Some(old), t, init), stop_marked(old, ss, init),
     ensures send_ok(ss, qe::Tx { stop_rcvd: true, ..t }),
 {
+}
+
+/// One receive slot's view, out of `rel`.
+pub(super) proof fn lemma_rel_rx_slot(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId)
+    requires rel(s, g, c), s.wf(), id.spec_value() < varint_bound(),
+        qe::can_recv(g.me, sid(id)), qe::opened(g, sid(id)),
+    ensures rx_view_ok(s.recv@.get(id), qe::rx_of(g, sid(id)), s.stream_receive_window),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    lemma_stream_id_of_fields(id);
+    lemma_side_v(s.side, id.spec_initiator());
+    let x = sid(id);
+    if id.spec_initiator() == s.side {
+        assert(g.rx_lb[x.index as int] == qe::rx_of(g, x));
+    } else {
+        assert(id.spec_initiator() == peer_of(s.side)) by { if s.side == Side::Client {} else {} }
+        if id.spec_dir() == Dir::Bi { assert(g.rx_rb[x.index as int] == qe::rx_of(g, x)); }
+        else { assert(g.rx_ru[x.index as int] == qe::rx_of(g, x)); }
+    }
+}
+
+/// The receive totals after one receive part changes to `r`.
+pub(super) proof fn lemma_rx_totals(g: qe::Endpoint, x: qt::Sid, r: qe::Rx)
+    requires qe::can_recv(g.me, x), (x.index as int) < qe::rx_seq(g, qe::kind(g.me, x)).len(),
+    ensures
+        qe::recv_total(qe::with_rx(g, x, r)) + qe::extent(qe::rx_of(g, x)) == qe::recv_total(g) + qe::extent(r),
+        qe::consumed_total(qe::with_rx(g, x, r)) + qe::rx_of(g, x).consumed == qe::consumed_total(g) + r.consumed,
+{
+    let i = x.index as int;
+    match qe::kind(g.me, x) {
+        qe::Kind::LocalBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.rx_lb, qe::f_extent(), i, r);
+            crate::protocol::Quic::sums::lemma_sum_update(g.rx_lb, qe::f_consumed(), i, r);
+        },
+        qe::Kind::RemoteBi => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.rx_rb, qe::f_extent(), i, r);
+            crate::protocol::Quic::sums::lemma_sum_update(g.rx_rb, qe::f_consumed(), i, r);
+        },
+        qe::Kind::RemoteUni => {
+            crate::protocol::Quic::sums::lemma_sum_update(g.rx_ru, qe::f_extent(), i, r);
+            crate::protocol::Quic::sums::lemma_sum_update(g.rx_ru, qe::f_consumed(), i, r);
+        },
+        qe::Kind::LocalUni => {},
+    }
+}
+
+/// One receive slot changes (or goes: freed), to one that reads as `r`; the receive counters and the free list are
+/// as `rel` needs for the endpoint with `r`.
+pub(super) proof fn lemma_rel_rx_update(s0: StreamsState, s1: StreamsState, id: StreamId, g: qe::Endpoint,
+    c: qe::Config, r: qe::Rx)
+    requires
+        rel(s0, g, c), s0.wf(), conn_same_rx(s0, s1), s1.send@ == s0.send@, id.spec_value() < varint_bound(),
+        s1.recv@.contains_key(id) ==> s1.recv@ == s0.recv@.insert(id, s1.recv@[id]),
+        !s1.recv@.contains_key(id) ==> s1.recv@ == s0.recv@.remove(id),
+        qe::can_recv(g.me, sid(id)), qe::opened(g, sid(id)),
+        rx_view_ok(s1.recv@.get(id), r, s0.stream_receive_window),
+        s1.data_recvd == qe::recv_total(qe::with_rx(g, sid(id), r)),
+        s1.local_max_data <= s1.receive_window + qe::consumed_total(qe::with_rx(g, sid(id), r))
+            + s1.receive_window_shrink_debt,
+        free_ok(s1),
+    ensures rel(s1, qe::with_rx(g, sid(id), r), c),
+{
+    reveal(rel);
+    broadcast use super::state::lemma_wf_def;
+    lemma_stream_id_of_fields(id);
+    assert forall|y: StreamId| y != id implies #[trigger] s1.recv@.get(y) == s0.recv@.get(y) by {
+        if s1.recv@.contains_key(id) { assert(s1.recv@ == s0.recv@.insert(id, s1.recv@[id])); }
+        else { assert(s1.recv@ == s0.recv@.remove(id)); }
+    }
+    let x = sid(id);
+    let g1 = qe::with_rx(g, x, r);
+    let me = s0.side;
+    let peer = peer_of(s0.side);
+    let w = s0.stream_receive_window;
+    lemma_side_v(me, id.spec_initiator());
+    if id.spec_initiator() != me {
+        assert(id.spec_initiator() == peer) by { if me == Side::Client {} else {} }
+    }
+    assert forall|i: int| 0 <= i < g1.rx_lb.len() implies rx_view_ok(
+        s1.recv@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.rx_lb[i], w) by {
+        lemma_spec_new_fields(me, Dir::Bi, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.rx_rb.len() implies rx_view_ok(
+        s1.recv@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.rx_rb[i], w) by {
+        lemma_spec_new_fields(peer, Dir::Bi, i as u64);
+    }
+    assert forall|i: int| 0 <= i < g1.rx_ru.len() implies rx_view_ok(
+        s1.recv@.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g1.rx_ru[i], w) by {
+        lemma_spec_new_fields(peer, Dir::Uni, i as u64);
+    }
 }
 
 } // verus!
