@@ -482,6 +482,9 @@ pub enum Step {
     Free { id: Sid },
     /// Configure the connection receive window.
     SetWindow { window: nat },
+    /// Close the connection on the endpoint's own account, with INTERNAL_ERROR (§10.2 immediate close, §20.1): a
+    /// resource limit, for one. Closing is always safe; no property needs it excluded (decision D18, 2026-11-05).
+    Close,
     // ---- emission
     Emit,
     // ---- reception
@@ -615,6 +618,7 @@ pub open spec fn endpoint_step(c: Config, s: Endpoint, s2: Endpoint, recv: Optio
             &&& s2 == with_rx(s, id, Rx { freed: true, ..r })
         },
         Step::SetWindow { window } => s2 == Endpoint { window, window_hi: max_nat(s.window_hi, window), ..s },
+        Step::Close => s2 == close(s, Error::Internal),
         Step::Emit => emit(s, sent.unwrap(), s2),
         Step::Recv => {
             let f = recv.unwrap();

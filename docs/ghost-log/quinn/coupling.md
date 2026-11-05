@@ -331,3 +331,18 @@ Quinn modules + the Quic spec: 326 verified, 0 errors, no trigger notes.
 
   One prediction was wrong (D16).
 
+### 8.5 Decisions (user, 2026-11-05)
+
+- **D1, D10: premise and finding.** The spec keeps P1 and P2 against the advertised limits. The coupling clauses
+  keep `peer_credit_ok` and `peer_id_ok`, and the departure is finding Q7 (`findings.md`).
+- **D18: spec widening.** The spec gains `Error::Internal` (INTERNAL_ERROR, RFC 9000 §20.1) and `Step::Close`: the
+  endpoint may close the connection on its own account at any time (§10.2), which only sets `closed` and so leaves
+  the invariant and every property intact (`lemma_close`).
+  - When `received` returns INTERNAL_ERROR (the reassembly limit), its clause states that the reception stands as
+    logged and that `Close` is enabled from the logged state (`close_ok`, `lemma_close_ok`). `Close` is the step the
+    host takes when it closes the connection.
+  - The D18 premise is gone. `err_v` maps 0x1 to `Internal` and 0x7 to `FrameEncoding`.
+- **QR** is finding Q8.
+- **D19** stays a scope premise (3a).
+- **D5** stays masked (3b, a skipped SHOULD).
+

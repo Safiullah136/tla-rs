@@ -429,6 +429,7 @@ proof fn lemma_app_inv(c: Config, s: Endpoint, s2: Endpoint, step: Step)
             assert(recv_total(s2) == recv_total(s));
             assert(sent_total(s2) == sent_total(s));
         },
+        Step::Close => lemma_close(s, Error::Internal),
         Step::Emit => {},
         Step::Recv => {},
     }

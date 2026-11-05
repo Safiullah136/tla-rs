@@ -417,6 +417,24 @@ impl StreamsState {
             + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.g@))
     }
 
+    /// [port, Q3] The log is a run of spec steps that ends with the connection open, so the spec's `Close` (the
+    /// endpoint closing on its own account, INTERNAL_ERROR) may follow (`lemma_close_ok`).
+    pub closed spec fn close_ok(&self) -> bool {
+        couple::coupled_ghost(self.gon@, self.g0@, self.gc@, self.glog@, self.g@) && self.g@.closed is None
+    }
+
+    /// [port, Q3] What `close_ok` gives: the log with the `Close` step appended is a run of spec steps.
+    pub(super) proof fn lemma_close_ok(s: StreamsState)
+        requires s.close_ok(),
+        ensures ({
+            let post = qe::close(s.g@, qt::Error::Internal);
+            couple::coupled_ghost(true, s.g0@, s.gc@, s.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Close, post)), post)
+        }),
+    {
+        reveal(couple::coupled_ghost);
+        couple::lemma_log_app(s.g0@, s.gc@, s.glog@, s.g@, qe::Step::Close, qe::close(s.g@, qt::Error::Internal));
+    }
+
     /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         self.g == o.g && self.g0 == o.g0 && self.glog == o.glog && self.gc == o.gc && self.gon == o.gon
@@ -1205,17 +1223,21 @@ impl StreamsState {
             // [Q3] one reception step (IOMatch: the frame handed in), then `Free` when the code disposes of a stopped
             // stream at its FIN; the error iff the spec's. Premises (coupling.md §6): D10 and D1 (the peer stays
             // within the MAX_STREAMS and MAX_DATA we advertised), D5 (masked: a frame on a reset stream that the spec
-            // rejects), D19 (the frame ends below 2^62), D18 (the reassembly limit was not hit)
+            // rejects), D19 (the frame ends below 2^62). D18 (decision 2026-11-05, a spec widening): when the
+            // reassembly limit is hit (INTERNAL_ERROR), the reception stands as logged and the spec's `Close` is
+            // enabled, the step the host takes when it closes the connection
             ({
                 let x = couple::sid(frame.id);
                 let end = frame.offset + frame.data@.len();
                 let f = qt::Frame::Stream { id: x, off: frame.offset as nat, data: frame.data@, fin: frame.fin };
+                let internal = r matches Err(e) && te_code(e) == 0x1;
                 old(self).coupled_live() && old(self).peer_id_ok(frame.id) && old(self).peer_credit_ok(x, end as nat)
                     && !old(self).d5_masked(x, end as nat, frame.fin) && end < varint_bound()
-                    && !(r matches Err(e) && te_code(e) == 0x1)
-                ==> self.coupled() && (self.logged_recv(old(self), f) || self.logged_recv_free(old(self), f, x))
-                    && (r is Err <==> self.conn_err() is Some)
-                    && (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e)))
+                ==> if internal { self.logged_recv(old(self), f) && self.close_ok() } else {
+                    &&& self.coupled() && (self.logged_recv(old(self), f) || self.logged_recv_free(old(self), f, x))
+                    &&& (r is Err <==> self.conn_err() is Some)
+                    &&& (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e)))
+                }
             }),
             !old(self).coupled_live() ==> self.gsame(old(self)),
     {

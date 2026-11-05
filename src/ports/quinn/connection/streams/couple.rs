@@ -49,7 +49,8 @@ pub open spec fn sid(id: StreamId) -> qt::Sid {
 pub open spec fn err_v(e: crate::ports::quinn::TransportError) -> qt::Error {
     let c = crate::ports::quinn::support_specs::te_code(e);
     if c == 0x3 { qt::Error::FlowControl } else if c == 0x4 { qt::Error::StreamLimit } else if c == 0x5 {
-        qt::Error::StreamState } else if c == 0x6 { qt::Error::FinalSize } else { qt::Error::FrameEncoding }
+        qt::Error::StreamState } else if c == 0x6 { qt::Error::FinalSize } else if c == 0x7 { qt::Error::FrameEncoding }
+        else { qt::Error::Internal }
 }
 
 /// The coupling's ghost part (coupling.md §1): started; the log is a run of spec steps from a fresh endpoint and

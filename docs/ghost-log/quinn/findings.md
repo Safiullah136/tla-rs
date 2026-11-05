@@ -12,6 +12,8 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3) and `evidence
 | Q4 | P5, final size; no panic; P3 | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q4) and verified | new (witnessed, found by verification, not reported) |
 | Q6 | no panic (`send_streams`) | the pin and release 0.11.19 | open upstream (no report searched yet) | contract-exposed (witnessed, not reported) |
 | Q5 | no panic (connection credit) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q5) and verified | new (witnessed, found by verification, not reported) |
+| Q7 | P1, P2 (RFC 9000 §4.1, §4.6 MUST) | the pin | open upstream (not searched yet) | new, conformance (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
+| Q8 | P2/P3 (credit counted once); availability | the pin | open upstream (not searched yet) | new (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
@@ -149,4 +151,50 @@ quinn's users cannot reach it; a direct user of quinn-proto that addresses a pee
 only reports `send_streams` (`Streams::send_streams`), but `Connection::close`'s documentation tells applications that
 a count of 0 means all outstanding stream data has been delivered. After the wrap the count never returns to 0. In
 the port the premise becomes a contract on `SendStream`: `finish` and `reset` only on opened or accepted streams.
+
+## Q7: the receiver enforces its internal limits, not the advertised ones (pin)
+
+Found in Q3 (coupling predictions D1 and D10, `coupling.md` §6, §8.1). RFC 9000 requires a receiver to close the
+connection when the peer exceeds the limits it advertised: FLOW_CONTROL_ERROR past MAX_DATA (§4.1) and
+STREAM_LIMIT_ERROR for a stream id at or above the MAX_STREAMS it has sent (§4.6), both MUST. quinn-proto checks
+neither against the advertised value:
+- the connection credit check (`credit_consumed_by`) uses `local_max_data`, which reads and window expansions raise
+  before a MAX_DATA announces it (`sent_max_data`);
+- the stream-id check (`validate_receive_id`) uses `max_remote`, which `ensure_remote_streams` raises as streams
+  are freed, before MAX_STREAMS announces it (`sent_max_remote`).
+
+A peer that exceeds the advertised limit, but not the internal one, is accepted.
+
+**Evidence.** In the coupling, the obligation "the spec closed the connection ⇒ the code returned an error" fails on
+exactly that path. Diagnostic runs (not committed) with "the peer stays below the advertised limit" assumed verified,
+for `received_max_stream_data` (D10) and for `received_reset` and `received` (D1).
+
+**Weight.** Tolerance only: quinn never accepts more than it has committed internally (its buffers stay bounded by
+`local_max_data`), so this is a conformance departure toward a misbehaving peer, not a memory or safety problem.
+
+**Treatment (user decision, 2026-11-05).** The spec keeps P1 and P2 against the advertised limits. The coupling
+clauses carry the premise "the peer stays within the MAX_DATA and MAX_STREAMS we advertised" (`peer_credit_ok`,
+`peer_id_ok`), and this finding is recorded. A witness (Q5) and an upstream search come before any report.
+
+## Q8: a retransmitted RESET_STREAM can close the connection with FLOW_CONTROL_ERROR (pin)
+
+Predicted before instrumentation (QR, `coupling.md` §6) and confirmed in Q3 (§8.3).
+- **The first RESET_STREAM** on a stream adds `final - end` to the connection's `data_recvd`, but leaves the stream's
+  `end` as it was. `Recv::reset` then returns early on the next one ("redundant reset").
+- **A repeated RESET_STREAM** is checked for credit (`credit_consumed_by(final, ..)`) before that early return. The
+  check counts `final - end` new bytes again.
+- **The trigger.** The peer retransmits the RESET_STREAM because our acknowledgement was lost, the application has
+  not yet read the reset, and other streams have used the connection credit in the meantime. The duplicate then fails
+  the check, and quinn closes the connection with FLOW_CONTROL_ERROR. The retransmission is legal, and the spec does
+  nothing for it (its first reset set the stream's largest offset to the final size).
+
+**Evidence.** The coupling of `received_reset` fails at exactly one exit, `rs.reset(..)?`. Two diagnostic runs (not
+committed) verified:
+- one assuming the stream is not already reset;
+- one assuming only that the repeated final size passes the code's own credit check.
+
+The clause now carries `!qr_masked` (gate category 3b: one masked finding).
+
+**Next (Q5).** A witness on the pin and on 0.11.19. Then a fix in the port, either the redundancy check before the
+credit check or `end` raised to the final size on reset, and its verification.
 

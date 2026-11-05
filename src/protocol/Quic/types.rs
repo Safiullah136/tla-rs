@@ -82,6 +82,8 @@ pub enum Error {
     FinalSize,
     /// FRAME_ENCODING_ERROR: a MAX_STREAMS above 2^60 (§4.6, §19.11).
     FrameEncoding,
+    /// INTERNAL_ERROR: the endpoint cannot continue, e.g. a resource limit (§20.1); it closes on its own (`Step::Close`).
+    Internal,
 }
 
 /// The largest cumulative stream count a MAX_STREAMS frame may carry (RFC 9000 §4.6: 2^60).
