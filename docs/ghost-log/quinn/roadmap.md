@@ -196,5 +196,11 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
     assembler's content view.
   - Of the calls that take no step, the application and configuration ones keep `rel` (§8.6, part 3). The
     acknowledgement and retransmission ones come with emission (Q3-5).
+- **Q3-5: the control frames are done** (§8.7).
+  - D20 and D21 are premises.
+  - D8 is a spec widening: MAX_DATA is bounded by the largest window configured.
+  - QW is finding Q9.
+  - Next: STREAM frames (`write_stream_frames`), with the send side's content clause, then acknowledgements and
+    retransmission.
 
 

@@ -437,6 +437,30 @@ impl StreamsState {
 
     /// [port, Q3] IOMatch for an application call: the log is `o`'s with one more application step, to the spec
     /// endpoint now held.
+    /// [port, Q3, premise D20 on the host] The host's emission queues hold only frames the core queued or wrote.
+    pub closed spec fn queues_ok(&self, pending: &Retransmits) -> bool {
+        couple::queued_ok(self.g@, pending)
+    }
+
+    /// [port, Q3, premise D21, scope] The internal stream limits are within 2^60, the most a MAX_STREAMS frame may
+    /// carry: the peer has opened fewer than about 2^60 streams of a kind (unreachable in practice).
+    pub closed spec fn stream_counts_ok(&self) -> bool {
+        self.max_remote[0] <= stream_count_bound() && self.max_remote[1] <= stream_count_bound()
+    }
+
+    /// [port, Q3] Finding Q9 (QW), masked: the window grows while a shrink debt is outstanding, past the largest
+    /// window configured. The code adds the whole growth to the credit without paying the debt first.
+    pub closed spec fn qw_masked(&self, receive_window: VarInt) -> bool {
+        &&& vi(receive_window) > self.receive_window
+        &&& self.receive_window_shrink_debt > 0
+        &&& vi(receive_window) + self.receive_window_shrink_debt > self.g@.window_hi
+    }
+
+    /// [port, Q3] The log grew by records that consume no frame (`write_control_frames`: one `Emit` per frame).
+    pub closed spec fn logged_emits(&self, o: &Self) -> bool {
+        exists|rs: Seq<ql::Rec>| #[trigger] ql::grows_by(o.glog@, self.glog@, rs) && ql::no_recv(rs)
+    }
+
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
         self.glog@ == o.glog@ + ql::rec_entries(couple::app_rec(step, self.g@))
     }
@@ -1752,17 +1776,42 @@ impl StreamsState {
     )
         requires old(self).writing_ok(old(pending), old(stats)),
         ensures self.wf(),
+            // [Q3] one `Emit` per RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA and MAX_STREAMS written, given
+            // that the host's queues hold only what the core queued or wrote (D20)
+            old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()
+                ==> self.coupled_live() && self.logged_emits(old(self)),
     {
+        let ghost live = old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok();
+        let ghost mut erecs: Seq<ql::Rec> = Seq::empty(); // [port, Q3, ghost] the records written so far
+        proof { ql::lemma_grows_nil(self.glog@); }
         proof { crate::ports::quinn::frame::lemma_size_bounds(); }
         // RESET_STREAM
         while buf.len() + frame::ResetStream::SIZE_BOUND < max_size
             invariant self.wf(), self.rest_ok(pending, stats, 0), frame::ResetStream::SIZE_BOUND == 25,
+                live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
+                self.max_remote == old(self).max_remote,
+                live ==> self.coupled_live() && couple::queued_ok(self.g@, pending),
+                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                // [port, Q3] the section only reads the send parts (the map's view, as its own clause)
+                self.send@ == old(self).send@,
+                *self == (StreamsState { send: self.send, glog: self.glog, ..*old(self) }),
             decreases pending.reset_stream@.len(),
         {
+            let ghost q0 = pending.reset_stream@;
             let Some((id, error_code)) = pending.reset_stream.pop() else {
                 break;
             };
             let ghost s1 = *self;
+            proof {
+                if live {
+                    Self::lemma_live_same_forall(s1);
+                    assert(couple::reset_queued(s1.g@, q0[q0.len() - 1].0));
+                    assert forall|j: int| 0 <= j < pending.reset_stream@.len()
+                        implies couple::reset_queued(s1.g@, (#[trigger] pending.reset_stream@[j]).0) by {
+                        assert(pending.reset_stream@[j] == q0[j]);
+                    }
+                }
+            }
             // [port, T3] `.and_then(|s| s.as_mut())` -> the equivalent `match`, as in `received`
             let Some(stream) = (match self.send.get_mut(&id) {
                 Some(s) => s.as_mut(),
@@ -1783,16 +1832,43 @@ impl StreamsState {
             }
             .encode(buf);
             stats.reset_stream += 1;
+            // [port, Q3, ghost] the spec's `Emit(ResetStream)`, the bytes written as the final size
+            let ghost f = qt::Frame::ResetStream { id: couple::sid(id),
+                final_size: s1.send@[id]->0.pending.spec_offset() as nat };
+            let ghost r = couple::emit_rec(f, s1.g@);
+            proof {
+                if live {
+                    Self::lemma_coupled_parts(s1);
+                    couple::lemma_emit_reset(s1, s1.g@, s1.gc@, id);
+                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, s1.g@);
+                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                }
+            }
+            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof {
+                if live {
+                    erecs = erecs.push(r);
+                    assert(self.send@ == s1.send@);
+                    couple::lemma_rel_views(s1, *self, s1.g@, s1.gc@);
+                    Self::lemma_coupled_intro(*self);
+                }
+            }
         }
 
         // STOP_SENDING
         while buf.len() + frame::StopSending::SIZE_BOUND < max_size
             invariant self.wf(), self.rest_ok(pending, stats, 1), frame::StopSending::SIZE_BOUND == 17,
+                live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
+                self.max_remote == old(self).max_remote,
+                live ==> self.coupled_live() && couple::queued_ok(self.g@, pending),
+                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
             decreases pending.stop_sending@.len(),
         {
+            let ghost q0 = pending.stop_sending@;
             let Some(frame) = pending.stop_sending.pop() else {
                 break;
             };
+            let ghost fid = frame.id;
             // We may need to transmit STOP_SENDING even for streams whose state we have discarded,
             // because we are able to discard local state for stopped streams immediately upon
             // receiving FIN, even if the peer still has arbitrarily large amounts of data to
@@ -1804,6 +1880,27 @@ impl StreamsState {
             frame.encode(buf);
             retransmits.get_or_create().stop_sending.push(frame);
             stats.stop_sending += 1;
+            // [port, Q3, ghost] the spec's `Emit(StopSending)`
+            let ghost s1 = *self;
+            let ghost f = qt::Frame::StopSending { id: couple::sid(fid) };
+            let ghost r = couple::emit_rec(f, s1.g@);
+            proof {
+                if live {
+                    assert(couple::stop_queued(s1.g@, q0[q0.len() - 1].id));
+                    Self::lemma_coupled_parts(s1);
+                    assert(qe::endpoint_step(s1.gc@, s1.g@, s1.g@, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, s1.g@);
+                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                }
+            }
+            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof {
+                if live {
+                    erecs = erecs.push(r);
+                    couple::lemma_rel_code(s1, *self, s1.g@, s1.gc@);
+                    Self::lemma_coupled_intro(*self);
+                }
+            }
         }
 
         // MAX_DATA
@@ -1814,6 +1911,7 @@ impl StreamsState {
             // For transmission inside QUIC frames we need to clamp it to the
             // maximum allowed `VarInt` size.
             let max = VarInt::try_from(self.local_max_data).unwrap_or(VarInt::MAX);
+            let ghost s1 = *self;
 
             trace!(value = max.into_inner(), "MAX_DATA");
             if max > self.sent_max_data {
@@ -1827,11 +1925,41 @@ impl StreamsState {
             buf.write(frame::FrameType::MAX_DATA);
             buf.write(max);
             stats.max_data += 1;
+            // [port, Q3, ghost] the spec's `Emit(MaxData)`
+            let ghost m = vi(max) as nat;
+            let ghost f = qt::Frame::MaxData { max: m };
+            let ghost post = qe::Endpoint { max_data: qe::max_nat(s1.g@.max_data, m), ..s1.g@ };
+            let ghost r = couple::emit_rec(f, post);
+            let ghost s2 = *self;
+            proof {
+                if live {
+                    Self::lemma_coupled_parts(s1);
+                    couple::lemma_rel_counters(s1, s1.g@, s1.gc@);
+                    // [D8, QW] the spec's policy: no credit past the window beyond what was consumed
+                    assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                    couple::lemma_rel_max_data_sent(s1, s2, s1.g@, s1.gc@, m);
+                }
+            }
+            self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
+            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof {
+                if live {
+                    erecs = erecs.push(r);
+                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    Self::lemma_coupled_intro(*self);
+                }
+            }
         }
 
         // MAX_STREAM_DATA
         while buf.len() + 17 < max_size
             invariant self.wf(), self.rest_ok(pending, stats, 3),
+                live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
+                self.max_remote == old(self).max_remote,
+                live ==> self.coupled_live(),
+                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
             decreases pending.max_stream_data@.len(),
         {
             let Some(&id) = pending.max_stream_data.iter().next() else {
@@ -1839,6 +1967,12 @@ impl StreamsState {
             };
             let ghost ids0 = pending.max_stream_data@;
             let ghost s1 = *self;
+            proof {
+                if live {
+                    Self::lemma_live_same_forall(s1);
+                    if s1.recv@.contains_key(id) { Self::lemma_live_rx_forall(s1, id); }
+                }
+            }
             pending.max_stream_data.remove(&id);
             proof { assert(ids0.contains(id)); }
             // [port, T3] `.and_then(|s| s.as_mut()).and_then(|s| s.as_open_recv_mut())` -> the equivalent `match`es
@@ -1865,6 +1999,35 @@ impl StreamsState {
             buf.write(id);
             buf.write_var(max);
             stats.max_stream_data += 1;
+            // [port, Q3, ghost] the spec's `Emit(MaxStreamData)`
+            let ghost x = couple::sid(id);
+            let ghost r0 = qe::rx_of(s1.g@, x);
+            let ghost r1 = qe::Rx { credit: qe::max_nat(r0.credit, max as nat), ..r0 };
+            let ghost post = qe::with_rx(s1.g@, x, r1);
+            let ghost f = qt::Frame::MaxStreamData { id: x, max: max as nat };
+            let ghost r = couple::emit_rec(f, post);
+            let ghost s2 = *self;
+            proof {
+                if live {
+                    Self::lemma_coupled_parts(s1);
+                    couple::lemma_rel_rx_held(s1, s1.g@, s1.gc@, id);
+                    couple::lemma_rel_counters(s1, s1.g@, s1.gc@);
+                    assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                    couple::lemma_rx_totals(s1.g@, x, r1);
+                    couple::lemma_rel_rx_update(s1, s2, id, s1.g@, s1.gc@, r1);
+                }
+            }
+            self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
+            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof {
+                if live {
+                    erecs = erecs.push(r);
+                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    Self::lemma_coupled_intro(*self);
+                }
+            }
         }
 
         // MAX_STREAMS
@@ -1872,12 +2035,17 @@ impl StreamsState {
             invariant
                 self.wf(), self.rest_ok(pending, stats, 5), 0 <= it.index() <= 2,
                 stats.max_streams_uni <= u64::MAX - 2 + it.index(), stats.max_streams_bidi <= u64::MAX - 2 + it.index(),
+                live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
+                self.max_remote == old(self).max_remote,
+                live ==> self.coupled_live(),
+                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
         {
             // [port, T3] `if c { continue; } rest` -> `if !c { rest }` (Verus's `for` loops have no `continue`)
             if !(!pending.max_stream_id[dir as usize] || buf.len() + 9 >= max_size) {
 
             pending.max_stream_id[dir as usize] = false;
             retransmits.get_or_create().max_stream_id[dir as usize] = true;
+            let ghost s1 = *self;
             self.sent_max_remote[dir as usize] = self.max_remote[dir as usize];
             trace!(
                 value = self.max_remote[dir as usize],
@@ -1893,6 +2061,33 @@ impl StreamsState {
                 Dir::Uni => stats.max_streams_uni += 1,
                 Dir::Bi => stats.max_streams_bidi += 1,
             }
+            // [port, Q3, ghost] the spec's `Emit(MaxStreams)`
+            let ghost d = couple::dir_v(dir);
+            let ghost m = s1.max_remote[dir as int] as nat;
+            let ghost f = qt::Frame::MaxStreams { dir: d, max: m };
+            let ghost post = qe::Endpoint { remote_limit: s1.g@.remote_limit.set(d,
+                qe::max_nat(s1.g@.remote_limit.get(d), m)), ..s1.g@ };
+            let ghost r = couple::emit_rec(f, post);
+            let ghost s2 = *self;
+            proof {
+                if live {
+                    Self::lemma_coupled_parts(s1);
+                    // [D21] the count is at most 2^60
+                    assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                    couple::lemma_rel_max_streams_sent(s1, s2, s1.g@, s1.gc@, dir);
+                }
+            }
+            self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
+            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof {
+                if live {
+                    erecs = erecs.push(r);
+                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    Self::lemma_coupled_intro(*self);
+                }
+            }
             }
         }
 
@@ -1902,7 +2097,12 @@ impl StreamsState {
                 self.wf(), self.rest_ok(pending, stats, 6), 0 <= it.index() <= 2,
                 stats.streams_blocked_uni <= u64::MAX - 2 + it.index(),
                 stats.streams_blocked_bidi <= u64::MAX - 2 + it.index(),
+                live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
+                self.max_remote == old(self).max_remote,
+                live ==> self.coupled_live(),
+                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
         {
+            proof { if live { Self::lemma_live_same_forall(*self); } } // [port, Q3] the flags are not in the view
             if self.streams_blocked[dir as usize] {
                 pending.streams_blocked[dir as usize] = true;
                 self.streams_blocked[dir as usize] = false;
@@ -1943,6 +2143,10 @@ impl StreamsState {
         // STREAM_DATA_BLOCKED
         while buf.len() + 17 < max_size
             invariant self.wf(), self.rest_ok(pending, stats, 7),
+                live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
+                self.max_remote == old(self).max_remote,
+                live ==> self.coupled_live(),
+                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
             decreases pending.stream_data_blocked@.len(),
         {
             let Some(&id) = pending.stream_data_blocked.iter().next() else {
@@ -1963,6 +2167,7 @@ impl StreamsState {
             buf.write_var(limit);
             stats.stream_data_blocked += 1;
         }
+        proof { if live { assert(ql::grows_by(old(self).glog@, self.glog@, erecs)); } }
     }
 
     // [port, Q2] the scheduling loop's termination is not proved: it ends when the buffer fills or the (opaque)
@@ -2513,11 +2718,11 @@ impl StreamsState {
     pub(crate) fn set_receive_window(&mut self, receive_window: VarInt) -> (r: bool)
         requires old(self).wf(),
         ensures self.wf(), self.spec_local_max_data() >= old(self).spec_local_max_data(),
-            // [Q3] the spec's `SetWindow`
-            old(self).coupled_live() ==> self.coupled_live()
+            // [Q3] the spec's `SetWindow`, but for finding Q9 (QW)
+            old(self).coupled_live() && !old(self).qw_masked(receive_window) ==> self.coupled_live()
                 && self.logged_app(old(self), qe::Step::SetWindow { window: vi(receive_window) as nat }),
     {
-        let ghost live = old(self).coupled_live();
+        let ghost live = old(self).coupled_live() && !old(self).qw_masked(receive_window);
         let ghost s0 = *self;
         let receive_window = receive_window.into();
         let mut expanded = false;

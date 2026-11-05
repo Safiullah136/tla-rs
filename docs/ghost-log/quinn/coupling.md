@@ -419,3 +419,45 @@ Part 3, the calls that take no step: `Streams::accept`, `SendStream::set_priorit
 
 Quinn modules + Quic spec: 365 verified, 0 errors, no trigger notes.
 
+### 8.7 Q3-5, part 1 (2026-11-05): the control frames; D8, D20, D21, QW
+
+`write_control_frames` logs one `Emit` for each RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA and MAX_STREAMS
+it writes. The blocked frames (STREAMS_BLOCKED, DATA_BLOCKED, STREAM_DATA_BLOCKED) take no step, as §3 says. Its
+clause states that the coupling survives and that the log grew by `Emit` records (`logged_emits`). That the records
+are the frames in `buf` is IOMatch, Q3-7.
+
+Instrumenting failed at exactly the two predicted sites, MAX_DATA and MAX_STREAMS; every other section verified.
+
+- **D20 (the queues): a premise, as predicted.** The clause is conditional on `queues_ok(pending)`: every queued
+  RESET_STREAM's stream is reset in the spec, every queued STOP_SENDING's stream is stopped. The core's own pushes
+  (`SendStream::reset`, `RecvStream::stop`) come after those steps. The host's re-queue of lost frames is the
+  category-2 contract.
+- **D21 (MAX_STREAMS past 2^60): a premise, as predicted.** The emission fails only on the count bound. A
+  diagnostic run assuming `max_remote <= 2^60` verified. The clause carries `stream_counts_ok` (category 3a).
+- **D8 (MAX_DATA): a spec widening, decided by the user.** The emission fails only when a shrink debt is outstanding.
+  A diagnostic run assuming no debt verified. Three cases have a debt:
+  1. a lost MAX_DATA re-sent after a shrink (the predicted D8);
+  2. credit computed under the old window, not yet announced, announced after a shrink;
+  3. QW.
+
+  The predicted widening ("or at most the value already advertised") covers only case 1. The user chose the
+  widening to the largest window configured: `emit(MaxData)` now requires `max <= window_hi + consumed_total`, P3's
+  own bound (`spec.md`).
+  - `rel` gains `receive_window + shrink debt <= window_hi`. With it, the emission verifies in cases 1 and 2.
+  - A shrink keeps the sum; a read pays the debt (`lemma_rel_rx_update` now requires the debt not to grow); the base
+    case has no debt.
+- **QW (case 3): finding Q9, decided by the user.** The new clause of `rel` fails at exactly one place:
+  `set_receive_window`'s growing branch, with a debt outstanding, when the new window plus the debt passes
+  `window_hi`. That is the predicted site. The clause carries `!qw_masked` (category 3b). Q5 witnesses it and fixes
+  it in the port (the growth pays the debt first).
+- **The proof.**
+  - MAX_STREAM_DATA re-reads the receive part (`lemma_rel_rx_held`) and updates its credit.
+  - RESET_STREAM reads the final size from the held send part (`lemma_emit_reset`).
+  - MAX_DATA and MAX_STREAMS update the advertised limits (`lemma_rel_max_data_sent`, `lemma_rel_max_streams_sent`).
+  - The RESET_STREAM loop states that the send map's view is unchanged as its own clause, as `poll` does (§8.6,
+    part 3).
+- **A trusted specification:** `VarInt`'s derived order compares the integers it holds (`PartialOrdSpecImpl`,
+  `support_specs.rs`). Without it, `max > self.sent_max_data` has no meaning for the solver, and the advertised
+  limit after a MAX_DATA (the larger of the two) cannot be stated. `port-audit.md` §4.18.
+
+Quinn modules + Quic spec: 369 verified, 0 errors, no trigger notes.

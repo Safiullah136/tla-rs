@@ -14,6 +14,7 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3) and `evidence
 | Q5 | no panic (connection credit) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q5) and verified | new (witnessed, found by verification, not reported) |
 | Q7 | P1, P2 (RFC 9000 §4.1, §4.6 MUST) | the pin | open upstream (not searched yet) | new, conformance (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
 | Q8 | P2/P3 (credit counted once); availability | the pin | open upstream (not searched yet) | new (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
+| Q9 | P3 (credit within the largest window configured) | the pin | open upstream (not searched yet) | new (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
@@ -198,3 +199,23 @@ The clause now carries `!qr_masked` (gate category 3b: one masked finding).
 **Next (Q5).** A witness on the pin and on 0.11.19. Then a fix in the port, either the redundancy check before the
 credit check or `end` raised to the final size on reset, and its verification.
 
+## Q9: shrinking then growing the receive window over-credits the peer, without bound (pin)
+
+Predicted before instrumentation (QW, `coupling.md` §6) and confirmed in Q3 (§8.7).
+- **Shrinking** the connection receive window by `d` (`set_receive_window`) cannot take back credit, so quinn records
+  `d` as a shrink debt: reads pay the debt before they raise the internal limit `local_max_data`.
+- **Growing** the window by `e` adds all of `e` to `local_max_data` without paying the debt first, and
+  `Connection::set_receive_window` queues a MAX_DATA.
+- **The effect.** Shrink by `d`, then grow by `d`: the window is back where it was, but the credit has grown by `d`
+  with nothing read. Each round adds `d` more. The advertised MAX_DATA passes every window the application ever
+  configured (P3), so the peer may make the receiver buffer unread data past its configured memory bound. quinn's
+  tests cover shrinking and growing apart, not in sequence.
+
+**Evidence.** With the decision on D8 (`coupling.md` §8.7), the coupling keeps `receive_window + shrink debt <=
+window_hi`, the largest window configured. That clause fails at exactly one place: `set_receive_window`'s growing
+branch, when a debt is outstanding and the new window plus the debt passes `window_hi`. The clause now carries
+`!qw_masked` (gate category 3b: one masked finding).
+
+**Next (Q5).** A witness on the pin and on 0.11.19: shrink and grow in a loop, then show the MAX_DATA sent passing
+the window plus the bytes consumed. Then a fix in the port (the growth pays the debt first, as reads do), and its
+verification.

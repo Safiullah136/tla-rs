@@ -521,8 +521,10 @@ pub open spec fn emit(s: Endpoint, f: Frame, s2: Endpoint) -> bool {
             &&& s2 == s
         },
         // The receiver's policy (§4.2): credit up to the window beyond the bytes consumed. MAX_DATA never goes down.
+        // The window is the largest one configured (`window_hi`): shrinking it does not take back credit already
+        // computed (D8, coupling.md §8.7).
         Frame::MaxData { max } => {
-            &&& max <= s.window + consumed_total(s)
+            &&& max <= s.window_hi + consumed_total(s)
             &&& s2 == Endpoint { max_data: max_nat(s.max_data, max), ..s }
         },
         Frame::MaxStreamData { id, max } => {

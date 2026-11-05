@@ -550,3 +550,19 @@ Each will be a registered transformation with its own ledger entry:
   specifications (T7) or forwards with a prophecy for mutable iteration (kad's P-K2 pattern).
 - **closures** passed to `get_or_insert_with`, `map`, `inspect_err`, `and_then`, `is_some_and`: rewritten as
   `match` where Verus rejects them (T3).
+
+### 4.18 Q3 (2026-11-05): what the coupling added to the port
+
+The coupling (`coupling.md`) adds ghost fields, ghost code and contracts, each tagged `[port, Q3]` or
+`[port, Q3, ghost]`. The executable code is unchanged. What is not plain ghost code:
+- **Trusted:** `VarInt`'s derived order compares the integers it holds (`PartialOrdSpecImpl` for `VarInt`,
+  `support_specs.rs`, beside the other `VarInt` specifications).
+- **Annotations:**
+  - closure specifications at the four `get_or_insert_with(|| Send::new(..))` sites state `Send::new`'s full result;
+  - stronger contracts on `Send::finish`, `Send::reset`, `Send::write`, `Recv::stop`, `Recv::reset`, `ingest`,
+    `SendBuffer::write`, and on the `StreamsState` helpers listed in `coupling.md` §8.
+- **Content view:** `SendBuffer::spec_data` (the unacknowledged segments, concatenated) and its lemmas are proved
+  (`seg_bytes`, `lemma_seg_bytes_push`, `lemma_seg_bytes_len`).
+- **rlimit:** per-function `#[verifier::rlimit(N)]` on the coupling's heaviest proofs: `received_max_stream_data`
+  (30), `received` (60), `received_reset` (120), `RecvStream::stop` (30), `SendStream::write_source` (30). The gate
+  otherwise runs at the default.

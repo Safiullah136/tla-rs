@@ -6,6 +6,7 @@ use vstd::prelude::*;
 
 use crate::protocol::Quic::types as qt;
 use crate::protocol::Quic::endpoint as qe;
+use crate::protocol::Quic::ghost_log as ql;
 use crate::protocol::Quic::sums::sum_of;
 use crate::ports::quinn::{Dir, Side, StreamId, VarInt};
 use crate::ports::quinn::support_specs::{varint_bound, vi};
@@ -15,6 +16,7 @@ use crate::ports::quinn::connection::assembler::asm_read;
 use super::recv::{Recv, RecvState};
 use super::send::{Send, SendState};
 use super::state::{peer_of, StreamRecv, StreamsState};
+use super::Retransmits;
 
 verus! {
 
@@ -219,6 +221,9 @@ pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> 
     // the internal limit is at most the window beyond what was consumed, plus the shrink debt (saturating arithmetic
     // only lowers it)
     &&& s.local_max_data <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt
+    // the debt is what shrinking took off a window configured before: the two stay within the largest one (D8; QW, the
+    // finding Q9, breaks this by expanding with a debt outstanding)
+    &&& s.receive_window + s.receive_window_shrink_debt <= g.window_hi
     // the streams that exist
     &&& g.rx_lb.len() == s.next[0] && g.tx_lb.len() == s.next[0] && g.tx_lu.len() == s.next[1]
     &&& g.rx_rb.len() == s.next_remote[0] && g.tx_rb.len() == s.next_remote[0] && g.rx_ru.len() == s.next_remote[1]
@@ -688,6 +693,7 @@ pub(super) proof fn lemma_rel_rx_update(s0: StreamsState, s1: StreamsState, id: 
         s1.data_recvd == qe::recv_total(qe::with_rx(g, sid(id), r)),
         s1.local_max_data <= s1.receive_window + qe::consumed_total(qe::with_rx(g, sid(id), r))
             + s1.receive_window_shrink_debt,
+        s1.receive_window_shrink_debt <= s0.receive_window_shrink_debt,
         free_ok(s1),
     ensures rel(s1, qe::with_rx(g, sid(id), r), c),
 {
@@ -738,6 +744,8 @@ pub(super) proof fn lemma_rel_counters(s: StreamsState, g: qe::Endpoint, c: qe::
         s.data_recvd == qe::recv_total(g), s.data_sent == out_total(g),
         s.local_max_data <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt,
         g.max_data == vi(s.sent_max_data) as nat, g.me == side_v(s.side), free_ok(s), config_ok(s, c),
+        g.window == s.receive_window as nat, g.peer_max_data == s.max_data as nat,
+        s.receive_window + s.receive_window_shrink_debt <= g.window_hi,
         g.rx_lb.len() == s.next[0], g.tx_lb.len() == s.next[0], g.tx_lu.len() == s.next[1],
         g.rx_rb.len() == s.next_remote[0], g.tx_rb.len() == s.next_remote[0], g.rx_ru.len() == s.next_remote[1],
         g.remote_limit == (qt::DirPair { bi: s.sent_max_remote[0] as nat, uni: s.sent_max_remote[1] as nat }),
@@ -1122,6 +1130,7 @@ pub(super) proof fn lemma_rel_window(s0: StreamsState, s1: StreamsState, g: qe::
         s1 == (StreamsState { receive_window: s1.receive_window, local_max_data: s1.local_max_data,
             receive_window_shrink_debt: s1.receive_window_shrink_debt, ..s0 }),
         s1.local_max_data <= s1.receive_window + qe::consumed_total(g) + s1.receive_window_shrink_debt,
+        s1.receive_window + s1.receive_window_shrink_debt <= qe::max_nat(g.window_hi, s1.receive_window as nat),
     ensures rel(s1, window_post(g, s1.receive_window as nat), c),
 {
     reveal(rel);
@@ -1267,5 +1276,78 @@ pub(super) proof fn lemma_reset_step(s: StreamsState, g: qe::Endpoint, c: qe::Co
     }
 }
 
-} // verus!
+// ---- emission (Q3-5)
 
+/// [D20] A queued RESET_STREAM's stream is reset in the spec; a queued STOP_SENDING's stream is stopped (both
+/// monotone: the core queues them after its `Reset`/`Stop` step).
+pub open spec fn reset_queued(g: qe::Endpoint, id: StreamId) -> bool {
+    let x = sid(id);
+    qe::can_send(g.me, x) && qe::opened(g, x) && qe::tx_of(g, x).reset is Some
+}
+
+pub open spec fn stop_queued(g: qe::Endpoint, id: StreamId) -> bool {
+    let x = sid(id);
+    qe::can_recv(g.me, x) && qe::opened(g, x) && qe::rx_of(g, x).stopped
+}
+
+/// [D20, premise on the host] The host's emission queues hold only frames the core queued or wrote.
+pub(in crate::ports::quinn::connection) open spec fn queued_ok(g: qe::Endpoint, pending: &Retransmits) -> bool {
+    &&& forall|j: int| 0 <= j < pending.reset_stream@.len() ==> reset_queued(g, (#[trigger] pending.reset_stream@[j]).0)
+    &&& forall|j: int| 0 <= j < pending.stop_sending@.len() ==> stop_queued(g, (#[trigger] pending.stop_sending@[j]).id)
+}
+
+/// A frame written: the spec's `Emit`.
+pub open spec fn emit_rec(f: qt::Frame, post: qe::Endpoint) -> ql::Rec {
+    ql::Rec { step: qe::Step::Emit, recv: None, sent: Some(f), post }
+}
+
+pub proof fn lemma_log_emit(g0: qe::Endpoint, c: qe::Config, log: Seq<ql::Entry>, g: qe::Endpoint, f: qt::Frame,
+    post: qe::Endpoint)
+    requires coupled_ghost(true, g0, c, log, g), qe::endpoint_step(c, g, post, None, Some(f), qe::Step::Emit),
+    ensures coupled_ghost(true, g0, c, log + ql::rec_entries(emit_rec(f, post)), post),
+{
+    reveal(coupled_ghost);
+    ql::lemma_push(c, g0, log, emit_rec(f, post));
+}
+
+/// RESET_STREAM for a queued stream whose send part the state holds: the spec's `Emit(ResetStream)`, with the bytes
+/// written as the final size.
+pub(super) proof fn lemma_emit_reset(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId)
+    requires rel(s, g, c), s.wf(), g.closed is None, s.send@.get(id) matches Some(Some(_)), reset_queued(g, id),
+    ensures qe::endpoint_step(c, g, g, None,
+        Some(qt::Frame::ResetStream { id: sid(id), final_size: s.send@[id]->0.pending.spec_offset() as nat }),
+        qe::Step::Emit),
+{
+    lemma_rel_tx_held(s, g, c, id);
+}
+
+/// MAX_DATA written: the advertised limit becomes the larger of the two.
+pub(super) proof fn lemma_rel_max_data_sent(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config,
+    m: nat)
+    requires
+        rel(s0, g, c), s1 == (StreamsState { sent_max_data: s1.sent_max_data, ..s0 }),
+        vi(s1.sent_max_data) as nat == qe::max_nat(vi(s0.sent_max_data) as nat, m),
+    ensures rel(s1, qe::Endpoint { max_data: qe::max_nat(g.max_data, m), ..g }, c),
+{
+    reveal(rel);
+}
+
+/// MAX_STREAMS written for `d`: the advertised limit becomes the internal one (never below it).
+pub(super) proof fn lemma_rel_max_streams_sent(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config,
+    d: Dir)
+    requires
+        rel(s0, g, c), s1 == (StreamsState { sent_max_remote: s1.sent_max_remote, ..s0 }),
+        s0.sent_max_remote[d as int] <= s0.max_remote[d as int],
+        s1.sent_max_remote[d as int] == s0.max_remote[d as int],
+        s1.sent_max_remote[1 - d as int] == s0.sent_max_remote[1 - d as int],
+    ensures rel(s1, qe::Endpoint { remote_limit: g.remote_limit.set(dir_v(d),
+        qe::max_nat(g.remote_limit.get(dir_v(d)), s0.max_remote[d as int] as nat)), ..g }, c),
+{
+    reveal(rel);
+    let g1 = qe::Endpoint { remote_limit: g.remote_limit.set(dir_v(d),
+        qe::max_nat(g.remote_limit.get(dir_v(d)), s0.max_remote[d as int] as nat)), ..g };
+    assert(g1.remote_limit == (qt::DirPair { bi: s1.sent_max_remote[0] as nat, uni: s1.sent_max_remote[1] as nat }))
+        by { if d == Dir::Bi {} else {} }
+}
+
+} // verus!

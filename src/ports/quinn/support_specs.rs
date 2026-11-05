@@ -51,6 +51,16 @@ pub assume_specification[ VarInt::size ](v: VarInt) -> (r: usize)
 pub assume_specification[ <u64 as From<VarInt>>::from ](v: VarInt) -> (r: u64)
     ensures r == vi(v);
 
+/// [port, Q3] `VarInt`'s derived order (`#[derive(PartialOrd)]` on its one `u64` field) compares the integers it
+/// holds (trusted, as the other `VarInt` specifications; it gives `<`, `>` and the rest their meaning).
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for VarInt {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &VarInt) -> Option<core::cmp::Ordering> {
+        Some(if vi(*self) < vi(*other) { core::cmp::Ordering::Less } else if vi(*self) == vi(*other) {
+            core::cmp::Ordering::Equal } else { core::cmp::Ordering::Greater })
+    }
+}
+
 // ---- the frames the core reads (frame.rs)
 
 #[verifier::external_type_specification]
