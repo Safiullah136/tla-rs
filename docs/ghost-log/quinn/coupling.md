@@ -405,3 +405,15 @@ Part 2 adds the rest of the calls:
 
 Quinn modules + Quic spec: 365 verified, 0 errors, no trigger notes.
 
+Part 3, the calls that take no step: `Streams::accept`, `SendStream::set_priority`, `StreamsState::poll`,
+`set_max_concurrent` and `set_send_window` state that the coupling survives with the ghost state unchanged.
+- **What they change is outside the view:** the reported count, the priority (on a send part that may be created
+  fresh), events, the `opened` flags and the blocked list, the internal stream limit, the send window.
+- **`queue_max_stream_id`** already states that the state is unchanged.
+- **The loop in `poll`** pops the blocked list in its header. Its invariant therefore names the state at the loop head
+  (`pre`), and it has to restate `live`'s definition, because a Verus loop body keeps only its invariant.
+- **Still open:** `reset_acked`, `received_ack_of` and `retransmit` change sent data and acknowledgements, so they
+  come with emission (Q3-5).
+
+Quinn modules + Quic spec: 365 verified, 0 errors, no trigger notes.
+

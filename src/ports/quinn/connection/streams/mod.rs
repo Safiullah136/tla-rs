@@ -62,9 +62,6 @@ impl<'a> Streams<'a> {
         self.state.wf()
     }
 
-    /// Open a single stream if possible
-    ///
-    /// Returns `None` if the streams in the given direction are currently exhausted.
     /// [port, Q3] The coupling, the log, and the spec endpoint, as the handle sees the state.
     pub closed spec fn coupled_live(&self) -> bool {
         self.state.coupled_live()
@@ -83,6 +80,9 @@ impl<'a> Streams<'a> {
         self.state.g@
     }
 
+    /// Open a single stream if possible
+    ///
+    /// Returns `None` if the streams in the given direction are currently exhausted.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn open(&mut self, dir: Dir) -> (r: Option<StreamId>)
         requires old(self).ok(),
@@ -154,8 +154,12 @@ impl<'a> Streams<'a> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn accept(&mut self, dir: Dir) -> (r: Option<StreamId>)
         requires old(self).ok(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] no step (what the peer opened is already in the spec)
+            old(self).coupled_live() ==> final(self).coupled_live() && final(self).gsame(old(self)),
     {
+        proof { if old(self).coupled_live() { StreamsState::lemma_live_same_forall(*self.state); } }
         if self.state.next_remote[dir as usize] == self.state.next_reported_remote[dir as usize] {
             return None;
         }
@@ -844,10 +848,15 @@ impl<'a> SendStream<'a> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn set_priority(&mut self, priority: i32) -> (r: Result<(), ClosedStream>)
         requires old(self).ok(),
-        ensures final(self).ok(),
+        ensures
+            final(self).ok(),
+            // [Q3] no step (the priority is not in the view)
+            old(self).coupled_live() ==> final(self).coupled_live() && final(self).gsame(old(self)),
     {
+        let ghost live = old(self).coupled_live();
         let max_send_data = self.state.max_send_data(self.id);
         let ghost s1 = *self.state;
+        proof { if live { StreamsState::lemma_live_same_forall(s1); } }
         // [port, Q2] the closure's specification (an annotation)
         let stream = self
             .state
@@ -860,6 +869,13 @@ impl<'a> SendStream<'a> {
                     r.stop_reason is None,
             { Send::new(max_send_data) });
 
+        proof {
+            if live {
+                StreamsState::lemma_coupled_parts(s1);
+                couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                StreamsState::lemma_live_tx_view_forall(s1, self.id);
+            }
+        }
         stream.priority = priority;
         proof { lemma_map_sum_insert(s1.send@, buffered_fn(), self.id, self.state.send@[self.id]); }
         Ok(())

@@ -2345,7 +2345,11 @@ impl StreamsState {
     pub(crate) fn poll(&mut self) -> Option<StreamEvent>
         requires old(self).wf(),
         ensures self.wf(),
+            // [Q3] no step (events, the `opened` flags and the blocked list are not in the view)
+            old(self).coupled_live() ==> self.coupled_live() && self.gsame(old(self)),
     {
+        let ghost live = old(self).coupled_live();
+        proof { if live { Self::lemma_live_same_forall(*old(self)); } }
         // [port, T3] `Dir::iter().find(|&i| mem::replace(&mut self.opened[i as usize], false))` as the equivalent loop
         // (a closure cannot hold a mutable borrow of `self`): `&&` stops at the first flag found set, as `find` does
         let mut found = None;
@@ -2361,11 +2365,28 @@ impl StreamsState {
         }
 
         if self.write_limit() > 0 {
+            // [port, Q3, ghost] the state at the loop head (the `pop` in the header changes only the list)
+            let ghost mut pre = *self;
             while let Some(id) = self.connection_blocked.pop()
-                invariant self.wf(),
+                invariant
+                    self.wf(), live == old(self).coupled_live(),
+                    live ==> pre.coupled_live() && pre.wf() && pre.gsame(old(self)),
+                    // (the send map as its own clause: the `continue` exit is proved only that way)
+                    live ==> self.send@ == pre.send@,
+                    live ==> *self == (StreamsState { connection_blocked: self.connection_blocked, send: self.send, ..pre }),
                 decreases self.connection_blocked@.len(),
             {
                 let ghost s1 = *self;
+                proof {
+                    if live {
+                        Self::lemma_live_same_forall(pre);
+                        if s1.send@.contains_key(id) {
+                            Self::lemma_coupled_parts(pre);
+                            couple::lemma_rel_tx_held(pre, pre.g@, pre.gc@, id);
+                            Self::lemma_live_tx_view_forall(pre, id);
+                        }
+                    }
+                }
                 // [port, T3] `.and_then(|s| s.as_mut())` -> the equivalent `match`, as in `received`
                 let Some(stream) = (match self.send.get_mut(&id) {
                     Some(s) => s.as_mut(),
@@ -2383,8 +2404,12 @@ impl StreamsState {
                     proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
                     return Some(StreamEvent::Writable { id });
                 }
-                proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
+                proof {
+                    lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]);
+                    if live { pre = *self; } // [port, Q3, ghost]
+                }
             }
+            proof { if live { Self::lemma_live_same_forall(pre); } }
         }
 
         self.events.pop_front()
@@ -2460,7 +2485,10 @@ impl StreamsState {
             old(self).wf(),
             vi(count) <= stream_count_bound(), // configuration contract (RFC 9000 §4.6)
         ensures self.wf(),
+            // [Q3] no step (the internal stream limit is not in the view)
+            old(self).coupled_live() ==> self.coupled_live() && self.gsame(old(self)),
     {
+        proof { if old(self).coupled_live() { Self::lemma_live_same_forall(*old(self)); } }
         self.flow_control_adjusted = true;
         self.max_concurrent_remote_count[dir as usize] = count.into();
         self.ensure_remote_streams(dir);
@@ -2473,7 +2501,10 @@ impl StreamsState {
     pub(crate) fn set_send_window(&mut self, send_window: u64)
         requires old(self).wf(),
         ensures self.wf(),
+            // [Q3] no step (the send window is not in the view)
+            old(self).coupled_live() ==> self.coupled_live() && self.gsame(old(self)),
     {
+        proof { if old(self).coupled_live() { Self::lemma_live_same_forall(*old(self)); } }
         self.send_window = send_window;
     }
 
