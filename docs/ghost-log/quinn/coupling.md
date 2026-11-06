@@ -616,3 +616,23 @@ This completes Q3-6, and with it every entry point of the stream core except 0-R
 What remains is Q3-7, IOMatch.
 
 Quinn modules + Quic spec: 398 verified, 0 errors, no trigger notes.
+
+### 8.13 Q3-7, part 1 (2026-11-06): IOMatch for the application's data
+
+Gate green at 4227907f (Q3-6 complete): 9,122 verified, 0 errors (logs in the scratchpad, `q36-4227907f`).
+
+The application calls already matched their steps' ids and arguments (open, finish, reset, stop, the window). The
+data now matches too:
+- **Reads.** `Chunks::next` states that a chunk's bytes are the bytes the spec received at the chunk's offsets
+  (`read_matches`). These are the offsets its `Read` or `ReadAny` step marks delivered.
+- **Writes.** `write(data)` states that the `Write` step's bytes are the first `n` bytes of `data`.
+  `write_chunks(data)` states the same for the chunks, concatenated.
+  - The byte sources (`ByteSlice`, `BytesArray`) were already trusted for `pop_chunk`, as host-side support (Q2).
+    They now also state that a chunk is the source's next bytes (`rest()`), and their constructors state where
+    `rest()` starts.
+  - `Send::write` carries this through its loop: the bytes the buffer took are the source's first `w.bytes`.
+
+Next: emission, through the codec contracts (§7). The bytes `write_control_frames` and `write_stream_frames`
+append to `buf` should be the encodings of the frames their `Emit` records log.
+
+Quinn modules + Quic spec: 398 verified, 0 errors, no trigger notes.

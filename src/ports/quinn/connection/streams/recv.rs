@@ -561,6 +561,12 @@ impl<'a> Chunks<'a> {
         self.streams.glog@ == o.streams.glog@ + ql::rec_entries(couple::app_rec(step, self.streams.g@))
     }
 
+    /// [port, Q3] IOMatch for a read: the chunk's bytes are the bytes the spec received at its offsets.
+    pub closed spec fn read_matches(&self, c: Chunk) -> bool {
+        crate::ports::quinn::connection::assembler::bytes_hold(c.offset as nat, c.bytes@,
+            qe::rx_of(self.streams.g@, couple::sid(self.id)).data)
+    }
+
     /// [port, Q3] The spec's `Free` (the code disposed of the stream's state: read to its end, or reset).
     pub closed spec fn logged_free(&self, o: &Self) -> bool {
         self.streams.glog@ == o.streams.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: couple::sid(o.id) },
@@ -651,7 +657,7 @@ impl<'a> Chunks<'a> {
             // [Q3] a chunk read is the spec's `Read` (ordered) or `ReadAny` (unordered); disposing of the state (read to
             // its end, or reset) is `Free`; otherwise no step
             old(self).coupled_live() ==> final(self).coupled_live() && match r {
-                Ok(Some(c)) => final(self).logged_read(old(self), c),
+                Ok(Some(c)) => final(self).logged_read(old(self), c) && old(self).read_matches(c),
                 _ => final(self).logged_free(old(self)) || final(self).gsame(old(self)),
             },
     {

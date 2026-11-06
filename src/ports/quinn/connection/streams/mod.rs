@@ -535,7 +535,9 @@ impl<'a> SendStream<'a> {
             // [Q3] the spec's `Write` with the bytes taken on success, nothing on an error
             old(self).coupled_live() ==> final(self).coupled_live() && match r {
                 Ok(n) => final(self).logged_app(old(self), qe::Step::Write { id: couple::sid(old(self).spec_id()),
-                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == n,
+                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == n
+                    // IOMatch: the bytes written are the first `n` of `data`
+                    && final(self).wrote(old(self)) == data@.subrange(0, n as int),
                 Err(_) => final(self).gsame(old(self)),
             },
     {
@@ -553,10 +555,12 @@ impl<'a> SendStream<'a> {
         requires old(self).ok(),
         ensures
             final(self).ok(),
-            // [Q3] as `write`
+            // [Q3] as `write`; the bytes written are the chunks' first `w.bytes`, in order
             old(self).coupled_live() ==> final(self).coupled_live() && match r {
                 Ok(w) => final(self).logged_app(old(self), qe::Step::Write { id: couple::sid(old(self).spec_id()),
-                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == w.bytes,
+                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == w.bytes
+                    && final(self).wrote(old(self))
+                        == crate::ports::quinn::connection::send_buffer::seg_bytes(old(data)@).subrange(0, w.bytes as int),
                 Err(_) => final(self).gsame(old(self)),
             },
     {
@@ -572,7 +576,9 @@ impl<'a> SendStream<'a> {
             // [Q3] the spec's `Write` with the bytes taken on success, nothing on an error
             old(self).coupled_live() ==> final(self).coupled_live() && match r {
                 Ok(w) => final(self).logged_app(old(self), qe::Step::Write { id: couple::sid(old(self).spec_id()),
-                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == w.bytes,
+                    bytes: final(self).wrote(old(self)) }) && final(self).wrote(old(self)).len() == w.bytes
+                    // IOMatch: the bytes written are the source's first `w.bytes`
+                    && final(self).wrote(old(self)) == old(source).rest().subrange(0, w.bytes as int),
                 Err(_) => final(self).gsame(old(self)),
             },
     {

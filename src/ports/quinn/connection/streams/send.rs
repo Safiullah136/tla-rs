@@ -104,7 +104,11 @@ impl Send {
                     && old(self).state == SendState::Ready
                     && self.pending.spec_data().len() == old(self).pending.spec_data().len() + w.bytes
                     && self.pending.spec_data().subrange(0, old(self).pending.spec_data().len() as int)
-                        == old(self).pending.spec_data(),
+                        == old(self).pending.spec_data()
+                    // [port, Q3] the bytes taken are the source's first `w.bytes`
+                    && w.bytes <= old(source).rest().len()
+                    && self.pending.spec_data().subrange(old(self).pending.spec_data().len() as int,
+                        self.pending.spec_data().len() as int) == old(source).rest().subrange(0, w.bytes as int),
                 Err(_) => self.pending == old(self).pending,
             },
     {
@@ -127,6 +131,8 @@ impl Send {
         loop
             invariant
                 self.pending.spec_data() == old(self).pending.spec_data() + wb, wb.len() == result.bytes,
+                wb.len() <= old(source).rest().len(), wb == old(source).rest().subrange(0, wb.len() as int),
+                source.rest() == old(source).rest().subrange(wb.len() as int, old(source).rest().len() as int),
                 self.pending.wf(), self.pending.spec_offset() <= self.max_data, self.max_data < varint_bound(),
                 self.max_data == old(self).max_data, self.state == old(self).state,
                 self.stop_reason == old(self).stop_reason, self.connection_blocked == old(self).connection_blocked,
@@ -149,12 +155,18 @@ impl Send {
             }
 
             limit -= chunk.len();
-            proof { wb = wb + chunk@; } // [port, Q3, ghost]
+            proof {
+                let r0 = old(source).rest();
+                assert(wb + chunk@ =~= r0.subrange(0, (wb.len() + chunk@.len()) as int));
+                wb = wb + chunk@;
+            } // [port, Q3, ghost]
             self.pending.write(chunk);
         }
         proof {
             assert(self.pending.spec_data().subrange(0, old(self).pending.spec_data().len() as int)
                 =~= old(self).pending.spec_data());
+            assert(self.pending.spec_data().subrange(old(self).pending.spec_data().len() as int,
+                self.pending.spec_data().len() as int) =~= wb);
         }
 
         Ok(result)
@@ -284,10 +296,14 @@ pub(crate) struct BytesArray<'a> {
 
 pub uninterp spec fn bytes_array_count<'a>(a: &BytesArray<'a>) -> nat;
 
+/// [port, Q3] (host contract, as `pop_chunk`) the bytes the array still holds.
+pub uninterp spec fn bytes_array_rest<'a>(a: &BytesArray<'a>) -> Seq<u8>;
+
 impl<'a> BytesArray<'a> {
     #[verifier::external_body]
     pub(crate) fn from_chunks(chunks: &'a mut [Bytes]) -> (r: Self)
         ensures bytes_array_count(&r) == chunks@.len(), bytes_array_count(&r) <= usize::MAX,
+            bytes_array_rest(&r) == crate::ports::quinn::connection::send_buffer::seg_bytes(old(chunks)@), // [port, Q3]
     {
         Self {
             chunks,
@@ -299,6 +315,10 @@ impl<'a> BytesArray<'a> {
 impl BytesSource for BytesArray<'_> {
     open spec fn count(&self) -> nat {
         bytes_array_count(self)
+    }
+
+    open spec fn rest(&self) -> Seq<u8> {
+        bytes_array_rest(self)
     }
 
     #[verifier::external_body]
@@ -344,10 +364,13 @@ pub(crate) struct ByteSlice<'a> {
 
 pub uninterp spec fn byte_slice_count<'a>(a: &ByteSlice<'a>) -> nat;
 
+/// [port, Q3] (host contract, as `pop_chunk`) the bytes the slice still holds.
+pub uninterp spec fn byte_slice_rest<'a>(a: &ByteSlice<'a>) -> Seq<u8>;
+
 impl<'a> ByteSlice<'a> {
     #[verifier::external_body]
     pub(crate) fn from_slice(data: &'a [u8]) -> (r: Self)
-        ensures byte_slice_count(&r) <= 1,
+        ensures byte_slice_count(&r) <= 1, byte_slice_rest(&r) == data@, // [port, Q3]
     {
         Self { data }
     }
@@ -356,6 +379,10 @@ impl<'a> ByteSlice<'a> {
 impl BytesSource for ByteSlice<'_> {
     open spec fn count(&self) -> nat {
         byte_slice_count(self)
+    }
+
+    open spec fn rest(&self) -> Seq<u8> {
+        byte_slice_rest(self)
     }
 
     #[verifier::external_body]
@@ -395,10 +422,17 @@ pub(super) trait BytesSource {
             // [port, Q2] what the source hands over fits the limit, and it counts down its chunks
             r.0@.len() <= limit,
             r.1 <= old(self).count(),
-            self.count() == old(self).count() - r.1;
+            self.count() == old(self).count() - r.1,
+            // [port, Q3] the chunk is the source's next bytes, in order
+            r.0@.len() <= old(self).rest().len(),
+            r.0@ == old(self).rest().subrange(0, r.0@.len() as int),
+            self.rest() == old(self).rest().subrange(r.0@.len() as int, old(self).rest().len() as int);
 
     /// [port, Q2] the chunks the source still holds
     spec fn count(&self) -> nat;
+
+    /// [port, Q3] the bytes the source still holds, in order
+    spec fn rest(&self) -> Seq<u8>;
 }
 
 /// [port, Q2] the derived `Default` of `Written`: both counts zero
