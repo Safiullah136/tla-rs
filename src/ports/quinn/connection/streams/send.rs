@@ -44,6 +44,7 @@ impl Send {
             r.wf(), r.max_data == vi(max_data), r.state == SendState::Ready, r.pending.spec_offset() == 0,
             r.pending.spec_unsent() == 0, r.pending.spec_buffered() == 0, r.stop_reason is None,
             !r.connection_blocked, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
+            r.pending.spec_data() == Seq::<u8>::empty(), r.pending.spec_base() == 0,
     {
         Box::new(Self {
             max_data: max_data.into(),
@@ -166,7 +167,9 @@ impl Send {
             self.wf(), self.connection_blocked == old(self).connection_blocked, self.max_data == old(self).max_data,
             self.pending.spec_offset() == old(self).pending.spec_offset(), self.stop_reason == old(self).stop_reason,
             old(self).state != SendState::ResetSent ==> self.state == SendState::ResetSent
-                && self.pending.spec_buffered() == 0 && forall|y: u64| !#[trigger] self.pending.spec_lost(y),
+                && self.pending.spec_buffered() == 0 && (forall|y: u64| !#[trigger] self.pending.spec_lost(y))
+                && self.pending.spec_data() == Seq::<u8>::empty()
+                && self.pending.spec_base() == self.pending.spec_offset() as int,
             old(self).state == SendState::ResetSent ==> self.pending == old(self).pending && self.state == old(self).state,
     {
         use SendState::*;
@@ -208,6 +211,10 @@ impl Send {
             self.pending.spec_unsent() == old(self).pending.spec_unsent(),
             self.pending.spec_buffered() <= old(self).pending.spec_buffered(),
             forall|y: u64| #[trigger] self.pending.spec_lost(y) == old(self).pending.spec_lost(y),
+            // [port, Q3] the acknowledged prefix leaves the bytes held
+            self.pending.spec_base() >= old(self).pending.spec_base(),
+            self.pending.spec_data() == old(self).pending.spec_data().subrange(
+                self.pending.spec_base() - old(self).pending.spec_base(), old(self).pending.spec_data().len() as int),
             (self.state == SendState::Ready) == (old(self).state == SendState::Ready),
             (self.state == SendState::ResetSent) == (old(self).state == SendState::ResetSent),
             r ==> self.state != SendState::Ready && self.state != SendState::ResetSent,

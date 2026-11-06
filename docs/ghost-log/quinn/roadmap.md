@@ -203,7 +203,8 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
   - STREAM frames are done (§8.8). Their data clause is Q3b's.
   - Acknowledgements and retransmission are done (§8.8, part 3). Q3-5 is complete.
 - **Next: Q3-6 (Q3b, contents).**
-  - The send side: the unacknowledged segments hold `out[base..]`, and `buf` holds a STREAM frame's data.
+  - The send side: the unacknowledged segments hold `out[base..]`. Done (§8.9). That `buf` holds a STREAM
+    frame's data is Q3-7.
   - The receive side: the assembler's buffers against `data` and `delivered`, and the reads (`Chunks`: `Read`,
     `ReadAny`, `Free`).
   - Then Q3-7, IOMatch.

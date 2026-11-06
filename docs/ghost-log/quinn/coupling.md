@@ -499,3 +499,24 @@ the coupling, as §4 says.
 This completes Q3-5: every entry point that writes frames or takes acknowledgements is coupled.
 
 Quinn modules + Quic spec: 370 verified, 0 errors, no trigger notes.
+
+### 8.9 Q3-6, part 1 (2026-11-06): the send side's content
+
+The view of a send part (`send_ok`) now ties its content, not only its length. The bytes the buffer holds
+(`SendBuffer::spec_data`, the unacknowledged segments concatenated) are the spec's `out` from the first
+unacknowledged offset on: `out[base..] == spec_data`. Every entry point keeps the clause:
+- a write appends the bytes taken (§8.6);
+- an acknowledgement trims the front. `SendBuffer::ack` proves it through both of its loops: whole segments popped
+  (`lemma_seg_bytes_drop_first`) and the first one advanced (`lemma_seg_bytes_front`);
+- a reset discards everything and moves the base to the end;
+- emission and retransmission leave the segments as they are;
+- a new part holds nothing at base 0 (`fresh_part`, `lemma_slot_part`).
+
+`SendBuffer::get`, trusted (QT4), now also states that the slice it returns holds the buffer's bytes at those
+offsets. With this clause, the bytes `write_stream_frames` copies into `buf` are the spec's `out` at the frame's
+offsets, which is the frame's data in its `Emit` record. Stating that about `buf` is IOMatch (Q3-7).
+
+One pitfall cost two runs: `forall|y| P(y) && Q && R` quantifies `Q` and `R` too. They hold, but they are out of
+reach without an instantiation. Every such conjunct is now parenthesized.
+
+Quinn modules + Quic spec: 374 verified, 0 errors, no trigger notes.

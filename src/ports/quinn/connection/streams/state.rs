@@ -1677,6 +1677,7 @@ impl StreamsState {
             ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0,
                 r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
                 r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
+                    r.pending.spec_data() == Seq::<u8>::empty(), r.pending.spec_base() == 0,
         { Send::new(max_send_data) });
 
         if stream.try_stop(error_code) {
@@ -2362,7 +2363,10 @@ impl StreamsState {
         }
         let id = frame.id;
         let buffered = stream.pending.buffered();
+        let ghost b0 = *stream;
         let finished = stream.ack(frame);
+        // [port, Q3] the acknowledged part keeps its view
+        proof { if live { couple::lemma_ack_send_ok(*b0, **stream, qe::tx_of(s0.g@, couple::sid(id))); } }
         proof { lemma_map_sum_remove(s0.send@, buffered_fn(), id); }
         self.buffered_data -= buffered - stream.pending.buffered();
         if !finished {
@@ -2587,6 +2591,7 @@ impl StreamsState {
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
                     r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
+                    r.pending.spec_data() == Seq::<u8>::empty(), r.pending.spec_base() == 0,
             { Send::new(max_send_data) });
             if ss.increase_max_data(offset) {
                 if write_limit > 0 {

@@ -131,6 +131,8 @@ pub(super) open spec fn send_ok(s: Send, t: qe::Tx) -> bool {
     // what is queued for retransmission was sent (the host's contract on `retransmit`), so a retransmission does not
     // move the largest offset sent
     &&& forall|y: u64| #[trigger] s.pending.spec_lost(y) ==> y < s.pending.spec_unsent()
+    // the bytes held (unacknowledged) are the stream's bytes from the first unacknowledged offset on (Q3b)
+    &&& t.out.subrange(s.pending.spec_base(), t.out.len() as int) == s.pending.spec_data()
 }
 
 /// A send slot (`send` map entry, `None` once freed: everything acknowledged, or the reset) against its spec part; `c`
@@ -514,16 +516,60 @@ pub(super) open spec fn raised(old: Option<Box<Send>>, ss: Send, init: u64, offs
     &&& match old {
         Some(b) => ss.pending.spec_offset() == b.pending.spec_offset() && ss.pending.spec_unsent() == b.pending.spec_unsent()
             && ss.state == b.state && ss.stop_reason == b.stop_reason
-            && forall|y: u64| #[trigger] ss.pending.spec_lost(y) == b.pending.spec_lost(y),
+            && (forall|y: u64| #[trigger] ss.pending.spec_lost(y) == b.pending.spec_lost(y))
+            && ss.pending.spec_base() == b.pending.spec_base() && ss.pending.spec_data() == b.pending.spec_data(),
         None => ss.pending.spec_offset() == 0 && ss.pending.spec_unsent() == 0 && ss.state == SendState::Ready
-            && ss.stop_reason is None && forall|y: u64| !#[trigger] ss.pending.spec_lost(y),
+            && ss.stop_reason is None && (forall|y: u64| !#[trigger] ss.pending.spec_lost(y))
+            && ss.pending.spec_base() == 0 && ss.pending.spec_data() == Seq::<u8>::empty(),
     }
+}
+
+/// A send part just created: nothing written, sent, queued or held; the peer's initial credit.
+pub(super) open spec fn fresh_part(b: Send, c: u64) -> bool {
+    &&& b.pending.spec_offset() == 0 && b.pending.spec_unsent() == 0 && b.state == SendState::Ready
+    &&& b.stop_reason is None && b.max_data == c
+    &&& forall|y: u64| !#[trigger] b.pending.spec_lost(y)
+    &&& b.pending.spec_base() == 0 && b.pending.spec_data() == Seq::<u8>::empty()
+}
+
+/// The part `get_or_insert_with` hands back for `id` (the one held, or a fresh one for an empty slot) reads as the
+/// spec's part.
+pub(super) proof fn lemma_slot_part(s: StreamsState, g: qe::Endpoint, c: qe::Config, id: StreamId, b: Send)
+    requires
+        rel(s, g, c), s.wf(), s.send@.contains_key(id),
+        s.send@[id] matches Some(x) ==> *x == b,
+        s.send@[id] is None ==> fresh_part(b, init_credit(s, id)),
+    ensures send_ok(b, qe::tx_of(g, sid(id))),
+{
+    lemma_rel_tx_held(s, g, c, id);
+    assert(Seq::<u8>::empty().subrange(0, 0) =~= Seq::<u8>::empty());
+}
+
+/// An acknowledgement (`Send::ack`, `b0` to `b1`) keeps the part's view.
+pub(super) proof fn lemma_ack_send_ok(b0: Send, b1: Send, t: qe::Tx)
+    requires
+        send_ok(b0, t), b0.wf(), b1.wf(),
+        b1.max_data == b0.max_data, b1.stop_reason == b0.stop_reason,
+        b1.pending.spec_offset() == b0.pending.spec_offset(), b1.pending.spec_unsent() == b0.pending.spec_unsent(),
+        forall|y: u64| #[trigger] b1.pending.spec_lost(y) == b0.pending.spec_lost(y),
+        b1.pending.spec_base() >= b0.pending.spec_base(),
+        b1.pending.spec_data() == b0.pending.spec_data().subrange(b1.pending.spec_base() - b0.pending.spec_base(),
+            b0.pending.spec_data().len() as int),
+        (b1.state == SendState::Ready) == (b0.state == SendState::Ready),
+        (b1.state == SendState::ResetSent) == (b0.state == SendState::ResetSent),
+    ensures send_ok(b1, t),
+{
+    b0.pending.lemma_wf_bounds();
+    b1.pending.lemma_wf_bounds();
+    assert(t.out.subrange(b1.pending.spec_base(), t.out.len() as int) =~= b0.pending.spec_data().subrange(
+        b1.pending.spec_base() - b0.pending.spec_base(), b0.pending.spec_data().len() as int));
 }
 
 pub(super) proof fn lemma_raised(old: Option<Box<Send>>, ss: Send, t: qe::Tx, init: u64, offset: u64)
     requires tx_view_ok(Some(old), t, init), raised(old, ss, init, offset),
     ensures send_ok(ss, qe::Tx { peer_credit: qe::max_nat(t.peer_credit, offset as nat), ..t }),
 {
+    assert(Seq::<u8>::empty().subrange(0, 0) =~= Seq::<u8>::empty());
 }
 
 /// What the spec does with a MAX_STREAM_DATA (`send_id_error`, then `open_remote` and the credit), in the code's
@@ -629,9 +675,11 @@ pub(super) open spec fn stop_marked(old: Option<Box<Send>>, ss: Send, init: u64)
     &&& match old {
         Some(b) => ss.pending.spec_offset() == b.pending.spec_offset() && ss.pending.spec_unsent() == b.pending.spec_unsent()
             && ss.state == b.state && ss.max_data == b.max_data
-            && forall|y: u64| #[trigger] ss.pending.spec_lost(y) == b.pending.spec_lost(y),
+            && (forall|y: u64| #[trigger] ss.pending.spec_lost(y) == b.pending.spec_lost(y))
+            && ss.pending.spec_base() == b.pending.spec_base() && ss.pending.spec_data() == b.pending.spec_data(),
         None => ss.pending.spec_offset() == 0 && ss.pending.spec_unsent() == 0 && ss.state == SendState::Ready
-            && ss.max_data == init && forall|y: u64| !#[trigger] ss.pending.spec_lost(y),
+            && ss.max_data == init && (forall|y: u64| !#[trigger] ss.pending.spec_lost(y))
+            && ss.pending.spec_base() == 0 && ss.pending.spec_data() == Seq::<u8>::empty(),
     }
 }
 
@@ -639,6 +687,7 @@ pub(super) proof fn lemma_stop_marked(old: Option<Box<Send>>, ss: Send, t: qe::T
     requires tx_view_ok(Some(old), t, init), stop_marked(old, ss, init),
     ensures send_ok(ss, qe::Tx { stop_rcvd: true, ..t }),
 {
+    assert(Seq::<u8>::empty().subrange(0, 0) =~= Seq::<u8>::empty());
 }
 
 /// One receive slot's view, out of `rel`.

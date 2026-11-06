@@ -562,7 +562,9 @@ The coupling (`coupling.md`) adds ghost fields, ghost code and contracts, each t
   - stronger contracts on `Send::finish`, `Send::reset`, `Send::write`, `Recv::stop`, `Recv::reset`, `ingest`,
     `SendBuffer::write`, and on the `StreamsState` helpers listed in `coupling.md` §8.
 - **Content view:** `SendBuffer::spec_data` (the unacknowledged segments, concatenated) and its lemmas are proved
-  (`seg_bytes`, `lemma_seg_bytes_push`, `lemma_seg_bytes_len`).
+  (`seg_bytes`, `lemma_seg_bytes_push`, `lemma_seg_bytes_len`, `lemma_seg_bytes_drop_first`,
+  `lemma_seg_bytes_front`). Two QT4 bodies gained trusted content clauses that match their code: `get` returns the
+  bytes held at the requested offsets, and `new` and `discard` hold none (`discard` keeps the end as the base).
 - **rlimit:** per-function `#[verifier::rlimit(N)]` on the coupling's heaviest proofs: `received_max_stream_data`
   (30), `received` (60), `received_reset` (120), `RecvStream::stop` (30), `SendStream::write_source` (30),
   `write_stream_frames` (30). The gate otherwise runs at the default.

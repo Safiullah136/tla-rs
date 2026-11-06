@@ -71,6 +71,27 @@ proof fn lemma_seg_bytes_len(q: Seq<Bytes>)
     if q.len() > 0 { lemma_seg_bytes_len(q.drop_first()); }
 }
 
+/// Dropping the first segment drops its bytes.
+proof fn lemma_seg_bytes_drop_first(q: Seq<Bytes>)
+    requires q.len() > 0,
+    ensures seg_bytes(q.drop_first()) == seg_bytes(q).subrange(q[0]@.len() as int, seg_bytes(q).len() as int),
+{
+    assert(seg_bytes(q) == q[0]@ + seg_bytes(q.drop_first()));
+    assert(seg_bytes(q.drop_first()) =~= seg_bytes(q).subrange(q[0]@.len() as int, seg_bytes(q).len() as int));
+}
+
+/// Trimming `n` bytes off the first segment trims them off the whole.
+proof fn lemma_seg_bytes_front(q: Seq<Bytes>, p: Seq<Bytes>, n: int)
+    requires
+        q.len() > 0, p.len() == q.len(), p.drop_first() == q.drop_first(), 0 <= n <= q[0]@.len(),
+        p[0]@ == q[0]@.subrange(n, q[0]@.len() as int),
+    ensures seg_bytes(p) == seg_bytes(q).subrange(n, seg_bytes(q).len() as int),
+{
+    assert(seg_bytes(q) == q[0]@ + seg_bytes(q.drop_first()));
+    assert(seg_bytes(p) == p[0]@ + seg_bytes(p.drop_first()));
+    assert(seg_bytes(p) =~= seg_bytes(q).subrange(n, seg_bytes(q).len() as int));
+}
+
 /// A segment count is at most the total length when no segment is empty.
 proof fn lemma_count_le_sum(q: Seq<Bytes>)
     requires forall|i: int| 0 <= i < q.len() ==> (#[trigger] q[i])@.len() > 0,
@@ -130,7 +151,9 @@ impl SendBuffer {
     pub(super) proof fn lemma_wf_bounds(&self)
         requires self.wf(),
         ensures self.spec_unsent() <= self.spec_offset(), self.spec_offset() < crate::ports::quinn::support_specs::varint_bound(),
+            0 <= self.spec_base() <= self.spec_unsent(), self.spec_data().len() == self.spec_offset() - self.spec_base(),
     {
+        self.lemma_data_len();
     }
 
     pub(super) closed spec fn spec_offset(&self) -> u64 { self.offset }
@@ -157,7 +180,7 @@ impl SendBuffer {
     #[verifier::external_body]
     pub(super) fn new() -> (r: Self)
         ensures r.wf(), r.spec_offset() == 0, r.spec_unsent() == 0, r.spec_unacked() == 0, r.spec_buffered() == 0,
-            forall|y: u64| !#[trigger] r.spec_lost(y),
+            forall|y: u64| !#[trigger] r.spec_lost(y), r.spec_data() == Seq::<u8>::empty(), r.spec_base() == 0,
     {
         Self::default()
     }
@@ -205,7 +228,11 @@ impl SendBuffer {
             self.spec_buffered() <= old(self).spec_buffered(),
             self.spec_unacked() <= old(self).spec_unacked(),
             forall|y: u64| #[trigger] self.spec_lost(y) == old(self).spec_lost(y),
+            // [port, Q3] the acknowledged prefix leaves the bytes held
+            self.spec_data() == old(self).spec_data().subrange(self.spec_base() - old(self).spec_base(),
+                old(self).spec_data().len() as int),
     {
+        proof { self.lemma_data_len(); }
         // Clamp the range to data which is still tracked
         let base_offset = self.offset - self.unacked_len as u64;
         range.start = base_offset.max(range.start);
@@ -232,6 +259,10 @@ impl SendBuffer {
                 self.retransmits == old(self).retransmits,
                 self.offset - self.unacked_len >= old(self).offset - old(self).unacked_len,
                 self.unacked_len + self.front_trimmed <= old(self).unacked_len + old(self).front_trimmed,
+                // [port, Q3] the bytes held
+                old(self).spec_data().len() == old(self).unacked_len,
+                self.spec_data() == old(self).spec_data().subrange(self.spec_base() - old(self).spec_base(),
+                    old(self).spec_data().len() as int),
             decreases self.acks@.dom().len(),
         {
             let ghost a0 = self.acks@;
@@ -263,6 +294,13 @@ impl SendBuffer {
                     forall|i: int| 0 <= i < self.unacked_segments@.len() ==> (#[trigger] self.unacked_segments@[i])@.len() > 0,
                     self.unacked_len + to_advance + self.front_trimmed <= self.offset,
                     self.offset < varint_bound(),
+                    // [port, Q3] the bytes held: what the outer step started with, less what was trimmed
+                    self.offset == old(self).offset,
+                    old(self).spec_data().len() == old(self).unacked_len,
+                    old(self).offset - old(self).unacked_len <= self.offset - self.unacked_len - to_advance,
+                    seg_bytes(self.unacked_segments@) == old(self).spec_data().subrange(
+                        (self.offset - self.unacked_len - to_advance) - (old(self).offset - old(self).unacked_len),
+                        old(self).spec_data().len() as int),
                 decreases to_advance,
             {
                 let ghost q = self.unacked_segments@;
@@ -277,6 +315,7 @@ impl SendBuffer {
                     self.front_trimmed = 0;
                     proof {
                         assert(self.unacked_segments@ =~= q.drop_first());
+                        lemma_seg_bytes_drop_first(q);
                         assert forall|i: int| 0 <= i < self.unacked_segments@.len() implies (#[trigger] self.unacked_segments@[i])@.len() > 0 by {
                             assert(self.unacked_segments@[i] == q[i + 1]);
                         }
@@ -288,6 +327,7 @@ impl SendBuffer {
                     }
                 } else {
                     let ghost f0 = *front;
+                    let ghost to_advance_0 = to_advance;
                     front.advance(to_advance);
                     self.front_trimmed += to_advance;
                     to_advance = 0;
@@ -296,6 +336,7 @@ impl SendBuffer {
                         assert forall|i: int| 0 <= i < self.unacked_segments@.len() implies (#[trigger] self.unacked_segments@[i])@.len() > 0 by {
                             if i > 0 { assert(self.unacked_segments@[i] == q[i]); }
                         }
+                        lemma_seg_bytes_front(q, self.unacked_segments@, (to_advance_0 as int));
                     }
                 }
             }
@@ -339,7 +380,7 @@ impl SendBuffer {
             self.spec_base() <= r.0.start && r.0.start <= r.0.end && r.0.end <= self.spec_offset(),
             // [port, Q3] the retransmission queue only shrinks; when it lies below `unsent` (the host's contract on
             // `retransmit`), `unsent` becomes the larger of itself and the range's end
-            forall|y: u64| #[trigger] self.spec_lost(y) ==> old(self).spec_lost(y),
+            forall|y: u64| #[trigger] self.spec_lost(y) ==> old(self).spec_lost(y), self.spec_data() == old(self).spec_data(),
             (forall|y: u64| #[trigger] old(self).spec_lost(y) ==> y < old(self).spec_unsent()) ==> self.spec_unsent()
                 == (if r.0.end > old(self).spec_unsent() { r.0.end } else { old(self).spec_unsent() }),
     {
@@ -430,6 +471,8 @@ impl SendBuffer {
             self.wf(),
             self.spec_base() <= offsets.start, offsets.start < offsets.end, offsets.end <= self.spec_offset(),
         ensures 0 < r@.len() <= offsets.end - offsets.start,
+            // [port, Q3] the bytes held at those offsets
+            r@ == self.spec_data().subrange(offsets.start - self.spec_base(), offsets.start - self.spec_base() + r@.len()),
     {
         let base_offset = self.offset - self.unacked_len as u64;
 
@@ -458,7 +501,8 @@ impl SendBuffer {
             self.wf(),
             self.spec_offset() == old(self).spec_offset(), self.spec_unsent() == old(self).spec_offset(),
             self.spec_unacked() == 0, self.spec_buffered() == 0,
-            forall|y: u64| !#[trigger] self.spec_lost(y),
+            forall|y: u64| !#[trigger] self.spec_lost(y), self.spec_data() == Seq::<u8>::empty(),
+            self.spec_base() == self.spec_offset() as int,
     {
         *self = Self {
             offset: self.offset,
@@ -482,6 +526,7 @@ impl SendBuffer {
             self.spec_base() == old(self).spec_base(), self.spec_buffered() == old(self).spec_buffered(),
             // [port, Q3] the queue gains the range
             forall|y: u64| #[trigger] self.spec_lost(y) ==> old(self).spec_lost(y) || (range.start <= y && y < range.end),
+            self.spec_data() == old(self).spec_data(),
     {
         debug_assert!(range.end <= self.unsent, "unsent data can't be lost");
         let ghost r0 = self.retransmits@;

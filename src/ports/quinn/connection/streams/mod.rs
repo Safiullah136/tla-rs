@@ -586,6 +586,7 @@ impl<'a> SendStream<'a> {
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
                     r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
+                    r.pending.spec_data() == Seq::<u8>::empty(), r.pending.spec_base() == 0,
             { Send::new(max_send_data) });
 
         let ghost b0 = *stream;
@@ -597,6 +598,7 @@ impl<'a> SendStream<'a> {
                 // below change only fields outside the view
                 StreamsState::lemma_coupled_parts(s1);
                 couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                couple::lemma_slot_part(s1, s1.g@, s1.gc@, self.id, *b0);
                 StreamsState::lemma_live_tx_view_forall(s1, self.id);
             }
         }
@@ -658,6 +660,10 @@ impl<'a> SendStream<'a> {
         let ghost s2 = *self.state;
         proof {
             if live {
+                // the bytes held grew by the bytes written
+                b0.pending.lemma_wf_bounds();
+                assert(d1 =~= d0 + bytes);
+                assert(tw.out.subrange(b0.pending.spec_base(), tw.out.len() as int) =~= d0 + bytes);
                 couple::lemma_rel_tx_update(s1, s2, self.id, s1.g@, s1.gc@, tw);
                 assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, None, qe::Step::Write { id: x, bytes }));
                 couple::lemma_log_app(s1.g0@, s1.gc@, s1.glog@, s1.g@, qe::Step::Write { id: x, bytes }, post);
@@ -716,6 +722,7 @@ impl<'a> SendStream<'a> {
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
                     r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
+                    r.pending.spec_data() == Seq::<u8>::empty(), r.pending.spec_base() == 0,
             { Send::new(max_send_data) });
 
         let was_pending = stream.is_pending();
@@ -728,6 +735,7 @@ impl<'a> SendStream<'a> {
                 // the slot now holds `b0` (a new part, or the old one), which reads as the spec's part
                 StreamsState::lemma_coupled_parts(s1);
                 couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                couple::lemma_slot_part(s1, s1.g@, s1.gc@, self.id, *b0);
                 StreamsState::lemma_live_tx_forall(s1, self.id, Some(b0));
             }
         }
@@ -790,6 +798,7 @@ impl<'a> SendStream<'a> {
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
                     r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
+                    r.pending.spec_data() == Seq::<u8>::empty(), r.pending.spec_base() == 0,
             { Send::new(max_send_data) });
 
         let ghost b0 = *stream;
@@ -799,6 +808,7 @@ impl<'a> SendStream<'a> {
             if live {
                 StreamsState::lemma_coupled_parts(s1);
                 couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                couple::lemma_slot_part(s1, s1.g@, s1.gc@, self.id, *b0);
                 StreamsState::lemma_live_tx_forall(s1, self.id, Some(b0));
             }
         }
@@ -823,6 +833,7 @@ impl<'a> SendStream<'a> {
         proof {
             if live {
                 couple::lemma_reset_step(s1, s1.g@, s1.gc@, self.id, *b0);
+                assert(t.out.subrange(fs as int, fs as int) =~= Seq::<u8>::empty());
                 couple::lemma_rel_tx_update(s1, s2, self.id, s1.g@, s1.gc@, tr);
                 couple::lemma_log_app(s1.g0@, s1.gc@, s1.glog@, s1.g@, qe::Step::Reset { id: x, final_size: fs }, post);
             }
@@ -867,12 +878,15 @@ impl<'a> SendStream<'a> {
                 ensures r.wf(), r.state == SendState::Ready, r.pending.spec_buffered() == 0, !r.connection_blocked,
                     r.max_data == vi(max_send_data), r.pending.spec_offset() == 0, r.pending.spec_unsent() == 0,
                     r.stop_reason is None, forall|y: u64| !#[trigger] r.pending.spec_lost(y),
+                    r.pending.spec_data() == Seq::<u8>::empty(), r.pending.spec_base() == 0,
             { Send::new(max_send_data) });
 
+        let ghost b0 = *stream;
         proof {
             if live {
                 StreamsState::lemma_coupled_parts(s1);
                 couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, self.id);
+                couple::lemma_slot_part(s1, s1.g@, s1.gc@, self.id, *b0);
                 StreamsState::lemma_live_tx_view_forall(s1, self.id);
             }
         }
