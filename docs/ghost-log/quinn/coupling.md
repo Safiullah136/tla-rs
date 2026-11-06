@@ -677,3 +677,19 @@ Premises: D1 and D10 (finding Q7), D5 masked, D14, D19, D20, D21, QR (finding Q8
 Spec widenings: D18 (`Close`) and D8 (`window_hi`).
 
 Quinn modules + Quic spec: 403 verified, 0 errors, no trigger notes.
+
+### 8.15 Q4b (2026-11-06): premise D14 discharged for a peer that follows the spec
+
+D14 (`peer_bytes_ok`, §8.11) is a premise about the peer: a STREAM frame never changes the bytes at an offset already
+received (RFC 9000 §2.2, a MUST NOT). The two-endpoint model of P6 (`spec.md` §4) proves this premise for every STREAM
+frame that a peer following the spec emits (`theorem_d14`, `delivery.rs`). The theorem's conclusion is the premise's
+body: `bytes_agree` moved from the port's `assembler.rs` to the spec's `bytes.rs`, and the port re-exports it.
+
+The proof is P6's frame and receiver invariants plus one more, `ids_ok`. A frame names a stream its sender has, so a
+peer never names one of our streams that we have not opened. A frame for a stream we have stored bytes for therefore
+agrees with them. A frame for a peer stream that the frame itself opens meets an empty part.
+
+D14 stays a premise of `received`, in category 2 (the peer's contract). A peer that violates it breaks RFC 9000. A peer
+that follows the spec cannot violate it.
+
+Quinn modules + Quic spec: 447 verified, 0 errors, no trigger notes.

@@ -6,6 +6,10 @@
 //! (`dir_ok`). A read takes its bytes from what was stored (its guard says they are there), so they are the peer's.
 //! Both invariants survive the sender's later steps because the application only appends (`kept`, `safety.rs`). "Once"
 //! is the read's guard (the offsets were not delivered) and `kept` again (nothing delivered is taken back).
+//!
+//! [Q4b] The same invariants discharge the port's premise D14 for a peer that follows the spec (`theorem_d14`): a STREAM
+//! frame such a peer emits agrees with what the receiver stored. That needs one more invariant (`ids_ok`): a frame
+//! names a stream its sender has, so a peer never names a stream of ours we have not opened.
 use vstd::prelude::*;
 use super::types::*;
 use super::bytes::*;
@@ -15,16 +19,25 @@ use super::dist::*;
 
 verus! {
 
-/// A STREAM frame's data is its sender's stream at the frame's offsets.
+/// A frame names a stream its sender has, and a STREAM frame's data is its sender's stream at the frame's offsets.
 pub open spec fn pkt_ok(x: Endpoint, f: Frame) -> bool {
-    match f {
+    &&& match frame_sid(f) {
+        Some(id) => opened(x, id),
+        None => true,
+    }
+    &&& match f {
         Frame::Stream { id, off, data, fin } => {
-            &&& can_send(x.me, id) && opened(x, id)
+            &&& can_send(x.me, id)
             &&& off + data.len() <= tx_of(x, id).out.len()
             &&& data == tx_of(x, id).out.subrange(off as int, (off + data.len()) as int)
         },
         _ => true,
     }
+}
+
+/// [Q4b] Every stream of `y`'s own that `x` knows of, `y` opened.
+pub open spec fn ids_ok(x: Endpoint, y: Endpoint) -> bool {
+    forall|id: Sid| id.initiator == y.me && #[trigger] opened(x, id) ==> opened(y, id)
 }
 
 /// The bytes `m` stored for stream `id` are what `x` wrote there.
@@ -42,6 +55,7 @@ pub open spec fn dinv(ds: DState) -> bool {
     &&& ds.client.me == Side::Client && ds.server.me == Side::Server
     &&& inv(ds.client) && inv(ds.server)
     &&& dir_ok(ds.client, ds.server) && dir_ok(ds.server, ds.client)
+    &&& ids_ok(ds.client, ds.server) && ids_ok(ds.server, ds.client)
     &&& forall|pk: Packet| #[trigger] ds.net.contains(pk) ==> pkt_ok(ep(ds, pk.src), pk.frame)
 }
 
@@ -89,6 +103,16 @@ proof fn lemma_pkt_kept(x: Endpoint, x2: Endpoint, f: Frame)
     requires kept(x, x2), pkt_ok(x, f),
     ensures pkt_ok(x2, f),
 {
+    match frame_sid(f) {
+        Some(id) => {
+            if can_send(x.me, id) {
+                assert(tx_kept_at(x, x2, id));
+            } else {
+                assert(rx_kept_at(x, x2, id));
+            }
+        },
+        None => {},
+    }
     match f {
         Frame::Stream { id, off, data, fin } => {
             assert(tx_kept_at(x, x2, id));
@@ -124,6 +148,10 @@ proof fn lemma_emit_pkt(y: Endpoint, f: Frame, y2: Endpoint)
             let t = tx_of(y, id);
             let t2 = Tx { sent_hw: max_nat(t.sent_hw, frame_end(off, data)), ..t };
             lemma_tx_of_with_tx(y, id, t2, id);
+        },
+        Frame::MaxStreamData { id, max } => {
+            let r = rx_of(y, id);
+            lemma_rx_of_with_rx(y, id, Rx { credit: max_nat(r.credit, max), ..r }, id);
         },
         _ => {},
     }
@@ -341,6 +369,113 @@ proof fn lemma_step_dir(c: Config, x: Endpoint, y: Endpoint, y2: Endpoint, recv:
     }
 }
 
+// ---- [Q4b] which peer streams a step opens
+
+/// The peer streams of directionality `d` a received frame opens: up to and including its own, if it is the peer's.
+pub open spec fn opens_up_to(me: Side, recv: Option<Frame>, d: Dir) -> nat {
+    match recv {
+        Some(f) => match frame_sid(f) {
+            Some(id) => if id.initiator != me && id.dir == d { id.index + 1 } else { 0 },
+            None => 0,
+        },
+        None => 0,
+    }
+}
+
+proof fn lemma_remote_with_rx(s: Endpoint, id: Sid, r: Rx)
+    requires inv(s), can_recv(s.me, id), opened(s, id),
+    ensures
+        remote_opened(with_rx(s, id, r), Dir::Bi) == remote_opened(s, Dir::Bi),
+        remote_opened(with_rx(s, id, r), Dir::Uni) == remote_opened(s, Dir::Uni),
+{
+    lemma_kind_rx(s.me, id);
+    lemma_opened_index(s, id);
+}
+
+/// A received frame the checks accepted opens the peer's streams only up to its own.
+proof fn lemma_remote_apply(c: Config, s: Endpoint, f: Frame)
+    requires inv(s), frame_error(c, s, f).is_none(),
+    ensures
+        remote_opened(frame_apply(c, s, f), Dir::Bi) <= max_nat(remote_opened(s, Dir::Bi), opens_up_to(s.me, Some(f), Dir::Bi)),
+        remote_opened(frame_apply(c, s, f), Dir::Uni) <= max_nat(remote_opened(s, Dir::Uni), opens_up_to(s.me, Some(f), Dir::Uni)),
+{
+    match f {
+        Frame::Stream { id, off, data, fin } => {
+            lemma_open_remote(c, s, id);
+            let s1 = open_remote(c, s, id);
+            let r = rx_of(s1, id);
+            let end = frame_end(off, data);
+            let r1 = Rx {
+                data: if r.stopped { r.data } else { store(r.data, off, data, data.len()) },
+                hw: max_nat(r.hw, end),
+                final_size: if fin { Some(end) } else { r.final_size },
+                ..r
+            };
+            lemma_remote_with_rx(s1, id, Rx { consumed: if r.stopped { extent(r1) } else { r.consumed }, ..r1 });
+        },
+        Frame::ResetStream { id, final_size } => {
+            lemma_open_remote(c, s, id);
+            let s1 = open_remote(c, s, id);
+            let r = rx_of(s1, id);
+            lemma_remote_with_rx(s1, id,
+                Rx { hw: max_nat(r.hw, final_size), final_size: Some(final_size), reset: true, consumed: final_size, ..r });
+        },
+        Frame::StopSending { id } => {
+            lemma_open_remote(c, s, id);
+        },
+        Frame::MaxStreamData { id, max } => {
+            lemma_open_remote(c, s, id);
+        },
+        _ => {},
+    }
+}
+
+/// A step opens the peer's streams only up to the one the frame it consumed names.
+proof fn lemma_step_remote(c: Config, s: Endpoint, s2: Endpoint, recv: Option<Frame>, sent: Option<Frame>, step: Step)
+    requires inv(s), endpoint_step(c, s, s2, recv, sent, step),
+    ensures
+        remote_opened(s2, Dir::Bi) <= max_nat(remote_opened(s, Dir::Bi), opens_up_to(s.me, recv, Dir::Bi)),
+        remote_opened(s2, Dir::Uni) <= max_nat(remote_opened(s, Dir::Uni), opens_up_to(s.me, recv, Dir::Uni)),
+{
+    match step {
+        Step::Read { id, n } => {
+            let r = rx_of(s, id);
+            lemma_remote_with_rx(s, id, Rx { read: r.read + n, delivered: mark(r.delivered, r.read, n), consumed: r.consumed + n, ..r });
+        },
+        Step::ReadAny { id, off, n } => {
+            let r = rx_of(s, id);
+            lemma_remote_with_rx(s, id, Rx { delivered: mark(r.delivered, off, n), consumed: r.consumed + n, ..r });
+        },
+        Step::Stop { id } => {
+            let r = rx_of(s, id);
+            lemma_remote_with_rx(s, id, Rx { stopped: true, consumed: max_nat(r.consumed, extent(r)), ..r });
+        },
+        Step::Free { id } => {
+            lemma_remote_with_rx(s, id, Rx { freed: true, ..rx_of(s, id) });
+        },
+        Step::Emit => {
+            match sent.unwrap() {
+                Frame::MaxStreamData { id, max } => {
+                    let r = rx_of(s, id);
+                    lemma_remote_with_rx(s, id, Rx { credit: max_nat(r.credit, max), ..r });
+                },
+                _ => {},
+            }
+        },
+        Step::Recv => {
+            let f = recv.unwrap();
+            if ignorable(s, f) && s2 == s {
+            } else {
+                match frame_error(c, s, f) {
+                    Some(e) => {},
+                    None => lemma_remote_apply(c, s, f),
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
 // ---- the invariant of the two-endpoint model
 
 pub proof fn lemma_dinit(ds: DState)
@@ -373,6 +508,23 @@ pub proof fn lemma_dnext(cc: Config, cs: Config, ds: DState, ds2: DState, d: DSt
     }
     lemma_step_dir(c, x, y, y2, d.recv, d.sent, d.step);
     lemma_dir_sender(y, y2, x);
+    // [Q4b] the streams each side knows of the other's
+    assert forall|id: Sid| id.initiator == y2.me && #[trigger] opened(x, id) implies opened(y2, id) by {
+        assert(opened(y, id));
+        assert(tx_kept_at(y, y2, id));
+    }
+    lemma_step_remote(c, y, y2, d.recv, d.sent, d.step);
+    assert forall|id: Sid| id.initiator == x.me && #[trigger] opened(y2, id) implies opened(x, id) by {
+        if id.index >= remote_opened(y, id.dir) {
+            let f = d.recv.unwrap();
+            let fid = frame_sid(f).unwrap();
+            assert(pkt_ok(x, f));
+            assert(opened(x, fid));
+            assert(fid.initiator == x.me && fid.dir == id.dir && id.index <= fid.index);
+        } else {
+            assert(opened(y, id));
+        }
+    }
     assert forall|pk: Packet| #[trigger] ds2.net.contains(pk) implies pkt_ok(ep(ds2, pk.src), pk.frame) by {
         if ds.net.contains(pk) {
             if pk.src == p {
@@ -526,6 +678,42 @@ pub proof fn theorem_p6_once(cc: Config, cs: Config, b: Seq<DState>, steps: Seq<
         // the second read's guard: k was not delivered before it
         assert(rx_of(ep(b[j + 1], p), id).delivered.contains(k));
         assert(!rx_of(ep(b[j], p), id).delivered.contains(k));
+    }
+}
+
+
+// ---- [Q4b] premise D14 for a peer that follows the spec
+
+/// Every STREAM frame in flight to `y` agrees with what `y` stored for its stream, as the frame opens it, for any
+/// configuration. This is the port's premise D14 (`peer_bytes_ok`, `state.rs`): RFC 9000 §2.2's "the data at a given
+/// offset MUST NOT change", which a peer that follows the spec keeps.
+pub proof fn theorem_d14(ds: DState, p: Side, c: Config, id: Sid, off: nat, data: Seq<u8>, fin: bool)
+    requires dinv(ds), ds.net.contains(Packet { src: other(p), frame: Frame::Stream { id, off, data, fin } }),
+    ensures bytes_agree(off, data, rx_of(open_remote(c, ep(ds, p), id), id).data),
+{
+    let y = ep(ds, p);
+    let x = ep(ds, other(p));
+    assert(inv(y) && dir_ok(x, y) && ids_ok(x, y) && x.me == other(y.me));
+    let f = Frame::Stream { id, off, data, fin };
+    assert(pkt_ok(x, f));
+    let y1 = open_remote(c, y, id);
+    let m = rx_of(y1, id).data;
+    if opened(y, id) {
+        assert(y1 == y);
+        assert(data_from(x, id, m));
+        let out = tx_of(x, id).out;
+        assert forall|k: nat| off <= k < off + data.len() && #[trigger] m.contains_key(k) implies m[k] == data[k - off] by {
+            assert(data[k - off] == out.subrange(off as int, (off + data.len()) as int)[k - off]);
+        }
+    } else {
+        // not one of `y`'s own streams (`ids_ok`): a peer stream the frame opens, fresh
+        assert(id.initiator != y.me);
+        let i = id.index as int;
+        match id.dir {
+            Dir::Bi => assert(y1.rx_rb[i] == fresh_rx(c.rx_init_remote_bi)),
+            Dir::Uni => assert(y1.rx_ru[i] == fresh_rx(c.rx_init_remote_uni)),
+        }
+        assert(m == Map::<nat, u8>::empty());
     }
 }
 

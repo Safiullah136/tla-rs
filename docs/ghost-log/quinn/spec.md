@@ -13,7 +13,7 @@ before any port of quinn's code (phase 1, step 3; `roadmap.md` §5). No clause c
 | `endpoint.rs` | the state (`Rx`, `Tx`, `Endpoint`), the checks a frame must pass, its effect, what may be emitted, and `endpoint_step` |
 | `safety.rs` | the invariant `inv`, its preservation by every step, the theorems P1–P5, and `kept` (what every step keeps) |
 | `dist.rs` | two endpoints and a network that loses, duplicates and reorders frames (Q4, for P6) |
-| `delivery.rs` | P6 on that model: the frame and receiver invariants, and the theorems |
+| `delivery.rs` | P6 on that model: the frame and receiver invariants, and the theorems; Q4b, premise D14 for a peer that follows the spec |
 
 ## 2. The model
 
@@ -97,3 +97,9 @@ loses, duplicates and reorders frames, and it delivers only what an endpoint emi
   (`coupling.md` §8.13), so quinn delivers what the peer application wrote.
 
 This model assumes nothing about agreement between the two endpoints' transport parameters.
+
+**Q4b: premise D14.** The port assumes D14 at STREAM reception: the peer never changes the bytes at an offset
+(`coupling.md` §8.11). On the model above, every STREAM frame in flight agrees with what its receiver stored
+(`theorem_d14`), which is that premise for a peer following the spec. One more invariant is needed: a frame names a
+stream its sender has (`ids_ok`), so a peer never names one of the receiver's streams that the receiver has not
+opened.

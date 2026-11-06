@@ -214,7 +214,8 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
 - **Q3 is complete.** Every entry point but 0-RTT is coupled, with its IOMatch. Gate green at e0148e2f (9,127/0).
 
 **Q4 status (2026-11-06).** P3, P5's transition form and P6 are proved (`spec.md` §4). P6 is proved on a new
-two-endpoint model (`dist.rs`, `delivery.rs`). Next is Q4b, which discharges premise D14 for a peer that follows the
-spec: every STREAM frame such a peer emits agrees with what the receiver stored.
+two-endpoint model (`dist.rs`, `delivery.rs`). Q4b discharges premise D14 for a peer that follows the spec
+(`coupling.md` §8.15): every STREAM frame such a peer emits agrees with what the receiver stored. **Q4 is complete.**
+Next is Q5: witnesses and fixes for findings Q7, Q8 and Q9.
 
 

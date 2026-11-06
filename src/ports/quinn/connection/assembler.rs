@@ -13,6 +13,7 @@ use vstd::prelude::*;
 use vstd::set_lib::{lemma_int_range, set_int_range};
 use crate::protocol::Quic::endpoint as qe;
 use crate::protocol::Quic::bytes::{lemma_store, lemma_mark}; // [port, Q4] moved to the spec
+pub(crate) use crate::protocol::Quic::bytes::bytes_agree; // [port, Q4] premise D14, moved to the spec
 use crate::ports::quinn::range_set::{rs_has, rs_set};
 
 verus! {
@@ -157,11 +158,6 @@ proof fn lemma_bytes_hold_sub(off: nat, s: Seq<u8>, lo: int, hi: int, m: Map<nat
     }
 }
 
-/// [premise D14] A frame's bytes agree with what `m` already holds at their offsets (RFC 9000 §2.2: the peer never
-/// changes the bytes at an offset).
-pub(crate) open spec fn bytes_agree(off: nat, s: Seq<u8>, m: Map<nat, u8>) -> bool {
-    forall|k: nat| off <= k < off + s.len() && #[trigger] m.contains_key(k) ==> m[k] == s[k - off]
-}
 
 /// Buffers that hold `m` hold it after a frame that agrees with it is stored.
 proof fn lemma_holds_store(d: Seq<Buffer>, m: Map<nat, u8>, off: nat, s: Seq<u8>)

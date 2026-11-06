@@ -6,6 +6,13 @@ use super::endpoint::*;
 
 verus! {
 
+/// [premise D14, moved from the port's `assembler.rs`] A frame's bytes agree with what `m` already holds at their
+/// offsets (RFC 9000 §2.2: the peer never changes the bytes at an offset). `delivery.rs` proves it of every STREAM frame
+/// a peer that follows the spec emits (`theorem_d14`).
+pub open spec fn bytes_agree(off: nat, s: Seq<u8>, m: Map<nat, u8>) -> bool {
+    forall|k: nat| off <= k < off + s.len() && #[trigger] m.contains_key(k) ==> m[k] == s[k - off]
+}
+
 /// The offsets `0..n`.
 pub open spec fn below(n: nat) -> Set<nat>
     decreases n,
