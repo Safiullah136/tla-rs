@@ -9,8 +9,8 @@ c0=${CORES%-*}; SRV="$c0-$((c0+1))"; CLI="$((c0+2))-$((c0+3))"
 export LD_LIBRARY_PATH=/tmp/verus-test/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/lib
 mkdir -p "$OUT"; { lscpu | grep -E "Model name|^CPU\(s\)"; uname -r; date -Is; } > "$OUT/machine.txt"
 BULK=( "b1|--download-size 2G" "b2|--download-size 2G --unordered" "b3|--streams 100 --max_streams 10 --download-size 20M"
-       "b4|--streams 10000 --max_streams 100 --download-size 1K --upload-size 1K" "b5|--upload-size 2G --download-size 0" )
-PERF=( "p1|--upload-size 0 --download-size 100M" "p2|--bi-requests 64 --upload-size 1K --download-size 1K"
+       "b4|--streams 100000 --max_streams 100 --download-size 1k --upload-size 1k" "b5|--upload-size 2G --download-size 0" )
+PERF=( "p1|--upload-size 0 --download-size 100M" "p2|--bi-requests 64 --upload-size 1k --download-size 1k"
        "p3|--upload-size 100M --download-size 0" )
 one() {  # variant round
   local v=$1 r=$2

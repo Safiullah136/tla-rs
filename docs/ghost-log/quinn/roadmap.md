@@ -233,4 +233,16 @@ Next is Q5: witnesses and fixes for findings Q7, Q8 and Q9.
 
 Next is Q6: the fork, quinn's tests and performance.
 
-
+**Q6 status (2026-11-06).**
+- **The fork.** `scripts/bench/quinn/fork/make_fork.sh` builds quinn at the pin with the verified core
+  (`perf.md` §1).
+- **quinn's own tests.** All pass on the fork, and the results are identical to the original's: quinn-proto 349 + 3,
+  quinn 36 + 1.
+- **The witnesses.** On the fork, the fixed findings pass and Q6 and Q7 still fail, as expected.
+- **Performance, measured locally** (`perf.md` §3):
+  - equal within noise on multi-stream and request workloads;
+  - single-stream bulk with crypto is 2–3% slower;
+  - instruction counts are within 0.4%;
+  - the gap is attributed to code layout, by a control build and by cache simulation.
+- **Q6 is complete**, unless dedicated-machine numbers are wanted. Next is Q7: the gate, the paper row, and the merge
+  (step_contracts entries).
