@@ -870,7 +870,7 @@ induction over the calls. Growth is therefore what the per-call form cannot do w
    `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`) do not state which receipt they
    record; ten spontaneous steps (`elect`, `startup`, `trigger_*`, ...) do not state that they record none.
 3. *Mako, growth (2 steps).* `step` states IOMatch per call but not that the log grows; `recvs_from_input`
-   speaks of the entries past the old length, which presumes it.
+   speaks of the entries past the old length, which presumes it. Not pursued (decided 2026-11-06).
 
 The accepted entries and their reasons are in the script (`KNOWN_GAPS`). raft-rs's A19 measured what closing such
 gaps costs: the growth is one clause per function that can write the log, chained by three broadcast lemmas; a
