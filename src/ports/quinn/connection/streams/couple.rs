@@ -1565,4 +1565,92 @@ pub(super) proof fn lemma_emit_stream(s: StreamsState, g: qe::Endpoint, c: qe::C
     }
 }
 
+// ---- IOMatch for emission (Q3-7): the bytes written are the encodings of the frames logged
+
+/// `w` is the encoding (the codec's, trusted support) of a frame the code built whose spec view is `f`.
+pub(crate) open spec fn wire_of(f: qt::Frame, w: Seq<u8>) -> bool {
+    match f {
+        qt::Frame::ResetStream { id, final_size } => exists|rs: crate::ports::quinn::frame::ResetStream|
+            #[trigger] crate::ports::quinn::support_specs::reset_enc(rs) == w && sid(rs.spec_id()) == id
+            && vi(rs.spec_final_offset()) as nat == final_size,
+        qt::Frame::StopSending { id } => exists|ss: crate::ports::quinn::frame::StopSending|
+            #[trigger] crate::ports::quinn::support_specs::stop_enc(ss) == w
+            && sid(crate::ports::quinn::support_specs::stop_id(ss)) == id,
+        qt::Frame::MaxData { max } =>
+            w == crate::ports::quinn::support_specs::var_enc(0x10) + crate::ports::quinn::support_specs::var_enc(max as u64),
+        qt::Frame::MaxStreamData { id, max } => exists|i: StreamId| #[trigger] sid(i) == id
+            && w == crate::ports::quinn::support_specs::var_enc(0x11) + crate::ports::quinn::support_specs::var_enc(
+                i.spec_value()) + crate::ports::quinn::support_specs::var_enc(max as u64),
+        qt::Frame::MaxStreams { dir, max } =>
+            w == crate::ports::quinn::support_specs::var_enc(if dir == qt::Dir::Bi { 0x12 } else { 0x13 })
+                + crate::ports::quinn::support_specs::var_enc(max as u64),
+        qt::Frame::Stream { id, off, data, fin } => exists|m: crate::ports::quinn::frame::StreamMeta, len: bool|
+            #[trigger] crate::ports::quinn::support_specs::meta_enc(m, len) + data == w
+            && sid(crate::ports::quinn::support_specs::meta_id(m)) == id
+            && crate::ports::quinn::support_specs::meta_start(m) == off
+            && crate::ports::quinn::support_specs::meta_end(m) == off + data.len()
+            && crate::ports::quinn::support_specs::meta_fin(m) == fin,
+    }
+}
+
+/// The frames written, and their bytes concatenated.
+pub open spec fn wframes(ws: Seq<(qt::Frame, Seq<u8>)>) -> Seq<qt::Frame> {
+    ws.map_values(|p: (qt::Frame, Seq<u8>)| p.0)
+}
+
+pub open spec fn wcat(ws: Seq<(qt::Frame, Seq<u8>)>) -> Seq<u8>
+    decreases ws.len(),
+{
+    if ws.len() == 0 { Seq::empty() } else { wcat(ws.drop_last()) + ws.last().1 }
+}
+
+pub(crate) open spec fn wires_ok(ws: Seq<(qt::Frame, Seq<u8>)>) -> bool {
+    forall|i: int| 0 <= i < ws.len() ==> wire_of(#[trigger] ws[i].0, ws[i].1)
+}
+
+/// One more frame written.
+pub(crate) proof fn lemma_ws_push(ws: Seq<(qt::Frame, Seq<u8>)>, f: qt::Frame, w: Seq<u8>)
+    requires wires_ok(ws), wire_of(f, w),
+    ensures
+        wires_ok(ws.push((f, w))), wcat(ws.push((f, w))) == wcat(ws) + w,
+        wframes(ws.push((f, w))) == wframes(ws) + seq![f],
+{
+    let ws2 = ws.push((f, w));
+    assert(ws2.drop_last() =~= ws);
+    assert forall|i: int| 0 <= i < ws2.len() implies wire_of(#[trigger] ws2[i].0, ws2[i].1) by {
+        if i < ws.len() { assert(ws2[i] == ws[i]); }
+    }
+    assert(wframes(ws2) =~= wframes(ws) + seq![f]);
+}
+
+pub(crate) proof fn lemma_ws_empty()
+    ensures wires_ok(Seq::<(qt::Frame, Seq<u8>)>::empty()), wcat(Seq::<(qt::Frame, Seq<u8>)>::empty()) == Seq::<u8>::empty(),
+        wframes(Seq::<(qt::Frame, Seq<u8>)>::empty()) == Seq::<qt::Frame>::empty(),
+{
+    assert(wframes(Seq::<(qt::Frame, Seq<u8>)>::empty()) =~= Seq::<qt::Frame>::empty());
+}
+
+/// One frame written: the bytes the buffer gained after `bb` (the buffer's bytes before) are its encoding.
+pub(crate) proof fn lemma_ws_step(b0: Seq<u8>, ws: Seq<(qt::Frame, Seq<u8>)>, bb: Seq<u8>, b1: Seq<u8>, f: qt::Frame)
+    requires
+        bb == b0 + wcat(ws), wires_ok(ws), b1.len() >= bb.len(), b1.subrange(0, bb.len() as int) == bb,
+        wire_of(f, b1.subrange(bb.len() as int, b1.len() as int)),
+    ensures ({
+        let ws2 = ws.push((f, b1.subrange(bb.len() as int, b1.len() as int)));
+        &&& b1 == b0 + wcat(ws2) && wires_ok(ws2) && wframes(ws2) == wframes(ws) + seq![f]
+    }),
+{
+    let w = b1.subrange(bb.len() as int, b1.len() as int);
+    lemma_ws_push(ws, f, w);
+    assert(b1 =~= bb + w);
+}
+
+/// Bytes appended keep a prefix a prefix.
+pub(crate) proof fn lemma_prefix_extend(p: Seq<u8>, a: Seq<u8>, b: Seq<u8>)
+    requires p.is_prefix_of(a), b.len() >= a.len(), b.subrange(0, a.len() as int) == a,
+    ensures p.is_prefix_of(b),
+{
+    assert(b.subrange(0, p.len() as int) =~= a.subrange(0, p.len() as int));
+}
+
 } // verus!

@@ -555,8 +555,14 @@ Each will be a registered transformation with its own ledger entry:
 
 The coupling (`coupling.md`) adds ghost fields, ghost code and contracts, each tagged `[port, Q3]` or
 `[port, Q3, ghost]`. The executable code is unchanged. What is not plain ghost code:
-- **Trusted:** `VarInt`'s derived order compares the integers it holds (`PartialOrdSpecImpl` for `VarInt`,
-  `support_specs.rs`, beside the other `VarInt` specifications).
+- **Trusted:**
+  - `VarInt`'s derived order compares the integers it holds (`PartialOrdSpecImpl` for `VarInt`, `support_specs.rs`,
+    beside the other `VarInt` specifications).
+  - The codec's contracts now also state its output: `BufMut::put_slice` appends, `Codec::encode` and
+    `BufMutExt::write`/`write_var` append the value's encoding, and the frame encoders append their frames'
+    encodings. A `VarInt`, a stream id and a frame type encode as `var_enc` of their numbers; the rest of the
+    encodings are uninterpreted. The frame-type constants state their numbers (`ft_val`).
+  - The byte sources (`ByteSlice`, `BytesArray`) state that a chunk is their next bytes.
 - **Annotations:**
   - closure specifications at the four `get_or_insert_with(|| Send::new(..))` sites state `Send::new`'s full result;
   - stronger contracts on `Send::finish`, `Send::reset`, `Send::write`, `Recv::stop`, `Recv::reset`, `ingest`,

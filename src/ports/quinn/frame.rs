@@ -15,6 +15,9 @@ vstd::prelude::verus! {
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub struct FrameType(u64);
 
+/// [port, Q3] The frame type's number (its encoding is that number's `VarInt`).
+pub closed spec fn ft_val(t: FrameType) -> u64 { t.0 }
+
 } // verus!
 
 impl FrameType {
@@ -58,7 +61,8 @@ macro_rules! frame_types {
         // [port, Q2] the constants inside `verus!` (as opaque `exec const`s: the writers only encode them)
         vstd::prelude::verus! {
         impl FrameType {
-            $(#[verifier::external_body] pub(crate) exec const $name: FrameType = FrameType($val);)*
+            $(#[verifier::external_body] pub(crate) exec const $name: FrameType ensures ft_val(Self::$name) == $val
+                { FrameType($val) })*
         }
         }
 

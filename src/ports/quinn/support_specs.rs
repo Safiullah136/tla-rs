@@ -114,13 +114,36 @@ pub assume_specification<T: Into<String>>[ TransportError::FRAME_ENCODING_ERROR:
 
 // ---- the codec (coding.rs, frame.rs: trusted support) as the frame writers call it
 
-/// `BufMut` (the `bytes` shim): appending bytes never fails.
+/// `BufMut` (the `bytes` shim): appending bytes never fails. [port, Q3] It appends `src` to the bytes the buffer
+/// holds (`bytes()`; a `Vec<u8>`'s are its view).
 #[verifier::external_trait_specification]
+#[verifier::external_trait_extension(BufMutSpec via BufMutSpecImpl)]
 pub trait ExBufMut {
     type ExternalTraitSpecificationFor: crate::ports::quinn::shims::bytes::BufMut;
 
-    fn put_slice(&mut self, src: &[u8]);
+    spec fn bytes(&self) -> Seq<u8>;
+
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn put_slice(&mut self, src: &[u8])
+        ensures final(self).bytes() == old(self).bytes() + src@;
 }
+
+impl BufMutSpecImpl for Vec<u8> { open spec fn bytes(&self) -> Seq<u8> { self@ } }
+
+/// [port, Q3] The codec's encodings (trusted support, as its preconditions): a value's, a `VarInt`'s (the QUIC
+/// variable-length integer), and the frame encoders'.
+pub uninterp spec fn codec_enc<T>(x: T) -> Seq<u8>;
+pub uninterp spec fn var_enc(x: u64) -> Seq<u8>;
+pub uninterp spec fn meta_enc(m: StreamMeta, length: bool) -> Seq<u8>;
+pub uninterp spec fn reset_enc(f: ResetStream) -> Seq<u8>;
+pub uninterp spec fn stop_enc(f: StopSending) -> Seq<u8>;
+
+/// [port, Q3] The frames' fields, for specifications outside this module (the types are external).
+pub(crate) open spec fn stop_id(f: StopSending) -> StreamId { f.id }
+pub(crate) open spec fn meta_id(m: StreamMeta) -> StreamId { m.id }
+pub(crate) open spec fn meta_start(m: StreamMeta) -> u64 { m.offsets.start }
+pub(crate) open spec fn meta_end(m: StreamMeta) -> u64 { m.offsets.end }
+pub(crate) open spec fn meta_fin(m: StreamMeta) -> bool { m.fin }
 
 /// `Codec`: a value encodes if it is representable (a `StreamId` must be a `VarInt`; the encoders of the others
 /// accept anything they hold).
@@ -131,8 +154,13 @@ pub trait ExCodec: Sized {
 
     spec fn encodable(&self) -> bool;
 
+    /// [port, Q3] the value's encoding
+    spec fn enc(&self) -> Seq<u8>;
+
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     fn encode<B: crate::ports::quinn::shims::bytes::BufMut>(&self, buf: &mut B)
-        requires self.encodable();
+        requires self.encodable(),
+        ensures final(buf).bytes() == old(buf).bytes() + self.enc();
 }
 
 /// `BufMutExt`: `write_var` unwraps `VarInt::from_u64`, so its value must be below 2^62.
@@ -159,30 +187,62 @@ pub struct ExIpv4Addr(std::net::Ipv4Addr);
 #[verifier::external_body]
 pub struct ExIpv6Addr(std::net::Ipv6Addr);
 
-impl CodecSpecImpl for u8 { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for u16 { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for u32 { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for u64 { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for std::net::Ipv4Addr { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for std::net::Ipv6Addr { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for VarInt { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for FrameType { open spec fn encodable(&self) -> bool { true } }
-impl CodecSpecImpl for StreamId { open spec fn encodable(&self) -> bool { self.spec_value() < varint_bound() } }
+impl CodecSpecImpl for u8 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+impl CodecSpecImpl for u16 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+impl CodecSpecImpl for u32 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+impl CodecSpecImpl for u64 { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+impl CodecSpecImpl for std::net::Ipv4Addr {
+    open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+impl CodecSpecImpl for std::net::Ipv6Addr {
+    open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { codec_enc(*self) } }
+impl CodecSpecImpl for VarInt { open spec fn encodable(&self) -> bool { true } open spec fn enc(&self) -> Seq<u8> { var_enc(vi(*self)) } }
+/// A frame type encodes as the `VarInt` of its number (frame.rs: `write_var(self.0)`).
+impl CodecSpecImpl for FrameType {
+    open spec fn encodable(&self) -> bool { true }
+    open spec fn enc(&self) -> Seq<u8> { var_enc(crate::ports::quinn::frame::ft_val(*self)) }
+}
+/// A stream id encodes as the `VarInt` of its value.
+impl CodecSpecImpl for StreamId {
+    open spec fn encodable(&self) -> bool { self.spec_value() < varint_bound() }
+    open spec fn enc(&self) -> Seq<u8> { var_enc(self.spec_value()) }
+}
 /// Error codes (`write_var` of the code): not written by the core.
-impl CodecSpecImpl for crate::ports::quinn::transport_error::Code { uninterp spec fn encodable(&self) -> bool; }
+impl CodecSpecImpl for crate::ports::quinn::transport_error::Code {
+    uninterp spec fn encodable(&self) -> bool;
+    uninterp spec fn enc(&self) -> Seq<u8>;
+}
 
 /// The frame encoders (frame.rs): the id is a `VarInt`, and a STREAM frame's offsets are ordered `VarInt`s.
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
 pub assume_specification<W: crate::ports::quinn::shims::bytes::BufMut>[ StreamMeta::encode::<W> ](
     m: &StreamMeta, length: bool, out: &mut W)
-    requires m.id.spec_value() < varint_bound(), m.offsets.start <= m.offsets.end, m.offsets.end < varint_bound();
+    requires m.id.spec_value() < varint_bound(), m.offsets.start <= m.offsets.end, m.offsets.end < varint_bound(),
+    ensures final(out).bytes() == old(out).bytes() + meta_enc(*m, length); // [port, Q3]
 
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
 pub assume_specification<W: crate::ports::quinn::shims::bytes::BufMut>[ ResetStream::encode::<W> ](
     f: &ResetStream, out: &mut W)
-    requires f.spec_id().spec_value() < varint_bound();
+    requires f.spec_id().spec_value() < varint_bound(),
+    ensures final(out).bytes() == old(out).bytes() + reset_enc(*f), // [port, Q3]
+        final(out).bytes().subrange(old(out).bytes().len() as int, final(out).bytes().len() as int) == reset_enc(*f);
 
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
 pub assume_specification<W: crate::ports::quinn::shims::bytes::BufMut>[ StopSending::encode::<W> ](
     f: &StopSending, out: &mut W)
-    requires f.id.spec_value() < varint_bound();
+    requires f.id.spec_value() < varint_bound(),
+    ensures final(out).bytes() == old(out).bytes() + stop_enc(*f); // [port, Q3]
+
+/// [port, Q3] `BufMutExt`'s blanket implementation (coding.rs): `write` appends the value's encoding, `write_var`
+/// its `VarInt`'s.
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub assume_specification<B: crate::ports::quinn::shims::bytes::BufMut, T: crate::ports::quinn::coding::Codec>[
+    <B as crate::ports::quinn::coding::BufMutExt>::write::<T> ](b: &mut B, x: T)
+    ensures final(b).bytes() == old(b).bytes() + x.enc();
+
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub assume_specification<B: crate::ports::quinn::shims::bytes::BufMut>[
+    <B as crate::ports::quinn::coding::BufMutExt>::write_var ](b: &mut B, x: u64)
+    ensures final(b).bytes() == old(b).bytes() + var_enc(x);
 
 /// `VarInt::try_from(u64)` (varint.rs: `from_u64`).
 pub assume_specification[ <VarInt as TryFrom<u64>>::try_from ](x: u64) -> (r: Result<VarInt, VarIntBoundsExceeded>)

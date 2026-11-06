@@ -463,9 +463,14 @@ impl StreamsState {
         &&& vi(receive_window) + self.receive_window_shrink_debt > self.g@.window_hi
     }
 
-    /// [port, Q3] The log grew by records that consume no frame (`write_control_frames`: one `Emit` per frame).
-    pub closed spec fn logged_emits(&self, o: &Self) -> bool {
-        exists|rs: Seq<ql::Rec>| #[trigger] ql::grows_by(o.glog@, self.glog@, rs) && ql::no_recv(rs)
+    /// [port, Q3] IOMatch for emission: the log grew by records that consume no frame, and the bytes appended to the
+    /// buffer (`b0` to `b1`) begin with the encodings of the frames they send, in order (`couple::wire_of`).
+    pub closed spec fn logged_emits_io(&self, o: &Self, b0: Seq<u8>, b1: Seq<u8>) -> bool {
+        exists|rs: Seq<ql::Rec>, ws: Seq<(qt::Frame, Seq<u8>)>|
+            #![trigger ql::grows_by(o.glog@, self.glog@, rs), couple::wframes(ws)]
+            ql::grows_by(o.glog@, self.glog@, rs) && ql::no_recv(rs)
+            && ql::rec_sends(rs) == couple::wframes(ws) && couple::wires_ok(ws)
+            && (b0 + couple::wcat(ws)).is_prefix_of(b1)
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
@@ -1811,11 +1816,16 @@ impl StreamsState {
             // [Q3] one `Emit` per RESET_STREAM, STOP_SENDING, MAX_DATA, MAX_STREAM_DATA and MAX_STREAMS written, given
             // that the host's queues hold only what the core queued or wrote (D20)
             old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()
-                ==> self.coupled_live() && self.logged_emits(old(self)),
+                ==> self.coupled_live() && self.logged_emits_io(old(self), old(buf)@, buf@),
     {
         let ghost live = old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok();
         let ghost mut erecs: Seq<ql::Rec> = Seq::empty(); // [port, Q3, ghost] the records written so far
-        proof { ql::lemma_grows_nil(self.glog@); }
+        let ghost mut ws: Seq<(qt::Frame, Seq<u8>)> = Seq::empty(); // [port, Q3, ghost] the frames and their bytes
+        proof {
+            ql::lemma_grows_nil(self.glog@);
+            couple::lemma_ws_empty();
+            assert(old(buf)@ + couple::wcat(ws) =~= buf@);
+        }
         proof { crate::ports::quinn::frame::lemma_size_bounds(); }
         // RESET_STREAM
         while buf.len() + frame::ResetStream::SIZE_BOUND < max_size
@@ -1824,6 +1834,8 @@ impl StreamsState {
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live() && couple::queued_ok(self.g@, pending),
                 live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
+                    && buf@ == old(buf)@ + couple::wcat(ws),
                 // [port, Q3] the section only reads the send parts (the map's view, as its own clause)
                 self.send@ == old(self).send@,
                 *self == (StreamsState { send: self.send, glog: self.glog, ..*old(self) }),
@@ -1857,6 +1869,7 @@ impl StreamsState {
                 .get_or_create()
                 .reset_stream
                 .push((id, error_code));
+            let ghost bb = buf@; // [port, Q3, ghost]
             frame::ResetStream {
                 id,
                 error_code,
@@ -1885,11 +1898,23 @@ impl StreamsState {
                     Self::lemma_coupled_intro(*self);
                 }
             }
+            proof {
+                if live {
+                    let w = buf@.subrange(bb.len() as int, buf@.len() as int);
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    // the frame built: the stream's id, the bytes written as the final size
+                    assert(couple::wire_of(f, w));
+                    couple::lemma_ws_step(old(buf)@, ws, bb, buf@, f);
+                    ws = ws.push((f, w));
+                }
+            }
         }
 
         // STOP_SENDING
         while buf.len() + frame::StopSending::SIZE_BOUND < max_size
             invariant self.wf(), self.rest_ok(pending, stats, 1), frame::StopSending::SIZE_BOUND == 17,
+                live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
+                    && buf@ == old(buf)@ + couple::wcat(ws),
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live() && couple::queued_ok(self.g@, pending),
@@ -1909,6 +1934,8 @@ impl StreamsState {
             // peer, but we discard that information as soon as the application consumes it, so it
             // can't be relied upon regardless.
             trace!(stream = %frame.id, "STOP_SENDING");
+            let ghost bb = buf@; // [port, Q3, ghost]
+            let ghost fr = frame;
             frame.encode(buf);
             retransmits.get_or_create().stop_sending.push(frame);
             stats.stop_sending += 1;
@@ -1933,6 +1960,16 @@ impl StreamsState {
                     Self::lemma_coupled_intro(*self);
                 }
             }
+            proof {
+                if live {
+                    let w = buf@.subrange(bb.len() as int, buf@.len() as int);
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    assert(w =~= crate::ports::quinn::support_specs::stop_enc(fr));
+                    assert(couple::wire_of(f, w));
+                    couple::lemma_ws_step(old(buf)@, ws, bb, buf@, f);
+                    ws = ws.push((f, w));
+                }
+            }
         }
 
         // MAX_DATA
@@ -1954,6 +1991,7 @@ impl StreamsState {
             }
 
             retransmits.get_or_create().max_data = true;
+            let ghost bb = buf@; // [port, Q3, ghost]
             buf.write(frame::FrameType::MAX_DATA);
             buf.write(max);
             stats.max_data += 1;
@@ -1983,11 +2021,24 @@ impl StreamsState {
                     Self::lemma_coupled_intro(*self);
                 }
             }
+            proof {
+                if live {
+                    let w = buf@.subrange(bb.len() as int, buf@.len() as int);
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    assert(w =~= crate::ports::quinn::support_specs::var_enc(0x10)
+                        + crate::ports::quinn::support_specs::var_enc(vi(max)));
+                    assert(couple::wire_of(f, w));
+                    couple::lemma_ws_step(old(buf)@, ws, bb, buf@, f);
+                    ws = ws.push((f, w));
+                }
+            }
         }
 
         // MAX_STREAM_DATA
         while buf.len() + 17 < max_size
             invariant self.wf(), self.rest_ok(pending, stats, 3),
+                live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
+                    && buf@ == old(buf)@ + couple::wcat(ws),
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live(),
@@ -2027,6 +2078,7 @@ impl StreamsState {
             proof { Self::lemma_held_id_value(s1, id); }
 
             trace!(stream = %id, max = max, "MAX_STREAM_DATA");
+            let ghost bb = buf@; // [port, Q3, ghost]
             buf.write(frame::FrameType::MAX_STREAM_DATA);
             buf.write(id);
             buf.write_var(max);
@@ -2060,12 +2112,26 @@ impl StreamsState {
                     Self::lemma_coupled_intro(*self);
                 }
             }
+            proof {
+                if live {
+                    let w = buf@.subrange(bb.len() as int, buf@.len() as int);
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    assert(w =~= crate::ports::quinn::support_specs::var_enc(0x11)
+                        + crate::ports::quinn::support_specs::var_enc(id.spec_value())
+                        + crate::ports::quinn::support_specs::var_enc(max));
+                    assert(couple::wire_of(f, w));
+                    couple::lemma_ws_step(old(buf)@, ws, bb, buf@, f);
+                    ws = ws.push((f, w));
+                }
+            }
         }
 
         // MAX_STREAMS
         for dir in it: Dir::iter()
             invariant
                 self.wf(), self.rest_ok(pending, stats, 5), 0 <= it.index() <= 2,
+                live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
+                    && buf@ == old(buf)@ + couple::wcat(ws),
                 stats.max_streams_uni <= u64::MAX - 2 + it.index(), stats.max_streams_bidi <= u64::MAX - 2 + it.index(),
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
@@ -2083,6 +2149,7 @@ impl StreamsState {
                 value = self.max_remote[dir as usize],
                 "MAX_STREAMS ({:?})", dir
             );
+            let ghost bb = buf@; // [port, Q3, ghost]
             buf.write(match dir {
                 Dir::Uni => frame::FrameType::MAX_STREAMS_UNI,
                 Dir::Bi => frame::FrameType::MAX_STREAMS_BIDI,
@@ -2120,13 +2187,28 @@ impl StreamsState {
                     Self::lemma_coupled_intro(*self);
                 }
             }
+            proof {
+                if live {
+                    let w = buf@.subrange(bb.len() as int, buf@.len() as int);
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    assert(w =~= crate::ports::quinn::support_specs::var_enc(if dir == Dir::Bi { 0x12u64 } else { 0x13u64 })
+                        + crate::ports::quinn::support_specs::var_enc(m as u64));
+                    assert(couple::wire_of(f, w));
+                    couple::lemma_ws_step(old(buf)@, ws, bb, buf@, f);
+                    ws = ws.push((f, w));
+                }
+            }
             }
         }
 
+        proof { if live { assert((old(buf)@ + couple::wcat(ws)).is_prefix_of(buf@)) by {
+            assert(buf@.subrange(0, buf@.len() as int) =~= buf@); } } }
         // STREAMS_BLOCKED
         for dir in it: Dir::iter()
             invariant
                 self.wf(), self.rest_ok(pending, stats, 6), 0 <= it.index() <= 2,
+                live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
+                    && (old(buf)@ + couple::wcat(ws)).is_prefix_of(buf@),
                 stats.streams_blocked_uni <= u64::MAX - 2 + it.index(),
                 stats.streams_blocked_bidi <= u64::MAX - 2 + it.index(),
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
@@ -2147,11 +2229,19 @@ impl StreamsState {
             retransmits.get_or_create().streams_blocked[dir as usize] = true;
             let limit = self.max[dir as usize];
             trace!(limit, "STREAMS_BLOCKED ({:?})", dir);
+            let ghost bb = buf@; // [port, Q3, ghost]
             buf.write(match dir {
                 Dir::Uni => frame::FrameType::STREAMS_BLOCKED_UNI,
                 Dir::Bi => frame::FrameType::STREAMS_BLOCKED_BIDI,
             });
             buf.write_var(limit);
+            // [port, Q3] a frame outside the stream layer, after the logged ones
+            proof {
+                if live {
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    couple::lemma_prefix_extend(old(buf)@ + couple::wcat(ws), bb, buf@);
+                }
+            }
             match dir {
                 Dir::Uni => stats.streams_blocked_uni += 1,
                 Dir::Bi => stats.streams_blocked_bidi += 1,
@@ -2166,8 +2256,15 @@ impl StreamsState {
             if self.can_send_data_blocked() {
                 retransmits.get_or_create().data_blocked = true;
                 trace!(limit = self.max_data, "DATA_BLOCKED");
+                let ghost bb = buf@; // [port, Q3, ghost]
                 buf.write(frame::FrameType::DATA_BLOCKED);
                 buf.write_var(self.max_data);
+                proof {
+                    if live {
+                        assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                        couple::lemma_prefix_extend(old(buf)@ + couple::wcat(ws), bb, buf@);
+                    }
+                }
                 stats.data_blocked += 1;
             }
         }
@@ -2175,6 +2272,8 @@ impl StreamsState {
         // STREAM_DATA_BLOCKED
         while buf.len() + 17 < max_size
             invariant self.wf(), self.rest_ok(pending, stats, 7),
+                live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
+                    && (old(buf)@ + couple::wcat(ws)).is_prefix_of(buf@),
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live(),
@@ -2194,12 +2293,24 @@ impl StreamsState {
             retransmits.get_or_create().stream_data_blocked.insert(id);
 
             trace!(stream = %id, limit, "STREAM_DATA_BLOCKED");
+            let ghost bb = buf@; // [port, Q3, ghost]
             buf.write(frame::FrameType::STREAM_DATA_BLOCKED);
             buf.write(id);
             buf.write_var(limit);
+            proof {
+                if live {
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    couple::lemma_prefix_extend(old(buf)@ + couple::wcat(ws), bb, buf@);
+                }
+            }
             stats.stream_data_blocked += 1;
         }
-        proof { if live { assert(ql::grows_by(old(self).glog@, self.glog@, erecs)); } }
+        proof {
+            if live {
+                assert(ql::grows_by(old(self).glog@, self.glog@, erecs));
+                assert(couple::wframes(ws) == ql::rec_sends(erecs));
+            }
+        }
     }
 
     // [port, Q2] the scheduling loop's termination is not proved: it ends when the buffer fills or the (opaque)
@@ -2214,13 +2325,18 @@ impl StreamsState {
     ) -> StreamMetaVec
         requires old(self).wf(),
         ensures self.wf(),
-            // [Q3] one `Emit(Stream)` per STREAM frame written (its data the spec's bytes at its offsets; that `buf`
-            // holds the same bytes is Q3b)
-            old(self).coupled_live() ==> self.coupled_live() && self.logged_emits(old(self)),
+            // [Q3] one `Emit(Stream)` per STREAM frame written; IOMatch: the bytes appended to `buf` are the frames'
+            // encodings, each a header and the spec's bytes at its offsets
+            old(self).coupled_live() ==> self.coupled_live() && self.logged_emits_io(old(self), old(buf)@, buf@),
     {
         let ghost live = old(self).coupled_live();
         let ghost mut erecs: Seq<ql::Rec> = Seq::empty(); // [port, Q3, ghost] the records written so far
-        proof { ql::lemma_grows_nil(self.glog@); }
+        let ghost mut ws: Seq<(qt::Frame, Seq<u8>)> = Seq::empty(); // [port, Q3, ghost] the frames and their bytes
+        proof {
+            ql::lemma_grows_nil(self.glog@);
+            couple::lemma_ws_empty();
+            assert(old(buf)@ + couple::wcat(ws) =~= buf@);
+        }
         let mut stream_frames = StreamMetaVec::new();
         proof { crate::ports::quinn::frame::lemma_size_bounds(); }
         while buf.len() + frame::Stream::SIZE_BOUND < max_buf_size
@@ -2228,6 +2344,8 @@ impl StreamsState {
                 live == old(self).coupled_live(),
                 live ==> self.coupled_live(),
                 live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
+                    && buf@ == old(buf)@ + couple::wcat(ws),
         {
             // [port, Q3] the scheduling queue and the exits below change nothing in the view
             proof { if live { Self::lemma_live_same_forall(*self); } }
@@ -2266,6 +2384,16 @@ impl StreamsState {
             // Now that we know the `StreamId`, we can better account for how many bytes
             // are required to encode it.
             proof { Self::lemma_held_id_value(s1, id); } // `id.into()` is `VarInt::from_u64_unchecked`
+            // [port, Q3, ghost] the spec's bytes of the stream; the buffer holds them from its base on
+            let ghost b0 = *stream;
+            let ghost od = qe::tx_of(s1.g@, couple::sid(id)).out;
+            proof {
+                if live {
+                    Self::lemma_coupled_parts(s1);
+                    couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, id);
+                    b0.pending.lemma_wf_bounds();
+                }
+            }
             let max_buf_size = max_buf_size - buf.len() - 1 - VarInt::size(id.into());
             let (offsets, encode_length) = stream.pending.poll_transmit(max_buf_size);
             let ghost (start, end) = (offsets.start, offsets.end);
@@ -2289,7 +2417,10 @@ impl StreamsState {
 
             let meta = frame::StreamMeta { id, offsets, fin };
             trace!(id = %meta.id, off = meta.offsets.start, len = meta.offsets.end - meta.offsets.start, fin = meta.fin, "STREAM");
+            let ghost bb = buf@; // [port, Q3, ghost]
+            let ghost gm = meta;
             meta.encode(encode_length, buf);
+            let ghost bm = buf@;
 
             // The range might not be retrievable in a single `get` if it is
             // stored in noncontiguous fashion. Therefore this loop iterates
@@ -2299,11 +2430,32 @@ impl StreamsState {
                 invariant
                     stream.pending.wf(), stream.pending.spec_base() <= offsets.start,
                     offsets.start <= offsets.end, offsets.end <= stream.pending.spec_offset(),
+                    // [port, Q3] the buffer: the header, then the spec's bytes copied so far
+                    offsets.end == end, start <= offsets.start,
+                    live ==> buf@ == bm + od.subrange(start as int, offsets.start as int),
+                    live ==> stream.pending.spec_data() == od.subrange(stream.pending.spec_base(), od.len() as int)
+                        && od.len() == stream.pending.spec_offset(),
                 decreases offsets.end - offsets.start,
             {
+                let ghost o0 = offsets.start;
                 let data = stream.pending.get(offsets.clone());
                 offsets.start += data.len() as u64;
                 buf.put_slice(data);
+                proof {
+                    if live {
+                        let b = stream.pending.spec_base();
+                        stream.pending.lemma_wf_bounds();
+                        let sd = stream.pending.spec_data();
+                        assert forall|i: int| 0 <= i < data@.len() implies data@[i] == od[o0 + i] by {
+                            assert(data@[i] == sd[o0 - b + i]);
+                            assert(sd[o0 - b + i] == od[b + (o0 - b + i)]);
+                        }
+                        assert(data@ =~= od.subrange(o0 as int, offsets.start as int));
+                        assert(od.subrange(start as int, offsets.start as int)
+                            =~= od.subrange(start as int, o0 as int) + data@);
+                        assert(buf@ =~= bm + od.subrange(start as int, offsets.start as int));
+                    }
+                }
             }
             stream_frames.push(meta);
             proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
@@ -2334,8 +2486,28 @@ impl StreamsState {
                     Self::lemma_coupled_intro(*self);
                 }
             }
+            // [port, Q3] IOMatch: the frame's bytes, its header then its data
+            proof {
+                if live {
+                    let w = buf@.subrange(bb.len() as int, buf@.len() as int);
+                    assert(buf@.subrange(0, bb.len() as int) =~= bb);
+                    assert(w =~= crate::ports::quinn::support_specs::meta_enc(gm, encode_length)
+                        + od.subrange(start as int, end as int));
+                    assert(couple::wire_of(f, w));
+                    couple::lemma_ws_step(old(buf)@, ws, bb, buf@, f);
+                    ws = ws.push((f, w));
+                }
+            }
         }
-        proof { if live { assert(ql::grows_by(old(self).glog@, self.glog@, erecs)); } }
+        proof {
+            if live {
+                assert(ql::grows_by(old(self).glog@, self.glog@, erecs));
+                assert(couple::wframes(ws) == ql::rec_sends(erecs));
+                assert((old(buf)@ + couple::wcat(ws)).is_prefix_of(buf@)) by {
+                    assert(buf@.subrange(0, buf@.len() as int) =~= buf@);
+                }
+            }
+        }
 
         stream_frames
     }

@@ -636,3 +636,44 @@ Next: emission, through the codec contracts (§7). The bytes `write_control_fram
 append to `buf` should be the encodings of the frames their `Emit` records log.
 
 Quinn modules + Quic spec: 398 verified, 0 errors, no trigger notes.
+
+### 8.14 Q3-7, part 2 (2026-11-06): IOMatch for emission; Q3 complete
+
+`write_control_frames` and `write_stream_frames` now state what they write. The log grew by `Emit` records that
+consume nothing, and the bytes appended to `buf` begin with the encodings of the records' frames, in order
+(`logged_emits_io`).
+- **The frame-to-bytes relation.** `wire_of(f, w)` says that `w` is the codec's encoding of a frame the code built
+  whose spec view is `f`. By frame:
+  - RESET_STREAM and STOP_SENDING: the frame encoders' bytes, for a frame with that id (and, for RESET_STREAM,
+    that final size);
+  - MAX_DATA, MAX_STREAM_DATA, MAX_STREAMS: the frame type's number and the values, each as a `VarInt`;
+  - STREAM: the header the encoder writes for a frame with that id, offsets and FIN, followed by the frame's data.
+- **What follows the logged frames.** In `write_control_frames`, the blocked frames (STREAMS_BLOCKED, DATA_BLOCKED,
+  STREAM_DATA_BLOCKED) come after them. They take no step, so the clause states a prefix. In `write_stream_frames`
+  the buffer gains exactly the frames' bytes.
+- **STREAM data.** `get` returns the bytes the send buffer holds at the requested offsets, which are the spec's
+  `out` there (§8.9). The copy loop appends them after the header, so a frame's data in `buf` is its `Emit` record's
+  data.
+- **Trusted codec contracts.** The codec was already trusted support (Q2, `port-audit.md` §4.18). Its contracts now
+  also state its output:
+  - `BufMut::put_slice` appends (`bytes()`, a `Vec`'s view);
+  - `Codec::encode` appends the value's encoding: a `VarInt` or stream id as `var_enc` of its value, a frame type as
+    `var_enc` of its number;
+  - `BufMutExt::write` and `write_var` append the same;
+  - the frame encoders append `meta_enc`, `reset_enc` and `stop_enc`, left uninterpreted.
+
+  The frame-type constants state their numbers.
+
+With this, Q3 is complete. Every entry point but 0-RTT refines the spec's steps through the ghost log:
+- reception;
+- the application calls, including the reads;
+- emission;
+- acknowledgement and retransmission.
+
+Each entry point's contract states its IOMatch: the frame handed in, the application's arguments, data and results,
+and the bytes written.
+
+Premises: D1 and D10 (finding Q7), D5 masked, D14, D19, D20, D21, QR (finding Q8) masked, QW (finding Q9) masked.
+Spec widenings: D18 (`Close`) and D8 (`window_hi`).
+
+Quinn modules + Quic spec: 403 verified, 0 errors, no trigger notes.

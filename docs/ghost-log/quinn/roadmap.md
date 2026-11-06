@@ -209,8 +209,9 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
     predicted).
   - The reads (`Chunks`: `Read`, `ReadAny`, `Free`). Done (§8.12). Q3-6 is complete, and every entry point but
     0-RTT is coupled (gate green at 4227907f, 9,122/0).
-- **Q3-7 (IOMatch).** The application's data is done (§8.13): reads and writes. Next: emission through the codec
-  contracts.
+- **Q3-7 (IOMatch).** The application's data is done (§8.13): reads and writes. Emission is done (§8.14): the bytes
+  written are the logged frames' encodings, through trusted codec contracts.
+- **Q3 is complete.** Every entry point but 0-RTT is coupled, with its IOMatch. Next: Q4, the spec's P3 and P6.
   - Then Q3-7, IOMatch.
 
 
