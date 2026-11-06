@@ -869,7 +869,8 @@ induction over the calls. Growth is therefore what the per-call form cannot do w
 2. *openraft, receive half.* The five message handlers (`handle_vote_req`, `handle_pre_vote_req`,
    `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`) do not state which receipt they
    record; the spontaneous steps (`elect`, `startup`, `trigger_*`, ...) do not state that they record none; the
-   carrier's steps neither (O11-2, open).
+   carrier's steps neither (O11-2, open; not pursued for now: the recording sites build their opener from the
+   entry's parameter and are read one by one, `openraft/roadmap.md` §0.4).
 3. *Mako, growth (2 steps).* `step` states IOMatch per call but not that the log grows; `recvs_from_input`
    speaks of the entries past the old length, which presumes it. Not pursued (decided 2026-11-06).
 

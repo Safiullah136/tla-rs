@@ -294,12 +294,16 @@ ticket log and ran out of rlimit on the chain: they state it step by step. `lead
 broadcast (a lemma at its rlimit edge tipped). Verified module by module: coupling, engine, handlers, carrier,
 0 errors.
 
-**O11-2, the receive half (open).** The append path states its receipts exactly (`recvs_of(glog') ==
+**O11-2, the receive half (open; not pursued for now, decided 2026-11-06).** The append path states its receipts exactly (`recvs_of(glog') ==
 recvs_of(glog) + ae_recvs(..)`). The other message steps (the vote and pre-vote requests and responses, the
 snapshot install, the carrier's notification dispatch) and the spontaneous steps (no receipt) do not. Two
 decisions stand before it: the reading of each notification kind the carrier dispatches, and whether the
 leader's receipt of an append response, `ack_msg(s, f, mi)`, built from the leader's state, counts as a reading
 of the response.
+Set aside because what it adds is modest against its cost: the ten-odd recording sites build their opener from the
+entry's own parameter (auditable one by one, as raft-rs's were before A19), the append-response receipt would rest on
+a trusted boundary row anyway, and the work is about the size of raft-rs's A19-4. Taken up again if the paper claims
+the full template for every case or a review asks.
 
 ## 0. Claims and the structure of the artifacts
 
