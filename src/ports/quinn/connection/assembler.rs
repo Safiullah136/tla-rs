@@ -12,6 +12,7 @@ use crate::ports::quinn::range_set::RangeSet;
 use vstd::prelude::*;
 use vstd::set_lib::{lemma_int_range, set_int_range};
 use crate::protocol::Quic::endpoint as qe;
+use crate::protocol::Quic::bytes::{lemma_store, lemma_mark}; // [port, Q4] moved to the spec
 use crate::ports::quinn::range_set::{rs_has, rs_set};
 
 verus! {
@@ -162,24 +163,6 @@ pub(crate) open spec fn bytes_agree(off: nat, s: Seq<u8>, m: Map<nat, u8>) -> bo
     forall|k: nat| off <= k < off + s.len() && #[trigger] m.contains_key(k) ==> m[k] == s[k - off]
 }
 
-/// The spec's `store`, pointwise: the run's offsets take its bytes, every other offset keeps `m`'s.
-pub proof fn lemma_store(m: Map<nat, u8>, off: nat, data: Seq<u8>, n: nat)
-    requires n <= data.len(),
-    ensures
-        forall|k: nat| off <= k < off + n ==> #[trigger] qe::store(m, off, data, n).contains_key(k)
-            && qe::store(m, off, data, n)[k] == data[k - off],
-        forall|k: nat| !(off <= k < off + n) ==> (#[trigger] qe::store(m, off, data, n).contains_key(k)
-            <==> m.contains_key(k)),
-        forall|k: nat| !(off <= k < off + n) && m.contains_key(k) ==> #[trigger] qe::store(m, off, data, n)[k] == m[k],
-    decreases n,
-{
-    if n > 0 {
-        lemma_store(m, off, data, (n - 1) as nat);
-        let p = qe::store(m, off, data, (n - 1) as nat);
-        assert(qe::store(m, off, data, n) == p.insert((off + n - 1) as nat, data[n - 1]));
-    }
-}
-
 /// Buffers that hold `m` hold it after a frame that agrees with it is stored.
 proof fn lemma_holds_store(d: Seq<Buffer>, m: Map<nat, u8>, off: nat, s: Seq<u8>)
     requires seq_holds(d, m), bytes_agree(off, s, m),
@@ -251,17 +234,6 @@ pub(super) proof fn lemma_fresh_dview(a: &Assembler, m: Map<nat, u8>)
     requires asm_empty(a), asm_ordered(a), asm_read(a) == 0,
     ensures asm_dview(a, m, Set::<nat>::empty()),
 {
-}
-
-/// The spec's `mark`, pointwise.
-pub proof fn lemma_mark(d: Set<nat>, lo: nat, n: nat)
-    ensures forall|k: nat| #[trigger] qe::mark(d, lo, n).contains(k) <==> (d.contains(k) || (lo <= k < lo + n)),
-    decreases n,
-{
-    if n > 0 {
-        lemma_mark(d, lo, (n - 1) as nat);
-        assert(qe::mark(d, lo, n) == qe::mark(d, lo, (n - 1) as nat).insert((lo + n - 1) as nat));
-    }
 }
 
 /// A run that holds `m` and lies in `f` holds `m` restricted to `f`, and conversely.

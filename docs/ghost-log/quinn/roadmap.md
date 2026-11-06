@@ -211,7 +211,10 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
     0-RTT is coupled (gate green at 4227907f, 9,122/0).
 - **Q3-7 (IOMatch).** The application's data is done (§8.13): reads and writes. Emission is done (§8.14): the bytes
   written are the logged frames' encodings, through trusted codec contracts.
-- **Q3 is complete.** Every entry point but 0-RTT is coupled, with its IOMatch. Next: Q4, the spec's P3 and P6.
-  - Then Q3-7, IOMatch.
+- **Q3 is complete.** Every entry point but 0-RTT is coupled, with its IOMatch. Gate green at e0148e2f (9,127/0).
+
+**Q4 status (2026-11-06).** P3, P5's transition form and P6 are proved (`spec.md` §4). P6 is proved on a new
+two-endpoint model (`dist.rs`, `delivery.rs`). Next is Q4b, which discharges premise D14 for a peer that follows the
+spec: every STREAM frame such a peer emits agrees with what the receiver stored.
 
 

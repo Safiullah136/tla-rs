@@ -9,8 +9,11 @@ before any port of quinn's code (phase 1, step 3; `roadmap.md` §5). No clause c
 |---|---|
 | `types.rs` | stream ids (initiator, directionality, index), the six stream-layer frames, the five connection errors |
 | `sums.rs` | sums over sequences, with the update, push, append and bound lemmas |
+| `bytes.rs` | `store` and `mark` pointwise, `mark`'s count, and the offsets below a bound (Q4; `lemma_store` and `lemma_mark` moved here from the port) |
 | `endpoint.rs` | the state (`Rx`, `Tx`, `Endpoint`), the checks a frame must pass, its effect, what may be emitted, and `endpoint_step` |
-| `safety.rs` | the invariant `inv`, its preservation by every step, and the theorems P1, P2, P4, P5 |
+| `safety.rs` | the invariant `inv`, its preservation by every step, the theorems P1–P5, and `kept` (what every step keeps) |
+| `dist.rs` | two endpoints and a network that loses, duplicates and reorders frames (Q4, for P6) |
+| `delivery.rs` | P6 on that model: the frame and receiver invariants, and the theorems |
 
 ## 2. The model
 
@@ -33,17 +36,64 @@ before any port of quinn's code (phase 1, step 3; `roadmap.md` §5). No clause c
 - **The SHOULD errors of §4.5** (a changed final size, data at or past it) are required in the model: an
   implementation that skips them is a recorded departure, not a different spec.
 
-## 3. Properties and status (2026-11-04)
+## 3. Properties and status (2026-11-06)
 
-`inv` holds initially and after every `endpoint_step` (`lemma_step_inv`); 29 verified, 0 errors, default rlimit,
-no trigger notes.
+`inv` holds initially and after every `endpoint_step` (`lemma_step_inv`). Every property is proved (Q4, §4). The spec's
+modules verify at the default rlimit with no trigger notes.
 
 | Property | Statement | Status |
 |---|---|---|
 | P1 | peer-opened streams ≤ the MAX_STREAMS we advertised, per directionality | proved (`theorem_p1`) |
 | P2 | per stream, extent ≤ its MAX_STREAM_DATA; the sum ≤ the MAX_DATA we advertised | proved (`theorem_p2`) |
-| P3 | MAX_DATA ≤ the largest window configured (`window_hi`) + bytes consumed, each byte counted once (consumed ≤ extent per stream, so ≤ bytes received) | the policy is in the model; the per-stream bound needs the cardinality of the delivered set (unordered reads): phase 2 |
+| P3 | MAX_DATA ≤ the largest window configured (`window_hi`) + bytes consumed, each byte counted once (consumed ≤ extent per stream, so ≤ bytes received) | proved (`theorem_p3`, Q4) |
 | P4 | per stream, bytes sent ≤ the peer's MAX_STREAM_DATA; the sum ≤ the peer's MAX_DATA | proved (`theorem_p4`) |
-| P5 | the largest offset received ≤ the final size, once known | proved, one-state form (`theorem_p5`); that the final size never changes is the model's checks, its transition theorem is phase 2 |
-| P6 | delivered bytes are the received bytes at their offsets, each once | stated (the model keeps `data` and `delivered`): phase 2, with the two-endpoint model |
+| P5 | the largest offset received ≤ the final size, once known; once known, the final size never changes | proved: one state (`theorem_p5`), and transition (`theorem_p5_step`, Q4) |
+| P6 | what a read hands the application is what the peer application wrote at those offsets, and no offset of a stream is delivered twice | proved on the two-endpoint model (`theorem_p6`, `theorem_p6_once`, Q4) |
 | P7 | no STREAM frame after our RESET_STREAM | a guard of emission |
+
+## 4. Phase 2 proofs (Q4, 2026-11-06)
+
+**P3.** `rx_ok` gains two parts.
+- `consumed_ok` is what a stream counts as consumed. Until the stream is stopped or reset, that count is the number of
+  offsets delivered. Afterwards it is the stream's extent, because every byte up to the extent is discarded. Either way
+  it is at most the extent.
+- `stored_ok` says three things:
+  - what was received lies below the largest offset received;
+  - what was delivered was received;
+  - an ordered read delivered every offset below `read`.
+
+The per-stream bound is a cardinality argument. A read's guard says its offsets were received and not delivered, so
+`mark` adds exactly `n` to the delivered count (`lemma_mark_len`). The delivered set lies inside the offsets received,
+all below `hw`, so it has at most `hw` elements (`lemma_len_below`), and `hw` is at most the extent.
+
+`inv` also gains the connection bound `max_data <= window_hi + consumed_total`. `consumed_total` never decreases,
+because each stream's count only grows; that needs `consumed <= extent` per stream, in the stop and reset cases. The sum
+of the per-stream bounds gives `consumed_total <= recv_total`.
+
+**P5, transition form.** `kept(s, s2)` is what every step keeps, per stream:
+- the stream stays open;
+- a known final size stays the same;
+- nothing delivered is taken back;
+- what the application wrote is a prefix of what it has written now.
+
+`lemma_step_kept` proves `kept` for every step, and `theorem_p5_step` is its final-size part. The final size stays
+because the checks reject a frame that would change it (`data_error`): a different size with FIN, or a RESET_STREAM's
+size against a known one.
+
+**P6.** The model in `dist.rs` has two endpoints and a grow-only set of frames, as TCP's (`protocol::Tcp::dist`). It
+loses, duplicates and reorders frames, and it delivers only what an endpoint emitted. The proof keeps three invariants:
+
+| Invariant | Statement | Why it holds |
+|---|---|---|
+| `pkt_ok` | every STREAM frame in flight carries its sender's stream at the frame's offsets | the emission guard; the sender's stream only grows at the end (`kept`) |
+| `dir_ok` | every receive part stored only what the peer wrote at those offsets | a STREAM frame from the network stores bytes that `pkt_ok` gives |
+| `inv` | each endpoint's own invariant | `lemma_step_inv` |
+
+- **The bytes are the peer's.** A read takes its bytes from what was stored, and its guard says they are there
+  (`read_bytes`), so they are the peer's (`theorem_p6`).
+- **No offset is delivered twice.** A read's guard says its offsets were not delivered; after the read they are, and
+  `kept` keeps them delivered (`theorem_p6_once`, over a behavior).
+- **Composed with the port.** The port's IOMatch says the bytes quinn returns are `read_bytes` of the spec's view
+  (`coupling.md` §8.13), so quinn delivers what the peer application wrote.
+
+This model assumes nothing about agreement between the two endpoints' transport parameters.
