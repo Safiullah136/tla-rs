@@ -385,6 +385,103 @@ proof fn lemma_insert_rem_view(d1: Seq<Buffer>, d2: Seq<Buffer>, front: Buffer, 
     }
 }
 
+/// Every offset of `b` was received before (`u`) or lies below `o` (an unordered insert's pieces so far).
+spec fn before_or_in(b: Buffer, u: Set<int>, o: u64) -> bool {
+    forall|k: nat| b.offset <= k < bend(b) ==> #[trigger] u.contains(k as int) || k < o
+}
+
+/// A gap of `m0` lies outside its set.
+proof fn lemma_gap_not_in(u: Set<int>, m0: Map<u64, u64>, b: u64, c: u64)
+    requires u == rs_set(m0), forall|y: u64| b <= y && y < c ==> !#[trigger] rs_has(m0, y),
+    ensures forall|k: nat| b <= k < c ==> !#[trigger] u.contains(k as int),
+{
+    assert forall|k: nat| b <= k < c implies !#[trigger] u.contains(k as int) by {
+        if u.contains(k as int) {
+            let kk = choose|kk: u64| #[trigger] m0.contains_key(kk) && kk <= k && k < m0[kk];
+            assert(rs_has(m0, k as u64));
+        }
+    }
+}
+
+/// A piece in a gap, at or past `o`, lies apart from a buffer received before or below `o`.
+proof fn lemma_gap_apart(p: Buffer, b: Buffer, u: Set<int>, o: u64)
+    requires
+        before_or_in(b, u, o), p.offset >= o,
+        forall|k: nat| p.offset <= k < bend(p) ==> !#[trigger] u.contains(k as int),
+    ensures apart(p, b),
+{
+    if !apart(p, b) {
+        let k: nat = if p.offset >= b.offset { p.offset as nat } else { b.offset as nat };
+        assert(b.offset <= k < bend(b));
+        assert(p.offset <= k < bend(p));
+        assert(!u.contains(k as int));
+        assert(u.contains(k as int) || k < o);
+    }
+}
+
+/// A buffer apart from every buffer of `d0`, inserted.
+proof fn lemma_insert_apart(d0: Seq<Buffer>, d1: Seq<Buffer>, b: Buffer)
+    requires
+        pairwise_apart(d0), forall|j: int| 0 <= j < d0.len() ==> apart(b, #[trigger] d0[j]),
+        exists|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b),
+    ensures pairwise_apart(d1),
+{
+    let i = choose|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b);
+    assert forall|j: int, k: int| 0 <= j < d1.len() && 0 <= k < d1.len() && j != k
+        implies apart(#[trigger] d1[j], #[trigger] d1[k]) by {
+        if j != i && k != i {
+            let jj = if j < i { j } else { j - 1 };
+            let kk = if k < i { k } else { k - 1 };
+            assert(d1[j] == d0[jj] && d1[k] == d0[kk]);
+            assert(apart(d0[jj], d0[kk]));
+        } else if j == i {
+            let kk = if k < i { k } else { k - 1 };
+            assert(d1[k] == d0[kk]);
+            assert(apart(b, d0[kk]));
+        } else {
+            let jj = if j < i { j } else { j - 1 };
+            assert(d1[j] == d0[jj]);
+            assert(apart(b, d0[jj]));
+        }
+    }
+}
+
+/// The pieces' bound moves on: a buffer received before or below `o0` is so below `o1 >= o0`, and so is a piece
+/// that ends by `o1`.
+proof fn lemma_before_insert(d0: Seq<Buffer>, d1: Seq<Buffer>, p: Option<Buffer>, u: Set<int>, o0: u64, o1: u64)
+    requires
+        forall|j: int| 0 <= j < d0.len() ==> before_or_in(#[trigger] d0[j], u, o0), o0 <= o1,
+        match p {
+            Some(b) => bend(b) <= o1 && exists|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b),
+            None => d1 == d0,
+        },
+    ensures forall|j: int| 0 <= j < d1.len() ==> before_or_in(#[trigger] d1[j], u, o1),
+{
+    assert forall|j: int| 0 <= j < d1.len() implies before_or_in(#[trigger] d1[j], u, o1) by {
+        match p {
+            Some(b) => {
+                let i = choose|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b);
+                if j == i {
+                    assert(d1[j] == b);
+                } else {
+                    let jj = if j < i { j } else { j - 1 };
+                    assert(d1[j] == d0[jj]);
+                    assert(before_or_in(d0[jj], u, o0));
+                    assert forall|k: nat| d1[j].offset <= k < bend(d1[j]) implies #[trigger] u.contains(k as int) || k < o1 by {
+                        assert(u.contains(k as int) || k < o0);
+                    }
+                }
+            },
+            None => {
+                assert(before_or_in(d0[j], u, o0));
+                assert forall|k: nat| d1[j].offset <= k < bend(d1[j]) implies #[trigger] u.contains(k as int) || k < o1 by {
+                    assert(u.contains(k as int) || k < o0);
+                }
+            },
+        }
+    }
+}
+
 proof fn lemma_seq_holds_push(d: Seq<Buffer>, b: Buffer, m: Map<nat, u8>)
     requires seq_holds(d, m), bytes_hold(b.offset as nat, b.bytes@, m),
     ensures seq_holds(d.push(b), m),
@@ -1239,6 +1336,7 @@ impl Assembler {
         mut bytes: Bytes,
         allocation_size: usize,
         Ghost(m): Ghost<Map<nat, u8>>, // [port, Q3, ghost] the content view's map
+        Ghost(dlv): Ghost<Set<nat>>, // [port, Q3, ghost] the offsets delivered
     ) -> (r: Result<(), TooManyChunks>)
         requires
             asm_wf(old(self)),
@@ -1253,6 +1351,9 @@ impl Assembler {
             // [port, Q3] the buffers hold the spec's bytes after the frame is stored (given D14)
             asm_holds(old(self), m) && bytes_agree(offset as nat, bytes@, m)
                 ==> asm_holds(self, qe::store(m, offset as nat, bytes@, bytes@.len())),
+            // [port, Q3] and the delivered view: a frame adds only gaps of what was received
+            asm_dview(old(self), m, dlv) && bytes_agree(offset as nat, bytes@, m)
+                ==> asm_dview(self, qe::store(m, offset as nat, bytes@, bytes@.len()), dlv),
     {
         debug_assert!(
             bytes.len() <= allocation_size,
@@ -1267,6 +1368,13 @@ impl Assembler {
         let ghost m2 = qe::store(m, offset as nat, bytes@, bytes@.len());
         let ghost live = asm_holds(old(self), m) && bytes_agree(offset as nat, bytes@, m);
         proof { if live { lemma_holds_store(self.data@, m, offset as nat, bytes@); } }
+        // [port, Q3, ghost] the delivered view: in unordered mode, the final free set (`ff`) and the gap bound
+        let ghost live_d = asm_dview(old(self), m, dlv) && bytes_agree(offset as nat, bytes@, m);
+        let ghost ost = old(self).state;
+        let ghost unord = ost is Unordered;
+        let ghost mut u0g: Set<int> = Set::empty();
+        let ghost mut m0g: Map<u64, u64> = Map::empty();
+        let ghost mut ffg: Set<nat> = Set::empty();
         proof { lemma_sum_le(self.data@); }
         self.end = self.end.max(offset + bytes.len() as u64);
         proof {
@@ -1279,6 +1387,40 @@ impl Assembler {
         if let State::Unordered { recvd } = &mut self.state {
             let ghost m0 = recvd@;
             let ghost u0 = rs_set(m0);
+            let ghost ff = m2.dom().filter(|k: nat| (u0.contains(k as int) || (r0.start <= k && k < r0.end))
+                && !dlv.contains(k));
+            proof {
+                u0g = u0; m0g = m0; ffg = ff;
+                assert forall|k: nat| #[trigger] ff.contains(k) <==> m2.contains_key(k)
+                    && (u0.contains(k as int) || (r0.start <= k && k < r0.end)) && !dlv.contains(k) by {}
+                if live_d {
+                    match ost {
+                        State::Unordered { recvd: orv } => {
+                            assert(orv@ == m0);
+                            let f0 = free_set(m, orv, dlv);
+                            assert forall|j: int| 0 <= j < self.data@.len() implies bytes_hold(
+                                (#[trigger] self.data@[j]).offset as nat, self.data@[j].bytes@, m2.restrict(ff))
+                                && before_or_in(self.data@[j], u0, offset) by {
+                                let b = self.data@[j];
+                                assert(bytes_hold(b.offset as nat, b.bytes@, m.restrict(f0)));
+                                lemma_hold_restrict(b.offset as nat, b.bytes@, m, f0);
+                                assert(bytes_hold(b.offset as nat, b.bytes@, m2));
+                                assert forall|k: nat| b.offset <= k < b.offset + b.bytes@.len()
+                                    implies #[trigger] ff.contains(k) by {
+                                    assert(f0.contains(k));
+                                    assert(m2.contains_key(k));
+                                }
+                                lemma_hold_restrict(b.offset as nat, b.bytes@, m2, ff);
+                                assert forall|k: nat| b.offset <= k < bend(b) implies #[trigger] u0.contains(k as int) || k < offset by {
+                                    assert(f0.contains(k));
+                                }
+                            }
+                            assert forall|k: nat| #[trigger] dlv.contains(k) implies u0.contains(k as int) by {}
+                        },
+                        _ => {},
+                    }
+                }
+            }
             // Discard duplicate data
             // [port, QT3] `for d in recvd.replace(r) { .. }` -> the iterator's `next` and `Drop` called explicitly:
             // `replace_next` until `None`, then `replace_finish` (where the `for` loop dropped the iterator)
@@ -1303,6 +1445,12 @@ impl Assembler {
                     self.allocated <= a0 + (offset - r0.start) * allocation_size,
                     a0 <= alloc_bound(),
                     live ==> seq_holds(self.data@, m2) && bytes_hold(offset as nat, bytes@, m2),
+                    live_d ==> seq_holds(self.data@, m2.restrict(ff)) && pairwise_apart(self.data@)
+                        && (forall|j: int| 0 <= j < self.data@.len() ==> before_or_in(#[trigger] self.data@[j], u0, offset))
+                        && (forall|k: nat| #[trigger] dlv.contains(k) ==> u0.contains(k as int)),
+                    live_d ==> live,
+                    forall|k: nat| #[trigger] ff.contains(k) <==> m2.contains_key(k)
+                        && (u0.contains(k as int) || (r0.start <= k && k < r0.end)) && !dlv.contains(k),
                 ensures
                     replace.ok(recvd@), replace.seen_ok(recvd@), replace.m0@ == m0, replace.r0@ == r0,
                     u0 == rs_set(m0), r0.end - r0.start <= allocation_size,
@@ -1318,6 +1466,12 @@ impl Assembler {
                     self.allocated <= a0 + (offset - r0.start) * allocation_size,
                     a0 <= alloc_bound(),
                     live ==> seq_holds(self.data@, m2) && bytes_hold(offset as nat, bytes@, m2),
+                    live_d ==> seq_holds(self.data@, m2.restrict(ff)) && pairwise_apart(self.data@)
+                        && (forall|j: int| 0 <= j < self.data@.len() ==> before_or_in(#[trigger] self.data@[j], u0, offset))
+                        && (forall|k: nat| #[trigger] dlv.contains(k) ==> u0.contains(k as int)),
+                    live_d ==> live,
+                    forall|k: nat| #[trigger] ff.contains(k) <==> m2.contains_key(k)
+                        && (u0.contains(k as int) || (r0.start <= k && k < r0.end)) && !dlv.contains(k),
                     forall|y: u64| offset <= y && y < r0.end ==> !#[trigger] rs_has(m0, y),
                 decreases recvd@.dom().len() + (if replace.pred is Some { 1int } else { 0int }),
             {
@@ -1344,6 +1498,29 @@ impl Assembler {
                             let dd = (duplicate.start - off0) as int;
                             lemma_bytes_hold_sub(off0 as nat, bb0, 0, dd, m2);
                             lemma_seq_holds_inserted(d0, self.data@, buffer, m2);
+                            if live_d {
+                                // the piece is a gap: received now, not delivered, apart from every buffer
+                                let p = buffer;
+                                assert((off0 as nat + 0) as nat == p.offset as nat);
+                                assert(bytes_hold(p.offset as nat, p.bytes@, m2));
+                                lemma_gap_not_in(u0, m0, off0, duplicate.start);
+                                assert(p.offset + p.bytes@.len() <= r0.end);
+                                assert forall|k: nat| p.offset <= k < p.offset + p.bytes@.len()
+                                    implies #[trigger] ff.contains(k) by {
+                                    assert(!u0.contains(k as int));
+                                    assert(!dlv.contains(k));
+                                    assert(m2.contains_key(k));
+                                    assert(r0.start <= k && k < r0.end);
+                                    assert(m2.dom().contains(k));
+                                }
+                                lemma_hold_restrict(p.offset as nat, p.bytes@, m2, ff);
+                                assert forall|j: int| 0 <= j < d0.len() implies apart(p, #[trigger] d0[j]) by {
+                                    lemma_gap_apart(p, d0[j], u0, off0);
+                                }
+                                lemma_insert_apart(d0, self.data@, p);
+                                lemma_seq_holds_inserted(d0, self.data@, p, m2.restrict(ff));
+                                lemma_before_insert(d0, self.data@, Some(p), u0, off0, duplicate.start);
+                            }
                             lemma_bytes_hold_sub(off0 as nat, bb0, dd, bb0.len() as int, m2);
                             assert((off0 as nat + dd) as nat == duplicate.start as nat);
                         }
@@ -1356,8 +1533,10 @@ impl Assembler {
                 }
                 let ghost bb1 = bytes@;
                 let ghost o1 = offset;
+                let ghost dmid = self.data@;
                 bytes.advance((duplicate.end - offset) as usize);
                 offset = duplicate.end;
+                proof { if live_d { lemma_before_insert(dmid, self.data@, None, u0, o1, offset); } }
                 proof {
                     if live {
                         let dd = (duplicate.end - o1) as int;
@@ -1418,6 +1597,38 @@ impl Assembler {
             proof {
                 lemma_inserted(d0, self.data@, buffer, self.end);
                 if live { lemma_seq_holds_inserted(d0, self.data@, buffer, m2); }
+                if live_d && unord {
+                    // the last piece: the rest of the frame's range, a gap
+                    let p = buffer;
+                    lemma_gap_not_in(u0g, m0g, offset, r0.end);
+                    assert forall|k: nat| p.offset <= k < p.offset + p.bytes@.len()
+                        implies #[trigger] ffg.contains(k) by {
+                        assert(!u0g.contains(k as int));
+                        assert(!dlv.contains(k));
+                        assert(m2.contains_key(k));
+                        assert(r0.start <= k && k < r0.end);
+                        assert(m2.dom().contains(k));
+                    }
+                    lemma_hold_restrict(p.offset as nat, p.bytes@, m2, ffg);
+                    assert forall|j: int| 0 <= j < d0.len() implies apart(p, #[trigger] d0[j]) by {
+                        lemma_gap_apart(p, d0[j], u0g, offset);
+                    }
+                    lemma_insert_apart(d0, self.data@, p);
+                    lemma_seq_holds_inserted(d0, self.data@, p, m2.restrict(ffg));
+                }
+            }
+        }
+        // [port, Q3] unordered: the final free set is the one the buffers lie in
+        proof {
+            if live_d && unord {
+                match &self.state {
+                    State::Unordered { recvd } => {
+                        let rv = *recvd;
+                        assert(rs_set(rv@) =~= u0g.union(set_int_range(r0.start as int, r0.end as int)));
+                        assert(free_set(m2, rv, dlv) =~= ffg);
+                    },
+                    _ => {},
+                }
             }
         }
         proof {
@@ -1441,7 +1652,17 @@ impl Assembler {
         let threshold = 32768.max(buffered * 3 / 2);
         // Small gapped frames hold over-allocation below the threshold, so bound the count too.
         if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
-            self.defragment(0, Ghost(m2));
+            self.defragment(0, Ghost(if live_d && unord { m2.restrict(ffg) } else { m2 }));
+            // [port, Q3] the merged buffers keep the views
+            proof {
+                if live_d && unord {
+                    lemma_sorted_apart(self.data@, 0);
+                    assert forall|j: int| 0 <= j < self.data@.len() implies bytes_hold(
+                        (#[trigger] self.data@[j]).offset as nat, self.data@[j].bytes@, m2) by {
+                        lemma_hold_restrict(self.data@[j].offset as nat, self.data@[j].bytes@, m2, ffg);
+                    }
+                }
+            }
             proof {
                 assert(self.allocated <= self.end);
                 assert(self.state matches State::Unordered { recvd } ==> unordered_ok(recvd, self.bytes_read, self.end,

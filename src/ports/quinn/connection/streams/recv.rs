@@ -187,7 +187,8 @@ impl Recv {
         // already stopped
         if !self.stopped {
             self.assembler
-                .insert(frame.offset, frame.data, payload_len, Ghost(vstd::pervasive::arbitrary()))
+                .insert(frame.offset, frame.data, payload_len, Ghost(vstd::pervasive::arbitrary()),
+                    Ghost(vstd::pervasive::arbitrary()))
                 // [port, Q3] the closure's specification (an annotation)
                 .map_err(|_| -> (r: TransportError) ensures te_code(r) == 0x1 {
                     TransportError::INTERNAL_ERROR("too many gaps in stream buffer") })?;
