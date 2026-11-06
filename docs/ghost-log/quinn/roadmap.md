@@ -246,3 +246,20 @@ Next is Q6: the fork, quinn's tests and performance.
   - the gap is attributed to code layout, by a control build and by cache simulation.
 - **Q6 is complete**, unless dedicated-machine numbers are wanted. Next is Q7: the gate, the paper row, and the merge
   (step_contracts entries).
+
+**Q4c (planned 2026-11-06, found while preparing Q7's paper row).** quinn has the per-endpoint refinement (each
+entry point's records are spec steps, `log_inv`) and the two-endpoint model (`dist.rs`, P6), but no theorem that
+joins them, as the other cases' `compose.rs` do. Plan: `src/protocol/Quic/compose.rs`, quinn as an instance of
+the library's composition (`ghost_log_compose::ComposeProtocol`) and run theorem (`ghost_log_run::RunProtocol`).
+- **The instance.** Two nodes, each with its own configuration and fresh initial endpoint. One segment is one
+  endpoint step of `dist::next`. The environment premise is that a consumed frame is in the network from the other
+  side.
+- **The theorems.**
+  - `theorem_compose`: the endpoints' certified logs, interleaved by an admissible schedule, form a behavior of
+    the model.
+  - `theorem_run_safety`: for every run in which each endpoint runs one call at a time and every frame consumed
+    was emitted earlier by the other side, there is such a schedule, and at every point both endpoints satisfy
+    `inv` (P1–P5) and every read delivers the peer's bytes, each offset once (P6).
+
+The port's `coupled_live` gives each endpoint's `log_inv` from a fresh endpoint, so the theorem applies to the
+code's ghost logs.
