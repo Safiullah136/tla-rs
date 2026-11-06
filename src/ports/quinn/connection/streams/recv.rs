@@ -187,7 +187,7 @@ impl Recv {
         // already stopped
         if !self.stopped {
             self.assembler
-                .insert(frame.offset, frame.data, payload_len)
+                .insert(frame.offset, frame.data, payload_len, Ghost(vstd::pervasive::arbitrary()))
                 // [port, Q3] the closure's specification (an annotation)
                 .map_err(|_| -> (r: TransportError) ensures te_code(r) == 0x1 {
                     TransportError::INTERNAL_ERROR("too many gaps in stream buffer") })?;
@@ -487,7 +487,7 @@ impl<'a> Chunks<'a> {
         if recv.stopped {
             return Err(ReadableError::ClosedStream);
         }
-        recv.assembler.ensure_ordering(ordered)?;
+        recv.assembler.ensure_ordering(ordered, Ghost(vstd::pervasive::arbitrary()))?;
         let recv = entry.remove().unwrap().into_inner(); // initialized above
         proof { StreamsState::lemma_recv_removed(s0, *streams, id); }
         Ok(Self {
@@ -520,7 +520,7 @@ impl<'a> Chunks<'a> {
             ChunksState::Finalized => panic!("must not call next() after finalize()"),
         };
 
-        if let Some(chunk) = rs.assembler.read(max_length, self.ordered) {
+        if let Some(chunk) = rs.assembler.read(max_length, self.ordered, Ghost(vstd::pervasive::arbitrary())) {
             self.read += chunk.bytes.len() as u64;
             return Ok(Some(chunk));
         }

@@ -11,6 +11,7 @@ use crate::ports::quinn::range_set::RangeSet;
 
 use vstd::prelude::*;
 use vstd::set_lib::{lemma_int_range, set_int_range};
+use crate::protocol::Quic::endpoint as qe;
 use crate::ports::quinn::range_set::{rs_has, rs_set};
 
 verus! {
@@ -138,6 +139,67 @@ proof fn lemma_bytes_hold_trim(b0: Buffer, b1: Buffer, m: Map<nat, u8>)
         assert(m.contains_key(k));
         assert(m[k] == b0.bytes@[k - off0]);
         assert(b1.bytes@[k - off1] == b0.bytes@[(k - off1) + (b1.offset - b0.offset)]);
+    }
+}
+
+/// A sub-run of a run that holds holds at its own offset.
+proof fn lemma_bytes_hold_sub(off: nat, s: Seq<u8>, lo: int, hi: int, m: Map<nat, u8>)
+    requires bytes_hold(off, s, m), 0 <= lo <= hi <= s.len(),
+    ensures bytes_hold((off + lo) as nat, s.subrange(lo, hi), m),
+{
+    let o2 = (off + lo) as nat;
+    let t = s.subrange(lo, hi);
+    assert forall|k: nat| o2 <= k < o2 + t.len() implies #[trigger] m.contains_key(k) && m[k] == t[k - o2] by {
+        assert(m.contains_key(k));
+        assert(m[k] == s[k - off]);
+        assert(t[k - o2] == s[(k - o2) + lo]);
+    }
+}
+
+/// [premise D14] A frame's bytes agree with what `m` already holds at their offsets (RFC 9000 §2.2: the peer never
+/// changes the bytes at an offset).
+pub(crate) open spec fn bytes_agree(off: nat, s: Seq<u8>, m: Map<nat, u8>) -> bool {
+    forall|k: nat| off <= k < off + s.len() && #[trigger] m.contains_key(k) ==> m[k] == s[k - off]
+}
+
+/// The spec's `store`, pointwise: the run's offsets take its bytes, every other offset keeps `m`'s.
+pub proof fn lemma_store(m: Map<nat, u8>, off: nat, data: Seq<u8>, n: nat)
+    requires n <= data.len(),
+    ensures
+        forall|k: nat| off <= k < off + n ==> #[trigger] qe::store(m, off, data, n).contains_key(k)
+            && qe::store(m, off, data, n)[k] == data[k - off],
+        forall|k: nat| !(off <= k < off + n) ==> (#[trigger] qe::store(m, off, data, n).contains_key(k)
+            <==> m.contains_key(k)),
+        forall|k: nat| !(off <= k < off + n) && m.contains_key(k) ==> #[trigger] qe::store(m, off, data, n)[k] == m[k],
+    decreases n,
+{
+    if n > 0 {
+        lemma_store(m, off, data, (n - 1) as nat);
+        let p = qe::store(m, off, data, (n - 1) as nat);
+        assert(qe::store(m, off, data, n) == p.insert((off + n - 1) as nat, data[n - 1]));
+    }
+}
+
+/// Buffers that hold `m` hold it after a frame that agrees with it is stored.
+proof fn lemma_holds_store(d: Seq<Buffer>, m: Map<nat, u8>, off: nat, s: Seq<u8>)
+    requires seq_holds(d, m), bytes_agree(off, s, m),
+    ensures seq_holds(d, qe::store(m, off, s, s.len())), bytes_hold(off, s, qe::store(m, off, s, s.len())),
+{
+    let m2 = qe::store(m, off, s, s.len());
+    lemma_store(m, off, s, s.len());
+    assert forall|j: int| 0 <= j < d.len() implies bytes_hold((#[trigger] d[j]).offset as nat, d[j].bytes@, m2) by {
+        let o = d[j].offset as nat;
+        assert(bytes_hold(o, d[j].bytes@, m));
+        assert forall|k: nat| o <= k < o + d[j].bytes@.len() implies #[trigger] m2.contains_key(k)
+            && m2[k] == d[j].bytes@[k - o] by {
+            assert(m.contains_key(k));
+            assert(m[k] == d[j].bytes@[k - o]);
+            if off <= k < off + s.len() { assert(m2.contains_key(k)); assert(m[k] == s[k - off]); }
+            else { assert(m2.contains_key(k)); }
+        }
+    }
+    assert forall|k: nat| off <= k < off + s.len() implies #[trigger] m2.contains_key(k) && m2[k] == s[k - off] by {
+        assert(m2.contains_key(k));
     }
 }
 
@@ -499,10 +561,13 @@ impl Assembler {
         self.data.clear();
     }
 
-    pub(super) fn ensure_ordering(&mut self, ordered: bool) -> (r: Result<(), IllegalOrderedRead>)
+    pub(super) fn ensure_ordering(&mut self, ordered: bool,
+        Ghost(m): Ghost<Map<nat, u8>>, // [port, Q3, ghost] the content view's map
+    ) -> (r: Result<(), IllegalOrderedRead>)
         requires asm_wf(old(self)),
         ensures
             asm_wf(self),
+            asm_holds(old(self), m) ==> asm_holds(self, m), // [port, Q3]
             asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
             r is Err <==> ordered && !asm_ordered(old(self)),
             asm_ordered(self) == (asm_ordered(old(self)) && ordered), asm_empty(old(self)) ==> asm_empty(self),
@@ -512,7 +577,7 @@ impl Assembler {
         } else if !ordered && self.state.is_ordered() {
             // Enter unordered mode
             if !self.data.is_empty() {
-                self.defragment(self.bytes_read, Ghost(vstd::pervasive::arbitrary()));
+                self.defragment(self.bytes_read, Ghost(m));
             }
             let ghost br = self.bytes_read;
             let ghost d = self.data@;
@@ -567,7 +632,9 @@ impl Assembler {
     }
 
     /// Get the the next chunk
-    pub(super) fn read(&mut self, max_length: usize, ordered: bool) -> (r: Option<Chunk>)
+    pub(super) fn read(&mut self, max_length: usize, ordered: bool,
+        Ghost(m): Ghost<Map<nat, u8>>, // [port, Q3, ghost] the content view's map
+    ) -> (r: Option<Chunk>)
         requires asm_wf(old(self)), ordered == asm_ordered(old(self)),
         ensures
             asm_wf(self),
@@ -577,12 +644,16 @@ impl Assembler {
                 None => asm_read(self) == asm_read(old(self)),
             },
             asm_empty(old(self)) ==> r is None && asm_empty(self),
+            // [port, Q3] the chunk read is `m`'s bytes at its offsets, and what stays buffered still is
+            asm_holds(old(self), m) ==> asm_holds(self, m)
+                && (r matches Some(c) ==> bytes_hold(c.offset as nat, c.bytes@, m)),
     {
         while ordered && self.data.front()?.end() <= self.bytes_read
             invariant
                 asm_wf(self), ordered == asm_ordered(self),
                 self.bytes_read == old(self).bytes_read, self.end == old(self).end, self.state == old(self).state,
                 asm_empty(old(self)) ==> asm_empty(self),
+                asm_holds(old(self), m) ==> seq_holds(self.data@, m), // [port, Q3]
             decreases self.data@.len(),
         {
             // Next buffer ends before the current read index
@@ -591,7 +662,15 @@ impl Assembler {
             let front = self.data.pop_front().unwrap();
             self.buffered -= front.bytes.len();
             self.allocated -= front.allocation_size;
-            proof { assert(self.data@ =~= d0.subrange(1, d0.len() as int)); }
+            proof {
+                assert(self.data@ =~= d0.subrange(1, d0.len() as int));
+                if asm_holds(old(self), m) {
+                    assert forall|j: int| 0 <= j < self.data@.len()
+                        implies bytes_hold((#[trigger] self.data@[j]).offset as nat, self.data@[j].bytes@, m) by {
+                        assert(self.data@[j] == d0[j + 1]);
+                    }
+                }
+            }
         }
 
         if ordered && self.data.front()?.offset > self.bytes_read {
@@ -608,10 +687,18 @@ impl Assembler {
         let mut front = self.data.pop_front()?;
         let ghost d1 = self.data@;
         let ghost f0 = front;
+        let ghost holds = asm_holds(old(self), m); // [port, Q3, ghost]
         proof {
             assert(d1 =~= d0.subrange(1, d0.len() as int));
             assert forall|j: int| 0 <= j < d1.len() implies buf_ok(#[trigger] d1[j], self.end) by {
                 assert(d1[j] == d0[j + 1]);
+            }
+            if holds {
+                assert(bytes_hold(f0.offset as nat, f0.bytes@, m));
+                assert forall|j: int| 0 <= j < d1.len()
+                    implies bytes_hold((#[trigger] d1[j]).offset as nat, d1[j].bytes@, m) by {
+                    assert(d1[j] == d0[j + 1]);
+                }
             }
         }
         // [port, T3, let chain] `if c && let p = e { .. }` -> `if c { if let p = e { .. } }` (no else)
@@ -624,6 +711,16 @@ impl Assembler {
             }
         }
         proof {
+            if holds {
+                // [port, Q3] the front, trimmed or not, holds its bytes
+                if front != f0 {
+                    let lo = front.offset - f0.offset;
+                    assert(front.bytes@ =~= f0.bytes@.subrange(lo, f0.bytes@.len() as int));
+                    lemma_bytes_hold_sub(f0.offset as nat, f0.bytes@, lo, f0.bytes@.len() as int, m);
+                    assert((f0.offset as nat + lo) as nat == front.offset as nat);
+                }
+                assert(bytes_hold(front.offset as nat, front.bytes@, m));
+            }
             // the front starts at the read index in ordered mode
             assert(ordered ==> front.offset == self.bytes_read && bend(front) == bend(f0));
             assert(buf_ok(front, self.end));
@@ -633,8 +730,15 @@ impl Assembler {
 
         let chunk = if max_length < front.bytes.len() {
             // Take a prefix of the front buffer and reinsert the remainder
+            let ghost fb = front;
             let chunk = Chunk::new(front.offset, front.bytes.split_to(max_length));
             front.offset += max_length as u64;
+            proof {
+                if holds {
+                    lemma_bytes_hold_sub(fb.offset as nat, fb.bytes@, 0, max_length as int, m);
+                    lemma_bytes_hold_sub(fb.offset as nat, fb.bytes@, max_length as int, fb.bytes@.len() as int, m);
+                }
+            }
             // [port, T9-call] `self.data.iter().take_while(|other| **other < front).count()`: a forward (below)
             let idx = count_before(&self.data, &front);
             proof {
@@ -646,6 +750,7 @@ impl Assembler {
                 assert forall|j: int| 0 <= j < self.data@.len() implies buf_ok(#[trigger] self.data@[j], self.end) by {
                     if j < idx { assert(self.data@[j] == d1[j]); } else if j > idx { assert(self.data@[j] == d1[j - 1]); }
                 }
+                if holds { lemma_seq_holds_inserted(d1, self.data@, front, m); }
             }
             chunk
         } else {
@@ -864,6 +969,7 @@ impl Assembler {
         mut offset: u64,
         mut bytes: Bytes,
         allocation_size: usize,
+        Ghost(m): Ghost<Map<nat, u8>>, // [port, Q3, ghost] the content view's map
     ) -> (r: Result<(), TooManyChunks>)
         requires
             asm_wf(old(self)),
@@ -875,6 +981,9 @@ impl Assembler {
             asm_read(self) == asm_read(old(self)), asm_ordered(self) == asm_ordered(old(self)),
             asm_end(self) == (if asm_end(old(self)) >= offset + bytes@.len() { asm_end(old(self)) } else {
                 (offset + bytes@.len()) as u64 }),
+            // [port, Q3] the buffers hold the spec's bytes after the frame is stored (given D14)
+            asm_holds(old(self), m) && bytes_agree(offset as nat, bytes@, m)
+                ==> asm_holds(self, qe::store(m, offset as nat, bytes@, bytes@.len())),
     {
         debug_assert!(
             bytes.len() <= allocation_size,
@@ -885,6 +994,10 @@ impl Assembler {
         let ghost r0 = offset..(offset + bytes@.len()) as u64;
         let ghost a0 = self.allocated;
         let ghost data0 = self.data@;
+        // [port, Q3, ghost] the map after the frame is stored
+        let ghost m2 = qe::store(m, offset as nat, bytes@, bytes@.len());
+        let ghost live = asm_holds(old(self), m) && bytes_agree(offset as nat, bytes@, m);
+        proof { if live { lemma_holds_store(self.data@, m, offset as nat, bytes@); } }
         proof { lemma_sum_le(self.data@); }
         self.end = self.end.max(offset + bytes.len() as u64);
         proof {
@@ -920,6 +1033,7 @@ impl Assembler {
                     added == set_int_range(r0.start as int, offset as int).difference(u0).len(),
                     self.allocated <= a0 + (offset - r0.start) * allocation_size,
                     a0 <= alloc_bound(),
+                    live ==> seq_holds(self.data@, m2) && bytes_hold(offset as nat, bytes@, m2),
                 ensures
                     replace.ok(recvd@), replace.seen_ok(recvd@), replace.m0@ == m0, replace.r0@ == r0,
                     u0 == rs_set(m0), r0.end - r0.start <= allocation_size,
@@ -934,11 +1048,13 @@ impl Assembler {
                     added == set_int_range(r0.start as int, offset as int).difference(u0).len(),
                     self.allocated <= a0 + (offset - r0.start) * allocation_size,
                     a0 <= alloc_bound(),
+                    live ==> seq_holds(self.data@, m2) && bytes_hold(offset as nat, bytes@, m2),
                     forall|y: u64| offset <= y && y < r0.end ==> !#[trigger] rs_has(m0, y),
                 decreases recvd@.dom().len() + (if replace.pred is Some { 1int } else { 0int }),
             {
                 proof { recvd.lemma_finite(); }
                 let ghost off0 = offset;
+                let ghost bb0 = bytes@;
                 proof { lemma_gap_free(u0, r0.start as int, off0 as int, duplicate.start as int, m0); }
                 if duplicate.start > offset {
                     let ghost d0 = self.data@;
@@ -955,13 +1071,31 @@ impl Assembler {
                     self.allocated += buffer.allocation_size;
                     insert_ordered(&mut self.data, buffer);
                     proof {
+                        if live {
+                            let dd = (duplicate.start - off0) as int;
+                            lemma_bytes_hold_sub(off0 as nat, bb0, 0, dd, m2);
+                            lemma_seq_holds_inserted(d0, self.data@, buffer, m2);
+                            lemma_bytes_hold_sub(off0 as nat, bb0, dd, bb0.len() as int, m2);
+                            assert((off0 as nat + dd) as nat == duplicate.start as nat);
+                        }
+                    }
+                    proof {
                         lemma_inserted(d0, self.data@, buffer, self.end);
                         added = added + (duplicate.start - off0) as nat;
                     }
                     offset = duplicate.start;
                 }
+                let ghost bb1 = bytes@;
+                let ghost o1 = offset;
                 bytes.advance((duplicate.end - offset) as usize);
                 offset = duplicate.end;
+                proof {
+                    if live {
+                        let dd = (duplicate.end - o1) as int;
+                        lemma_bytes_hold_sub(o1 as nat, bb1, dd, bb1.len() as int, m2);
+                        assert((o1 as nat + dd) as nat == offset as nat);
+                    }
+                }
                 proof {
                     lemma_gap_full(u0, r0.start as int, duplicate.start as int, duplicate.end as int, m0);
                     lemma_mul_mono(duplicate.start - r0.start, duplicate.end - r0.start, allocation_size as int);
@@ -992,8 +1126,16 @@ impl Assembler {
                 return Ok(());
             } else {
                 let diff = self.bytes_read - offset;
+                let ghost bb1 = bytes@;
+                let ghost o1 = offset;
                 offset += diff;
                 bytes.advance(diff as usize);
+                proof {
+                    if live {
+                        lemma_bytes_hold_sub(o1 as nat, bb1, diff as int, bb1.len() as int, m2);
+                        assert((o1 as nat + diff) as nat == offset as nat);
+                    }
+                }
             }
         }
 
@@ -1004,7 +1146,10 @@ impl Assembler {
             self.buffered += buffer.bytes.len();
             self.allocated += buffer.allocation_size;
             insert_ordered(&mut self.data, buffer);
-            proof { lemma_inserted(d0, self.data@, buffer, self.end); }
+            proof {
+                lemma_inserted(d0, self.data@, buffer, self.end);
+                if live { lemma_seq_holds_inserted(d0, self.data@, buffer, m2); }
+            }
         }
         proof {
             lemma_sum_le(self.data@);
@@ -1027,7 +1172,7 @@ impl Assembler {
         let threshold = 32768.max(buffered * 3 / 2);
         // Small gapped frames hold over-allocation below the threshold, so bound the count too.
         if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
-            self.defragment(0, Ghost(vstd::pervasive::arbitrary()));
+            self.defragment(0, Ghost(m2));
             proof {
                 assert(self.allocated <= self.end);
                 assert(self.state matches State::Unordered { recvd } ==> unordered_ok(recvd, self.bytes_read, self.end,
