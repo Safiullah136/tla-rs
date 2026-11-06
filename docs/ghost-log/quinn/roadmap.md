@@ -263,3 +263,8 @@ the library's composition (`ghost_log_compose::ComposeProtocol`) and run theorem
 
 The port's `coupled_live` gives each endpoint's `log_inv` from a fresh endpoint, so the theorem applies to the
 code's ghost logs.
+
+**Q4c status (2026-11-06): done.**
+- `compose.rs` (10 verified, 0 errors, no trigger notes): `theorem_compose`, `theorem_compose_safety`,
+  `theorem_run_safety`, and the bridge from the port's certificate (`lemma_fresh_side`, `lemma_certs_ok`).
+- Composition needed no change to the library or to the port.

@@ -7,4 +7,5 @@ pub mod endpoint;
 pub mod safety;
 pub mod dist; // [Q4] two endpoints and the network, for P6
 pub mod delivery; // [Q4] P6
+pub mod compose; // [Q4c] composition and the run theorem
 pub mod ghost_log; // [Q3-1] the endpoint's ghost log (docs/ghost-log/quinn/coupling.md §1)

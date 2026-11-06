@@ -14,6 +14,7 @@ before any port of quinn's code (phase 1, step 3; `roadmap.md` §5). No clause c
 | `safety.rs` | the invariant `inv`, its preservation by every step, the theorems P1–P5, and `kept` (what every step keeps) |
 | `dist.rs` | two endpoints and a network that loses, duplicates and reorders frames (Q4, for P6) |
 | `delivery.rs` | P6 on that model: the frame and receiver invariants, and the theorems; Q4b, premise D14 for a peer that follows the spec |
+| `compose.rs` | Q4c: the two endpoints' ghost logs composed into a behavior of that model (the library's composition and run theorem), with P1–P6 at every point |
 
 ## 2. The model
 
@@ -103,3 +104,17 @@ This model assumes nothing about agreement between the two endpoints' transport 
 (`theorem_d14`), which is that premise for a peer following the spec. One more invariant is needed: a frame names a
 stream its sender has (`ids_ok`), so a peer never names one of the receiver's streams that the receiver has not
 opened.
+
+**Q4c: from the code's logs to the model (2026-11-06).** Each side's port keeps its ghost log certified while
+coupled: `coupled_live` gives `log_inv` from a fresh endpoint of its side (`lemma_fresh_side`). `compose.rs` makes
+quinn an instance of the library's composition (`ghost_log_compose`) and of its run theorem (`ghost_log_run`), as
+TCP's `compose.rs` does.
+- **One segment, one step.** One closed segment is one endpoint step of `dist::next`.
+- **The environment premise.** A frame a segment consumes is in the network from the other side.
+- **`theorem_compose`.** Two certified logs, interleaved by an admissible schedule, form a behavior of the
+  two-endpoint model.
+- **`theorem_run_safety`.** Take any run in which each endpoint runs one call at a time, and every frame consumed was
+  emitted earlier by the other side. There is a schedule that runs every segment once. Under it, at every point:
+  - both endpoints satisfy `inv`, so P1–P5 hold;
+  - the step taken, if a read, hands over what the peer application wrote at those offsets, none of them delivered
+    before (P6).
