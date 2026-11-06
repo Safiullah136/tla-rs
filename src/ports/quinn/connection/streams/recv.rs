@@ -344,13 +344,14 @@ impl Recv {
             // [port, Q3] which error: a final size that changed or lies below the data received, else credit
             r matches Err(e) ==> if (old(self).spec_final() matches Some(f) && f != vi(final_offset))
                 || (old(self).spec_final() is None && old(self).end > vi(final_offset)) { te_code(e) == 0x6 } else {
-                te_code(e) == 0x3 && (vi(final_offset) > old(self).sent_max_stream_data
+                // [port, F-Q8] only a first RESET_STREAM is checked for credit
+                te_code(e) == 0x3 && !(old(self).state is ResetRecvd) && (vi(final_offset) > old(self).sent_max_stream_data
                     || received + old(self).new_bytes(vi(final_offset)) > max_data) },
             r is Ok ==> vi(final_offset) <= old(self).sent_max_stream_data,
             r matches Ok(fresh) ==> {
                 &&& (old(self).spec_final() matches Some(f) ==> f == vi(final_offset))
                 &&& (old(self).spec_final() is None ==> old(self).end <= vi(final_offset))
-                &&& received + old(self).new_bytes(vi(final_offset)) <= max_data
+                &&& fresh ==> received + old(self).new_bytes(vi(final_offset)) <= max_data
                 &&& fresh == !(old(self).state is ResetRecvd)
                 &&& self.state == (if fresh { RecvState::ResetRecvd { size: vi(final_offset), error_code } } else {
                     old(self).state })
@@ -366,11 +367,14 @@ impl Recv {
                 "lower than high water mark",
             ));
         }
-        self.credit_consumed_by(final_offset.into(), received, max_data)?;
-
+        // [port, F-Q8] fix for finding Q8: a repeated RESET_STREAM returns before the credit check. The first one
+        // counted the stream's bytes up to the final size; checking `final - end` again counts them twice and can
+        // close the connection on a legal retransmission. (Upstream checks the credit first.)
         if matches!(self.state, RecvState::ResetRecvd { .. }) {
             return Ok(false);
         }
+        self.credit_consumed_by(final_offset.into(), received, max_data)?;
+
         self.state = RecvState::ResetRecvd {
             size: final_offset.into(),
             error_code,

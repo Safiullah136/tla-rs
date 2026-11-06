@@ -249,6 +249,21 @@ The same two changes on quinn at the pin (`scripts/bench/quinn/fixes/q4-q5.patch
 fifth reset is a FLOW_CONTROL_ERROR instead of an overflow. This holds both with overflow checks and in `--release`.
 quinn-proto's own tests, 352 (349 unit and 3 doc), pass with and without the patch (`evidence/q2-witnesses.txt`).
 
+**Q5 fixes (2026-11-06).** Two more fixes close findings that the coupling exposed in Q3 (`coupling.md` §8.3,
+§8.7). Before them, each finding's case was masked out of its clause (`qr_masked`, `qw_masked`; gate category 3b).
+With the fixes, both masks are deleted and the clauses verify without them, as `findings.md` predicted before the
+change.
+
+| Fix | Where | Change | Closes |
+|---|---|---|---|
+| F-Q8 | `recv.rs`, `Recv::reset` | a stream already in "Reset Recvd" returns before the credit check (still after the final-size check) | Q8. `reset`'s contract now says that only a first RESET_STREAM is checked for credit. `received_reset` refines the spec's RESET_STREAM with no mask. |
+| F-Q9 | `state.rs`, `StreamsState::set_receive_window` | the window's growth pays the shrink debt first, as `add_read_credits` does; only the rest raises `local_max_data`; the return value is unchanged | Q9. `lemma_rel_window`'s two conditions hold in both sub-cases. `set_receive_window` refines `SetWindow` with no mask. |
+
+The same changes on quinn at the pin (`scripts/bench/quinn/fixes/q8-q9.patch`):
+- W8's retransmitted RESET_STREAM returns `Ok`;
+- W9's MAX_DATA stays at the window, so the peer can fill 1 MiB, not 6;
+- quinn-proto's 352 tests pass (`evidence/q5-witnesses.txt`).
+
 ### 4.11 Q2, part 8 (2026-11-04): stream counts
 
 The pending pair of §4.9 is verified, with the rest of the peer-initiated stream bookkeeping (state.rs and the

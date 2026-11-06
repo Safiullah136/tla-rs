@@ -388,18 +388,6 @@ impl StreamsState {
         qe::recv_total(s1) + grow <= s1.max_data
     }
 
-    /// [port, Q3] Finding QR, masked (coupling.md §6, §8.3): a repeated RESET_STREAM on a stream already in "Reset
-    /// Recvd" whose final size the code counts against the connection credit a second time, past the limit (the code
-    /// then closes the connection with FLOW_CONTROL_ERROR; the spec does nothing). The coupling clause excludes this
-    /// case and only this case.
-    pub closed spec fn qr_masked(&self, id: StreamId, fs: u64) -> bool {
-        match self.recv@.get(id) {
-            Some(Some(sr)) => sr.inner().state is ResetRecvd
-                && self.data_recvd + sr.inner().new_bytes(fs) > self.local_max_data,
-            _ => false,
-        }
-    }
-
     /// [port, Q3] Departure D5, masked (coupling.md §6): a STREAM frame on a stream in "Reset Recvd" (not yet freed)
     /// that the spec rejects (data past the final size, a changed final size, or past the credit); the code drops
     /// such frames unchecked.
@@ -453,14 +441,6 @@ impl StreamsState {
     /// carry: the peer has opened fewer than about 2^60 streams of a kind (unreachable in practice).
     pub closed spec fn stream_counts_ok(&self) -> bool {
         self.max_remote[0] <= stream_count_bound() && self.max_remote[1] <= stream_count_bound()
-    }
-
-    /// [port, Q3] Finding Q9 (QW), masked: the window grows while a shrink debt is outstanding, past the largest
-    /// window configured. The code adds the whole growth to the credit without paying the debt first.
-    pub closed spec fn qw_masked(&self, receive_window: VarInt) -> bool {
-        &&& vi(receive_window) > self.receive_window
-        &&& self.receive_window_shrink_debt > 0
-        &&& vi(receive_window) + self.receive_window_shrink_debt > self.g@.window_hi
     }
 
     /// [port, Q3] IOMatch for emission: the log grew by records that consume no frame, and the bytes appended to the
@@ -1501,7 +1481,6 @@ impl StreamsState {
                 let f = qt::Frame::ResetStream { id: x, final_size: vi(frame.spec_final_offset()) as nat };
                 old(self).coupled_live() && old(self).peer_id_ok(frame.spec_id())
                     && old(self).peer_credit_ok(x, vi(frame.spec_final_offset()) as nat)
-                    && !old(self).qr_masked(frame.spec_id(), vi(frame.spec_final_offset()))
                 ==> self.coupled() && (self.logged_recv(old(self), f) || self.logged_recv_free(old(self), f, x))
                     && (r is Err <==> self.conn_err() is Some)
                     && (r matches Err(e) ==> self.conn_err() == Some(couple::err_v(e)))
@@ -1518,8 +1497,7 @@ impl StreamsState {
         let ghost x = couple::sid(id);
         let ghost fs = vi(final_offset) as nat;
         let ghost f = qt::Frame::ResetStream { id: x, final_size: fs };
-        let ghost ok = live && old(self).peer_id_ok(id) && old(self).peer_credit_ok(x, fs)
-            && !old(self).qr_masked(id, vi(final_offset));
+        let ghost ok = live && old(self).peer_id_ok(id) && old(self).peer_credit_ok(x, fs);
         let ghost g0 = self.g@;
         let ghost c = self.gc@;
         let ghost g1 = couple::recv_post(c, g0, f);
@@ -3005,18 +2983,27 @@ impl StreamsState {
     pub(crate) fn set_receive_window(&mut self, receive_window: VarInt) -> (r: bool)
         requires old(self).wf(),
         ensures self.wf(), self.spec_local_max_data() >= old(self).spec_local_max_data(),
-            // [Q3] the spec's `SetWindow`, but for finding Q9 (QW)
-            old(self).coupled_live() && !old(self).qw_masked(receive_window) ==> self.coupled_live()
+            // [Q3] the spec's `SetWindow` (finding Q9 fixed: F-Q9)
+            old(self).coupled_live() ==> self.coupled_live()
                 && self.logged_app(old(self), qe::Step::SetWindow { window: vi(receive_window) as nat }),
     {
-        let ghost live = old(self).coupled_live() && !old(self).qw_masked(receive_window);
+        let ghost live = old(self).coupled_live();
         let ghost s0 = *self;
         let receive_window = receive_window.into();
         let mut expanded = false;
         if receive_window > self.receive_window {
-            self.local_max_data = self
-                .local_max_data
-                .saturating_add(receive_window - self.receive_window);
+            // [port, F-Q9] fix for finding Q9: the growth pays the shrink debt first, as reads do
+            // (`add_read_credits`), and only the rest raises the credit. Upstream adds the whole growth, so shrinking
+            // then growing the window raises the credit with nothing read.
+            let grow = receive_window - self.receive_window;
+            if grow > self.receive_window_shrink_debt {
+                self.local_max_data = self
+                    .local_max_data
+                    .saturating_add(grow - self.receive_window_shrink_debt);
+                self.receive_window_shrink_debt = 0;
+            } else {
+                self.receive_window_shrink_debt -= grow;
+            }
             expanded = true;
         } else {
             let diff = self.receive_window - receive_window;

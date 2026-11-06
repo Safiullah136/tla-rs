@@ -693,3 +693,16 @@ D14 stays a premise of `received`, in category 2 (the peer's contract). A peer t
 that follows the spec cannot violate it.
 
 Quinn modules + Quic spec: 447 verified, 0 errors, no trigger notes.
+
+### 8.16 Q5 (2026-11-06): findings Q8 and Q9 fixed; their masks removed
+
+The two masked rows are gone. Fix F-Q8 makes `Recv::reset` return on a repeated RESET_STREAM before the credit check.
+Fix F-Q9 makes the window's growth pay the shrink debt first (`port-audit.md`, Q5 fixes). With both, `received_reset`
+and `set_receive_window` refine their spec steps with no mask, as predicted (`findings.md`). The masked rows of §8.3
+(QR) and §8.7 (QW) are history.
+
+Premises now:
+- D1 and D10 (finding Q7, a premise by decision);
+- D5, masked;
+- D14 (a premise of the port, proved for a peer that follows the spec, §8.15);
+- D19, D20, D21.

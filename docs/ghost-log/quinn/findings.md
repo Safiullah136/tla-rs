@@ -14,8 +14,8 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3), `evidence/q2
 | Q6 | no panic (`send_streams`) | the pin and release 0.11.19 | open upstream (no report searched yet) | contract-exposed (witnessed, not reported) |
 | Q5 | no panic (connection credit) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q5) and verified | new (witnessed, found by verification, not reported) |
 | Q7 | P1, P2 (RFC 9000 §4.1, §4.6 MUST) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches) | new, conformance (found by verification in Q3, witnessed W7, not reported) |
-| Q8 | P2/P3 (credit counted once); availability | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches; open PR #2954 keeps the order) | new (found by verification in Q3, witnessed W8, not reported) |
-| Q9 | P3 (credit within the largest window configured) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches) | new (found by verification in Q3, witnessed W9, not reported) |
+| Q8 | P2/P3 (credit counted once); availability | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches; open PR #2954 keeps the order); fixed in the port (F-Q8) and verified | new (found by verification in Q3, witnessed W8, not reported) |
+| Q9 | P3 (credit within the largest window configured) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches); fixed in the port (F-Q9) and verified | new (found by verification in Q3, witnessed W9, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
@@ -34,6 +34,15 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3), `evidence/q2
 **Effect.** The connection-level receive window, the bound on how much the peer may make us buffer, grows by every
 reset stream's unread bytes that the application then stops. It violates P3 (advertised credit ≤ initial window +
 bytes consumed, each once).
+
+**As a refinement failure (Q5, prediction recorded 2026-11-06 before the run).** The pin carries the fix (`6c69f9f4`),
+and so does the port. The diagnostic runs on a tree copy, never committed. It reverts `Recv::stop` to 0.11.19's body
+(`read_credits = end - bytes_read` in every state), and its contract states honestly what that body returns.
+Prediction:
+- `Recv::stop` verifies;
+- `RecvStream::stop` fails its coupling clause (`coupled_live` after `add_read_credits`), and nothing else fails: on a
+  stream in "Reset Recvd" the spec's `Stop` consumes nothing more, while the code credits `end - bytes_read`;
+- with `assume(!(state is ResetRecvd))` at the stream's lookup, `RecvStream::stop` verifies.
 
 ## Q2: one MAX_STREAM_DATA frame opens 2^40 + 1 streams (GHSA-53rm, 0.11.18)
 
@@ -220,6 +229,11 @@ first RESET_STREAM counted the bytes; a repeated one counts nothing, which is th
 the largest offset to the final size, so the second grows nothing. Prediction: with `!qr_masked` removed from
 `received_reset`'s contract, it verifies; `qr_masked` is deleted; W8 passes on the patched pin.
 
+**Fix F-Q8, done (2026-11-06).** As predicted:
+- `received_reset` verifies with `qr_masked` deleted;
+- W8 passes on the pin with `fixes/q8-q9.patch`, and the retransmission returns `Ok`;
+- quinn-proto's 352 tests pass (`port-audit.md`, Q5 fixes).
+
 ## Q9: shrinking then growing the receive window over-credits the peer, without bound (pin)
 
 Predicted before instrumentation (QW, `coupling.md` §6) and confirmed in Q3 (§8.7).
@@ -250,3 +264,8 @@ value (whether the window grew) is unchanged. The coupling keeps `local_max_data
 `window + debt <= window_hi`, and `lemma_rel_window`'s preconditions hold in both sub-cases (the growth covers the
 debt, or it does not). Prediction: with `!qw_masked` removed from `set_receive_window`'s contract, it verifies
 unchanged otherwise; `qw_masked` is deleted; W9 passes on the patched pin.
+
+**Fix F-Q9, done (2026-11-06).** As predicted:
+- `set_receive_window` verifies with `qw_masked` deleted;
+- W9 passes on the patched pin: MAX_DATA stays at 1 MiB after the ten rounds;
+- quinn-proto's tests pass.

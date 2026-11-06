@@ -218,4 +218,14 @@ two-endpoint model (`dist.rs`, `delivery.rs`). Q4b discharges premise D14 for a 
 (`coupling.md` §8.15): every STREAM frame such a peer emits agrees with what the receiver stored. **Q4 is complete.**
 Next is Q5: witnesses and fixes for findings Q7, Q8 and Q9.
 
+**Q5 status (2026-11-06).**
+- Q7, Q8 and Q9 are witnessed on the pin and on 0.11.19 (W7–W9, `evidence/q5-witnesses.txt`).
+- Upstream searches found no report or fix for any of them.
+- Q8 and Q9 are fixed in the port (F-Q8, F-Q9) and verified without their masks. The same fixes as a patch on the pin
+  make W8 and W9 pass, and quinn-proto's tests pass with them.
+- Q7 stays a premise (decision of 2026-11-05).
+- Q1's class, Q4 and Q3 (#2650) were handled in phase 1 and Q2 (`findings.md`). **Q5 is complete.**
+
+Next is Q6: the fork, quinn's tests and performance.
+
 
