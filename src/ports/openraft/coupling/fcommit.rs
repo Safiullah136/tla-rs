@@ -19,6 +19,9 @@ use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// std's `min`: the first argument unless it is the greater.
 pub open spec fn min_spec(x: Option<LogIdOf>, y: Option<LogIdOf>) -> Option<LogIdOf> {
     if <Option<LogIdOf> as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&x, &y) == core::cmp::Ordering::Greater { y } else { x }
@@ -342,6 +345,7 @@ impl Engine {
     pub(crate) fn ghost_learn_commit(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(c): Ghost<Option<LogIdOf>>)
         requires Engine::learn_req(pre, *old(self), v, c),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {

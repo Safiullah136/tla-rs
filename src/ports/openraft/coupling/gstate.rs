@@ -163,6 +163,13 @@ impl RaftState {
         forall|m: LRaftMessage| raw_recorded(pre.gs.tl@, m) ==> raw_recorded(post.gs.tl@, m)
     }
 
+    /// [O11] `H ⪯ H'` of the step contract (`theory/contract-framework.md` §8.2): the certified log only grows (the
+    /// log the refinement, the composition and a restart read) and every send stays recorded in the raw history.
+    pub open spec fn log_grows(pre: &RaftState, post: &RaftState) -> bool {
+        &&& pre.gcert().is_prefix_of(post.gcert())
+        &&& Self::raw_grows(pre, post)
+    }
+
     /// The message is owed by an open ticket whose sends the io `rel` releases.
     pub open spec fn owed_by(&self, rel: Option<IOId>, m: LRaftMessage) -> bool { tl_owed_by(self.gs.tl@, rel, m) }
 
@@ -309,6 +316,7 @@ impl RaftState {
             old(self).glog().is_prefix_of(l2),
             layer_disc(l2, old(self).gc()),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
             self.glog() == l2,
             old(self).glog().is_prefix_of(self.glog()),
@@ -347,6 +355,7 @@ impl RaftState {
             fully_closed(old(self).glog()),
             replay(old(self).glog()).durable_len <= replay(old(self).glog()).log.len(),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             Self::raw_grows(old(self), self), Self::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
@@ -387,6 +396,7 @@ impl RaftState {
             replay(old(self).glog()).durable_len == replay(old(self).glog()).log.len(),
             timeout_ok(replay(old(self).glog()), old(self).gc()),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
             fully_closed(self.glog()),
             replay(self.glog()) == timeout_post(replay(old(self).glog()), old(self).gc(), t),

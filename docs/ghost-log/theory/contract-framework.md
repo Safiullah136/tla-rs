@@ -853,7 +853,7 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 | TiKV, sequential host | 4 (`Host`: `arrive`, `run_next`, `effect`, `deadline`) | `host_inv` | `extends` at `effect`; the store unchanged at the other three (accepted) | `io_out` in `host_inv` | a premise on arrival (`cmd_ready`, `cmd_ticketed`; accepted) |
 | TiKV, concurrent host | `CHost`: critical sections, not function boundaries | the atomic invariant (§9, §10) | — | `io_out` in the invariant | — |
 | Mako | 2 (`step`, `step_checked`) | `inv`, `ginv` | **not stated** at the step | per call (`sends_recorded`) | per call (`recvs_from_input`) |
-| openraft | 17 (`Engine`) | `inv`, or `inv_owed` after an append (its commit step is owed, O10-13) | **not stated** | `recorded` (the reply) | **stated on the append path only** (`recvs_of`) |
+| openraft | 28 (17 `Engine` entry points, 11 carrier methods) | `inv`, or `inv_owed` after an append (its commit step is owed, O10-13) | `log_grows` (since O11-1: `gcert` grows, sends stay recorded) | `recorded` (the reply) | **stated on the append path only** (`recvs_of`) |
 
 Mako is a crate of its own and is not in the crate's VIR; its row is read by hand from `core/src/event.rs`.
 
@@ -863,12 +863,13 @@ states it for what one call hands out or takes in; with `H ⪯ H'` at every step
 induction over the calls. Growth is therefore what the per-call form cannot do without.
 
 **The open gaps.**
-1. *openraft, growth (17 steps).* No `Engine` step states that `glog` only grows; the coupling uses prefixes inside
-   its lemmas. The run theorem (§5.4, A18-5) describes a run by the logs taken at call boundaries, a description
-   that presumes each call only appends; nothing at the step says so.
+1. *openraft, growth.* Closed by O11-1 (`openraft/roadmap.md` §0.4): every step states `log_grows` over the
+   certified log `gcert` (the view `glog` shows open tickets as if closed, so it is not the `H` the run theorem
+   reads).
 2. *openraft, receive half.* The five message handlers (`handle_vote_req`, `handle_pre_vote_req`,
    `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`) do not state which receipt they
-   record; ten spontaneous steps (`elect`, `startup`, `trigger_*`, ...) do not state that they record none.
+   record; the spontaneous steps (`elect`, `startup`, `trigger_*`, ...) do not state that they record none; the
+   carrier's steps neither (O11-2, open).
 3. *Mako, growth (2 steps).* `step` states IOMatch per call but not that the log grows; `recvs_from_input`
    speaks of the entries past the old length, which presumes it. Not pursued (decided 2026-11-06).
 

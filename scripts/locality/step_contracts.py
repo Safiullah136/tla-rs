@@ -42,7 +42,11 @@ STEPS = {
     'smoltcp': dict(entries=[('lib::ports::smoltcp::socket::tcp', 'src/ports/smoltcp/socket/tcp.rs', [])], crate_visible=True,
                     inv=r'tcp::impl&%\d+::coupled$', growth=['app_recs', 'grows_by'], send=['rel_send', 'app_recs'], recv=['rel_recv', 'app_recs']),
     # `inv_owed`: the append path ends owing its commit step (O10-13), settled by a later call
-    'openraft': dict(entries=[('lib::ports::openraft::engine::engine_impl', 'src/ports/openraft/engine/engine_impl.rs', [])],
+    # a step is an Engine entry point or a method of the carrier `CoreProtocol` (openraft/coupling.md §2.6, §3)
+    'openraft': dict(entries=[('lib::ports::openraft::engine::engine_impl', 'src/ports/openraft/engine/engine_impl.rs', []),
+                              ('lib::ports::openraft::core::protocol', 'src/ports/openraft/core/protocol.rs',
+                               ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
+                                'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
                      crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows'], send=['recorded'], recv=['recvs_of']),
 }
 
@@ -57,6 +61,10 @@ OPENRAFT_STEPS = ['append_entries', 'elect', 'elect_by_leadership_transfer', 'ha
                   'handle_vote_resp', 'initialize', 'on_building_snapshot_done', 'pre_elect', 'refresh_server_state',
                   'startup', 'trigger_purge_log', 'trigger_transfer_leader', 'try_purge_log']
 OPENRAFT_HANDLERS = ['handle_install_full_snapshot', 'handle_pre_vote_req', 'handle_pre_vote_resp', 'handle_vote_req', 'handle_vote_resp']
+# the carrier's steps (`core/protocol.rs`, openraft/coupling.md §2.6)
+OPENRAFT_CARRIER = ['append_membership', 'broadcast_heartbeat', 'fail_pending_reads', 'handle_local_io', 'handle_notification',
+                    'handle_state_machine_result', 'handle_tick', 'handle_tick_election', 'process_pending_reads',
+                    'send_heartbeat', 'write_entries']
 KNOWN_GAPS = {}
 for n in KAD_API:
     KNOWN_GAPS[('kad', n, 'send')] = ('accepted', 'messages leave only through `poll_k3` (libp2p hands `ToSwarm` events out '
@@ -68,13 +76,14 @@ for n in ['arrive', 'run_next', 'deadline', 'effect']:
     KNOWN_GAPS[('tikv', n, 'recv')] = ('accepted', "IOMatch's input half is the host contract on arrival: `arrive` requires "
                                        '`cmd_ready` / `cmd_ticketed` (the evidence a command carries is in the history), a premise, '
                                        'not a postcondition')
-for n in OPENRAFT_STEPS:
-    KNOWN_GAPS[('openraft', n, 'growth')] = ('open', 'no step states the growth of `glog` (the coupling uses prefixes inside its lemmas)')
-for n in OPENRAFT_STEPS:
+KNOWN_GAPS[('openraft', 'broadcast_heartbeat', 'send')] = ('accepted', 'the Engine is unchanged (`self.engine == old(self).engine`); '
+                                                          'the heartbeats leave through the workers, whose requests are recorded (O10-15)')
+for n in OPENRAFT_STEPS + OPENRAFT_CARRIER:
     if n in ('append_entries', 'handle_append_entries'):
         continue
     KNOWN_GAPS[('openraft', n, 'recv')] = ('open', 'the receipt of the request or response is not stated' if n in OPENRAFT_HANDLERS
-                                           else 'a step handed no message does not state that it adds no receipt')
+                                           else 'the receipts of the step are not stated (none for a spontaneous step; the '
+                                                'notification\'s for the dispatch)')
 
 IO_HINT = re.compile(r'sent|send|recv|receiv|reply|recorded|output|outs_|wire|inbound|delivers|told|pushed|io_|iomatch', re.I)
 LIB_PREFIXES = ('core::', 'alloc::', 'std::', 'builtin::')

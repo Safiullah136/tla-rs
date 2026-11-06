@@ -83,6 +83,9 @@ use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// The `RaftCore` fields the lifted methods touch (`core/raft_core.rs:189-285`, same names and types).
 pub struct CoreProtocol
 {
@@ -174,7 +177,7 @@ impl CoreProtocol
     /// later also satisfies the thresholds of the reads queued before it.
     pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         let ghost e_in = self.engine;   // [O10-13]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
@@ -311,7 +314,7 @@ impl CoreProtocol
         tx: ProgressResponder<ClientWriteResult>,
     )
         requires self.engine.inv(), self.engine.state.has_room(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)
-        ensures self.engine.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         if let Err(forward) = self.ensure_writable_leader_handler() {
@@ -458,7 +461,7 @@ impl CoreProtocol
         requires self.engine.inv(), self.engine.state.has_room(), payloads.len() == responders.len(), match self.engine.leader { None => true, Some(l) => <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*l).last_log_id) as int + payloads.len() as int <= u64::MAX as int },   // [K row] the batch fits below u64::MAX   // [K row] one responder per payload (the original's `debug_assert_eq`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> (*self.engine.state.membership_state.effective).log_id == (*self.engine.state.membership_state.committed).log_id,   // [O8-3d] a membership payload comes after `ensure_committed` (`change_membership`, `append_membership`)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) matches Some(j) ==> crate::ports::openraft::coupling::member::refines_or_barrier(self.engine.state, <PayloadOf as crate::ports::openraft::entry::RaftPayload>::membership_spec(&payloads@[j])),   // [O8-3d] S9's proposal guard, F-O4's clause
-        ensures self.engine.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); if self.engine.leader is Some { Engine::lemma_leader_append_ok(*self.engine.leader.unwrap(), self.engine.state); } }
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
@@ -558,7 +561,7 @@ impl CoreProtocol
     /// IOMatch's (coupling.md §2.14). [T] `pub(crate)` (private upstream) so the host can call it.
     pub(crate) fn broadcast_heartbeat(&mut self, session_id: crate::ports::openraft::replication::replication_session_id::ReplicationSessionId, bypass_min_interval: bool)
         requires old(self).engine.inv(), old(self).id == old(self).engine.config.id,   // [O10-15] the core's id is its Engine's (the host builds them so)
-        ensures self.engine == old(self).engine,
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine == old(self).engine,
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // Lazy get the progress data for heartbeat. If the leader changes or replication
@@ -632,7 +635,7 @@ impl CoreProtocol
     /// Send a heartbeat message to every follower/learners.
     pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool
         requires self.engine.inv(), self.engine.state.has_room(),   // [O3 contract]
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("send heartbeat, now: {}", crate::ports::openraft::shims::verus_glue::now().display());
@@ -680,7 +683,7 @@ impl CoreProtocol
 
     fn process_pending_reads(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -723,7 +726,7 @@ impl CoreProtocol
 
     fn fail_pending_reads(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let forward = self.engine.state.forward_to_leader();
@@ -740,7 +743,7 @@ impl CoreProtocol
     pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx, Ghost(x): Ghost<int>)   // [O4-7] the request's read context (ghost, from the host: K row 36)
         requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: req: {}", func_name!(), req);
@@ -772,7 +775,7 @@ impl CoreProtocol
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("RAFT_event id={:<2} notify: {}", self.id, notify);
@@ -907,7 +910,7 @@ impl CoreProtocol
     /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
     fn handle_local_io(&mut self, io_id: IOId)
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
             // [O10-13] IOMatch at the flush report: the owed sends of every ticket whose release io the flushed io
             // covers are in the raw history now (the host releases the replies waiting on it), and no closable
             // ticket stays open (a follower's or candidate's; a leader's own flush runs its progress step after)
@@ -952,7 +955,7 @@ impl CoreProtocol
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
     fn handle_state_machine_result(&mut self, command_result: sm::CommandResult) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(),
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("sm::StateMachine command result: {:?}", command_result);
@@ -1005,7 +1008,7 @@ impl CoreProtocol
     /// timer.
     fn handle_tick(&mut self, i: u64)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // check every timer
@@ -1035,7 +1038,7 @@ impl CoreProtocol
 
     fn handle_tick_election(&mut self)
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures self.engine.inv(), self.engine.state.has_room(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(), self.engine.state.has_room(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();

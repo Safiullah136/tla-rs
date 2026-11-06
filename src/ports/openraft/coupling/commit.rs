@@ -19,6 +19,9 @@ use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel,
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// A log id of the log stays one as the log grows (a leader's appends: the purged id, the held leaders and the term
 /// are kept).
 pub proof fn lemma_lid_in_grow(pre: RaftState, post: RaftState, m: LogIdOf)
@@ -141,6 +144,7 @@ impl RaftState {
             cond ==> replay(old(self).glog()).role is Leader && old(self).gc().servers.contains(f) && 0 <= f <= u64::MAX
                 && 0 <= mi <= replay(old(self).glog()).log.len() && mi <= u64::MAX - 1,
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
@@ -184,6 +188,7 @@ impl RaftState {
             fully_closed(old(self).glog()),
             cond ==> LAdvanceCommitIndex(replay(old(self).glog()), LState { commit_index: n, conf_committed: cc, ..replay(old(self).glog()) }, old(self).gc(), n, Seq::<LRaftMessage>::empty()),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),

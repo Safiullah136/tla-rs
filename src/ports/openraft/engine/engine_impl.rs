@@ -66,6 +66,9 @@ use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// Raft protocol algorithm.
 ///
 /// It implement the complete raft algorithm except does not actually update any states.
@@ -183,7 +186,7 @@ impl Engine
             self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (as `elect`'s)
             // [fix, F-O2] after `ghost_restart` (or `ghost_init`): a former leader's invariant is the demoted Engine's
             if self.state.is_leader_spec(self.config.id) { self.demoted().inv() } else { self.inv() },
-        ensures self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         proof { assert(vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>()); }
@@ -254,7 +257,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.leader is None, self.state.io_state.log_progress.accepted is None, (*self.state.membership_state.effective).log_id is None,   // [K2] one node initializes, before any leader, on a fresh store (no accepted io, no membership entry)
             self.state.io_state.cluster_committed.value is None,   // [O4-4 (d), K2] nor a cluster commit
             crate::ports::openraft::coupling::member::mem_wf(self.state.universe(), membership) && crate::ports::openraft::coupling::member::mem_view(self.state.universe(), membership) == (self.state.gc().init_config, Set::<int>::empty()),   // [O8-3, K2] the initial membership is the initial configuration
-        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),   // [O4-7] a stutter of the view (coupling.md §1): the term-0 ballot and index 0 are outside it
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),   // [O4-7] a stutter of the view (coupling.md §1): the term-0 ballot and index 0 are outside it
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         self.check_initialize()?;
@@ -298,7 +301,7 @@ impl Engine
     pub(crate) fn elect(&mut self)
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
-        ensures self.inv(), self.state.has_room(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(false);
@@ -311,7 +314,7 @@ impl Engine
     pub(crate) fn elect_by_leadership_transfer(&mut self)
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
-        ensures self.inv(), self.state.has_room(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(true);
@@ -322,7 +325,7 @@ impl Engine
     fn do_elect(&mut self, leadership_transfer: bool)
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
-        ensures self.inv(), self.state.has_room(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
@@ -391,7 +394,7 @@ impl Engine
     pub(crate) fn pre_elect(&mut self)
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
-        ensures self.inv(), self.state.has_room(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -475,7 +478,7 @@ impl Engine
 
     pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)
         requires self.inv(), self.state.has_room(), self.vote_req_ok(req),   // [K row 29] a well-formed vote request from another node
-        ensures self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded
             // [O10-13] honest IOMatch: the host holds the reply until the vote's io flushes (`IOId::new(vote)`); by then it is raw-recorded, or it is owed by a ticket on that io now
             self.state.reply_bound(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data)), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),
     {
@@ -563,7 +566,7 @@ impl Engine
     /// the leader lease is always honored.
     pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)
         requires self.inv(), self.state.has_room(),
-        ensures self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), r)),   // E1: the reply is recorded
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), r)),   // E1: the reply is recorded
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let ghost pre = *self;   // [O4]
@@ -617,7 +620,7 @@ impl Engine
     #[verifier::spinoff_prover]
     pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
         requires self.inv(), self.state.has_room(), self.vote_resp_ok(target, resp),   // [K row 32] a well-formed vote response from another node
-        ensures self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(),
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -699,7 +702,7 @@ impl Engine
     pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
             self.vote_resp_ok(target, resp),   // [K row 32] a well-formed reply from another node
-        ensures self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(),
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -761,7 +764,7 @@ impl Engine
     pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf, segment: LogSegment, tx: AppendEntriesTx)
         requires self.inv(), self.state.has_room(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.ae_req_ok(*vote, segment),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
-        ensures self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O4-4] the commit step owed (coupling.md §2.9); [O10-13] the reply is the one new command
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O4-4] the commit step owed (coupling.md §2.9); [O10-13] the reply is the one new command
             // [O10-10] IOMatch: the reply queued (sent by the host once the io flushed) is the recorded `AppendResponse`
             exists|i: int| #![trigger self.output.commands@[i]] 0 <= i < self.output.commands@.len()
                 && (self.output.commands@[i] matches Command::Respond { resp: Respond::AppendEntries(vs), when }
@@ -838,7 +841,7 @@ impl Engine
     ) -> (r: Result<Option<LogIdOf>, RejectAppendEntries>)
         requires self.inv(), self.state.has_room(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.ae_req_ok(*vote, segment),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
-        ensures r is Ok ==> self.state.io_state.log_progress.accepted is Some,
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), r is Ok ==> self.state.io_state.log_progress.accepted is Some,
             self.inv_owed(*vote), crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),   // [O4-4] the commit step at the request's vote is owed (coupling.md §2.9)
             // [O10-13, T7b] the batch message map: the step's receives are the request's spec components by outcome
             crate::ports::openraft::coupling::follow::recvs_of(self.state.glog()) == crate::ports::openraft::coupling::follow::recvs_of(old(self).state.glog()) + crate::ports::openraft::coupling::follow::ae_recvs(old(self).state.universe(), *vote, segment, crate::protocol::RaftOR::ghost_log::replay(old(self).state.glog()), crate::ports::openraft::coupling::view::stream_of(r)),
@@ -902,7 +905,7 @@ impl Engine
     )
         requires self.inv(), self.state.has_room(), Self::snapshot_request_ok(self.state, vote, snapshot), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] not this node's own vote
             self.snap_req_ok(vote, snapshot),   // [O4-5, K row 47] a well-formed request; its content is the sender's log prefix
-        ensures self.inv(), crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -972,7 +975,7 @@ impl Engine
             // vote before the first election (coupling.md §7)
             self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),
             !(self.state.vote.data.committed && self.state.vote.data.leader_id.node_id == self.config.id && self.state.vote.data.leader_id.term == 0),
-        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1019,7 +1022,7 @@ impl Engine
         requires self.inv(), self.state.has_room(),
             // [O4-5, K row 46] a built snapshot holds applied entries: its last log id is a committed id of this log
             crate::ports::openraft::coupling::purge::built_snap_ok(self.state, meta),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
         let ghost pre = *self;   // [O4-5]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1062,7 +1065,7 @@ impl Engine
     /// other tasks are using the logs.
     pub(crate) fn try_purge_log(&mut self)
         requires self.inv(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),   // [O4-5] the purge is a view
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),   // [O4-5] the purge is a view
     {
         let ghost pre = *self;   // [O4-5]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1087,7 +1090,7 @@ impl Engine
     /// This is a to user API that triggers log purging up to `index`, inclusive.
     pub(crate) fn trigger_purge_log(&mut self, mut index: u64)
         requires self.inv(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
         let ghost pre = *self;   // [O4-5]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1139,7 +1142,7 @@ impl Engine
 
     pub(crate) fn trigger_transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
         requires self.inv(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.state.gs == old(self).state.gs, self.state.snapshot_meta == old(self).state.snapshot_meta, self.state.purge_upto == old(self).state.purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(self).state.membership_state, self.state.membership_state), self.state.membership_state == old(self).state.membership_state, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.inv(),
     {
         let ghost pre = *self;   // [O4-7]
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1229,7 +1232,7 @@ impl Engine
     fn establish_leader(&mut self)
         requires self.inv(), self.state.has_room(), self.candidate is Some,
             self.candidate.unwrap().progress.quorum_accepted == true,   // [O4-Q] called only once the tally's quorum value is `true`
-        ensures self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(),
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }

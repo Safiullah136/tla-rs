@@ -20,6 +20,9 @@ use crate::ports::openraft::entry::RaftEntry;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 pub type EntryT = <crate::ports::openraft::type_config_impl::C as crate::ports::openraft::RaftTypeConfig>::Entry;
 
 /// An entry as the spec reads it: its leader's encoded term, its payload's value, and [O8-3] a membership payload's
@@ -191,6 +194,7 @@ impl Engine {
             old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(v)) } else { pre.state.io_state.log_progress.accepted }),
             old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             pre.state.glog().is_prefix_of(self.state.glog()),
@@ -367,6 +371,7 @@ impl RaftState {
                 m->AppendEntries_term, m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_has_entry,
                 m->AppendEntries_read_ctx, 0, seq![reject_resp(replay(old(self).glog()), old(self).gc())]),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
@@ -413,6 +418,7 @@ impl Engine {
             out_frame(pre.output, old(self).output),
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -559,6 +565,7 @@ impl Engine {
         requires
             conflict_req(mid, v, seg, *old(self)),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -1402,6 +1409,7 @@ impl RaftState {
             comps_ok(replay(old(self).glog()), u, v, seg, sc, t0),
             old(self).gc().init_config != Set::<int>::empty(), old(self).gc().conf_eager,   // [O8-3d] K1, S9's use-at-once discipline
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
@@ -2546,6 +2554,7 @@ impl Engine {
             old(self).state.io_state.cluster_committed == mid.state.io_state.cluster_committed,
             old(self).state.io_state.log_progress.accepted == acc_io_after(mid.state.io_state.log_progress.accepted, crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, seg.prev_log_id, seg.entries@),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv_owed(v),
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),

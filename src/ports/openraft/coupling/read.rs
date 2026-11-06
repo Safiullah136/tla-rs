@@ -17,6 +17,9 @@ use crate::ports::openraft::type_config::alias::{LogIdOf, VoteOf, InstantOf};
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// Segment `k0` of `l` answered the leader's own read `(ctx, index)`: the read was pending at the segment's start and
 /// its context is served at its end (`ghost_read_answer`'s `LReadAnswer`; the carrier hands the read's linearizer,
 /// built on the read log id whose index is `index`, to the client: K row 50).
@@ -281,6 +284,7 @@ impl Engine {
         requires
             old(self).inv(),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -474,6 +478,7 @@ impl Engine {
             read_index_ok(old(self).alpha(), ri),
             old(self).k48(key),   // [O4-7, K row 48] no clock entry is past the key
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             self.state.gs.reads_g@.len() == old(self).state.gs.reads_g@.len() + 1,
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -635,6 +640,7 @@ impl Engine {
             pre.state.universe().contains(target),   // [K row 49] a node of the universe
             target != pre.config.id,
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -821,6 +827,7 @@ impl Engine {
             k < old(self).state.gs.reads_g@.len(),
             k >= 0 ==> old(self).leader is Some && quorum_ok(old(self).state.gs.reads_g@[k].acks, old(self).alpha().config, old(self).alpha().outgoing),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             // [O5] each answered read is witnessed by the log's last segment (`theorem_openraft_read_output`)
             k >= 0 ==> forall|j: int| #![trigger old(self).state.gs.reads_g@[j]] 0 <= j <= k ==>
