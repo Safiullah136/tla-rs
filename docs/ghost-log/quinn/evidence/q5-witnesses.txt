@@ -1,0 +1,41 @@
+# quinn Q5 witnesses (2026-11-06): scripts/bench/quinn/witness/run.sh REV TEST NAME, rustc 1.98.1; each run = the
+# revision unmodified + the witness test appended to connection/streams/state.rs mod tests (default test build).
+# aea1e538 = the pin (main, 2026-11-02); 8192ed39 = release quinn-proto 0.11.19. Each test asserts the property, so
+# FAILED means the bug is present.
+
+== aea1e538 (aea1e538) w7_internal_limits
+W7a peer total 1048577 bytes vs MAX_DATA advertised 1048576 (internal limit 1049576): Ok(())
+W7b stream index 128 vs MAX_STREAMS advertised 128 (internal limit 129): Ok(())
+thread 'connection::streams::state::tests::w7_internal_limits' (2808956) panicked at quinn-proto/src/connection/streams/state.rs:2541:9:
+P2: data past the advertised MAX_DATA accepted
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.04s
+== aea1e538 (aea1e538) w8_repeated_reset
+W8 peer used 1049576 of the MAX_DATA advertised (1049576), within it
+W8 retransmitted RESET_STREAM on stream 0: Err(FLOW_CONTROL_ERROR)
+thread 'connection::streams::state::tests::w8_repeated_reset' (2809268) panicked at quinn-proto/src/connection/streams/state.rs:2528:9:
+a retransmitted RESET_STREAM closed the connection
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.04s
+== aea1e538 (aea1e538) w9_window_shrink_grow
+W9 window 1048576 after 10 rounds of -524288 / +524288, nothing read: MAX_DATA advertised 6291456 (window + 5242880)
+W9 peer sent 6291456 bytes on 6 streams, all accepted and unread (configured window 1048576)
+thread 'connection::streams::state::tests::w9_window_shrink_grow' (2809597) panicked at quinn-proto/src/connection/streams/state.rs:2537:9:
+P3: MAX_DATA passed the largest window configured plus the bytes consumed (0)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 349 filtered out; finished in 0.04s
+== 8192ed39 (8192ed39) w7_internal_limits
+W7a peer total 1048577 bytes vs MAX_DATA advertised 1048576 (internal limit 1049576): Ok(())
+W7b stream index 128 vs MAX_STREAMS advertised 128 (internal limit 129): Ok(())
+thread 'connection::streams::state::tests::w7_internal_limits' (2809918) panicked at quinn-proto/src/connection/streams/state.rs:2369:9:
+P2: data past the advertised MAX_DATA accepted
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.06s
+== 8192ed39 (8192ed39) w8_repeated_reset
+W8 peer used 1049576 of the MAX_DATA advertised (1049576), within it
+W8 retransmitted RESET_STREAM on stream 0: Err(FLOW_CONTROL_ERROR)
+thread 'connection::streams::state::tests::w8_repeated_reset' (2810240) panicked at quinn-proto/src/connection/streams/state.rs:2356:9:
+a retransmitted RESET_STREAM closed the connection
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.06s
+== 8192ed39 (8192ed39) w9_window_shrink_grow
+W9 window 1048576 after 10 rounds of -524288 / +524288, nothing read: MAX_DATA advertised 6291456 (window + 5242880)
+W9 peer sent 6291456 bytes on 6 streams, all accepted and unread (configured window 1048576)
+thread 'connection::streams::state::tests::w9_window_shrink_grow' (2810753) panicked at quinn-proto/src/connection/streams/state.rs:2365:9:
+P3: MAX_DATA passed the largest window configured plus the bytes consumed (0)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 313 filtered out; finished in 0.06s

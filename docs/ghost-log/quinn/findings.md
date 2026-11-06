@@ -2,7 +2,8 @@
 
 Bugs and leads of the quinn-proto case (`roadmap.md` §4), with their witnesses. A witness is a test appended to
 `connection/streams/state.rs`'s test module of an unmodified revision (`scripts/bench/quinn/witness/run.sh`); the
-output of each run is in `evidence/phase1-witnesses.txt` (W1–W3) and `evidence/q2-witnesses.txt` (W4 on).
+output of each run is in `evidence/phase1-witnesses.txt` (W1–W3), `evidence/q2-witnesses.txt` (W4–W6) and
+`evidence/q5-witnesses.txt` (W7–W9).
 
 | Id | Property | Affected | Status | Kind |
 |---|---|---|---|---|
@@ -12,9 +13,9 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3) and `evidence
 | Q4 | P5, final size; no panic; P3 | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q4) and verified | new (witnessed, found by verification, not reported) |
 | Q6 | no panic (`send_streams`) | the pin and release 0.11.19 | open upstream (no report searched yet) | contract-exposed (witnessed, not reported) |
 | Q5 | no panic (connection credit) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-04 searches); fixed in the port (F-Q5) and verified | new (witnessed, found by verification, not reported) |
-| Q7 | P1, P2 (RFC 9000 §4.1, §4.6 MUST) | the pin | open upstream (not searched yet) | new, conformance (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
-| Q8 | P2/P3 (credit counted once); availability | the pin | open upstream (not searched yet) | new (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
-| Q9 | P3 (credit within the largest window configured) | the pin | open upstream (not searched yet) | new (found by verification in Q3, confirmed by diagnostics; not witnessed, not reported) |
+| Q7 | P1, P2 (RFC 9000 §4.1, §4.6 MUST) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches) | new, conformance (found by verification in Q3, witnessed W7, not reported) |
+| Q8 | P2/P3 (credit counted once); availability | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches; open PR #2954 keeps the order) | new (found by verification in Q3, witnessed W8, not reported) |
+| Q9 | P3 (credit within the largest window configured) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches) | new (found by verification in Q3, witnessed W9, not reported) |
 
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
@@ -177,6 +178,16 @@ for `received_max_stream_data` (D10) and for `received_reset` and `received` (D1
 clauses carry the premise "the peer stays within the MAX_DATA and MAX_STREAMS we advertised" (`peer_credit_ok`,
 `peer_id_ok`), and this finding is recorded. A witness (Q5) and an upstream search come before any report.
 
+**Witness W7 (2026-11-06, pin and 0.11.19).**
+- (a) A RESET_STREAM at final size 1000 returns its 1000 bytes as credit at once, raising `local_max_data` before
+  any MAX_DATA announces it. The peer then sends one byte past the 1,048,576 it was given, and quinn accepts it
+  (`Ok`).
+- (b) The application stops a peer stream and the peer resets it, which frees the stream and raises `max_remote` to
+  129. The peer then opens stream index 128, above the 128 it was given, and quinn accepts it.
+
+**Upstream (2026-11-06).** No issue or PR found: GitHub searches for advertised MAX_DATA or MAX_STREAMS, `sent_max_data`
+and STREAM_LIMIT_ERROR. The open PRs #2652 and #2918 cover #2650 (Q3) only.
+
 ## Q8: a retransmitted RESET_STREAM can close the connection with FLOW_CONTROL_ERROR (pin)
 
 Predicted before instrumentation (QR, `coupling.md` §6) and confirmed in Q3 (§8.3).
@@ -196,8 +207,18 @@ committed) verified:
 
 The clause now carries `!qr_masked` (gate category 3b: one masked finding).
 
-**Next (Q5).** A witness on the pin and on 0.11.19. Then a fix in the port, either the redundancy check before the
-credit check or `end` raised to the final size on reset, and its verification.
+**Witness W8 (2026-11-06, pin and 0.11.19).** RESET_STREAM at final size 1000 on stream 0. The receiver then sends
+MAX_DATA (1,049,576), and the peer uses exactly that much, legally. The retransmitted RESET_STREAM on stream 0 returns
+FLOW_CONTROL_ERROR.
+
+**Upstream (2026-11-06).** No issue or PR found. The open PR #2954 (RESET_STREAM_AT) restructures `Recv::reset` but
+still checks the credit before it returns on a stream already reset.
+
+**Fix F-Q8 (planned; prediction recorded before the change).** `Recv::reset` returns on a stream already in "Reset
+Recvd" before the credit check, after the final-size check (a changed final size is still FINAL_SIZE_ERROR). The
+first RESET_STREAM counted the bytes; a repeated one counts nothing, which is the spec's view: the first reset raised
+the largest offset to the final size, so the second grows nothing. Prediction: with `!qr_masked` removed from
+`received_reset`'s contract, it verifies; `qr_masked` is deleted; W8 passes on the patched pin.
 
 ## Q9: shrinking then growing the receive window over-credits the peer, without bound (pin)
 
@@ -216,6 +237,16 @@ window_hi`, the largest window configured. That clause fails at exactly one plac
 branch, when a debt is outstanding and the new window plus the debt passes `window_hi`. The clause now carries
 `!qw_masked` (gate category 3b: one masked finding).
 
-**Next (Q5).** A witness on the pin and on 0.11.19: shrink and grow in a loop, then show the MAX_DATA sent passing
-the window plus the bytes consumed. Then a fix in the port (the growth pays the debt first, as reads do), and its
-verification.
+**Witness W9 (2026-11-06, pin and 0.11.19).** The window is 1 MiB. After ten rounds of shrinking it by half and
+growing it back, with nothing read, the MAX_DATA sent is 6 MiB. The peer fills it over six streams, and quinn accepts
+and buffers 6 MiB unread.
+
+**Upstream (2026-11-06).** No issue or PR found: GitHub searches for shrink debt, `set_receive_window` and receive
+window. Open PR #2582 adds a stream-level `set_stream_receive_window`; the connection-level branch is unchanged.
+
+**Fix F-Q9 (planned; prediction recorded before the change).** In `set_receive_window`'s growing branch, the growth
+pays the shrink debt first, as reads do (`add_read_credits`), and only the rest raises `local_max_data`. The return
+value (whether the window grew) is unchanged. The coupling keeps `local_max_data <= window + consumed + debt` and
+`window + debt <= window_hi`, and `lemma_rel_window`'s preconditions hold in both sub-cases (the growth covers the
+debt, or it does not). Prediction: with `!qw_masked` removed from `set_receive_window`'s contract, it verifies
+unchanged otherwise; `qw_masked` is deleted; W9 passes on the patched pin.
