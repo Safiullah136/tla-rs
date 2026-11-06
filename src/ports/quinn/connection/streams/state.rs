@@ -31,6 +31,7 @@ use crate::ports::quinn::{dir_at, lemma_spec_new_fields, lemma_stream_id_of_fiel
 use crate::protocol::Quic::types as qt;
 use crate::protocol::Quic::endpoint as qe;
 use crate::protocol::Quic::ghost_log as ql;
+use crate::protocol::Quic::compose as qcomp; // [port, Q4c] the run theorem
 use super::couple;
 
 use vstd::prelude::*;
@@ -598,6 +599,15 @@ impl StreamsState {
     /// [port, Q3] The ghost log and the spec endpoint, for the host's contracts.
     pub closed spec fn spec_glog(&self) -> Seq<ql::Entry> {
         self.glog@
+    }
+
+    /// [port, Q4c] The coupling's starting endpoint and constants (for the run theorem).
+    pub closed spec fn spec_g0(&self) -> qe::Endpoint {
+        self.g0@
+    }
+
+    pub closed spec fn spec_gc(&self) -> qe::Config {
+        self.gc@
     }
 
     pub closed spec fn spec_g(&self) -> qe::Endpoint {
@@ -3324,6 +3334,52 @@ pub(super) fn get_or_insert_recv(opt: &mut Option<StreamRecv>, initial_max_data:
     opt.get_or_insert_with(|| StreamRecv::Open(Recv::new(initial_max_data)))
         .as_open_recv_mut()
         .unwrap()
+}
+
+
+// ---- [port, Q4c] the port's run theorem (docs/ghost-log/quinn/roadmap.md Q4c), as smoltcp's `theorem_port_run`
+
+/// The run theorem's configuration: each side's coupling constants and the fresh endpoint its coupling starts from.
+pub open spec fn port_cfg(a: StreamsState, b: StreamsState) -> qcomp::QCfg {
+    qcomp::QCfg { cc: a.spec_gc(), cs: b.spec_gc(), ec: a.spec_g0(), es: b.spec_g0() }
+}
+
+/// The two sides' ghost logs.
+pub open spec fn port_logs(a: StreamsState, b: StreamsState) -> Seq<Seq<ql::Entry>> {
+    seq![a.spec_glog(), b.spec_glog()]
+}
+
+/// THE PORT'S RUN THEOREM: the stream layers of a client and a server, both coupled, whose run meets the per-call
+/// contracts of `ghost_log_run::run_ok` (each runs one call at a time; every frame one consumed, the other emitted
+/// in a call that began earlier) have a schedule of their calls under which their ghost logs form a behavior of the
+/// two-endpoint model (`dist.rs`). At every step of it both endpoints satisfy P1–P5 and every read hands over what
+/// the peer application wrote at those offsets, each offset once (P6); it ends at the endpoints the two hold now.
+pub proof fn theorem_port_run(a: StreamsState, b: StreamsState, stamp: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        a.coupled(), b.coupled(),
+        a.spec_g0().me == qt::Side::Client, b.spec_g0().me == qt::Side::Server,
+        crate::protocol::ghost_log_run::run_ok::<ql::QuicP>(port_cfg(a, b), port_logs(a, b), stamp),
+    ensures
+        crate::protocol::Quic::dist::is_behavior(a.spec_gc(), b.spec_gc(),
+            qcomp::behavior_of(port_cfg(a, b), port_logs(a, b), sched),
+            qcomp::steps_of(port_cfg(a, b), port_logs(a, b), sched)),
+        forall|k: int| 0 <= k < sched.len() ==> #[trigger] qcomp::safe_at(port_cfg(a, b),
+            qcomp::behavior_of(port_cfg(a, b), port_logs(a, b), sched),
+            qcomp::steps_of(port_cfg(a, b), port_logs(a, b), sched), k),
+        qcomp::ds_at(port_cfg(a, b), port_logs(a, b), sched, sched.len() as int).client == a.spec_g(),
+        qcomp::ds_at(port_cfg(a, b), port_logs(a, b), sched, sched.len() as int).server == b.spec_g(),
+        crate::protocol::Quic::safety::inv(a.spec_g()) && crate::protocol::Quic::safety::inv(b.spec_g()),
+{
+    let q = port_cfg(a, b);
+    let logs = port_logs(a, b);
+    reveal(couple::coupled_ghost);
+    assert(couple::coupled_ghost(a.gon@, a.g0@, a.gc@, a.glog@, a.g@));
+    assert(couple::coupled_ghost(b.gon@, b.g0@, b.gc@, b.glog@, b.g@));
+    qcomp::lemma_fresh_side(a.g0@, qt::Side::Client);
+    qcomp::lemma_fresh_side(b.g0@, qt::Side::Server);
+    assert(logs[0] == a.glog@ && logs[1] == b.glog@);
+    assert(qcomp::certs_ok(q, logs));
+    qcomp::theorem_run_safety(q, logs, stamp)
 }
 
 } // verus!

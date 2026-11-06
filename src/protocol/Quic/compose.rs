@@ -18,6 +18,7 @@ use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
 use crate::protocol::ghost_log_run as gr;
 use crate::protocol::ghost_log_run::RunProtocol;
+use crate::protocol::ghost_log_core::{is_mark, boundaries, lemma_boundaries_basic, lemma_replay_from_push_passive, replay_from};
 pub use crate::protocol::ghost_log_compose::count;
 
 verus! {
@@ -128,6 +129,31 @@ pub proof fn lemma_certs_ok(q: QCfg, logs: Seq<Seq<Entry>>)
     }
 }
 
+/// Marks do not move the replay.
+proof fn lemma_replay_marks(s0: Endpoint, log: Seq<Entry>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= log.len(), forall|k: int| lo <= k < hi ==> is_mark::<QuicP>(#[trigger] log[k]),
+    ensures replay_from::<QuicP>(s0, log.take(hi)) == replay_from::<QuicP>(s0, log.take(lo)),
+    decreases hi - lo,
+{
+    if hi > lo {
+        lemma_replay_marks(s0, log, lo, hi - 1);
+        assert(log.take(hi) =~= log.take(hi - 1).push(log[hi - 1]));
+        lemma_replay_from_push_passive::<QuicP>(s0, log.take(hi - 1), log[hi - 1]);
+    }
+}
+
+/// After its last segment, a certified log is where it replays to.
+pub proof fn lemma_seg_pre_end(c: Config, s0: Endpoint, log: Seq<Entry>)
+    requires log_inv(c, s0, log),
+    ensures gc::seg_pre_from::<QuicP>(s0, log, gc::nsegs::<QuicP>(log)) == replay(s0, log),
+{
+    lemma_boundaries_basic::<QuicP>(log);
+    let b = boundaries::<QuicP>(log);
+    assert(b[b.len() - 1] == b.last());
+    lemma_replay_marks(s0, log, b.last(), log.len() as int);
+    assert(log.take(log.len() as int) =~= log);
+}
+
 /// The model's state after the first `k` schedule entries.
 pub open spec fn ds_at(q: QCfg, logs: Seq<Seq<Entry>>, sched: Seq<int>, k: int) -> DState {
     gc::ds_at::<QuicP>(q, logs, sched, k)
@@ -229,10 +255,27 @@ pub proof fn theorem_run_safety(q: QCfg, logs: Seq<Seq<Entry>>, stamp: Seq<Seq<i
         is_behavior(q.cc, q.cs, behavior_of(q, logs, sched), steps_of(q, logs, sched)),
         forall|k: int| 0 <= k < sched.len() ==>
             #[trigger] safe_at(q, behavior_of(q, logs, sched), steps_of(q, logs, sched), k),
+        // at the end, each endpoint is where its log replays to, and satisfies the invariant
+        ds_at(q, logs, sched, sched.len() as int).client == replay(q.ec, logs[0]),
+        ds_at(q, logs, sched, sched.len() as int).server == replay(q.es, logs[1]),
+        inv(replay(q.ec, logs[0])) && inv(replay(q.es, logs[1])),
 {
     lemma_certs_ok(q, logs);
     let sched = gr::theorem_run::<QuicP>(q, logs, stamp);
     theorem_compose(q, logs, sched);
+    let n = sched.len() as int;
+    let d = ds_at(q, logs, sched, n);
+    assert(gc::ds_props::<QuicP>(q, logs, sched, n, d));
+    assert(count(sched, 0, n) == gc::nsegs::<QuicP>(logs[0]));
+    assert(count(sched, 1, n) == gc::nsegs::<QuicP>(logs[1]));
+    assert(QuicP::node_of(d, 0) == replay_from::<QuicP>(QuicP::init_of(q, 0), logs[0].take(gc::seg_lo::<QuicP>(logs[0], count(sched, 0, n)))));
+    assert(QuicP::node_of(d, 1) == replay_from::<QuicP>(QuicP::init_of(q, 1), logs[1].take(gc::seg_lo::<QuicP>(logs[1], count(sched, 1, n)))));
+    lemma_seg_pre_end(q.cc, q.ec, logs[0]);
+    lemma_seg_pre_end(q.cs, q.es, logs[1]);
+    let b = behavior_of(q, logs, sched);
+    let st = steps_of(q, logs, sched);
+    lemma_behavior_dinv(q.cc, q.cs, b, st, n);
+    assert(b[n] == d);
     assert forall|k: int| 0 <= k < sched.len() implies
         #[trigger] safe_at(q, behavior_of(q, logs, sched), steps_of(q, logs, sched), k) by {
         theorem_compose_safety(q, logs, sched, k);

@@ -268,3 +268,10 @@ code's ghost logs.
 - `compose.rs` (10 verified, 0 errors, no trigger notes): `theorem_compose`, `theorem_compose_safety`,
   `theorem_run_safety`, and the bridge from the port's certificate (`lemma_fresh_side`, `lemma_certs_ok`).
 - Composition needed no change to the library or to the port.
+- **The port-level statement** (`state.rs`, `theorem_port_run`, as smoltcp's): take a client's and a server's
+  `StreamsState`, both coupled, whose ghost logs form a run (`run_ok`). Then there is a schedule of their calls such
+  that:
+  - the logs form a behavior of the two-endpoint model;
+  - P1–P6 hold at every step;
+  - the behavior ends at the endpoints the two hold now (`spec_g`), which satisfy `inv`.
+  The proof uses new closed accessors `spec_g0`/`spec_gc`. compose + state: 92 verified, 0 errors, no trigger notes.
