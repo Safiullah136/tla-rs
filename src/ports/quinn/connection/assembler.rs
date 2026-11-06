@@ -89,6 +89,86 @@ spec fn sorted_from(s: Seq<Buffer>, start: u64) -> bool {
     &&& forall|j: int, k: int| 0 <= j < k < s.len() ==> bend(#[trigger] s[j]) <= (#[trigger] s[k]).offset
 }
 
+// ---- [port, Q3] the content view (coupling.md §8.10): what the buffers hold, against the spec's bytes received
+
+/// The bytes `s`, at offset `off`, are `m`'s.
+pub(crate) open spec fn bytes_hold(off: nat, s: Seq<u8>, m: Map<nat, u8>) -> bool {
+    forall|k: nat| off <= k < off + s.len() ==> #[trigger] m.contains_key(k) && m[k] == s[k - off]
+}
+
+spec fn seq_holds(s: Seq<Buffer>, m: Map<nat, u8>) -> bool {
+    forall|j: int| 0 <= j < s.len() ==> bytes_hold((#[trigger] s[j]).offset as nat, s[j].bytes@, m)
+}
+
+/// [port, Q3] Every byte buffered is `m`'s at its offset.
+pub(super) closed spec fn asm_holds(a: &Assembler, m: Map<nat, u8>) -> bool {
+    seq_holds(a.data@, m)
+}
+
+/// Two runs of bytes, one after the other, as one.
+proof fn lemma_bytes_hold_append(off: nat, a: Seq<u8>, b: Seq<u8>, m: Map<nat, u8>)
+    requires bytes_hold(off, a, m), bytes_hold(off + a.len(), b, m),
+    ensures bytes_hold(off, a + b, m),
+{
+    assert forall|k: nat| off <= k < off + (a + b).len() implies #[trigger] m.contains_key(k)
+        && m[k] == (a + b)[k - off] by {
+        assert(m.contains_key(k));
+        if k >= off + a.len() {
+            assert(m[k] == b[k - (off + a.len())]);
+            assert((a + b)[k - off] == b[k - (off + a.len())]);
+        } else {
+            assert(m[k] == a[k - off]);
+            assert((a + b)[k - off] == a[k - off]);
+        }
+    }
+}
+
+/// A buffer trimmed of a prefix (`try_mark_defragment`) keeps its bytes at their offsets.
+proof fn lemma_bytes_hold_trim(b0: Buffer, b1: Buffer, m: Map<nat, u8>)
+    requires
+        bytes_hold(b0.offset as nat, b0.bytes@, m), b1.offset >= b0.offset,
+        b1.bytes@.len() > 0 ==> bend(b1) == bend(b0),
+        forall|i: int| 0 <= i < b1.bytes@.len() ==> #[trigger] b1.bytes@[i] == b0.bytes@[i + (b1.offset - b0.offset)],
+    ensures bytes_hold(b1.offset as nat, b1.bytes@, m),
+{
+    let off0 = b0.offset as nat;
+    let off1 = b1.offset as nat;
+    assert forall|k: nat| off1 <= k < off1 + b1.bytes@.len() implies #[trigger] m.contains_key(k)
+        && m[k] == b1.bytes@[k - off1] by {
+        assert(m.contains_key(k));
+        assert(m[k] == b0.bytes@[k - off0]);
+        assert(b1.bytes@[k - off1] == b0.bytes@[(k - off1) + (b1.offset - b0.offset)]);
+    }
+}
+
+proof fn lemma_seq_holds_push(d: Seq<Buffer>, b: Buffer, m: Map<nat, u8>)
+    requires seq_holds(d, m), bytes_hold(b.offset as nat, b.bytes@, m),
+    ensures seq_holds(d.push(b), m),
+{
+    assert forall|j: int| 0 <= j < d.push(b).len() implies
+        bytes_hold((#[trigger] d.push(b)[j]).offset as nat, d.push(b)[j].bytes@, m) by {
+        if j < d.len() { assert(d.push(b)[j] == d[j]); }
+    }
+}
+
+proof fn lemma_seq_holds_inserted(d0: Seq<Buffer>, d1: Seq<Buffer>, b: Buffer, m: Map<nat, u8>)
+    requires
+        exists|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b),
+        seq_holds(d0, m), bytes_hold(b.offset as nat, b.bytes@, m),
+    ensures seq_holds(d1, m),
+{
+    let i = choose|i: int| 0 <= i <= d0.len() && d1 == d0.insert(i, b);
+    assert forall|j: int| 0 <= j < d1.len() implies bytes_hold((#[trigger] d1[j]).offset as nat, d1[j].bytes@, m) by {
+        if j < i { assert(d1[j] == d0[j]); } else if j > i { assert(d1[j] == d0[j - 1]); }
+    }
+}
+
+proof fn lemma_seq_holds_empty(d: Seq<Buffer>, m: Map<nat, u8>)
+    requires d.len() == 0,
+    ensures seq_holds(d, m),
+{
+}
+
 /// Unordered mode: `recvd` holds the offsets received, all below `end`, and they are at least the bytes read plus
 /// the bytes buffered (a byte is buffered once, and leaves the buffers when it is read).
 spec fn unordered_ok(recvd: RangeSet, read: u64, end: u64, buffered: nat) -> bool {
@@ -432,7 +512,7 @@ impl Assembler {
         } else if !ordered && self.state.is_ordered() {
             // Enter unordered mode
             if !self.data.is_empty() {
-                self.defragment(self.bytes_read);
+                self.defragment(self.bytes_read, Ghost(vstd::pervasive::arbitrary()));
             }
             let ghost br = self.bytes_read;
             let ghost d = self.data@;
@@ -589,7 +669,7 @@ impl Assembler {
     /// This makes sure we're not unnecessarily holding on to many larger allocations.
     /// We merge contiguous chunks in the process of doing so. Bytes before `start`
     /// are treated as already delivered and discarded.
-    fn defragment(&mut self, start: u64)
+    fn defragment(&mut self, start: u64, Ghost(m): Ghost<Map<nat, u8>>) // [port, Q3, ghost] the content view's map
         requires
             old(self).end < 0x4000_0000_0000_0000, start <= old(self).end,
             old(self).buffered == seq_sum(old(self).data@, blen()),
@@ -602,6 +682,8 @@ impl Assembler {
             forall|j: int| 0 <= j < self.data@.len() ==> buf_ok(#[trigger] self.data@[j], self.end),
             sorted_from(self.data@, start),
             seq_sum(self.data@, blen()) <= seq_sum(old(self).data@, blen()),
+            // [port, Q3] merging keeps every byte at its offset
+            seq_holds(old(self).data@, m) ==> seq_holds(self.data@, m),
     {
         let ghost end = self.end;
         // Chunks smaller than min_chunk_size are merged regardless of fragmentation
@@ -629,6 +711,10 @@ impl Assembler {
                 self.buffered == seq_sum(buffers@.subrange(0, i as int), blen()),
                 self.buffered + start <= offset,
                 fragmented_buffered <= self.buffered,
+                // [port, Q3]
+                b0 == old(self).data@,
+                seq_holds(old(self).data@, m) ==> forall|j: int| 0 <= j < i
+                    ==> bytes_hold((#[trigger] buffers@[j]).offset as nat, buffers@[j].bytes@, m),
         {
             let ghost bi = buffers@;
             let chunk = &mut buffers[i];
@@ -643,6 +729,17 @@ impl Assembler {
                 assert(buffers@ =~= bi.update(i as int, buffers@[i as int]));
                 assert(buffers@.subrange(0, i as int) =~= bi.subrange(0, i as int));
                 lemma_sum_prefix(buffers@, i as int, blen());
+                if seq_holds(old(self).data@, m) {
+                    // the trimmed buffer keeps its bytes at their offsets
+                    let c0 = bi[i as int];
+                    let c1 = buffers@[i as int];
+                    assert(bytes_hold(c0.offset as nat, c0.bytes@, m));
+                    lemma_bytes_hold_trim(c0, c1, m);
+                    assert forall|j: int| 0 <= j < i + 1
+                        implies bytes_hold((#[trigger] buffers@[j]).offset as nat, buffers@[j].bytes@, m) by {
+                        if j < i { assert(buffers@[j] == bi[j]); } else { assert(buffers@[j] == c1); }
+                    }
+                }
             }
         }
         let ghost b1 = buffers@;
@@ -673,6 +770,9 @@ impl Assembler {
                 buffer@.len() > 0 ==> start <= offset as int && offset as int + buffer@.len() <= next_offset(b1, gi, end)
                     && (self.data@.len() > 0 ==> bend(self.data@.last()) <= offset as int),
                 buffer@.len() == 0 ==> (self.data@.len() > 0 ==> bend(self.data@.last()) <= next_offset(b1, gi, end)),
+                // [port, Q3] the output and the pending run hold their bytes at their offsets
+                seq_holds(old(self).data@, m) ==> seq_holds(b1, m) && seq_holds(self.data@, m)
+                    && bytes_hold(offset as nat, buffer@, m),
             ensures
                 self.state == old(self).state, self.bytes_read == old(self).bytes_read, self.end == end,
                 end < 0x4000_0000_0000_0000, start <= end,
@@ -688,6 +788,8 @@ impl Assembler {
                     && (self.data@.len() > 0 ==> bend(self.data@.last()) <= offset as int),
                 buffer@.len() == 0 ==> (self.data@.len() > 0 ==> bend(self.data@.last()) <= next_offset(b1, gi, end)),
                 buffers@.len() == 0, gi == b1.len(),
+                seq_holds(old(self).data@, m) ==> seq_holds(b1, m) && seq_holds(self.data@, m)
+                    && bytes_hold(offset as nat, buffer@, m),
             decreases buffers@.len(),
         {
             let ghost out0 = self.data@;
@@ -698,6 +800,8 @@ impl Assembler {
                 gi = gi + 1;
                 assert(buffers@ =~= b1.subrange(gi, b1.len() as int));
             }
+            let ghost holds = seq_holds(old(self).data@, m); // [port, Q3, ghost]
+            proof { if holds { assert(bytes_hold(chunk.offset as nat, chunk.bytes@, m)); } }
             // bytes might be empty after try_mark_defragment
             if chunk.bytes.is_empty() {
                 continue;
@@ -707,12 +811,18 @@ impl Assembler {
                 if !buffer.is_empty() {
                     self.data
                         .push_back(Buffer::new_defragmented(offset, buffer.split().freeze()));
-                    proof { lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen()); }
+                    proof {
+                        lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen());
+                        if holds { lemma_seq_holds_push(out0, self.data@.last(), m); }
+                    }
                 }
                 let ghost out1 = self.data@;
                 offset = chunk.end();
                 self.data.push_back(chunk);
-                proof { lemma_push_merged(out1, self.data@.last(), start, end); lemma_sum_push(out1, self.data@.last(), blen()); }
+                proof {
+                    lemma_push_merged(out1, self.data@.last(), start, end); lemma_sum_push(out1, self.data@.last(), blen());
+                    if holds { lemma_seq_holds_push(out1, self.data@.last(), m); }
+                }
                 continue;
             }
             // Overlap is resolved by try_mark_defragment
@@ -720,17 +830,25 @@ impl Assembler {
                 if !buffer.is_empty() {
                     self.data
                         .push_back(Buffer::new_defragmented(offset, buffer.split().freeze()));
-                    proof { lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen()); }
+                    proof {
+                        lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen());
+                        if holds { lemma_seq_holds_push(out0, self.data@.last(), m); }
+                    }
                 }
                 offset = chunk.offset;
             }
+            let ghost pend = buffer@;
             buffer.extend_from_slice(&chunk.bytes);
+            proof { if holds { lemma_bytes_hold_append(offset as nat, pend, chunk.bytes@, m); } }
         }
         if !buffer.is_empty() {
             let ghost out0 = self.data@;
             self.data
                 .push_back(Buffer::new_defragmented(offset, buffer.split().freeze()));
-            proof { lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen()); }
+            proof {
+                lemma_push_merged(out0, self.data@.last(), start, end); lemma_sum_push(out0, self.data@.last(), blen());
+                if seq_holds(old(self).data@, m) { lemma_seq_holds_push(out0, self.data@.last(), m); }
+            }
         }
         proof {
             assert(b1.subrange(0, b1.len() as int) =~= b1);
@@ -909,7 +1027,7 @@ impl Assembler {
         let threshold = 32768.max(buffered * 3 / 2);
         // Small gapped frames hold over-allocation below the threshold, so bound the count too.
         if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
-            self.defragment(0);
+            self.defragment(0, Ghost(vstd::pervasive::arbitrary()));
             proof {
                 assert(self.allocated <= self.end);
                 assert(self.state matches State::Unordered { recvd } ==> unordered_ok(recvd, self.bytes_read, self.end,
@@ -1017,6 +1135,10 @@ impl Buffer {
             self.bytes@.len() <= old(self).bytes@.len(), self.bytes@.len() <= self.allocation_size,
             self.defragmented ==> self.allocation_size == self.bytes@.len(),
             !self.defragmented ==> self.allocation_size == old(self).allocation_size && !old(self).defragmented,
+            // [port, Q3] what is left is the old bytes past the duplicate prefix
+            self.offset >= old(self).offset,
+            forall|i: int| 0 <= i < self.bytes@.len()
+                ==> #[trigger] self.bytes@[i] == old(self).bytes@[i + (self.offset - old(self).offset)],
     {
         let duplicate = offset.saturating_sub(self.offset) as usize;
         self.offset = self.offset.max(offset);
