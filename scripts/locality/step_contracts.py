@@ -48,6 +48,17 @@ STEPS = {
                                ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
                                 'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
                      crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows'], send=['recorded'], recv=['recvs_of']),
+    # quinn: the core's steps (`StreamsState`, crate-visible) and the application handles (`streams/mod.rs`); the
+    # coupling is stated as `coupled_live ==> coupled_live && logged_*` (it starts at `set_params`), so a step is a
+    # method requiring the structural invariant (`wf`, `writing_ok`, a handle's `ok`), quinn/coupling.md §4
+    'quinn': dict(entries=[('lib::ports::quinn::connection::streams::state', 'src/ports/quinn/connection/streams/state.rs',
+                            ['write_control_frames']),   # `pub(in crate::connection)`
+                           ('lib::ports::quinn::connection::streams', 'src/ports/quinn/connection/streams/mod.rs', []),
+                           ('lib::ports::quinn::connection::streams::recv', 'src/ports/quinn/connection/streams/recv.rs', [])],
+                  crate_visible=True,
+                  inv=r'(streams::state::impl&%\d+::(wf|writing_ok)|streams::impl&%\d+::ok|streams::recv::impl&%\d+::inv)$',
+                  growth=['logged_recv', 'logged_recv_free', 'logged_app', 'logged_stop', 'logged_emits_io', 'logged_read', 'gsame'],
+                  send=['wire_of'], recv=['recv_rec']),
 }
 
 # Gaps a reviewer has read (2026-11-06, `theory/contract-framework.md` §8.2), each with its reason. `accepted`: the
@@ -84,6 +95,30 @@ for n in OPENRAFT_STEPS + OPENRAFT_CARRIER:
     KNOWN_GAPS[('openraft', n, 'recv')] = ('open', 'the receipt of the request or response is not stated' if n in OPENRAFT_HANDLERS
                                            else 'the receipts of the step are not stated (none for a spontaneous step; the '
                                                 'notification\'s for the dispatch)')
+
+# quinn (2026-11-06, quinn/coupling.md §8.13-§8.14): frames leave only through the two frame writers, which state the
+# bytes they write (`wire_of`), and come in only through the reception handlers, which state the frame consumed
+# (`recv_rec`); every other step logs records that send and consume no frame (`app_rec`, `emit_rec`'s `sent` only at
+# the writers), and the application calls state their own I/O, the call's data and results (`wrote`, `read_matches`)
+QUINN_EMIT = ['write_control_frames', 'write_stream_frames']
+QUINN_RECV = ['received', 'received_max_data', 'received_max_stream_data', 'received_max_streams', 'received_stop_sending']
+QUINN_STEPS = ['accept', 'finish', 'open', 'read', 'received_reset', 'reset', 'set_priority', 'stop', 'write', 'write_chunks',
+               'next', 'poll', 'received_ack_of', 'reset_acked', 'retransmit', 'retransmit_all_for_0rtt', 'set_max_concurrent',
+               'set_params', 'set_receive_window', 'set_send_window', 'zero_rtt_rejected'] + QUINN_EMIT + QUINN_RECV
+for n in QUINN_STEPS:
+    if n not in QUINN_EMIT:
+        KNOWN_GAPS[('quinn', n, 'send')] = ('accepted', 'frames leave only through `write_control_frames` / `write_stream_frames`, '
+                                           'which state the bytes written (`logged_emits_io`, `wire_of`); this step\'s records send no frame')
+    if n not in QUINN_RECV:
+        KNOWN_GAPS[('quinn', n, 'recv')] = ('accepted', 'frames come in only through the `received_*` handlers, which state the frame '
+                                           'consumed (`recv_rec`; `received_reset` is also the handle\'s reset query, which consumes '
+                                           'none); an application call states its own data and results (`wrote`, `read_matches`)')
+KNOWN_GAPS[('quinn', 'set_params', 'growth')] = ('accepted', 'the coupling starts here: the log is created, empty, from the fresh '
+                                                 'endpoint (`coupled_live` holds after, not before)')
+for n in ['zero_rtt_rejected', 'retransmit_all_for_0rtt']:
+    KNOWN_GAPS[('quinn', n, 'growth')] = ('open', '0-RTT is outside the coupling (quinn/coupling.md §5): the step keeps `wf` only')
+KNOWN_GAPS[('quinn', 'read', 'inv')] = ('accepted', 'the handle lends itself to the `Chunks` it returns, whose invariant '
+                                        '(`recv::impl::inv`) the postcondition states; `Chunks::next` restates it')
 
 IO_HINT = re.compile(r'sent|send|recv|receiv|reply|recorded|output|outs_|wire|inbound|delivers|told|pushed|io_|iomatch', re.I)
 LIB_PREFIXES = ('core::', 'alloc::', 'std::', 'builtin::')

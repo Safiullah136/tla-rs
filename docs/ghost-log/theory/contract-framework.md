@@ -854,6 +854,7 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 | TiKV, concurrent host | `CHost`: critical sections, not function boundaries | the atomic invariant (§9, §10) | — | `io_out` in the invariant | — |
 | Mako | 2 (`step`, `step_checked`) | `inv`, `ginv` | **not stated** at the step | per call (`sends_recorded`) | per call (`recvs_from_input`) |
 | openraft | 28 (17 `Engine` entry points, 11 carrier methods) | `inv`, or `inv_owed` after an append (its commit step is owed, O10-13) | `log_grows` (since O11-1: `gcert` grows, sends stay recorded) | `recorded` (the reply) | **stated on the append path only** (`recvs_of`) |
+| quinn | 29 (`StreamsState`'s entry points, the application handles, `Chunks::next`) | `wf` / a handle's `ok` / `Chunks`' `inv`, with the coupling as `coupled_live ==> coupled_live` (it starts at `set_params`) | `logged_*` (one record per step) or `gsame` (no step) | per call at the two frame writers (`wire_of`), the only place frames leave (accepted) | per call at the six reception handlers (`recv_rec`); application calls state their own data and results (accepted) |
 
 Mako is a crate of its own and is not in the crate's VIR; its row is read by hand from `core/src/event.rs`.
 
@@ -873,6 +874,8 @@ induction over the calls. Growth is therefore what the per-call form cannot do w
    entry's parameter and are read one by one, `openraft/roadmap.md` §0.4).
 3. *Mako, growth (2 steps).* `step` states IOMatch per call but not that the log grows; `recvs_from_input`
    speaks of the entries past the old length, which presumes it. Not pursued (decided 2026-11-06).
+4. *quinn, growth (2 steps, 2026-11-06).* `zero_rtt_rejected` and `retransmit_all_for_0rtt`: 0-RTT is outside
+   quinn's coupling (`quinn/coupling.md` §5); the two keep the structural invariant only.
 
 The accepted entries and their reasons are in the script (`KNOWN_GAPS`). raft-rs's A19 measured what closing such
 gaps costs: the growth is one clause per function that can write the log, chained by three broadcast lemmas; a
