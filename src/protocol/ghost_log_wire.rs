@@ -143,13 +143,13 @@ pub open spec fn emit_log<P: LogProtocol, W: WireView<P>>(w: W, log: Seq<Entry<P
     }
 }
 
-/// An emission extends the log and adds no mark (its entries are ticks, sends and closes).
+/// An emission extends the log and adds no mark and [A19] no receipt (its entries are ticks, sends and closes).
 pub proof fn lemma_emit_msg_no_marks<P: LogProtocol, W: WireView<P>>(w: W, log: Seq<Entry<P>>, m: W::Wire, i: int)
     requires i >= 0,
     ensures ({
         let e = emit_msg::<P, W>(w, log, m, i);
         e.len() >= log.len() && e.take(log.len() as int) == log
-            && forall|t: int| log.len() <= t < e.len() ==> !((#[trigger] e[t]) is Mark)
+            && forall|t: int| log.len() <= t < e.len() ==> !((#[trigger] e[t]) is Mark) && !(e[t] is Recv) // [A19] nor a receipt
     }),
     decreases i,
 {
@@ -158,7 +158,7 @@ pub proof fn lemma_emit_msg_no_marks<P: LogProtocol, W: WireView<P>>(w: W, log: 
         let g = emit_msg::<P, W>(w, log, m, i - 1);
         let e = emit_msg::<P, W>(w, log, m, i);
         assert(e.take(log.len() as int) =~= g.take(log.len() as int));
-        assert forall|t: int| log.len() <= t < e.len() implies !((#[trigger] e[t]) is Mark) by {
+        assert forall|t: int| log.len() <= t < e.len() implies !((#[trigger] e[t]) is Mark) && !(e[t] is Recv) by {
             if t < g.len() { assert(e[t] == g[t]); }
         }
     } else {
@@ -171,7 +171,7 @@ pub proof fn lemma_emit_log_no_marks<P: LogProtocol, W: WireView<P>>(w: W, log: 
     ensures ({
         let e = emit_log::<P, W>(w, log, msgs, lo, hi);
         e.len() >= log.len() && e.take(log.len() as int) == log
-            && forall|t: int| log.len() <= t < e.len() ==> !((#[trigger] e[t]) is Mark)
+            && forall|t: int| log.len() <= t < e.len() ==> !((#[trigger] e[t]) is Mark) && !(e[t] is Recv) // [A19] nor a receipt
     }),
     decreases hi - lo,
 {
@@ -183,7 +183,7 @@ pub proof fn lemma_emit_log_no_marks<P: LogProtocol, W: WireView<P>>(w: W, log: 
         let e = emit_log::<P, W>(w, log, msgs, lo, hi);
         assert forall|t: int| 0 <= t < g.len() implies e[t] == g[t] by { assert(e.take(g.len() as int)[t] == g[t]); }
         assert(e.take(log.len() as int) =~= log);
-        assert forall|t: int| log.len() <= t < e.len() implies !((#[trigger] e[t]) is Mark) by {}
+        assert forall|t: int| log.len() <= t < e.len() implies !((#[trigger] e[t]) is Mark) && !(e[t] is Recv) by {}
     } else {
         assert(log.take(log.len() as int) =~= log);
     }

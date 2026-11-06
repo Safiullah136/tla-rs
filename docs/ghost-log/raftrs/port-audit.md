@@ -1219,6 +1219,12 @@ diff-1 change, every path re-exported), and three trusted bodies became verified
   `--breakdown` produce the line counts in §10. When the script was introduced it found 7 rewrites
   with missing labels (result naming T9, `Bytes` T2, hasher T7); comment labels were added, and the
   count is now 0.
+- [A19] (2026-11-05) Two structural forms join the ghost ones. `step_contract! {` and `} // step_contract!`
+  wrap a `RawNode` method in the step template (`surface/step.rs`, port-own): the macro adds `requires` /
+  `ensures` clauses and passes the signature and the body through unchanged, so the wrapper is structure,
+  like `verus! {`. A continuation line of a `broadcast use` list (a lemma, a group or an axiom named by path)
+  is ghost, like the `broadcast use` line that opens it (the lint had let the earlier ones through only
+  when another rule happened to match them). The template's own file is port-own.
 
 ## 8. CI differential testing against the original
 

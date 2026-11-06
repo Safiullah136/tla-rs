@@ -2,8 +2,8 @@
 """A14 H: the ghost log is the node's only history.
 
 Lists every ghost struct field (`Ghost<..>` / `Tracked<..>`) of the raft-rs port and fails on one that is
-not in the allowed list. Allowed: the log itself, constants, a component's own model, and ghost content
-a message carries (docs/ghost-log/raftrs/roadmap.md §3 A14). A value that depends on what the node has
+not in the allowed list. Allowed: the log itself, constants, a component's own model, ghost content
+a message carries (docs/ghost-log/raftrs/roadmap.md §3 A14), and IOMatch's I/O record (§3 A19). A value that depends on what the node has
 done belongs in the replay of the log, as a spec function, not in a field kept beside it.
 
 usage: ghost_fields_lint.py [--list]
@@ -19,6 +19,11 @@ ALLOWED = {
     ('raft.rs', 'universe'): 'constant: the id universe',
     ('raft_log.rs', 'universe'): 'constant: the id universe',
     ('eraftpb.rs', 'prefix'): "message content: the prefix the spec's Snapshot message carries",
+    # [A19] IOMatch's I/O record: what crossed the node's API. It is the side IOMatch compares the log with, so it
+    # cannot be read from the log's replay (that would make IOMatch true by definition); roadmap §3 A19
+    ('raw_node.rs', 'sent'): 'I/O record: the messages handed to the host',
+    ('raw_node.rs', 'recvd'): 'I/O record: the messages handed to `step`',
+    ('raw_node.rs', 'recv_base'): "I/O record: where this incarnation's log began",
 }
 FIELD = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(?:Ghost|Tracked)<', re.M)
 
