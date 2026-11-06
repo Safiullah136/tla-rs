@@ -40,6 +40,9 @@ use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 #[cfg(test)]
 mod append_entries_test;
 #[cfg(test)]
@@ -78,7 +81,7 @@ impl FollowingHandler<'_>
             forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(entries[i]).log_id_spec(), &entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater),
             state.accept_vote_ok(*leader_vote),
             forall|i: int| 0 <= i < entries.len() && (#[trigger] entries[i]).log_id_spec().index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec()), &state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,
             (forall|i: int| 0 <= i < entries@.len() ==> !(#[trigger] entries@[i]).has_membership_spec()) ==> crate::ports::openraft::coupling::member::mem_revert(old(state).membership_state, state.membership_state),   // [O8-3]
             (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> ({   // [O8-3d] the cut at the first conflict, then the batch's last two membership entries
                 let fc = crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0);
@@ -237,7 +240,7 @@ impl FollowingHandler<'_>
             forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(entries[i]).log_id_spec(), &entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater),
             forall|i: int| 0 <= i < entries.len() ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater)
                 && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater),
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),
             state.log_ids.purged == old(state).log_ids.purged, state.log_ids.wf(),   // [O4-4]
             (forall|i: int| 0 <= i < entries@.len() ==> !(#[trigger] entries@[i]).has_membership_spec()) ==> state.membership_state == old(state).membership_state,   // [O8-3]
             ({   // [O8-3] the last two membership entries become the committed and the effective one

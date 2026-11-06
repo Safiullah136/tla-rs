@@ -45,7 +45,10 @@ verus! {
 broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 H3] the view over a view is the view
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
-    crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
+    crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
+    crate::protocol::Raft::ghost_log::group_log_grows_push, // [A19] the log-growth rules of the step template
+    crate::ports::raftrs::outputs::group_recvs, // [A19] and IOMatch's receive half through them
+    crate::ports::raftrs::outputs::group_recvs_push;
 
 /// Every send of the open segment goes to `d` (the routing ticket a close
 /// discharges: a response segment's sends all go back to the group's sender).
@@ -597,13 +600,8 @@ pub proof fn lemma_rank_key(voters: Set<u64>, id: u64)
     assert(unrank_key(voters)(rank_key(voters)(id)) == unrank(voters, (rank(voters, id) as u64) as int));
 }
 
-/// The wire messages whose receipt opens a `Recv` group: the modeled types,
-/// except a granted pre-vote answer, which has no component (raft-rs builds
-/// it from a default message: no commit position, B24; the tally it feeds is
-/// ghost-free).
-pub open spec fn recv_modeled(m: Message) -> bool {
-    modeled_msg_type(m.msg_type) && !(m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject)
-}
+// [A19] defined on the audit surface (`surface/bindings.rs`): IOMatch's receive half names it
+pub use crate::ports::raftrs::surface::bindings::recv_modeled;
 
 /// [A8] A read context as the spec's context (defined in `outputs.rs`, which the
 /// broadcast of its lemma needs outside this module).
@@ -847,6 +845,7 @@ pub proof fn lemma_emit_log_no_marks(voters: Set<u64>, log: Seq<GEntry>, msgs: S
         let e = emit_log(voters, log, msgs, lo, hi);
         e.len() >= log.len() && e.take(log.len() as int) == log
             && forall|t: int| log.len() <= t < e.len() ==> !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
+            && forall|t: int| log.len() <= t < e.len() ==> !((#[trigger] e[t]) is Recv) // [A19] nor a receipt
     }),
 {
     crate::protocol::ghost_log_wire::lemma_emit_log_no_marks::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(raft_wire(voters), log, msgs, lo, hi);
@@ -1040,6 +1039,7 @@ pub open spec fn decomp_shape(voters: Set<u64>, s0: LState, lv0: Seq<LLogEntry>,
 
 /// Component j's guards hold on its start state.
 #[verifier::spinoff_prover] // [F9] tipped past the default rlimit when `LReadReq` gained its tag
+#[verifier::rlimit(30)] // [A19] and again when the module's broadcast set gained the receive rules
 pub proof fn lemma_comp_guards<T: Storage>(
     s0: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>,
     voters: Set<u64>, m: Message, conflict: int, s: LState, j: int,
@@ -1386,6 +1386,43 @@ pub proof fn lemma_append_groups_no_marks(voters: Set<u64>, my_id: int, src: int
         }
     } else {
         assert(l.take(l.len() as int) =~= l);
+    }
+}
+
+/// [A19] The accept rewrite's `Recv` records read the append it accepts: components 1.. open their own groups with
+/// a `Recv` of the same wire message (IOMatch's receive half, `recvs_of`).
+pub proof fn lemma_append_groups_recvs(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int)
+    requires 0 <= i <= msg_view_count(m), src == rank(voters, m.from),
+    ensures ({
+        let e = append_groups(voters, my_id, src, l, s0, m, i);
+        forall|t: int| l.len() <= t < e.len() && (#[trigger] e[t]) is Recv ==>
+            crate::ports::raftrs::surface::bindings::recv_reads(voters, e[t], m)
+    }),
+    decreases i,
+{
+    if i > 0 {
+        lemma_append_groups_recvs(voters, my_id, src, l, s0, m, i - 1);
+        let g = append_groups(voters, my_id, src, l, s0, m, i - 1);
+        let e = append_groups(voters, my_id, src, l, s0, m, i);
+        let j = i - 1;
+        let s = append_state(s0, voters, m, i);
+        let g1 = if j >= 1 { g.push(GEntry::Recv(src, msg_view_at(voters, m, j))) } else { g };
+        assert(e == g1.push(GEntry::Set(LogField::RaftLog, LogValue::VLog(s.log)))
+            .push(GEntry::Set(LogField::CommitIndex, LogValue::VInt(s.commit_index)))
+            .push(GEntry::Send(src, append_resp(my_id, m, j)))
+            .push(GEntry::Close(append_label(voters, m, j))));
+        assert forall|t: int| l.len() <= t < e.len() && (#[trigger] e[t]) is Recv implies
+            crate::ports::raftrs::surface::bindings::recv_reads(voters, e[t], m) by {
+            if t < g.len() {
+                assert(e[t] == g[t]);
+            } else if t < g1.len() {
+                assert(e[t] == g1[t]);
+                assert(e[t] == GEntry::Recv(src, msg_view_at(voters, m, j)));
+                assert(0 <= j < msg_view_count(m));
+            } else {
+                assert(!(e[t] is Recv));
+            }
+        }
     }
 }
 
@@ -1962,6 +1999,8 @@ impl<T: Storage> Raft<T> {
     pub fn ghost_mark_ready(&mut self, Ghost(n): Ghost<u64>)
         requires old(self).inv(),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.inv(),
             self.log@ == old(self).log@.push(crate::ports::raftrs::certs::ready_mark_of(old(self).spec_hard_state(), n)),
             exec_frame(old(self), self),
@@ -1982,6 +2021,8 @@ impl<T: Storage> Raft<T> {
     pub fn ghost_mark_persisted(&mut self, Ghost(n): Ghost<u64>)
         requires old(self).inv(),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.inv(),
             self.log@ == old(self).log@.push(crate::ports::raftrs::certs::persisted_mark_of(n)),
             ghost_frame(old(self), self),
@@ -2317,6 +2358,7 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv(),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
             self.log@ == old(self).log@.push(GEntry::Recv(src, m)),
             log_inv(self.log@, self.c@),
             log_wf(self.log@),
@@ -2339,6 +2381,7 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv(),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
             wire ==> self.log@ == old(self).log@.push(GEntry::Recv(src, m)),
             !wire ==> self.log@ == old(self).log@,
             wire ==> seg_trigger(self.log@) == Option::Some(GEntry::Recv(src, m)),
@@ -2369,6 +2412,7 @@ impl<T: Storage> Raft<T> {
             old(self).inv_mid(),
             wire ==> fully_closed(old(self).log@),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
             wire ==> self.log@ == old(self).log@.push(GEntry::Recv(src, m)),
             !wire ==> self.log@ == old(self).log@,
             wire ==> seg_trigger(self.log@) == Option::Some(GEntry::Recv(src, m)),
@@ -2393,6 +2437,8 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv(),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.log@ == old(self).log@.push(GEntry::Tick),
             log_inv(self.log@, self.c@),
             log_wf(self.log@),
@@ -2416,6 +2462,8 @@ impl<T: Storage> Raft<T> {
             old(self).inv_core(),
             fully_closed(old(self).log@),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.log@ == old(self).log@.push(GEntry::Tick),
             log_inv(self.log@, self.c@),
             log_wf(self.log@),
@@ -2438,6 +2486,8 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv(),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             cond ==> self.log@ == old(self).log@.push(GEntry::Tick),
             !cond ==> self.log@ == old(self).log@,
             cond ==> seg_state(self.log@) == replay(old(self).log@),
@@ -2468,6 +2518,8 @@ impl<T: Storage> Raft<T> {
             log_inv(old(self).log@, old(self).c@),
             log_wf(old(self).log@),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.log@ == old(self).log@.push(GEntry::Set(f, v)),
             log_inv(self.log@, self.c@),
             log_wf(self.log@),
@@ -2501,6 +2553,8 @@ impl<T: Storage> Raft<T> {
             log_inv(old(self).log@, old(self).c@),
             log_wf(old(self).log@),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.log@ == old(self).log@.push(GEntry::Send(dst, m)),
             log_inv(self.log@, self.c@),
             log_wf(self.log@),
@@ -2556,6 +2610,8 @@ impl<T: Storage> Raft<T> {
             label_compatible(label, seg_trigger(old(self).log@)),
             seg_dsts_ok(old(self).log@, label),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.log@ == old(self).log@.push(GEntry::Close(label)),
             log_inv(self.log@, self.c@),
             log_wf(self.log@),
@@ -2582,6 +2638,8 @@ impl<T: Storage> Raft<T> {
             log_inv(old(self).log@, old(self).c@),
             log_wf(old(self).log@),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             cond ==> self.log@ == old(self).log@.push(GEntry::Set(f, v)),
             !cond ==> self.log@ == old(self).log@,
             log_inv(self.log@, self.c@),
@@ -2620,6 +2678,8 @@ impl<T: Storage> Raft<T> {
             log_inv(old(self).log@, old(self).c@),
             log_wf(old(self).log@),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             cond ==> self.log@ == old(self).log@.push(GEntry::Send(dst, m)),
             !cond ==> self.log@ == old(self).log@,
             log_inv(self.log@, self.c@),
@@ -2660,6 +2720,8 @@ impl<T: Storage> Raft<T> {
             cond ==> label_compatible(label, seg_trigger(old(self).log@)),
             cond ==> seg_dsts_ok(old(self).log@, label),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             cond ==> self.log@ == old(self).log@.push(GEntry::Close(label)),
             !cond ==> self.log@ == old(self).log@,
             cond ==> fully_closed(self.log@),
@@ -3233,6 +3295,10 @@ impl<T: Storage> Raft<T> {
             replay(self.log@) == replay(old(self).log@),
             self.log@ == old(self).log@ || self.log@ == l0
                 || self.log@ == old(self).log@.push(GEntry::Close(ActionLabel::TakeReadAnswer)), // [A13 F2]
+            // [A19] unless it rolled the group back to `l0`, the log grew by no `Recv`
+            self.log@ == l0 || (log_grows(old(self).log@, self.log@) && crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@)),
+            // [A19] and a closed log is left as it is (only a dangling opener is rolled back)
+            !dangling_opener(old(self).log@, l0) ==> self.log@ == old(self).log@,
     {
         // [A13 F2] a read answer's receipt is never rolled back: it may witness a read
         // output (a follower's `ReadState`), so it closes as LTakeReadAnswer (a stutter)
@@ -3295,6 +3361,8 @@ impl<T: Storage> Raft<T> {
             old(self).msgs@.take(pre.msgs@.len() as int) == pre.msgs@,
             forall|i: int| pre.msgs@.len() <= i < old(self).msgs@.len() ==> old(self).leader_send_ok(#[trigger] old(self).msgs@[i]),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.inv(),
             ghost_frame(old(self), self),
             replay(self.log@) == replay(old(self).log@),
@@ -3308,6 +3376,7 @@ impl<T: Storage> Raft<T> {
         proof {
             assert(log_grows(l, self.log@)); // [A11]
             lemma_emit_log_no_marks(voters, l, ms, n0, ms.len() as int);
+            reveal(crate::ports::raftrs::surface::bindings::no_recvs); // [A19] the emission adds no receipt
             crate::ports::raftrs::certs::lemma_certs_grow(self.c@, self.universe(), l, self.log@);
             crate::ports::raftrs::certs::lemma_marks_kept_grow(l, self.log@);
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(self.log@)); // [A13 F2] W1 of `log_wf`
@@ -3368,6 +3437,8 @@ impl<T: Storage> Raft<T> {
                 if to_commit > rl0.committed { to_commit } else { rl0.committed as int }
             }),
         ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@, self.log@, *m), // [A19] IOMatch's receive half
             ghost_frame(old(self), self),
             self.inv_mid(),
             self.coupled(),
@@ -3414,6 +3485,10 @@ impl<T: Storage> Raft<T> {
         proof {
             let e = self.log@;
             assert(log_grows(l, e)); // [A11]
+            if k >= 2 {
+                lemma_append_groups_recvs(voters, my_id, src, l, s0, *m, k); // [A19]
+            }
+            reveal(crate::ports::raftrs::surface::bindings::recvs_of); // [A19] the receipts the rewrite adds read `m`
             if k >= 2 { lemma_append_groups_no_marks(voters, my_id, src, l, s0, *m, k); } else {
                 assert forall|t: int| l.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) by {
                     if t == l.len() { assert(e[t] == e_log); } else { assert(e[t] == e_ci); }

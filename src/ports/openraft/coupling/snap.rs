@@ -17,6 +17,9 @@ use crate::ports::openraft::coupling::gstate::GhostState;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// The snapshot's content in the view: the sender's log prefix up to the snapshot's last id (K row 47).
 pub uninterp spec fn snap_prefix(sn: SmSnapshotOf) -> Seq<LLogEntry>;
 
@@ -123,6 +126,7 @@ impl Engine {
             Engine::out_frame_resp(pre, *old(self)),   // [O10-13] the refusal queued by `accept_vote`
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -628,6 +632,7 @@ impl Engine {
                 && (!p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted) || !p_gt(sn.meta.last_log_id, mid.state.snapshot_meta.last_log_id)),
             installed ==> snap_installed(mid.state, old(self).state, v, sn),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {

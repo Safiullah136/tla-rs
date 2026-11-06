@@ -16,6 +16,9 @@
 // postcondition interpretation temporarily while generated and handwritten
 // contracts are migrated to explicit `final(...)` post-state expressions.
 #![verifier::deprecated_postcondition_mut_ref_style(true)]
+// [A19] raft-rs's step template (`step_contract!`, src/ports/raftrs/raw_node.rs) walks a method's contract one
+// token tree per expansion; the longest contract (`RawNode::ready`) needs more than the default 128 levels.
+#![recursion_limit = "512"]
 #![verus::trusted]
 use vstd::modes::*;
 use vstd::multiset::*;

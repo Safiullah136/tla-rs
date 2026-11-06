@@ -52,6 +52,8 @@ use crate::protocol::Raft::raft::LStepAside;
 use crate::ports::raftrs::coupling::{Cert, cs_shape_ok, log_conf_free};
 use crate::ports::raftrs::raft::RaftCore; // [0b-0] named in the advance contracts
 
+// [A19] `step_contract!`, the step template: `surface/step.rs` (in scope by `#[macro_use]`)
+
 verus! {
 
 
@@ -59,7 +61,13 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
-    crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
+    crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
+    crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
+    crate::ports::raftrs::outputs::lemma_sent_ok_grow_auto, // [A19] and IOMatch's send half through them
+    crate::ports::raftrs::outputs::group_recvs, // [A19] and its receive half
+    crate::ports::raftrs::outputs::lemma_recvd_ok_grow, // [A19] a step handed no message
+    crate::ports::raftrs::outputs::lemma_recvd_ok_step, // [A19] `step(m)`
+    crate::ports::raftrs::outputs::lemma_recvd_ok_more; // [A19] `step(m)` that records nothing
 
 // [port, A2] the alias lives inside verus! (signatures below use it)
 #[cfg(feature = "protobuf-codec")]
@@ -413,6 +421,12 @@ pub struct RawNode<T: Storage> {
     pub records: VecDeque<ReadyRecord>,
     // Index which the given committed entries should start from.
     pub commit_since_index: u64, // [port, T9] fields `pub` (they appear in the contracts below)
+    /// [A19] IOMatch's I/O record, the send half: every message handed to the host (`gen_light_ready`).
+    pub sent: Ghost<Seq<Message>>,
+    /// [A19] and the receive half: every message handed to `step`, and where this incarnation's log began
+    /// (a restarted node's log carries the receipts of its earlier life).
+    pub recvd: Ghost<Seq<Message>>,
+    pub recv_base: Ghost<nat>,
 }
 
 impl<T: Storage> RawNode<T> {
@@ -423,6 +437,10 @@ impl<T: Storage> RawNode<T> {
     // pending one (raft-rs's `ready` asserts it).
     pub open spec fn wf(&self) -> bool {
         &&& self.raft.inv()
+        // [A19] IOMatch's send half: what was handed out stays recorded (`Raft::inv`'s `wire_ok` covers the queue)
+        &&& crate::ports::raftrs::surface::bindings::sent_ok(self.sent@, self.raft.universe(), self.raft.log@)
+        // [A19] IOMatch's receive half: every `Recv` this incarnation recorded reads a message handed to `step`
+        &&& crate::ports::raftrs::surface::bindings::recvd_ok(self.recvd@, self.recv_base@, self.raft.universe(), self.raft.log@)
         &&& self.commit_since_index < u64::MAX
         // [0b-0] the apply cursor sits between what is applied and what is committed:
         // `advance_apply` hands it to `commit_apply`, which aborts outside that range;
@@ -592,6 +610,7 @@ impl<T: Storage> RawNode<T> {
     {
         assert_ne!(config.id, 0, "config.id must not be zero");
         let r = Raft::new(config, store, logger)?;
+        let ghost recv_base0 = r.log@.len(); // [A19] this incarnation's records start here
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),
@@ -599,6 +618,9 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
+            sent: Ghost(Seq::empty()), // [A19]
+            recvd: Ghost(Seq::empty()), // [A19]
+            recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
@@ -715,6 +737,7 @@ impl<T: Storage> RawNode<T> {
         // [A9] load the (static) configuration: the first closed segment
         r.load_config();
         proof { assert(r.inv()); }
+        let ghost recv_base0 = r.log@.len(); // [A19] this incarnation's records start here
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),
@@ -722,6 +745,9 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
+            sent: Ghost(Seq::empty()), // [A19]
+            recvd: Ghost(Seq::empty()), // [A19]
+            recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
@@ -1059,6 +1085,7 @@ impl<T: Storage> RawNode<T> {
             crate::ports::raftrs::outputs::lemma_read_outs_empty(r.log@);
             assert(r.inv());
         }
+        let ghost recv_base0 = r.log@.len(); // [A19] this incarnation's records start here
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),
@@ -1066,6 +1093,9 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
+            sent: Ghost(Seq::empty()), // [A19]
+            recvd: Ghost(Seq::empty()), // [A19]
+            recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
@@ -1081,19 +1111,19 @@ impl<T: Storage> RawNode<T> {
 
     }
 
+    step_contract! {
     /// [A3] `step` behind the network-boundary validator: gated message
     /// types and messages that fail `step_pre` are refused (the spec treats a
     /// refused message as lost), everything else is stepped. The certificate
     /// covers hosts that deliver through this entry point.
     pub fn step_checked(&mut self, m: Message) -> Result<()>
-        requires old(self).wf(),
+        requires
             // [A9 B34] a configuration proposal names a node of the initial
             // configuration (the universe is ghost: the caller's contract)
             old(self).raft.propose_in_universe(m),
             // [A10 B40] a snapshot's ghost half is the caller's
             (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
                 ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(old(self).raft.universe(), old(self).raft.c@, m.snapshot.unwrap()),
-        ensures self.wf(),
     {
         if Self::gated_msg_type(m.get_msg_type()) {
             return Err(Error::StepOutsideGate);
@@ -1103,7 +1133,9 @@ impl<T: Storage> RawNode<T> {
         }
         self.step(m)
     }
+    } // step_contract!
 
+    step_contract! {
     /// [A3] `advance` behind the persistence check: the Ready being advanced
     /// must be the last one taken and the log's indices must agree with its
     /// record (`persist_records_ok`). The storage half of the contract --
@@ -1112,13 +1144,12 @@ impl<T: Storage> RawNode<T> {
     /// trusted component.
     pub fn advance_checked(&mut self, rd: Ready) -> (r: Result<LightReady>)
         requires
-            old(self).wf(),
             // [A9-2] the automatic leave a leader proposes on applying the joint entry needs room
             old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             old(self).persist_storage_ok(),
             old(self).ready_matches(rd), // [0b-0]
             old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9] `advance` applies up to the last Ready's committed entries
-        ensures self.wf(),
+        ensures
             r is Ok ==> self.light_certified(r->Ok_0), // [A13 F3]
     {
         if !self.persist_records_check(rd.number()) {
@@ -1129,6 +1160,7 @@ impl<T: Storage> RawNode<T> {
         }
         Ok(self.advance(rd))
     }
+    } // step_contract!
 
     /// Create a new RawNode given some [`Config`] and the default logger.
     ///
@@ -1140,11 +1172,10 @@ impl<T: Storage> RawNode<T> {
         Self::new(c, store, &crate::ports::raftrs::default_logger())
     }
 
+    step_contract! {
     /// Sets priority of node.
     #[inline]
     pub fn set_priority(&mut self, priority: i64)
-        requires old(self).wf(),
-        ensures self.wf(),
     {
         let ghost pre = self.raft;
         self.raft.set_priority(priority);
@@ -1155,34 +1186,37 @@ impl<T: Storage> RawNode<T> {
             assert(self.raft.inv());
         }
     }
+    } // step_contract!
 
+    step_contract! {
     /// Tick advances the internal logical clock by a single tick.
     ///
     /// Returns true to indicate that there will probably be some readiness which
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
-        requires old(self).wf(), old(self).raft.headroom(), old(self).raft.singleton_persisted(), // [0b-0 B23]
-        ensures self.wf(),
+        requires old(self).raft.headroom(), old(self).raft.singleton_persisted(), // [0b-0 B23]
     {
         self.raft.tick()
     }
+    } // step_contract!
 
+    step_contract! {
     /// Campaign causes this RawNode to transition to candidate state.
     pub fn campaign(&mut self) -> Result<()>
-        requires old(self).wf(), old(self).raft.headroom(),   // [fix F7] no `promotable`
+        requires old(self).raft.headroom(),   // [fix F7] no `promotable`
             old(self).raft.singleton_persisted(), // [0b-0 B23]
-        ensures self.wf(),
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgHup);
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         self.raft.step(m)
     }
+    } // step_contract!
 
+    step_contract! {
     /// Propose proposes data to be appended to the raft log.
     pub fn propose(&mut self, context: impl Into<Bytes>, data: impl Into<Bytes>) -> Result<()>
-        requires old(self).wf(), old(self).raft.index_headroom(),
-        ensures self.wf(),
+        requires old(self).raft.index_headroom(),
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgPropose);
@@ -1194,16 +1228,17 @@ impl<T: Storage> RawNode<T> {
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         self.raft.step(m)
     }
+    } // step_contract!
 
+    step_contract! {
     /// Broadcast heartbeats to all the followers.
     ///
     /// If it's not leader, nothing will happen.
     pub fn ping(&mut self)
-        requires old(self).wf(),
-        ensures self.wf(),
     {
         self.raft.ping()
     }
+    } // step_contract!
 
 }
 
@@ -1259,12 +1294,14 @@ verus! {
 impl<T: Storage> RawNode<T> {
 
 
+    step_contract! {
     /// Step advances the state machine using the given message.
     pub fn step(&mut self, m: Message) -> Result<()>
-        requires old(self).wf(), old(self).raft.step_pre(m),
+        requires old(self).raft.step_pre(m),
             old(self).raft.propose_in_universe(m), // [A9 B34]
-        ensures self.wf(),
+        ensures self.recvd@ == old(self).recvd@.push(m), // [A19] the message joins the I/O record
     {
+        self.recvd = Ghost(self.recvd@.push(m)); // [A19]
         // Ignore unexpected local messages receiving over network
         if is_local_msg(m.get_msg_type()) {
             return Err(Error::StepLocalMsg);
@@ -1274,7 +1311,9 @@ impl<T: Storage> RawNode<T> {
         }
         Err(Error::StepPeerNotFound)
     }
+    } // step_contract!
 
+    step_contract! {
     /// A callback when entries are fetched asynchronously.
     /// The context should provide the context passed from Storage.entries().
     /// See more in the comment of Storage.entries().
@@ -1285,8 +1324,7 @@ impl<T: Storage> RawNode<T> {
     // [A3] asynchronous entry fetching is outside the gate (the store never
     // defers a read inside it)
     pub fn on_entries_fetched(&mut self, context: GetEntriesContext)
-        requires old(self).wf(), outside_gate(),
-        ensures self.wf(),
+        requires outside_gate(),
     {
         match context.0 {
             GetEntriesFor::SendAppend {
@@ -1313,11 +1351,12 @@ impl<T: Storage> RawNode<T> {
             _ => panic!("shouldn't call callback on non-async context"),
         }
     }
+    } // step_contract!
 
+    step_contract! {
     /// Generates a LightReady that has the committed entries and messages but no commit index.
     fn gen_light_ready(&mut self) -> (rd: LightReady)
-        requires old(self).wf(),
-        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+        ensures self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
             // [0b-0] only the uncommitted-size bookkeeping, the outbox and the apply cursor move
             self.raft.r == (RaftCore { uncommitted_state: self.raft.r.uncommitted_state, ..old(self).raft.r }),
             self.raft.conf_g() == old(self).raft.conf_g(), // [A9]
@@ -1365,13 +1404,30 @@ impl<T: Storage> RawNode<T> {
 
         if !self.raft.msgs.is_empty() {
             // [A3] emission: the wire copies leave the node (`wire_ok` is trivial on an empty queue)
+            let ghost pre_q = self.raft;
             rd.messages = crate::ports::raftrs::shims::take_vec(&mut self.raft.msgs);
             proof { assert(self.raft.inv()); }
+            // [A19] the outbox joins the I/O record: each message was a recorded copy while queued (`wire_ok`)
+            let ghost sent0 = self.sent@;
+            self.sent = Ghost(sent0 + rd.messages@);
+            proof {
+                let u = self.raft.universe();
+                assert forall|j: int| 0 <= j < self.sent@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@[j]).msg_type) implies
+                    crate::ports::raftrs::surface::bindings::comps_recorded_in(self.raft.log@, u, self.sent@[j], crate::ports::raftrs::surface::views::msg_view_count(self.sent@[j])) by {
+                    if j >= sent0.len() {
+                        let i = j - sent0.len();
+                        assert(self.sent@[j] == pre_q.msgs@[i]);
+                        assert(pre_q.wire_msg_ok(pre_q.msgs@[i]));
+                    }
+                }
+            }
         }
 
         rd
     }
+    } // step_contract!
 
+    step_contract! {
     /// Returns the outstanding work that the application needs to handle.
     ///
     /// This includes appending and applying entries or a snapshot, updating the HardState,
@@ -1382,14 +1438,14 @@ impl<T: Storage> RawNode<T> {
     /// [`Self::has_ready`] should be called first to check if it's necessary to handle the ready.
     #[verifier::rlimit(20)] // [A13] the certificate and read-output clauses (default 10 exceeded)
     pub fn ready(&mut self) -> (rd: Ready)
-        requires old(self).wf(),
+        requires
             // [0b-0 B23] raft-rs's assertion on a fresh leader: the vote that won was sent after
             // the host persisted its Ready, so no record with entries is still pending
             // ([A10] and no record with a snapshot: a snapshot is installed as a follower)
             (old(self).prev_ss.raft_state != StateRole::Leader && old(self).raft.r.state == StateRole::Leader) ==>
                 forall|i: int| 0 <= i < old(self).records@.len() ==>
                     (#[trigger] old(self).records@[i]).last_entry is None && old(self).records@[i].snapshot is None,
-        ensures self.wf(), self.records@.len() > 0,
+        ensures self.records@.len() > 0,
             // [A11 B45] every message this Ready hands out has its sends in the Ready's
             // certificate (the last pending one): a host that sends them only after the
             // Ready is persisted emits nothing a crash could disown
@@ -1536,6 +1592,7 @@ impl<T: Storage> RawNode<T> {
         self.records.push_back(rd_record);
         rd
     }
+    } // step_contract!
 
     /// HasReady called when RawNode user need to check if any Ready pending.
     pub fn has_ready(&self) -> bool
@@ -1577,10 +1634,11 @@ impl<T: Storage> RawNode<T> {
         false
     }
 
+    step_contract! {
     #[verifier::rlimit(60)] // [A10] the snapshot record's two-step stabilization (stable_snap, stable_entries)
     fn commit_ready(&mut self, rd: Ready)
-        requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
-        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+        requires old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
+        ensures self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
             // [0b-0] what `advance_append` compares afterwards
             self.raft.r == (RaftCore { raft_log: self.raft.r.raft_log, ..old(self).raft.r }),
             self.raft.r.raft_log.committed == old(self).raft.r.raft_log.committed,
@@ -1625,18 +1683,22 @@ impl<T: Storage> RawNode<T> {
             assert(self.raft.inv());
         }
     }
+    } // step_contract!
 
+    step_contract! {
     fn commit_apply(&mut self, applied: u64)
-        requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+        requires old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index, // [0b-0]
             old(self).raft.apply_ok(applied as int), // [A9]
-        ensures self.wf(),
+        ensures
             crate::ports::raftrs::certs::marks_kept(old(self).raft.log@, self.raft.log@), // [A14 H2]
             self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
         self.raft.commit_apply(applied);
     }
+    } // step_contract!
 
+    step_contract! {
     /// Notifies that the ready of this number has been persisted.
     ///
     /// Since Ready must be persisted in order, calling this function implicitly means
@@ -1645,8 +1707,8 @@ impl<T: Storage> RawNode<T> {
     /// [`Self::has_ready`] and [`Self::ready`] should be called later to handle further
     /// updates that become valid after ready being persisted.
     pub fn on_persist_ready(&mut self, number: u64)
-        requires old(self).wf(), old(self).snap_records_ok(), // [A10 B43]
-        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
+        requires old(self).snap_records_ok(), // [A10 B43]
+        ensures self.raft.prs.conf == old(self).raft.prs.conf,
             // [0b-0] see `Raft::on_persist_entries`
             self.raft.r.state == old(self).raft.r.state, self.raft.r.term == old(self).raft.r.term,
             self.raft.r.vote == old(self).raft.r.vote,
@@ -1698,6 +1760,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.on_persist_entries(index, term);
         }
     }
+    } // step_contract!
 
     /// Advances the ready after fully processing it.
     ///
@@ -1719,21 +1782,24 @@ impl<T: Storage> RawNode<T> {
                     light.spec_messages()[i], crate::ports::raftrs::coupling::msg_view_count(light.spec_messages()[i]))
     }
 
+    step_contract! {
     pub fn advance(&mut self, rd: Ready) -> (light: LightReady)
-        requires old(self).wf(), old(self).persist_contract(), old(self).snap_records_ok(), // [A10 B43]
+        requires old(self).persist_contract(), old(self).snap_records_ok(), // [A10 B43]
             old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(), // [A9-2]
             old(self).ready_matches(rd), // [0b-0]
             // [A9] the host applied every configuration entry the Readies handed it
             // (`apply_conf_change`, in log order) before advancing
             old(self).raft.apply_ok(old(self).commit_since_index as int),
-        ensures self.wf(), self.light_certified(light), // [A13 F3]
+        ensures self.light_certified(light), // [A13 F3]
     {
         let applied = self.commit_since_index;
         let light_rd = self.advance_append(rd);
         self.advance_apply_to(applied);
         light_rd
     }
+    } // step_contract!
 
+    step_contract! {
     /// Advances the ready without applying committed entries. [`Self::advance_apply`] or
     /// [`Self::advance_apply_to`] should be used later to update applying progress.
     ///
@@ -1743,9 +1809,9 @@ impl<T: Storage> RawNode<T> {
     /// all ready collected before have been persisted.
     #[inline]
     pub fn advance_append(&mut self, rd: Ready) -> (light: LightReady)
-        requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
+        requires old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
             old(self).snap_records_ok(), // [A10 B43]
-        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
+        ensures self.raft.prs.conf == old(self).raft.prs.conf,
             // [A13 F3, B45] the LightReady has a certificate of its own (the last pending one):
             // its messages are recorded in it, and it carries the hard state with the LightReady's
             // commit index; a host that stores that commit index before sending the messages
@@ -1805,7 +1871,9 @@ impl<T: Storage> RawNode<T> {
         }
         light_rd
     }
+    } // step_contract!
 
+    step_contract! {
     /// Same as [`Self::advance_append`] except that it allows to only store the updates in cache.
     /// [`Self::on_persist_ready`] should be used later to update the persisting progress.
     ///
@@ -1815,50 +1883,55 @@ impl<T: Storage> RawNode<T> {
     /// `Storage` trait before calling `advance_append_async`.
     #[inline]
     pub fn advance_append_async(&mut self, rd: Ready)
-        requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
-        ensures self.wf(),
+        requires old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
     {
         self.commit_ready(rd);
     }
+    } // step_contract!
 
+    step_contract! {
     /// Advance apply to the index of the last committed entries given before.
     #[inline]
     pub fn advance_apply(&mut self)
-        requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+        requires old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9]
-        ensures self.wf(),
     {
         self.commit_apply(self.commit_since_index);
     }
+    } // step_contract!
 
+    step_contract! {
     /// Advance apply to the passed index.
     #[inline]
     pub fn advance_apply_to(&mut self, applied: u64)
-        requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+        requires old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             // [0b-0] raft-rs's `applied_to` contract: a monotone apply, at most up to what
             // this node has handed out
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index,
             old(self).raft.apply_ok(applied as int), // [A9]
-        ensures self.wf(),
+        ensures
             crate::ports::raftrs::certs::marks_kept(old(self).raft.log@, self.raft.log@), // [A14 H2]
             self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
         self.commit_apply(applied);
     }
+    } // step_contract!
 
+    step_contract! {
     /// [A9] `apply_conf_change` for the verified region: the change is a
     /// `ConfChangeV2` (a v1 change is converted by the generic entry point).
     /// The certificate covers hosts that apply committed configuration
     /// entries through it, in log order, before advancing (`apply_pre`).
     pub fn apply_conf_change_v2(&mut self, cc: &ConfChangeV2) -> (r: Result<ConfState>)
-        requires old(self).wf(), old(self).raft.apply_pre(*cc),
-        ensures self.wf(),
+        requires old(self).raft.apply_pre(*cc),
+        ensures
             // [A9-2] accepted exactly when the spec's change applies to the applied configuration
             r is Ok <==> crate::protocol::Raft::raft::change_applies(old(self).raft.config_view(), old(self).raft.outgoing_view(),
                 crate::ports::raftrs::alpha::gated_cc_view(old(self).raft.universe(), crate::ports::raftrs::alpha::cc_v2_view(*cc))),
     {
         self.raft.apply_conf_change(cc)
     }
+    } // step_contract!
 
     /// Grabs the snapshot from the raft if available.
     #[inline]
@@ -1883,10 +1956,9 @@ verus! {
 impl<T: Storage> RawNode<T> {
 
 
+    step_contract! {
     /// ReportUnreachable reports the given node is not reachable for the last send.
     pub fn report_unreachable(&mut self, id: u64)
-        requires old(self).wf(),
-        ensures self.wf(),
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgUnreachable);
@@ -1895,12 +1967,12 @@ impl<T: Storage> RawNode<T> {
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
+    } // step_contract!
 
+    step_contract! {
     /// ReportSnapshot reports the status of the sent snapshot.
     /// [A10] Inside the gate: a local MsgSnapStatus (progress-only at the leader).
     pub fn report_snapshot(&mut self, id: u64, status: SnapshotStatus)
-        requires old(self).wf(),
-        ensures self.wf(),
     {
         let rej = status == SnapshotStatus::Failure;
         let mut m = Message::default();
@@ -1911,22 +1983,23 @@ impl<T: Storage> RawNode<T> {
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
+    } // step_contract!
 
+    step_contract! {
     /// Request a snapshot from a leader.
     /// The snapshot's index must be greater or equal to the request_index (last_index) or
     /// the leader's term must be greater than the request term (last_index's term).
     pub fn request_snapshot(&mut self) -> Result<()>
-        requires old(self).wf(), outside_gate(),
-        ensures self.wf(),
+        requires outside_gate(),
     {
         self.raft.request_snapshot()
     }
+    } // step_contract!
 
+    step_contract! {
     /// TransferLeader tries to transfer leadership to the given transferee.
     // [A7-4] inside the gate: a local MsgTransferLeader (term 0) naming the transferee
     pub fn transfer_leader(&mut self, transferee: u64)
-        requires old(self).wf(),
-        ensures self.wf(),
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgTransferLeader);
@@ -1934,7 +2007,9 @@ impl<T: Storage> RawNode<T> {
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
+    } // step_contract!
 
+    step_contract! {
     /// ReadIndex requests a read state. The read state will be set in ready.
     /// Read State has a read index. Once the application advances further than the read
     /// index, any linearizable read requests issued before the read request can be
@@ -1942,10 +2017,9 @@ impl<T: Storage> RawNode<T> {
     // [A8] Inside the gate: a non-empty context (B32). [fix F9] Any context, repeated or
     // not (B31 deleted): a leader names fewer than 2^64 reads in a term.
     pub fn read_index(&mut self, rctx: Vec<u8>) // [port, T2] `impl Into<Bytes>` taken as the `Vec<u8>` callers pass
-        requires old(self).wf(),
+        requires
             rctx@.len() > 0,
             old(self).raft.r.state == StateRole::Leader ==> old(self).raft.r.read_only.next_id < u64::MAX,
-        ensures self.wf(),
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgReadIndex);
@@ -1955,6 +2029,7 @@ impl<T: Storage> RawNode<T> {
         proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
+    } // step_contract!
 
     /// Returns the store as an immutable reference.
     #[inline]
@@ -1979,25 +2054,26 @@ verus! {
 impl<T: Storage> RawNode<T> {
 
 
+    step_contract! {
     /// Set whether skip broadcast empty commit messages at runtime.
     #[inline]
     // [A3] `batch_append` is a gate flag: outside the gate. [A9+] `skip_bcast_commit` is inside
     // (skipping a broadcast only sends less)
     pub fn skip_bcast_commit(&mut self, skip: bool)
-        requires old(self).wf(),
-        ensures self.wf(),
     {
         self.raft.skip_bcast_commit(skip)
     }
+    } // step_contract!
 
+    step_contract! {
     /// Set whether to batch append msg at runtime.
     #[inline]
     pub fn set_batch_append(&mut self, batch_append: bool)
-        requires old(self).wf(), outside_gate(),
-        ensures self.wf(),
+        requires outside_gate(),
     {
         self.raft.set_batch_append(batch_append)
     }
+    } // step_contract!
 }
 
 } // verus!

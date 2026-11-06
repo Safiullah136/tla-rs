@@ -92,6 +92,7 @@ use std::{
     time::Duration,
     u64,
 };
+use std::collections::VecDeque; // [fix 2026-11-03] the pool cell's queue of deferred error finishes
 
 use crate::ports::tikv::shims::causal_ts::CausalTsProviderImpl;
 use crate::ports::tikv::shims::collections::HashMap;
@@ -3567,6 +3568,13 @@ pub(crate) struct PoolCell {
     pub(crate) pool: SchedPool,
     pub(crate) half: Tracked<GhostVar<Seq<Task>>>,
     pub(crate) toks: Tracked<Map<u64, CmdTok>>,
+    /// [fix 2026-11-03] The error finishes handed to the pool: a woken command whose deadline passed (upstream
+    /// `try_to_wake_up` spawns its `finish_with_err`, "to avoid stack overflow when many queuing tasks fail
+    /// successively"), with the spawn's request source and priority. The host runs each from a fresh stack
+    /// (`next_finish`). Run inline, a chain of expired waiters was one recursion as deep as the queue (perf.md §3.3).
+    pub(crate) fin: VecDeque<(u64, String, CommandPri, StorageError)>,
+    /// [fix 2026-11-03] the deferred commands' `Finishing` tokens, by cid
+    pub(crate) ftoks: Tracked<Map<u64, CmdTok>>,
 }
 
 pub(crate) struct PoolPred { pub pool_id: Loc, pub cmd_id: Loc }
@@ -3584,6 +3592,17 @@ pub(crate) open spec fn pool_cell_ok(p: PoolPred, c: PoolCell) -> bool {
     }
     &&& forall|cid: u64| #[trigger] c.toks@.dom().contains(cid) ==>
         exists|i: int| 0 <= i < c.pool.ready@.len() && (#[trigger] c.pool.ready@[i]).spec_cid() == cid
+    // [fix 2026-11-03] every deferred finish's token is in the cell, `Finishing`; the cell holds no other; one entry
+    // per command
+    &&& forall|i: int| 0 <= i < c.fin@.len() ==> {
+        let e = #[trigger] c.fin@[i];
+        &&& c.ftoks@.dom().contains(e.0)
+        &&& c.ftoks@[e.0].id() == p.cmd_id
+        &&& c.ftoks@[e.0]@ == (e.0, CmdState::Finishing)
+    }
+    &&& forall|cid: u64| #[trigger] c.ftoks@.dom().contains(cid) ==>
+        exists|i: int| 0 <= i < c.fin@.len() && (#[trigger] c.fin@[i]).0 == cid
+    &&& forall|i: int, j: int| 0 <= i < j < c.fin@.len() ==> (#[trigger] c.fin@[i]).0 != (#[trigger] c.fin@[j]).0
 }
 
 impl RwLockPredicate<PoolCell> for PoolPred {
@@ -3729,11 +3748,14 @@ pub(crate) fn cnew_parts(latch_size: usize, Tracked(all): Tracked<Toks>, Ghost(s
     let ghost ppred = PoolPred { pool_id, cmd_id: k.cmd_id };
     let pool = SchedPool::new_for_port();
     let tracked ptoks: Map<u64, CmdTok> = Map::tracked_empty();
+    let fin: VecDeque<(u64, String, CommandPri, StorageError)> = VecDeque::new(); // [fix 2026-11-03]
+    let tracked ftoks: Map<u64, CmdTok> = Map::tracked_empty();
     proof {
         assert(pool.ready@ =~= Seq::<Task>::empty());
-        lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks) });
+        assert(fin@ =~= Seq::<(u64, String, CommandPri, StorageError)>::empty());
+        lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks), fin, ftoks: Tracked(ftoks) });
     }
-    let sched_worker_pool = RwLock::new(PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks) }, Ghost(ppred));
+    let sched_worker_pool = RwLock::new(PoolCell { pool, half: Tracked(pool_var), toks: Tracked(ptoks), fin, ftoks: Tracked(ftoks) }, Ghost(ppred));
     // the invariant
     let tracked parked: Map<u64, CmdTok> = Map::tracked_empty();
     let tracked g = SchedGhost { lat: lat_auths, slots: slot_auths, alloc: alloc_auth, pool: pool_auth, cmd, parked, store: st_auth, arr, arr_next: 0nat, outs: out_auth };
@@ -3895,7 +3917,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     {
         let (cell, handle) = self.sched_worker_pool.acquire_write();
         proof { lemma_pool_inv(self.sched_worker_pool.pred(), cell); }
-        let PoolCell { pool: mut pool, half: Tracked(mut half), toks: Tracked(mut toks) } = cell;
+        let PoolCell { pool: mut pool, half: Tracked(mut half), toks: Tracked(mut toks), fin, ftoks } = cell;
         let Tracked(cred) = create_open_invariant_credit();
         let tracked mut tok = tok;
         let ghost p0 = pool.ready@;
@@ -3928,9 +3950,9 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                     assert(p1[i].spec_cid() == cid);
                 }
             }
-            lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+            lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks });
         }
-        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks });
     }
 
     /// The pre-check hook: a parked command noted for the host's deadline event (under the pool's lock; the parked
@@ -3940,10 +3962,10 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
     {
         let (cell, handle) = self.sched_worker_pool.acquire_write();
         proof { lemma_pool_inv(self.sched_worker_pool.pred(), cell); }
-        let PoolCell { pool: mut pool, half: Tracked(half), toks: Tracked(toks) } = cell;
+        let PoolCell { pool: mut pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks } = cell;
         pool.note_parked(cid, deadline);
-        proof { lemma_pool_inv(self.sched_worker_pool.pred(), PoolCell { pool, half: Tracked(half), toks: Tracked(toks) }); }
-        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+        proof { lemma_pool_inv(self.sched_worker_pool.pred(), PoolCell { pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks }); }
+        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks });
     }
 
     /// `schedule_command` (upstream's `&self`): the context built and inserted under its task slot, the latches
@@ -4399,6 +4421,60 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         }
     }
 
+    /// [fix 2026-11-03] The error finish of a woken command whose deadline passed, handed to the pool (upstream
+    /// `try_to_wake_up` spawns it, "to avoid stack overflow when many queuing tasks fail successively"): queued in
+    /// the pool cell with its `Finishing` token, for the host to run from a fresh stack (`next_finish`). The token
+    /// is the command's only one, so the cell holds no other entry for it.
+    fn defer_finish(&self, cid: u64, request_source: String, pri: CommandPri, err: StorageError, Tracked(ftok): Tracked<CmdTok>)
+        requires self.wf(), tok_is(ftok, self.k(), cid, CmdState::Finishing),
+    {
+        let (cell, handle) = self.sched_worker_pool.acquire_write();
+        let ghost ppred = self.sched_worker_pool.pred();
+        proof { lemma_pool_inv(ppred, cell); }
+        let PoolCell { pool, half, toks, fin: mut fin, ftoks: Tracked(mut ftoks) } = cell;
+        let ghost f0 = fin@;
+        let ghost d0 = ftoks.dom();
+        let tracked mut ftok = ftok;
+        proof {
+            if ftoks.dom().contains(cid) {
+                let i = choose|i: int| 0 <= i < f0.len() && (#[trigger] f0[i]).0 == cid;
+                assert(ftoks[cid].id() == ppred.cmd_id && ftoks[cid]@ == (cid, CmdState::Finishing));
+                ftok.disjoint(ftoks.tracked_borrow(cid));
+                assert(false);
+            }
+            ftoks.tracked_insert(cid, ftok);
+        }
+        fin.push_back((cid, request_source, pri, err));
+        proof {
+            let f1 = fin@;
+            assert(f1.len() == f0.len() + 1 && f1[f0.len() as int].0 == cid);
+            assert forall|i: int| 0 <= i < f1.len() implies {
+                let e = #[trigger] f1[i];
+                &&& ftoks.dom().contains(e.0)
+                &&& ftoks[e.0].id() == ppred.cmd_id
+                &&& ftoks[e.0]@ == (e.0, CmdState::Finishing)
+            } by {
+                if i < f0.len() { assert(f1[i] == f0[i]); assert(f0[i].0 != cid); }
+            }
+            assert forall|c: u64| #[trigger] ftoks.dom().contains(c) implies
+                exists|i: int| 0 <= i < f1.len() && (#[trigger] f1[i]).0 == c by {
+                if c == cid {
+                    assert(f1[f0.len() as int].0 == c);
+                } else {
+                    assert(d0.contains(c));
+                    let i = choose|i: int| 0 <= i < f0.len() && (#[trigger] f0[i]).0 == c;
+                    assert(f1[i] == f0[i]);
+                }
+            }
+            assert forall|i: int, j: int| 0 <= i < j < f1.len() implies (#[trigger] f1[i]).0 != (#[trigger] f1[j]).0 by {
+                assert(f1[i] == f0[i]);
+                if j < f0.len() { assert(f1[j] == f0[j]); } else { assert(d0.contains(f0[i].0)); }
+            }
+            lemma_pool_inv(ppred, PoolCell { pool, half, toks, fin, ftoks: Tracked(ftoks) });
+        }
+        handle.release_write(PoolCell { pool, half, toks, fin, ftoks: Tracked(ftoks) });
+    }
+
     /// `try_to_wake_up` with the woken command's token: it re-acquires and runs (its task to the pool), parks again,
     /// or — its deadline passed — is finished with the error.
     #[verifier::exec_allows_no_decreases_clause] // [T2-4b] the release / wake-up / finish recursion (see `release_latches`)
@@ -4414,8 +4490,11 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
             }
             Ok(None) => {}
             Err(failed) => {
-                let (_request_source, _metadata, _pri, err, ftok) = failed;
-                self.finish_with_err(cid, err, None, ftok);
+                // [fix 2026-11-03] upstream: "Spawn the finish task to the pool to avoid stack overflow when many
+                // queuing tasks fail successively" -- handed to the pool cell (`defer_finish`), not run inline (the
+                // spawn's resource metadata is not carried: its lifetime is the command's)
+                let (request_source, _metadata, pri, err, ftok) = failed;
+                self.defer_finish(cid, request_source, pri, err, ftok);
             }
         }
     }
@@ -4478,7 +4557,7 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
         let (cell, handle) = self.sched_worker_pool.acquire_write();
         let ghost ppred = self.sched_worker_pool.pred();
         proof { lemma_pool_inv(ppred, cell); }
-        let PoolCell { pool: mut pool, half: Tracked(mut half), toks: Tracked(mut toks) } = cell;
+        let PoolCell { pool: mut pool, half: Tracked(mut half), toks: Tracked(mut toks), fin, ftoks } = cell;
         let ghost p0 = pool.ready@;
         let r = pool.next_ready();
         let mut out: Option<(Task, Tracked<CmdTok>)> = None;
@@ -4504,13 +4583,64 @@ impl<L: LockManager> CTxnSchedulerInner<L> {
                     assert(i != 0);
                     assert(p1[i - 1].spec_cid() == cid);
                 }
-                lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+                lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks });
             }
             out = Some((task, Tracked(tok)));
         } else {
-            proof { lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks) }); }
+            proof { lemma_pool_inv(ppred, PoolCell { pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks }); }
         }
-        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks) });
+        handle.release_write(PoolCell { pool, half: Tracked(half), toks: Tracked(toks), fin, ftoks });
+        out
+    }
+
+    /// [fix 2026-11-03] The next deferred error finish (`defer_finish`), with its `Finishing` token: the host runs
+    /// `finish_with_err` on it from a fresh stack (upstream: the spawned finish task).
+    pub(crate) fn next_finish(&self) -> (r: Option<(u64, String, CommandPri, StorageError, Tracked<CmdTok>)>)
+        requires self.wf(),
+        ensures r is Some ==> tok_is(r.unwrap().4@, self.k(), r.unwrap().0, CmdState::Finishing),
+    {
+        let (cell, handle) = self.sched_worker_pool.acquire_write();
+        let ghost ppred = self.sched_worker_pool.pred();
+        proof { lemma_pool_inv(ppred, cell); }
+        let PoolCell { pool, half, toks, fin: mut fin, ftoks: Tracked(mut ftoks) } = cell;
+        let ghost f0 = fin@;
+        let r = fin.pop_front();
+        let mut out: Option<(u64, String, CommandPri, StorageError, Tracked<CmdTok>)> = None;
+        match r {
+            Some(e) => {
+                let (cid, request_source, pri, err) = e;
+                proof { assert(f0.len() > 0 && f0[0].0 == cid); }
+                let tracked ftok = ftoks.tracked_remove(cid);
+                proof {
+                    let f1 = fin@;
+                    assert(f1 =~= f0.drop_first());
+                    assert forall|i: int| 0 <= i < f1.len() implies {
+                        let e = #[trigger] f1[i];
+                        &&& ftoks.dom().contains(e.0)
+                        &&& ftoks[e.0].id() == ppred.cmd_id
+                        &&& ftoks[e.0]@ == (e.0, CmdState::Finishing)
+                    } by {
+                        assert(f1[i] == f0[i + 1]);
+                        assert(f0[0].0 != f0[i + 1].0);
+                    }
+                    assert forall|c: u64| #[trigger] ftoks.dom().contains(c) implies
+                        exists|i: int| 0 <= i < f1.len() && (#[trigger] f1[i]).0 == c by {
+                        let i = choose|i: int| 0 <= i < f0.len() && (#[trigger] f0[i]).0 == c;
+                        assert(i != 0);
+                        assert(f1[i - 1] == f0[i]);
+                    }
+                    assert forall|i: int, j: int| 0 <= i < j < f1.len() implies (#[trigger] f1[i]).0 != (#[trigger] f1[j]).0 by {
+                        assert(f1[i] == f0[i + 1] && f1[j] == f0[j + 1]);
+                    }
+                    lemma_pool_inv(ppred, PoolCell { pool, half, toks, fin, ftoks: Tracked(ftoks) });
+                }
+                out = Some((cid, request_source, pri, err, Tracked(ftok)));
+            }
+            None => {
+                proof { lemma_pool_inv(ppred, PoolCell { pool, half, toks, fin, ftoks: Tracked(ftoks) }); }
+            }
+        }
+        handle.release_write(PoolCell { pool, half, toks, fin, ftoks: Tracked(ftoks) });
         out
     }
 
@@ -5797,6 +5927,13 @@ impl<E: Engine, L: LockManager> CHost<E, L> {
     pub(crate) fn work_once(&self, stats: &mut Statistics) -> (r: bool)
         requires self.wf(),
     {
+        // [fix 2026-11-03] a deferred error finish first (upstream: the spawned finish task, run by a pool thread)
+        let deferred = self.sched.next_finish();
+        if deferred.is_some() {
+            let (cid, _request_source, _pri, err, tok) = deferred.unwrap();
+            self.sched.finish_with_err(cid, err, None, tok);
+            return true;
+        }
         match self.run_next() {
             None => false,
             Some(triple) => {

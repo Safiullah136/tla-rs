@@ -14,6 +14,9 @@ use crate::ports::openraft::raft_state::RaftState;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// The message a stream builds at `prev = i`: an empty component (no entry), or the entry at `i + 1`, carrying the
 /// committed position `lc` (coupling.md §2.8: the components carry 0, the commit heartbeats `(0, none, k)` any
 /// committed `k`), and the read context `x` (0, or a pending read's: a probe, §2.11); the term and the leader are the
@@ -775,6 +778,7 @@ impl RaftState {
             0 <= replay(old(self).glog()).commit_index <= replay(old(self).glog()).log.len(),
             old(self).gc().conf_eager,   // [O8-3c] a configuration entry carries any committed position (S9 §4e)
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),

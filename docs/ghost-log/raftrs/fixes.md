@@ -205,6 +205,15 @@ On unpatched `ad13f3d` the tests of the faulty behaviour fail (seven for F5 to F
 restoring the snapshot below the applied index); F9's control, its two tests of preserved behaviour and F1's
 restored snapshot pass there too, as they should. F2, F3 and F1 were run on 2026-11-02.
 
+**Inside TiKV (2026-11-04, `../tikv/perf.md` §4.1).** With the port as TiKV v8.5.8's `raft` crate, six of TiKV's
+integration tests fail on every run and pass on stock TiKV, all of `test_unsafe_recovery`: `force_leader_for_learner`,
+`auto_promote_learner` and `already_in_joint_state`, on raftstore and raftstore-v2. Switching F7 off in that build
+makes the first four pass; switching F5/F6 off as well makes the last two pass. TiKV's unsafe recovery relies on the
+behaviour these fixes remove: force leader makes a learner campaign (F7), and completes a joint change through a
+leader that has just demoted itself, while TiKV forces the commit index itself (F5/F6). An upstream report of F7, or
+the comment on #584 for F5/F6, should say so; a fix in raft-rs would have to keep that path working, or TiKV's force
+leader would have to change with it.
+
 ## 4. Gate
 
 At `672dd94b` (the fixes, plus the audit-surface index regenerated and `[fix F<n>]` registered in the diff-2 lint):

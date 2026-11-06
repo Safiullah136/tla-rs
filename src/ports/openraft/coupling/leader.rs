@@ -19,6 +19,7 @@ use crate::ports::openraft::engine::Engine;
 
 verus! {
 
+
 /// The spec value of an entry's payload (an uninterpreted view: the spec compares values, never reads them).
 pub uninterp spec fn payload_value(p: PayloadOf) -> int;
 
@@ -263,6 +264,7 @@ impl RaftState {
             fully_closed(old(self).glog()),
             batch_ok(replay(old(self).glog()), old(self).gc(), es, jm),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
             fully_closed(self.glog()),
             replay(self.glog()) == cr_post(replay(old(self).glog()), es),

@@ -130,6 +130,7 @@ impl RaftState {
             fully_closed(old(self).glog()),
             cond ==> segment_ok(replay(old(self).glog()), old(self).gc(), opener, sets, sends, label),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
             fully_closed(self.glog()),
             cond ==> self.glog() == segment(old(self).glog(), opener, sets, sends, label),

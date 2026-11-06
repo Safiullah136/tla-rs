@@ -153,4 +153,192 @@ pub proof fn lemma_read_outs_extend(rs0: Seq<ReadState>, rs: Seq<ReadState>, l: 
     core::lemma_outs_extend::<RaftP, ReadState>(rs0, rs, l, f);
 }
 
+// ---------------------------------------------------------------
+// [A19] IOMatch's send half (`surface/bindings.rs`, `sent_ok`)
+// ---------------------------------------------------------------
+
+/// [A19] What the node has handed out stays recorded while its log grows (the automatic form: every step of
+/// `RawNode` keeps `sent_ok` through the growth its contract states, with no word in its body).
+pub broadcast proof fn lemma_sent_ok_grow_auto(sent: Seq<crate::ports::raftrs::eraftpb::Message>, voters: Set<u64>, l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires crate::ports::raftrs::surface::bindings::sent_ok(sent, voters, l), log_grows(l, l2),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::sent_ok(sent, voters, l), log_grows(l, l2)]
+        crate::ports::raftrs::surface::bindings::sent_ok(sent, voters, l2),
+{
+    assert forall|j: int| 0 <= j < sent.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] sent[j]).msg_type) implies
+        crate::ports::raftrs::surface::bindings::comps_recorded_in(l2, voters, sent[j], crate::ports::raftrs::surface::views::msg_view_count(sent[j])) by {
+        crate::ports::raftrs::coupling::lemma_comps_recorded_prefix(l, l2, voters, sent[j], crate::ports::raftrs::surface::views::msg_view_count(sent[j]));
+    }
+}
+
+// ---------------------------------------------------------------
+// [A19] IOMatch's receive half (`surface/bindings.rs`: `recvs_of`, `no_recvs`, `recvd_ok`)
+// ---------------------------------------------------------------
+
+/// [A19] Calls handed no message compose.
+pub broadcast proof fn lemma_no_recvs_trans(a: Seq<GEntry>, b: Seq<GEntry>, c: Seq<GEntry>)
+    requires
+        crate::ports::raftrs::surface::bindings::no_recvs(a, b), crate::ports::raftrs::surface::bindings::no_recvs(b, c),
+        log_grows(a, b), log_grows(b, c),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::no_recvs(a, b), crate::ports::raftrs::surface::bindings::no_recvs(b, c)]
+        crate::ports::raftrs::surface::bindings::no_recvs(a, c),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    assert forall|k: int| a.len() <= k < c.len() implies !((#[trigger] c[k]) is Recv) by {
+        if k < b.len() { crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(b, c, k); }
+    }
+}
+
+/// [A19] Calls handed the same message compose; so do they with calls handed none, on either side.
+pub broadcast proof fn lemma_recvs_of_trans(u: Set<u64>, a: Seq<GEntry>, b: Seq<GEntry>, c: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    requires
+        crate::ports::raftrs::surface::bindings::recvs_of(u, a, b, m), crate::ports::raftrs::surface::bindings::recvs_of(u, b, c, m),
+        log_grows(a, b), log_grows(b, c),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::recvs_of(u, a, b, m), crate::ports::raftrs::surface::bindings::recvs_of(u, b, c, m)]
+        crate::ports::raftrs::surface::bindings::recvs_of(u, a, c, m),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    assert forall|k: int| a.len() <= k < c.len() && (#[trigger] c[k]) is Recv implies
+        crate::ports::raftrs::surface::bindings::recv_modeled(m) && crate::ports::raftrs::surface::bindings::recv_reads(u, c[k], m) by {
+        if k < b.len() { crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(b, c, k); }
+    }
+}
+
+pub broadcast proof fn lemma_recvs_of_after_none(u: Set<u64>, a: Seq<GEntry>, b: Seq<GEntry>, c: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    requires
+        crate::ports::raftrs::surface::bindings::no_recvs(a, b), crate::ports::raftrs::surface::bindings::recvs_of(u, b, c, m),
+        log_grows(a, b), log_grows(b, c),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::no_recvs(a, b), crate::ports::raftrs::surface::bindings::recvs_of(u, b, c, m)]
+        crate::ports::raftrs::surface::bindings::recvs_of(u, a, c, m),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    assert forall|k: int| a.len() <= k < c.len() && (#[trigger] c[k]) is Recv implies
+        crate::ports::raftrs::surface::bindings::recv_modeled(m) && crate::ports::raftrs::surface::bindings::recv_reads(u, c[k], m) by {
+        if k < b.len() { crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(b, c, k); }
+    }
+}
+
+pub broadcast proof fn lemma_recvs_of_then_none(u: Set<u64>, a: Seq<GEntry>, b: Seq<GEntry>, c: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    requires
+        crate::ports::raftrs::surface::bindings::recvs_of(u, a, b, m), crate::ports::raftrs::surface::bindings::no_recvs(b, c),
+        log_grows(a, b), log_grows(b, c),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::recvs_of(u, a, b, m), crate::ports::raftrs::surface::bindings::no_recvs(b, c)]
+        crate::ports::raftrs::surface::bindings::recvs_of(u, a, c, m),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    assert forall|k: int| a.len() <= k < c.len() && (#[trigger] c[k]) is Recv implies
+        crate::ports::raftrs::surface::bindings::recv_modeled(m) && crate::ports::raftrs::surface::bindings::recv_reads(u, c[k], m) by {
+        if k < b.len() { crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(b, c, k); }
+    }
+}
+
+/// [A19] A message the spec does not see as a wire message is recorded nowhere: a call handed a local message adds
+/// no `Recv`.
+pub broadcast proof fn lemma_recvs_of_local(u: Set<u64>, a: Seq<GEntry>, b: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    requires crate::ports::raftrs::surface::bindings::recvs_of(u, a, b, m), !crate::ports::raftrs::surface::bindings::recv_modeled(m),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::recvs_of(u, a, b, m)] crate::ports::raftrs::surface::bindings::no_recvs(a, b),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    assert forall|k: int| a.len() <= k < b.len() implies !((#[trigger] b[k]) is Recv) by {
+        if b[k] is Recv { assert(crate::ports::raftrs::surface::bindings::recv_modeled(m)); }
+    }
+}
+
+/// [A19] A call that changes nothing adds no receipt (the automatic forms).
+pub broadcast proof fn lemma_no_recvs_refl(a: Seq<GEntry>)
+    ensures #[trigger] crate::ports::raftrs::surface::bindings::no_recvs(a, a),
+{
+    reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+}
+
+pub broadcast proof fn lemma_recvs_of_refl(u: Set<u64>, a: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    ensures #[trigger] crate::ports::raftrs::surface::bindings::recvs_of(u, a, a, m),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of);
+}
+
+/// [A19] A call that adds no receipt reads any message it is handed (the automatic form, from the goal).
+pub broadcast proof fn lemma_recvs_of_none(u: Set<u64>, a: Seq<GEntry>, b: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    requires crate::ports::raftrs::surface::bindings::no_recvs(a, b),
+    ensures #[trigger] crate::ports::raftrs::surface::bindings::recvs_of(u, a, b, m),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+}
+
+/// [A19] Pushing a record that is not a receipt adds none (for the ghost operations that write the log, `coupling.rs`).
+pub broadcast proof fn lemma_no_recvs_push(a: Seq<GEntry>, l: Seq<GEntry>, e: GEntry)
+    requires crate::ports::raftrs::surface::bindings::no_recvs(a, l), log_grows(a, l), !(e is Recv),
+    ensures #[trigger] crate::ports::raftrs::surface::bindings::no_recvs(a, l.push(e)),
+{
+    reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    assert forall|k: int| a.len() <= k < l.push(e).len() implies !((#[trigger] l.push(e)[k]) is Recv) by {
+        if k < l.len() { assert(l.push(e)[k] == l[k]); }
+    }
+}
+
+pub broadcast group group_recvs_push {
+    lemma_no_recvs_push,
+}
+
+/// [A19] The rules a step's receive clause is proved with.
+pub broadcast group group_recvs {
+    lemma_recvs_of_none,
+    lemma_no_recvs_refl,
+    lemma_recvs_of_refl,
+    lemma_recvs_of_local,
+    lemma_no_recvs_trans,
+    lemma_recvs_of_trans,
+    lemma_recvs_of_after_none,
+    lemma_recvs_of_then_none,
+}
+
+/// [A19] A step handed no message keeps IOMatch's receive half (the automatic form).
+pub broadcast proof fn lemma_recvd_ok_grow(recvd: Seq<crate::ports::raftrs::eraftpb::Message>, base: nat, u: Set<u64>, l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires
+        crate::ports::raftrs::surface::bindings::recvd_ok(recvd, base, u, l),
+        log_grows(l, l2), crate::ports::raftrs::surface::bindings::no_recvs(l, l2),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::recvd_ok(recvd, base, u, l), crate::ports::raftrs::surface::bindings::no_recvs(l, l2)]
+        crate::ports::raftrs::surface::bindings::recvd_ok(recvd, base, u, l2),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    assert forall|k: int| base <= k < l2.len() && (#[trigger] l2[k]) is Recv implies
+        exists|j: int| 0 <= j < recvd.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l2[k], recvd[j]) by {
+        if k < l.len() { crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(l, l2, k); }
+    }
+}
+
+/// [A19] `step(m)` keeps it with `m` added to the record (the automatic form).
+pub broadcast proof fn lemma_recvd_ok_step(recvd: Seq<crate::ports::raftrs::eraftpb::Message>, base: nat, u: Set<u64>, l: Seq<GEntry>, l2: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    requires
+        crate::ports::raftrs::surface::bindings::recvd_ok(recvd, base, u, l),
+        log_grows(l, l2), crate::ports::raftrs::surface::bindings::recvs_of(u, l, l2, m),
+    ensures #![trigger crate::ports::raftrs::surface::bindings::recvd_ok(recvd, base, u, l), crate::ports::raftrs::surface::bindings::recvs_of(u, l, l2, m)]
+        crate::ports::raftrs::surface::bindings::recvd_ok(recvd.push(m), base, u, l2),
+{
+    reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+    let r2 = recvd.push(m);
+    assert forall|k: int| base <= k < l2.len() && (#[trigger] l2[k]) is Recv implies
+        exists|j: int| 0 <= j < r2.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l2[k], r2[j]) by {
+        if k < l.len() {
+            crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(l, l2, k);
+            let j = choose|j: int| 0 <= j < recvd.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], recvd[j]);
+            assert(r2[j] == recvd[j]);
+        } else {
+            assert(r2[recvd.len() as int] == m);
+        }
+    }
+}
+
+/// [A19] A message handed to `step` and recorded nowhere (refused, or a local one) leaves the receive half true.
+pub broadcast proof fn lemma_recvd_ok_more(recvd: Seq<crate::ports::raftrs::eraftpb::Message>, base: nat, u: Set<u64>, l: Seq<GEntry>, m: crate::ports::raftrs::eraftpb::Message)
+    requires crate::ports::raftrs::surface::bindings::recvd_ok(recvd, base, u, l),
+    ensures #[trigger] crate::ports::raftrs::surface::bindings::recvd_ok(recvd.push(m), base, u, l),
+{
+    let r2 = recvd.push(m);
+    assert forall|k: int| base <= k < l.len() && (#[trigger] l[k]) is Recv implies
+        exists|j: int| 0 <= j < r2.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], r2[j]) by {
+        let j = choose|j: int| 0 <= j < recvd.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], recvd[j]);
+        assert(r2[j] == recvd[j]);
+    }
+}
+
 } // verus!

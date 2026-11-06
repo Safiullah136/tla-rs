@@ -22,6 +22,9 @@ use crate::ports::openraft::raft_state::RaftState;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 impl Engine {
     /// The campaign's guards hold on the replayed state of a coupled node that is not leading: a follower or a
     /// candidate, the new ballot above the current one, and [O8-3c] no configuration entry past the active one.
@@ -297,6 +300,7 @@ impl Engine {
                 &&& old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(req.vote)) } else { pre.state.io_state.log_progress.accepted })   // [O4-4] `update_vote`'s reset
             },
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             recorded(self.state.glog(), vote_resp_view(self.state.universe(), VoteResponse { vote: self.state.vote.data, vote_granted: granted, last_log_id: arbitrary() }, self.state.gc().my_id)),
@@ -376,6 +380,10 @@ impl Engine {
         // the refusal
         self.state.record_segment_if(Ghost(!granted), Ghost(opener), Ghost(no_sets), Ghost(reject_sends), Ghost(reject_label), Ghost(hold));   // [O10-13] the host holds the refusal until the current vote's io flushes, not until the pending appends do (the io it names differs from the ticket's dependency)
         let ghost st_c = self.state;
+        proof {   // [O11] the growth across the three recordings, stated step by step (left to the broadcast it ran out)
+            crate::ports::openraft::coupling::grows::lemma_log_grows_trans(old_self.state, st_a, st_b);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_trans(old_self.state, st_b, st_c);
+        }
         // the spec's records
         let ghost g0 = self.state.gs;
         self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
@@ -423,6 +431,12 @@ impl Engine {
                 }
                 assert(self.state.acc_ok());
             }
+        }
+        proof {   // [O11] the spec records written after the recordings leave the ticket log as it was
+            assert(self.state.gs.tl == st_c.gs.tl);
+            crate::ports::openraft::coupling::segment::lemma_prefix_refl(st_c.gcert());
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&st_c, &self.state));
+            crate::ports::openraft::coupling::grows::lemma_log_grows_trans(old_self.state, st_c, self.state);
         }
     }
 }
@@ -480,6 +494,7 @@ impl Engine {
             pre.state.has_room(),   // [O4-7]
             crate::ports::openraft::coupling::read::noop_new(pre.state, old(self).leader.unwrap().noop_log_id),   // [O4-7] the blank entry
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv_g(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             pre.state.glog().is_prefix_of(self.state.glog()),
@@ -559,6 +574,7 @@ impl Engine {
             old(self).candidate.unwrap().quorum_set == pre.candidate.unwrap().quorum_set,
             old(self).wf(),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -650,6 +666,7 @@ impl Engine {
                 &&& old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(crate::ports::openraft::vote::Vote { leader_id: resp.vote.leader_id, committed: false })) } else { pre.state.io_state.log_progress.accepted })   // [O4-4] `update_vote`'s reset
             },
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -689,6 +706,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        let ghost st_r = self.state;   // [O11]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
@@ -777,6 +795,12 @@ impl Engine {
             assert(self.acc_ok_e());
             Engine::lemma_wire_ok_frame(pre, *self);
         }
+        proof {   // [O11] the recording grew the log; the spec records written after it leave the ticket log as it was
+            assert(self.state.gs.tl == st_r.gs.tl);
+            crate::ports::openraft::coupling::segment::lemma_prefix_refl(st_r.gcert());
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&st_r, &self.state));
+            crate::ports::openraft::coupling::grows::lemma_log_grows_trans(old_self.state, st_r, self.state);
+        }
     }
 }
 
@@ -791,6 +815,7 @@ impl Engine {
             pre.inv(),
             *old(self) == pre,
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             recorded(self.state.glog(), LRaftMessage::CommitInfo { term: self.state.term_view(), commit: 0, commit_term: 0 }),
@@ -849,6 +874,7 @@ impl Engine {
                 &&& old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(crate::ports::openraft::vote::Vote { leader_id: resp.vote.leader_id, committed: false })) } else { pre.state.io_state.log_progress.accepted })   // [O4-4] `update_vote`'s reset
             },
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -1008,6 +1034,7 @@ impl Engine {
             old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
             old(self).state.io_state.log_progress.accepted == Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(higher)),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
