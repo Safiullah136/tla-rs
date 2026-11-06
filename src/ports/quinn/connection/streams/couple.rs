@@ -827,12 +827,22 @@ pub(super) proof fn lemma_rel_v_rx_update(s0: StreamsState, rv0: Map<StreamId, O
     }
 }
 
+/// `rel_v` does not read the ghost fields.
+pub(super) proof fn lemma_rel_v_code(s0: StreamsState, s1: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l: nat,
+    g: qe::Endpoint, c: qe::Config)
+    requires s1 == (StreamsState { g: s1.g, g0: s1.g0, glog: s1.glog, gc: s1.gc, gon: s1.gon, ..s0 }),
+    ensures rel_v(s1, rv, l, g, c) == rel_v(s0, rv, l, g, c),
+{
+    reveal(rel_v);
+}
+
 /// One receive slot's view, out of `rel_v`.
 pub(super) proof fn lemma_rel_v_rx_slot(s: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l: nat, g: qe::Endpoint,
     c: qe::Config, id: StreamId)
     requires rel_v(s, rv, l, g, c), id.spec_value() < varint_bound(), qe::can_recv(g.me, sid(id)), qe::opened(g, sid(id)),
     ensures
         rx_view_ok(rv.get(id), qe::rx_of(g, sid(id)), s.stream_receive_window),
+        (sid(id).index as int) < qe::rx_seq(g, qe::kind(g.me, sid(id))).len(),
         s.data_recvd == qe::recv_total(g),
         l <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt,
         free_ok(s),
@@ -850,12 +860,12 @@ pub(super) proof fn lemma_rel_v_rx_slot(s: StreamsState, rv: Map<StreamId, Optio
     }
 }
 
-/// Only the credit (and the shrink debt) moved.
+/// Only the credit (and the shrink debt) moved; `rel_v` reads the receive map from `rv`, not from the state.
 pub(super) proof fn lemma_rel_v_credit(s0: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l0: nat,
     s1: StreamsState, l1: nat, g: qe::Endpoint, c: qe::Config)
     requires
         rel_v(s0, rv, l0, g, c),
-        s1 == (StreamsState { local_max_data: s1.local_max_data,
+        s1 == (StreamsState { local_max_data: s1.local_max_data, recv: s1.recv,
             receive_window_shrink_debt: s1.receive_window_shrink_debt, ..s0 }),
         l1 <= s1.receive_window + qe::consumed_total(g) + s1.receive_window_shrink_debt,
         s1.receive_window_shrink_debt <= s0.receive_window_shrink_debt,

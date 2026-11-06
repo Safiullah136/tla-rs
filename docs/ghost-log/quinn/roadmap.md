@@ -206,7 +206,9 @@ predictions of §6, fixed before instrumentation; plan Q3-1..Q3-7).
   - The send side: the unacknowledged segments hold `out[base..]`. Done (§8.9). That `buf` holds a STREAM
     frame's data is Q3-7.
   - The receive side: the assembler's buffers against `data` and `delivered`. Done (§8.11; D14 a premise, as
-    predicted). Next: the reads (`Chunks`: `Read`, `ReadAny`, `Free`).
+    predicted).
+  - The reads (`Chunks`: `Read`, `ReadAny`, `Free`). Done (§8.12). Q3-6 is complete, and every entry point but
+    0-RTT is coupled.
   - Then Q3-7, IOMatch.
 
 

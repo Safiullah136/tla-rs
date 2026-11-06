@@ -12,6 +12,8 @@ use crate::ports::quinn::connection::assembler::{
     asm_empty, asm_end, asm_ordered, asm_read, asm_wf, lemma_asm_read_le_end, max_payload, asm_dview, bytes_agree,
 };
 use crate::protocol::Quic::endpoint as qe;
+use crate::protocol::Quic::ghost_log as ql;
+use super::couple;
 use super::state::{lemma_counted_def, lemma_queue_ok_def, lemma_wf_def};
 use super::StreamHalf;
 use crate::ports::quinn::support_specs::{axiom_varint_bound, lemma_pow_2_62, te_code, varint_bound, vi};
@@ -450,6 +452,48 @@ pub struct Chunks<'a> {
     read: u64,
 }
 
+/// [port, Q3] A read disposed of its stream's state (`s`'s part `b`, read to its end or reset; `s2` after
+/// `stream_recv_freed`): the spec's `Free` is enabled, its record extends the log, and `rel_v` holds of `s2`.
+proof fn lemma_free_logged(id: StreamId, s: StreamsState, s2: StreamsState, b: Box<Recv>, r: qe::Rx, l0: nat)
+    requires
+        ({
+            let x = couple::sid(id);
+            &&& couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@) && s.g@.closed is None
+            &&& id.spec_value() < varint_bound() && qe::can_recv(s.g@.me, x) && qe::opened(s.g@, x)
+            &&& r == qe::rx_of(s.g@, x)
+            &&& couple::rel_v(s, s.recv@.insert(id, Some(StreamRecv::Open(b))), l0, s.g@, s.gc@)
+        }),
+        couple::recv_ok(*b, r), b.wf(), !b.stopped,
+        b.state is ResetRecvd || (b.state == RecvState::Recv { size: Some(b.end) } && asm_read(&b.assembler) == b.end),
+        !s.recv@.contains_key(id), couple::idx_ok(s),
+        s2.recv@ == s.recv@, couple::conn_same_rx(s, s2), s2.send@ == s.send@, couple::free_ok(s2),
+        s2.receive_window_shrink_debt == s.receive_window_shrink_debt, s2.data_recvd == s.data_recvd,
+    ensures ({
+        let x = couple::sid(id);
+        let postf = qe::with_rx(s.g@, x, qe::Rx { freed: true, ..r });
+        &&& couple::coupled_ghost(true, s.g0@, s.gc@, s.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
+            postf)), postf)
+        &&& couple::rel_v(s2, s2.recv@, l0, postf, s.gc@)
+        &&& postf.closed is None && qe::can_recv(postf.me, x) && qe::opened(postf, x)
+    }),
+{
+    let x = couple::sid(id);
+    let g = s.g@;
+    let c = s.gc@;
+    let rv0 = s.recv@.insert(id, Some(StreamRecv::Open(b)));
+    let rf = qe::Rx { freed: true, ..r };
+    let postf = qe::with_rx(g, x, rf);
+    reveal(couple::coupled_ghost);
+    couple::lemma_rel_v_rx_slot(s, rv0, l0, g, c, id);
+    couple::lemma_with_rx_twice(g, x, rf, rf);
+    couple::lemma_rx_totals(g, x, rf);
+    assert(qe::endpoint_step(c, g, postf, None, None, qe::Step::Free { id: x }));
+    reveal(couple::coupled_ghost);
+    couple::lemma_log_app(s.g0@, c, s.glog@, g, qe::Step::Free { id: x }, postf);
+    assert(s2.recv@ =~= rv0.remove(id));
+    couple::lemma_rel_v_rx_update(s, rv0, l0, s2, s2.recv@, l0, id, g, c, rf);
+}
+
 impl<'a> Chunks<'a> {
     /// [port, Q2] A read in progress. While the stream's `Recv` is out of the map, the state is in `stream_freed`'s
     /// precondition for it (the counts still include it); the bytes read here are among the bytes the stream has
@@ -473,6 +517,56 @@ impl<'a> Chunks<'a> {
         !(self.state is Finalized)
     }
 
+    /// [port, Q3] A read in progress, coupled (coupling.md §8.12): the log as `StreamsState::coupled_live` has it; the
+    /// stream exists in the spec; and `rel` of the state with the stream's part back in the map (while readable) and
+    /// the credit for the bytes read not yet returned (`rel_v`). Once finalized, the state's own `rel`.
+    pub closed spec fn coupled_live(&self) -> bool {
+        let s = *self.streams;
+        let x = couple::sid(self.id);
+        &&& couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@) && s.g@.closed is None
+        &&& self.id.spec_value() < varint_bound() && qe::can_recv(s.g@.me, x) && qe::opened(s.g@, x)
+        &&& match self.state {
+            ChunksState::Readable(rs) => couple::rel_v(s, s.recv@.insert(self.id, Some(StreamRecv::Open(rs))),
+                (s.local_max_data + self.read) as nat, s.g@, s.gc@),
+            ChunksState::Reset(_) | ChunksState::Finished => couple::rel_v(s, s.recv@,
+                (s.local_max_data + self.read) as nat, s.g@, s.gc@),
+            ChunksState::Finalized => couple::rel(s, s.g@, s.gc@),
+        }
+    }
+
+    /// [port, Q3] The state the read holds, the stream, and the order.
+    pub closed spec fn spec_streams(&self) -> StreamsState {
+        *self.streams
+    }
+
+    pub closed spec fn spec_id(&self) -> StreamId {
+        self.id
+    }
+
+    /// [port, Q3] The ghost fields are `o`'s.
+    pub closed spec fn gsame(&self, o: &Self) -> bool {
+        self.streams.ghost_eq(*o.streams)
+    }
+
+    /// [port, Q3] The ghost fields are the state `o`'s (the read started from it).
+    pub closed spec fn ghost_eq_to(&self, o: StreamsState) -> bool {
+        self.streams.ghost_eq(o)
+    }
+
+    /// [port, Q3] The spec's `Read` (ordered) or `ReadAny` (unordered) for the chunk read.
+    pub closed spec fn logged_read(&self, o: &Self, c: Chunk) -> bool {
+        let x = couple::sid(o.id);
+        let step = if o.ordered { qe::Step::Read { id: x, n: c.bytes@.len() } } else {
+            qe::Step::ReadAny { id: x, off: c.offset as nat, n: c.bytes@.len() } };
+        self.streams.glog@ == o.streams.glog@ + ql::rec_entries(couple::app_rec(step, self.streams.g@))
+    }
+
+    /// [port, Q3] The spec's `Free` (the code disposed of the stream's state: read to its end, or reset).
+    pub closed spec fn logged_free(&self, o: &Self) -> bool {
+        self.streams.glog@ == o.streams.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: couple::sid(o.id) },
+            self.streams.g@))
+    }
+
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub(super) fn new(
         id: StreamId,
@@ -484,21 +578,59 @@ impl<'a> Chunks<'a> {
         ensures
             r matches Ok(c) ==> c.inv() && c.live(),
             r is Err ==> final(streams).wf(),
+            // [Q3] no step: the read holds the stream's part, coupled as `coupled_live` says
+            old(streams).coupled_live() ==> match r {
+                Ok(c) => c.coupled_live() && c.ghost_eq_to(*old(streams)) && c.spec_id() == id,
+                Err(_) => final(streams).coupled_live() && final(streams).ghost_eq(*old(streams)),
+            },
     {
         broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def; // here, not module-wide: `Recv::wf` is here
         let ghost s0 = *streams;
+        let ghost live = s0.coupled_live();
+        let ghost x = couple::sid(id);
+        let ghost g = s0.g@;
+        let ghost r = qe::rx_of(g, x);
+        proof { if live { StreamsState::lemma_live_same_forall(s0); } }
         let mut entry = match streams.recv.entry(id) {
             Entry::Occupied(entry) => entry,
             Entry::Vacant(_) => return Err(ReadableError::ClosedStream),
         };
 
         let recv = get_or_insert_recv(entry.get_mut(), streams.stream_receive_window);
+        let ghost rs0 = *recv;
+        proof {
+            if live {
+                // the part handed out reads as the spec's (a new one is fresh); the exits below keep its view
+                StreamsState::lemma_coupled_parts(s0);
+                couple::lemma_rel_rx_held(s0, g, s0.gc@, id);
+                if s0.recv@[id] is None { couple::lemma_fresh_recv(rs0, s0.stream_receive_window); }
+                assert(couple::recv_ok(rs0, r));
+                StreamsState::lemma_live_rx_forall(s0, id);
+            }
+        }
         if recv.stopped {
             return Err(ReadableError::ClosedStream);
         }
-        recv.assembler.ensure_ordering(ordered, Ghost(vstd::pervasive::arbitrary()), Ghost(vstd::pervasive::arbitrary()))?;
+        recv.assembler.ensure_ordering(ordered, Ghost(r.data), Ghost(r.delivered))?;
+        let ghost rs1 = *recv;
         let recv = entry.remove().unwrap().into_inner(); // initialized above
         proof { StreamsState::lemma_recv_removed(s0, *streams, id); }
+        // [port, Q3] the read's coupling: the part (the order switched, perhaps) back in the map reads as before
+        proof {
+            if live {
+                let s1 = *streams;
+                let rv1 = s1.recv@.insert(id, Some(StreamRecv::Open(recv)));
+                assert(*recv == rs1);
+                assert(couple::recv_ok(rs1, r));
+                assert(rv1 =~= s0.recv@.insert(id, rv1[id]));
+                assert(couple::idx_ok(s0));
+                couple::lemma_rx_totals(g, x, r);
+                couple::lemma_with_rx_same(g, x);
+                couple::lemma_rel_counters(s0, g, s0.gc@);
+                couple::lemma_rel_v_rx_update(s0, s0.recv@, s0.local_max_data as nat, s1, rv1,
+                    s0.local_max_data as nat, id, g, s0.gc@, r);
+            }
+        }
         Ok(Self {
             id,
             ordered,
@@ -516,8 +648,23 @@ impl<'a> Chunks<'a> {
     pub fn next(&mut self, max_length: usize) -> (r: Result<Option<Chunk>, ReadError>)
         requires old(self).inv(), old(self).live(),
         ensures final(self).inv(), final(self).live(),
+            // [Q3] a chunk read is the spec's `Read` (ordered) or `ReadAny` (unordered); disposing of the state (read to
+            // its end, or reset) is `Free`; otherwise no step
+            old(self).coupled_live() ==> final(self).coupled_live() && match r {
+                Ok(Some(c)) => final(self).logged_read(old(self), c),
+                _ => final(self).logged_free(old(self)) || final(self).gsame(old(self)),
+            },
     {
         broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def;
+        let ghost live = old(self).coupled_live();
+        let ghost s = *self.streams;
+        let ghost id = self.id;
+        let ghost x = couple::sid(id);
+        let ghost g = s.g@;
+        let ghost c = s.gc@;
+        let ghost r = qe::rx_of(g, x);
+        let ghost read0 = self.read;
+        let ghost l0 = (s.local_max_data + read0) as nat;
         let rs = match &mut self.state {
             ChunksState::Readable(rs) => rs,
             ChunksState::Reset(error_code) => {
@@ -529,9 +676,68 @@ impl<'a> Chunks<'a> {
             ChunksState::Finalized => panic!("must not call next() after finalize()"),
         };
 
-        if let Some(chunk) = rs.assembler.read(max_length, self.ordered, Ghost(vstd::pervasive::arbitrary()), Ghost(vstd::pervasive::arbitrary())) {
+        let ghost b0 = *rs;
+        let ghost rv0 = s.recv@.insert(id, Some(StreamRecv::Open(b0)));
+        proof {
+            if live {
+                reveal(couple::coupled_ghost);
+                couple::lemma_rel_v_rx_slot(s, rv0, l0, g, c, id);
+                assert(couple::recv_ok(*b0, r));
+                assert(couple::idx_ok(s));
+                if b0.state is Recv {
+                    crate::ports::quinn::connection::assembler::lemma_dview_holds(&b0.assembler, r.data, r.delivered);
+                }
+            }
+        }
+        if let Some(chunk) = rs.assembler.read(max_length, self.ordered, Ghost(r.data), Ghost(r.delivered)) {
             self.read += chunk.bytes.len() as u64;
+            // [port, Q3, ghost] the spec's `Read` / `ReadAny`: the chunk's bytes had arrived and were not delivered
+            let ghost n = chunk.bytes@.len();
+            let ghost off = chunk.offset as nat;
+            let ghost r1 = qe::Rx { read: if self.ordered { r.read + n } else { r.read },
+                delivered: qe::mark(r.delivered, off, n), consumed: r.consumed + n, ..r };
+            let ghost step = if self.ordered { qe::Step::Read { id: x, n } } else { qe::Step::ReadAny { id: x, off, n } };
+            let ghost post = qe::with_rx(g, x, r1);
+            let ghost b1 = *rs;
+            let ghost rv1 = s.recv@.insert(id, Some(StreamRecv::Open(b1)));
+            proof {
+                if live {
+                    assert(b0.state is Recv);
+                    assert forall|k: nat| off <= k < off + n implies #[trigger] r.data.contains_key(k)
+                        && !r.delivered.contains(k) by {
+                        assert(r.data.contains_key(k));
+                        assert(!r.delivered.contains(k));
+                    }
+                    assert(qe::endpoint_step(c, g, post, None, None, step));
+                    couple::lemma_log_app(s.g0@, c, s.glog@, g, step, post);
+                    couple::lemma_rx_totals(g, x, r1);
+                    couple::lemma_with_rx_twice(g, x, r1, r1);
+                    assert(rv1 =~= rv0.insert(id, rv1[id]));
+                    assert(couple::recv_ok(*b1, r1));
+                    couple::lemma_rel_v_rx_update(s, rv0, l0, s, rv1, l0 + n, id, g, c, r1);
+                }
+            }
+            self.streams.g = Ghost(if live { post } else { self.streams.g@ }); // [port, Q3, ghost]
+            self.streams.glog = Ghost(if live { self.streams.glog@ + ql::rec_entries(couple::app_rec(step, post)) }
+                else { self.streams.glog@ }); // [port, Q3, ghost]
+            proof { if live { couple::lemma_rel_v_code(s, *self.streams, rv1, l0 + n, post, c); } }
             return Ok(Some(chunk));
+        }
+        // [port, Q3] no chunk: the part (stale buffers dropped, perhaps) still reads as the spec's
+        let ghost b1 = *rs;
+        let ghost rv1 = s.recv@.insert(id, Some(StreamRecv::Open(b1)));
+        let ghost rf = qe::Rx { freed: true, ..r };
+        let ghost postf = qe::with_rx(g, x, rf);
+        proof {
+            if live {
+                assert(couple::recv_ok(*b1, r));
+                couple::lemma_rx_totals(g, x, r);
+                couple::lemma_with_rx_same(g, x);
+                assert(rv1 =~= rv0.insert(id, rv1[id]));
+                couple::lemma_rel_v_rx_update(s, rv0, l0, s, rv1, l0, id, g, c, r);
+                couple::lemma_with_rx_twice(g, x, rf, rf);
+                couple::lemma_rx_totals(g, x, rf);
+            }
         }
 
         match rs.state {
@@ -544,6 +750,12 @@ impl<'a> Chunks<'a> {
                     _ => unreachable!("state must be ChunkState::Readable"),
                 };
                 self.streams.stream_recv_freed(self.id, recv);
+                let ghost s2 = *self.streams;
+                proof { if live { lemma_free_logged(id, s, s2, b1, r, l0); } } // [port, Q3]
+                self.streams.g = Ghost(if live { postf } else { self.streams.g@ }); // [port, Q3, ghost]
+                self.streams.glog = Ghost(if live { self.streams.glog@ + ql::rec_entries(couple::app_rec(
+                    qe::Step::Free { id: x }, postf)) } else { self.streams.glog@ }); // [port, Q3, ghost]
+                proof { if live { couple::lemma_rel_v_code(s2, *self.streams, s2.recv@, l0, postf, c); } }
                 Err(ReadError::Reset(error_code))
             }
             RecvState::Recv { size } => {
@@ -555,6 +767,12 @@ impl<'a> Chunks<'a> {
                         _ => unreachable!("state must be ChunkState::Readable"),
                     };
                     self.streams.stream_recv_freed(self.id, recv);
+                    let ghost s2 = *self.streams;
+                    proof { if live { lemma_free_logged(id, s, s2, b1, r, l0); } } // [port, Q3]
+                    self.streams.g = Ghost(if live { postf } else { self.streams.g@ }); // [port, Q3, ghost]
+                    self.streams.glog = Ghost(if live { self.streams.glog@ + ql::rec_entries(couple::app_rec(
+                        qe::Step::Free { id: x }, postf)) } else { self.streams.glog@ }); // [port, Q3, ghost]
+                    proof { if live { couple::lemma_rel_v_code(s2, *self.streams, s2.recv@, l0, postf, c); } }
                     Ok(None)
                 } else {
                     // We don't need a distinct `ChunksState` variant for a blocked stream because
@@ -586,8 +804,24 @@ impl<'a> Chunks<'a> {
     fn finalize_inner(&mut self) -> (r: ShouldTransmit)
         requires old(self).inv(),
         ensures final(self).inv(), !final(self).live(),
+            // [Q3] no step: the part goes back, the credit for the bytes read is returned, and the state's own coupling
+            // holds again
+            old(self).coupled_live() ==> final(self).coupled_live() && final(self).gsame(old(self)),
     {
         broadcast use lemma_wf_def, lemma_counted_def, lemma_queue_ok_def;
+        let ghost live = old(self).coupled_live();
+        let ghost s = *self.streams;
+        let ghost l0 = (s.local_max_data + self.read) as nat;
+        let ghost st0 = self.state;
+        let ghost rv = match st0 {
+            ChunksState::Readable(rs) => s.recv@.insert(self.id, Some(StreamRecv::Open(rs))),
+            _ => s.recv@,
+        };
+        proof {
+            if live && !(self.state is Finalized) {
+                couple::lemma_rel_v_rx_slot(s, rv, l0, s.g@, s.gc@, self.id);
+            }
+        }
         let state = mem::replace(&mut self.state, ChunksState::Finalized);
         if let ChunksState::Finalized = state {
             // Noop on repeated calls
@@ -616,6 +850,14 @@ impl<'a> Chunks<'a> {
 
         // Issue connection-level flow control credit for any data we read regardless of state
         let max_data = self.streams.add_read_credits(self.read);
+        // [port, Q3] the part is back (`rv` is the map now) and the credit returned: `rel` of the state
+        proof {
+            if live {
+                let s3 = *self.streams;
+                assert(s3.recv@ =~= rv);
+                couple::lemma_rel_v_credit(s, rv, l0, s3, s3.local_max_data as nat, s.g@, s.gc@);
+            }
+        }
         self.pending.max_data |= max_data.0;
         should_transmit |= max_data.0;
         ShouldTransmit(should_transmit)

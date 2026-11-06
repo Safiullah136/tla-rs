@@ -578,3 +578,41 @@ assembler satisfies `asm_dview(r.data, r.delivered)`, and an ordered stream's re
 Next, C: the reads (`Chunks`).
 
 Quinn modules + Quic spec: 393 verified, 0 errors, no trigger notes.
+
+### 8.12 Q3-6, part 3 (2026-11-06): the reads (C); Q3-6 complete
+
+A read in progress (`Chunks`) holds the stream's receive part out of the map. It returns the connection credit for
+the bytes it read only when it is finalized. Its coupling (`Chunks::coupled_live`) is therefore stated of a view
+that undoes both:
+- the log as `StreamsState::coupled_live` has it, and the stream exists in the spec;
+- while readable, `rel` of the state with the part back in the map and the credit plus the bytes read;
+- once the state is disposed of, `rel` of the state with the credit plus the bytes read;
+- once finalized, the state's own `rel`.
+
+`rel` became `rel_v(s, receive map, credit, g, c)` for this (§8.11 follow-up, fcbb93d1). The state's own `rel` is
+`rel_v` of its own map and credit.
+
+- **`Chunks::new` (through `RecvStream::read`)** takes no step. The part handed out reads as before, whether the
+  stream's order switched or not.
+- **`Chunks::next`.**
+  - A chunk read logs `Read` (ordered) or `ReadAny` (unordered). The guards come from the assembler: the chunk's
+    bytes are the spec's received bytes, it was not delivered, and in ordered mode it starts at the spec's `read`.
+  - A non-empty chunk means the stream was not reset.
+  - Disposing of the state logs `Free` (`lemma_free_logged`). That happens when the stream was read to its final
+    size, or when it was reset; the consumed bytes are then the extent.
+  - `Blocked` takes no step. The part still reads as the spec's, though the ordered read may have dropped stale
+    buffers.
+- **`finalize_inner`** puts the part back and returns the credit (`lemma_rel_v_credit`). The credit clause holds
+  because the reads already raised `consumed_total` by the bytes they read.
+
+No departure; no prediction covered the reads beyond D14.
+
+This completes Q3-6, and with it every entry point of the stream core except 0-RTT (out of scope, §5):
+- reception;
+- the application calls, including the reads;
+- emission;
+- acknowledgement and retransmission.
+
+What remains is Q3-7, IOMatch.
+
+Quinn modules + Quic spec: 398 verified, 0 errors, no trigger notes.

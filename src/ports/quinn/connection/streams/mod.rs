@@ -236,6 +236,10 @@ impl RecvStream<'_> {
         self.id
     }
 
+    pub closed spec fn spec_state(&self) -> StreamsState {
+        *self.state
+    }
+
     /// [port, Q3] The spec's `Stop`, then `Free` when the code disposed of the state at once.
     pub closed spec fn logged_stop(&self, o: &Self) -> bool {
         let x = couple::sid(o.id);
@@ -261,9 +265,17 @@ impl RecvStream<'_> {
     /// control window is filled. On any given stream, you can switch from ordered to unordered
     /// reads, but ordered reads on streams that have seen previous unordered reads will return
     /// `ReadError::IllegalOrderedRead`.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn read(&mut self, ordered: bool) -> (r: Result<Chunks<'_>, ReadableError>)
         requires old(self).ok(),
-        ensures r matches Ok(c) ==> c.inv() && c.live(),
+        ensures
+            r matches Ok(c) ==> c.inv() && c.live(),
+            // [Q3] no step: the read holds the stream's part, coupled (`Chunks::coupled_live`)
+            old(self).coupled_live() ==> match r {
+                Ok(c) => c.coupled_live() && c.ghost_eq_to(old(self).spec_state())
+                    && c.spec_id() == old(self).spec_id(),
+                Err(_) => final(self).coupled_live() && final(self).gsame(old(self)),
+            },
     {
         Chunks::new(self.id, ordered, self.state, self.pending)
     }
