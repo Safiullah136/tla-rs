@@ -44,6 +44,16 @@ Prediction:
   stream in "Reset Recvd" the spec's `Stop` consumes nothing more, while the code credits `end - bytes_read`;
 - with `assume(!(state is ResetRecvd))` at the stream's lookup, `RecvStream::stop` verifies.
 
+**Result (2026-11-06): as predicted** (`evidence/q5-verus-q1.txt`).
+- Without the assumption there is exactly one error, in `RecvStream::stop`: the precondition of
+  `lemma_rel_rx_update` that bounds the internal limit, `local_max_data <= receive_window + consumed_total + shrink
+  debt`, which is P3's bound in the coupling.
+- `Recv::stop` itself verifies.
+- With the assumption, everything verifies (191 verified, 0 errors).
+
+So the verifier finds Q1's class at the coupling, on the 0.11.19 code: credit returned twice breaks the refinement of
+`Stop`.
+
 ## Q2: one MAX_STREAM_DATA frame opens 2^40 + 1 streams (GHSA-53rm, 0.11.18)
 
 **Input.** A MAX_STREAM_DATA frame naming client-initiated bidirectional stream 2^40 while our advertised limit
@@ -64,6 +74,12 @@ STOP_SENDING does not enforce the limit (`state.rs`, `insert_remote`). RFC 9000 
 STREAM_LIMIT_ERROR; quinn ignores it. Nothing is opened, so it is a conformance departure without a resource
 effect. P1 as stated cannot be proved on the pin; the port either states it with this exception (a known-bug row)
 or carries the fix.
+
+**Treatment (Q3, 2026-11-05).** The coupling of `received_stop_sending` assumes the premise `peer_id_ok`: a peer
+stream a frame names lies below the MAX_STREAMS we advertised (`coupling.md` §8.2). One premise covers two departures.
+Between the advertised and the internal limit the code opens the stream (D10, finding Q7). At or above the internal
+limit it ignores the frame (#2650). This is the known-bug row; it is not fixed in the port. Upstream has open PRs for
+it (#2652, #2918).
 
 ## Q4: a STREAM frame whose FIN lies below data already received (pin and 0.11.19)
 

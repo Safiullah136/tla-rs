@@ -224,7 +224,12 @@ Next is Q5: witnesses and fixes for findings Q7, Q8 and Q9.
 - Q8 and Q9 are fixed in the port (F-Q8, F-Q9) and verified without their masks. The same fixes as a patch on the pin
   make W8 and W9 pass, and quinn-proto's tests pass with them.
 - Q7 stays a premise (decision of 2026-11-05).
-- Q1's class, Q4 and Q3 (#2650) were handled in phase 1 and Q2 (`findings.md`). **Q5 is complete.**
+- Q1's class is shown as a refinement failure. On a diagnostic copy with 0.11.19's `Recv::stop`, exactly one error
+  appears: `RecvStream::stop`'s coupling, at P3's bound. It goes away when reset streams are excluded
+  (`evidence/q5-verus-q1.txt`).
+- Q4 and Q5 were fixed in Q2 (F-Q4, F-Q5). Q3 (#2650) is the known-bug row under the premise `peer_id_ok`, with Q7.
+- **Q5 is complete.**
+- Gate green at 386323f7 (Q4): 9,171 verified, 0 errors.
 
 Next is Q6: the fork, quinn's tests and performance.
 
