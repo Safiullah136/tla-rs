@@ -275,3 +275,24 @@ code's ghost logs.
   - P1–P6 hold at every step;
   - the behavior ends at the endpoints the two hold now (`spec_g`), which satisfy `inv`.
   The proof uses new closed accessors `spec_g0`/`spec_gc`. compose + state: 92 verified, 0 errors, no trigger notes.
+
+**Q7 status (2026-11-06).**
+- **main merged into the branch** (`635e7761`, no conflicts): the step-contract checker, A19, TiKV perf and O11-1.
+- **The step contract.** quinn is in `scripts/locality/step_contracts.py` (`theory/contract-framework.md` §8.2). It has
+  29 steps. The send half is stated at the two frame writers, the receive half at the six reception handlers, and the
+  application calls state their own data and results. The open gaps are 0-RTT's two steps, which are outside the
+  coupling. `--check` finds no new gap.
+- **The run theorem.** `compose.rs` and `theorem_port_run` (Q4c).
+- **The paper row.** On branch `paper-numbers` (`088ecc43`, `docs/ghost-log/paper/numbers/quinn.md`):
+
+  | Spec | Safety | Instance | Impl-side proof | Impl | Trusted | Unverified | Audit |
+  |---:|---:|---:|---:|---:|---:|---:|---:|
+  | 627 | 1,598 | 539 | 6,284 | 2,377 | 737 | 771 | 353 |
+
+  - Retention 90.3% (`scripts/port_diff_quinn.py`).
+  - Bugs 6, of which 5 new; the contract column 1 (Q6, new).
+  - The classification of the gate conditions is proposed there, for the author to confirm.
+- **Gates.**
+  - `7f2f353a` (main merged, compose): green, 9,202 verified, 0 errors, no new step-contract gap.
+  - `6ad39daa` (with `theorem_port_run`): green, 9,205 verified, 0 errors, no new step-contract gap, all six jobs.
+- **Left:** the author's confirmation of the classification, and the merge into main (the user's decision).
