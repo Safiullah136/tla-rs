@@ -1165,7 +1165,7 @@ impl StreamsState {
         self.gon = Ghost(start); // [port, Q3, ghost]
         proof {
             reveal(couple::coupled_ghost);
-            reveal(couple::rel);
+            reveal(couple::rel_v);
             ql::lemma_empty_log(c, g0);
             assert(ql::fresh_endpoint(g0));
             if start {

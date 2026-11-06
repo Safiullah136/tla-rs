@@ -214,7 +214,9 @@ pub(super) open spec fn free_ok(s: StreamsState) -> bool {
 
 /// `rel` (coupling.md §2): the code's fields read as the ghost endpoint `g`. Opaque: the lemmas below reveal it.
 #[verifier::opaque]
-pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> bool {
+pub(super) open spec fn rel_v(s: StreamsState, recv: Map<StreamId, Option<StreamRecv>>, local: nat, g: qe::Endpoint,
+    c: qe::Config) -> bool
+{
     let me = s.side;
     let peer = peer_of(s.side);
     &&& config_ok(s, c)
@@ -229,7 +231,7 @@ pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> 
     &&& s.data_sent == out_total(g)
     // the internal limit is at most the window beyond what was consumed, plus the shrink debt (saturating arithmetic
     // only lowers it)
-    &&& s.local_max_data <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt
+    &&& local <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt
     // the debt is what shrinking took off a window configured before: the two stay within the largest one (D8; QW, the
     // finding Q9, breaks this by expanding with a debt outstanding)
     &&& s.receive_window + s.receive_window_shrink_debt <= g.window_hi
@@ -237,11 +239,11 @@ pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> 
     &&& g.rx_lb.len() == s.next[0] && g.tx_lb.len() == s.next[0] && g.tx_lu.len() == s.next[1]
     &&& g.rx_rb.len() == s.next_remote[0] && g.tx_rb.len() == s.next_remote[0] && g.rx_ru.len() == s.next_remote[1]
     // each part
-    &&& forall|i: int| 0 <= i < g.rx_lb.len() ==> rx_view_ok(s.recv@.get(StreamId::spec_new(me, Dir::Bi, i as u64)),
+    &&& forall|i: int| 0 <= i < g.rx_lb.len() ==> rx_view_ok(recv.get(StreamId::spec_new(me, Dir::Bi, i as u64)),
             #[trigger] g.rx_lb[i], s.stream_receive_window)
-    &&& forall|i: int| 0 <= i < g.rx_rb.len() ==> rx_view_ok(s.recv@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)),
+    &&& forall|i: int| 0 <= i < g.rx_rb.len() ==> rx_view_ok(recv.get(StreamId::spec_new(peer, Dir::Bi, i as u64)),
             #[trigger] g.rx_rb[i], s.stream_receive_window)
-    &&& forall|i: int| 0 <= i < g.rx_ru.len() ==> rx_view_ok(s.recv@.get(StreamId::spec_new(peer, Dir::Uni, i as u64)),
+    &&& forall|i: int| 0 <= i < g.rx_ru.len() ==> rx_view_ok(recv.get(StreamId::spec_new(peer, Dir::Uni, i as u64)),
             #[trigger] g.rx_ru[i], s.stream_receive_window)
     &&& forall|i: int| 0 <= i < g.tx_lb.len() ==> tx_view_ok(s.send@.get(StreamId::spec_new(me, Dir::Bi, i as u64)),
             #[trigger] g.tx_lb[i], vi(s.initial_max_stream_data_bidi_remote))
@@ -249,6 +251,12 @@ pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> 
             #[trigger] g.tx_lu[i], vi(s.initial_max_stream_data_uni))
     &&& forall|i: int| 0 <= i < g.tx_rb.len() ==> tx_view_ok(s.send@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)),
             #[trigger] g.tx_rb[i], vi(s.initial_max_stream_data_bidi_local))
+}
+
+/// The coupling relation of the state's own receive map and credit (`rel_v` also serves a read in progress, whose
+/// receive part is out of the map and whose credit is not yet returned).
+pub(super) open spec fn rel(s: StreamsState, g: qe::Endpoint, c: qe::Config) -> bool {
+    rel_v(s, s.recv@, s.local_max_data as nat, g, c)
 }
 
 /// The state `new` leaves and `set_params` starts the coupling from (coupling.md §5: no 0-RTT): no stream, nothing
@@ -284,7 +292,7 @@ pub(super) proof fn lemma_rel_open_remote(w: StreamsState, s0: StreamsState, s1:
         id.spec_initiator() == s0.side || id.spec_index() < s0.max_remote[id.spec_dir() as int],
     ensures rel(s1, qe::open_remote(c, g, sid(id)), c),
 {
-    reveal(rel);
+    reveal(rel_v);
     reveal(StreamsState::remote_opened_by);
     broadcast use super::state::lemma_wf_def;
     assert(w.wf_open());
@@ -409,7 +417,7 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
         s1.data_sent == s0.data_sent + t.out.len() - qe::tx_of(g, sid(id)).out.len(),
     ensures rel(s1, qe::with_tx(g, sid(id), t), c),
 {
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     lemma_stream_id_of_fields(id);
     assert forall|y: StreamId| y != id implies #[trigger] s1.send@.get(y) == s0.send@.get(y) by {
@@ -480,7 +488,7 @@ pub(super) proof fn lemma_rel_code(s0: StreamsState, s1: StreamsState, g: qe::En
     requires s1 == (StreamsState { g: s1.g, g0: s1.g0, glog: s1.glog, gc: s1.gc, gon: s1.gon, ..s0 }),
     ensures rel(s1, g, c) == rel(s0, g, c),
 {
-    reveal(rel);
+    reveal(rel_v);
 }
 
 /// `rel` reads the maps through their views.
@@ -489,7 +497,7 @@ pub(super) proof fn lemma_rel_views(s0: StreamsState, s1: StreamsState, g: qe::E
         conn_same(s0, s1), s1.data_sent == s0.data_sent, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
     ensures rel(s1, g, c) == rel(s0, g, c),
 {
-    reveal(rel);
+    reveal(rel_v);
 }
 
 /// One send slot's view, out of `rel`.
@@ -498,7 +506,7 @@ pub(super) proof fn lemma_rel_tx_slot(s: StreamsState, g: qe::Endpoint, c: qe::C
         qe::can_send(g.me, sid(id)), qe::opened(g, sid(id)),
     ensures tx_view_ok(s.send@.get(id), qe::tx_of(g, sid(id)), init_credit(s, id)),
 {
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     lemma_stream_id_of_fields(id);
     lemma_side_v(s.side, id.spec_initiator());
@@ -598,7 +606,7 @@ pub(super) proof fn lemma_recv_post_msd(s: StreamsState, g: qe::Endpoint, c: qe:
         }
     }),
 {
-    reveal(rel);
+    reveal(rel_v);
     reveal(recv_post);
     lemma_side_v(s.side, id.spec_initiator());
     let d = id.spec_dir();
@@ -617,7 +625,7 @@ pub(super) proof fn lemma_max_data(s0: StreamsState, s1: StreamsState, g: qe::En
         &&& rel(s1, g1, c)
     }),
 {
-    reveal(rel);
+    reveal(rel_v);
     reveal(recv_post);
 }
 
@@ -645,7 +653,7 @@ pub(super) proof fn lemma_max_streams(s0: StreamsState, s1: StreamsState, g: qe:
         &&& count <= 0x1000_0000_0000_0000 ==> g1.closed is None && rel(s1, g1, c)
     }),
 {
-    reveal(rel);
+    reveal(rel_v);
     reveal(recv_post);
     if dir == Dir::Bi {} else {}
 }
@@ -668,7 +676,7 @@ pub(super) proof fn lemma_recv_post_stop(s: StreamsState, g: qe::Endpoint, c: qe
         }
     }),
 {
-    reveal(rel);
+    reveal(rel_v);
     reveal(recv_post);
     lemma_side_v(s.side, id.spec_initiator());
     if id.spec_dir() == Dir::Bi {} else {}
@@ -701,7 +709,7 @@ pub(super) proof fn lemma_rel_rx_slot(s: StreamsState, g: qe::Endpoint, c: qe::C
         qe::can_recv(g.me, sid(id)), qe::opened(g, sid(id)),
     ensures rx_view_ok(s.recv@.get(id), qe::rx_of(g, sid(id)), s.stream_receive_window),
 {
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     lemma_stream_id_of_fields(id);
     lemma_side_v(s.side, id.spec_initiator());
@@ -757,12 +765,44 @@ pub(super) proof fn lemma_rel_rx_update(s0: StreamsState, s1: StreamsState, id: 
         free_ok(s1),
     ensures rel(s1, qe::with_rx(g, sid(id), r), c),
 {
-    reveal(rel);
     broadcast use super::state::lemma_wf_def;
+    assert(idx_ok(s0));
+    lemma_rel_v_rx_update(s0, s0.recv@, s0.local_max_data as nat, s1, s1.recv@, s1.local_max_data as nat, id, g, c, r);
+}
+
+/// The stream counts are within 2^60 (`wf` and `wf_freeing` give it), so every index of a part is an index.
+pub(super) open spec fn idx_ok(s: StreamsState) -> bool {
+    &&& s.next[0] <= super::state::stream_count_bound() && s.next[1] <= super::state::stream_count_bound()
+    &&& s.next_remote[0] <= super::state::stream_count_bound() && s.next_remote[1] <= super::state::stream_count_bound()
+}
+
+/// `lemma_rel_rx_update` for any receive view and credit (a read in progress holds its part out of the map and its
+/// credit back).
+pub(super) proof fn lemma_rel_v_rx_update(s0: StreamsState, rv0: Map<StreamId, Option<StreamRecv>>, l0: nat,
+    s1: StreamsState, rv1: Map<StreamId, Option<StreamRecv>>, l1: nat, id: StreamId, g: qe::Endpoint, c: qe::Config,
+    r: qe::Rx)
+    requires
+        rel_v(s0, rv0, l0, g, c), idx_ok(s0), conn_same_rx(s0, s1), s1.send@ == s0.send@,
+        id.spec_value() < varint_bound(),
+        rv1.contains_key(id) ==> rv1 == rv0.insert(id, rv1[id]),
+        !rv1.contains_key(id) ==> rv1 == rv0.remove(id),
+        qe::can_recv(g.me, sid(id)), qe::opened(g, sid(id)),
+        rx_view_ok(rv1.get(id), r, s0.stream_receive_window),
+        s1.data_recvd == qe::recv_total(qe::with_rx(g, sid(id), r)),
+        l1 <= s1.receive_window + qe::consumed_total(qe::with_rx(g, sid(id), r)) + s1.receive_window_shrink_debt,
+        s1.receive_window_shrink_debt <= s0.receive_window_shrink_debt,
+        free_ok(s1),
+    ensures rel_v(s1, rv1, l1, qe::with_rx(g, sid(id), r), c),
+{
+    reveal(rel_v);
     lemma_stream_id_of_fields(id);
-    assert forall|y: StreamId| y != id implies #[trigger] s1.recv@.get(y) == s0.recv@.get(y) by {
-        if s1.recv@.contains_key(id) { assert(s1.recv@ == s0.recv@.insert(id, s1.recv@[id])); }
-        else { assert(s1.recv@ == s0.recv@.remove(id)); }
+    let me0 = s0.side;
+    let w0 = s0.stream_receive_window;
+    // the parts' indices lie below the counts, within 2^60
+    assert(qe::rx_seq(qe::with_rx(g, sid(id), r), qe::Kind::LocalBi).len() == s0.next[0]);
+    assert forall|y: StreamId| y != id implies #[trigger] rv1.get(y) == rv0.get(y) by {
+        if rv1.contains_key(id) { assert(rv1 == rv0.insert(id, rv1[id])); }
+        else { assert(rv1 == rv0.remove(id)); }
     }
     let x = sid(id);
     let g1 = qe::with_rx(g, x, r);
@@ -774,17 +814,54 @@ pub(super) proof fn lemma_rel_rx_update(s0: StreamsState, s1: StreamsState, id: 
         assert(id.spec_initiator() == peer) by { if me == Side::Client {} else {} }
     }
     assert forall|i: int| 0 <= i < g1.rx_lb.len() implies rx_view_ok(
-        s1.recv@.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.rx_lb[i], w) by {
+        rv1.get(StreamId::spec_new(me, Dir::Bi, i as u64)), #[trigger] g1.rx_lb[i], w) by {
         lemma_spec_new_fields(me, Dir::Bi, i as u64);
     }
     assert forall|i: int| 0 <= i < g1.rx_rb.len() implies rx_view_ok(
-        s1.recv@.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.rx_rb[i], w) by {
+        rv1.get(StreamId::spec_new(peer, Dir::Bi, i as u64)), #[trigger] g1.rx_rb[i], w) by {
         lemma_spec_new_fields(peer, Dir::Bi, i as u64);
     }
     assert forall|i: int| 0 <= i < g1.rx_ru.len() implies rx_view_ok(
-        s1.recv@.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g1.rx_ru[i], w) by {
+        rv1.get(StreamId::spec_new(peer, Dir::Uni, i as u64)), #[trigger] g1.rx_ru[i], w) by {
         lemma_spec_new_fields(peer, Dir::Uni, i as u64);
     }
+}
+
+/// One receive slot's view, out of `rel_v`.
+pub(super) proof fn lemma_rel_v_rx_slot(s: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l: nat, g: qe::Endpoint,
+    c: qe::Config, id: StreamId)
+    requires rel_v(s, rv, l, g, c), id.spec_value() < varint_bound(), qe::can_recv(g.me, sid(id)), qe::opened(g, sid(id)),
+    ensures
+        rx_view_ok(rv.get(id), qe::rx_of(g, sid(id)), s.stream_receive_window),
+        s.data_recvd == qe::recv_total(g),
+        l <= s.receive_window + qe::consumed_total(g) + s.receive_window_shrink_debt,
+        free_ok(s),
+{
+    reveal(rel_v);
+    lemma_stream_id_of_fields(id);
+    lemma_side_v(s.side, id.spec_initiator());
+    let x = sid(id);
+    if id.spec_initiator() == s.side {
+        assert(g.rx_lb[x.index as int] == qe::rx_of(g, x));
+    } else {
+        assert(id.spec_initiator() == peer_of(s.side)) by { if s.side == Side::Client {} else {} }
+        if id.spec_dir() == Dir::Bi { assert(g.rx_rb[x.index as int] == qe::rx_of(g, x)); }
+        else { assert(g.rx_ru[x.index as int] == qe::rx_of(g, x)); }
+    }
+}
+
+/// Only the credit (and the shrink debt) moved.
+pub(super) proof fn lemma_rel_v_credit(s0: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l0: nat,
+    s1: StreamsState, l1: nat, g: qe::Endpoint, c: qe::Config)
+    requires
+        rel_v(s0, rv, l0, g, c),
+        s1 == (StreamsState { local_max_data: s1.local_max_data,
+            receive_window_shrink_debt: s1.receive_window_shrink_debt, ..s0 }),
+        l1 <= s1.receive_window + qe::consumed_total(g) + s1.receive_window_shrink_debt,
+        s1.receive_window_shrink_debt <= s0.receive_window_shrink_debt,
+    ensures rel_v(s1, rv, l1, g, c),
+{
+    reveal(rel_v);
 }
 
 /// Appending an application step that the spec allows keeps the coupling's ghost part.
@@ -810,7 +887,7 @@ pub(super) proof fn lemma_rel_counters(s: StreamsState, g: qe::Endpoint, c: qe::
         g.rx_rb.len() == s.next_remote[0], g.tx_rb.len() == s.next_remote[0], g.rx_ru.len() == s.next_remote[1],
         g.remote_limit == (qt::DirPair { bi: s.sent_max_remote[0] as nat, uni: s.sent_max_remote[1] as nat }),
 {
-    reveal(rel);
+    reveal(rel_v);
 }
 
 /// What the spec does with a RESET_STREAM, in the code's terms for the stream id (the final-size and credit checks
@@ -840,7 +917,7 @@ pub(super) proof fn lemma_recv_post_reset(s: StreamsState, g: qe::Endpoint, c: q
         }
     }),
 {
-    reveal(rel);
+    reveal(rel_v);
     reveal(recv_post);
     lemma_side_v(s.side, id.spec_initiator());
     if id.spec_dir() == Dir::Bi {} else {}
@@ -902,7 +979,7 @@ pub(super) proof fn lemma_recv_post_stream(s: StreamsState, g: qe::Endpoint, c: 
         }
     }),
 {
-    reveal(rel);
+    reveal(rel_v);
     reveal(recv_post);
     lemma_side_v(s.side, id.spec_initiator());
     if id.spec_dir() == Dir::Bi {} else {}
@@ -943,7 +1020,7 @@ pub(super) proof fn lemma_rel_open_local(s0: StreamsState, s1: StreamsState, id:
         qe::endpoint_step(c, g, open_post(c, g, dir_v(id.spec_dir())), None, None,
             qe::Step::Open { dir: dir_v(id.spec_dir()) }),
 {
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     let d = id.spec_dir();
     let me = s0.side;
@@ -1026,7 +1103,7 @@ pub(super) proof fn lemma_counters_of(s: StreamsState, g: qe::Endpoint, c: qe::C
         g.me == side_v(s.side), g.tx_lb.len() == s.next[0], g.tx_lu.len() == s.next[1],
         g.local_limit == (qt::DirPair { bi: s.max[0] as nat, uni: s.max[1] as nat }),
 {
-    reveal(rel);
+    reveal(rel_v);
 }
 
 /// Writing a part back unchanged changes nothing.
@@ -1051,7 +1128,7 @@ pub(super) proof fn lemma_rel_tx_held(s: StreamsState, g: qe::Endpoint, c: qe::C
         (sid(id).index as int) < qe::tx_seq(g, qe::kind(g.me, sid(id))).len(),
         tx_view_ok(s.send@.get(id), qe::tx_of(g, sid(id)), init_credit(s, id)),
 {
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     assert(s.id_ok(id));
     lemma_stream_id_of_fields(id);
@@ -1129,7 +1206,7 @@ pub(super) proof fn lemma_rel_rx_held(s: StreamsState, g: qe::Endpoint, c: qe::C
         (sid(id).index as int) < qe::rx_seq(g, qe::kind(g.me, sid(id))).len(),
         rx_view_ok(s.recv@.get(id), qe::rx_of(g, sid(id)), s.stream_receive_window),
 {
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     assert(s.id_ok(id));
     lemma_stream_id_of_fields(id);
@@ -1193,7 +1270,7 @@ pub(super) proof fn lemma_rel_window(s0: StreamsState, s1: StreamsState, g: qe::
         s1.receive_window + s1.receive_window_shrink_debt <= qe::max_nat(g.window_hi, s1.receive_window as nat),
     ensures rel(s1, window_post(g, s1.receive_window as nat), c),
 {
-    reveal(rel);
+    reveal(rel_v);
 }
 
 /// The spec's receive part after `Stop`: stopped, everything received so far consumed.
@@ -1255,7 +1332,7 @@ pub(super) proof fn lemma_sent_le_out(s: StreamsState, g: qe::Endpoint, c: qe::C
     requires rel(s, g, c), s.wf(),
     ensures sent_le_out(g),
 {
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     let me = s.side;
     let peer = peer_of(s.side);
@@ -1303,7 +1380,7 @@ pub(super) proof fn lemma_reset_step(s: StreamsState, g: qe::Endpoint, c: qe::Co
     lemma_send_part_le(b, t);
     lemma_sent_le_out(s, g, c);
     lemma_rel_counters(s, g, c);
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     assert(s.data_sent <= s.max_data);
     let i = x.index as int;
@@ -1389,7 +1466,7 @@ pub(super) proof fn lemma_rel_max_data_sent(s0: StreamsState, s1: StreamsState, 
         vi(s1.sent_max_data) as nat == qe::max_nat(vi(s0.sent_max_data) as nat, m),
     ensures rel(s1, qe::Endpoint { max_data: qe::max_nat(g.max_data, m), ..g }, c),
 {
-    reveal(rel);
+    reveal(rel_v);
 }
 
 /// MAX_STREAMS written for `d`: the advertised limit becomes the internal one (never below it).
@@ -1403,7 +1480,7 @@ pub(super) proof fn lemma_rel_max_streams_sent(s0: StreamsState, s1: StreamsStat
     ensures rel(s1, qe::Endpoint { remote_limit: g.remote_limit.set(dir_v(d),
         qe::max_nat(g.remote_limit.get(dir_v(d)), s0.max_remote[d as int] as nat)), ..g }, c),
 {
-    reveal(rel);
+    reveal(rel_v);
     let g1 = qe::Endpoint { remote_limit: g.remote_limit.set(dir_v(d),
         qe::max_nat(g.remote_limit.get(dir_v(d)), s0.max_remote[d as int] as nat)), ..g };
     assert(g1.remote_limit == (qt::DirPair { bi: s1.sent_max_remote[0] as nat, uni: s1.sent_max_remote[1] as nat }))
@@ -1444,7 +1521,7 @@ pub(super) proof fn lemma_emit_stream(s: StreamsState, g: qe::Endpoint, c: qe::C
     lemma_send_part_le(b, t);
     lemma_sent_le_out(s, g, c);
     lemma_rel_counters(s, g, c);
-    reveal(rel);
+    reveal(rel_v);
     broadcast use super::state::lemma_wf_def;
     assert(s.data_sent <= s.max_data);
     assert(qt::frame_end(start as nat, t.out.subrange(start as int, end as int)) == end as nat);
