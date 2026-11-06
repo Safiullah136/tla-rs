@@ -1,0 +1,102 @@
+# quinn upstream issue drafts: tests and patches on upstream main 765abecf (2026-11-06), rustc 1.98.1
+# scripts/bench/quinn/upstream_issue/run_all.sh 765abecf; lines kept: run headers, observed:, panics, test results
+
+### main
+== 765abecf (765abecf) fin_below  [debug]
+observed: FIN at 16 after 32 bytes: Ok(())
+observed: read 32 bytes, then Some(Err(Blocked)) (Ok(None) would mean finished)
+thread 'connection::streams::state::tests::reset_after_fin_below_received_data' panicked at quinn-proto/src/connection/streams/state.rs:354:33:
+attempt to subtract with overflow
+thread 'connection::streams::state::tests::fin_below_received_data' panicked at quinn-proto/src/connection/streams/state.rs:2534:9:
+observed: RESET_STREAM(final 16): panicked
+thread 'connection::streams::state::tests::reset_after_fin_below_received_data' panicked at quinn-proto/src/connection/streams/state.rs:2555:13:
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 352 filtered out; finished in 0.06s
+== 765abecf (765abecf) fin_below  [--release]
+observed: FIN at 16 after 32 bytes: Ok(())
+observed: FIN at 16 after 32 bytes: Ok(())
+observed: final size known: true, largest offset 32
+observed: read 32 bytes, then Some(Err(Blocked)) (Ok(None) would mean finished)
+observed: RESET_STREAM(final 16): Ok(()); data_recvd = 18446744073709551615, local_max_data = 1048592
+thread 'connection::streams::state::tests::fin_below_received_data' panicked at quinn-proto/src/connection/streams/state.rs:2534:9:
+observed: then 1 MiB on each of two new streams (connection window 1 MiB): [Ok(()), Ok(())]; data_recvd = 18446744073709551615
+thread 'connection::streams::state::tests::reset_after_fin_below_received_data' panicked at quinn-proto/src/connection/streams/state.rs:2574:9:
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 351 filtered out; finished in 0.02s
+== 765abecf (765abecf) received_data_counter  [debug]
+observed: RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+observed: RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+observed: RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+observed: RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+thread 'connection::streams::state::tests::received_data_counter_overflow' panicked at quinn-proto/src/connection/streams/recv.rs:224:50:
+attempt to add with overflow
+observed: RESET_STREAM 4 (final 2^62-1): panicked
+thread 'connection::streams::state::tests::received_data_counter_overflow' panicked at quinn-proto/src/connection/streams/state.rs:2605:9:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 353 filtered out; finished in 0.04s
+== 765abecf (765abecf) received_data_counter  [--release]
+observed: RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+observed: RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+observed: RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+observed: RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+observed: RESET_STREAM 4 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, local_max_data = 18446744073709551615
+observed: RESET_STREAM 5 (final 2^62-1): Ok(()); data_recvd = 18446744073709551615, local_max_data = 18446744073709551615
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 352 filtered out; finished in 0.01s
+== 765abecf (765abecf) retransmitted_reset_stream
+observed: peer used 1049576 of the MAX_DATA advertised (1049576)
+observed: retransmitted RESET_STREAM on stream 0: Err(FLOW_CONTROL_ERROR)
+thread 'connection::streams::state::tests::retransmitted_reset_stream' panicked at quinn-proto/src/connection/streams/state.rs:2526:9:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 351 filtered out; finished in 0.04s
+== 765abecf (765abecf) shrink_then_grow
+observed: window 1048576 after 10 rounds of -524288 / +524288, nothing read: MAX_DATA advertised 6291456
+observed: peer sent 6291456 bytes on 6 streams, all accepted and unread
+thread 'connection::streams::state::tests::shrink_then_grow_receive_window' panicked at quinn-proto/src/connection/streams/state.rs:2536:9:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 351 filtered out; finished in 0.04s
+
+### q4-q5
+== 765abecf (765abecf) + q4-q5.patch fin_below  [debug]
+observed: FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+observed: FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+observed: RESET_STREAM(final 16): Err(FINAL_SIZE_ERROR); data_recvd = 32, local_max_data = 1048576
+observed: then 1 MiB on each of two new streams (connection window 1 MiB): [Err(FLOW_CONTROL_ERROR), Err(FLOW_CONTROL_ERROR)]; data_recvd = 32
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 352 filtered out; finished in 0.03s
+== 765abecf (765abecf) + q4-q5.patch fin_below  [--release]
+observed: FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+observed: FIN at 16 after 32 bytes: Err(FINAL_SIZE_ERROR)
+observed: RESET_STREAM(final 16): Err(FINAL_SIZE_ERROR); data_recvd = 32, local_max_data = 1048576
+observed: then 1 MiB on each of two new streams (connection window 1 MiB): [Err(FLOW_CONTROL_ERROR), Err(FLOW_CONTROL_ERROR)]; data_recvd = 32
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 351 filtered out; finished in 0.01s
+== 765abecf (765abecf) + q4-q5.patch received_data_counter  [debug]
+observed: RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+observed: RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+observed: RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+observed: RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+observed: RESET_STREAM 4 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+observed: RESET_STREAM 5 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 353 filtered out; finished in 0.03s
+== 765abecf (765abecf) + q4-q5.patch received_data_counter  [--release]
+observed: RESET_STREAM 0 (final 2^62-1): Ok(()); data_recvd = 4611686018427387903, local_max_data = 9223372036854775806
+observed: RESET_STREAM 1 (final 2^62-1): Ok(()); data_recvd = 9223372036854775806, local_max_data = 13835058055282163709
+observed: RESET_STREAM 2 (final 2^62-1): Ok(()); data_recvd = 13835058055282163709, local_max_data = 18446744073709551612
+observed: RESET_STREAM 3 (final 2^62-1): Ok(()); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+observed: RESET_STREAM 4 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+observed: RESET_STREAM 5 (final 2^62-1): Err(FLOW_CONTROL_ERROR); data_recvd = 18446744073709551612, local_max_data = 18446744073709551615
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 352 filtered out; finished in 0.01s
+== 765abecf (765abecf) + q4-q5.patch all quinn-proto tests
+test result: ok. 351 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+### q8
+== 765abecf (765abecf) + q8.patch retransmitted_reset_stream
+observed: peer used 1049576 of the MAX_DATA advertised (1049576)
+observed: retransmitted RESET_STREAM on stream 0: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 351 filtered out; finished in 0.05s
+== 765abecf (765abecf) + q8.patch all quinn-proto tests
+test result: ok. 351 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+### q9
+== 765abecf (765abecf) + q9.patch shrink_then_grow
+observed: window 1048576 after 10 rounds of -524288 / +524288, nothing read: MAX_DATA advertised 1048576
+observed: peer sent 1048576 bytes on 1 streams, all accepted and unread
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 351 filtered out; finished in 0.06s
+== 765abecf (765abecf) + q9.patch all quinn-proto tests
+test result: ok. 351 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

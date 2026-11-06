@@ -1,0 +1,25 @@
+diff --git a/quinn-proto/src/connection/streams/state.rs b/quinn-proto/src/connection/streams/state.rs
+index 4795a9cb..9f520297 100644
+--- a/quinn-proto/src/connection/streams/state.rs
++++ b/quinn-proto/src/connection/streams/state.rs
+@@ -920,9 +920,17 @@ impl StreamsState {
+         let receive_window = receive_window.into();
+         let mut expanded = false;
+         if receive_window > self.receive_window {
+-            self.local_max_data = self
+-                .local_max_data
+-                .saturating_add(receive_window - self.receive_window);
++            // Growth pays an outstanding shrink debt first, as read credits do; otherwise shrinking and then growing
++            // the window raises the flow control limit without any data being read
++            let grow = receive_window - self.receive_window;
++            if grow > self.receive_window_shrink_debt {
++                self.local_max_data = self
++                    .local_max_data
++                    .saturating_add(grow - self.receive_window_shrink_debt);
++                self.receive_window_shrink_debt = 0;
++            } else {
++                self.receive_window_shrink_debt -= grow;
++            }
+             expanded = true;
+         } else {
+             let diff = self.receive_window - receive_window;

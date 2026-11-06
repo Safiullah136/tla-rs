@@ -17,6 +17,12 @@ output of each run is in `evidence/phase1-witnesses.txt` (W1–W3), `evidence/q2
 | Q8 | P2/P3 (credit counted once); availability | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches; open PR #2954 keeps the order); fixed in the port (F-Q8) and verified | new (found by verification in Q3, witnessed W8, not reported) |
 | Q9 | P3 (credit within the largest window configured) | the pin and release 0.11.19 | open upstream (no report found, 2026-11-06 searches); fixed in the port (F-Q9) and verified | new (found by verification in Q3, witnessed W9, not reported) |
 
+**Upstream drafts (2026-11-06, not posted).** Three findings are drafted as issues for quinn-rs/quinn in
+`reports/upstream-drafts/quinn/`: Q4 with Q5 as a note (01), Q8 (02) and Q9 (03). They were re-checked on upstream
+`main` 765abecf, whose stream code is unchanged since the pin. Each test fails there and passes with its patch, and
+each patch passes quinn-proto's 351 unit tests and 3 doc tests (`evidence/q7-upstream-drafts.txt`). Q6 and Q7 are
+not drafted.
+
 ## Q1: a reset stream's unread data is credited twice on `stop()` (0.11.19)
 
 **The input is legal.** The peer sends 32 bytes on a unidirectional stream and resets it with final size 48
