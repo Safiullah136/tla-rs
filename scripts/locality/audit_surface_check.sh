@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The audit-surface budget (raftrs/roadmap.md §3 A16): dump the crate's VIR without verifying, and check that
 # no category of any case's audit surface grew beyond its checked-in index. Growth is allowed only together
-# with a regenerated index (audit_surface.py) and a commit message naming it.
+# with a regenerated index (audit_surface.py) and a commit message naming it. [A19] And every step of every case
+# carries the step contract, up to the gaps step_contracts.py lists (theory/contract-framework.md §8.2).
 #   scripts/locality/audit_surface_check.sh <verus> <outdir>
 set -euo pipefail
 verus=$1; out=$2
@@ -19,4 +20,7 @@ for pair in "raft-rs docs/ghost-log/raftrs/audit-surface.md" \
     echo -n "$1: "
     python3 scripts/locality/audit_surface.py "$out/funcs.json" "$1" --check "$2" || rc=1
 done
+# [A19] the step contract at every step of every case (theory/contract-framework.md §8.2): no gap beyond the listed ones
+python3 scripts/locality/step_contracts.py "$out/funcs.json" --check > "$out/step-contracts.md" || { cat "$out/step-contracts.md"; rc=1; }
+tail -1 "$out/step-contracts.md"
 exit $rc

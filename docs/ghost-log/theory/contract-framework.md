@@ -833,6 +833,49 @@ Section 4 describes the target interfaces. The three production instances consid
 
 Like the three patterns in §6, neither adaptation changes Close or LogInv. They constrain how the implementation organizes effects into segments.
 
+### 8.2 The step contract across the cases (2026-11-06)
+
+The paper states one contract for every code step: `StepInv(c, io, H)` before and after, and `H ⪯ H'`
+(`Reflex/Figure/framework-template.tex` (b)). raft-rs now carries it literally (A19, `raftrs/roadmap.md` §3):
+one macro writes it at each of `RawNode`'s 24 steps, and `wf` holds IOMatch over the node's lifetime. The other
+cases state the same contract in their own vocabulary, so the paper's claim "the contract sits at every code
+boundary" is checked by a script rather than by one macro: `scripts/locality/step_contracts.py` reads the VIR and,
+for every `&mut self` entry point whose premise names the case's invariant (a *step*), asks the postcondition for
+the invariant, the log's growth, and IOMatch's two halves (reached through the definitions it unfolds). The gate
+runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KNOWN_GAPS` fails the gate.
+
+| case | steps | invariant | growth | IOMatch send | IOMatch receive |
+|---|---|---|---|---|---|
+| raft-rs | 24 (`RawNode`) | `wf` | `log_grows` | `sent_ok` in `wf` (lifetime) | `recvd_ok` in `wf` (lifetime) |
+| Timely | 1 (`Subgraph::step`) | `wf`, `logs` | `is_prefix_of` inline | `outputs_ok` in `logs` | `received` |
+| smoltcp | 8 (TCP socket: the API calls, `process`, `dispatch`) | `coupled` | `app_recs` / `grows_by` | per call (`rel_send`) | per call (`rel_recv`) |
+| Kademlia | 17 (`Behaviour`) | `inv` | `log_grows` | per call at `poll_k3`, the only place messages leave (accepted) | `recv_ok` in `inv` |
+| TiKV, sequential host | 4 (`Host`: `arrive`, `run_next`, `effect`, `deadline`) | `host_inv` | `extends` at `effect`; the store unchanged at the other three (accepted) | `io_out` in `host_inv` | a premise on arrival (`cmd_ready`, `cmd_ticketed`; accepted) |
+| TiKV, concurrent host | `CHost`: critical sections, not function boundaries | the atomic invariant (§9, §10) | — | `io_out` in the invariant | — |
+| Mako | 2 (`step`, `step_checked`) | `inv`, `ginv` | **not stated** at the step | per call (`sends_recorded`) | per call (`recvs_from_input`) |
+| openraft | 17 (`Engine`) | `inv`, or `inv_owed` after an append (its commit step is owed, O10-13) | **not stated** | `recorded` (the reply) | **stated on the append path only** (`recvs_of`) |
+
+Mako is a crate of its own and is not in the crate's VIR; its row is read by hand from `core/src/event.rs`.
+
+**Two forms of IOMatch, both sound.** A lifetime record kept in the invariant (raft-rs, Timely's `logs`, TiKV's
+`io_out`) states the paper's `IOMatch(io, H)` directly. A per-call clause (smoltcp, Mako, Kademlia's `poll_k3`)
+states it for what one call hands out or takes in; with `H ⪯ H'` at every step the lifetime statement follows by
+induction over the calls. Growth is therefore what the per-call form cannot do without.
+
+**The open gaps.**
+1. *openraft, growth (17 steps).* No `Engine` step states that `glog` only grows; the coupling uses prefixes inside
+   its lemmas. The run theorem (§5.4, A18-5) describes a run by the logs taken at call boundaries, a description
+   that presumes each call only appends; nothing at the step says so.
+2. *openraft, receive half.* The five message handlers (`handle_vote_req`, `handle_pre_vote_req`,
+   `handle_vote_resp`, `handle_pre_vote_resp`, `handle_install_full_snapshot`) do not state which receipt they
+   record; ten spontaneous steps (`elect`, `startup`, `trigger_*`, ...) do not state that they record none.
+3. *Mako, growth (2 steps).* `step` states IOMatch per call but not that the log grows; `recvs_from_input`
+   speaks of the entries past the old length, which presumes it.
+
+The accepted entries and their reasons are in the script (`KNOWN_GAPS`). raft-rs's A19 measured what closing such
+gaps costs: the growth is one clause per function that can write the log, chained by three broadcast lemmas; a
+receive clause like raft-rs's is about as large again.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
