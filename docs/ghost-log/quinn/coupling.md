@@ -541,3 +541,40 @@ Predictions:
   `store` keeps the last copy; the code keeps the first (unordered) or both (ordered).
 - **Read and ReadAny:** their guards hold given A and B. No other departure is expected. Stop and reset clear the
   assembler, and reads on a reset or stopped stream return an error, which takes no step.
+
+### 8.11 Q3-6, part 2 (2026-11-06): the receive side's content and delivered offsets (A and B)
+
+The view of a receive part (`recv_ok`) now ties its contents. For a stream still receiving and not stopped, the
+assembler satisfies `asm_dview(r.data, r.delivered)`, and an ordered stream's read index is the spec's `read`.
+- **A, content.** `asm_holds(a, m)` holds when every byte buffered is `m`'s at its offset.
+  - The assembler cannot carry a ghost field, because it derives `Debug` and `Default`. Its functions therefore take
+    the spec's map as an erased argument (`Ghost(m)`).
+  - `defragment` keeps every byte at its offset. A trimmed buffer keeps the bytes past its prefix, and a merged run
+    is its pieces concatenated.
+  - `read` returns `m`'s bytes, and what stays buffered still holds `m`.
+  - `insert`, given D14, leaves the buffers holding `store(m, frame)`.
+- **B, delivered offsets.** `asm_dview(a, m, d)` adds the delivered offsets `d`. In ordered mode, `d` lies below the
+  read index. In unordered mode:
+  - the buffers lie pairwise apart, inside what was received and not delivered;
+  - `d` itself lies inside what was received.
+
+  The proofs:
+  - "Inside what was received and not delivered" is stated as holding `m` restricted to that set. So `defragment`'s
+    content proof also shows that merging keeps the buffers inside it, with no separate proof of coverage.
+  - `read` marks the chunk delivered. The chunk was not delivered before (in ordered mode, it starts at the read
+    index), and the other buffers lie apart from it.
+  - `insert` in unordered mode cuts the frame at the gaps of `recvd`. Each piece lies outside `recvd`, so it is
+    outside `d` and apart from every buffer: the existing ones are inside `recvd`, and earlier pieces lie below the
+    cut point. This is P6's "each byte once" at the code level.
+  - `ensure_ordering` switches modes after `defragment`, with every buffer past the read index.
+- **D14, confirmed as predicted.** `received` carries the premise `peer_bytes_ok`: the frame agrees with the bytes
+  its stream already received. A diagnostic run without it (not committed) fails at exactly one place: the content
+  clause after `ingest`, on the return for a stream still receiving.
+- **Other changes.**
+  - `Recv::fresh` now states an empty assembler.
+  - `lemma_fresh_recv` gives the content view of a new part.
+  - `received_stop_sending` carries `#[verifier::rlimit(30)]`, because `rel` grew with the content clause.
+
+Next, C: the reads (`Chunks`).
+
+Quinn modules + Quic spec: 393 verified, 0 errors, no trigger notes.

@@ -9,8 +9,9 @@ use crate::ports::quinn::connection::assembler::{Assembler, Chunk, IllegalOrdere
 use crate::ports::quinn::connection::streams::state::StreamRecv;
 use crate::ports::quinn::{TransportError, VarInt, frame};
 use crate::ports::quinn::connection::assembler::{
-    asm_empty, asm_end, asm_ordered, asm_read, asm_wf, lemma_asm_read_le_end, max_payload,
+    asm_empty, asm_end, asm_ordered, asm_read, asm_wf, lemma_asm_read_le_end, max_payload, asm_dview, bytes_agree,
 };
+use crate::protocol::Quic::endpoint as qe;
 use super::state::{lemma_counted_def, lemma_queue_ok_def, lemma_wf_def};
 use super::StreamHalf;
 use crate::ports::quinn::support_specs::{axiom_varint_bound, lemma_pow_2_62, te_code, varint_bound, vi};
@@ -76,6 +77,7 @@ impl Recv {
     pub(super) open spec fn fresh(&self, initial_max_data: u64) -> bool {
         &&& self.state == RecvState::Recv { size: None }
         &&& asm_read(&self.assembler) == 0 && asm_end(&self.assembler) == 0 && asm_ordered(&self.assembler)
+        &&& asm_empty(&self.assembler) // [port, Q3]
         &&& self.sent_max_stream_data == initial_max_data
         &&& self.end == 0
         &&& !self.stopped
@@ -113,6 +115,8 @@ impl Recv {
         payload_len: usize,
         received: u64,
         max_data: u64,
+        Ghost(m): Ghost<Map<nat, u8>>, // [port, Q3, ghost] the spec's bytes received
+        Ghost(dlv): Ghost<Set<nat>>, // [port, Q3, ghost] the spec's offsets delivered
     ) -> (r: Result<(u64, bool), TransportError>)
         requires
             old(self).wf(),
@@ -128,6 +132,11 @@ impl Recv {
             asm_ordered(&self.assembler) == asm_ordered(&old(self).assembler),
             (self.state is Recv) == (old(self).state is Recv),
             old(self).spec_final() is Some ==> self.state == old(self).state,
+            // [port, Q3] the content view: the frame stored (given D14), or nothing on a stopped stream
+            r is Ok && !old(self).stopped && asm_dview(&old(self).assembler, m, dlv)
+                && bytes_agree(frame.offset as nat, frame.data@, m)
+                ==> asm_dview(&self.assembler, qe::store(m, frame.offset as nat, frame.data@, frame.data@.len()), dlv),
+            r is Ok && old(self).stopped ==> self.assembler == old(self).assembler,
             r matches Ok((n, closed)) ==> {
                 let end = (frame.offset + frame.data@.len()) as u64;
                 &&& n == old(self).new_bytes(end)
@@ -187,8 +196,7 @@ impl Recv {
         // already stopped
         if !self.stopped {
             self.assembler
-                .insert(frame.offset, frame.data, payload_len, Ghost(vstd::pervasive::arbitrary()),
-                    Ghost(vstd::pervasive::arbitrary()))
+                .insert(frame.offset, frame.data, payload_len, Ghost(m), Ghost(dlv))
                 // [port, Q3] the closure's specification (an annotation)
                 .map_err(|_| -> (r: TransportError) ensures te_code(r) == 0x1 {
                     TransportError::INTERNAL_ERROR("too many gaps in stream buffer") })?;

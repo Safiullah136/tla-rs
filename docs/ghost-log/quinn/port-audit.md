@@ -565,6 +565,10 @@ The coupling (`coupling.md`) adds ghost fields, ghost code and contracts, each t
   (`seg_bytes`, `lemma_seg_bytes_push`, `lemma_seg_bytes_len`, `lemma_seg_bytes_drop_first`,
   `lemma_seg_bytes_front`). Two QT4 bodies gained trusted content clauses that match their code: `get` returns the
   bytes held at the requested offsets, and `new` and `discard` hold none (`discard` keeps the end as the base).
+- **Ghost arguments:** the assembler's `defragment`, `read`, `insert` and `ensure_ordering`, and `Recv::ingest`, take
+  erased `Ghost(..)` arguments: the spec's bytes received and offsets delivered. The assembler derives `Debug` and
+  `Default`, which `Ghost` does not implement, so it cannot hold them as fields. Every call site passes them; the
+  executable code is unchanged.
 - **rlimit:** per-function `#[verifier::rlimit(N)]` on the coupling's heaviest proofs: `received_max_stream_data`
-  (30), `received` (60), `received_reset` (120), `RecvStream::stop` (30), `SendStream::write_source` (30),
-  `write_stream_frames` (30). The gate otherwise runs at the default.
+  (30), `received` (60), `received_reset` (120), `received_stop_sending` (30), `RecvStream::stop` (30),
+  `SendStream::write_source` (30), `write_stream_frames` (30). The gate otherwise runs at the default.

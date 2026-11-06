@@ -246,6 +246,13 @@ pub(super) proof fn lemma_dview_holds(a: &Assembler, m: Map<nat, u8>, d: Set<nat
 {
 }
 
+/// [port, Q3] An empty, ordered assembler that read nothing: no byte buffered, nothing delivered.
+pub(super) proof fn lemma_fresh_dview(a: &Assembler, m: Map<nat, u8>)
+    requires asm_empty(a), asm_ordered(a), asm_read(a) == 0,
+    ensures asm_dview(a, m, Set::<nat>::empty()),
+{
+}
+
 /// The spec's `mark`, pointwise.
 pub proof fn lemma_mark(d: Set<nat>, lo: nat, n: nat)
     ensures forall|k: nat| #[trigger] qe::mark(d, lo, n).contains(k) <==> (d.contains(k) || (lo <= k < lo + n)),

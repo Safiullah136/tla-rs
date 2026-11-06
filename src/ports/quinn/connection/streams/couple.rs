@@ -11,7 +11,7 @@ use crate::protocol::Quic::sums::sum_of;
 use crate::ports::quinn::{Dir, Side, StreamId, VarInt};
 use crate::ports::quinn::support_specs::{varint_bound, vi};
 use crate::ports::quinn::{lemma_spec_new_fields, lemma_stream_id_of_fields};
-use crate::ports::quinn::connection::assembler::asm_read;
+use crate::ports::quinn::connection::assembler::{asm_read, asm_dview, asm_ordered};
 
 use super::recv::{Recv, RecvState};
 use super::send::{Send, SendState};
@@ -107,6 +107,10 @@ pub(super) open spec fn recv_ok(rs: Recv, r: qe::Rx) -> bool {
             RecvState::ResetRecvd { size, .. } => size as nat,
             RecvState::Recv { .. } => if rs.stopped { rs.end as nat } else { asm_read(&rs.assembler) as nat },
         })
+    // the contents (Q3b): the bytes buffered are the spec's received bytes, apart from those delivered, and an
+    // ordered stream's read index is the spec's
+    &&& (rs.state is Recv && !rs.stopped) ==> asm_dview(&rs.assembler, r.data, r.delivered)
+        && (asm_ordered(&rs.assembler) ==> r.read == asm_read(&rs.assembler) as nat)
 }
 
 /// A receive slot (`recv` map entry, `None` once freed) against its spec part; `w` is the initial credit.
@@ -265,6 +269,7 @@ pub(super) proof fn lemma_fresh_recv(rs: Recv, w: u64)
     requires rs.fresh(w),
     ensures recv_ok(rs, qe::fresh_rx(w as nat)),
 {
+    crate::ports::quinn::connection::assembler::lemma_fresh_dview(&rs.assembler, Map::<nat, u8>::empty());
 }
 
 /// `insert_remote(id)` is the spec's `open_remote`: the streams it opens are fresh on both sides, and nothing else

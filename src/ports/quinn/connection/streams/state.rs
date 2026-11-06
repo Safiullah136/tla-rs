@@ -25,7 +25,7 @@ use crate::ports::quinn::support_specs::{
     map_sum, te_code, varint_bound, vi,
 };
 use crate::ports::raftrs::shims::axiom_key_of;
-use crate::ports::quinn::connection::assembler::{asm_read, lemma_asm_read_le_end, max_payload};
+use crate::ports::quinn::connection::assembler::{asm_read, lemma_asm_read_le_end, max_payload, bytes_agree};
 use crate::ports::quinn::{dir_at, lemma_spec_new_fields, lemma_stream_id_of_fields};
 // [port, Q3] the spec and its ghost log, for the coupling (docs/ghost-log/quinn/coupling.md)
 use crate::protocol::Quic::types as qt;
@@ -437,6 +437,13 @@ impl StreamsState {
 
     /// [port, Q3] IOMatch for an application call: the log is `o`'s with one more application step, to the spec
     /// endpoint now held.
+    /// [port, Q3, premise D14] The peer never changes the bytes at an offset (RFC 9000 §2.2): a STREAM frame agrees
+    /// with what its stream (as the frame opens it) already received.
+    pub closed spec fn peer_bytes_ok(&self, frame: frame::Stream) -> bool {
+        let x = couple::sid(frame.id);
+        bytes_agree(frame.offset as nat, frame.data@, qe::rx_of(qe::open_remote(self.gc@, self.g@, x), x).data)
+    }
+
     /// [port, Q3, premise D20 on the host] The host's emission queues hold only frames the core queued or wrote.
     pub closed spec fn queues_ok(&self, pending: &Retransmits) -> bool {
         couple::queued_ok(self.g@, pending)
@@ -1341,6 +1348,7 @@ impl StreamsState {
                 let internal = r matches Err(e) && te_code(e) == 0x1;
                 old(self).coupled_live() && old(self).peer_id_ok(frame.id) && old(self).peer_credit_ok(x, end as nat)
                     && !old(self).d5_masked(x, end as nat, frame.fin) && end < varint_bound()
+                    && old(self).peer_bytes_ok(frame)
                 ==> if internal { self.logged_recv(old(self), f) && self.close_ok() } else {
                     &&& self.coupled() && (self.logged_recv(old(self), f) || self.logged_recv_free(old(self), f, x))
                     &&& (r is Err <==> self.conn_err() is Some)
@@ -1359,7 +1367,7 @@ impl StreamsState {
         let ghost end = off + dat.len();
         let ghost f = qt::Frame::Stream { id: x, off, data: dat, fin };
         let ghost ok = live && old(self).peer_id_ok(id) && old(self).peer_credit_ok(x, end)
-            && !old(self).d5_masked(x, end, fin) && end < varint_bound();
+            && !old(self).d5_masked(x, end, fin) && end < varint_bound() && old(self).peer_bytes_ok(frame);
         let ghost g0 = self.g@;
         let ghost c = self.gc@;
         let ghost g1 = couple::recv_post(c, g0, f);
@@ -1420,8 +1428,14 @@ impl StreamsState {
             return Ok(ShouldTransmit(false));
         }
 
+        // [port, Q3] the part the slot hands out reads as the spec's: a new one is fresh
+        proof {
+            if ok && s_a.recv@[id] is None {
+                couple::lemma_fresh_recv(*rs, self.stream_receive_window);
+            }
+        }
         let (new_bytes, closed) =
-            rs.ingest(frame, payload_len, self.data_recvd, self.local_max_data)?;
+            rs.ingest(frame, payload_len, self.data_recvd, self.local_max_data, Ghost(r.data), Ghost(r.delivered))?;
         self.data_recvd = self.data_recvd.saturating_add(new_bytes);
 
         if !rs.stopped {
@@ -1626,6 +1640,7 @@ impl StreamsState {
 
     /// Process incoming `STOP_SENDING` frame
     #[allow(unreachable_pub)] // fuzzing only
+    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof (the receive parts' content clause made `rel` heavier)
     pub fn received_stop_sending(&mut self, id: StreamId, error_code: VarInt)
         requires old(self).wf(), id.spec_value() < varint_bound(), // host contract (decoder): a `VarInt` id
         ensures
