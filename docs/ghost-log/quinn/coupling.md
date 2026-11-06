@@ -520,3 +520,24 @@ One pitfall cost two runs: `forall|y| P(y) && Q && R` quantifies `Q` and `R` too
 reach without an instantiation. Every such conjunct is now parenthesized.
 
 Quinn modules + Quic spec: 374 verified, 0 errors, no trigger notes.
+
+### 8.10 Q3-6, part 2: the receive side (plan and predictions, 2026-11-06, before instrumenting)
+
+The receive part's view (`recv_ok`) gains the assembler's content and the delivered offsets, in three steps.
+- **A. Content.** `asm_holds(a, data)`: every buffered byte is `data` at its offset. `insert`, `read`, `defragment`
+  (a merged buffer is its pieces concatenated), `ensure_ordering` and `clear` keep it. `read` returns bytes that
+  are `data` at their offsets.
+- **B. Delivered offsets.**
+  - Ordered mode: `read == bytes_read`, and every delivered offset lies below it.
+  - Unordered mode: the buffers are pairwise disjoint and disjoint from `delivered`, and both lie in `recvd`. This
+    strengthens the counting invariant of Q2 (`bytes_read + buffered <= |recvd|`). A frame adds only gaps of
+    `recvd`, so it adds nothing delivered or buffered again (P6, each byte once).
+- **C. The reads.** `Chunks::next` logs `Read` (ordered) or `ReadAny` (unordered); `finalize` logs `Free` when it
+  disposes of the state. While a `Chunks` holds the receive part out of the map, `rel` reads it from the `Chunks`.
+  The credit the reads have not yet returned is §2.1's `pending_reads`.
+
+Predictions:
+- **D14:** a premise at STREAM reception: the peer's bytes at an offset never change (RFC 9000 §2.2). The spec's
+  `store` keeps the last copy; the code keeps the first (unordered) or both (ordered).
+- **Read and ReadAny:** their guards hold given A and B. No other departure is expected. Stop and reset clear the
+  assembler, and reads on a reset or stopped stream return an error, which takes no step.
