@@ -203,6 +203,188 @@ proof fn lemma_holds_store(d: Seq<Buffer>, m: Map<nat, u8>, off: nat, s: Seq<u8>
     }
 }
 
+// ---- [port, Q3] the delivered offsets (coupling.md §8.10, B)
+
+/// Every offset of `b` is in `f`.
+spec fn in_set(b: Buffer, f: Set<nat>) -> bool {
+    forall|k: nat| b.offset <= k < bend(b) ==> #[trigger] f.contains(k)
+}
+
+/// Two buffers share no offset.
+spec fn apart(a: Buffer, b: Buffer) -> bool {
+    a.bytes@.len() == 0 || b.bytes@.len() == 0 || bend(a) <= b.offset || bend(b) <= a.offset
+}
+
+spec fn pairwise_apart(s: Seq<Buffer>) -> bool {
+    forall|j: int, k: int| 0 <= j < s.len() && 0 <= k < s.len() && j != k ==> apart(#[trigger] s[j], #[trigger] s[k])
+}
+
+/// Unordered mode: the offsets of `m` received and not delivered.
+spec fn free_set(m: Map<nat, u8>, recvd: RangeSet, d: Set<nat>) -> Set<nat> {
+    m.dom().filter(|k: nat| rs_set(recvd@).contains(k as int) && !d.contains(k))
+}
+
+/// [port, Q3] The bytes buffered are `m`'s, and the offsets delivered (`d`) are apart from them: in ordered mode
+/// every delivered offset lies below the read index; in unordered mode the buffers lie apart from each other, in
+/// what was received and not delivered, and what was delivered was received.
+pub(super) closed spec fn asm_dview(a: &Assembler, m: Map<nat, u8>, d: Set<nat>) -> bool {
+    &&& seq_holds(a.data@, m)
+    &&& match a.state {
+        State::Ordered => forall|k: nat| #[trigger] d.contains(k) ==> k < a.bytes_read,
+        State::Unordered { recvd } => {
+            &&& seq_holds(a.data@, m.restrict(free_set(m, recvd, d)))
+            &&& pairwise_apart(a.data@)
+            &&& forall|k: nat| #[trigger] d.contains(k) ==> rs_set(recvd@).contains(k as int)
+        },
+    }
+}
+
+/// [port, Q3] The delivered view gives the content view.
+pub(super) proof fn lemma_dview_holds(a: &Assembler, m: Map<nat, u8>, d: Set<nat>)
+    requires asm_dview(a, m, d),
+    ensures asm_holds(a, m),
+{
+}
+
+/// The spec's `mark`, pointwise.
+pub proof fn lemma_mark(d: Set<nat>, lo: nat, n: nat)
+    ensures forall|k: nat| #[trigger] qe::mark(d, lo, n).contains(k) <==> (d.contains(k) || (lo <= k < lo + n)),
+    decreases n,
+{
+    if n > 0 {
+        lemma_mark(d, lo, (n - 1) as nat);
+        assert(qe::mark(d, lo, n) == qe::mark(d, lo, (n - 1) as nat).insert((lo + n - 1) as nat));
+    }
+}
+
+/// A run that holds `m` and lies in `f` holds `m` restricted to `f`, and conversely.
+proof fn lemma_hold_restrict(off: nat, s: Seq<u8>, m: Map<nat, u8>, f: Set<nat>)
+    ensures
+        bytes_hold(off, s, m.restrict(f)) ==> bytes_hold(off, s, m)
+            && forall|k: nat| off <= k < off + s.len() ==> #[trigger] f.contains(k),
+        bytes_hold(off, s, m) && (forall|k: nat| off <= k < off + s.len() ==> #[trigger] f.contains(k))
+            ==> bytes_hold(off, s, m.restrict(f)),
+{
+    if bytes_hold(off, s, m.restrict(f)) {
+        assert forall|k: nat| off <= k < off + s.len() implies #[trigger] m.contains_key(k) && m[k] == s[k - off] by {
+            assert(m.restrict(f).contains_key(k));
+        }
+        assert forall|k: nat| off <= k < off + s.len() implies #[trigger] f.contains(k) by {
+            assert(m.restrict(f).contains_key(k));
+        }
+    }
+    if bytes_hold(off, s, m) && (forall|k: nat| off <= k < off + s.len() ==> #[trigger] f.contains(k)) {
+        assert forall|k: nat| off <= k < off + s.len() implies #[trigger] m.restrict(f).contains_key(k)
+            && m.restrict(f)[k] == s[k - off] by {
+            assert(m.contains_key(k));
+            assert(f.contains(k));
+        }
+    }
+}
+
+/// Buffers in offset order without overlap lie apart.
+proof fn lemma_sorted_apart(s: Seq<Buffer>, start: u64)
+    requires sorted_from(s, start),
+    ensures pairwise_apart(s),
+{
+    assert forall|j: int, k: int| 0 <= j < s.len() && 0 <= k < s.len() && j != k implies apart(#[trigger] s[j], #[trigger] s[k]) by {
+        if j < k { assert(bend(s[j]) <= s[k].offset); } else { assert(bend(s[k]) <= s[j].offset); }
+    }
+}
+
+/// Unordered read, the front leaves: the chunk `[off, off + n)` at the front's start was received and not delivered,
+/// and the other buffers (apart from the front) lie in what is still received and not delivered after it.
+proof fn lemma_drop_front_view(d0: Seq<Buffer>, m: Map<nat, u8>, recvd: RangeSet, dlv: Set<nat>, n: nat)
+    requires
+        d0.len() > 0, seq_holds(d0, m.restrict(free_set(m, recvd, dlv))), pairwise_apart(d0),
+        n <= d0[0].bytes@.len(),
+    ensures
+        forall|k: nat| (d0[0].offset as nat) <= k < (d0[0].offset as nat) + n ==> !#[trigger] dlv.contains(k),
+        forall|k: nat| (d0[0].offset as nat) <= k < (d0[0].offset as nat) + n
+            ==> #[trigger] rs_set(recvd@).contains(k as int),
+        seq_holds(d0.drop_first(), m.restrict(free_set(m, recvd, qe::mark(dlv, d0[0].offset as nat, n)))),
+        pairwise_apart(d0.drop_first()),
+        forall|j: int| 0 <= j < d0.drop_first().len() ==> apart(d0[0], #[trigger] d0.drop_first()[j]),
+{
+    let off = d0[0].offset as nat;
+    let dlv2 = qe::mark(dlv, off, n);
+    let f = free_set(m, recvd, dlv);
+    let f2 = free_set(m, recvd, dlv2);
+    let d1 = d0.drop_first();
+    lemma_mark(dlv, off, n);
+    assert(bytes_hold(off, d0[0].bytes@, m.restrict(f)));
+    lemma_hold_restrict(off, d0[0].bytes@, m, f);
+    assert forall|k: nat| (d0[0].offset as nat) <= k < (d0[0].offset as nat) + n implies !#[trigger] dlv.contains(k) by {
+        assert(f.contains(k));
+    }
+    assert forall|k: nat| (d0[0].offset as nat) <= k < (d0[0].offset as nat) + n
+        implies #[trigger] rs_set(recvd@).contains(k as int) by {
+        assert(f.contains(k));
+    }
+    assert forall|j: int| 0 <= j < d1.len() implies bytes_hold((#[trigger] d1[j]).offset as nat, d1[j].bytes@,
+        m.restrict(f2)) by {
+        assert(d1[j] == d0[j + 1]);
+        assert(apart(d0[0], d0[j + 1]));
+        let b = d1[j];
+        assert(bytes_hold(b.offset as nat, b.bytes@, m.restrict(f)));
+        lemma_hold_restrict(b.offset as nat, b.bytes@, m, f);
+        assert forall|k: nat| b.offset <= k < b.offset + b.bytes@.len() implies #[trigger] f2.contains(k) by {
+            assert(f.contains(k));
+            assert(!dlv.contains(k));
+            // `b` lies apart from the front, so `k` is outside the chunk
+            assert(!(off <= k && k < off + n)) by {
+                if d0[0].bytes@.len() == 0 { assert(n == 0); }
+                else if bend(d0[0]) <= b.offset { assert(off + n <= bend(d0[0])); }
+                else { assert(bend(b) <= d0[0].offset); }
+            }
+            assert(!dlv2.contains(k));
+            assert(m.contains_key(k));
+        }
+        lemma_hold_restrict(b.offset as nat, b.bytes@, m, f2);
+    }
+    assert forall|j: int, k: int| 0 <= j < d1.len() && 0 <= k < d1.len() && j != k
+        implies apart(#[trigger] d1[j], #[trigger] d1[k]) by {
+        assert(d1[j] == d0[j + 1] && d1[k] == d0[k + 1]);
+        assert(apart(d0[j + 1], d0[k + 1]));
+    }
+    assert forall|j: int| 0 <= j < d1.len() implies apart(d0[0], #[trigger] d1[j]) by {
+        assert(d1[j] == d0[j + 1]);
+        assert(apart(d0[0], d0[j + 1]));
+    }
+}
+
+/// Unordered read, the front's remainder `rem` (inside the front, past the chunk) goes back.
+proof fn lemma_insert_rem_view(d1: Seq<Buffer>, d2: Seq<Buffer>, front: Buffer, rem: Buffer, m: Map<nat, u8>,
+    f: Set<nat>)
+    requires
+        seq_holds(d1, m.restrict(f)), pairwise_apart(d1),
+        forall|j: int| 0 <= j < d1.len() ==> apart(front, #[trigger] d1[j]),
+        rem.offset >= front.offset, bend(rem) <= bend(front),
+        bytes_hold(rem.offset as nat, rem.bytes@, m.restrict(f)),
+        exists|i: int| 0 <= i <= d1.len() && d2 == d1.insert(i, rem),
+    ensures seq_holds(d2, m.restrict(f)), pairwise_apart(d2),
+{
+    let i = choose|i: int| 0 <= i <= d1.len() && d2 == d1.insert(i, rem);
+    lemma_seq_holds_inserted(d1, d2, rem, m.restrict(f));
+    assert forall|j: int, k: int| 0 <= j < d2.len() && 0 <= k < d2.len() && j != k
+        implies apart(#[trigger] d2[j], #[trigger] d2[k]) by {
+        if j != i && k != i {
+            let jj = if j < i { j } else { j - 1 };
+            let kk = if k < i { k } else { k - 1 };
+            assert(d2[j] == d1[jj] && d2[k] == d1[kk]);
+            assert(apart(d1[jj], d1[kk]));
+        } else if j == i {
+            let kk = if k < i { k } else { k - 1 };
+            assert(d2[k] == d1[kk]);
+            assert(apart(front, d1[kk]));
+        } else {
+            let jj = if j < i { j } else { j - 1 };
+            assert(d2[j] == d1[jj]);
+            assert(apart(front, d1[jj]));
+        }
+    }
+}
+
 proof fn lemma_seq_holds_push(d: Seq<Buffer>, b: Buffer, m: Map<nat, u8>)
     requires seq_holds(d, m), bytes_hold(b.offset as nat, b.bytes@, m),
     ensures seq_holds(d.push(b), m),
@@ -563,11 +745,13 @@ impl Assembler {
 
     pub(super) fn ensure_ordering(&mut self, ordered: bool,
         Ghost(m): Ghost<Map<nat, u8>>, // [port, Q3, ghost] the content view's map
+        Ghost(dlv): Ghost<Set<nat>>, // [port, Q3, ghost] the offsets delivered
     ) -> (r: Result<(), IllegalOrderedRead>)
         requires asm_wf(old(self)),
         ensures
             asm_wf(self),
             asm_holds(old(self), m) ==> asm_holds(self, m), // [port, Q3]
+            asm_dview(old(self), m, dlv) ==> asm_dview(self, m, dlv), // [port, Q3]
             asm_read(self) == asm_read(old(self)), asm_end(self) == asm_end(old(self)),
             r is Err <==> ordered && !asm_ordered(old(self)),
             asm_ordered(self) == (asm_ordered(old(self)) && ordered), asm_empty(old(self)) ==> asm_empty(self),
@@ -603,6 +787,9 @@ impl Assembler {
                     rs_set(recvd@).subset_of(set_int_range(0, if i == 0 { br as int } else { bend(d[i - 1]) })),
                     i > 0 ==> bend(d[i - 1]) >= br,
                     rs_set(recvd@).len() == br + seq_sum(d.subrange(0, i as int), blen()),
+                    // [port, Q3] what was read, and the buffers so far, are in `recvd`
+                    set_int_range(0, br as int).subset_of(rs_set(recvd@)),
+                    forall|j: int| 0 <= j < i ==> set_int_range((#[trigger] d[j]).offset as int, bend(d[j])).subset_of(rs_set(recvd@)),
             {
                 let ghost m = recvd@;
                 let ghost r_before = recvd;
@@ -618,6 +805,10 @@ impl Assembler {
                     lemma_rs_set_insert(r_before, recvd, chunk.offset, bend(*chunk) as u64);
                     lemma_union_disjoint_range(rs_set(m), lo, chunk.offset as int, bend(*chunk));
                     lemma_sum_prefix(d, i as int, blen());
+                    assert forall|j: int| 0 <= j < i + 1 implies set_int_range((#[trigger] d[j]).offset as int, bend(d[j]))
+                        .subset_of(rs_set(recvd@)) by {
+                        if j < i { assert(set_int_range(d[j].offset as int, bend(d[j])).subset_of(rs_set(r_before@))); }
+                    }
                 }
             }
             proof {
@@ -626,7 +817,30 @@ impl Assembler {
                 assert(e <= self.end) by { if d.len() > 0 { assert(buf_ok(d[d.len() - 1], self.end)); } }
                 lemma_range_subset(rs_set(recvd@), e, self.end as int);
             }
+            let ghost rv = recvd;
             self.state = State::Unordered { recvd };
+            // [port, Q3] the buffers (sorted past the read index) are received and not delivered
+            proof {
+                if asm_dview(old(self), m, dlv) {
+                    lemma_sorted_apart(d, br);
+                    let f = free_set(m, rv, dlv);
+                    assert forall|j: int| 0 <= j < d.len() implies bytes_hold((#[trigger] d[j]).offset as nat,
+                        d[j].bytes@, m.restrict(f)) by {
+                        let b = d[j];
+                        assert(bytes_hold(b.offset as nat, b.bytes@, m));
+                        assert(set_int_range(b.offset as int, bend(b)).subset_of(rs_set(rv@)));
+                        assert forall|k: nat| b.offset <= k < b.offset + b.bytes@.len() implies #[trigger] f.contains(k) by {
+                            assert(m.contains_key(k));
+                            assert(set_int_range(b.offset as int, bend(b)).contains(k as int));
+                            assert(b.offset >= br);
+                        }
+                        lemma_hold_restrict(b.offset as nat, b.bytes@, m, f);
+                    }
+                    assert forall|k: nat| #[trigger] dlv.contains(k) implies rs_set(rv@).contains(k as int) by {
+                        assert(set_int_range(0, br as int).contains(k as int));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -634,6 +848,7 @@ impl Assembler {
     /// Get the the next chunk
     pub(super) fn read(&mut self, max_length: usize, ordered: bool,
         Ghost(m): Ghost<Map<nat, u8>>, // [port, Q3, ghost] the content view's map
+        Ghost(dlv): Ghost<Set<nat>>, // [port, Q3, ghost] the offsets delivered
     ) -> (r: Option<Chunk>)
         requires asm_wf(old(self)), ordered == asm_ordered(old(self)),
         ensures
@@ -647,6 +862,13 @@ impl Assembler {
             // [port, Q3] the chunk read is `m`'s bytes at its offsets, and what stays buffered still is
             asm_holds(old(self), m) ==> asm_holds(self, m)
                 && (r matches Some(c) ==> bytes_hold(c.offset as nat, c.bytes@, m)),
+            // [port, Q3] the chunk was not delivered (ordered: it starts at the read index), and is now
+            asm_dview(old(self), m, dlv) ==> match r {
+                Some(c) => (forall|k: nat| c.offset <= k < c.offset + c.bytes@.len() ==> !#[trigger] dlv.contains(k))
+                    && (ordered ==> c.offset == asm_read(old(self)))
+                    && asm_dview(self, m, qe::mark(dlv, c.offset as nat, c.bytes@.len())),
+                None => asm_dview(self, m, dlv),
+            },
     {
         while ordered && self.data.front()?.end() <= self.bytes_read
             invariant
@@ -654,6 +876,7 @@ impl Assembler {
                 self.bytes_read == old(self).bytes_read, self.end == old(self).end, self.state == old(self).state,
                 asm_empty(old(self)) ==> asm_empty(self),
                 asm_holds(old(self), m) ==> seq_holds(self.data@, m), // [port, Q3]
+                asm_dview(old(self), m, dlv) ==> asm_dview(self, m, dlv), // [port, Q3]
             decreases self.data@.len(),
         {
             // Next buffer ends before the current read index
@@ -688,6 +911,8 @@ impl Assembler {
         let ghost d1 = self.data@;
         let ghost f0 = front;
         let ghost holds = asm_holds(old(self), m); // [port, Q3, ghost]
+        let ghost dv = asm_dview(old(self), m, dlv); // [port, Q3, ghost]
+        let ghost mut rem_opt: Option<Buffer> = None; // [port, Q3, ghost] the front's remainder, reinserted
         proof {
             assert(d1 =~= d0.subrange(1, d0.len() as int));
             assert forall|j: int| 0 <= j < d1.len() implies buf_ok(#[trigger] d1[j], self.end) by {
@@ -751,6 +976,7 @@ impl Assembler {
                     if j < idx { assert(self.data@[j] == d1[j]); } else if j > idx { assert(self.data@[j] == d1[j - 1]); }
                 }
                 if holds { lemma_seq_holds_inserted(d1, self.data@, front, m); }
+                rem_opt = Some(front);
             }
             chunk
         } else {
@@ -766,6 +992,49 @@ impl Assembler {
         }
         self.bytes_read += chunk.bytes.len() as u64;
         self.buffered -= chunk.bytes.len();
+        // [port, Q3] the delivered view after the chunk
+        proof {
+            if dv {
+                let n = chunk.bytes@.len();
+                let off = chunk.offset as nat;
+                let dlv2 = qe::mark(dlv, off, n);
+                lemma_mark(dlv, off, n);
+                if !ordered {
+                    match &self.state {
+                        State::Unordered { recvd } => {
+                            let recvd = *recvd;
+                            assert(d0[0] == f0 && f0.offset == chunk.offset);
+                            lemma_drop_front_view(d0, m, recvd, dlv, n);
+                            assert(d1 == d0.drop_first());
+                            let f2 = free_set(m, recvd, dlv2);
+                            if let Some(rem) = rem_opt {
+                                // the remainder lies in the front, past the chunk
+                                let ff = free_set(m, recvd, dlv);
+                                assert(bytes_hold(f0.offset as nat, f0.bytes@, m.restrict(ff)));
+                                lemma_hold_restrict(f0.offset as nat, f0.bytes@, m, ff);
+                                assert(bytes_hold(rem.offset as nat, rem.bytes@, m));
+                                assert forall|k: nat| rem.offset <= k < rem.offset + rem.bytes@.len()
+                                    implies #[trigger] f2.contains(k) by {
+                                    assert(ff.contains(k));
+                                    assert(m.contains_key(k));
+                                }
+                                lemma_hold_restrict(rem.offset as nat, rem.bytes@, m, f2);
+                                lemma_insert_rem_view(d1, self.data@, f0, rem, m, f2);
+                            } else {
+                                assert(self.data@ == d1);
+                            }
+                            assert forall|k: nat| #[trigger] dlv2.contains(k) implies rs_set(recvd@).contains(k as int) by {
+                                if !dlv.contains(k) {
+                                    assert(off <= k < off + n);
+                                    assert(rs_set(recvd@).contains(k as int));
+                                }
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            }
+        }
         Some(chunk)
     }
 
