@@ -61,12 +61,12 @@ The loops that moved into wrappers keep their original expressions verbatim (QT8
 | QT1 | serde, schemars, `Anonymize` and thiserror derives dropped | every copied type | the crate has no external dependencies |
 | QT2 | `Structural` added to the derives of the enums and keys the core compares | `ReplicaState`, `ShardTransfer`, `ShardTransferKey`, `ShardTransferMethod`, resharding enums, `TransferOutcome`, `LocalShardInitMode` | `==` as structural equality for Verus (quinn's NT6) |
 | QT3 | `ShardKeyMapping`'s `Deref`/`DerefMut` to its map made explicit: `.shard_key_to_shard_ids` | apply.rs `RemoveShardKey`, `RemoveShardFromKeyMapping`; the field is public in the copy | Verus does not apply user `Deref` |
-| QT4 | lookups by `&str` take the key type: `&CollectionId`, `&Alias` | `ClusterState::{collection, has_collection, collection_mut}`, `AliasMapping::remove` | vstd specifies borrowed-key lookups for the key type itself, not `String` by `str` |
+| QT4 | (withdrawn in QD2: the `&str` signatures are back, as Qdrant has them; the `String`-by-`str` lookups get a key-model axiom when their callers are verified) | — | — |
 | QT5 | the five `staging` actions (`#[cfg(feature = "staging")]`) left out | `Action`, `apply_action` | not in the default build |
 | QT6 | library code the core calls, as trusted stand-ins | `CollectionConfigDiff::apply` (configuration merging), `vector_name_schema::{add,remove}_vector_to/from_config`, `Value::is_null` | their inputs are opaque (QS2); the fork calls the real code |
 | QT7 | `debug_assert!` and `log::error!` as trusted no-op calls | apply.rs (two config-failure arms), `collection_mut` | formatting macros; release semantics |
 | QT8 | iterator chains, closures and `for` over std collections moved into trusted one-line wrappers whose bodies are the original expressions; the `for` over a `Vec` loops by index in place | `CreateAndRegisterShards` (`replicas_with_state`, `extend_key_mapping`), `RemoveShardKey` (`remove_shards`), `SetTransferMethod` (`find_transfer`), `UnregisterTransfer` (`retain_other_transfers`), `UpdateAliases` (`update_aliases`) | vstd has no specs for `retain`, `find`, `extend`, `or_default`, or `for` over `HashSet`/`BTreeMap` |
-| QT9 | `*config` (a `Copy` of `QuotaConfig`) as `config.clone()` | apply.rs `SetQuotaConfig` | the opaque shim is not `Copy` |
+| QT9 | (withdrawn in QD2: the opaque shims are `Copy`, so the original copies stay) | — | — |
 | QS1 | ahash's `AHashMap` as std's `HashMap` | `deps.rs` | the same map with another hasher |
 | QS2 | 28 types the core stores but never looks into, opaque (`deps.rs` `opaque!`, `support_specs.rs` `Ex*`), with `Clone` returning an equal value | configuration parts, `Uri`, `serde_json::Value`, `Version`, `ShardKey`, payload schema types, `Filter` | the model does not read them; their crates are not ours |
 | QS3 | `StorageError::RateLimitExceeded`'s `Duration` as milliseconds | `deps.rs` | no `std::time` in the crate |
@@ -75,6 +75,30 @@ The loops that moved into wrappers keep their original expressions verbatim (QT8
 (their derived `Hash` and `Eq` agree with equality) is one admitted axiom. There are six QT8 wrappers, four QT6
 stand-ins, and three QT7 macros. The wrappers carry no contracts yet; QD3 gives them their view-level contracts.
 
-**Not in the first cut:** `ConsensusStateMachine`, `NodeContext`, `Plan` (mod.rs), `plan.rs`,
+**Not in the first cut (done in QD2):** `ConsensusStateMachine`, `NodeContext`, `Plan` (mod.rs), `plan.rs`,
 `apply_collection_config_diffs` and `Action::collection` (action.rs), and `resolve_collection` and
 `all_peers_at_version` (state/mod.rs). All of them are QD2.
+
+**QD2 (2026-11-08): the whole CSM compiles.** This adds `ops.rs` (the operations), `csm/mod.rs` (`ConsensusStateMachine`,
+`NodeContext`, `Plan`), `csm/aliases.rs` (`apply_alias_actions`), and `plan.rs` and `apply_collection_config_diffs`
+verbatim. Every function of `plan.rs`, the machine's `plan`, `apply_actions` and `resync_collection`, and
+`shard_distribution` start as `external_body`: compiled, trusted, and verified one at a time (QD2-c). `verus-1018` on
+all port modules: 48 verified, 0 errors, 0 trigger notes.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT10 | let chains as nested `if let`s; one with an `else` as a `match` | 14 sites in `plan.rs` (scripted, no `else` after any), `ConsensusStateMachine::plan` | Rust 2021 (quinn's T3) |
+| QT11 | host-side constructors and validation left with the host | `NodeContext::from_storage_config`, `CreateCollectionOperation::new`, `UpdateCollectionOperation::new`, the `From` conversions of `collection_meta_ops.rs` | they read the node's `StorageConfig` or validate API input |
+| QT12 | `CreateCollectionOperation::distribution` public (read through `distribution()` as before) | `ops.rs` | the struct is constructed in tests and by the host |
+| QT13 | collection's `LazyLock<Version>` statics as plain statics | `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`, `CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE` | no `LazyLock` of an opaque `Version` |
+| QT14 | the pattern parameter `&config: &QuotaConfig` as `config` plus `let config = *config;` | `plan_set_quota_config` | Verus requires identifier parameters |
+| QT15 | module paths to the port's copies (`collection::…`, `crate::types::…`, `serde_json::Value`, `vector_name_schema::…`) | `plan.rs` | the copies live in `deps.rs` and `support_specs.rs` |
+
+**QS2, refined.** The opaque shims derive `Copy` and an order (`Version`'s order stands in for semver's on release
+versions), so the original copies and comparisons compile unchanged. `OptimizersConfig` keeps the one field plans
+read (`prevent_unoptimized`, in `resolve_transfer_method`), and the rest of it is opaque. `ShardingMethod` is a real
+enum, because plans match on it. The methods of the copied types (`ReshardState::{new, matches, key}`,
+`ShardKeyMapping`'s `Deref`, `AliasMapping::{iter, rename}`, `ShardTransfer::{is_source_or_target,
+is_related_to_resharding}`, `ReplicaState::{is_partial_or_recovery, is_resharding}`) are verbatim, outside `verus!`
+until their callers are verified. The `log` macros are no-ops (`ports::qdrant::log`), so `log::debug!` and the rest
+keep their call sites.

@@ -147,7 +147,7 @@ pub struct ExVectorsConfig(VectorsConfig);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
-pub struct ExShardingMethod(ShardingMethod);
+pub struct ExCollectionConfigDefaults(CollectionConfigDefaults);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
@@ -167,7 +167,7 @@ pub struct ExHnswConfig(HnswConfig);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
-pub struct ExOptimizersConfig(OptimizersConfig);
+pub struct ExOptimizersConfigRest(OptimizersConfigRest);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]
@@ -209,6 +209,14 @@ pub struct ExQuantizationConfigDiff(QuantizationConfigDiff);
 #[verifier::external_body]
 pub struct ExSparseVectorsConfig(SparseVectorsConfig);
 
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWalConfigDiff(WalConfigDiff);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSnapshotStatus(SnapshotStatus);
+
 
 pub assume_specification[ <Uri as Clone>::clone ](x: &Uri) -> (r: Uri) ensures r == *x;
 pub assume_specification[ <JsonValue as Clone>::clone ](x: &JsonValue) -> (r: JsonValue) ensures r == *x;
@@ -230,3 +238,55 @@ pub broadcast proof fn axiom_qdrant_keys()
 }
 
 } // verus!
+
+// ---- [QD2] stand-ins for the machine (outside `verus!`: plain Rust the trusted bodies call)
+
+/// collection's `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION` (a `LazyLock<Version>` there).
+pub static ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION: Version = Version(1_016_000);
+
+/// collection's `CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE` (a `LazyLock<Version>` there).
+pub static CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE: Version = Version(1_015_000);
+
+/// `CollectionConfigDefaults::get_shard_number(1, 1)` (a stand-in).
+pub fn defaults_shard_number(defaults: &CollectionConfigDefaults) -> u32 {
+    1
+}
+
+/// `NodeContext::collection_config`'s body: defaults merged into a new collection's configuration (a stand-in).
+pub fn node_collection_config(
+    ctx: &crate::ports::qdrant::csm::NodeContext,
+    op: &crate::ports::qdrant::ops::CreateCollection,
+    shards: usize,
+) -> Result<CollectionConfigInternal, StorageError> {
+    let shard_number = std::num::NonZeroU32::new(op.shard_number.unwrap_or(shards as u32))
+        .ok_or_else(|| StorageError::bad_input("`shard_number` cannot be 0"))?;
+    Ok(CollectionConfigInternal {
+        params: CollectionParams {
+            vectors: op.vectors.clone(),
+            shard_number,
+            sharding_method: op.sharding_method,
+            replication_factor: std::num::NonZeroU32::MIN,
+            write_consistency_factor: std::num::NonZeroU32::MIN,
+            read_fan_out_factor: None,
+            read_fan_out_delay_ms: None,
+            on_disk_payload: op.on_disk_payload,
+            payload: op.payload.clone(),
+            id_tracker: op.id_tracker.clone(),
+            sparse_vectors: op.sparse_vectors.clone(),
+        },
+        hnsw_config: ctx.hnsw_index.clone(),
+        optimizer_config: ctx.optimizers.clone(),
+        wal_config: ctx.wal.clone(),
+        quantization_config: op.quantization_config.clone(),
+        strict_mode_config: op.strict_mode_config.clone(),
+        uuid: op.uuid.clone(),
+        metadata: op.metadata.clone(),
+        created_at: op.created_at.clone(),
+    })
+}
+
+/// The error of `ConsensusStateMachine::plan` for the consensus-thread signals.
+pub fn err_internal_signal() -> StorageError {
+    StorageError::service_error("Internal consensus signal cannot be applied as a committed operation")
+}
+

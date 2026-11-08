@@ -1,4 +1,18 @@
 //! [QD1-4] The Qdrant `ConsensusStateMachine` port (docs/ghost-log/qdrant/roadmap.md, port-audit.md).
 pub mod deps; // the types the core reads from other crates (copied or opaque)
 pub mod support_specs; // trusted support: std behaviour, library helpers, key model
+pub mod ops; // the operations the CSM plans (collection_meta_ops.rs, ConsensusOperations)
 pub mod csm; // lib/storage/src/content_manager/consensus_state_machine
+
+/// [QT7] The `log` macros as no-ops: Qdrant's `log::debug!`, `log::warn!`, `log::error!` and the rest keep their call
+/// sites; the crate has no `log`.
+pub mod log {
+    macro_rules! qdrant_log_noop {
+        ($($t:tt)*) => {};
+    }
+    pub(crate) use qdrant_log_noop as debug;
+    pub(crate) use qdrant_log_noop as error;
+    pub(crate) use qdrant_log_noop as info;
+    pub(crate) use qdrant_log_noop as trace;
+    pub(crate) use qdrant_log_noop as warn;
+}

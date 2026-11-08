@@ -9,6 +9,7 @@ use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::csm::action::Action;
 
 pub mod apply;
+pub mod plan;
 
 verus! {
 
@@ -26,12 +27,47 @@ pub struct ClusterState {
 }
 
 impl ClusterState {
-    pub fn collection(&self, collection: &CollectionId) -> Option<&State> { // [port, QT4] `&str` -> `&CollectionId`
+    pub fn collection(&self, collection: &str) -> Option<&State> {
         self.collections.get(collection)
     }
 
-    pub fn has_collection(&self, collection: &CollectionId) -> bool { // [port, QT4]
+    pub fn has_collection(&self, collection: &str) -> bool {
         self.collections.contains_key(collection)
+    }
+
+    /// Resolve a name that may be an alias, and check that the collection exists
+    #[verifier::external_body] // [QD2-c] not yet verified
+    pub fn resolve_collection(&self, collection: &str) -> Result<String, StorageError> {
+        let resolved = match self.aliases.get(collection) {
+            Some(collection) => collection.clone(),
+            None => collection.to_string(),
+        };
+
+        if !self.has_collection(&resolved) {
+            return Err(StorageError::not_found(format!(
+                "Collection `{resolved}` doesn't exist!"
+            )));
+        }
+
+        Ok(resolved)
+    }
+
+    /// Whether every known peer runs at least `version`.
+    /// Implementation intentionally matches `ChannelService::all_peers_at_version`.
+    #[verifier::external_body] // [QD2-c] not yet verified
+    pub fn all_peers_at_version(&self, version: &Version) -> bool {
+        // TODO:
+        // Check that peer address map and peer metadata map contain the same peers
+        // and each peer matches required version
+
+        // More peer addresses than metadata means at least one version is unknown
+        if self.peer_address_by_id.len() > self.peer_metadata_by_id.len() {
+            return false;
+        }
+
+        self.peer_metadata_by_id
+            .values()
+            .all(|metadata| metadata.version() >= version)
     }
 }
 

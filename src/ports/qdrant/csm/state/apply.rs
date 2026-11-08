@@ -333,7 +333,7 @@ impl ClusterState {
             }
 
             Action::SetQuotaConfig { config } => {
-                self.quota_config = config.clone(); // [port, QT9] `*config` (`QuotaConfig` is `Copy`; its shim is not)
+                self.quota_config = *config;
             }
         }
     }
@@ -342,7 +342,7 @@ impl ClusterState {
     ///
     /// An action that changes a collection is never planned against a state without it,
     /// so debug builds assert.
-    fn collection_mut(&mut self, collection: &CollectionId) -> Option<&mut State> { // [port, QT4]
+    fn collection_mut(&mut self, collection: &str) -> Option<&mut State> {
         let state = self.collections.get_mut(collection);
 
         debug_check(state.is_some(), "action targets a collection which is not in the state"); // [port, QT7] `debug_assert!`

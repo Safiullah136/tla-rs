@@ -15,7 +15,7 @@ use vstd::prelude::*;
 macro_rules! opaque {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => { $(
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, vstd::prelude::Structural)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, vstd::prelude::Structural)]
         pub struct $name(pub(crate) u64);
     )* };
 }
@@ -45,8 +45,8 @@ opaque! {
     VectorNameConfig,
     /// collection's `VectorsConfig`.
     VectorsConfig,
-    /// collection's `ShardingMethod`.
-    ShardingMethod,
+    /// collection's `CollectionConfigDefaults` (this node's defaults for new collections).
+    CollectionConfigDefaults,
     /// collection's `PayloadStorageParams`.
     PayloadStorageParams,
     /// collection's `IdTrackerParams`.
@@ -55,8 +55,6 @@ opaque! {
     SparseVectorParams,
     /// segment's `HnswConfig`.
     HnswConfig,
-    /// collection's `OptimizersConfig`.
-    OptimizersConfig,
     /// collection's `WalConfig`.
     WalConfig,
     /// segment's `QuantizationConfig`.
@@ -67,6 +65,8 @@ opaque! {
     Payload,
     /// collection's `OptimizersConfigDiff`.
     OptimizersConfigDiff,
+    /// The fields of collection's `OptimizersConfig` plans do not read.
+    OptimizersConfigRest,
     /// collection's `CollectionParamsDiff`.
     CollectionParamsDiff,
     /// collection's `HnswConfigDiff`.
@@ -77,6 +77,10 @@ opaque! {
     QuantizationConfigDiff,
     /// collection's `SparseVectorsConfig`.
     SparseVectorsConfig,
+    /// collection's `WalConfigDiff`.
+    WalConfigDiff,
+    /// raft's `SnapshotStatus`.
+    SnapshotStatus,
 }
 
 // [QS1] ahash's `AHashMap`: std's `HashMap` (the same map with another hasher).
@@ -244,7 +248,10 @@ pub struct ReshardState {
     pub stage: ReshardingStage,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Structural)] // [QT1], [QT2]
+// This enum is ordered!
+// Cluster Manager depends on these serialized values and their meanings.
+// Avoid breaking changes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Structural)] // [QT1], [QT2]
 pub enum ReshardingStage {
     #[default]
     MigratingPoints,
@@ -302,6 +309,13 @@ pub struct PayloadIndexSchema {
 // lib/collection/src/config.rs (the fields the core reads are typed; their contents are opaque)
 // ---------------------------------------------------------------------------------------------
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Structural)] // [QT1], [QT2]
+pub enum ShardingMethod {
+    #[default]
+    Auto,
+    Custom,
+}
+
 #[derive(Debug, Clone, PartialEq)] // [QT1]
 pub struct CollectionParams {
     pub vectors: VectorsConfig,
@@ -315,6 +329,13 @@ pub struct CollectionParams {
     pub payload: Option<PayloadStorageParams>,
     pub id_tracker: Option<IdTrackerParams>,
     pub sparse_vectors: Option<BTreeMap<VectorNameBuf, SparseVectorParams>>,
+}
+
+/// collection's `OptimizersConfig`: the one field plans read (`resolve_transfer_method`), the rest opaque (QS2).
+#[derive(Debug, Clone, PartialEq, Default)] // [QT1]
+pub struct OptimizersConfig {
+    pub prevent_unoptimized: Option<bool>,
+    pub rest: OptimizersConfigRest,
 }
 
 #[derive(Debug, Clone, PartialEq)] // [QT1]
@@ -356,7 +377,7 @@ impl AliasMapping {
     }
 
     /// Drop `alias`, if it exists.
-    pub fn remove(&mut self, alias: &Alias) { // [QT4] `&str` -> `&Alias`
+    pub fn remove(&mut self, alias: &str) {
         self.0.remove(alias);
     }
 }
@@ -364,6 +385,8 @@ impl AliasMapping {
 // ---------------------------------------------------------------------------------------------
 // lib/storage/src/content_manager/errors.rs (the variants; `Duration` as milliseconds)
 // ---------------------------------------------------------------------------------------------
+
+pub type StorageResult<T> = Result<T, StorageError>;
 
 #[derive(Debug, Clone)] // [QT1] thiserror's derive dropped
 pub enum StorageError {
@@ -393,3 +416,232 @@ pub enum StorageError {
 }
 
 } // verus!
+
+// The constructors of lib/storage/src/content_manager/errors.rs, for the trusted bodies (outside `verus!`).
+impl StorageError {
+    pub fn bad_request(description: impl Into<String>) -> StorageError {
+        StorageError::BadRequest { description: description.into() }
+    }
+    pub fn bad_input(description: impl Into<String>) -> StorageError {
+        StorageError::BadInput { description: description.into() }
+    }
+    pub fn not_found(description: impl Into<String>) -> StorageError {
+        StorageError::NotFound { description: description.into() }
+    }
+    pub fn already_exists(description: impl Into<String>) -> StorageError {
+        StorageError::AlreadyExists { description: description.into() }
+    }
+    pub fn service_error(description: impl Into<String>) -> StorageError {
+        StorageError::ServiceError { description: description.into(), backtrace: None }
+    }
+}
+
+impl PeerMetadata {
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+}
+
+impl ReplicaState {
+    /// Check if the replica is partial or in recovery (replica_set_state.rs).
+    pub fn is_partial_or_recovery(self) -> bool {
+        matches!(
+            self,
+            ReplicaState::Partial | ReplicaState::Recovery | ReplicaState::PartialSnapshot | ReplicaState::ManualRecovery
+        )
+    }
+
+    /// Check whether the replica is resharding (replica_set_state.rs).
+    pub fn is_resharding(self) -> bool {
+        matches!(self, ReplicaState::Resharding | ReplicaState::ReshardingScaleDown)
+    }
+}
+
+impl ShardTransferMethod {
+    pub fn is_resharding(&self) -> bool {
+        matches!(self, Self::ReshardingStreamRecords)
+    }
+}
+
+impl ShardTransfer {
+    pub fn is_resharding(&self) -> bool {
+        self.method.is_some_and(|method| method.is_resharding())
+    }
+
+    pub fn is_source_or_target(&self, peer_id: PeerId, shard_id: ShardId) -> bool {
+        self.is_source(peer_id, shard_id) || self.is_target(peer_id, shard_id)
+    }
+
+    pub fn is_source(&self, peer_id: PeerId, shard_id: ShardId) -> bool {
+        self.from == peer_id && self.shard_id == shard_id
+    }
+
+    pub fn is_target(&self, peer_id: PeerId, shard_id: ShardId) -> bool {
+        self.to == peer_id && self.to_shard_id.unwrap_or(self.shard_id) == shard_id
+    }
+}
+
+impl AliasMapping {
+    pub fn get(&self, alias: &str) -> Option<&CollectionId> {
+        self.0.get(alias)
+    }
+
+    pub fn collection_aliases<'a>(&'a self, collection_name: &'a str) -> impl Iterator<Item = Alias> + 'a {
+        self.0
+            .iter()
+            .filter(move |&(_, target)| target == collection_name)
+            .map(|(alias, _)| alias.clone())
+    }
+}
+
+// ---- the rest of the copied types' methods, verbatim (outside `verus!` until the plan functions that call them are
+// verified)
+
+impl ReshardState {
+    pub fn new(
+        uuid: Uuid,
+        direction: ReshardingDirection,
+        peer_id: PeerId,
+        shard_id: ShardId,
+        shard_key: Option<ShardKey>,
+    ) -> Self {
+        Self {
+            uuid,
+            direction,
+            peer_id,
+            shard_id,
+            shard_key,
+            stage: ReshardingStage::MigratingPoints,
+        }
+    }
+
+    pub fn matches(&self, key: &ReshardKey) -> bool {
+        let ReshardKey {
+            uuid,
+            direction,
+            peer_id,
+            shard_id,
+            shard_key,
+        } = key;
+
+        self.uuid == *uuid
+            && self.direction == *direction
+            && self.peer_id == *peer_id
+            && self.shard_id == *shard_id
+            && self.shard_key == *shard_key
+    }
+
+    pub fn key(&self) -> ReshardKey {
+        let ReshardState {
+            uuid,
+            peer_id,
+            shard_id,
+            shard_key,
+            direction,
+            stage: _,
+        } = self;
+
+        ReshardKey {
+            uuid: *uuid,
+            direction: *direction,
+            peer_id: *peer_id,
+            shard_id: *shard_id,
+            shard_key: shard_key.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for ReshardKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}/{:?}", self.peer_id, self.shard_id, self.shard_key)
+    }
+}
+
+impl std::fmt::Display for ShardKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0) // [QS2] a stand-in for the keyword or number
+    }
+}
+
+impl std::str::FromStr for Uri {
+    type Err = std::num::ParseIntError;
+    fn from_str(s: &str) -> Result<Uri, Self::Err> {
+        Ok(Uri(s.len() as u64)) // [QS2] a stand-in for tonic's parser
+    }
+}
+
+impl Version {
+    pub const fn new(major: u64, minor: u64, patch: u64) -> Version {
+        Version(major * 1_000_000 + minor * 1_000 + patch) // [QS2] a stand-in for semver's order on release versions
+    }
+}
+
+impl JsonValue {
+    pub fn is_null(&self) -> bool {
+        self.0 == 0 // [QS2] a stand-in
+    }
+}
+
+impl OptimizersConfig {
+    pub fn update(&self, diff: &OptimizersConfigDiff) -> OptimizersConfig {
+        self.clone() // [QS2] a stand-in: configuration merging is opaque
+    }
+}
+
+impl std::ops::Deref for ShardKeyMapping {
+    type Target = HashMap<ShardKey, HashSet<ShardId>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shard_key_to_shard_ids
+    }
+}
+
+impl std::ops::DerefMut for ShardKeyMapping {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.shard_key_to_shard_ids
+    }
+}
+
+impl ShardKeyMapping {
+    pub fn iter_shard_ids(&self) -> impl Iterator<Item = ShardId> + '_ {
+        self.shard_key_to_shard_ids
+            .values()
+            .flat_map(|shard_ids| shard_ids.iter().copied())
+    }
+}
+
+impl AliasMapping {
+    pub fn iter(&self) -> impl Iterator<Item = (&Alias, &CollectionId)> {
+        self.0.iter()
+    }
+
+    pub fn rename(&mut self, old_alias: &str, new_alias: Alias) -> bool {
+        let Some(collection_name) = self.0.remove(old_alias) else {
+            return false;
+        };
+
+        self.0.insert(new_alias, collection_name);
+
+        true
+    }
+}
+
+impl ShardTransfer {
+    /// Check if this transfer is related to a specific resharding operation
+    pub fn is_related_to_resharding(&self, key: &ReshardKey) -> bool {
+        // Must be a resharding transfer
+        if !self.method.is_some_and(|method| method.is_resharding()) {
+            return false;
+        }
+
+        match key.direction {
+            // Resharding up: all related transfers target the resharding shard ID
+            ReshardingDirection::Up => self
+                .to_shard_id
+                .is_some_and(|to_shard_id| key.shard_id == to_shard_id),
+            // Resharding down: all related transfers are sourced from the resharding shard ID
+            ReshardingDirection::Down => self.shard_id == key.shard_id,
+        }
+    }
+}
+

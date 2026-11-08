@@ -1,10 +1,11 @@
 //! [QD1-4] lib/storage/src/content_manager/consensus_state_machine/action.rs at the pin. Port changes are marked
-//! `[port, QTn]` (port-audit.md §4). Not in the first cut: `apply_collection_config_diffs` (QD2, with `plan`).
+//! `[port, QTn]` (port-audit.md §4).
 #![allow(unused_imports)]
 use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 
 use crate::ports::qdrant::deps::*;
+use crate::ports::qdrant::ops::UpdateCollection;
 
 verus! {
 
@@ -220,6 +221,57 @@ impl CollectionConfigDiff {
     pub fn apply(&self, config: &mut CollectionConfigInternal) -> Result<(), StorageError> {
         crate::ports::qdrant::support_specs::config_diff_apply(self, config)
     }
+}
+
+/// Diffs `update` carries, in the order `TableOfContent::update_collection` applies them, each
+/// applied to `config`.
+///
+/// Only `Vectors` and `SparseVectors` can be rejected, both for naming a vector the collection
+/// does not have. `config` holds a partial result when that happens, so the caller has to work
+/// on a copy.
+#[verifier::external_body] // [QD2-c] not yet verified
+pub fn apply_collection_config_diffs(
+    config: &mut CollectionConfigInternal,
+    update: &UpdateCollection,
+) -> Result<Vec<CollectionConfigDiff>, StorageError> {
+    let UpdateCollection {
+        vectors,
+        optimizers_config,
+        params,
+        hnsw_config,
+        quantization_config,
+        sparse_vectors,
+        strict_mode_config,
+        metadata,
+    } = update;
+
+    let diffs = [
+        optimizers_config
+            .clone()
+            .map(CollectionConfigDiff::Optimizers),
+        params.clone().map(CollectionConfigDiff::Params),
+        (*hnsw_config).map(CollectionConfigDiff::Hnsw),
+        vectors.clone().map(CollectionConfigDiff::Vectors),
+        quantization_config
+            .clone()
+            .map(CollectionConfigDiff::Quantization),
+        sparse_vectors
+            .clone()
+            .map(CollectionConfigDiff::SparseVectors),
+        strict_mode_config
+            .clone()
+            .map(CollectionConfigDiff::StrictMode),
+        metadata.clone().map(CollectionConfigDiff::Metadata),
+    ];
+
+    let mut applied = Vec::new();
+
+    for diff in diffs.into_iter().flatten() {
+        diff.apply(config)?;
+        applied.push(diff);
+    }
+
+    Ok(applied)
 }
 
 } // verus!
