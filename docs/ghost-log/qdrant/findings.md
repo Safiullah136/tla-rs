@@ -50,6 +50,24 @@ W1 sync=false: ... before remove: replicas={43: Active, 42: Active}, transfers=1
 This is the state of the authors' E1 test, reached by operations. The authors' test runs it with crashes and
 asserts that the uncrashed plan "should be accepted". With no crash, the result breaks P2.
 
+**Two variants (witness W2, `witness/w2_k1_variants.rs`, on the pin).** Each starts the same way (a sync
+transfer from 42 to 43, then 43 set Active) and takes the source away differently:
+- **(b)** `SetShardReplicaState(42, Dead, from Active)`. This is what Qdrant proposes when a replica fails updates. 42
+  is not the last active replica, so the guard passes. Deactivating 42 aborts its transfers, which marks 43 `Dead`.
+  The result is `{42: Dead, 43: Dead}`.
+- **(c)** `SetShardReplicaState(42, Partial, from Active)`, then `AbortTransfer`, which is what a failed transfer
+  driver proposes. The abort marks 43 `Dead` and has no guard. The result is `{43: Dead, 42: Partial}`.
+
+```
+W2 (b) deactivate the source: ok=true -> replicas={42: Dead, 43: Dead}, source of truth=false
+W2 (c) source to Partial ok=true, then abort ok=true -> replicas={43: Dead, 42: Partial}, source of truth=false
+```
+
+All three share one root cause. A transfer abort discards its destination's copy without asking whether that copy
+is the shard's last source of truth, and the guards before it look at the state before the abort. In the model
+(`spec.md` §2, decision S1), the guard is stated of the state after, so every one of the three operations is
+rejected there.
+
 **Reachability outside the CSM (read, not run).** Step 2 has a real proposer. After a shard snapshot recovery on a
 peer, `activate_shard` (`content_manager/snapshots/recover.rs:28-55`) proposes this peer's replica `Active` with
 `from_state: None`. It is reached from the public shard-snapshot recovery API (`src/common/snapshots.rs:389-399`),

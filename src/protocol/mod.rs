@@ -16,6 +16,7 @@ pub mod TwoPhase;
 pub mod VerticalPaxos;
 pub mod common;
 pub mod Tcp; // [N0] Abstract RFC 9293 endpoint spec (docs/ghost-log/smoltcp/roadmap.md §3).
+pub mod Qdrant; // [QD1-3] Qdrant's cluster-metadata model (docs/ghost-log/qdrant/roadmap.md §3)
 pub mod ghost_log_core; // [A14 T1] the protocol-independent ghost-log core (prototype)
 pub mod ghost_log_certs; // [A14 T1] certificates as positions in the log, generic over the marks
 pub mod ghost_log_wire; // [A14 T1] the send rule: queued wire messages are copies of recorded sends

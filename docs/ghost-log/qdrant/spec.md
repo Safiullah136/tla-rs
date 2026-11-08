@@ -1,0 +1,59 @@
+# Qdrant CSM: the spec
+
+The abstract cluster-metadata model (`src/protocol/Qdrant/`), ours: Qdrant has no upstream spec (`roadmap.md` §3).
+This file records what the model says and the choices behind it. First slice (QD1-3, 2026-11-08): collections, their
+shards and replicas, and ordinary shard transfers.
+
+## 1. State (`types.rs`)
+
+- **The cluster** (`CState`): its collections (`Map<CId, Coll>`) and its peers.
+- **A collection** (`Coll`): its shards, each a map from peer to replica state (`RState`, all eleven of Qdrant's
+  `ReplicaState`), and its registered transfers.
+- **A transfer** (`Transfer`): a shard, a source and a destination peer, `sync` (replication keeps the source, a move
+  does not), and the method. The method decides the destination's state while the transfer runs: `Partial` for
+  stream records, `Recovery` for snapshot and WAL delta.
+- **A source of truth** (`has_source`): an Active replica (`Active` or `ReshardingScaleDown`, Qdrant's `is_active`)
+  or, when none is active, a founding one (`Initializing` or `Listener`). This is what Qdrant's
+  `is_last_source_of_truth` protects.
+
+Collection names are abstract identifiers; aliases are resolved before an operation reaches the model. Later slices
+add configuration, shard keys, resharding, payload schemas, aliases, peer metadata and the cluster settings.
+
+## 2. Operations (`model.rs`)
+
+One spec step is one committed operation. Either it is accepted (`step` is `Some`), or it is rejected and changes
+nothing.
+
+| Operation | Precondition | Effect |
+|---|---|---|
+| `CreateCollection(c, shards)` | `c` is new; every shard lists at least one peer, all of them cluster peers | every listed replica `Initializing` |
+| `DeleteCollection(c)` | none | `c` removed (accepted even when absent: Qdrant answers `false`) |
+| `StartTransfer(c, t)` | the shard exists; both peers exist and differ; the source replica is active; no transfer has `t`'s name; no other transfer of the shard shares a peer with `t` | the destination replica set to the method's running state; `t` registered |
+| `FinishTransfer(c, k)` | a transfer named `k` | the destination `Active`; for a move, the source replica removed; `k` unregistered |
+| `AbortTransfer(c, k)` | a transfer named `k`; **no shard loses its source of truth** | the destination's copy discarded (`Dead` for a replication, removed for a move); `k` unregistered |
+| `SetReplicaState(c, shard, peer, st, from)` | the shard exists; the peer exists or holds a replica; `from` matches if given; **no shard loses its source of truth** | if `st` is `Dead`, the transfers the replica takes part in are aborted first; then the replica set to `st` |
+| `RemoveReplica(c, shard, peer)` | the replica exists; **no shard loses its source of truth** | the transfers the replica takes part in are aborted (its own copy left to the removal); the replica removed |
+
+**Decision S1 (2026-11-08, mine; for the user to confirm).** The guard "no shard loses its source of truth" is
+stated of the state *after* the operation, including the transfer aborts the operation causes. Qdrant's error
+messages state the same rule ("must have at least one active replica after removing"), but Qdrant checks it on the
+state *before*. This is where K1 shows up: Qdrant accepts operations the model rejects (`findings.md` K1). The
+alternative was to state P2 as a theorem over unguarded operations. P2 would then simply be false for the model, and
+the model would have to choose a fix, which is Qdrant's choice, not ours.
+
+**Not in the first slice.** Resharding transfers, transfer restarts, mixed-version clusters
+(`all_peers_at_version`), batches of replica removals (`plan_replica_changes` takes a list; the slice takes one), and
+the remaining operations.
+
+## 3. Properties
+
+| # | Where | Statement |
+|---|---|---|
+| P1 | `actions.rs`: `replay_safe(plan)` | after a crash that executed the first `k` actions of an accepted plan, planning the operation again is accepted and reaches the state the whole plan reaches; a rejection is allowed only if that state was reached already |
+| P2 | `safety.rs`: `inv`, `p2()` | every shard has a source of truth (`sources_ok`); every transfer names an existing shard and two different peers, one transfer per name, and two transfers of one shard share no peer (`transfers_ok`). `theorem_p2_init` proved; the step proof is QD4 |
+| refinement | `actions.rs`: `plans_refine(plan)` | an accepted plan executes to the model's step; `plans_complete(plan)` is the converse (not needed for safety) |
+
+**Storage actions** (`actions.rs`). `Act` keeps the actions that change cluster state, and `Local` stands for the ones
+that change nothing (drivers, proxies, local shards). `apply` is Qdrant's `ClusterState::apply_action` on the
+abstract state: total, and a no-op for a missing collection or shard. P1 and the refinement are stated over any
+planner; the port proves them of Qdrant's `plan`.

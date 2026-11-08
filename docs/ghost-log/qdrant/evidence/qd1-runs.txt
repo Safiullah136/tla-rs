@@ -14,3 +14,12 @@ W1 sync=true: start ok=true activate ok=true | before remove: replicas={43: Acti
 W1 sync=false: start ok=true activate ok=true | before remove: replicas={43: Active, 42: Active}, transfers=1 | remove ok=true | after: replicas=Some({}), transfers=0, active replicas=0
 thread 'content_manager::consensus_state_machine::tests::ops::update_collection::w1_remove_source_during_transfer' panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/update_collection.rs:535:5:
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s
+
+## W2: scripts/bench/qdrant/witness/run.sh witness/w2_k1_variants.rs w2_k1_variants
+== qdrant 0dc965afc w2_k1_variants (appended to tests/ops/update_collection.rs)
+W2 (b) deactivate the source: ok=true -> replicas={42: Dead, 43: Dead}, source of truth=false
+W2 (c) source to Partial ok=true, then abort ok=true -> replicas={43: Dead, 42: Partial}, source of truth=false
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s
+
+## QD1-3: the spec draft (verus-1018)
+verus --verify-module protocol::Qdrant::{types,model,safety,actions}: verification results:: 3 verified, 0 errors; trigger notes: 0
