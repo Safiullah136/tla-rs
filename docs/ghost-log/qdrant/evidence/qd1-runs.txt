@@ -1,0 +1,16 @@
+# QD1-1 / QD1-6 runs, 2026-11-08, qdrant 0dc965af, rustc 1.98.1 (scripts/bench/qdrant/env.sh)
+
+## Baseline: the CSM and consensus manager tests at the pin
+cargo test -p storage --lib consensus_state_machine: test result: ok. 122 passed; 0 failed
+cargo test -p storage --lib consensus_manager:       test result: ok. 50 passed; 0 failed
+
+## E1: scripts/bench/qdrant/e1/run.sh guard 20000 (the replica-guard exemption off)
+== E1 mode=guard cases=20000 tree=0dc965afc
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 11.23s
+
+## W1: scripts/bench/qdrant/witness/run.sh witness/w1_remove_source_during_transfer.rs w1_remove_source_during_transfer
+== qdrant 0dc965afc w1_remove_source_during_transfer (appended to tests/ops/update_collection.rs)
+W1 sync=true: start ok=true activate ok=true | before remove: replicas={43: Active, 42: Active}, transfers=1 | remove ok=true | after: replicas=Some({43: Dead}), transfers=0, active replicas=0
+W1 sync=false: start ok=true activate ok=true | before remove: replicas={43: Active, 42: Active}, transfers=1 | remove ok=true | after: replicas=Some({}), transfers=0, active replicas=0
+thread 'content_manager::consensus_state_machine::tests::ops::update_collection::w1_remove_source_during_transfer' panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/update_collection.rs:535:5:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s

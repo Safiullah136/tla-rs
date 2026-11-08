@@ -1,0 +1,28 @@
+diff --git a/lib/storage/src/content_manager/consensus_state_machine/tests/replay.rs b/lib/storage/src/content_manager/consensus_state_machine/tests/replay.rs
+index 33166577e..8c935b08a 100644
+--- a/lib/storage/src/content_manager/consensus_state_machine/tests/replay.rs
++++ b/lib/storage/src/content_manager/consensus_state_machine/tests/replay.rs
+@@ -66,7 +66,8 @@ proptest! {
+     /// because both implementations can invalidate that check before completing the operation.
+     #[test]
+     fn replay_after_crash_converges((state, operation) in arb_state_and_operation()) {
+-        if replay_may_diverge(&operation) {
++        // [E1 experiment] E1_NO_DIVERGE_EXEMPTION=1 also checks the operations the test exempts as non-idempotent
++        if replay_may_diverge(&operation) && std::env::var("E1_NO_DIVERGE_EXEMPTION").is_err() {
+             return Ok(());
+         }
+ 
+@@ -106,8 +107,12 @@ proptest! {
+                         &actions[..crash_after],
+                         &err,
+                     );
++                    // [E1 experiment] the guard exemption is reported, not applied
++                    if std::env::var("E1_KEEP_GUARD_EXEMPTION").is_err() && known_guard_failure {
++                        println!("E1 guard exemption would apply: crash after {crash_after} of {}", actions.len());
++                    }
+                     prop_assert!(
+-                        reached_goal || known_guard_failure,
++                        reached_goal || (known_guard_failure && std::env::var("E1_KEEP_GUARD_EXEMPTION").is_ok()),
+                         "replay after {} of {} actions was rejected before reaching the goal: {}",
+                         crash_after,
+                         actions.len(),

@@ -109,12 +109,15 @@ plans never read the fields a dirty mark covers.
 
 | Id | What | Source | Status |
 |---|---|---|---|
-| E1 | `replay_after_crash_converges` fails: "replay after 6 of 8 actions was rejected before reaching the goal: Shard 1 must have at least one active replica" | #10894, open (flaky proptest) | first witness target: a deterministic case. P1 should show it as a proof failure |
+| E1 | `replay_after_crash_converges` fails: "replay after 6 of 8 actions was rejected before reaching the goal: Shard 1 must have at least one active replica" | #10894, open (flaky proptest) | QD1-1: the replica guard is not replay-safe; the authors' own deterministic test asserts the rejection; 20,000 random cases do not hit it (`findings.md` E1) |
+| K1 | removing the source replica while a transfer to an Active destination is registered leaves the shard with no Active replica (P2), with no crash | W1, 2026-11-08 | witnessed at the CSM level; reachable through the shard-snapshot recovery API (`findings.md` K1); host-level witness in QD6 |
 | E2 | #10885 (replica removal during transfer abort not replay-safe), fixed by #10887; #11199 (the CSM created a missing shard key when resharding started) | closed | known; regression targets |
 | L1 | `Storage::snapshot` builds its data from the applied state but labels it with `hard_state.commit` (`consensus_manager.rs:1365-1366`, two TODOs). If commit > applied, a follower that installs it skips entries | read, not run | the C2 snapshot clause; a 3-node witness |
 | L2 | A partial recovery writes the schema several awaits before it marks the collection dirty (`src/common/snapshots.rs:357-361`). A `finish_state_machine` check in that window reports a divergence: a panic in debug builds, a reload in release | read 2026-11-08 | witness, low weight |
 | L3 | `create_payload_index` indexes shards asynchronously (`wait=false`). A concurrent partial recovery can compute a schema without the new field and overwrite it, after which every shard has the index | read 2026-11-08 | data-plane consistency; witness |
 | L4 | `apply_snapshot` invalidates the CSM (`consensus_manager.rs:691`) while transfer drivers may run | survey | check in QD5 |
+| L5 | plans read node-local configuration (`NodeContext`): `max_collections`, defaults, the default transfer method | read 2026-11-08 | a P3 premise and a `peer_id` lemma (`findings.md` L5) |
+| L6 | a service error is reported to the waiting client, then the entry is re-applied after a restart | read 2026-11-08 | check against P4 |
 | D1 | P3 and the partial recovery: make the payload schema per-peer, or leave partial recovery out of scope | — | user decision, after QD1 |
 
 ## 6. Risks (checked in phase 1)
@@ -140,8 +143,8 @@ plans never read the fields a dirty mark covers.
 
 | Step | Work | Done when |
 |---|---|---|
-| QD1-1 | pin file and fetch script; build Qdrant at the pin; run the CSM tests and the proptest; seed search for E1 | E1 deterministic, or its seed space recorded |
-| QD1-2 | boundary: the CSM's types and functions, the host's entry points, the contracts C1–C3; a port boundary table | table in `port-audit.md` |
+| QD1-1 | pin file and fetch script; build Qdrant at the pin; run the CSM tests and the proptest; seed search for E1 | E1 deterministic, or its seed space recorded. **Done 2026-11-08:** 122 + 50 tests pass at the pin; E1 characterized; K1 found and witnessed (W1) (`evidence/qd1-runs.txt`) |
+| QD1-2 | boundary: the CSM's types and functions, the host's entry points, the contracts C1–C3; a port boundary table | table in `port-audit.md`. **First cut 2026-11-08** (`port-audit.md` §1–§3) |
 | QD1-3 | spec draft: the state, the operations of a first slice (collections, shards and replicas, transfers), P1 and P2 stated | `src/protocol/Qdrant/` verifies, with no proof of P1/P2 yet |
 | QD1-4 | port first cut: `action.rs`, `state/mod.rs`, `state/apply.rs` into `verus!` (apply is total), then the first slice of `plan.rs` | verifies; T ledger started |
 | QD1-5 | R1 and R5: what lifting B34 takes; Qdrant's raft configuration against the gates | a decision recorded |

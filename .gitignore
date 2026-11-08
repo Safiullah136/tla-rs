@@ -69,3 +69,6 @@ scripts/bench/libp2p-kad/out/
 # TiKV reference checkout (pinned by third_party/tikv.lock; fetch with scripts/fetch_tikv.sh)
 third_party/tikv/
 scripts/bench/tikv/out/
+
+# Qdrant reference checkout (pinned by third_party/qdrant.lock; fetch with scripts/fetch_qdrant.sh)
+third_party/qdrant/
