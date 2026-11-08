@@ -1051,7 +1051,6 @@ impl ClusterState {
         actions
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     pub fn plan_transfer(
         &self,
         context: &NodeContext,
@@ -1103,13 +1102,14 @@ impl ClusterState {
         }
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_start_transfer(
         &self,
         context: &NodeContext,
         collection: String,
         transfer: &ShardTransfer,
-    ) -> StorageResult<Actions> {
+    ) -> StorageResult<Actions>
+        requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+    {
         let state = self.collection(&collection).expect("collection exists");
         validate_transfer(transfer, &self.peer_address_by_id, state)?;
 
@@ -1159,7 +1159,6 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn resolve_transfer_method(
         &self,
         context: &NodeContext,
@@ -1171,11 +1170,7 @@ impl ClusterState {
         }
 
         if self.all_peers_at_version(&Version::new(1, 18, 0)) {
-            return Err(StorageError::service_error(format!(
-                "Shard transfer {}:{} -> {} has no method set; the coordinating peer must pick a \
-                 transfer method before submitting to consensus",
-                transfer.shard_id, transfer.from, transfer.to,
-            )));
+            return Err(err_transfer_without_method(transfer.shard_id, transfer.from, transfer.to)); // [port, QT17]
         }
 
         let optimizers = match &context.optimizers_overwrite {
@@ -1196,13 +1191,14 @@ impl ClusterState {
         Ok(method)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_restart_transfer(
         &self,
         context: &NodeContext,
         collection: String,
         restart: &ShardTransferRestart,
-    ) -> StorageResult<Actions> {
+    ) -> StorageResult<Actions>
+        requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+    {
         let state = self.collection(&collection).expect("collection exists");
 
         let key = restart.key();
@@ -1219,10 +1215,7 @@ impl ClusterState {
         let initial_state = initial_replica_state_for_transfer(state, method)?;
 
         if !state.shards.contains_key(&transfer.shard_id) {
-            return Err(StorageError::bad_request(format!(
-                "Shard {} doesn't exist",
-                transfer.shard_id,
-            )));
+            return Err(err_shard_doesnt_exist(transfer.shard_id)); // [port, QT17]
         }
 
         // Transfer restart should only be used for *ordinary* transfers.
@@ -1241,13 +1234,11 @@ impl ClusterState {
                 transfer.method,
             );
 
-            debug_assert_ne!(
-                transfer.method,
-                Some(ShardTransferMethod::ReshardingStreamRecords),
-            );
+            // [port, QT7] `debug_assert_ne!` / `debug_assert_eq!`
+            debug_check(transfer.method != Some(ShardTransferMethod::ReshardingStreamRecords), "resharding transfer restarted");
 
-            debug_assert_eq!(transfer.to_shard_id, None);
-            debug_assert_eq!(transfer.filter, None);
+            debug_check(transfer.to_shard_id.is_none(), "restarted transfer has a target shard");
+            debug_check(transfer.filter.is_none(), "restarted transfer has a filter");
         }
 
         if method == ShardTransferMethod::ReshardingStreamRecords {
@@ -1256,7 +1247,7 @@ impl ClusterState {
                  for transfer {key:?}",
             );
 
-            debug_assert_ne!(method, ShardTransferMethod::ReshardingStreamRecords);
+            debug_check(method != ShardTransferMethod::ReshardingStreamRecords, "restart to resharding"); // [port, QT7]
         }
 
         transfer.method = Some(method);
@@ -1283,19 +1274,18 @@ impl ClusterState {
             });
         }
 
-        actions.extend([
-            Action::SetReplicaState {
-                collection: collection.clone(),
-                shard_id: transfer.shard_id,
-                peer_id: transfer.to,
-                state: initial_state,
-            },
-            Action::SetTransferMethod {
-                collection: collection.clone(),
-                key,
-                method,
-            },
-        ]);
+        // [port, QT16] `actions.extend([a, b])`: two pushes
+        actions.push(Action::SetReplicaState {
+            collection: collection.clone(),
+            shard_id: transfer.shard_id,
+            peer_id: transfer.to,
+            state: initial_state,
+        });
+        actions.push(Action::SetTransferMethod {
+            collection: collection.clone(),
+            key,
+            method,
+        });
 
         if context.peer_id == restart.from {
             actions.push(Action::SpawnTransferDriver {
@@ -1307,13 +1297,14 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_finish_transfer(
         &self,
         context: &NodeContext,
         collection: String,
         transfer: &ShardTransfer,
-    ) -> StorageResult<Actions> {
+    ) -> StorageResult<Actions>
+        requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+    {
         let state = self.collection(&collection).expect("collection exists");
 
         let key = transfer.key();
@@ -1335,9 +1326,12 @@ impl ClusterState {
         if let Some(shard) = state.shards.get(&destination_shard) { // [port, QT10] a let chain, nested
             if shard.replicas.contains_key(&transfer.to) {
                 let replica_state = if is_resharding {
-                    match state.resharding.as_ref().map(|state| state.direction) {
-                        Some(ReshardingDirection::Up) => ReplicaState::Resharding,
-                        Some(ReshardingDirection::Down) => ReplicaState::ReshardingScaleDown,
+                    // [port, QT16] `state.resharding.as_ref().map(|state| state.direction)`: matched directly
+                    match &state.resharding {
+                        Some(resharding) => match resharding.direction {
+                            ReshardingDirection::Up => ReplicaState::Resharding,
+                            ReshardingDirection::Down => ReplicaState::ReshardingScaleDown,
+                        },
                         None => ReplicaState::Dead,
                     }
                 } else {
@@ -1389,12 +1383,13 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_recovery_to_partial(
         &self,
         collection: String,
         key: ShardTransferKey,
-    ) -> StorageResult<Actions> {
+    ) -> StorageResult<Actions>
+        requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+    {
         let state = self.collection(&collection).expect("collection exists");
 
         let Some(transfer) = transfer_by_key(state, key) else {
@@ -1418,22 +1413,20 @@ impl ClusterState {
                 transfer.method,
             );
 
-            debug_assert!(is_snapshot_or_wal_delta);
-            debug_assert_eq!(transfer.to_shard_id, None);
-            debug_assert_eq!(transfer.filter, None);
+            // [port, QT7] `debug_assert!` / `debug_assert_eq!`
+            debug_check(is_snapshot_or_wal_delta, "RecoveryToPartial of another method");
+            debug_check(transfer.to_shard_id.is_none(), "RecoveryToPartial with a target shard");
+            debug_check(transfer.filter.is_none(), "RecoveryToPartial with a filter");
         }
 
-        let current = state
-            .shards
-            .get(&key.shard_id)
-            .and_then(|shard| shard.replicas.get(&key.to))
-            .copied()
-            .ok_or_else(|| {
-                StorageError::bad_input(format!(
-                    "Replica {} of {collection}:{} does not exist",
-                    key.to, key.shard_id,
-                ))
-            })?;
+        // [port, QT16] `.get(..).and_then(|shard| shard.replicas.get(..)).copied().ok_or_else(|| ..)?`: matched
+        let current = match state.shards.get(&key.shard_id) {
+            Some(shard) => match shard.replicas.get(&key.to) {
+                Some(current) => *current,
+                None => return Err(err_replica_of_missing(key.to, &collection, key.shard_id)), // [port, QT17]
+            },
+            None => return Err(err_replica_of_missing(key.to, &collection, key.shard_id)), // [port, QT17]
+        };
 
         let is_partial_snapshot_or_recovery = matches!(
             current,
@@ -1441,13 +1434,7 @@ impl ClusterState {
         );
 
         if !is_partial_snapshot_or_recovery {
-            return Err(StorageError::bad_input(format!(
-                "Replica {} of {collection}:{} has unexpected {current:?} (expected {:?} or {:?})",
-                key.to,
-                key.shard_id,
-                ReplicaState::PartialSnapshot,
-                ReplicaState::Recovery,
-            )));
+            return Err(err_replica_unexpected_state(key.to, &collection, key.shard_id, current)); // [port, QT17]
         }
 
         Ok(vec![Action::SetReplicaState {
@@ -2006,35 +1993,26 @@ fn initial_replica_state_for_transfer(
     }
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
 fn validate_transfer(
     transfer: &ShardTransfer,
     peer_addresses: &PeerAddressById,
     state: &State,
 ) -> StorageResult<()> {
-    let source_replicas = state
-        .shards
-        .get(&transfer.shard_id)
-        .map(|shard| &shard.replicas);
+    // [port, QT16] `.get(..).map(|shard| &shard.replicas)`: matched
+    let source_replicas = match state.shards.get(&transfer.shard_id) {
+        Some(shard) => Some(&shard.replicas),
+        None => None,
+    };
 
     let Some(source_replicas) = source_replicas else {
-        return Err(StorageError::bad_request(format!(
-            "Shard {} does not exist",
-            transfer.shard_id,
-        )));
+        return Err(err_shard_missing_bad_request(transfer.shard_id)); // [port, QT17]
     };
 
     if !peer_addresses.contains_key(&transfer.from) {
-        return Err(StorageError::bad_request(format!(
-            "Peer {} does not exist",
-            transfer.from,
-        )));
+        return Err(err_peer_missing(transfer.from)); // [port, QT17]
     }
     if !peer_addresses.contains_key(&transfer.to) {
-        return Err(StorageError::bad_request(format!(
-            "Peer {} does not exist",
-            transfer.to,
-        )));
+        return Err(err_peer_missing(transfer.to)); // [port, QT17]
     }
 
     let is_active_or_resharding_scale_down = matches!(
@@ -2043,48 +2021,32 @@ fn validate_transfer(
     );
 
     if !is_active_or_resharding_scale_down {
-        return Err(StorageError::bad_request(format!(
-            "Shard {} is not active on peer {}",
-            transfer.shard_id, transfer.from,
-        )));
+        return Err(err_not_active_on_peer(transfer.shard_id, transfer.from)); // [port, QT17]
     }
 
-    let destination_replicas = transfer
-        .to_shard_id
-        .and_then(|shard_id| state.shards.get(&shard_id))
-        .map(|shard| &shard.replicas);
+    // [port, QT16] `.to_shard_id.and_then(|shard_id| state.shards.get(&shard_id)).map(|shard| &shard.replicas)`
+    let destination_replicas = match transfer.to_shard_id {
+        Some(shard_id) => match state.shards.get(&shard_id) {
+            Some(shard) => Some(&shard.replicas),
+            None => None,
+        },
+        None => None,
+    };
 
     if transfer_by_key(state, transfer.key()).is_some() {
         let destination_replicas = destination_replicas.unwrap_or(source_replicas);
 
         if let Some(replica_state) = destination_replicas.get(&transfer.to) { // [port, QT10] a let chain, nested
             if replica_state.is_partial_or_recovery() {
-                return Err(StorageError::bad_request(format!(
-                    "Shard {} is already involved in transfer {} -> {}",
-                    transfer.shard_id, transfer.from, transfer.to,
-                )));
+                return Err(err_already_involved(transfer.shard_id, transfer.from, transfer.to)); // [port, QT17]
             }
         }
     }
 
-    let conflicting_transfer = state
-        .transfers
-        .iter()
-        .filter(|existing| {
-            existing.key() != transfer.key() && existing.shard_id == transfer.shard_id
-        })
-        .find(|existing| {
-            existing.from == transfer.from
-                || existing.to == transfer.from
-                || existing.from == transfer.to
-                || existing.to == transfer.to
-        });
+    let conflicting_transfer = conflicting_transfer(&state.transfers, transfer); // [port, QT8] `.iter().filter(..).find(..)`
 
     if let Some(existing) = conflicting_transfer {
-        return Err(StorageError::bad_request(format!(
-            "Shard {} is already involved in transfer {} -> {}",
-            transfer.shard_id, existing.from, existing.to,
-        )));
+        return Err(err_already_involved(transfer.shard_id, existing.from, existing.to)); // [port, QT17]
     }
 
     let is_resharding = transfer.method == Some(ShardTransferMethod::ReshardingStreamRecords);
@@ -2095,63 +2057,38 @@ fn validate_transfer(
         ("filtered points", "Filtered")
     } else {
         if let Some(to_shard_id) = transfer.to_shard_id {
-            return Err(StorageError::bad_request(format!(
-                "Target shard {to_shard_id} can only be set for {:?} \
-                 or filtered streaming records transfers",
-                ShardTransferMethod::ReshardingStreamRecords,
-            )));
+            return Err(err_target_shard_not_allowed(to_shard_id)); // [port, QT17]
         }
 
         return Ok(());
     };
 
     let Some(to_shard_id) = transfer.to_shard_id else {
-        return Err(StorageError::bad_request(format!(
-            "Target shard is not set for {transfer_kind} transfer",
-        )));
+        return Err(err_target_shard_unset(transfer_kind)); // [port, QT17]
     };
 
     let Some(destination_replicas) = destination_replicas else {
-        return Err(StorageError::bad_request(format!(
-            "Destination shard {to_shard_id} does not exist",
-        )));
+        return Err(err_destination_missing(to_shard_id)); // [port, QT17]
     };
 
     if transfer.shard_id == to_shard_id {
-        return Err(StorageError::bad_request(format!(
-            "Source and target shard must be different for {transfer_kind} transfer, both are \
-             {to_shard_id}",
-        )));
+        return Err(err_same_shard(transfer_kind, to_shard_id)); // [port, QT17]
     }
 
     if destination_replicas.get(&transfer.to) == Some(&ReplicaState::Dead) {
-        return Err(StorageError::bad_request(format!(
-            "{transfer_name} shard transfer can't be started, because destination shard {}/{to_shard_id} is dead",
-            transfer.to,
-        )));
+        return Err(err_destination_dead(transfer_name, transfer.to, to_shard_id)); // [port, QT17]
     }
 
     if !is_resharding {
         return Ok(());
     }
 
-    let source_key = state
-        .shards_key_mapping
-        .iter()
-        .find(|(_, shard_ids)| shard_ids.contains(&transfer.shard_id))
-        .map(|(key, _)| key);
+    let source_key = shard_key_of(&state.shards_key_mapping, transfer.shard_id); // [port, QT8] `.iter().find(..).map(..)`
 
-    let target_key = state
-        .shards_key_mapping
-        .iter()
-        .find(|(_, shard_ids)| shard_ids.contains(&to_shard_id))
-        .map(|(key, _)| key);
+    let target_key = shard_key_of(&state.shards_key_mapping, to_shard_id); // [port, QT8]
 
     if source_key != target_key {
-        return Err(StorageError::bad_request(format!(
-            "Source and target shard must have the same shard key, but they have \
-             {source_key:?} and {target_key:?}",
-        )));
+        return Err(err_shard_key_mismatch(source_key, target_key)); // [port, QT17]
     }
 
     Ok(())

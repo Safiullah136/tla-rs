@@ -37,7 +37,6 @@ impl ConsensusStateMachine {
     }
 
     /// Replace collection state after an external change
-    #[verifier::external_body] // [QD2-b] not yet verified
     pub fn resync_collection(
         &mut self,
         collection: &CollectionId,
@@ -50,15 +49,18 @@ impl ConsensusStateMachine {
     }
 
     /// Advance the state through actions whose storage execution completed successfully
-    #[verifier::external_body] // [QD2-b] not yet verified
     pub fn apply_actions(&mut self, actions: &[Action]) {
-        for action in actions {
-            self.state.apply_action(action);
+        // [port, QT16] `for action in actions`: by index
+        let mut i: usize = 0;
+        while i < actions.len()
+            decreases actions.len() - i,
+        {
+            self.state.apply_action(&actions[i]);
+            i += 1;
         }
     }
 
     /// Plan an operation without changing state, preserving its response even for cleanup actions
-    #[verifier::external_body] // [QD2-b] not yet verified
     pub fn plan(&self, operation: &ConsensusOperations) -> Result<Plan, StorageError> {
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
@@ -102,7 +104,6 @@ impl ConsensusStateMachine {
         Ok(Plan { actions, result })
     }
 
-    #[verifier::external_body] // [QD2-b] not yet verified
     fn plan_collection_meta(
         &self,
         operation: &CollectionMetaOperations,

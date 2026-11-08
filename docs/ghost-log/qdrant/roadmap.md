@@ -183,7 +183,7 @@ core cannot be separated from the host without rewriting. A stop hands the slot 
 
 | Step | Work | Done when |
 |---|---|---|
-| QD2 | the whole CSM into `verus!`, file by file, the configuration types abstracted (R2) | every CSM function inside `verus!`, its panics (the `expect`s) proved absent or logged |
+| QD2 | the whole CSM into `verus!`, file by file, the configuration types abstracted (R2) | every CSM function inside `verus!`, its panics (the `expect`s) proved absent or logged. **2026-11-08:** the whole CSM compiles in the port; the first slice's plans and the machine are verified (92/0); 27 functions outside the first slice are still trusted (`port-audit.md` §4, batch 5) |
 | QD3 | the coupling: the cache to the spec state; each operation's plan-and-apply refines one spec step; the ghost log of §4 | each entry point's contract states its spec step |
 | QD4 | the spec proofs: P1 and P2 per operation | proved |
 | QD5 | the host (L3): `apply_entries`, `Storage`, the Ready loop against C2; the snapshot clause (L1); P3 composed with the raft-rs theorem; P4 | proved, or the failing clause found and witnessed |

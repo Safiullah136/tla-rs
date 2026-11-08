@@ -173,3 +173,26 @@ original `match`, the same result). Both are now verbatim. A scripted comparison
 | QT16 (more) | `position(..).unwrap_or(len)`, the `config_action` closure and its two `map(..).collect()`s as loops | `plan_update_collection` | closures |
 | QT17 (more) | `err_shard_of_collection_missing`, `err_no_replica`, `err_must_keep_active`, `err_collection_exists`, `err_max_collections`, `err_alias_exists` | the four plans | `format!` |
 
+**QD2-c, batch 5 (2026-11-08): the first slice is verified.**
+- **Verified, no longer trusted:**
+  - the transfer group: `plan_transfer`, `plan_start_transfer`, `plan_finish_transfer`, `plan_restart_transfer`,
+    `plan_recovery_to_partial`, `validate_transfer`, `resolve_transfer_method`;
+  - the machine: `ConsensusStateMachine::{plan, plan_collection_meta, apply_actions, resync_collection}`.
+- **Status.** `verus-1018` on all port modules: 92 verified, 0 errors, 0 trigger notes.
+- **Still trusted (27 functions), all outside the first slice:**
+  - resharding (`plan_resharding` and its nine helpers);
+  - shard keys (`plan_create_shard_key`, `plan_drop_shard_key`, `shard_ids_for_key`, `shard_belongs_to_key`);
+  - named vectors and payload indexes (four plans);
+  - aliases (`plan_change_aliases`, `apply_alias_actions`);
+  - peers (`plan_add_peer`, `plan_remove_peer`, `plan_remove_peer_from_collection`);
+  - metadata and quota (three plans);
+  - `apply_collection_config_diffs` and `shard_distribution`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT7 (more) | `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` as `debug_check(cond, msg)` | `plan_restart_transfer`, `plan_recovery_to_partial` | formatting macros |
+| QT8 (more) | `conflicting_transfer`, `shard_key_of` | `validate_transfer` | iterator chains with closures |
+| QT16 (more) | `Option` closure chains (`map`, `and_then`, `copied`, `ok_or_else`) as `match`es | `validate_transfer`, `plan_finish_transfer`, `plan_recovery_to_partial` | closures |
+| QT17 (more) | 14 error functions for the transfer group, plus `err_internal_signal`. Its message leaves out the formatted operation, because the operations carry opaque fields | the transfer group, the machine's `plan` | `format!` |
+| QS4 | std's `Box::as_ref` specified | `support_specs.rs` | the machine reads the boxed operation through it |
+

@@ -111,6 +111,18 @@ pub fn config_diff_apply(diff: &CollectionConfigDiff, config: &mut CollectionCon
     Ok(())
 }
 
+// ---- std: `Box::as_ref` (the machine's `plan` reads the boxed operation through it)
+
+pub assume_specification<T: ?Sized, A: core::alloc::Allocator>[ <Box<T, A> as core::convert::AsRef<T>>::as_ref ](b: &Box<T, A>) -> (r: &T)
+    ensures r == &**b,
+;
+
+// ---- methods of the opaque shims the plans call (deps.rs), unspecified
+
+pub assume_specification[ Version::new ](major: u64, minor: u64, patch: u64) -> Version;
+
+pub assume_specification[ OptimizersConfig::update ](config: &OptimizersConfig, diff: &OptimizersConfigDiff) -> OptimizersConfig;
+
 // ---- [QS2] the opaque types (deps.rs): opaque to Verus; `Clone` returns an equal value
 
 #[verifier::external_type_specification]
@@ -378,6 +390,31 @@ pub fn aliases_of(aliases: &AliasMapping, collection: &str) -> BTreeSet<String> 
     aliases.collection_aliases(collection).collect()
 }
 
+/// plan.rs, `validate_transfer`: another transfer of the shard sharing a peer, verbatim.
+#[verifier::external_body]
+pub fn conflicting_transfer<'a>(transfers: &'a HashSet<ShardTransfer>, transfer: &ShardTransfer) -> Option<&'a ShardTransfer> {
+    transfers
+        .iter()
+        .filter(|existing| {
+            existing.key() != transfer.key() && existing.shard_id == transfer.shard_id
+        })
+        .find(|existing| {
+            existing.from == transfer.from
+                || existing.to == transfer.from
+                || existing.from == transfer.to
+                || existing.to == transfer.to
+        })
+}
+
+/// plan.rs, `validate_transfer`: the shard key a shard belongs to, verbatim.
+#[verifier::external_body]
+pub fn shard_key_of(mapping: &ShardKeyMapping, shard_id: ShardId) -> Option<&ShardKey> {
+    mapping
+        .iter()
+        .find(|(_, shard_ids)| shard_ids.contains(&shard_id))
+        .map(|(key, _)| key)
+}
+
 /// `transfers.sort_by_key(|&key| transfer_sort_key(key))`.
 #[verifier::external_body]
 pub fn sort_transfer_keys(transfers: &mut Vec<ShardTransferKey>) {
@@ -492,6 +529,173 @@ pub fn err_alias_exists(collection: &String) -> (r: StorageError)
     ))
 }
 
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_shard_missing_bad_request(shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Shard {} does not exist",
+        shard_id,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_peer_missing(peer_id: PeerId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Peer {} does not exist",
+        peer_id,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_not_active_on_peer(shard_id: ShardId, peer_id: PeerId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Shard {} is not active on peer {}",
+        shard_id, peer_id,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_already_involved(shard_id: ShardId, from: PeerId, to: PeerId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Shard {} is already involved in transfer {} -> {}",
+        shard_id, from, to,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_target_shard_not_allowed(to_shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Target shard {to_shard_id} can only be set for {:?} \
+         or filtered streaming records transfers",
+        ShardTransferMethod::ReshardingStreamRecords,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_target_shard_unset(transfer_kind: &str) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Target shard is not set for {transfer_kind} transfer",
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_destination_missing(to_shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Destination shard {to_shard_id} does not exist",
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_same_shard(transfer_kind: &str, to_shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Source and target shard must be different for {transfer_kind} transfer, both are \
+         {to_shard_id}",
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_destination_dead(transfer_name: &str, to: PeerId, to_shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "{transfer_name} shard transfer can't be started, because destination shard {}/{to_shard_id} is dead",
+        to,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_shard_key_mismatch(source_key: Option<&ShardKey>, target_key: Option<&ShardKey>) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Source and target shard must have the same shard key, but they have \
+         {source_key:?} and {target_key:?}",
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_transfer_without_method(shard_id: ShardId, from: PeerId, to: PeerId) -> (r: StorageError)
+    ensures r is ServiceError,
+{
+    StorageError::service_error(format!(
+        "Shard transfer {}:{} -> {} has no method set; the coordinating peer must pick a \
+         transfer method before submitting to consensus",
+        shard_id, from, to,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_shard_doesnt_exist(shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Shard {} doesn't exist",
+        shard_id,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_replica_of_missing(to: PeerId, collection: &String, shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadInput,
+{
+    StorageError::bad_input(format!(
+        "Replica {} of {collection}:{} does not exist",
+        to, shard_id,
+    ))
+}
+
+/// plan.rs, the transfer plans.
+#[verifier::external_body]
+pub fn err_replica_unexpected_state(to: PeerId, collection: &String, shard_id: ShardId, current: ReplicaState) -> (r: StorageError)
+    ensures r is BadInput,
+{
+    StorageError::bad_input(format!(
+        "Replica {} of {collection}:{} has unexpected {current:?} (expected {:?} or {:?})",
+        to,
+        shard_id,
+        ReplicaState::PartialSnapshot,
+        ReplicaState::Recovery,
+    ))
+}
+
+/// `ConsensusStateMachine::plan`: the consensus-thread signals (`RequestSnapshot`, `ReportSnapshot`) are never
+/// committed operations. Qdrant formats the operation into the message (`{operation:?}`); the stand-in leaves it out
+/// (QS2: the operations carry opaque fields).
+#[verifier::external_body]
+pub fn err_internal_signal() -> (r: StorageError)
+    ensures r is ServiceError,
+{
+    StorageError::service_error("Internal consensus signal cannot be applied as a committed operation")
+}
+
 // ---- [QT16] `Vec::extend` with a `Vec` (vstd specifies `append`): verified
 
 #[verifier::deprecated_postcondition_mut_ref_style(false)]
@@ -557,8 +761,4 @@ pub fn node_collection_config(
     })
 }
 
-/// The error of `ConsensusStateMachine::plan` for the consensus-thread signals.
-pub fn err_internal_signal() -> StorageError {
-    StorageError::service_error("Internal consensus signal cannot be applied as a committed operation")
-}
 
