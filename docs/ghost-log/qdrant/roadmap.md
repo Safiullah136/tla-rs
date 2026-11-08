@@ -146,7 +146,7 @@ plans never read the fields a dirty mark covers.
 | QD1-1 | pin file and fetch script; build Qdrant at the pin; run the CSM tests and the proptest; seed search for E1 | E1 deterministic, or its seed space recorded. **Done 2026-11-08:** 122 + 50 tests pass at the pin; E1 characterized; K1 found and witnessed (W1) (`evidence/qd1-runs.txt`) |
 | QD1-2 | boundary: the CSM's types and functions, the host's entry points, the contracts C1–C3; a port boundary table | table in `port-audit.md`. **First cut 2026-11-08** (`port-audit.md` §1–§3) |
 | QD1-3 | spec draft: the state, the operations of a first slice (collections, shards and replicas, transfers), P1 and P2 stated | `src/protocol/Qdrant/` verifies, with no proof of P1/P2 yet. **Done 2026-11-08** (`spec.md`; decision S1 for the user): 0 errors, 0 trigger notes |
-| QD1-4 | port first cut: `action.rs`, `state/mod.rs`, `state/apply.rs` into `verus!` (apply is total), then the first slice of `plan.rs` | verifies; T ledger started |
+| QD1-4 | port first cut: `action.rs`, `state/mod.rs`, `state/apply.rs` into `verus!` (apply is total), then the first slice of `plan.rs` | verifies; T ledger started. **First part done 2026-11-08:** the actions, the state and `apply_action` verify (33/0, 0 notes); T ledger QT1–QT9, QS1–QS3 (`port-audit.md` §4); `plan.rs` is QD2 |
 | QD1-5 | R1 and R5: what lifting B34 takes; Qdrant's raft configuration against the gates | a decision recorded |
 | QD1-6 | first witness: E1, or L1 on a 3-node cluster | witness file and evidence. **W1 and W2 (K1 and its variants) at the CSM level, 2026-11-08** |
 

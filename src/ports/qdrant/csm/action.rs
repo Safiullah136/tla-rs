@@ -1,0 +1,225 @@
+//! [QD1-4] lib/storage/src/content_manager/consensus_state_machine/action.rs at the pin. Port changes are marked
+//! `[port, QTn]` (port-audit.md §4). Not in the first cut: `apply_collection_config_diffs` (QD2, with `plan`).
+#![allow(unused_imports)]
+use std::collections::{BTreeMap, BTreeSet};
+use vstd::prelude::*;
+
+use crate::ports::qdrant::deps::*;
+
+verus! {
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    AddPeer {
+        peer_id: PeerId,
+        uri: Uri,
+    },
+
+    RemovePeer {
+        peer_id: PeerId,
+    },
+
+    CreateCollection {
+        collection: CollectionId,
+        state: Box<State>,
+    },
+
+    DropCollection {
+        collection: CollectionId,
+    },
+
+    UpdateCollectionConfig {
+        collection: CollectionId,
+        diff: Box<CollectionConfigDiff>,
+    },
+
+    AddNamedVector {
+        collection: CollectionId,
+        vector_name: VectorNameBuf,
+        config: Box<VectorNameConfig>,
+    },
+
+    DropNamedVector {
+        collection: CollectionId,
+        vector_name: VectorNameBuf,
+    },
+
+    SetPayloadIndex {
+        collection: CollectionId,
+        field_name: PayloadKeyType,
+        field_schema: PayloadFieldSchema,
+    },
+
+    DropPayloadIndex {
+        collection: CollectionId,
+        field_name: PayloadKeyType,
+    },
+
+    CreateAndRegisterShards {
+        collection: CollectionId,
+        shard_key: Option<ShardKey>,
+        shards: Vec<(ShardId, Vec<PeerId>, ReplicaState)>,
+    },
+
+    InvalidateCleanLocalShards {
+        collection: CollectionId,
+        shard_ids: Vec<ShardId>,
+    },
+
+    RemoveShardKey {
+        collection: CollectionId,
+        shard_key: ShardKey,
+    },
+
+    DropShard {
+        collection: CollectionId,
+        shard_id: ShardId,
+    },
+
+    SetShardNumber {
+        collection: CollectionId,
+        shard_number: std::num::NonZeroU32,
+    },
+
+    RemoveShardFromKeyMapping {
+        collection: CollectionId,
+        shard_id: ShardId,
+        shard_key: ShardKey,
+    },
+
+    SetReplicaState {
+        collection: CollectionId,
+        shard_id: ShardId,
+        peer_id: PeerId,
+        state: ReplicaState,
+    },
+
+    RemoveReplica {
+        collection: CollectionId,
+        shard_id: ShardId,
+        peer_id: PeerId,
+    },
+
+    InitLocalShard {
+        collection: CollectionId,
+        shard_id: ShardId,
+        mode: LocalShardInitMode,
+    },
+
+    RegisterTransfer {
+        collection: CollectionId,
+        transfer: ShardTransfer,
+    },
+
+    SetTransferMethod {
+        collection: CollectionId,
+        key: ShardTransferKey,
+        method: ShardTransferMethod,
+    },
+
+    DeleteMigratedPoints {
+        collection: CollectionId,
+        key: ReshardKey,
+    },
+
+    RevertHashRing {
+        collection: CollectionId,
+        key: ReshardKey,
+    },
+
+    SetReshardingState {
+        collection: CollectionId,
+        state: Option<ReshardState>,
+    },
+
+    SetReshardingStage {
+        collection: CollectionId,
+        stage: ReshardingStage,
+    },
+
+    StopTransferDriver {
+        collection: CollectionId,
+        key: ShardTransferKey,
+    },
+
+    RevertProxyShard {
+        collection: CollectionId,
+        shard_id: ShardId,
+    },
+
+    UnproxifyShard {
+        collection: CollectionId,
+        shard_id: ShardId,
+    },
+
+    SpawnTransferDriver {
+        collection: CollectionId,
+        transfer: ShardTransfer,
+    },
+
+    UnregisterTransfer {
+        collection: CollectionId,
+        key: ShardTransferKey,
+        outcome: TransferOutcome,
+    },
+
+    UpdateAliases {
+        set: BTreeMap<String, CollectionId>,
+        remove: BTreeSet<String>,
+    },
+
+    SetPeerMetadata {
+        peer_id: PeerId,
+        metadata: PeerMetadata,
+    },
+
+    SetClusterMetadataKey {
+        key: String,
+        value: JsonValue,
+    },
+
+    SetQuotaConfig {
+        config: QuotaConfig,
+    },
+    // [port, QT5] the five `staging` test actions (`#[cfg(feature = "staging")]`) are not in the default build
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Structural)] // [port, QT2]
+pub enum TransferOutcome {
+    Finish,
+    Abort,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Structural)] // [port, QT2]
+pub enum LocalShardInitMode {
+    EnsureExists,
+    ResetToEmpty,
+}
+
+/// One of the config updates `UpdateCollection` makes, each a separate save today
+#[derive(Clone, Debug, PartialEq)]
+pub enum CollectionConfigDiff {
+    Optimizers(OptimizersConfigDiff),
+    Params(CollectionParamsDiff),
+    Hnsw(HnswConfigDiff),
+    Vectors(VectorsConfigDiff),
+    Quantization(QuantizationConfigDiff),
+    SparseVectors(SparseVectorsConfig),
+    StrictMode(StrictModeConfig),
+    Metadata(Payload),
+}
+
+impl CollectionConfigDiff {
+    /// Update `config` the way the matching `Collection::update_*` method does.
+    ///
+    /// Planning validates against a copy of the config, so the interpreter runs the same code on
+    /// the state itself.
+    // [port, QT6] the configuration's contents are opaque (deps.rs): the body, which merges configuration diffs field
+    // by field, is trusted; the model reads no configuration in the first slice
+    #[verifier::external_body]
+    pub fn apply(&self, config: &mut CollectionConfigInternal) -> Result<(), StorageError> {
+        crate::ports::qdrant::support_specs::config_diff_apply(self, config)
+    }
+}
+
+} // verus!

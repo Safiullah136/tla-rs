@@ -23,3 +23,7 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out
 
 ## QD1-3: the spec draft (verus-1018)
 verus --verify-module protocol::Qdrant::{types,model,safety,actions}: verification results:: 3 verified, 0 errors; trigger notes: 0
+
+## QD1-4: the port's first cut (verus-1018)
+verus --verify-module ports::qdrant::{deps,support_specs,csm::action,csm::state,csm::state::apply}: verification results:: 33 verified, 0 errors; trigger notes: 0
+apply.rs: original code lines 278, kept verbatim 227 (81.7%)

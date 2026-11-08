@@ -52,4 +52,29 @@ consensus-thread signals: `plan` refuses them.
 
 ## 4. T ledger
 
-Empty until QD1-4.
+The first cut (QD1-4, 2026-11-08): `src/ports/qdrant/{deps, support_specs}.rs`, `csm/{action, state/mod, state/apply}.rs`.
+`verus-1018`: 33 verified, 0 errors, 0 trigger notes. Of `apply.rs`'s 278 code lines, 227 are kept verbatim (81.7%).
+The loops that moved into wrappers keep their original expressions verbatim (QT8).
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT1 | serde, schemars, `Anonymize` and thiserror derives dropped | every copied type | the crate has no external dependencies |
+| QT2 | `Structural` added to the derives of the enums and keys the core compares | `ReplicaState`, `ShardTransfer`, `ShardTransferKey`, `ShardTransferMethod`, resharding enums, `TransferOutcome`, `LocalShardInitMode` | `==` as structural equality for Verus (quinn's NT6) |
+| QT3 | `ShardKeyMapping`'s `Deref`/`DerefMut` to its map made explicit: `.shard_key_to_shard_ids` | apply.rs `RemoveShardKey`, `RemoveShardFromKeyMapping`; the field is public in the copy | Verus does not apply user `Deref` |
+| QT4 | lookups by `&str` take the key type: `&CollectionId`, `&Alias` | `ClusterState::{collection, has_collection, collection_mut}`, `AliasMapping::remove` | vstd specifies borrowed-key lookups for the key type itself, not `String` by `str` |
+| QT5 | the five `staging` actions (`#[cfg(feature = "staging")]`) left out | `Action`, `apply_action` | not in the default build |
+| QT6 | library code the core calls, as trusted stand-ins | `CollectionConfigDiff::apply` (configuration merging), `vector_name_schema::{add,remove}_vector_to/from_config`, `Value::is_null` | their inputs are opaque (QS2); the fork calls the real code |
+| QT7 | `debug_assert!` and `log::error!` as trusted no-op calls | apply.rs (two config-failure arms), `collection_mut` | formatting macros; release semantics |
+| QT8 | iterator chains, closures and `for` over std collections moved into trusted one-line wrappers whose bodies are the original expressions; the `for` over a `Vec` loops by index in place | `CreateAndRegisterShards` (`replicas_with_state`, `extend_key_mapping`), `RemoveShardKey` (`remove_shards`), `SetTransferMethod` (`find_transfer`), `UnregisterTransfer` (`retain_other_transfers`), `UpdateAliases` (`update_aliases`) | vstd has no specs for `retain`, `find`, `extend`, `or_default`, or `for` over `HashSet`/`BTreeMap` |
+| QT9 | `*config` (a `Copy` of `QuotaConfig`) as `config.clone()` | apply.rs `SetQuotaConfig` | the opaque shim is not `Copy` |
+| QS1 | ahash's `AHashMap` as std's `HashMap` | `deps.rs` | the same map with another hasher |
+| QS2 | 28 types the core stores but never looks into, opaque (`deps.rs` `opaque!`, `support_specs.rs` `Ex*`), with `Clone` returning an equal value | configuration parts, `Uri`, `serde_json::Value`, `Version`, `ShardKey`, payload schema types, `Filter` | the model does not read them; their crates are not ours |
+| QS3 | `StorageError::RateLimitExceeded`'s `Duration` as milliseconds | `deps.rs` | no `std::time` in the crate |
+
+**Trusted base so far** (`support_specs.rs`). The key model for `String`, `ShardTransfer`, `ShardKey` and `JsonPath`
+(their derived `Hash` and `Eq` agree with equality) is one admitted axiom. There are six QT8 wrappers, four QT6
+stand-ins, and three QT7 macros. The wrappers carry no contracts yet; QD3 gives them their view-level contracts.
+
+**Not in the first cut:** `ConsensusStateMachine`, `NodeContext`, `Plan` (mod.rs), `plan.rs`,
+`apply_collection_config_diffs` and `Action::collection` (action.rs), and `resolve_collection` and
+`all_peers_at_version` (state/mod.rs). All of them are QD2.

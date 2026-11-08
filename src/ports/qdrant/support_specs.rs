@@ -1,0 +1,232 @@
+//! [QD1-4] Trusted support for the CSM port (port-audit.md §4): std and library behaviour vstd does not specify, and
+//! the configuration helpers of Qdrant's other crates. Each wrapper's body is the original expression, verbatim, so
+//! the code that runs is Qdrant's; Verus trusts it (category 1a for std, 1b for Qdrant's own helpers). Contracts come
+//! with the coupling (QD3).
+#![allow(unused_imports, unused_variables)]
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use vstd::prelude::*;
+
+use crate::ports::qdrant::deps::*;
+use crate::ports::qdrant::csm::action::CollectionConfigDiff;
+
+verus! {
+
+// ---- [QT7] the logging and debug-assertion macros (release builds: no effect)
+
+#[verifier::external_body]
+pub fn debug_unreachable(msg: &str) {}
+
+#[verifier::external_body]
+pub fn debug_check(cond: bool, msg: &str) {}
+
+#[verifier::external_body]
+pub fn log_error(msg: &str) {}
+
+// ---- [QT8] iterator chains and closures, verbatim
+
+/// `peers.iter().map(|&peer_id| (peer_id, init_state)).collect()` (apply.rs, `CreateAndRegisterShards`).
+#[verifier::external_body]
+pub fn replicas_with_state(peers: &Vec<PeerId>, init_state: ReplicaState) -> HashMap<PeerId, ReplicaState> {
+    peers.iter().map(|&peer_id| (peer_id, init_state)).collect()
+}
+
+/// `state.shards_key_mapping.entry(shard_key.clone()).or_default().extend(shards.iter().map(|&(shard_id, _, _)| shard_id))`.
+#[verifier::external_body]
+pub fn extend_key_mapping(mapping: &mut ShardKeyMapping, shard_key: &ShardKey, shards: &Vec<(ShardId, Vec<PeerId>, ReplicaState)>) {
+    mapping
+        .shard_key_to_shard_ids
+        .entry(shard_key.clone())
+        .or_default()
+        .extend(shards.iter().map(|&(shard_id, _, _)| shard_id));
+}
+
+/// `for shard_id in shard_ids { state.shards.remove(&shard_id); }` (apply.rs, `RemoveShardKey`).
+#[verifier::external_body]
+pub fn remove_shards(shards: &mut AHashMap<ShardId, ShardInfo>, shard_ids: &HashSet<ShardId>) {
+    for shard_id in shard_ids {
+        shards.remove(shard_id);
+    }
+}
+
+/// `state.transfers.iter().find(|transfer| key.check(transfer)).cloned()` (apply.rs, `SetTransferMethod`).
+#[verifier::external_body]
+pub fn find_transfer(transfers: &HashSet<ShardTransfer>, key: ShardTransferKey) -> Option<ShardTransfer> {
+    transfers.iter().find(|transfer| key.check(transfer)).cloned()
+}
+
+/// `state.transfers.retain(|transfer| !key.check(transfer))` (apply.rs, `UnregisterTransfer`).
+#[verifier::external_body]
+pub fn retain_other_transfers(transfers: &mut HashSet<ShardTransfer>, key: ShardTransferKey) {
+    transfers.retain(|transfer| !key.check(transfer));
+}
+
+/// `for alias in remove { self.aliases.remove(alias); } for (alias, collection) in set { self.aliases.insert(..) }`.
+#[verifier::external_body]
+pub fn update_aliases(aliases: &mut AliasMapping, remove: &BTreeSet<String>, set: &BTreeMap<String, CollectionId>) {
+    for alias in remove {
+        aliases.remove(alias);
+    }
+    for (alias, collection) in set {
+        aliases.insert(alias.clone(), collection.clone());
+    }
+}
+
+// ---- [QT6] library code the core calls, trusted (its inputs are opaque in deps.rs)
+
+/// serde_json's `Value::is_null`.
+#[verifier::external_body]
+pub fn json_is_null(value: &JsonValue) -> bool {
+    value.0 == 0
+}
+
+/// collection's `vector_name_schema::add_vector_to_config` (a stand-in: the fork calls the real one).
+#[verifier::external_body]
+pub fn add_vector_to_config(params: &mut CollectionParams, vector_name: &VectorNameBuf, config: &VectorNameConfig) -> Result<(), StorageError> {
+    Ok(())
+}
+
+/// collection's `vector_name_schema::remove_vector_from_config` (a stand-in).
+#[verifier::external_body]
+pub fn remove_vector_from_config(params: &mut CollectionParams, vector_name: &VectorNameBuf) {}
+
+/// The body of `CollectionConfigDiff::apply` (a stand-in: it merges configuration diffs field by field).
+#[verifier::external_body]
+pub fn config_diff_apply(diff: &CollectionConfigDiff, config: &mut CollectionConfigInternal) -> Result<(), StorageError> {
+    Ok(())
+}
+
+// ---- [QS2] the opaque types (deps.rs): opaque to Verus; `Clone` returns an equal value
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExUri(Uri);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExJsonValue(JsonValue);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExVersion(Version);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExUuid(Uuid);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExDateTimeUtc(DateTimeUtc);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExJsonPath(JsonPath);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPayloadFieldSchema(PayloadFieldSchema);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExShardKey(ShardKey);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExQuotaConfig(QuotaConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExFilter(Filter);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExVectorNameConfig(VectorNameConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExVectorsConfig(VectorsConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExShardingMethod(ShardingMethod);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPayloadStorageParams(PayloadStorageParams);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIdTrackerParams(IdTrackerParams);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSparseVectorParams(SparseVectorParams);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExHnswConfig(HnswConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExOptimizersConfig(OptimizersConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWalConfig(WalConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExQuantizationConfig(QuantizationConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStrictModeConfig(StrictModeConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPayload(Payload);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExOptimizersConfigDiff(OptimizersConfigDiff);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExCollectionParamsDiff(CollectionParamsDiff);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExHnswConfigDiff(HnswConfigDiff);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExVectorsConfigDiff(VectorsConfigDiff);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExQuantizationConfigDiff(QuantizationConfigDiff);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSparseVectorsConfig(SparseVectorsConfig);
+
+
+pub assume_specification[ <Uri as Clone>::clone ](x: &Uri) -> (r: Uri) ensures r == *x;
+pub assume_specification[ <JsonValue as Clone>::clone ](x: &JsonValue) -> (r: JsonValue) ensures r == *x;
+pub assume_specification[ <JsonPath as Clone>::clone ](x: &JsonPath) -> (r: JsonPath) ensures r == *x;
+pub assume_specification[ <PayloadFieldSchema as Clone>::clone ](x: &PayloadFieldSchema) -> (r: PayloadFieldSchema) ensures r == *x;
+pub assume_specification[ <ShardKey as Clone>::clone ](x: &ShardKey) -> (r: ShardKey) ensures r == *x;
+pub assume_specification[ <QuotaConfig as Clone>::clone ](x: &QuotaConfig) -> (r: QuotaConfig) ensures r == *x;
+
+// ---- the key model: the derived `Hash` and `Eq` of the map keys agree with structural equality
+
+pub broadcast proof fn axiom_qdrant_keys()
+    ensures
+        #[trigger] vstd::std_specs::hash::obeys_key_model::<String>(),
+        #[trigger] vstd::std_specs::hash::obeys_key_model::<ShardTransfer>(),
+        #[trigger] vstd::std_specs::hash::obeys_key_model::<ShardKey>(),
+        #[trigger] vstd::std_specs::hash::obeys_key_model::<JsonPath>(),
+{
+    admit();
+}
+
+} // verus!
