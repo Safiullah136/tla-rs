@@ -1,0 +1,168 @@
+# Qdrant `ConsensusStateMachine`: roadmap
+
+Case 10 of the OSDI '27 table (`../case-studies/selection.md` §0.1; survey: `../case-studies/survey/round8/
+data-systems.md` §1 row 1 and §2.1). Written 2026-11-08 as the plan, before any port work. One numbering line for
+the case: QD0–QD8.
+
+## 0. What the case is
+
+Qdrant is a vector database: collections of points (a vector and a JSON payload), split into shards, each shard
+replicated on several peers. Point writes go to the replicas directly. **Cluster metadata goes through Raft**
+(tikv/raft-rs): collections and their configuration, payload indexes, shard placement, replica states, shard
+transfers, resharding, shard keys, aliases and peers.
+
+On `dev` since 2026-10-23 (#11254), every committed metadata operation is applied through the
+`ConsensusStateMachine` (CSM):
+- `plan` evaluates the operation against a cached `ClusterState` without changing it, and returns ordered
+  `Action`s and the response;
+- storage executes the actions in order (`toc/action_applier.rs`, `block_on` into the async runtime);
+- `ClusterState::apply_action` advances the cache. It "cannot fail".
+
+The module states its own crash rule (`consensus_state_machine/mod.rs:1-19`):
+- applying the first N actions reproduces the state a crash after N writes leaves;
+- a partially applied operation is never rejected;
+- only missing, idempotent actions are emitted, and the action that records the operation as applied comes
+  last.
+
+No release ships the CSM yet (v1.20.0 predates it), so findings are against `dev`.
+
+## 1. Pins
+
+| What | Pin | Note |
+|---|---|---|
+| qdrant | `dev` `0dc965af` (2026-11-03) | `dev` is at `ca7faee3` (2026-11-07). Since the pin, one commit touched the case's files: #11394, a host retry interval for peer metadata. The pin stays; re-check at QD8 |
+| raft-rs (Qdrant's) | `aafb07c7` (2026-03-18) | an ancestor of our port's pin `ad13f3d9` (2026-05-13). The two commits between them change no protocol logic: `53cf7a5` (rand 0.9 API names, election timeout) and `ad13f3d` (shrinking the unstable entry buffer's capacity) |
+
+## 2. Layers and scope
+
+The end property, "every peer reaches the same `ClusterState`", needs four layers.
+
+| Layer | What | Lines (pin) | Status |
+|---|---|---|---|
+| L1 Raft | our Raft spec and its safety proof, the lift theorem | — | reuse |
+| L2 raft-rs | the raft-rs port refines the Raft spec (A0–A19) | — | reuse at `ad13f3d9`; the two-commit delta is argued, or Qdrant's dependency moves to our pin in the fork |
+| L3 the raft host | `src/consensus.rs` (the loop: tick, step, Ready, persist, send, apply), `consensus_manager.rs` (`Storage`, `apply_entries`, snapshots), `consensus/persistent.rs`, `consensus/consensus_wal.rs` | 1,748 + 2,437 + 558 + 714 with tests (round 8: 1,123 + 1,047 code lines for the first two) | new: discharge raft-rs's host contracts |
+| L4 the CSM | `consensus_state_machine/{mod, action, state/{mod, plan, apply}}.rs`, plus the glue `consensus_manager/state_machine.rs` | 3,359 with comments (round 8: 2,640 code lines); glue 341 | new: spec, port, proofs |
+
+Qdrant uses raft-rs's synchronous `Ready` interface: `tick`, `step`, `propose`, `propose_conf_change`,
+`has_ready`/`ready`, `advance`, `advance_apply`, `apply_conf_change`, `report_snapshot` and `status`. All but the two
+conf-change wrappers carry the A19 step contract. The wrappers sit outside `verus!` in our port; they only encode the
+change and call the verified `Raft::step` and `Raft::apply_conf_change`.
+
+**Out of scope.** The data plane: point writes, search, the shard transfer drivers' data copying, and collection
+snapshots' data. The storage executor's effects outside `ClusterState` are out too. The executor itself is a contract
+(§4, C1): "executing an action changes the stored collection state as `ClusterState::apply_action` changes the
+cache". Qdrant's own validation module (`consensus_manager/validation`) compares exactly this, on every entry in debug
+builds and on 1% of entries in release builds.
+
+## 3. Spec (new) and properties
+
+**The spec** (`src/protocol/Qdrant/`) is an abstract cluster-metadata model, written by us. Its state is
+`ClusterState` abstracted:
+- collections, each with a configuration (abstracted to the fields plans read), shards, replicas with their
+  `ReplicaState` (11 states), transfers, resharding state, the shard-key mapping and the payload index schema;
+- aliases, peers and their addresses, peer and cluster metadata, the quota configuration.
+
+One spec step is one committed operation: plan and all its actions at once, or a rejection.
+
+| # | Property |
+|---|---|
+| P1 | **Replay safety** (the module's rules). For every operation and every k: apply the first k actions of its plan, then plan the operation again. The new plan is accepted, and applying it reaches the state the whole first plan reaches. A fully applied operation may be rejected; a partially applied one never is |
+| P2 | **Metadata invariants after every committed operation.** Every shard keeps at least one `Active` replica. Transfers name existing shards, replicas and peers. Every shard key in the mapping has its shards. The resharding state is consistent with the shards. Aliases name existing collections |
+| P3 | **Agreement**, with L1–L3. Every peer applies the same operation sequence and reaches the same `ClusterState`. Exception to decide (D1, §5): a partial snapshot recovery changes one peer's payload schema without consensus |
+| P4 | **Responses** (IOMatch). A waiting client is told the result of its operation only after the operation was applied (`notify_operation`), and the result is the plan's |
+
+**Proof cost.** P1 and P2 are per-operation lemmas over `plan` and `apply_action`. They are first-order and
+case-by-case: 23 operation kinds at the top level (16 collection meta operations and 7 others), more with the
+transfer and resharding sub-operations; `plan.rs` has 18 `plan_*` functions. P3 composes the CSM's determinism (plan and apply are functions of the state)
+with the raft-rs theorem and L3.
+
+## 4. Ghost log and the host
+
+**The log.** One closed segment per committed operation, logged where its actions write. These are not logged in
+`ClusterState`'s log: effects the spec cannot see, which can be placed anywhere in the log (rule ① of the 2026-11-08
+analysis). They are:
+- the transfer drivers and proxies: `SpawnTransferDriver`, `StopTransferDriver`, `UnproxifyShard` and
+  `RevertProxyShard` are no-ops on `ClusterState` (`state/apply.rs:270-275`);
+- locally disabled replicas;
+- shard data.
+
+**The one writer outside consensus.** A partial snapshot recovery overwrites the payload index schema
+(`shard_holder/mod.rs:1556-1574`) and marks the collection dirty afterwards. It is logged as an environment step at
+its write. No plan reads `payload_index_schema` (`plan.rs:373-400`; the only other use is the default at `:99`), so
+an operation planned on a stale cache can still be placed at its own write, after the recovery: the plan's read
+passes the recovery's write (rule ②, read validation). No write-write swap is needed.
+
+**The cache.** Its coupling: the cache equals the replay of the log, except for collections in the dirty set, and
+plans never read the fields a dirty mark covers.
+
+**Contracts expected.**
+- **C1, the executor (category 1b).** Each action's storage effect matches `apply_action` on the collection's
+  state. A failed action leaves a prefix: the CSM is invalidated and the entry is retried after a restart
+  (`apply_with_state_machine`).
+- **C2, raft-rs's host contracts** (`raftrs/coupling.md` §5.3, `composition.md` §3). The store answers
+  synchronously, and it returns what was persisted. Messages are sent after their `Ready` is persisted (B45).
+  Committed entries are applied in log order. A snapshot's data matches its index.
+- **C3, file I/O** (category 1a). The WAL and the persistent-state file write and fsync as specified.
+
+## 5. Evidence, leads and decisions
+
+| Id | What | Source | Status |
+|---|---|---|---|
+| E1 | `replay_after_crash_converges` fails: "replay after 6 of 8 actions was rejected before reaching the goal: Shard 1 must have at least one active replica" | #10894, open (flaky proptest) | first witness target: a deterministic case. P1 should show it as a proof failure |
+| E2 | #10885 (replica removal during transfer abort not replay-safe), fixed by #10887; #11199 (the CSM created a missing shard key when resharding started) | closed | known; regression targets |
+| L1 | `Storage::snapshot` builds its data from the applied state but labels it with `hard_state.commit` (`consensus_manager.rs:1365-1366`, two TODOs). If commit > applied, a follower that installs it skips entries | read, not run | the C2 snapshot clause; a 3-node witness |
+| L2 | A partial recovery writes the schema several awaits before it marks the collection dirty (`src/common/snapshots.rs:357-361`). A `finish_state_machine` check in that window reports a divergence: a panic in debug builds, a reload in release | read 2026-11-08 | witness, low weight |
+| L3 | `create_payload_index` indexes shards asynchronously (`wait=false`). A concurrent partial recovery can compute a schema without the new field and overwrite it, after which every shard has the index | read 2026-11-08 | data-plane consistency; witness |
+| L4 | `apply_snapshot` invalidates the CSM (`consensus_manager.rs:691`) while transfer drivers may run | survey | check in QD5 |
+| D1 | P3 and the partial recovery: make the payload schema per-peer, or leave partial recovery out of scope | — | user decision, after QD1 |
+
+## 6. Risks (checked in phase 1)
+
+- **R1, the static universe (the largest).** The raft-rs theorem covers configuration changes among the nodes of
+  the initial configuration only (B34: proposals name nodes of the universe). Qdrant starts a cluster from one peer
+  (`bootstrap`: `ConfState([first_peer])`, `src/consensus.rs:607-608`) and adds every other peer with
+  `AddLearnerNode`, then promotes it (`AddNode`, `:813`, `:939`). As it stands, the reused proof covers a single-peer
+  cluster only. QD1-5 measures what lifting B34 takes. One option: the universe becomes a ghost superset of every
+  peer that ever joins, with the initial configuration inside it, and a joining node starts with an empty
+  configuration and learns it from a snapshot. If lifting costs more than a week, the case states it as category 3a
+  and P3 is proved for a fixed peer set.
+- **R2, configuration types.** `CollectionConfigInternal` and its nested parameter structs are large. They are
+  abstracted to the fields plans read, with the rest opaque.
+- **R3, syntax.** `plan.rs` has 53 closures, 27 iterator chains and 30 `expect`s. That means a sizeable T ledger;
+  the `expect`s become proof obligations.
+- **R4, collections.** The CSM uses `HashMap<String, _>`, `AHashMap`, `HashSet<ShardTransfer>` and
+  `serde_json::Value` (cluster metadata). They need vstd specs or shims, as quinn's T7.
+- **R5, the raft-rs gates.** Phase 1 checks that Qdrant's raft configuration is inside them: `batch_append` off
+  (B30), `ReadOnlyOption::Safe` (B33), no `request_snapshot` (B14), and sends after persistence (B45).
+
+## 7. Phase 1 (two to three days)
+
+| Step | Work | Done when |
+|---|---|---|
+| QD1-1 | pin file and fetch script; build Qdrant at the pin; run the CSM tests and the proptest; seed search for E1 | E1 deterministic, or its seed space recorded |
+| QD1-2 | boundary: the CSM's types and functions, the host's entry points, the contracts C1–C3; a port boundary table | table in `port-audit.md` |
+| QD1-3 | spec draft: the state, the operations of a first slice (collections, shards and replicas, transfers), P1 and P2 stated | `src/protocol/Qdrant/` verifies, with no proof of P1/P2 yet |
+| QD1-4 | port first cut: `action.rs`, `state/mod.rs`, `state/apply.rs` into `verus!` (apply is total), then the first slice of `plan.rs` | verifies; T ledger started |
+| QD1-5 | R1 and R5: what lifting B34 takes; Qdrant's raft configuration against the gates | a decision recorded |
+| QD1-6 | first witness: E1, or L1 on a 3-node cluster | witness file and evidence |
+
+**Stop criteria** (selection.md §0.1): the port needs a logic change; the spec proof looks longer than two weeks; the
+core cannot be separated from the host without rewriting. A stop hands the slot to the backup (rumqttc).
+
+## 8. Phase 2 (the full case)
+
+| Step | Work | Done when |
+|---|---|---|
+| QD2 | the whole CSM into `verus!`, file by file, the configuration types abstracted (R2) | every CSM function inside `verus!`, its panics (the `expect`s) proved absent or logged |
+| QD3 | the coupling: the cache to the spec state; each operation's plan-and-apply refines one spec step; the ghost log of §4 | each entry point's contract states its spec step |
+| QD4 | the spec proofs: P1 and P2 per operation | proved |
+| QD5 | the host (L3): `apply_entries`, `Storage`, the Ready loop against C2; the snapshot clause (L1); P3 composed with the raft-rs theorem; P4 | proved, or the failing clause found and witnessed |
+| QD6 | findings through verification: E1 and the leads as refinement failures, fixes in the port, verified | each with its witness |
+| QD7 | the fork (the CSM mounted into Qdrant), Qdrant's tests, performance: consensus operation latency on 3 nodes (create, update, delete collections, transfer, resharding), `vector-db-benchmark` to show the data path unchanged | tests pass; a performance table |
+| QD8 | the gate, the step-contract checker entry, the paper row | gate green; merge is the user's decision |
+
+## 9. Schedule
+
+Phase 1 runs 2026-11-09 to 2026-11-11, and phase 2 aims for 2026-11-24 (selection.md §0.1). Two things decide the
+end date: R1, and the port of `plan.rs` (2,085 lines, R3).
