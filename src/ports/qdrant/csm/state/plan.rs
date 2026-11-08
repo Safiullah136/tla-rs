@@ -48,7 +48,6 @@ impl ClusterState {
     ///
     /// The config is resolved here, from the operation and node-local defaults, because
     /// `TableOfContent::create_collection` resolves it before it writes anything.
-    #[verifier::external_body] // [QD2-c] not yet verified
     pub fn plan_create_collection(
         &self,
         context: &NodeContext,
@@ -57,25 +56,17 @@ impl ClusterState {
         let collection = &op.collection_name;
 
         if self.has_collection(collection) {
-            return Err(StorageError::already_exists(format!(
-                "Collection `{collection}` already exists!"
-            )));
+            return Err(err_collection_exists(collection)); // [port, QT17]
         }
 
         if let Some(max_collections) = context.max_collections { // [port, QT10] a let chain, nested
             if self.collections.len() >= max_collections {
-                return Err(StorageError::bad_request(format!(
-                    "Can't create collection with name {collection}. \
-                     Max collections limit reached: {max_collections}",
-                )));
+                return Err(err_max_collections(collection, max_collections)); // [port, QT17]
             }
         }
 
         if self.aliases.get(collection).is_some() {
-            return Err(StorageError::bad_input(format!(
-                "Can't create collection with name {collection}. \
-                 Alias with the same name already exists",
-            )));
+            return Err(err_alias_exists(collection)); // [port, QT17]
         }
 
         let distribution = context.shard_distribution(op);
@@ -83,17 +74,7 @@ impl ClusterState {
 
         // Every replica of a new collection starts `Initializing`, and the peer that has a local
         // one proposes `SetShardReplicaState` once the shard is built
-        let shards = distribution
-            .into_iter()
-            .map(|(shard_id, peers)| {
-                let replicas = peers
-                    .into_iter()
-                    .map(|peer_id| (peer_id, ReplicaState::Initializing))
-                    .collect();
-
-                (shard_id, ShardInfo { replicas })
-            })
-            .collect();
+        let shards = initializing_shards(distribution); // [port, QT8] `.into_iter().map(..).collect()`
 
         let state = State {
             config,
@@ -111,13 +92,12 @@ impl ClusterState {
         }])
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     pub fn plan_delete_collection(&self, op: &DeleteCollectionOperation) -> Actions {
         let DeleteCollectionOperation(collection) = op;
 
         // Collection name is *not* resolved through aliases, `DeleteCollection` must name existing
         // collection directly
-        let remove: BTreeSet<_> = self.aliases.collection_aliases(collection).collect();
+        let remove: BTreeSet<_> = aliases_of(&self.aliases, collection); // [port, QT8] `.collection_aliases(collection).collect()`
 
         // Remove aliases first, then collection itself.
         // Either order is fine, this one simply follows the order `ToC::delete_collection` uses.
@@ -141,7 +121,6 @@ impl ClusterState {
         actions
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     pub fn plan_update_collection(
         &self,
         context: &NodeContext,
@@ -182,116 +161,150 @@ impl ClusterState {
         // `replay_may_diverge` in `tests/replay.rs` exempts it.
 
         let diffs = apply_collection_config_diffs(&mut config, update_collection)?;
-        let split = diffs
-            .iter()
-            .position(|diff| {
-                matches!(
-                    diff,
-                    CollectionConfigDiff::StrictMode(_) | CollectionConfigDiff::Metadata(_)
-                )
-            })
-            .unwrap_or(diffs.len());
-        let config_action = |diff: &CollectionConfigDiff| Action::UpdateCollectionConfig {
-            collection: collection.clone(),
-            diff: Box::new(diff.clone()),
-        };
-        let mut planned: Actions = diffs[..split].iter().map(&config_action).collect();
-
-        if let Some(changes) = shard_replica_changes {
-            planned.extend(self.plan_replica_changes(context, &collection, changes)?);
+        // [port, QT16] `diffs.iter().position(|diff| matches!(..)).unwrap_or(diffs.len())`: a loop
+        let mut split: usize = 0;
+        while split < diffs.len()
+            invariant 0 <= split <= diffs.len(),
+            decreases diffs.len() - split,
+        {
+            if matches!(
+                diffs[split],
+                CollectionConfigDiff::StrictMode(_) | CollectionConfigDiff::Metadata(_)
+            ) {
+                break;
+            }
+            split += 1;
+        }
+        // [port, QT16] the closure `config_action` and `diffs[..split].iter().map(&config_action).collect()`: a loop
+        let mut planned: Actions = Vec::new();
+        let mut i: usize = 0;
+        while i < split
+            invariant 0 <= i <= split <= diffs.len(),
+            decreases split - i,
+        {
+            planned.push(Action::UpdateCollectionConfig {
+                collection: collection.clone(),
+                diff: Box::new(diffs[i].clone()),
+            });
+            i += 1;
         }
 
-        planned.extend(diffs[split..].iter().map(config_action));
+        if let Some(changes) = shard_replica_changes {
+            extend_vec(&mut planned, self.plan_replica_changes(context, &collection, changes)?); // [port, QT16]
+        }
+
+        // [port, QT16] `planned.extend(diffs[split..].iter().map(config_action))`: a loop
+        let mut i: usize = split;
+        while i < diffs.len()
+            invariant split <= i <= diffs.len(),
+            decreases diffs.len() - i,
+        {
+            planned.push(Action::UpdateCollectionConfig {
+                collection: collection.clone(),
+                diff: Box::new(diffs[i].clone()),
+            });
+            i += 1;
+        }
 
         Ok(planned)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_replica_changes(
         &self,
         context: &NodeContext,
         collection: &str,
         changes: &[Change],
-    ) -> StorageResult<Actions> {
+    ) -> StorageResult<Actions>
+        requires self.collections@.contains_key(str_key(collection@)), // [QD2-c] the `expect`s below
+    {
         let state = self.collection(collection).expect("collection exists");
         let fixed_cancellation =
-            self.all_peers_at_version(&abort_transfers_on_shard_drop_fix_from_version() /* [port, QT13] */);
+            self.all_peers_at_version(&abort_transfers_on_shard_drop_fix_from_version()); // [port, QT13]
         let mut validated = Vec::with_capacity(changes.len());
 
         // TODO: Validate each removal against earlier removals in the same batch.
         //
         // Checking each removal against the initial replica set lets a batch remove
         // the last source of truth even though every removal passes validation.
-        for change in changes {
-            let &Change::Remove(shard_id, peer_id) = change;
+        // [port, QT16] `for change in changes`: by index
+        let mut c: usize = 0;
+        while c < changes.len()
+            invariant 0 <= c <= changes.len(),
+            decreases changes.len() - c,
+        {
+            let Change::Remove(shard_id, peer_id) = changes[c]; // [port, QT14] `let &Change::Remove(..) = change`
             let Some(shard) = state.shards.get(&shard_id) else {
-                return Err(StorageError::bad_request(format!(
-                    "Shard {shard_id} of {collection} not found"
-                )));
+                return Err(err_shard_of_collection_missing(shard_id, collection)); // [port, QT17]
             };
 
             if !shard.replicas.contains_key(&peer_id) {
-                return Err(StorageError::bad_request(format!(
-                    "Peer {peer_id} has no replica of shard {shard_id}"
-                )));
+                return Err(err_no_replica(peer_id, shard_id)); // [port, QT17]
             }
 
             if shard.replicas.len() == 1 || is_last_source_of_truth(&shard.replicas, peer_id) {
-                return Err(StorageError::bad_request(format!(
-                    "Shard {shard_id} must have at least one active replica after removing \
-                     {peer_id}",
-                )));
+                return Err(err_must_keep_active(shard_id, peer_id)); // [port, QT17]
             }
 
-            let mut transfers: Vec<_> = state
-                .transfers
-                .iter()
-                .filter(|transfer| {
-                    if fixed_cancellation {
-                        transfer.is_source_or_target(peer_id, shard_id)
-                    } else {
-                        transfer.from == peer_id || transfer.to == peer_id
-                    }
-                })
-                .map(ShardTransfer::key)
-                .collect();
-            transfers.sort_by_key(|&key| transfer_sort_key(key));
+            // [port, QT8] `.transfers.iter().filter(..).map(ShardTransfer::key).collect()`
+            let mut transfers: Vec<_> = transfers_of_removed_replica(&state.transfers, peer_id, shard_id, fixed_cancellation);
+            sort_transfer_keys(&mut transfers); // [port, QT8] `transfers.sort_by_key(|&key| transfer_sort_key(key))`
             validated.push((shard_id, peer_id, transfers));
+            c += 1;
         }
 
         let mut planned = self.clone();
         let mut actions = Actions::new();
 
-        for (shard_id, peer_id, transfers) in validated {
-            for key in transfers {
+        // [port, QT16] `for (shard_id, peer_id, transfers) in validated` and `for key in transfers`: by index
+        let mut v: usize = 0;
+        while v < validated.len()
+            invariant
+                0 <= v <= validated.len(),
+                planned.collections@.contains_key(str_key(collection@)),
+            decreases validated.len() - v,
+        {
+            let shard_id = validated[v].0;
+            let peer_id = validated[v].1;
+            let mut t: usize = 0;
+            while t < validated[v].2.len()
+                invariant
+                    0 <= v < validated.len(),
+                    0 <= t <= validated@[v as int].2.len(),
+                    planned.collections@.contains_key(str_key(collection@)),
+                decreases validated@[v as int].2.len() - t,
+            {
+                let key = validated[v].2[t];
                 let transfer = transfer_by_key(
                     planned.collection(collection).expect("collection exists"),
                     key,
                 );
 
                 if transfer.is_none() {
+                    t += 1;
                     continue;
                 }
 
                 let abort = planned.plan_abort_transfer_scoped(
                     context,
-                    collection.into(),
+                    collection.to_owned(), // [port, QT14] `collection.into()`
                     key,
                     AbortTransferScope {
                         skip_replica: Some((shard_id, peer_id)),
                     },
                 )?;
                 apply_actions(&mut planned, &abort);
-                actions.extend(abort);
+                extend_vec(&mut actions, abort); // [port, QT16] `actions.extend(abort)`
+                t += 1;
             }
 
             let remove = Action::RemoveReplica {
-                collection: collection.into(),
+                collection: collection.to_owned(), // [port, QT14] `collection.into()`
                 shard_id,
                 peer_id,
             };
             planned.apply_action(&remove);
             actions.push(remove);
+            v += 1;
         }
 
         Ok(actions)

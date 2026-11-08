@@ -103,3 +103,14 @@ only selects actions that do not change `ClusterState` (the drivers, proxies and
 On a service error, `apply_entries_impl` then stops consensus (`:438-442`). The entry stays unapplied, and is applied
 again after a restart. A client can be told that an operation failed when it is applied later. This is to check
 against P4.
+
+## L7: a transfer without a method stops every peer's consensus (read, low priority)
+
+`resolve_transfer_method` (`state/plan.rs`) returns a **service error** when a `Start` transfer carries no method
+and every known peer runs 1.18 or later. A service error stops consensus (`consensus_manager.rs:438-442`). The entry
+stays unapplied and is retried, with the same result, after every restart, so one such committed entry would stall
+every peer. Qdrant's own proposers set the method: `collection/mod.rs:955`, `shard_transfer.rs:960`,
+`transfer/mod.rs:217`, `helpers.rs:241`, `shard_holder/mod.rs:564`. An older peer's proposal during a rolling
+upgrade makes `all_peers_at_version(1.18)` false, which takes the fallback branch. So the lead looks unreachable. To
+be settled in QD3, by checking every path that builds `ShardTransferOperations::Start`.
+

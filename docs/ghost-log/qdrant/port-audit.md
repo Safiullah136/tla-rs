@@ -157,3 +157,19 @@ original `match`, the same result). Both are now verbatim. A scripted comparison
 | QT8 (more) | `transfers_of_replica`, `sort_transfer_keys` | `plan_set_shard_replica_state` | iterator chain with a closure; `sort_by_key` |
 | QT17 (more) | `err_shard_missing`, `err_replica_unknown`, `err_replica_from_state`, `err_last_active` | `plan_set_shard_replica_state` | `format!` |
 
+**QD2-c, batch 4 (2026-11-08).**
+- **Verified, no longer trusted:** `plan_update_collection` and `plan_replica_changes` (K1's main path),
+  `plan_create_collection` and `plan_delete_collection`.
+- **Status.** `verus-1018` on all port modules: 79 verified, 0 errors, 0 trigger notes. 31 functions of `plan.rs` are
+  still trusted.
+- **Remaining for the first slice:** the transfer group, that is `plan_transfer`, `plan_start_transfer`,
+  `plan_finish_transfer`, `plan_restart_transfer`, `plan_recovery_to_partial`, `validate_transfer` and
+  `resolve_transfer_method`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `transfers_of_removed_replica` (its pre-fix branch matches the peer in any shard, unlike `transfers_of_replica`), `initializing_shards`, `aliases_of` | `plan_replica_changes`, `plan_create_collection`, `plan_delete_collection` | iterator chains with closures |
+| QT14 (more) | `let &Change::Remove(..) = change` as `let Change::Remove(..) = changes[c]`; `collection.into()` (a `&str` into a `String`) as `collection.to_owned()` | `plan_replica_changes` | a reference pattern; no spec for `Into<String> for &str` |
+| QT16 (more) | `position(..).unwrap_or(len)`, the `config_action` closure and its two `map(..).collect()`s as loops | `plan_update_collection` | closures |
+| QT17 (more) | `err_shard_of_collection_missing`, `err_no_replica`, `err_must_keep_active`, `err_collection_exists`, `err_max_collections`, `err_alias_exists` | the four plans | `format!` |
+

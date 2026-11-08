@@ -334,6 +334,50 @@ pub fn transfers_of_replica(
         .collect()
 }
 
+/// plan.rs, `plan_replica_changes`: the transfers a removed replica takes part in, verbatim. (Unlike
+/// `transfers_of_replica`, the pre-fix branch matches the peer in any shard.)
+#[verifier::external_body]
+pub fn transfers_of_removed_replica(
+    transfers: &HashSet<ShardTransfer>,
+    peer_id: PeerId,
+    shard_id: ShardId,
+    fixed_cancellation: bool,
+) -> Vec<ShardTransferKey> {
+    transfers
+        .iter()
+        .filter(|transfer| {
+            if fixed_cancellation {
+                transfer.is_source_or_target(peer_id, shard_id)
+            } else {
+                transfer.from == peer_id || transfer.to == peer_id
+            }
+        })
+        .map(ShardTransfer::key)
+        .collect()
+}
+
+/// plan.rs, `plan_create_collection`: every listed replica `Initializing`, verbatim.
+#[verifier::external_body]
+pub fn initializing_shards(distribution: Vec<(ShardId, Vec<PeerId>)>) -> AHashMap<ShardId, ShardInfo> {
+    distribution
+        .into_iter()
+        .map(|(shard_id, peers)| {
+            let replicas = peers
+                .into_iter()
+                .map(|peer_id| (peer_id, ReplicaState::Initializing))
+                .collect();
+
+            (shard_id, ShardInfo { replicas })
+        })
+        .collect()
+}
+
+/// plan.rs, `plan_delete_collection`: `self.aliases.collection_aliases(collection).collect()`.
+#[verifier::external_body]
+pub fn aliases_of(aliases: &AliasMapping, collection: &str) -> BTreeSet<String> {
+    aliases.collection_aliases(collection).collect()
+}
+
 /// `transfers.sort_by_key(|&key| transfer_sort_key(key))`.
 #[verifier::external_body]
 pub fn sort_transfer_keys(transfers: &mut Vec<ShardTransferKey>) {
@@ -388,6 +432,63 @@ pub fn err_last_active(peer_id: PeerId, shard_id: ShardId) -> (r: StorageError)
 {
     StorageError::bad_input(format!(
         "Cannot deactivate the last active replica {peer_id} of shard {shard_id}"
+    ))
+}
+
+/// plan.rs, `plan_replica_changes`: the shard is missing.
+#[verifier::external_body]
+pub fn err_shard_of_collection_missing(shard_id: ShardId, collection: &str) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!("Shard {shard_id} of {collection} not found"))
+}
+
+/// plan.rs, `plan_replica_changes`: the peer has no replica of the shard.
+#[verifier::external_body]
+pub fn err_no_replica(peer_id: PeerId, shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!("Peer {peer_id} has no replica of shard {shard_id}"))
+}
+
+/// plan.rs, `plan_replica_changes`: the removal would leave no active replica.
+#[verifier::external_body]
+pub fn err_must_keep_active(shard_id: ShardId, peer_id: PeerId) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Shard {shard_id} must have at least one active replica after removing \
+         {peer_id}",
+    ))
+}
+
+/// plan.rs, `plan_create_collection`: the collection exists.
+#[verifier::external_body]
+pub fn err_collection_exists(collection: &String) -> (r: StorageError)
+    ensures r is AlreadyExists,
+{
+    StorageError::already_exists(format!("Collection `{collection}` already exists!"))
+}
+
+/// plan.rs, `plan_create_collection`: the node's collection limit.
+#[verifier::external_body]
+pub fn err_max_collections(collection: &String, max_collections: usize) -> (r: StorageError)
+    ensures r is BadRequest,
+{
+    StorageError::bad_request(format!(
+        "Can't create collection with name {collection}. \
+         Max collections limit reached: {max_collections}",
+    ))
+}
+
+/// plan.rs, `plan_create_collection`: an alias has the name.
+#[verifier::external_body]
+pub fn err_alias_exists(collection: &String) -> (r: StorageError)
+    ensures r is BadInput,
+{
+    StorageError::bad_input(format!(
+        "Can't create collection with name {collection}. \
+         Alias with the same name already exists",
     ))
 }
 
