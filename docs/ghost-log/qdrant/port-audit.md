@@ -160,7 +160,7 @@ original `match`, the same result). Both are now verbatim. A scripted comparison
 **QD2-c, batch 4 (2026-11-08).**
 - **Verified, no longer trusted:** `plan_update_collection` and `plan_replica_changes` (K1's main path),
   `plan_create_collection` and `plan_delete_collection`.
-- **Status.** `verus-1018` on all port modules: 79 verified, 0 errors, 0 trigger notes. 31 functions of `plan.rs` are
+- **Status.** `verus-1018` on all port modules: 81 verified, 0 errors, 0 trigger notes. 31 functions of `plan.rs` are
   still trusted.
 - **Remaining for the first slice:** the transfer group, that is `plan_transfer`, `plan_start_transfer`,
   `plan_finish_transfer`, `plan_restart_transfer`, `plan_recovery_to_partial`, `validate_transfer` and
