@@ -16,7 +16,8 @@ use crate::ports::qdrant::log;
 
 verus! {
 
-broadcast use vstd::std_specs::hash::group_hash_axioms, crate::ports::qdrant::support_specs::axiom_qdrant_keys;
+broadcast use vstd::std_specs::hash::group_hash_axioms, crate::ports::qdrant::support_specs::axiom_qdrant_keys,
+    crate::ports::qdrant::support_specs::group_string_keys;
 
 type Actions = Vec<Action>;
 
@@ -1432,24 +1433,27 @@ impl ClusterState {
         }])
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_abort_transfer(
         &self,
         context: &NodeContext,
         collection: String,
         key: ShardTransferKey,
-    ) -> StorageResult<Actions> {
-        self.plan_abort_transfer_scoped(context, collection, key, AbortTransferScope::default())
+    ) -> StorageResult<Actions>
+        requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+    {
+        // [port, QT16] `AbortTransferScope::default()`: its one field written out
+        self.plan_abort_transfer_scoped(context, collection, key, AbortTransferScope { skip_replica: None })
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_abort_transfer_scoped(
         &self,
         context: &NodeContext,
         collection: String,
         key: ShardTransferKey,
         scope: AbortTransferScope,
-    ) -> StorageResult<Actions> {
+    ) -> StorageResult<Actions>
+        requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+    {
         let state = self.collection(&collection).expect("collection exists");
 
         let Some(transfer) = transfer_by_key(state, key).cloned() else {
@@ -1465,28 +1469,30 @@ impl ClusterState {
                     collection.clone(),
                     &resharding.key(),
                     false,
+                    // [port, QT16] `..Default::default()`: the other field written out
                     AbortReshardingScope {
+                        skip_replica: None,
                         skip_transfer: Some(key),
-                        ..Default::default()
                     },
                 )?;
 
-                actions.extend(abort);
+                extend_vec(&mut actions, abort); // [port, QT16] `actions.extend(abort)`
             }
         }
 
-        actions.extend(self.plan_abort_transfer_record(context, collection, &transfer, scope));
+        extend_vec(&mut actions, self.plan_abort_transfer_record(context, collection, &transfer, scope)); // [port, QT16]
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     fn plan_abort_transfer_record(
         &self,
         context: &NodeContext,
         collection: String,
         transfer: &ShardTransfer,
         scope: AbortTransferScope,
-    ) -> Actions {
+    ) -> Actions
+        requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+    {
         let state = self.collection(&collection).expect("collection exists");
 
         let key = transfer.key();
@@ -1515,17 +1521,16 @@ impl ClusterState {
                                 state: ReplicaState::Dead,
                             });
                         } else {
-                            actions.extend([
-                                Action::InvalidateCleanLocalShards {
-                                    collection: collection.clone(),
-                                    shard_ids: vec![destination_shard],
-                                },
-                                Action::RemoveReplica {
-                                    collection: collection.clone(),
-                                    shard_id: destination_shard,
-                                    peer_id: transfer.to,
-                                },
-                            ]);
+                            // [port, QT16] `actions.extend([a, b])`: two pushes
+                            actions.push(Action::InvalidateCleanLocalShards {
+                                collection: collection.clone(),
+                                shard_ids: vec![destination_shard],
+                            });
+                            actions.push(Action::RemoveReplica {
+                                collection: collection.clone(),
+                                shard_id: destination_shard,
+                                peer_id: transfer.to,
+                            });
                         }
                     }
                 }

@@ -241,6 +241,74 @@ pub assume_specification[ <PayloadFieldSchema as Clone>::clone ](x: &PayloadFiel
 pub assume_specification[ <ShardKey as Clone>::clone ](x: &ShardKey) -> (r: ShardKey) ensures r == *x;
 pub assume_specification[ <QuotaConfig as Clone>::clone ](x: &QuotaConfig) -> (r: QuotaConfig) ensures r == *x;
 
+// ---- [QT4'] `HashMap<String, V>` looked up by `&str` (Qdrant's signatures): the key is the `String` whose characters
+// the `str` has. vstd models both by their characters (`String::view`, `str::view`), and `String`'s equality is equality
+// of characters; it specifies borrowed lookups only for the key type itself. These axioms are the std behaviour for
+// `String: Borrow<str>` (category 1a).
+
+/// The `String` with the characters `chars`.
+pub uninterp spec fn str_key(chars: Seq<char>) -> String;
+
+pub broadcast proof fn axiom_str_key_of_string(s: String)
+    ensures #[trigger] str_key(s@) == s,
+{
+    admit();
+}
+
+pub broadcast proof fn axiom_str_key_view(chars: Seq<char>)
+    ensures #[trigger] str_key(chars)@ == chars,
+{
+    admit();
+}
+
+pub broadcast proof fn axiom_string_contains_str<V>(m: Map<String, V>, k: &str)
+    ensures #[trigger] vstd::std_specs::hash::contains_borrowed_key::<String, V, str>(m, k) == m.contains_key(str_key(k@)),
+{
+    admit();
+}
+
+pub broadcast proof fn axiom_string_maps_str<V>(m: Map<String, V>, k: &str, v: V)
+    ensures #[trigger] vstd::std_specs::hash::maps_borrowed_key_to_value::<String, V, str>(m, k, v)
+        == (m.contains_key(str_key(k@)) && m[str_key(k@)] == v),
+{
+    admit();
+}
+
+pub broadcast proof fn axiom_string_removed_str<V>(old_m: Map<String, V>, new_m: Map<String, V>, k: &str)
+    ensures #[trigger] vstd::std_specs::hash::borrowed_key_removed::<String, V, str>(old_m, new_m, k)
+        == (new_m == old_m.remove(str_key(k@))),
+{
+    admit();
+}
+
+pub broadcast group group_string_keys {
+    axiom_str_key_of_string,
+    axiom_str_key_view,
+    axiom_string_contains_str,
+    axiom_string_maps_str,
+    axiom_string_removed_str,
+}
+
+// ---- [QT17] error messages built with `format!`, verbatim; the variant is the contract
+
+/// state/mod.rs, `resolve_collection`.
+#[verifier::external_body]
+pub fn err_collection_missing(resolved: &String) -> (r: StorageError)
+    ensures r is NotFound,
+{
+    StorageError::not_found(format!("Collection `{resolved}` doesn't exist!"))
+}
+
+// ---- [QT16] `Vec::extend` with a `Vec` (vstd specifies `append`): verified
+
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn extend_vec<T>(v: &mut Vec<T>, more: Vec<T>)
+    ensures final(v)@ == old(v)@ + more@,
+{
+    let mut more = more;
+    v.append(&mut more);
+}
+
 // ---- the key model: the derived `Hash` and `Eq` of the map keys agree with structural equality
 
 pub broadcast proof fn axiom_qdrant_keys()

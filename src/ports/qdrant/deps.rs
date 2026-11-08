@@ -221,6 +221,22 @@ impl ShardTransferKey {
     }
 }
 
+impl ShardTransfer {
+    pub fn is_resharding(&self) -> bool {
+        // [port, QT16] `self.method.is_some_and(|method| method.is_resharding())`: a match
+        match self.method {
+            Some(method) => method.is_resharding(),
+            None => false,
+        }
+    }
+}
+
+impl ShardTransferMethod {
+    pub fn is_resharding(&self) -> bool {
+        matches!(self, Self::ReshardingStreamRecords)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Structural)] // [QT1], [QT2]
 pub enum ShardTransferMethod {
     // Stream all shard records in batches until the whole shard is transferred.
@@ -246,6 +262,27 @@ pub struct ReshardState {
     pub shard_key: Option<ShardKey>,
     pub direction: ReshardingDirection,
     pub stage: ReshardingStage,
+}
+
+impl ReshardState {
+    pub fn key(&self) -> ReshardKey {
+        let ReshardState {
+            uuid,
+            peer_id,
+            shard_id,
+            shard_key,
+            direction,
+            stage: _,
+        } = self;
+
+        ReshardKey {
+            uuid: *uuid,
+            direction: *direction,
+            peer_id: *peer_id,
+            shard_id: *shard_id,
+            shard_key: shard_key.clone(),
+        }
+    }
 }
 
 // This enum is ordered!
@@ -371,6 +408,10 @@ pub type Alias = String;
 pub struct AliasMapping(pub HashMap<Alias, CollectionId>);
 
 impl AliasMapping {
+    pub fn get(&self, alias: &str) -> Option<&CollectionId> {
+        self.0.get(alias)
+    }
+
     /// Point `alias` at `collection_name`, replacing collection it pointed at before.
     pub fn insert(&mut self, alias: Alias, collection_name: CollectionId) {
         self.0.insert(alias, collection_name);
@@ -478,17 +519,7 @@ impl ReplicaState {
     }
 }
 
-impl ShardTransferMethod {
-    pub fn is_resharding(&self) -> bool {
-        matches!(self, Self::ReshardingStreamRecords)
-    }
-}
-
 impl ShardTransfer {
-    pub fn is_resharding(&self) -> bool {
-        self.method.is_some_and(|method| method.is_resharding())
-    }
-
     pub fn is_source_or_target(&self, peer_id: PeerId, shard_id: ShardId) -> bool {
         self.is_source(peer_id, shard_id) || self.is_target(peer_id, shard_id)
     }
@@ -503,10 +534,6 @@ impl ShardTransfer {
 }
 
 impl AliasMapping {
-    pub fn get(&self, alias: &str) -> Option<&CollectionId> {
-        self.0.get(alias)
-    }
-
     pub fn collection_aliases<'a>(&'a self, collection_name: &'a str) -> impl Iterator<Item = Alias> + 'a {
         self.0
             .iter()
@@ -552,24 +579,6 @@ impl ReshardState {
             && self.shard_key == *shard_key
     }
 
-    pub fn key(&self) -> ReshardKey {
-        let ReshardState {
-            uuid,
-            peer_id,
-            shard_id,
-            shard_key,
-            direction,
-            stage: _,
-        } = self;
-
-        ReshardKey {
-            uuid: *uuid,
-            direction: *direction,
-            peer_id: *peer_id,
-            shard_id: *shard_id,
-            shard_key: shard_key.clone(),
-        }
-    }
 }
 
 impl std::fmt::Display for ReshardKey {

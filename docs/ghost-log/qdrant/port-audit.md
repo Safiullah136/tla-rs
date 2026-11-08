@@ -115,3 +115,19 @@ plan: 33 verified, 0 errors.
 
 QT8 gained `transfer_set_find` (`transfer_by_key`) and `active_replica_peers` (`is_last_source_of_truth`).
 
+**QD2-c, batch 2 (2026-11-08).**
+- **Verified, no longer trusted:** `plan_abort_transfer`, `plan_abort_transfer_scoped` and `plan_abort_transfer_record`
+  (the transfer abort K1 runs through), and `resolve_collection`. `ClusterState::{collection, has_collection}` gained
+  their contracts. `ShardTransfer::is_resharding`, `ShardTransferMethod::is_resharding`, `ReshardState::key` and
+  `AliasMapping::get` moved into `verus!`.
+- **Each `expect("collection exists")`** in the three abort functions is now a precondition
+  (`self.collections@.contains_key(collection)`), and `resolve_collection` ensures it for its callers.
+- **Status.** `verus-1018` on all port modules: 68 verified, 0 errors, 0 trigger notes. 43 functions are still trusted:
+  36 in `plan.rs`, 5 in the machine, 1 in `aliases.rs`, 1 in `action.rs`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT4′ | `HashMap<String, V>` looked up by `&str`: key-model axioms that the key is the `String` with the `str`'s characters (`str_key`; `support_specs.rs`, `group_string_keys`) | every `collection(..)`, `has_collection(..)`, `aliases.get(..)` | vstd specifies borrowed lookups only for the key type itself. This replaces QT4 with Qdrant's own signatures. Trusted, category 1a |
+| QT16 (more) | `Default::default()` and `..Default::default()` of the plan's scope structs written out; `actions.extend(vec)` as `extend_vec` (verified, through `Vec::append`); `actions.extend([a, b])` as two pushes | the abort functions | no spec for derived `Default` or `Vec::extend` |
+| QT17 (more) | `resolve_collection`'s missing-collection error | `err_collection_missing` | `format!` |
+

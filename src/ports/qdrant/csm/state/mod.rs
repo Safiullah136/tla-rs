@@ -7,6 +7,7 @@ use vstd::prelude::*;
 
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::csm::action::Action;
+use crate::ports::qdrant::support_specs::{str_key, err_collection_missing};
 
 pub mod apply;
 pub mod plan;
@@ -27,26 +28,36 @@ pub struct ClusterState {
 }
 
 impl ClusterState {
-    pub fn collection(&self, collection: &str) -> Option<&State> {
+    pub fn collection(&self, collection: &str) -> (r: Option<&State>)
+        ensures
+            r is Some <==> self.collections@.contains_key(str_key(collection@)),
+            r is Some ==> *r.unwrap() == self.collections@[str_key(collection@)],
+    {
+        broadcast use crate::ports::qdrant::support_specs::group_string_keys, crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
         self.collections.get(collection)
     }
 
-    pub fn has_collection(&self, collection: &str) -> bool {
+    pub fn has_collection(&self, collection: &str) -> (r: bool)
+        ensures r == self.collections@.contains_key(str_key(collection@)),
+    {
+        broadcast use crate::ports::qdrant::support_specs::group_string_keys, crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
         self.collections.contains_key(collection)
     }
 
     /// Resolve a name that may be an alias, and check that the collection exists
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn resolve_collection(&self, collection: &str) -> Result<String, StorageError> {
+    pub fn resolve_collection(&self, collection: &str) -> (r: Result<String, StorageError>)
+        ensures
+            r is Ok ==> self.collections@.contains_key(r.unwrap()),
+            r is Err ==> r.unwrap_err() is NotFound,
+    {
+        broadcast use crate::ports::qdrant::support_specs::group_string_keys, crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
         let resolved = match self.aliases.get(collection) {
             Some(collection) => collection.clone(),
             None => collection.to_string(),
         };
 
         if !self.has_collection(&resolved) {
-            return Err(StorageError::not_found(format!(
-                "Collection `{resolved}` doesn't exist!"
-            )));
+            return Err(err_collection_missing(&resolved)); // [port, QT17]
         }
 
         Ok(resolved)
