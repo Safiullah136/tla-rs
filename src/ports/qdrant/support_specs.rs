@@ -281,12 +281,63 @@ pub broadcast proof fn axiom_string_removed_str<V>(old_m: Map<String, V>, new_m:
     admit();
 }
 
+/// The raft-rs port's `key_of` (the key a borrowed `&Q` denotes, in its `HashMap::get_mut` spec), for `String` keys.
+pub broadcast proof fn axiom_key_of_str(k: &str)
+    ensures #[trigger] crate::ports::raftrs::shims::key_of::<String, str>(k) == str_key(k@),
+{
+    admit();
+}
+
 pub broadcast group group_string_keys {
+    axiom_key_of_str,
     axiom_str_key_of_string,
     axiom_str_key_view,
     axiom_string_contains_str,
     axiom_string_maps_str,
     axiom_string_removed_str,
+}
+
+// ---- [QT13] collection's `LazyLock<Version>` statics, as functions returning the version
+
+/// `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`.
+#[verifier::external_body]
+pub fn abort_transfers_on_shard_drop_fix_from_version() -> Version {
+    Version::new(1, 16, 0)
+}
+
+/// `CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE`.
+#[verifier::external_body]
+pub fn create_custom_shards_in_initializing_state() -> Version {
+    Version::new(1, 15, 0)
+}
+
+// ---- [QT8] plan.rs, `plan_set_shard_replica_state`: the transfers a deactivated replica takes part in, verbatim
+
+#[verifier::external_body]
+pub fn transfers_of_replica(
+    transfers: &HashSet<ShardTransfer>,
+    peer_id: PeerId,
+    shard_id: ShardId,
+    fixed_cancellation: bool,
+) -> Vec<ShardTransferKey> {
+    transfers
+        .iter()
+        .filter(|transfer| {
+            if fixed_cancellation {
+                transfer.is_source_or_target(peer_id, shard_id)
+            } else {
+                transfer.shard_id == shard_id
+                    && (transfer.from == peer_id || transfer.to == peer_id)
+            }
+        })
+        .map(ShardTransfer::key)
+        .collect()
+}
+
+/// `transfers.sort_by_key(|&key| transfer_sort_key(key))`.
+#[verifier::external_body]
+pub fn sort_transfer_keys(transfers: &mut Vec<ShardTransferKey>) {
+    transfers.sort_by_key(|&key| (key.shard_id, key.to_shard_id, key.from, key.to));
 }
 
 // ---- [QT17] error messages built with `format!`, verbatim; the variant is the contract
@@ -297,6 +348,47 @@ pub fn err_collection_missing(resolved: &String) -> (r: StorageError)
     ensures r is NotFound,
 {
     StorageError::not_found(format!("Collection `{resolved}` doesn't exist!"))
+}
+
+/// plan.rs, `plan_set_shard_replica_state`: the shard is missing.
+#[verifier::external_body]
+pub fn err_shard_missing(shard_id: ShardId) -> (r: StorageError)
+    ensures r is NotFound,
+{
+    StorageError::not_found(format!("shard {shard_id}"))
+}
+
+/// plan.rs, `plan_set_shard_replica_state`: neither the replica nor the peer exists.
+#[verifier::external_body]
+pub fn err_replica_unknown(peer_id: PeerId, shard_id: ShardId, new_state: ReplicaState) -> (r: StorageError)
+    ensures r is BadInput,
+{
+    StorageError::bad_input(format!(
+        "Can't set replica {peer_id}:{shard_id} state to {new_state:?}, \
+         because replica {peer_id}:{shard_id} does not exist \
+         and peer {peer_id} is not part of the cluster",
+    ))
+}
+
+/// plan.rs, `plan_set_shard_replica_state`: the replica is not in the expected state.
+#[verifier::external_body]
+pub fn err_replica_from_state(peer_id: PeerId, shard_id: ShardId, current_state: Option<ReplicaState>, from_state: Option<ReplicaState>) -> (r: StorageError)
+    ensures r is BadInput,
+{
+    StorageError::bad_input(format!(
+        "Replica {peer_id} of shard {shard_id} has state {current_state:?}, \
+         but expected {from_state:?}"
+    ))
+}
+
+/// plan.rs, `plan_set_shard_replica_state`: the last active replica.
+#[verifier::external_body]
+pub fn err_last_active(peer_id: PeerId, shard_id: ShardId) -> (r: StorageError)
+    ensures r is BadInput,
+{
+    StorageError::bad_input(format!(
+        "Cannot deactivate the last active replica {peer_id} of shard {shard_id}"
+    ))
 }
 
 // ---- [QT16] `Vec::extend` with a `Vec` (vstd specifies `append`): verified
@@ -325,11 +417,6 @@ pub broadcast proof fn axiom_qdrant_keys()
 
 // ---- [QD2] stand-ins for the machine (outside `verus!`: plain Rust the trusted bodies call)
 
-/// collection's `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION` (a `LazyLock<Version>` there).
-pub static ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION: Version = Version(1_016_000);
-
-/// collection's `CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE` (a `LazyLock<Version>` there).
-pub static CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE: Version = Version(1_015_000);
 
 /// `CollectionConfigDefaults::get_shard_number(1, 1)` (a stand-in).
 pub fn defaults_shard_number(defaults: &CollectionConfigDefaults) -> u32 {

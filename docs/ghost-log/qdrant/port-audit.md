@@ -131,3 +131,29 @@ QT8 gained `transfer_set_find` (`transfer_by_key`) and `active_replica_peers` (`
 | QT16 (more) | `Default::default()` and `..Default::default()` of the plan's scope structs written out; `actions.extend(vec)` as `extend_vec` (verified, through `Vec::append`); `actions.extend([a, b])` as two pushes | the abort functions | no spec for derived `Default` or `Vec::extend` |
 | QT17 (more) | `resolve_collection`'s missing-collection error | `err_collection_missing` | `format!` |
 
+**QD2-c, batch 3 (2026-11-08).**
+- **Verified, no longer trusted:** `plan_set_shard_replica_state` (K1's variant (b) runs through it).
+- **`apply_action`** now ensures the frame plans rely on: only `CreateCollection` and `DropCollection` change which
+  collections exist. `collection_mut` carries the map update and leaves the other fields alone.
+- **`apply_actions`** keeps the collections when its actions satisfy `keeps_collections`. The abort plans ensure that
+  of what they return. So each `expect("collection exists")` after an `apply_actions` on the planned copy is
+  discharged.
+- **Status.** `verus-1018` on all port modules: 71 verified, 0 errors, 0 trigger notes. 35 functions of `plan.rs` are
+  still trusted.
+
+**A port error found and fixed.** `ReplicaState::is_partial_or_recovery` had been written into `deps.rs` from memory
+during QD2-a, not copied. The paraphrase lacked three of the seven states Qdrant counts: `Resharding`,
+`ReshardingScaleDown` and `ActiveRead`. `ShardTransferMethod::is_resharding` was also paraphrased (`matches!` for the
+original `match`, the same result). Both are now verbatim. A scripted comparison of every method
+`deps.rs` copies against the pinned sources finds the rest verbatim, except the two recorded changes:
+`ShardTransfer::is_resharding` (QT16) and `iter_shard_ids`'s `+ '_` (QT10, Rust 2021). Only trusted code
+(`validate_transfer`, still `external_body`) had called the wrong predicate.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT13 (revised) | the two `LazyLock<Version>` statics as trusted functions returning the version | `abort_transfers_on_shard_drop_fix_from_version()`, `create_custom_shards_in_initializing_state()` | a static of an opaque type cannot be built in `verus!` |
+| QT18 | the derived `Clone` of `ClusterState` and `State`, written out with the same field-wise body, trusted to return an equal value | `csm/state/mod.rs`, `deps.rs` | Verus knows nothing of a derived `Clone`'s result (probed); plans clone the state to plan on a copy |
+| QT19 | a trusted function may carry the `ensures` its verified callers need, checked when its body is verified | `plan_abort_resharding` (`keeps_collections`) | resharding is not in the first slice; its callers are |
+| QT8 (more) | `transfers_of_replica`, `sort_transfer_keys` | `plan_set_shard_replica_state` | iterator chain with a closure; `sort_by_key` |
+| QT17 (more) | `err_shard_missing`, `err_replica_unknown`, `err_replica_from_state`, `err_last_active` | `plan_set_shard_replica_state` | `format!` |
+

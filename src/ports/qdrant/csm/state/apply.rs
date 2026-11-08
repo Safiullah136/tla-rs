@@ -12,7 +12,18 @@ verus! {
 
 impl ClusterState {
     /// Apply one action. Cannot fail.
-    pub fn apply_action(&mut self, action: &Action) {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn apply_action(&mut self, action: &Action)
+        ensures
+            // [QD2-c] the frame plans rely on: only creating and dropping a collection change which collections exist
+            final(self).collections@.dom() == match *action {
+                Action::CreateCollection { collection, .. } => old(self).collections@.dom().insert(collection),
+                Action::DropCollection { collection } => old(self).collections@.dom().remove(collection),
+                _ => old(self).collections@.dom(),
+            },
+    {
+        broadcast use crate::ports::qdrant::support_specs::group_string_keys,
+            crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
         match action {
             Action::AddPeer { peer_id, uri } => {
                 self.peer_address_by_id.insert(*peer_id, uri.clone());
@@ -342,7 +353,23 @@ impl ClusterState {
     ///
     /// An action that changes a collection is never planned against a state without it,
     /// so debug builds assert.
-    fn collection_mut(&mut self, collection: &str) -> Option<&mut State> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn collection_mut(&mut self, collection: &str) -> (r: Option<&mut State>)
+        ensures
+            match r {
+                Some(st) => old(self).collections@.contains_key(str_key(collection@))
+                    && final(self).collections@ == old(self).collections@.insert(str_key(collection@), *final(st)),
+                None => !old(self).collections@.contains_key(str_key(collection@))
+                    && final(self).collections@ == old(self).collections@,
+            },
+            final(self).aliases == old(self).aliases,
+            final(self).peer_address_by_id == old(self).peer_address_by_id,
+            final(self).peer_metadata_by_id == old(self).peer_metadata_by_id,
+            final(self).cluster_metadata == old(self).cluster_metadata,
+            final(self).quota_config == old(self).quota_config,
+    {
+        broadcast use crate::ports::qdrant::support_specs::group_string_keys,
+            crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
         let state = self.collections.get_mut(collection);
 
         debug_check(state.is_some(), "action targets a collection which is not in the state"); // [port, QT7] `debug_assert!`

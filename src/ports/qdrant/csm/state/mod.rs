@@ -17,7 +17,7 @@ verus! {
 /// Cluster state modeled by consensus state machine. Mirrors [`SnapshotData`].
 ///
 /// [`SnapshotData`]: crate::content_manager::consensus_manager::SnapshotData
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)] // [port, QT18] `Clone` below
 pub struct ClusterState {
     pub collections: HashMap<CollectionId, State>,
     pub aliases: AliasMapping,
@@ -25,6 +25,23 @@ pub struct ClusterState {
     pub peer_metadata_by_id: PeerMetadataById,
     pub cluster_metadata: HashMap<String, JsonValue>,
     pub quota_config: QuotaConfig,
+}
+
+// [port, QT18] the derived `Clone`, written out: the same field-wise clone, trusted to return an equal value
+impl Clone for ClusterState {
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        ClusterState {
+            collections: self.collections.clone(),
+            aliases: self.aliases.clone(),
+            peer_address_by_id: self.peer_address_by_id.clone(),
+            peer_metadata_by_id: self.peer_metadata_by_id.clone(),
+            cluster_metadata: self.cluster_metadata.clone(),
+            quota_config: self.quota_config.clone(),
+        }
+    }
 }
 
 impl ClusterState {

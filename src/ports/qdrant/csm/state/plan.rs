@@ -21,6 +21,16 @@ broadcast use vstd::std_specs::hash::group_hash_axioms, crate::ports::qdrant::su
 
 type Actions = Vec<Action>;
 
+/// [QD2-c] An action that creates or drops a collection.
+pub open spec fn creates_or_drops(a: Action) -> bool {
+    a is CreateCollection || a is DropCollection
+}
+
+/// [QD2-c] No action of `acts` creates or drops a collection: applying them keeps which collections exist.
+pub open spec fn keeps_collections(acts: Seq<Action>) -> bool {
+    forall|i: int| 0 <= i < acts.len() ==> !creates_or_drops(#[trigger] acts[i])
+}
+
 #[derive(Copy, Clone, Debug, Default)]
 struct AbortReshardingScope {
     skip_replica: Option<(ShardId, PeerId)>,
@@ -205,7 +215,7 @@ impl ClusterState {
     ) -> StorageResult<Actions> {
         let state = self.collection(collection).expect("collection exists");
         let fixed_cancellation =
-            self.all_peers_at_version(&ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION);
+            self.all_peers_at_version(&abort_transfers_on_shard_drop_fix_from_version() /* [port, QT13] */);
         let mut validated = Vec::with_capacity(changes.len());
 
         // TODO: Validate each removal against earlier removals in the same batch.
@@ -468,7 +478,7 @@ impl ClusterState {
 
         let init_state = initial_state.unwrap_or_else(|| {
             let use_initializing = context.is_distributed
-                && self.all_peers_at_version(&CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE);
+                && self.all_peers_at_version(&create_custom_shards_in_initializing_state() /* [port, QT13] */);
 
             if use_initializing {
                 ReplicaState::Initializing
@@ -834,7 +844,7 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
+    #[verifier::external_body] // [QD2-c] not yet verified; its `ensures` is trusted until it is (QT19)
     fn plan_abort_resharding(
         &self,
         context: &NodeContext,
@@ -842,7 +852,9 @@ impl ClusterState {
         key: &ReshardKey,
         force: bool,
         scope: AbortReshardingScope,
-    ) -> StorageResult<Actions> {
+    ) -> (r: StorageResult<Actions>)
+        ensures r is Ok ==> keeps_collections(r.unwrap()@),
+    {
         let state = self.collection(&collection).expect("collection exists");
 
         if !force {
@@ -1438,8 +1450,9 @@ impl ClusterState {
         context: &NodeContext,
         collection: String,
         key: ShardTransferKey,
-    ) -> StorageResult<Actions>
+    ) -> (r: StorageResult<Actions>)
         requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+        ensures r is Ok ==> keeps_collections(r.unwrap()@),
     {
         // [port, QT16] `AbortTransferScope::default()`: its one field written out
         self.plan_abort_transfer_scoped(context, collection, key, AbortTransferScope { skip_replica: None })
@@ -1451,8 +1464,9 @@ impl ClusterState {
         collection: String,
         key: ShardTransferKey,
         scope: AbortTransferScope,
-    ) -> StorageResult<Actions>
+    ) -> (r: StorageResult<Actions>)
         requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+        ensures r is Ok ==> keeps_collections(r.unwrap()@),
     {
         let state = self.collection(&collection).expect("collection exists");
 
@@ -1490,8 +1504,9 @@ impl ClusterState {
         collection: String,
         transfer: &ShardTransfer,
         scope: AbortTransferScope,
-    ) -> Actions
+    ) -> (r: Actions)
         requires self.collections@.contains_key(collection), // [QD2-c] the `expect` below
+        ensures keeps_collections(r@),
     {
         let state = self.collection(&collection).expect("collection exists");
 
@@ -1553,7 +1568,6 @@ impl ClusterState {
         actions
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
     pub fn plan_set_shard_replica_state(
         &self,
         context: &NodeContext,
@@ -1579,7 +1593,8 @@ impl ClusterState {
                             collection,
                             &resharding.key(),
                             false,
-                            AbortReshardingScope::default(),
+                            // [port, QT16] `AbortReshardingScope::default()`: its fields written out
+                            AbortReshardingScope { skip_replica: None, skip_transfer: None },
                         )?;
 
                         return Ok(abort);
@@ -1587,31 +1602,22 @@ impl ClusterState {
                 }
             }
 
-            return Err(StorageError::not_found(format!("shard {shard_id}")));
+            return Err(err_shard_missing(shard_id)); // [port, QT17]
         };
 
         let peer_exists = self.peer_address_by_id.contains_key(&peer_id);
         let current_state = shard.replicas.get(&peer_id).copied();
 
         if !peer_exists && current_state.is_none() {
-            return Err(StorageError::bad_input(format!(
-                "Can't set replica {peer_id}:{shard_id} state to {new_state:?}, \
-                 because replica {peer_id}:{shard_id} does not exist \
-                 and peer {peer_id} is not part of the cluster",
-            )));
+            return Err(err_replica_unknown(peer_id, shard_id, new_state)); // [port, QT17]
         }
 
         if from_state.is_some() && current_state != from_state {
-            return Err(StorageError::bad_input(format!(
-                "Replica {peer_id} of shard {shard_id} has state {current_state:?}, \
-                 but expected {from_state:?}"
-            )));
+            return Err(err_replica_from_state(peer_id, shard_id, current_state, from_state)); // [port, QT17]
         }
 
         if is_last_source_of_truth(&shard.replicas, peer_id) && !new_state.is_active() {
-            return Err(StorageError::bad_input(format!(
-                "Cannot deactivate the last active replica {peer_id} of shard {shard_id}"
-            )));
+            return Err(err_last_active(peer_id, shard_id)); // [port, QT17]
         }
 
         let mut planned = self.clone();
@@ -1626,14 +1632,15 @@ impl ClusterState {
                             collection.clone(),
                             &resharding.key(),
                             false,
+                            // [port, QT16] `..Default::default()`: the other field written out
                             AbortReshardingScope {
                                 skip_replica: Some((shard_id, peer_id)),
-                                ..Default::default()
+                                skip_transfer: None,
                             },
                         )?;
 
                         apply_actions(&mut planned, &abort);
-                        actions.extend(abort);
+                        extend_vec(&mut actions, abort); // [port, QT16] `actions.extend(abort)`
 
                         let shard_exists = planned
                             .collection(&collection)
@@ -1653,28 +1660,25 @@ impl ClusterState {
             let planned_collection = planned.collection(&collection).expect("collection exists");
 
             let fixed_cancellation =
-                planned.all_peers_at_version(&ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION);
+                planned.all_peers_at_version(&abort_transfers_on_shard_drop_fix_from_version()); // [port, QT13]
 
-            let mut transfers: Vec<_> = planned_collection
-                .transfers
-                .iter()
-                .filter(|transfer| {
-                    if fixed_cancellation {
-                        transfer.is_source_or_target(peer_id, shard_id)
-                    } else {
-                        transfer.shard_id == shard_id
-                            && (transfer.from == peer_id || transfer.to == peer_id)
-                    }
-                })
-                .map(ShardTransfer::key)
-                .collect();
+            // [port, QT8] `.transfers.iter().filter(..).map(ShardTransfer::key).collect()`
+            let mut transfers: Vec<_> = transfers_of_replica(&planned_collection.transfers, peer_id, shard_id, fixed_cancellation);
 
-            transfers.sort_by_key(|&key| transfer_sort_key(key));
+            sort_transfer_keys(&mut transfers); // [port, QT8] `transfers.sort_by_key(|&key| transfer_sort_key(key))`
 
-            for key in transfers {
+            // [port, QT16] `for key in transfers`: by index
+            let mut i: usize = 0;
+            while i < transfers.len()
+                invariant
+                    planned.collections@.contains_key(collection),
+                decreases transfers.len() - i,
+            {
+                let key = transfers[i];
                 let abort = planned.plan_abort_transfer(context, collection.clone(), key)?;
                 apply_actions(&mut planned, &abort);
-                actions.extend(abort);
+                extend_vec(&mut actions, abort); // [port, QT16] `actions.extend(abort)`
+                i += 1;
             }
         }
 
@@ -1919,10 +1923,16 @@ fn transfer_sort_key(key: ShardTransferKey) -> (ShardId, Option<ShardId>, PeerId
     (key.shard_id, key.to_shard_id, key.from, key.to)
 }
 
-fn apply_actions(state: &mut ClusterState, actions: &[Action]) {
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+fn apply_actions(state: &mut ClusterState, actions: &[Action])
+    ensures keeps_collections(actions@) ==> final(state).collections@.dom() == old(state).collections@.dom(),
+{
     // [port, QT16] `for action in actions`: by index
     let mut i: usize = 0;
     while i < actions.len()
+        invariant
+            0 <= i <= actions.len(),
+            keeps_collections(actions@) ==> state.collections@.dom() == old(state).collections@.dom(),
         decreases actions.len() - i,
     {
         state.apply_action(&actions[i]);

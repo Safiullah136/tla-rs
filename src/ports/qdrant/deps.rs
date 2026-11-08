@@ -162,6 +162,45 @@ impl ReplicaState {
             | ReplicaState::ActiveRead => false,
         }
     }
+
+    /// Check whether the replica state is partial or partial-like.
+    ///
+    /// In other words: is the state related to shard transfers?
+    //
+    // TODO(resharding): What's the best way to handle `ReshardingScaleDown` properly!?
+    pub fn is_partial_or_recovery(self) -> bool {
+        match self {
+            ReplicaState::Partial
+            | ReplicaState::ManualRecovery
+            | ReplicaState::PartialSnapshot
+            | ReplicaState::Recovery
+            | ReplicaState::Resharding
+            | ReplicaState::ReshardingScaleDown
+            | ReplicaState::ActiveRead => true,
+
+            ReplicaState::Active
+            | ReplicaState::Dead
+            | ReplicaState::Initializing
+            | ReplicaState::Listener => false,
+        }
+    }
+
+    /// Returns `true` if the replica state is resharding, either up or down.
+    pub fn is_resharding(&self) -> bool {
+        match self {
+            ReplicaState::Resharding | ReplicaState::ReshardingScaleDown => true,
+
+            ReplicaState::Partial
+            | ReplicaState::ManualRecovery
+            | ReplicaState::PartialSnapshot
+            | ReplicaState::Recovery
+            | ReplicaState::Active
+            | ReplicaState::Dead
+            | ReplicaState::Initializing
+            | ReplicaState::Listener
+            | ReplicaState::ActiveRead => false,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -233,7 +272,10 @@ impl ShardTransfer {
 
 impl ShardTransferMethod {
     pub fn is_resharding(&self) -> bool {
-        matches!(self, Self::ReshardingStreamRecords)
+        match self {
+            Self::ReshardingStreamRecords => true,
+            Self::StreamRecords | Self::Snapshot | Self::WalDelta => false,
+        }
     }
 }
 
@@ -322,7 +364,7 @@ pub struct ShardInfo {
     pub replicas: HashMap<PeerId, ReplicaState>,
 }
 
-#[derive(Debug, Clone, PartialEq)] // [QT1]
+#[derive(Debug, PartialEq)] // [QT1]; [port, QT18] `Clone` below
 pub struct State {
     pub config: CollectionConfigInternal,
     pub shards: AHashMap<ShardId, ShardInfo>,
@@ -330,6 +372,23 @@ pub struct State {
     pub transfers: HashSet<ShardTransfer>,
     pub shards_key_mapping: ShardKeyMapping,
     pub payload_index_schema: PayloadIndexSchema,
+}
+
+// [port, QT18] the derived `Clone`, written out: the same field-wise clone, trusted to return an equal value
+impl Clone for State {
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        State {
+            config: self.config.clone(),
+            shards: self.shards.clone(),
+            resharding: self.resharding.clone(),
+            transfers: self.transfers.clone(),
+            shards_key_mapping: self.shards_key_mapping.clone(),
+            payload_index_schema: self.payload_index_schema.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)] // [QT1]
@@ -504,20 +563,6 @@ impl PeerMetadata {
     }
 }
 
-impl ReplicaState {
-    /// Check if the replica is partial or in recovery (replica_set_state.rs).
-    pub fn is_partial_or_recovery(self) -> bool {
-        matches!(
-            self,
-            ReplicaState::Partial | ReplicaState::Recovery | ReplicaState::PartialSnapshot | ReplicaState::ManualRecovery
-        )
-    }
-
-    /// Check whether the replica is resharding (replica_set_state.rs).
-    pub fn is_resharding(self) -> bool {
-        matches!(self, ReplicaState::Resharding | ReplicaState::ReshardingScaleDown)
-    }
-}
 
 impl ShardTransfer {
     pub fn is_source_or_target(&self, peer_id: PeerId, shard_id: ShardId) -> bool {
@@ -633,7 +678,7 @@ impl std::ops::DerefMut for ShardKeyMapping {
 }
 
 impl ShardKeyMapping {
-    pub fn iter_shard_ids(&self) -> impl Iterator<Item = ShardId> + '_ {
+    pub fn iter_shard_ids(&self) -> impl Iterator<Item = ShardId> + '_ { // [port, QT10] `+ '_` (Rust 2021 captures)
         self.shard_key_to_shard_ids
             .values()
             .flat_map(|shard_ids| shard_ids.iter().copied())
