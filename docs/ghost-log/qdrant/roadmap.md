@@ -130,6 +130,32 @@ plans never read the fields a dirty mark covers.
   peer that ever joins, with the initial configuration inside it, and a joining node starts with an empty
   configuration and learns it from a snapshot. If lifting costs more than a week, the case states it as category 3a
   and P3 is proved for a fixed peer set.
+- **R1 and R5, assessed 2026-11-08 (QD1-5).**
+  - **R1 is local to the raft-rs port.** The Raft spec already separates the universe from the initial
+    configuration: `servers` and `init_config` with `init_config ⊆ servers` (`src/protocol/Raft/types.rs:143-144`).
+    The composition needs only that every node has the same non-empty `init_config` (`ghost_log_compose.rs:634-636`).
+    The restriction sits in the port's coupling, in 11 places:
+    - `c_bound` states `init_config` equal to the universe;
+    - `new_gated` builds a node whose configuration contains itself.
+
+    Lifting it takes three changes. The universe becomes a ghost parameter that contains every peer of the run,
+    with the initial configuration inside it (B34 becomes "proposals name nodes of the universe"). A joining node
+    gets a constructor with an empty configuration. And that node's configuration view, before its first snapshot,
+    reads as the initial configuration: in both, the node is not a voter. Estimate: three to five days, inside the
+    week R1 allows.
+  - **R5: Qdrant's raft configuration is outside two gates.** `batch_append: true` (`src/consensus.rs:326`) is
+    outside B30. The leader's `Ready.messages` go out before the entries and the hard state are persisted
+    (`on_ready`: send, then append, then `set_hard_state`), which is outside B45. `request_snapshot` comes only from
+    the cluster-recovery API (`cluster_api.rs:70`), so it is scope (3a). `ReadOnlyOption` is the default `Safe`, and
+    there is no read index (B33 inside).
+  - **D2 (user decision).** There are two ways to bring B30 and B45 inside:
+    - **lift them in the raft-rs proof.** For B30 this is the planned batching work (bundle view); for B45 it means
+      certificates for a leader's eager sends;
+    - **state them as P3's premises.** Then P3 holds for a Qdrant whose host persists before it sends, with
+      batching off. Qdrant's consensus carries metadata only, at a low rate, so the cost on that path would not show.
+      But it is a configuration Qdrant does not ship.
+
+    P1, P2 and K1 are CSM-level results and depend on neither.
 - **R2, configuration types.** `CollectionConfigInternal` and its nested parameter structs are large. They are
   abstracted to the fields plans read, with the rest opaque.
 - **R3, syntax.** `plan.rs` has 53 closures, 27 iterator chains and 30 `expect`s. That means a sizeable T ledger;
@@ -147,7 +173,7 @@ plans never read the fields a dirty mark covers.
 | QD1-2 | boundary: the CSM's types and functions, the host's entry points, the contracts C1–C3; a port boundary table | table in `port-audit.md`. **First cut 2026-11-08** (`port-audit.md` §1–§3) |
 | QD1-3 | spec draft: the state, the operations of a first slice (collections, shards and replicas, transfers), P1 and P2 stated | `src/protocol/Qdrant/` verifies, with no proof of P1/P2 yet. **Done 2026-11-08** (`spec.md`; decision S1 for the user): 0 errors, 0 trigger notes |
 | QD1-4 | port first cut: `action.rs`, `state/mod.rs`, `state/apply.rs` into `verus!` (apply is total), then the first slice of `plan.rs` | verifies; T ledger started. **First part done 2026-11-08:** the actions, the state and `apply_action` verify (33/0, 0 notes); T ledger QT1–QT9, QS1–QS3 (`port-audit.md` §4); `plan.rs` is QD2 |
-| QD1-5 | R1 and R5: what lifting B34 takes; Qdrant's raft configuration against the gates | a decision recorded |
+| QD1-5 | R1 and R5: what lifting B34 takes; Qdrant's raft configuration against the gates | a decision recorded. **Assessed 2026-11-08** (§6): R1 local to the raft-rs port, three to five days; R5 `batch_append` (B30) and eager leader sends (B45) outside; decision D2 for the user |
 | QD1-6 | first witness: E1, or L1 on a 3-node cluster | witness file and evidence. **W1 and W2 (K1 and its variants) at the CSM level, 2026-11-08** |
 
 **Stop criteria** (selection.md §0.1): the port needs a logic change; the spec proof looks longer than two weeks; the
