@@ -178,7 +178,7 @@ original `match`, the same result). Both are now verbatim. A scripted comparison
   - the transfer group: `plan_transfer`, `plan_start_transfer`, `plan_finish_transfer`, `plan_restart_transfer`,
     `plan_recovery_to_partial`, `validate_transfer`, `resolve_transfer_method`;
   - the machine: `ConsensusStateMachine::{plan, plan_collection_meta, apply_actions, resync_collection}`.
-- **Status.** `verus-1018` on all port modules: 92 verified, 0 errors, 0 trigger notes.
+- **Status.** `verus-1018` on all port modules: 93 verified, 0 errors, 0 trigger notes.
 - **Still trusted (27 functions), all outside the first slice:**
   - resharding (`plan_resharding` and its nine helpers);
   - shard keys (`plan_create_shard_key`, `plan_drop_shard_key`, `shard_ids_for_key`, `shard_belongs_to_key`);
