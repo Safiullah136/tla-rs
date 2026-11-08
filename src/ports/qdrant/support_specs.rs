@@ -71,6 +71,22 @@ pub fn update_aliases(aliases: &mut AliasMapping, remove: &BTreeSet<String>, set
     }
 }
 
+/// `state.transfers.iter().find(|transfer| transfer.key() == key)` (plan.rs, `transfer_by_key`).
+#[verifier::external_body]
+pub fn transfer_set_find(transfers: &HashSet<ShardTransfer>, key: ShardTransferKey) -> Option<&ShardTransfer> {
+    transfers.iter().find(|transfer| transfer.key() == key)
+}
+
+/// `replicas.iter().filter_map(|(&peer_id, &state)| state.is_active().then_some(peer_id)).collect()` (plan.rs,
+/// `is_last_source_of_truth`).
+#[verifier::external_body]
+pub fn active_replica_peers(replicas: &HashMap<PeerId, ReplicaState>) -> Vec<PeerId> {
+    replicas
+        .iter()
+        .filter_map(|(&peer_id, &state)| state.is_active().then_some(peer_id))
+        .collect()
+}
+
 // ---- [QT6] library code the core calls, trusted (its inputs are opaque in deps.rs)
 
 /// serde_json's `Value::is_null`.

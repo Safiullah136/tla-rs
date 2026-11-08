@@ -102,3 +102,16 @@ enum, because plans match on it. The methods of the copied types (`ReshardState:
 is_related_to_resharding}`, `ReplicaState::{is_partial_or_recovery, is_resharding}`) are verbatim, outside `verus!`
 until their callers are verified. The `log` macros are no-ops (`ports::qdrant::log`), so `log::debug!` and the rest
 keep their call sites.
+
+**QD2-c, batch 1 (2026-11-08): verified, no longer trusted.** `transfer_by_key`, `transfer_sort_key`, `apply_actions`,
+`is_last_source_of_truth` and `initial_replica_state_for_transfer`. The error constructors (`StorageError::bad_request`
+and the rest) moved into `verus!`, trusted, with the variant as their contract. `verus-1018` on deps, support_specs and
+plan: 33 verified, 0 errors.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT16 | a `for` over a slice by index; an `Option` closure chain (`as_ref().map(..).ok_or_else(..)?`) as a `match` | `apply_actions`, `initial_replica_state_for_transfer` | no closures or slice `for` in verified code |
+| QT17 | a function that builds an error message with `format!` stays trusted, its variant its contract | `missing_transfer`; the inline `Err(StorageError::x(format!(..)))` sites move into such functions as their callers are verified | `format!` is not supported in verified code |
+
+QT8 gained `transfer_set_find` (`transfer_by_key`) and `active_replica_peers` (`is_last_source_of_truth`).
+

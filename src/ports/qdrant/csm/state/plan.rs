@@ -16,6 +16,8 @@ use crate::ports::qdrant::log;
 
 verus! {
 
+broadcast use vstd::std_specs::hash::group_hash_axioms, crate::ports::qdrant::support_specs::axiom_qdrant_keys;
+
 type Actions = Vec<Action>;
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -1901,38 +1903,33 @@ fn shard_belongs_to_key(
     }
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
 fn transfer_by_key(
     state: &State,
     key: ShardTransferKey,
 ) -> Option<&ShardTransfer> {
-    state
-        .transfers
-        .iter()
-        .find(|transfer| transfer.key() == key)
+    transfer_set_find(&state.transfers, key) // [port, QT8] `.iter().find(|transfer| transfer.key() == key)`
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
 fn transfer_sort_key(key: ShardTransferKey) -> (ShardId, Option<ShardId>, PeerId, PeerId) {
     (key.shard_id, key.to_shard_id, key.from, key.to)
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
 fn apply_actions(state: &mut ClusterState, actions: &[Action]) {
-    for action in actions {
-        state.apply_action(action);
+    // [port, QT16] `for action in actions`: by index
+    let mut i: usize = 0;
+    while i < actions.len()
+        decreases actions.len() - i,
+    {
+        state.apply_action(&actions[i]);
+        i += 1;
     }
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
 fn is_last_source_of_truth(
     replicas: &std::collections::HashMap<PeerId, ReplicaState>,
     peer_id: PeerId,
 ) -> bool {
-    let active_peers: Vec<_> = replicas
-        .iter()
-        .filter_map(|(&peer_id, &state)| state.is_active().then_some(peer_id))
-        .collect();
+    let active_peers: Vec<_> = active_replica_peers(replicas); // [port, QT8] `.iter().filter_map(..).collect()`
 
     if active_peers.is_empty() { // [port, QT10] a let chain, nested
         if let Some(state) = replicas.get(&peer_id) {
@@ -1945,15 +1942,16 @@ fn is_last_source_of_truth(
     active_peers.len() == 1 && active_peers.contains(&peer_id)
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
-fn missing_transfer(key: ShardTransferKey) -> StorageError {
+#[verifier::external_body] // [port, QT17] builds its message with `format!`; the variant is the contract
+fn missing_transfer(key: ShardTransferKey) -> (r: StorageError)
+    ensures r is BadRequest,
+{
     StorageError::bad_request(format!(
         "There is no transfer for shard {} from {} to {}",
         key.shard_id, key.from, key.to,
     ))
 }
 
-#[verifier::external_body] // [QD2-c] not yet verified
 fn initial_replica_state_for_transfer(
     state: &State,
     method: ShardTransferMethod,
@@ -1962,15 +1960,15 @@ fn initial_replica_state_for_transfer(
         ShardTransferMethod::StreamRecords => Ok(ReplicaState::Partial),
         ShardTransferMethod::Snapshot | ShardTransferMethod::WalDelta => Ok(ReplicaState::Recovery),
         ShardTransferMethod::ReshardingStreamRecords => {
-            let direction = state
-                .resharding
-                .as_ref()
-                .map(|resharding| resharding.direction)
-                .ok_or_else(|| {
-                    StorageError::bad_input(
+            // [port, QT16] `.as_ref().map(|resharding| resharding.direction).ok_or_else(|| ..)?`: a match
+            let direction = match &state.resharding {
+                Some(resharding) => resharding.direction,
+                None => {
+                    return Err(StorageError::bad_input(
                         "can't start resharding transfer, because resharding is not in progress",
-                    )
-                })?;
+                    ));
+                }
+            };
 
             match direction {
                 ReshardingDirection::Up => Ok(ReplicaState::Resharding),

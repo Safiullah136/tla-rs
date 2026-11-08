@@ -415,26 +415,47 @@ pub enum StorageError {
     InsufficientStorage { description: String },
 }
 
-} // verus!
-
-// The constructors of lib/storage/src/content_manager/errors.rs, for the trusted bodies (outside `verus!`).
+// The constructors of lib/storage/src/content_manager/errors.rs: trusted, with the variant as their contract (the
+// host tells user errors from service errors by it, consensus_manager.rs:438-451).
 impl StorageError {
-    pub fn bad_request(description: impl Into<String>) -> StorageError {
+    #[verifier::external_body]
+    pub fn bad_request(description: impl Into<String>) -> (r: StorageError)
+        ensures r is BadRequest,
+    {
         StorageError::BadRequest { description: description.into() }
     }
-    pub fn bad_input(description: impl Into<String>) -> StorageError {
+
+    #[verifier::external_body]
+    pub fn bad_input(description: impl Into<String>) -> (r: StorageError)
+        ensures r is BadInput,
+    {
         StorageError::BadInput { description: description.into() }
     }
-    pub fn not_found(description: impl Into<String>) -> StorageError {
+
+    #[verifier::external_body]
+    pub fn not_found(description: impl Into<String>) -> (r: StorageError)
+        ensures r is NotFound,
+    {
         StorageError::NotFound { description: description.into() }
     }
-    pub fn already_exists(description: impl Into<String>) -> StorageError {
+
+    #[verifier::external_body]
+    pub fn already_exists(description: impl Into<String>) -> (r: StorageError)
+        ensures r is AlreadyExists,
+    {
         StorageError::AlreadyExists { description: description.into() }
     }
-    pub fn service_error(description: impl Into<String>) -> StorageError {
+
+    #[verifier::external_body]
+    pub fn service_error(description: impl Into<String>) -> (r: StorageError)
+        ensures r is ServiceError,
+    {
         StorageError::ServiceError { description: description.into(), backtrace: None }
     }
 }
+
+} // verus!
+
 
 impl PeerMetadata {
     pub fn version(&self) -> &Version {
