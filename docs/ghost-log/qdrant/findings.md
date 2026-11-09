@@ -8,6 +8,7 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 |---|---|---|---|---|
 | E1 | P1 (a partially applied operation is never rejected) | the pin | #10894 open (flaky proptest); the authors' own test asserts the rejection | known |
 | E1b | P1 | the pin | #10894 covers replica removal only, and the authors' test exempts only that | E1's mechanism on `SetShardReplicaState(Dead)`; witnessed at the CSM level (W5) |
+| E1c | P1 | the pin | #10885's mechanism; its fix (#10887) covers replica removal only; no report found (2026-11-09) | witnessed at the CSM level (W6) |
 | K1 | P2 (every shard keeps an Active replica) | the pin | no report found (2026-11-08 searches) | lead, witnessed at the CSM level (W1); host-level witness pending |
 | L8 | P2 (one transfer per name), P3 (agreement) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W3); a premise of the refinement |
 | L9 | P1 (a partially applied operation is never rejected) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W4) |
@@ -52,6 +53,31 @@ W5 replay after 4 of 5 actions: ok=false, reached_goal=false, error: Wrong input
 
 After the crash at 4, the transfer is aborted and 43 is `Dead`, but 42 stays `Active`. Qdrant proposes `Dead` for
 a replica that failed to apply updates, so a replica that missed updates keeps serving.
+
+## E1c: a replayed deactivation of a transfer's destination is rejected (#10885 on `SetShardReplicaState`)
+
+A transfer's destination that fails to apply updates is deactivated: its peer proposes `SetShardReplicaState(dest,
+Dead, from Partial)`. The plan aborts the transfer, whose first state change discards the destination itself (`Dead`
+for a sync transfer, removed for a move), and only then unregisters it; the operation's own `SetReplicaState(dest,
+Dead)` comes last. After a crash past the discard, the replay checks `from_state` against a replica that is no longer
+`Partial`, and rejects. The transfer stays registered, its driver already stopped.
+
+This is the mechanism of #10885 (closed): there, a replica removal aborted a transfer that removed the same replica
+before unregistering it. Its fix, #10887, added `AbortTransferScope::skip_replica`, so that the removal's abort
+leaves the removed replica alone. `plan_set_shard_replica_state` still calls `plan_abort_transfer` with the default
+scope, so the deactivated replica is discarded by the abort.
+
+**Witness W6** (`witness/w6_deactivate_destination_replay.rs`, on the pin). A stream-records transfer from 42 to 43
+(43 `Partial`), then `SetShardReplicaState(43, Dead, from Partial)`:
+
+```
+W6 sync=true: replay after 2 of 5 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state Some(Dead), but expected Some(Partial)
+W6 sync=false: replay after 3 of 6 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
+W6 sync=false: replay after 5 of 6 actions: ok=false, reached_goal=false, transfers before replay=0, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
+```
+
+Unlike K1, L8, E1 and E1b, this needs no unusual state: a running transfer whose destination fails is enough.
+The authors' generator has not produced it, or the failure would show in `replay_after_crash_converges`.
 
 ## One enabling step behind K1, L8, E1 and E1b
 
@@ -183,7 +209,7 @@ peer's replicas (`Partial` when some peer runs a version before 1.16.4, `snapsho
 in this window is accepted.
 
 **In the proof (QD4-2a).** P1 for a start is proved at the code under premise `l9_free` (`replay.rs`,
-`replay_start`: the authors' test, verified). Without the premise, the proof fails at one place: the replay after
+`replay_start`, since QD4-2b `replay_transfer`: the authors' test, verified). Without the premise, the proof fails at one place: the replay after
 `RegisterTransfer` must be accepted (`evidence/qd4-diagnostics.txt`).
 
 ## L5: plans read node-local configuration

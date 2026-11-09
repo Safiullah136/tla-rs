@@ -63,6 +63,12 @@ impl ClusterState {
             // [QD3-3] a proposer-placed collection, under the premises: the model's creation
             r is Ok && create_op_view(*op) is Some && premises(*self, create_op_view(*op).unwrap())
                 ==> refines(*self, create_op_view(*op).unwrap(), r.unwrap()@),
+            // [QD4-2] for P1: when it is accepted (a function of the state, the context and the operation), and
+            // what it does
+            op.distribution is Some ==> (r is Ok <==> create_accepts(*self, *context, *op)),
+            r is Ok ==> !self.collections@.contains_key(op.collection_name),
+            r is Ok && op.distribution is Some ==> r.unwrap()@.len() == 1 && in_slice(r.unwrap()@)
+                && strip(acts_view(r.unwrap()@)) == create_acts(*op),
     {
         let collection = &op.collection_name;
 
@@ -103,6 +109,10 @@ impl ClusterState {
                 lemma_new_coll(state, d);
                 lemma_create_refines(*self, *collection, state, create_op_view(*op).unwrap());
             }
+            if op.distribution is Some { // [QD4-2]
+                lemma_new_coll(state, d);
+                lemma_create_acts(*collection, state, coll_view(state));
+            }
         }
 
         Ok(vec![Action::CreateCollection {
@@ -112,7 +122,9 @@ impl ClusterState {
     }
 
     pub fn plan_delete_collection(&self, op: &DeleteCollectionOperation) -> (r: Actions)
-        ensures gate(*self) ==> refines(*self, qm::Op::DeleteCollection { c: op.0@ }, r@), // [QD3-3]
+        ensures
+            gate(*self) ==> refines(*self, qm::Op::DeleteCollection { c: op.0@ }, r@), // [QD3-3]
+            in_slice(r@) && strip(acts_view(r@)) == seq![qa::Act::DropCollection { c: op.0@ }], // [QD4-2]
     {
         let ghost g0 = view(*self);
         let DeleteCollectionOperation(collection) = op;
@@ -143,7 +155,10 @@ impl ClusterState {
         actions.push(Action::DropCollection {
             collection: collection.clone(),
         });
-        proof { lemma_pushed(g0, before, actions@, actions@.last()); }
+        proof {
+            lemma_pushed(g0, before, actions@, actions@.last());
+            assert(strip(acts_view(actions@)) =~= seq![qa::Act::DropCollection { c: op.0@ }]); // [QD4-2]
+        }
 
         actions
     }
@@ -1259,12 +1274,13 @@ impl ClusterState {
             r is Ok && gate(*self) && qs::inv(view(*self)) && transfer_op_view(*self, collection_name@, *op) is Some
                 && op_premises(view(*self), transfer_op_view(*self, collection_name@, *op).unwrap())
                 ==> refines(*self, transfer_op_view(*self, collection_name@, *op).unwrap(), r.unwrap()@),
-            // [QD4-2] a start, at any state of the slice: when it is accepted, and what it does
-            gate(*self) && context.is_distributed && start_of(*op) is Some && ordinary(start_of(*op).unwrap()) ==> {
+            // [QD4-2] the transfer operations P1 covers, at any state of the slice: when one is accepted, and what
+            // it does
+            gate(*self) && context.is_distributed && transfer_in_scope(*op)
+                && transfers_ok_for(view(*self), resolve(*self, collection_name@)@, *op) ==> {
                 let c = resolve(*self, collection_name@)@;
-                let t = transfer_view(start_of(*op).unwrap());
-                &&& r is Ok <==> start_accepts(view(*self), c, t)
-                &&& r is Ok ==> in_slice(r.unwrap()@) && strip(acts_view(r.unwrap()@)) == start_acts(c, t)
+                &&& r is Ok <==> transfer_accepts(view(*self), c, *op)
+                &&& r is Ok ==> in_slice(r.unwrap()@) && strip(acts_view(r.unwrap()@)) == transfer_acts(view(*self), c, *op)
                     && keeps_aliases_and_peers(r.unwrap()@)
             },
     {
@@ -1288,6 +1304,7 @@ impl ClusterState {
                 "Can't handle transfer, this is a single node deployment",
             ));
         }
+        proof { lemma_view_coll(*self, collection); } // [QD4-2]
 
         match op {
             ShardTransferOperations::Start(transfer) => {
@@ -1311,7 +1328,10 @@ impl ClusterState {
                 transfer,
                 reason: _,
             } => {
-                proof { // [QD3-3]
+                proof { // [QD3-3], [QD4-2]
+                    if gate(*self) && transfer.to_shard_id is None {
+                        lemma_registered_key(self.collections@[collection], transfer);
+                    }
                     if gate(*self) && qs::inv(view(*self)) && transfer.to_shard_id is None
                         && op_premises(view(*self), qm::Op::AbortTransfer { c: collection@, k: key_view(transfer) }) {
                         lemma_abort_refines(*self, collection, transfer);
@@ -1609,11 +1629,24 @@ impl ClusterState {
             // [QD3-3] in the first slice: the model's finish
             r is Ok && gate(*self) && ordinary(*transfer)
                 ==> refines(*self, qm::Op::FinishTransfer { c: collection@, t: transfer_view(*transfer) }, r.unwrap()@),
+            // [QD4-2] for P1, at any state of the slice: accepted exactly when the name is registered; its
+            // state-changing actions
+            gate(*self) && ordinary(*transfer) ==>
+                (r is Ok <==> qt::has_key(coll_view(self.collections@[collection]), transfer_view(*transfer).key())),
+            r is Ok && gate(*self) && ordinary(*transfer) ==> in_slice(r.unwrap()@)
+                && strip(acts_view(r.unwrap()@)) == finish_acts(coll_view(self.collections@[collection]), collection@,
+                    transfer_view(*transfer))
+                && keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
         let ghost slice = ordinary(*transfer);
         let ghost mut g = g0;
+        proof {
+            if gate(*self) && slice {
+                lemma_registered_key(self.collections@[cs], spec_key(*transfer));
+            }
+        }
         let state = self.collection(&collection).expect("collection exists");
 
         let key = transfer.key();
@@ -1732,6 +1765,7 @@ impl ClusterState {
                 lemma_pushed(g0, before, actions@, actions@.last());
                 lemma_unregister_end(g0, cs@, c2, g, key_view(key), tv.key());
                 lemma_coll_refines(*self, cs, op, actions@);
+                assert(strip(acts_view(actions@)) =~= finish_acts(coll, cs@, tv)); // [QD4-2]
             }
         }
 
@@ -1815,6 +1849,13 @@ impl ClusterState {
             r is Ok && gate(*self) && qs::coll_transfers_ok(coll_view(self.collections@[collection])) ==>
                 in_slice(r.unwrap()@) && qa::apply_all(view(*self), acts_view(r.unwrap()@))
                     == qa::on_coll(view(*self), collection@, qm::abort(coll_view(self.collections@[collection]), key_view(key), None)),
+            // [QD4-2] accepted exactly when the name is registered; its state-changing actions
+            gate(*self) ==> (r is Ok <==> exists|t: ShardTransfer| #[trigger] self.collections@[collection].transfers@.contains(t)
+                && spec_key(t) == key),
+            r is Ok && gate(*self) && qs::coll_transfers_ok(coll_view(self.collections@[collection])) ==>
+                strip(acts_view(r.unwrap()@)) == abort_acts(coll_view(self.collections@[collection]), collection@,
+                    qm::transfer_of(coll_view(self.collections@[collection]), key_view(key)), None)
+                && keeps_aliases_and_peers(r.unwrap()@),
     {
         // [port, QT16] `AbortTransferScope::default()`: its one field written out
         self.plan_abort_transfer_scoped(context, collection, key, AbortTransferScope { skip_replica: None })
@@ -1837,6 +1878,13 @@ impl ClusterState {
                 in_slice(r.unwrap()@) && qa::apply_all(view(*self), acts_view(r.unwrap()@))
                     == qa::on_coll(view(*self), collection@,
                         qm::abort(coll_view(self.collections@[collection]), key_view(key), scope.skip_replica)),
+            // [QD4-2] accepted exactly when the name is registered; its state-changing actions
+            gate(*self) ==> (r is Ok <==> exists|t: ShardTransfer| #[trigger] self.collections@[collection].transfers@.contains(t)
+                && spec_key(t) == key),
+            r is Ok && gate(*self) && qs::coll_transfers_ok(coll_view(self.collections@[collection])) ==>
+                strip(acts_view(r.unwrap()@)) == abort_acts(coll_view(self.collections@[collection]), collection@,
+                    qm::transfer_of(coll_view(self.collections@[collection]), key_view(key)), scope.skip_replica)
+                && keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost cs = collection;
         let state = self.collection(&collection).expect("collection exists");
@@ -1875,6 +1923,7 @@ impl ClusterState {
                 assert(actions@.subrange(0, actions@.len() as int) =~= actions@);
                 lemma_transfer_in_view(self.collections@[cs], transfer);
                 lemma_abort_with(coll_view(self.collections@[cs]), transfer_view(transfer), scope.skip_replica);
+                assert(key_view(key) == transfer_view(transfer).key()); // [QD4-2]
             }
         }
         Ok(actions)
@@ -1894,6 +1943,11 @@ impl ClusterState {
             gate(*self) && self.collections@[collection].transfers@.contains(*transfer) ==> in_slice(r@)
                 && qa::apply_all(view(*self), acts_view(r@)) == qa::on_coll(view(*self), collection@,
                     abort_with(coll_view(self.collections@[collection]), transfer_view(*transfer), scope.skip_replica)),
+            // [QD4-2] its state-changing actions
+            gate(*self) && self.collections@[collection].transfers@.contains(*transfer) ==>
+                strip(acts_view(r@)) == abort_acts(coll_view(self.collections@[collection]), collection@,
+                    transfer_view(*transfer), scope.skip_replica)
+                && keeps_aliases_and_peers(r@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
@@ -1990,6 +2044,7 @@ impl ClusterState {
                 }
                 lemma_pushed(g0, before, actions@, actions@.last());
                 lemma_unregister_end(g0, cs@, qm::discard_dest(coll, tv, scope.skip_replica), g, key_view(key), tv.key());
+                assert(strip(acts_view(actions@)) =~= abort_acts(coll, cs@, tv, scope.skip_replica)); // [QD4-2]
             }
         }
 

@@ -612,14 +612,28 @@ pub proof fn lemma_acts_empty(s: m::CState, acts: Seq<Action>)
     assert(acts_view(acts).len() == 0);
 }
 
-/// One pushed action: the step from `before` to `after` (`Vec::push`'s postcondition) in the model.
+/// One pushed action: the step from `before` to `after` (`Vec::push`'s postcondition) in the model; also the
+/// state-changing actions so far (`replay.rs`, `strip`) and whether aliases and peers stay untouched (QD4-2).
 pub proof fn lemma_pushed(s: m::CState, before: Seq<Action>, after: Seq<Action>, a: Action)
     requires after == before.push(a), act_view(a) is Some,
     ensures
         in_slice(before) ==> in_slice(after),
         qa::apply_all(s, acts_view(after)) == qa::apply(qa::apply_all(s, acts_view(before)), act_view(a).unwrap()),
+        crate::ports::qdrant::replay::strip(acts_view(after)) == if act_view(a).unwrap() is Local {
+            crate::ports::qdrant::replay::strip(acts_view(before))
+        } else {
+            crate::ports::qdrant::replay::strip(acts_view(before)).push(act_view(a).unwrap())
+        },
+        crate::ports::qdrant::replay::keeps_aliases_and_peers(before)
+            && !(a is UpdateAliases || a is AddPeer || a is RemovePeer || a is SetPeerMetadata)
+            ==> crate::ports::qdrant::replay::keeps_aliases_and_peers(after),
 {
     lemma_acts_push(s, before, a);
+    crate::ports::qdrant::replay::lemma_pushed_strip(before, after, a);
+    if crate::ports::qdrant::replay::keeps_aliases_and_peers(before)
+        && !(a is UpdateAliases || a is AddPeer || a is RemovePeer || a is SetPeerMetadata) {
+        crate::ports::qdrant::replay::lemma_keeps_push(before, after, a);
+    }
 }
 
 /// One transfer per name: two registered transfers with the same name are the same.
@@ -654,6 +668,26 @@ pub proof fn lemma_transfer_in_view(st: State, t: ShardTransfer)
         m::has_key(coll_view(st), key_view(spec_key(t))),
 {
     assert(transfers_view(st.transfers@).contains(transfer_view(t)));
+}
+
+/// A name is registered in the code exactly when it is in the view (the slice's transfers have no target shard).
+pub proof fn lemma_registered_key(st: State, k: ShardTransferKey)
+    requires coll_gate(st), k.to_shard_id is None,
+    ensures
+        (exists|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == k)
+            <==> m::has_key(coll_view(st), key_view(k)),
+{
+    if exists|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == k {
+        let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && spec_key(e) == k;
+        lemma_transfer_in_view(st, e);
+        assert(coll_view(st).transfers.contains(transfer_view(e)) && transfer_view(e).key() == key_view(k));
+    }
+    if m::has_key(coll_view(st), key_view(k)) {
+        let x = choose|x: m::Transfer| #[trigger] coll_view(st).transfers.contains(x) && x.key() == key_view(k);
+        let e = choose|e: ShardTransfer| #[trigger] st.transfers@.contains(e) && transfer_view(e) == x;
+        assert(ordinary(e));
+        assert(spec_key(e) == k);
+    }
 }
 
 /// The view's collection `c@` is the view of collection `c`.

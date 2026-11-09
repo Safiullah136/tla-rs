@@ -233,9 +233,25 @@ blocks (ghost code, erased when compiled), and the trusted wrappers gained the `
   `plan_start_transfer` and `plan_transfer` state, at any state of the slice, when a start is accepted
   (`start_accepts`) and what it does (`start_acts`, after dropping the `Local` actions).
 - **Port-owned code.** `src/ports/qdrant/replay.rs` holds the authors' test `replay_after_crash_converges`
-  (`consensus_state_machine/tests/replay.rs`) as a verified function, `replay_start`, and `apply_prefix`, the
+  (`consensus_state_machine/tests/replay.rs`) as a verified function, `replay_start` (QD4-2b: `replay_transfer`,
+  for start, finish and abort), and `apply_prefix`, the
   loop the test writes inline. Nothing calls them; they exist to be verified.
 
 | Id | Transformation | Where | Why |
 |---|---|---|---|
 | QT8 (more) | `conflicting_transfer` also states its `Some` result (a registered transfer that conflicts) | `support_specs.rs` | `validate_transfer`'s acceptance, both directions |
+
+**QD4-2b (2026-11-09): P1 for a finish and an abort.** No ported line changed. `plan_finish_transfer`,
+`plan_abort_transfer` and `plan_abort_transfer_scoped` state exactly when they accept (the name is registered) and
+their state-changing actions (`replay.rs`, `finish_acts`, `abort_acts`); `plan_abort_transfer_record` states its
+actions. `couple.rs`'s `lemma_pushed`, called after every push in the plans, now also tracks the state-changing
+actions and that no action touches the aliases or the peers.
+
+**QD4-2c (2026-11-09): P1 for create and delete.** No ported line changed. `plan_create_collection` states exactly
+when it accepts (`replay.rs`, `create_accepts`, a function of the state, the context and the operation) and its one
+action; `plan_delete_collection` states its one state-changing action. The test functions `replay_create` and
+`replay_delete` join `replay_transfer`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QS6 | `NodeContext::collection_config` (trusted) returns `spec_collection_config(context, op, shards)`, an uninterpreted function | `csm/mod.rs` | a replay plans the creation again; its acceptance must not change between two calls |

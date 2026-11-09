@@ -12,6 +12,7 @@ use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::csm::NodeContext;
+use crate::ports::qdrant::support_specs::{str_key, dist_view};
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::ops::*;
 
@@ -280,7 +281,405 @@ pub proof fn lemma_validate_view(st: State, peers: Map<PeerId, Uri>, t: ShardTra
 }
 
 // ---------------------------------------------------------------------------------------------
-// The test, verified: a transfer start
+// Finish and abort, on the view
+// ---------------------------------------------------------------------------------------------
+
+/// The transfer's destination holds a replica, and the caller does not remove it itself.
+pub open spec fn dest_present(coll: m::Coll, t: m::Transfer, skip: Option<(m::ShardId, m::PeerId)>) -> bool {
+    coll.shards.contains_key(t.shard) && coll.shards[t.shard].contains_key(t.to) && skip != Some((t.shard, t.to))
+}
+
+/// An abort's state-changing actions (`plan_abort_transfer_record`): the destination's copy discarded, then the
+/// record removed.
+pub open spec fn abort_acts(coll: m::Coll, c: m::CId, t: m::Transfer, skip: Option<(m::ShardId, m::PeerId)>) -> Seq<qa::Act> {
+    let discard = if dest_present(coll, t, skip) {
+        if t.sync {
+            seq![qa::Act::SetReplicaState { c, shard: t.shard, peer: t.to, st: m::RState::Dead }]
+        } else {
+            seq![qa::Act::RemoveReplica { c, shard: t.shard, peer: t.to }]
+        }
+    } else {
+        Seq::empty()
+    };
+    discard.push(qa::Act::UnregisterTransfer { c, k: t.key() })
+}
+
+/// A finish's state-changing actions (`plan_finish_transfer`, an ordinary transfer): the destination `Active`, for a
+/// move the source removed, then the record removed.
+pub open spec fn finish_acts(coll: m::Coll, c: m::CId, t: m::Transfer) -> Seq<qa::Act> {
+    let dest = dest_present(coll, t, None);
+    let a1 = if dest { seq![qa::Act::SetReplicaState { c, shard: t.shard, peer: t.to, st: m::RState::Active }] } else { Seq::empty() };
+    let a2 = if !t.sync && dest { a1.push(qa::Act::RemoveReplica { c, shard: t.shard, peer: t.from }) } else { a1 };
+    a2.push(qa::Act::UnregisterTransfer { c, k: t.key() })
+}
+
+/// When Qdrant accepts a finish or an abort: the collection exists, and a transfer of that name is registered.
+pub open spec fn named_accepts(s: m::CState, c: m::CId, k: m::TKey) -> bool {
+    s.collections.contains_key(c) && m::has_key(s.collections[c], k)
+}
+
+/// The transfer operations P1 covers: a start or a finish of an ordinary transfer, an abort by an ordinary name.
+pub open spec fn transfer_in_scope(op: ShardTransferOperations) -> bool {
+    match op {
+        ShardTransferOperations::Start(t) => ordinary(t),
+        ShardTransferOperations::Finish(t) => ordinary(t),
+        ShardTransferOperations::Abort { transfer, reason: _ } => transfer.to_shard_id is None,
+        _ => false,
+    }
+}
+
+/// When Qdrant accepts a transfer operation, on the view.
+pub open spec fn transfer_accepts(s: m::CState, c: m::CId, op: ShardTransferOperations) -> bool {
+    match op {
+        ShardTransferOperations::Start(t) => start_accepts(s, c, transfer_view(t)),
+        ShardTransferOperations::Finish(t) => named_accepts(s, c, transfer_view(t).key()),
+        ShardTransferOperations::Abort { transfer, reason: _ } => named_accepts(s, c, key_view(transfer)),
+        _ => false,
+    }
+}
+
+/// What an accepted transfer operation does, on the view (its state-changing actions).
+pub open spec fn transfer_acts(s: m::CState, c: m::CId, op: ShardTransferOperations) -> Seq<qa::Act> {
+    match op {
+        ShardTransferOperations::Start(t) => start_acts(c, transfer_view(t)),
+        ShardTransferOperations::Finish(t) => finish_acts(s.collections[c], c, transfer_view(t)),
+        ShardTransferOperations::Abort { transfer, reason: _ } =>
+            abort_acts(s.collections[c], c, crate::protocol::Qdrant::model::transfer_of(s.collections[c], key_view(transfer)), None),
+        _ => Seq::empty(),
+    }
+}
+
+/// An abort reads the registered transfer of its name, which needs one per name.
+pub open spec fn transfers_ok_for(s: m::CState, c: m::CId, op: ShardTransferOperations) -> bool {
+    op is Abort && s.collections.contains_key(c) ==> crate::protocol::Qdrant::safety::coll_transfers_ok(s.collections[c])
+}
+
+/// P2 gives a collection's transfers.
+pub proof fn lemma_inv_coll(s: m::CState, c: m::CId)
+    requires crate::protocol::Qdrant::safety::inv(s),
+    ensures s.collections.contains_key(c) ==> crate::protocol::Qdrant::safety::coll_transfers_ok(s.collections[c]),
+{
+}
+
+/// Splitting a plan at a crash point.
+pub proof fn lemma_split(s: m::CState, acts: Seq<qa::Act>, j: int)
+    requires 0 <= j <= acts.len(),
+    ensures qa::apply_all(s, acts) == qa::apply_all(qa::apply_all(s, acts.take(j)), acts.skip(j)),
+{
+    assert(acts =~= acts.take(j) + acts.skip(j));
+    lemma_apply_all_append(s, acts.take(j), acts.skip(j));
+}
+
+/// A replay whose plan is a prefix that changes nothing at the crash state, then the rest of the original plan,
+/// reaches the goal.
+pub proof fn lemma_replay_suffix(s: m::CState, acts: Seq<qa::Act>, j: int, pre: Seq<qa::Act>)
+    requires
+        0 <= j <= acts.len(),
+        qa::apply_all(qa::apply_all(s, acts.take(j)), pre) == qa::apply_all(s, acts.take(j)),
+    ensures qa::apply_all(qa::apply_all(s, acts.take(j)), pre + acts.skip(j)) == qa::apply_all(s, acts),
+{
+    lemma_split(s, acts, j);
+    lemma_apply_all_append(qa::apply_all(s, acts.take(j)), pre, acts.skip(j));
+}
+
+/// The prefix after one more action.
+pub proof fn lemma_take_next(s: m::CState, acts: Seq<qa::Act>, j: int)
+    requires 0 <= j < acts.len(),
+    ensures qa::apply_all(s, acts.take(j + 1)) == qa::apply(qa::apply_all(s, acts.take(j)), acts[j]),
+{
+    assert(acts.take(j + 1) =~= acts.take(j).push(acts[j]));
+    lemma_apply_all_push(s, acts.take(j), acts[j]);
+}
+
+/// Applying one action that changes nothing, as a sequence.
+pub proof fn lemma_one(s: m::CState, a: qa::Act)
+    ensures qa::apply_all(s, seq![a]) == qa::apply(s, a),
+{
+    assert(seq![a] =~= Seq::<qa::Act>::empty().push(a));
+    lemma_apply_all_push(s, Seq::<qa::Act>::empty(), a);
+}
+
+pub proof fn lemma_two(s: m::CState, a: qa::Act, b: qa::Act)
+    ensures qa::apply_all(s, seq![a, b]) == qa::apply(qa::apply(s, a), b),
+{
+    assert(seq![a, b] =~= seq![a].push(b));
+    lemma_apply_all_push(s, seq![a], b);
+    lemma_one(s, a);
+}
+
+/// Setting a replica to the state it has changes nothing.
+pub proof fn lemma_set_same(s: m::CState, c: m::CId, shard: m::ShardId, peer: m::PeerId, st: m::RState)
+    requires
+        s.collections.contains_key(c), s.collections[c].shards.contains_key(shard),
+        s.collections[c].shards[shard].contains_key(peer), s.collections[c].shards[shard][peer] == st,
+    ensures qa::apply(s, qa::Act::SetReplicaState { c, shard, peer, st }) == s,
+{
+    let coll = s.collections[c];
+    assert(coll.shards[shard].insert(peer, st) =~= coll.shards[shard]);
+    assert(coll.shards.insert(shard, coll.shards[shard]) =~= coll.shards);
+    lemma_on_coll_same(s, c);
+}
+
+/// Removing a replica that is not there changes nothing.
+pub proof fn lemma_remove_absent(s: m::CState, c: m::CId, shard: m::ShardId, peer: m::PeerId)
+    requires
+        s.collections.contains_key(c), s.collections[c].shards.contains_key(shard),
+        !s.collections[c].shards[shard].contains_key(peer),
+    ensures qa::apply(s, qa::Act::RemoveReplica { c, shard, peer }) == s,
+{
+    let coll = s.collections[c];
+    assert(coll.shards[shard].remove(peer) =~= coll.shards[shard]);
+    assert(coll.shards.insert(shard, coll.shards[shard]) =~= coll.shards);
+    lemma_on_coll_same(s, c);
+}
+
+/// P1 for a finish, on the view.
+pub proof fn lemma_finish_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int)
+    requires
+        named_accepts(s, c, t.key()), crate::protocol::Qdrant::safety::coll_transfers_ok(s.collections[c]),
+        0 <= j <= finish_acts(s.collections[c], c, t).len(),
+    ensures ({
+        let acts = finish_acts(s.collections[c], c, t);
+        let mid = qa::apply_all(s, acts.take(j));
+        let goal = qa::apply_all(s, acts);
+        if named_accepts(mid, c, t.key()) { qa::apply_all(mid, finish_acts(mid.collections[c], c, t)) == goal } else { mid == goal }
+    }),
+{
+    let coll = s.collections[c];
+    let x = choose|x: m::Transfer| #[trigger] coll.transfers.contains(x) && x.key() == t.key();
+    assert(x.from != x.to);
+    let acts = finish_acts(coll, c, t);
+    let dest = dest_present(coll, t, None);
+    let a = qa::Act::SetReplicaState { c, shard: t.shard, peer: t.to, st: m::RState::Active };
+    let r = qa::Act::RemoveReplica { c, shard: t.shard, peer: t.from };
+    let u = qa::Act::UnregisterTransfer { c, k: t.key() };
+    let mid = qa::apply_all(s, acts.take(j));
+    if j == 0 {
+        assert(acts.take(0) =~= Seq::<qa::Act>::empty());
+        assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
+        lemma_replay_suffix(s, acts, 0, Seq::<qa::Act>::empty());
+    } else if j == acts.len() {
+        assert(acts.take(j) =~= acts);
+        // the goal has no record of the name
+        let before = acts.drop_last();
+        assert(before.push(u) =~= acts);
+        lemma_apply_all_push(s, before, u);
+        let b = qa::apply_all(s, before);
+        if dest && t.sync {
+            assert(before =~= seq![a]);
+            lemma_one(s, a);
+        } else if dest {
+            assert(before =~= seq![a, r]);
+            lemma_two(s, a, r);
+        } else {
+            assert(before =~= Seq::<qa::Act>::empty());
+        }
+        assert(b.collections.contains_key(c));
+        let g = qa::apply(b, u);
+        if m::has_key(g.collections[c], t.key()) {
+            let y = choose|y: m::Transfer| #[trigger] g.collections[c].transfers.contains(y) && y.key() == t.key();
+            assert(b.collections[c].transfers.filter(|z: m::Transfer| z.key() != t.key()).contains(y));
+        }
+    } else if dest && t.sync {
+        // acts = [a, u], j = 1
+        assert(acts =~= seq![a, u]);
+        assert(acts.take(1) =~= seq![a]);
+        lemma_one(s, a);
+        let m1 = qa::apply(s, a);
+        assert(m1.collections[c].transfers == coll.transfers);
+        assert(m::has_key(m1.collections[c], t.key()));
+        assert(finish_acts(m1.collections[c], c, t) =~= seq![a] + acts.skip(1));
+        lemma_set_same(m1, c, t.shard, t.to, m::RState::Active);
+        lemma_one(m1, a);
+        lemma_replay_suffix(s, acts, 1, seq![a]);
+    } else if dest {
+        // acts = [a, r, u], j = 1 or 2
+        assert(acts =~= seq![a, r, u]);
+        lemma_one(s, a);
+        let m1 = qa::apply(s, a);
+        let m2 = qa::apply(m1, r);
+        assert(m1.collections[c].transfers == coll.transfers);
+        assert(m2.collections[c].transfers == coll.transfers);
+        if j == 1 {
+            assert(acts.take(1) =~= seq![a]);
+            assert(m::has_key(m1.collections[c], t.key()));
+            assert(finish_acts(m1.collections[c], c, t) =~= seq![a] + acts.skip(1));
+            lemma_set_same(m1, c, t.shard, t.to, m::RState::Active);
+            lemma_one(m1, a);
+            lemma_replay_suffix(s, acts, 1, seq![a]);
+        } else {
+            assert(acts.take(2) =~= seq![a, r]);
+            lemma_two(s, a, r);
+            assert(m::has_key(m2.collections[c], t.key()));
+            assert(finish_acts(m2.collections[c], c, t) =~= seq![a, r] + acts.skip(2));
+            lemma_set_same(m2, c, t.shard, t.to, m::RState::Active);
+            lemma_remove_absent(m2, c, t.shard, t.from);
+            lemma_two(m2, a, r);
+            lemma_replay_suffix(s, acts, 2, seq![a, r]);
+        }
+    }
+}
+
+/// P1 for an abort, on the view.
+pub proof fn lemma_abort_replay(s: m::CState, c: m::CId, k: m::TKey, j: int)
+    requires
+        named_accepts(s, c, k), crate::protocol::Qdrant::safety::coll_transfers_ok(s.collections[c]),
+        0 <= j <= abort_acts(s.collections[c], c, crate::protocol::Qdrant::model::transfer_of(s.collections[c], k), None).len(),
+    ensures ({
+        let acts = abort_acts(s.collections[c], c, crate::protocol::Qdrant::model::transfer_of(s.collections[c], k), None);
+        let mid = qa::apply_all(s, acts.take(j));
+        let goal = qa::apply_all(s, acts);
+        &&& mid.collections.contains_key(c) ==> crate::protocol::Qdrant::safety::coll_transfers_ok(mid.collections[c])
+        &&& if named_accepts(mid, c, k) {
+            qa::apply_all(mid, abort_acts(mid.collections[c], c, crate::protocol::Qdrant::model::transfer_of(mid.collections[c], k), None)) == goal
+        } else {
+            mid == goal
+        }
+    }),
+{
+    let coll = s.collections[c];
+    let t = crate::protocol::Qdrant::model::transfer_of(coll, k);
+    assert(t.key() == k);
+    let acts = abort_acts(coll, c, t, None);
+    let u = qa::Act::UnregisterTransfer { c, k };
+    let mid = qa::apply_all(s, acts.take(j));
+    if j == 0 {
+        assert(acts.take(0) =~= Seq::<qa::Act>::empty());
+        assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
+        lemma_replay_suffix(s, acts, 0, Seq::<qa::Act>::empty());
+    } else if j == acts.len() {
+        assert(acts.take(j) =~= acts);
+        let before = acts.drop_last();
+        assert(before.push(u) =~= acts);
+        lemma_apply_all_push(s, before, u);
+        let b = qa::apply_all(s, before);
+        if dest_present(coll, t, None) {
+            assert(before =~= seq![acts[0]]);
+            lemma_one(s, acts[0]);
+        } else {
+            assert(before =~= Seq::<qa::Act>::empty());
+        }
+        assert(b.collections.contains_key(c));
+        assert(b.collections[c].transfers == coll.transfers);
+        assert(b.collections[c].shards.dom() =~= coll.shards.dom());
+        let g = qa::apply(b, u);
+        let gc = g.collections[c];
+        assert(gc.shards.dom() =~= coll.shards.dom());
+        assert(gc.transfers.subset_of(coll.transfers));
+        crate::protocol::Qdrant::p2::lemma_transfers_ok_sub(coll, gc);
+        if m::has_key(gc, k) {
+            let y = choose|y: m::Transfer| #[trigger] gc.transfers.contains(y) && y.key() == k;
+            assert(b.collections[c].transfers.filter(|z: m::Transfer| z.key() != k).contains(y));
+        }
+    } else {
+        // j = 1: the destination's copy discarded, the record still there
+        let d = acts[0];
+        assert(acts.take(1) =~= seq![d]);
+        lemma_one(s, d);
+        let m1 = qa::apply(s, d);
+        assert(m1.collections[c].transfers == coll.transfers);
+        assert(m1.collections[c].shards.dom() =~= coll.shards.dom());
+        crate::protocol::Qdrant::p2::lemma_transfers_ok_sub(coll, m1.collections[c]);
+        assert(m::has_key(m1.collections[c], k));
+        if t.sync {
+            assert(abort_acts(m1.collections[c], c, t, None) =~= seq![d] + acts.skip(1));
+            lemma_set_same(m1, c, t.shard, t.to, m::RState::Dead);
+            lemma_one(m1, d);
+            lemma_replay_suffix(s, acts, 1, seq![d]);
+        } else {
+            assert(abort_acts(m1.collections[c], c, t, None) =~= Seq::<qa::Act>::empty() + acts.skip(1));
+            assert(qa::apply_all(m1, Seq::<qa::Act>::empty()) == m1);
+            lemma_replay_suffix(s, acts, 1, Seq::<qa::Act>::empty());
+        }
+    }
+}
+
+/// P1 for the transfer operations, on the view.
+pub proof fn lemma_transfer_replay(s: m::CState, c: m::CId, op: ShardTransferOperations, j: int)
+    requires
+        transfer_in_scope(op), transfer_accepts(s, c, op), crate::protocol::Qdrant::safety::inv(s),
+        start_of(op) is Some ==> l9_free(s, c, transfer_view(start_of(op).unwrap())),
+        0 <= j <= transfer_acts(s, c, op).len(),
+    ensures ({
+        let acts = transfer_acts(s, c, op);
+        let mid = qa::apply_all(s, acts.take(j));
+        let goal = qa::apply_all(s, acts);
+        &&& transfers_ok_for(mid, c, op)
+        &&& if transfer_accepts(mid, c, op) { qa::apply_all(mid, transfer_acts(mid, c, op)) == goal } else { mid == goal }
+    }),
+{
+    lemma_inv_coll(s, c);
+    match op {
+        ShardTransferOperations::Start(t) => lemma_start_replay(s, c, transfer_view(t), j),
+        ShardTransferOperations::Finish(t) => lemma_finish_replay(s, c, transfer_view(t), j),
+        ShardTransferOperations::Abort { transfer, reason: _ } => lemma_abort_replay(s, c, key_view(transfer), j),
+        _ => {},
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Create and delete
+// ---------------------------------------------------------------------------------------------
+
+/// When Qdrant accepts a collection's creation (`plan_create_collection`): a function of the state, the node's
+/// context and the operation.
+pub open spec fn create_accepts(s: ClusterState, ctx: NodeContext, op: CreateCollectionOperation) -> bool {
+    &&& !s.collections@.contains_key(op.collection_name)
+    &&& (ctx.max_collections is Some ==> s.collections@.len() < ctx.max_collections.unwrap())
+    &&& !s.aliases.0@.contains_key(op.collection_name)
+    &&& crate::ports::qdrant::csm::spec_collection_config(ctx, op.create_collection,
+            op.distribution.unwrap().distribution@.len() as usize) is Ok
+}
+
+/// A creation's state-changing action.
+pub open spec fn create_acts(op: CreateCollectionOperation) -> Seq<qa::Act> {
+    seq![qa::Act::CreateCollection {
+        c: op.collection_name@,
+        coll: crate::protocol::Qdrant::model::new_coll(dist_view(op.distribution.unwrap().distribution@)),
+    }]
+}
+
+/// A one-action plan that creates collection `name` with state `st`, seen through the view.
+pub proof fn lemma_create_acts(name: String, st: State, coll: m::Coll)
+    requires coll_gate(st), coll_view(st) == coll,
+    ensures
+        forall|acts: Seq<Action>| #![trigger strip(acts_view(acts))] #![trigger in_slice(acts)]
+            acts.len() == 1 && creates(acts[0], name@, st) ==> in_slice(acts)
+                && strip(acts_view(acts)) == seq![qa::Act::CreateCollection { c: name@, coll }],
+{
+    assert forall|acts: Seq<Action>| #![trigger strip(acts_view(acts))] #![trigger in_slice(acts)]
+        acts.len() == 1 && creates(acts[0], name@, st) implies in_slice(acts)
+            && strip(acts_view(acts)) == seq![qa::Act::CreateCollection { c: name@, coll }] by {
+        assert(acts =~= Seq::<Action>::empty().push(acts[0]));
+        assert(acts_view(acts) =~= Seq::<qa::Act>::empty().push(act_view(acts[0]).unwrap()));
+        lemma_strip_push(Seq::<qa::Act>::empty(), act_view(acts[0]).unwrap());
+        assert(acts_view(acts).drop_last() =~= Seq::<qa::Act>::empty());
+    }
+}
+
+/// Dropping a collection twice is dropping it once.
+pub proof fn lemma_delete_replay(s: m::CState, c: m::CId, j: int)
+    requires 0 <= j <= 1,
+    ensures ({
+        let acts = seq![qa::Act::DropCollection { c }];
+        qa::apply_all(qa::apply_all(s, acts.take(j)), acts) == qa::apply_all(s, acts)
+    }),
+{
+    let d = qa::Act::DropCollection { c };
+    let acts = seq![d];
+    lemma_one(s, d);
+    let g = qa::apply(s, d);
+    lemma_one(g, d);
+    assert(g.collections.remove(c) =~= g.collections);
+    if j == 0 {
+        assert(acts.take(0) =~= Seq::<qa::Act>::empty());
+    } else {
+        assert(acts.take(1) =~= acts);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The test, verified
 // ---------------------------------------------------------------------------------------------
 
 /// Apply the first `n` actions (`ClusterState::apply_action`, as storage executes them).
@@ -293,11 +692,13 @@ pub fn apply_prefix(state: &mut ClusterState, actions: &Vec<Action>, n: usize)
         keeps_aliases_and_peers(actions@) ==> final(state).aliases == old(state).aliases
             && final(state).peer_address_by_id == old(state).peer_address_by_id
             && final(state).peer_metadata_by_id == old(state).peer_metadata_by_id,
+        n == 0 ==> *final(state) == *old(state),
 {
     let mut i: usize = 0;
     while i < n
         invariant
             0 <= i <= n <= actions.len(),
+            i == 0 ==> *state == *old(state),
             gate(*old(state)) && in_slice(actions@) ==> gate(*state)
                 && view(*state) == qa::apply_all(view(*old(state)), acts_view(actions@.take(i as int))),
             keeps_aliases_and_peers(actions@) ==> state.aliases == old(state).aliases
@@ -316,17 +717,25 @@ pub fn apply_prefix(state: &mut ClusterState, actions: &Vec<Action>, n: usize)
     }
 }
 
-/// `replay_after_crash_converges` for a transfer start: every crash point, every input of the first slice, under
-/// premise L9. The states are compared through the view.
-pub fn replay_start(state: &ClusterState, context: &NodeContext, name: &str, transfer: &ShardTransfer, crash_after: usize)
+/// `replay_after_crash_converges` for the transfer operations of the first slice (start, finish, abort): every crash
+/// point, every input of the slice that satisfies P2, under premise L9 for a start. States are compared through the
+/// view.
+pub fn replay_transfer(
+    state: &ClusterState,
+    context: &NodeContext,
+    name: &str,
+    operation: &ShardTransferOperations,
+    crash_after: usize,
+)
     requires
-        gate(*state), ordinary(*transfer), context.is_distributed,
-        l9_free(view(*state), resolve(*state, name@)@, transfer_view(*transfer)),
+        gate(*state), crate::protocol::Qdrant::safety::inv(view(*state)), context.is_distributed,
+        transfer_in_scope(*operation),
+        start_of(*operation) is Some ==> l9_free(view(*state), resolve(*state, name@)@, transfer_view(start_of(*operation).unwrap())),
 {
     let ghost c = resolve(*state, name@)@;
-    let ghost tv = transfer_view(*transfer);
-    let operation = ShardTransferOperations::Start(transfer.clone());
-    let Ok(actions) = state.plan_transfer(context, name, &operation) else {
+    let ghost s0 = view(*state);
+    proof { lemma_inv_coll(s0, c); }
+    let Ok(actions) = state.plan_transfer(context, name, operation) else {
         return;
     };
     let mut goal = state.clone();
@@ -342,13 +751,86 @@ pub fn replay_start(state: &ClusterState, context: &NodeContext, name: &str, tra
         assert(actions@.take(actions@.len() as int) =~= actions@);
         lemma_acts_view_take(actions@, crash_after as int);
         lemma_strip_prefix(a, crash_after as int);
-        lemma_strip_apply(view(*state), a.take(crash_after as int));
-        lemma_strip_apply(view(*state), a);
+        lemma_strip_apply(s0, a.take(crash_after as int));
+        lemma_strip_apply(s0, a);
         let j = strip(a.take(crash_after as int)).len() as int;
-        lemma_start_replay(view(*state), c, tv, j);
+        lemma_transfer_replay(s0, c, *operation, j);
         assert(resolve(crashed, name@) == resolve(*state, name@));
     }
-    match crashed.plan_transfer(context, name, &operation) {
+    match crashed.plan_transfer(context, name, operation) {
+        Ok(again) => {
+            apply_prefix(&mut crashed, &again, again.len());
+            proof {
+                assert(again@.take(again@.len() as int) =~= again@);
+                lemma_strip_apply(at_crash, acts_view(again@));
+            }
+            assert(view(crashed) == view(goal));
+        },
+        Err(_) => {
+            assert(at_crash == view(goal));
+        },
+    }
+}
+
+/// `replay_after_crash_converges` for `DeleteCollection`: every crash point, every input of the first slice.
+pub fn replay_delete(state: &ClusterState, op: &DeleteCollectionOperation, crash_after: usize)
+    requires gate(*state),
+{
+    let ghost s0 = view(*state);
+    let actions = state.plan_delete_collection(op);
+    let mut goal = state.clone();
+    apply_prefix(&mut goal, &actions, actions.len());
+    if crash_after > actions.len() {
+        return;
+    }
+    let mut crashed = state.clone();
+    apply_prefix(&mut crashed, &actions, crash_after);
+    let ghost at_crash = view(crashed);
+    proof {
+        let a = acts_view(actions@);
+        assert(actions@.take(actions@.len() as int) =~= actions@);
+        lemma_acts_view_take(actions@, crash_after as int);
+        lemma_strip_prefix(a, crash_after as int);
+        lemma_strip_apply(s0, a.take(crash_after as int));
+        lemma_strip_apply(s0, a);
+        lemma_delete_replay(s0, op.0@, strip(a.take(crash_after as int)).len() as int);
+    }
+    let again = crashed.plan_delete_collection(op);
+    apply_prefix(&mut crashed, &again, again.len());
+    proof {
+        assert(again@.take(again@.len() as int) =~= again@);
+        lemma_strip_apply(at_crash, acts_view(again@));
+    }
+    assert(view(crashed) == view(goal));
+}
+
+/// `replay_after_crash_converges` for `CreateCollection` with a distribution: every crash point, every input of the
+/// first slice.
+pub fn replay_create(state: &ClusterState, context: &NodeContext, op: &CreateCollectionOperation, crash_after: usize)
+    requires gate(*state), op.distribution is Some,
+{
+    let ghost s0 = view(*state);
+    let Ok(actions) = state.plan_create_collection(context, op) else {
+        return;
+    };
+    let mut goal = state.clone();
+    apply_prefix(&mut goal, &actions, actions.len());
+    if crash_after > actions.len() {
+        return;
+    }
+    let mut crashed = state.clone();
+    apply_prefix(&mut crashed, &actions, crash_after);
+    let ghost at_crash = view(crashed);
+    proof {
+        assert(actions@.take(actions@.len() as int) =~= actions@);
+        lemma_strip_apply(s0, acts_view(actions@));
+        if crash_after == 1 {
+            assert(actions@.take(1) =~= actions@);
+            lemma_collections_view(crashed.collections@, op.collection_name);
+            lemma_collections_view(state.collections@, op.collection_name);
+        }
+    }
+    match crashed.plan_create_collection(context, op) {
         Ok(again) => {
             apply_prefix(&mut crashed, &again, again.len());
             proof {

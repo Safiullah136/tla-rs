@@ -274,10 +274,17 @@ impl NodeContext {
         &self,
         op: &CreateCollection,
         shards: usize,
-    ) -> Result<CollectionConfigInternal, StorageError> {
+    ) -> (r: Result<CollectionConfigInternal, StorageError>)
+        ensures r == spec_collection_config(*self, *op, shards), // [QD4-2] a function of its inputs
+    {
         node_collection_config(self, op, shards)
     }
 }
+
+/// [QD4-2] What `NodeContext::collection_config` returns: a function of the node's context, the operation and the
+/// shard count (the configuration merging stays opaque).
+pub uninterp spec fn spec_collection_config(context: NodeContext, op: CreateCollection, shards: usize)
+    -> Result<CollectionConfigInternal, StorageError>;
 
 /// Ordered storage actions and the response returned after they complete
 #[derive(Clone, Debug, PartialEq)]

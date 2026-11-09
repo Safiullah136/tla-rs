@@ -1,4 +1,4 @@
-# QD4 witnesses W3 (L8), W4 (L9) and W5 (E1b), 2026-11-09, qdrant 0dc965afc (the pin)
+# QD4 witnesses W3 (L8), W4 (L9), W5 (E1b) and W6 (E1c), 2026-11-09, qdrant 0dc965afc (the pin)
 # scripts/bench/qdrant/witness/run.sh <file> <name> ops/transfer.rs
 
 == W3: w3_two_records_one_name.rs
@@ -29,3 +29,18 @@ W5 replay after 3 of 5 actions: ok=false, reached_goal=false, error: Wrong input
 W5 replay after 4 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
 W5 replay after 5 of 5 actions: ok=false, reached_goal=true, error: Wrong input: Replica 42 of shard 0 has state Some(Dead), but expected Some(Active)
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s
+
+== W6: w6_deactivate_destination_replay.rs (full output; run.sh keeps the last 25 lines, so this run used cargo test in the same tree)
+W6 sync=true: replay after 0 of 5 actions: ok=true, reached_goal=false, transfers before replay=1
+W6 sync=true: replay after 1 of 5 actions: ok=true, reached_goal=false, transfers before replay=1
+W6 sync=true: replay after 2 of 5 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state Some(Dead), but expected Some(Partial)
+W6 sync=true: replay after 3 of 5 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state Some(Dead), but expected Some(Partial)
+W6 sync=true: replay after 4 of 5 actions: ok=false, reached_goal=true, transfers before replay=0, error: Wrong input: Replica 43 of shard 0 has state Some(Dead), but expected Some(Partial)
+W6 sync=true: replay after 5 of 5 actions: ok=false, reached_goal=true, transfers before replay=0, error: Wrong input: Replica 43 of shard 0 has state Some(Dead), but expected Some(Partial)
+W6 sync=false: replay after 0 of 6 actions: ok=true, reached_goal=false, transfers before replay=1
+W6 sync=false: replay after 1 of 6 actions: ok=true, reached_goal=false, transfers before replay=1
+W6 sync=false: replay after 2 of 6 actions: ok=true, reached_goal=false, transfers before replay=1
+W6 sync=false: replay after 3 of 6 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
+W6 sync=false: replay after 4 of 6 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
+W6 sync=false: replay after 5 of 6 actions: ok=false, reached_goal=false, transfers before replay=0, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
+W6 sync=false: replay after 6 of 6 actions: ok=false, reached_goal=true, transfers before replay=0, error: Wrong input: Replica 43 of shard 0 has state Some(Dead), but expected Some(Partial)
