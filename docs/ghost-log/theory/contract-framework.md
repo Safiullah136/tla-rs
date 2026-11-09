@@ -878,6 +878,101 @@ The accepted entries and their reasons are in the script (`KNOWN_GAPS`). raft-rs
 gaps costs: the growth is one clause per function that can write the log, chained by three broadcast lemmas; a
 receive clause like raft-rs's is about as large again.
 
+### 8.3 Ghost state beside the log across the cases (2026-11-09)
+
+**The question.** Batching, pipelining and deferral, crash recovery, and code that forgets spec state each call
+for auxiliary state in a direct refinement: a pending list, a durable marker, a history variable per forgotten
+component, sometimes a prophecy. The ghost log claims one history serves them all. If it does, a port should need
+no ghost state beside the log except what any refinement needs anyway. This census counts what the ports actually
+keep.
+
+**The check.** `scripts/ghost_fields_lint.py` (raft-rs only until now, A14 H) covers every case. It parses each
+port's structs and lists every ghost field: a field in `ghost` or `tracked` mode, or of type `Ghost<..>` or
+`Tracked<..>`. Every field must have a kind in the script's `TABLE`, or the lint job fails. raft-rs keeps its
+stricter rule: only the log, constants, message content and the I/O record. The fields of a struct that is itself
+`ghost` or `tracked` are parts of a ghost value (a view, a token's content, a step record), so they are not counted:
+78 such parts, 76 of them in TiKV. `--report` prints the table below, and `--list` prints every
+field with its kind and reason.
+
+| Kind | Meaning | Bears on the claim |
+|---|---|---|
+| H | the history: the log | it is the claim |
+| IO | the I/O record that IOMatch compares the log with | no: every method needs the observations |
+| K | a constant, or the state the replay starts from | no |
+| MSG | ghost content a message carries (raft-rs's `Snapshot::prefix`) | no: a direct refinement needs it too |
+| MIRROR | spec state the code does not keep, held as a field although the invariant fixes it by the log | yes: redundant, a function of the history |
+| AUX | auxiliary state outside the log and not fixed by it | yes: this is what the claim says should not exist |
+| LOCAL | proof bookkeeping of the code's own data structure (an iterator's cursor, a starting snapshot) | no |
+| CONC | a concurrency resource: a token, a ghost-variable half, an invariant, a location | no: any concurrent proof needs it |
+| COMP | the model of a trusted component's state | no |
+| PREMISE | a flag the theorem is conditioned on: a premise held so far, or the coupling has started | no |
+| DEAD | never written after construction | no: a candidate for removal |
+
+**The census.** Seven cases on main at `044f7734`. The three cases still on their own branches were read from
+the branch tips with `--root`: delta-rs at `f79aca67`, quinn at `d94c201e`, Qdrant at `0ccfcdc2`.
+
+| Case | H | IO | K | MSG | MIRROR | AUX | LOCAL | CONC | COMP | PREMISE | DEAD | Total |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| raft-rs | 1 | 3 | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
+| Mako | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| OpenRaft | 1 | 0 | 2 | 0 | 11 | 2 | 0 | 0 | 0 | 0 | 0 | 16 |
+| TiKV | 1 | 2 | 0 | 0 | 0 | 1 | 0 | 16 | 5 | 0 | 0 | 25 |
+| smoltcp | 1 | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
+| Kademlia | 1 | 1 | 1 | 0 | 3 | 2 | 3 | 0 | 0 | 0 | 1 | 12 |
+| Timely | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 9 |
+| delta-rs | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| quinn | 1 | 0 | 2 | 0 | 1 | 0 | 3 | 0 | 0 | 1 | 0 | 8 |
+| Qdrant | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| **All** | 9 | 8 | 12 | 1 | 15 | 5 | 6 | 16 | 5 | 8 | 1 | 86 |
+
+Notes on the rows:
+- TiKV's store keeps its history, view and run behind the `Engine` trait's spec accessors (`surface/store.rs`), not
+  in fields. Its one H field is `ECell::st_half`, the ghost-variable half that holds the store's state, history
+  included. Its 16 CONC fields, and 73 of its 76 uncounted parts, are the concurrent scheduler's resources (§9).
+- Qdrant has no ghost field yet. Its proofs refine one operation at a time against a view of `ClusterState`
+  (`couple.rs`), and the ghost log its roadmap plans (§4 there) is not in the code.
+- Mako's single field is the A14 H discipline applied there on 2026-10-15: the votes and match/next tables are
+  read from the replay.
+
+**Reading.**
+1. *One history per case.* Every case that has a ghost log has exactly one history field. No case keeps a second
+   history: no pending list or per-component history variable beside the log. Crash recovery (raft-rs A11,
+   OpenRaft S8), batching, pipelining and compaction add no history field. Persistence certificates are positions
+   found by marks in the log (raft-rs), or tickets inside the log value (OpenRaft's `TLog`). The only durable
+   markers, OpenRaft's `durable_g` and `sent_g`, mirror fields of its spec, where S8 put durability.
+2. *Most of the rest is neutral.* 56 of the 77 fields beside H are kinds any refinement method needs: the
+   observations, constants, message content, the code's own data-structure bookkeeping, concurrency resources,
+   trusted-component models and premise flags.
+3. *MIRROR: 15 fields, removable.* OpenRaft's eleven (`log_g`, `voted_g`, ..., `served_g`: `alpha` reads them and
+   `coupled` is `replay(glog) == alpha`), Kademlia's three (`grec`, `gqueries`, `glearned`: `inv` has
+   `replay(glog) == node_view`) and quinn's `g` (`g == replay(g0, glog)`) are caches of the replay. raft-rs had five
+   such fields and removed them in A14 H (net +190 lines, the gate unchanged; `raftrs/roadmap.md` §3 A14). They
+   are a residue of writing the coupling as "α reads ghost fields" rather than "α reads the replay", not a need of
+   the method.
+4. *AUX: 5 fields, all deferral or naming.*
+   - Kademlia's `gtab` and the bucket's clock reading (`GhostNat`): the deferred catch-up of §8.1. The application's
+     walks maintain the table outside every entry point, and the next entry point logs that maintenance. The
+     ghost keeps the code-level table at the log position and the reading the maintenance ran at.
+   - TiKV's `InFlight::v`: the view a command's snapshot read, which its certificate is computed at once the
+     command's effect lands (read now, certify later).
+   - OpenRaft's `next_ctx_g`, a fresh-name counter (a function of the history, which the invariant does not tie to
+     it), and `rkeys_g`, which maps each spec read context to the code instant its read was queued at.
+
+   The deferral fields are what the tokens of `log-abstraction.md` §6.4 would carry: a position in the log, or the
+   state there. Each case built its own today.
+
+**What the census does not show.** It measures the ghost-log side only. It locates the auxiliary state the log
+does not absorb (deferral snapshots and naming) and shows no second history anywhere. It does not measure what a
+direct refinement of the same code would keep. That comparison is §9.6 of `log-abstraction.md` for one example.
+
+**Follow-ups, not started.**
+- Remove the MIRROR fields: OpenRaft's eleven as raft-rs's A14 H did, Kademlia's three, and quinn's `g`. Then
+  remove Kademlia's DEAD `Behaviour::gnow`, which is set to 0 at construction and never written.
+- Give the deferral snapshots one representation (the §6.4 tokens), so that the AUX row becomes a library kind
+  rather than per-case fields.
+- When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field
+  added on a branch after this census fails the lint until it has a kind.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.
