@@ -321,3 +321,9 @@ Contracts the driver takes (gate-condition taxonomy):
 | C1: storage executes an action of the first slice as `ClusterState::apply_action` executes it; a failed action took effect whole or not at all; `read_cluster_state` returns storage | 1b (the collection and persistent-state code) | `action_applier.rs`, `read_cluster_state` |
 | the node's context does not change, and `node_context` returns it | 1b | `CollectionContainer::node_context` |
 | D1: no collection is dirty (only a partial snapshot recovery marks one) | 3a | `CollectionContainer::take_dirty_collections` |
+
+**QD5a-2 (2026-11-09): the retry.** No ported line changed. The replay lemmas (`replay.rs`) also state the replay's
+shape; `ConsensusStateMachine::plan` and `plan_collection_meta` state P1's accepted-iff condition and state-changing
+actions for the seven operations; `plan_create_collection` states that its plan touches neither the aliases nor the
+peers; `plan_operation` and `apply_with_state_machine` carry the contract to storage (`retried_one`). New port-owned
+code: `host/retry.rs`, the verified retry loop. No new trusted code and no new contract.

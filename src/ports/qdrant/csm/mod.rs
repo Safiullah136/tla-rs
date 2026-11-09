@@ -10,6 +10,7 @@ use crate::ports::qdrant::support_specs::*;
 use crate::ports::qdrant::couple::*;
 use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::safety as qs;
+use crate::ports::qdrant::replay as rp;
 
 pub mod action;
 pub mod aliases;
@@ -115,6 +116,14 @@ impl ConsensusStateMachine {
                 && op_view(self.spec_state(), *operation) is Some
                 && premises(self.spec_state(), op_view(self.spec_state(), *operation).unwrap())
                 ==> refines(self.spec_state(), op_view(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
+            // [QD5a-2] P1 (QD4-2), at any state of the slice: when the plan accepts an operation P1 covers, and what
+            // it does
+            gate(self.spec_state()) && rp::p1_scope(self.spec_state(), self.spec_context(), *operation) ==> {
+                &&& r is Ok <==> rp::p1_accepts(self.spec_state(), self.spec_context(), *operation)
+                &&& r is Ok ==> in_slice(r.unwrap().actions@)
+                    && rp::strip(acts_view(r.unwrap().actions@)) == rp::p1_acts(self.spec_state(), *operation)
+                    && rp::p1_keeps(*operation, r.unwrap().actions@)
+            },
     {
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
@@ -167,6 +176,12 @@ impl ConsensusStateMachine {
             r is Ok && gate(self.state) && qs::inv(view(self.state)) && meta_op_view(self.state, *operation) is Some
                 && premises(self.state, meta_op_view(self.state, *operation).unwrap())
                 ==> refines(self.state, meta_op_view(self.state, *operation).unwrap(), r.unwrap()@),
+            // [QD5a-2]
+            gate(self.state) && rp::meta_p1_scope(self.state, self.context, *operation) ==> {
+                &&& r is Ok <==> rp::meta_p1_accepts(self.state, self.context, *operation)
+                &&& r is Ok ==> in_slice(r.unwrap()@) && rp::strip(acts_view(r.unwrap()@)) == rp::meta_p1_acts(self.state, *operation)
+                    && (*operation is DeleteCollection || rp::keeps_aliases_and_peers(r.unwrap()@))
+            },
     {
         match operation {
             CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),

@@ -70,11 +70,33 @@ sets `needs_reload` (a T-ledger entry).
 Verified with the CSM and the replay test (Qdrant's 20 modules): Verus 0.2026.10.18, default rlimit, 197 verified
 (184 before), 0 errors, 0 trigger notes. The port still builds as a plain crate (`make_portcheck.sh`).
 
-**Next, QD5a-2: the retry.** `crashed` names some plan that refines the step. The replay lemmas need the plan the code
-makes: its accepted-iff condition and its state-changing actions (`replay.rs`, `*_accepts`, `*_acts`). Step 1 lifts
-these from the slice's plan functions to `ConsensusStateMachine::plan`. Step 2 restates P1 on the trajectory: a replay
-planned at a crash point is again a plan whose every prefix lands on the original plan's trajectory. Then any number
-of failed attempts followed by a successful one ends where one successful attempt ends.
+**QD5a-2 (2026-11-09): the retry, done.** Any number of attempts that crash, then one that succeeds or whose plan is
+rejected, leave storage where one successful attempt from the first state leaves it. Four steps:
+
+1. *P1 on the trajectory* (`replay.rs`). Each replay lemma of QD4-2 now also states the replay's shape
+   (`replay_shaped`): a prefix that changes nothing at the crash state, then the rest of the first plan. A crash
+   during such a replay therefore leaves a state an earlier crash could have left: a point of the first plan's
+   trajectory (`lemma_shaped_prefix`). That makes the argument an induction over attempts. A retry from any trajectory
+   point is still in scope, and it is either accepted, reaching the goal, or rejected, with the goal already reached
+   (`lemma_p1_retry`, one case per operation).
+2. *P1 at the machine's `plan`* (`csm/mod.rs`). The seven operations' accepted-iff conditions and state-changing
+   actions, stated on the slice's plan functions in QD4-2, are now stated on `ConsensusStateMachine::plan`
+   (`p1_scope`, `p1_accepts`, `p1_acts`), with the aliases and peers kept (`p1_keeps`; a deletion may drop aliases,
+   and P1 for it reads none).
+3. *One attempt at the driver* (`retried_one`, a second postcondition of `apply_with_state_machine`). It holds from
+   any state where the driver's invariant holds, so it covers a retry, where QD3's premises, which `applied_one` takes,
+   need not hold. Success: storage took the plan's state-changing actions. Rejection: storage unchanged, cache not
+   marked. Crash: cache marked, storage on the trajectory of the plan's state-changing actions, aliases and peers
+   kept. `plan_operation` carries P1 from the cache to storage. The two agree on everything P1 reads
+   (`lemma_p1_same_hview`; a creation's limit on the number of collections reads the names, equal when the views
+   are, `lemma_view_names`).
+4. *The retry* (`host/retry.rs`, `apply_until_done`, verified). Starting from the driver's invariant, with the
+   operation in scope and P1's premises at the first state (P2's invariant, L9, E1b, E1c, E1), the function attempts
+   the operation up to n times. If an attempt succeeds or its plan is rejected, storage's view is the goal. If every
+   attempt crashed, storage is on the first plan's trajectory.
+
+A negative control: `assert(false)` on the success-after-a-crash path and on the crash-after-a-crash path both fail,
+so both paths are reachable under the preconditions.
 
 **Not in QD5a.** Configuration changes (`apply_conf_change_with_state_machine`, R1), the responses to clients
 (`notify_operation`, P4 and L6), and the snapshot (L1, `apply_snapshot`).

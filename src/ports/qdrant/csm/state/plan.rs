@@ -69,6 +69,7 @@ impl ClusterState {
             r is Ok ==> !self.collections@.contains_key(op.collection_name),
             r is Ok && op.distribution is Some ==> r.unwrap()@.len() == 1 && in_slice(r.unwrap()@)
                 && strip(acts_view(r.unwrap()@)) == create_acts(*op),
+            r is Ok ==> keeps_aliases_and_peers(r.unwrap()@), // [QD5a-2]
     {
         let collection = &op.collection_name;
 

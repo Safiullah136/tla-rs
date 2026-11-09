@@ -162,7 +162,11 @@ pub proof fn lemma_start_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int)
     ensures ({
         let mid = qa::apply_all(s, start_acts(c, t).take(j));
         let goal = qa::apply_all(s, start_acts(c, t));
-        if start_accepts(mid, c, t) { qa::apply_all(mid, start_acts(c, t)) == goal } else { mid == goal }
+        if start_accepts(mid, c, t) {
+            qa::apply_all(mid, start_acts(c, t)) == goal && replay_shaped(s, start_acts(c, t), j, start_acts(c, t)) // [QD5a-2]
+        } else {
+            mid == goal
+        }
     }),
 {
     let acts = start_acts(c, t);
@@ -177,6 +181,8 @@ pub proof fn lemma_start_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int)
     lemma_acts_two(s1, acts);
     if j == 0 {
         assert(acts.take(0) =~= Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, 0); // [QD5a-2]
+        assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
     } else if j == 1 {
         assert(acts.take(1) =~= Seq::<qa::Act>::empty().push(r));
         lemma_apply_all_push(s, Seq::<qa::Act>::empty(), r);
@@ -191,6 +197,8 @@ pub proof fn lemma_start_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int)
         assert(coll1.transfers.insert(t) =~= coll1.transfers);
         lemma_on_coll_same(s1, c);
         assert(qa::apply(s1, r) == s1);
+        lemma_shaped_one(s, acts, 1, r); // [QD5a-2]
+        assert(seq![r] + acts.skip(1) =~= acts);
     } else {
         assert(acts.take(2) =~= acts);
         // at the goal the destination is in its running state, so the replay is rejected
@@ -383,6 +391,128 @@ pub proof fn lemma_replay_suffix(s: m::CState, acts: Seq<qa::Act>, j: int, pre: 
     lemma_apply_all_append(qa::apply_all(s, acts.take(j)), pre, acts.skip(j));
 }
 
+// ---------------------------------------------------------------------------------------------
+// [QD5a-2] P1 on the trajectory: a replay is a prefix that changes nothing, then the rest of the plan
+// ---------------------------------------------------------------------------------------------
+
+/// Every prefix of `pre` changes nothing at `x`.
+pub open spec fn idle(x: m::CState, pre: Seq<qa::Act>) -> bool {
+    forall|k: int| 0 <= k <= pre.len() ==> #[trigger] qa::apply_all(x, pre.take(k)) == x
+}
+
+/// The replay `again`, planned after the first `j` state-changing actions `acts` from `s`: a prefix that changes
+/// nothing there, then the rest of `acts`. Every prefix of the replay lands on the original trajectory, so a crash
+/// during the replay leaves a state an earlier crash could have left (`lemma_shaped_prefix`).
+pub open spec fn replay_shaped(s: m::CState, acts: Seq<qa::Act>, j: int, again: Seq<qa::Act>) -> bool {
+    exists|pre: Seq<qa::Act>| #[trigger] idle(qa::apply_all(s, acts.take(j)), pre) && again == pre + acts.skip(j)
+}
+
+/// `x` is on the trajectory of `acts` from `s`.
+pub open spec fn traj_point(s: m::CState, acts: Seq<qa::Act>, x: m::CState) -> bool {
+    exists|k: int| 0 <= k <= acts.len() && #[trigger] qa::apply_all(s, acts.take(k)) == x
+}
+
+/// A replay of that shape reaches the goal, and its prefixes stay on the trajectory.
+pub proof fn lemma_shaped(s: m::CState, acts: Seq<qa::Act>, j: int, pre: Seq<qa::Act>)
+    requires 0 <= j <= acts.len(), idle(qa::apply_all(s, acts.take(j)), pre),
+    ensures
+        replay_shaped(s, acts, j, pre + acts.skip(j)),
+        qa::apply_all(qa::apply_all(s, acts.take(j)), pre + acts.skip(j)) == qa::apply_all(s, acts),
+{
+    assert(pre.take(pre.len() as int) =~= pre);
+    assert(qa::apply_all(qa::apply_all(s, acts.take(j)), pre.take(pre.len() as int)) == qa::apply_all(s, acts.take(j)));
+    lemma_replay_suffix(s, acts, j, pre);
+}
+
+/// Nothing first.
+pub proof fn lemma_shaped_none(s: m::CState, acts: Seq<qa::Act>, j: int)
+    requires 0 <= j <= acts.len(),
+    ensures
+        replay_shaped(s, acts, j, Seq::<qa::Act>::empty() + acts.skip(j)),
+        qa::apply_all(qa::apply_all(s, acts.take(j)), Seq::<qa::Act>::empty() + acts.skip(j)) == qa::apply_all(s, acts),
+{
+    let x = qa::apply_all(s, acts.take(j));
+    let pre = Seq::<qa::Act>::empty();
+    assert forall|k: int| 0 <= k <= pre.len() implies #[trigger] qa::apply_all(x, pre.take(k)) == x by {
+        assert(pre.take(k) =~= pre);
+    }
+    lemma_shaped(s, acts, j, pre);
+}
+
+/// One action that changes nothing first.
+pub proof fn lemma_shaped_one(s: m::CState, acts: Seq<qa::Act>, j: int, a: qa::Act)
+    requires 0 <= j <= acts.len(), qa::apply(qa::apply_all(s, acts.take(j)), a) == qa::apply_all(s, acts.take(j)),
+    ensures
+        replay_shaped(s, acts, j, seq![a] + acts.skip(j)),
+        qa::apply_all(qa::apply_all(s, acts.take(j)), seq![a] + acts.skip(j)) == qa::apply_all(s, acts),
+{
+    let x = qa::apply_all(s, acts.take(j));
+    let pre = seq![a];
+    assert forall|k: int| 0 <= k <= pre.len() implies #[trigger] qa::apply_all(x, pre.take(k)) == x by {
+        if k == 0 { assert(pre.take(k) =~= Seq::<qa::Act>::empty()); } else { assert(pre.take(k) =~= pre); lemma_one(x, a); }
+    }
+    lemma_shaped(s, acts, j, pre);
+}
+
+/// Two actions that change nothing first.
+pub proof fn lemma_shaped_two(s: m::CState, acts: Seq<qa::Act>, j: int, a: qa::Act, b: qa::Act)
+    requires
+        0 <= j <= acts.len(),
+        qa::apply(qa::apply_all(s, acts.take(j)), a) == qa::apply_all(s, acts.take(j)),
+        qa::apply(qa::apply_all(s, acts.take(j)), b) == qa::apply_all(s, acts.take(j)),
+    ensures
+        replay_shaped(s, acts, j, seq![a, b] + acts.skip(j)),
+        qa::apply_all(qa::apply_all(s, acts.take(j)), seq![a, b] + acts.skip(j)) == qa::apply_all(s, acts),
+{
+    let x = qa::apply_all(s, acts.take(j));
+    let pre = seq![a, b];
+    assert forall|k: int| 0 <= k <= pre.len() implies #[trigger] qa::apply_all(x, pre.take(k)) == x by {
+        if k == 0 {
+            assert(pre.take(k) =~= Seq::<qa::Act>::empty());
+        } else if k == 1 {
+            assert(pre.take(k) =~= seq![a]);
+            lemma_one(x, a);
+        } else {
+            assert(pre.take(k) =~= pre);
+            lemma_two(x, a, b);
+        }
+    }
+    lemma_shaped(s, acts, j, pre);
+}
+
+/// A crash during a replay of that shape leaves a state on the original trajectory.
+pub proof fn lemma_shaped_prefix(s: m::CState, acts: Seq<qa::Act>, j: int, again: Seq<qa::Act>, k: int)
+    requires 0 <= j <= acts.len(), replay_shaped(s, acts, j, again), 0 <= k <= again.len(),
+    ensures traj_point(s, acts, qa::apply_all(qa::apply_all(s, acts.take(j)), again.take(k))),
+{
+    let x = qa::apply_all(s, acts.take(j));
+    let pre = choose|pre: Seq<qa::Act>| #[trigger] idle(x, pre) && again == pre + acts.skip(j);
+    if k <= pre.len() {
+        assert(again.take(k) =~= pre.take(k));
+        assert(qa::apply_all(x, pre.take(k)) == x);
+        assert(0 <= j <= acts.len() && qa::apply_all(s, acts.take(j)) == qa::apply_all(x, again.take(k)));
+    } else {
+        let n = k - pre.len();
+        assert(again.take(k) =~= pre + acts.skip(j).take(n));
+        lemma_apply_all_append(x, pre, acts.skip(j).take(n));
+        assert(pre.take(pre.len() as int) =~= pre);
+        assert(qa::apply_all(x, pre) == x);
+        assert(acts.take(j + n) =~= acts.take(j) + acts.skip(j).take(n));
+        lemma_apply_all_append(s, acts.take(j), acts.skip(j).take(n));
+        assert(qa::apply_all(s, acts.take(j + n)) == qa::apply_all(x, again.take(k)));
+    }
+}
+
+/// The start of the trajectory, and its end.
+pub proof fn lemma_traj_ends(s: m::CState, acts: Seq<qa::Act>)
+    ensures traj_point(s, acts, s), traj_point(s, acts, qa::apply_all(s, acts)),
+{
+    assert(acts.take(0) =~= Seq::<qa::Act>::empty());
+    assert(qa::apply_all(s, acts.take(0)) == s);
+    assert(acts.take(acts.len() as int) =~= acts);
+    assert(qa::apply_all(s, acts.take(acts.len() as int)) == qa::apply_all(s, acts));
+}
+
 /// The prefix after one more action.
 pub proof fn lemma_take_next(s: m::CState, acts: Seq<qa::Act>, j: int)
     requires 0 <= j < acts.len(),
@@ -443,7 +573,12 @@ pub proof fn lemma_finish_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int
         let acts = finish_acts(s.collections[c], c, t);
         let mid = qa::apply_all(s, acts.take(j));
         let goal = qa::apply_all(s, acts);
-        if named_accepts(mid, c, t.key()) { qa::apply_all(mid, finish_acts(mid.collections[c], c, t)) == goal } else { mid == goal }
+        if named_accepts(mid, c, t.key()) {
+            qa::apply_all(mid, finish_acts(mid.collections[c], c, t)) == goal
+                && replay_shaped(s, acts, j, finish_acts(mid.collections[c], c, t)) // [QD5a-2]
+        } else {
+            mid == goal
+        }
     }),
 {
     let coll = s.collections[c];
@@ -458,7 +593,7 @@ pub proof fn lemma_finish_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int
     if j == 0 {
         assert(acts.take(0) =~= Seq::<qa::Act>::empty());
         assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
-        lemma_replay_suffix(s, acts, 0, Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, 0);
     } else if j == acts.len() {
         assert(acts.take(j) =~= acts);
         // the goal has no record of the name
@@ -492,7 +627,7 @@ pub proof fn lemma_finish_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int
         assert(finish_acts(m1.collections[c], c, t) =~= seq![a] + acts.skip(1));
         lemma_set_same(m1, c, t.shard, t.to, m::RState::Active);
         lemma_one(m1, a);
-        lemma_replay_suffix(s, acts, 1, seq![a]);
+        lemma_shaped_one(s, acts, 1, a);
     } else if dest {
         // acts = [a, r, u], j = 1 or 2
         assert(acts =~= seq![a, r, u]);
@@ -507,7 +642,7 @@ pub proof fn lemma_finish_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int
             assert(finish_acts(m1.collections[c], c, t) =~= seq![a] + acts.skip(1));
             lemma_set_same(m1, c, t.shard, t.to, m::RState::Active);
             lemma_one(m1, a);
-            lemma_replay_suffix(s, acts, 1, seq![a]);
+            lemma_shaped_one(s, acts, 1, a);
         } else {
             assert(acts.take(2) =~= seq![a, r]);
             lemma_two(s, a, r);
@@ -516,7 +651,7 @@ pub proof fn lemma_finish_replay(s: m::CState, c: m::CId, t: m::Transfer, j: int
             lemma_set_same(m2, c, t.shard, t.to, m::RState::Active);
             lemma_remove_absent(m2, c, t.shard, t.from);
             lemma_two(m2, a, r);
-            lemma_replay_suffix(s, acts, 2, seq![a, r]);
+            lemma_shaped_two(s, acts, 2, a, r);
         }
     }
 }
@@ -533,6 +668,8 @@ pub proof fn lemma_abort_replay(s: m::CState, c: m::CId, k: m::TKey, j: int)
         &&& mid.collections.contains_key(c) ==> crate::protocol::Qdrant::safety::coll_transfers_ok(mid.collections[c])
         &&& if named_accepts(mid, c, k) {
             qa::apply_all(mid, abort_acts(mid.collections[c], c, crate::protocol::Qdrant::model::transfer_of(mid.collections[c], k), None)) == goal
+                && replay_shaped(s, acts, j, // [QD5a-2]
+                    abort_acts(mid.collections[c], c, crate::protocol::Qdrant::model::transfer_of(mid.collections[c], k), None))
         } else {
             mid == goal
         }
@@ -547,7 +684,7 @@ pub proof fn lemma_abort_replay(s: m::CState, c: m::CId, k: m::TKey, j: int)
     if j == 0 {
         assert(acts.take(0) =~= Seq::<qa::Act>::empty());
         assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
-        lemma_replay_suffix(s, acts, 0, Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, 0);
     } else if j == acts.len() {
         assert(acts.take(j) =~= acts);
         let before = acts.drop_last();
@@ -586,11 +723,11 @@ pub proof fn lemma_abort_replay(s: m::CState, c: m::CId, k: m::TKey, j: int)
             assert(abort_acts(m1.collections[c], c, t, None) =~= seq![d] + acts.skip(1));
             lemma_set_same(m1, c, t.shard, t.to, m::RState::Dead);
             lemma_one(m1, d);
-            lemma_replay_suffix(s, acts, 1, seq![d]);
+            lemma_shaped_one(s, acts, 1, d);
         } else {
             assert(abort_acts(m1.collections[c], c, t, None) =~= Seq::<qa::Act>::empty() + acts.skip(1));
             assert(qa::apply_all(m1, Seq::<qa::Act>::empty()) == m1);
-            lemma_replay_suffix(s, acts, 1, Seq::<qa::Act>::empty());
+            lemma_shaped_none(s, acts, 1);
         }
     }
 }
@@ -606,7 +743,11 @@ pub proof fn lemma_transfer_replay(s: m::CState, c: m::CId, op: ShardTransferOpe
         let mid = qa::apply_all(s, acts.take(j));
         let goal = qa::apply_all(s, acts);
         &&& transfers_ok_for(mid, c, op)
-        &&& if transfer_accepts(mid, c, op) { qa::apply_all(mid, transfer_acts(mid, c, op)) == goal } else { mid == goal }
+        &&& if transfer_accepts(mid, c, op) {
+            qa::apply_all(mid, transfer_acts(mid, c, op)) == goal && replay_shaped(s, acts, j, transfer_acts(mid, c, op)) // [QD5a-2]
+        } else {
+            mid == goal
+        }
     }),
 {
     lemma_inv_coll(s, c);
@@ -664,6 +805,7 @@ pub proof fn lemma_delete_replay(s: m::CState, c: m::CId, j: int)
     ensures ({
         let acts = seq![qa::Act::DropCollection { c }];
         qa::apply_all(qa::apply_all(s, acts.take(j)), acts) == qa::apply_all(s, acts)
+            && replay_shaped(s, acts, j, acts) // [QD5a-2]
     }),
 {
     let d = qa::Act::DropCollection { c };
@@ -674,8 +816,13 @@ pub proof fn lemma_delete_replay(s: m::CState, c: m::CId, j: int)
     assert(g.collections.remove(c) =~= g.collections);
     if j == 0 {
         assert(acts.take(0) =~= Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, 0); // [QD5a-2]
+        assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
     } else {
         assert(acts.take(1) =~= acts);
+        assert(qa::apply(g, d) == g);
+        lemma_shaped_one(s, acts, 1, d); // [QD5a-2]
+        assert(seq![d] + acts.skip(1) =~= acts);
     }
 }
 
@@ -799,6 +946,7 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
         &&& coll_ok(mid, c)
         &&& if set_accepts(mid, c, shard, peer, st, from) {
             qa::apply_all(mid, set_acts(mid, c, shard, peer, st)) == goal
+                && replay_shaped(s, acts, j, set_acts(mid, c, shard, peer, st)) // [QD5a-2]
         } else {
             mid == goal
         }
@@ -811,7 +959,7 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
     if j == 0 {
         assert(acts.take(0) =~= Seq::<qa::Act>::empty());
         assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
-        lemma_replay_suffix(s, acts, 0, Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, 0);
         return;
     }
     if !set_aborts(coll, shard, peer, st) {
@@ -826,6 +974,8 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
         assert(set_acts(g, c, shard, peer, st) =~= seq![sa]);
         lemma_set_same(g, c, shard, peer, st);
         lemma_one(g, sa);
+        lemma_shaped_one(s, acts, 1, sa); // [QD5a-2]
+        assert(seq![sa] + acts.skip(1) =~= seq![sa]);
         return;
     }
     // a deactivation that aborts the transfer t the replica takes part in
@@ -892,6 +1042,8 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
             assert(set_acts(goal, c, shard, peer, st) =~= seq![sa]);
             lemma_set_same(goal, c, shard, peer, st);
             lemma_one(goal, sa);
+            lemma_shaped_one(s, acts, j, sa); // [QD5a-2]
+            assert(seq![sa] + acts.skip(j) =~= seq![sa]);
         }
     } else if j == k {
         // after the unregistration: the replay only sets the state
@@ -903,7 +1055,7 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
         } else {
             assert(acts.take(1) =~= seq![u]);
         }
-        lemma_replay_suffix(s, acts, k, Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, k);
     } else {
         // j = 1 with a discard: after it, the replay aborts again
         assert(present && j == 1);
@@ -912,11 +1064,11 @@ pub proof fn lemma_set_replay(s: m::CState, c: m::CId, shard: m::ShardId, peer: 
             assert(set_acts(m1, c, shard, peer, st) =~= seq![acts[0]] + acts.skip(1));
             lemma_set_same(m1, c, t.shard, t.to, m::RState::Dead);
             lemma_one(m1, acts[0]);
-            lemma_replay_suffix(s, acts, 1, seq![acts[0]]);
+            lemma_shaped_one(s, acts, 1, acts[0]);
         } else {
             assert(set_acts(m1, c, shard, peer, st) =~= Seq::<qa::Act>::empty() + acts.skip(1));
             assert(qa::apply_all(m1, Seq::<qa::Act>::empty()) == m1);
-            lemma_replay_suffix(s, acts, 1, Seq::<qa::Act>::empty());
+            lemma_shaped_none(s, acts, 1);
         }
     }
 }
@@ -968,6 +1120,7 @@ pub proof fn lemma_remove_replay(s: m::CState, c: m::CId, shard: m::ShardId, pee
         &&& coll_ok(mid, c)
         &&& if remove_accepts(mid, c, shard, peer) {
             qa::apply_all(mid, remove_acts(mid, c, shard, peer)) == goal
+                && replay_shaped(s, acts, j, remove_acts(mid, c, shard, peer)) // [QD5a-2]
         } else {
             mid == goal
         }
@@ -980,7 +1133,7 @@ pub proof fn lemma_remove_replay(s: m::CState, c: m::CId, shard: m::ShardId, pee
     if j == 0 {
         assert(acts.take(0) =~= Seq::<qa::Act>::empty());
         assert(Seq::<qa::Act>::empty() + acts.skip(0) =~= acts);
-        lemma_replay_suffix(s, acts, 0, Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, 0);
         return;
     }
     if !crate::protocol::Qdrant::model::involved(coll, shard, peer) {
@@ -1046,18 +1199,18 @@ pub proof fn lemma_remove_replay(s: m::CState, c: m::CId, shard: m::ShardId, pee
     } else if j == k {
         assert(remove_acts(m2, c, shard, peer) =~= Seq::<qa::Act>::empty() + acts.skip(k));
         assert(qa::apply_all(m2, Seq::<qa::Act>::empty()) == m2);
-        lemma_replay_suffix(s, acts, k, Seq::<qa::Act>::empty());
+        lemma_shaped_none(s, acts, k);
     } else {
         assert(present && j == 1);
         if t.sync {
             assert(remove_acts(m1, c, shard, peer) =~= seq![acts[0]] + acts.skip(1));
             lemma_set_same(m1, c, t.shard, t.to, m::RState::Dead);
             lemma_one(m1, acts[0]);
-            lemma_replay_suffix(s, acts, 1, seq![acts[0]]);
+            lemma_shaped_one(s, acts, 1, acts[0]);
         } else {
             assert(remove_acts(m1, c, shard, peer) =~= Seq::<qa::Act>::empty() + acts.skip(1));
             assert(qa::apply_all(m1, Seq::<qa::Act>::empty()) == m1);
-            lemma_replay_suffix(s, acts, 1, Seq::<qa::Act>::empty());
+            lemma_shaped_none(s, acts, 1);
         }
     }
 }
@@ -1326,6 +1479,243 @@ pub fn replay_update(state: &ClusterState, context: &NodeContext, op: &UpdateCol
         Err(_) => {
             assert(at_crash == view(goal));
         },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD5a-2] P1 for a committed operation, as the machine's `plan` sees it
+// ---------------------------------------------------------------------------------------------
+
+/// The collection-metadata operations P1 covers (the seven of QD4-2), and what each needs of the state it is planned
+/// on, at any state of the slice.
+pub open spec fn meta_p1_scope(s: ClusterState, ctx: NodeContext, o: CollectionMetaOperations) -> bool {
+    match o {
+        CollectionMetaOperations::TransferShard(name, op) =>
+            ctx.is_distributed && transfer_in_scope(op) && transfers_ok_for(view(s), resolve(s, name@)@, op),
+        CollectionMetaOperations::SetShardReplicaState(op) => coll_ok(view(s), resolve(s, op.collection_name@)@),
+        CollectionMetaOperations::UpdateCollection(op) =>
+            coll_ok(view(s), resolve(s, op.collection_name@)@) && cancellation_fixed(s)
+                && crate::ports::qdrant::csm::action::update_is_empty(op.update_collection)
+                && update_op_view(s, op) is Some,
+        CollectionMetaOperations::CreateCollection(op) => op.distribution is Some,
+        CollectionMetaOperations::DeleteCollection(op) => true,
+        _ => false,
+    }
+}
+
+/// When the plan accepts the operation.
+pub open spec fn meta_p1_accepts(s: ClusterState, ctx: NodeContext, o: CollectionMetaOperations) -> bool {
+    match o {
+        CollectionMetaOperations::TransferShard(name, op) => transfer_accepts(view(s), resolve(s, name@)@, op),
+        CollectionMetaOperations::SetShardReplicaState(op) =>
+            set_accepts(view(s), resolve(s, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state),
+                opt_rstate_view(op.from_state)),
+        CollectionMetaOperations::UpdateCollection(op) =>
+            remove_accepts(view(s), resolve(s, op.collection_name@)@, change_shard(op.shard_replica_changes.unwrap()@[0]),
+                change_peer(op.shard_replica_changes.unwrap()@[0])),
+        CollectionMetaOperations::CreateCollection(op) => create_accepts(s, ctx, op),
+        CollectionMetaOperations::DeleteCollection(op) => true,
+        _ => false,
+    }
+}
+
+/// An accepted plan's state-changing actions.
+pub open spec fn meta_p1_acts(s: ClusterState, o: CollectionMetaOperations) -> Seq<qa::Act> {
+    match o {
+        CollectionMetaOperations::TransferShard(name, op) => transfer_acts(view(s), resolve(s, name@)@, op),
+        CollectionMetaOperations::SetShardReplicaState(op) =>
+            set_acts(view(s), resolve(s, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state)),
+        CollectionMetaOperations::UpdateCollection(op) =>
+            remove_acts(view(s), resolve(s, op.collection_name@)@, change_shard(op.shard_replica_changes.unwrap()@[0]),
+                change_peer(op.shard_replica_changes.unwrap()@[0])),
+        CollectionMetaOperations::CreateCollection(op) => create_acts(op),
+        CollectionMetaOperations::DeleteCollection(op) => seq![qa::Act::DropCollection { c: op.0@ }],
+        _ => Seq::empty(),
+    }
+}
+
+/// The premises P1 takes on the state of the first attempt (QD4-2): P2's invariant, L9 for a start, E1b and E1c for
+/// a replica-state change, E1 for a removal.
+pub open spec fn meta_p1_premises(s: ClusterState, o: CollectionMetaOperations) -> bool {
+    &&& crate::protocol::Qdrant::safety::inv(view(s))
+    &&& match o {
+        CollectionMetaOperations::TransferShard(name, op) =>
+            start_of(op) is Some ==> l9_free(view(s), resolve(s, name@)@, transfer_view(start_of(op).unwrap())),
+        CollectionMetaOperations::SetShardReplicaState(op) =>
+            e1b_free(view(s), resolve(s, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state))
+            && e1c_free(view(s), resolve(s, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state),
+                opt_rstate_view(op.from_state)),
+        CollectionMetaOperations::UpdateCollection(op) =>
+            e1_free(view(s), resolve(s, op.collection_name@)@, change_shard(op.shard_replica_changes.unwrap()@[0]),
+                change_peer(op.shard_replica_changes.unwrap()@[0])),
+        _ => true,
+    }
+}
+
+/// The same for a committed operation (only collection-metadata operations are covered).
+pub open spec fn p1_scope(s: ClusterState, ctx: NodeContext, o: ConsensusOperations) -> bool {
+    match o { ConsensusOperations::CollectionMeta(mo) => meta_p1_scope(s, ctx, *mo), _ => false }
+}
+
+pub open spec fn p1_accepts(s: ClusterState, ctx: NodeContext, o: ConsensusOperations) -> bool {
+    match o { ConsensusOperations::CollectionMeta(mo) => meta_p1_accepts(s, ctx, *mo), _ => false }
+}
+
+pub open spec fn p1_acts(s: ClusterState, o: ConsensusOperations) -> Seq<qa::Act> {
+    match o { ConsensusOperations::CollectionMeta(mo) => meta_p1_acts(s, *mo), _ => Seq::empty() }
+}
+
+pub open spec fn p1_premises(s: ClusterState, o: ConsensusOperations) -> bool {
+    match o { ConsensusOperations::CollectionMeta(mo) => meta_p1_premises(s, *mo), _ => false }
+}
+
+/// A deletion (it may drop aliases; P1 for it reads neither the aliases nor the peers).
+pub open spec fn p1_deletes(o: ConsensusOperations) -> bool {
+    match o { ConsensusOperations::CollectionMeta(mo) => *mo is DeleteCollection, _ => false }
+}
+
+/// An accepted plan leaves the aliases and the peers alone, except a deletion's.
+pub open spec fn p1_keeps(o: ConsensusOperations, acts: Seq<Action>) -> bool {
+    p1_deletes(o) || keeps_aliases_and_peers(acts)
+}
+
+/// A later attempt's state keeps what P1 reads besides the view: the aliases (names resolve the same) and the peers
+/// (the cancellation fix still holds).
+pub open spec fn p1_kept(s0: ClusterState, s: ClusterState, o: ConsensusOperations) -> bool {
+    p1_deletes(o) || (s.aliases.0@ == s0.aliases.0@ && s.peer_address_by_id@ == s0.peer_address_by_id@
+        && s.peer_metadata_by_id@ == s0.peer_metadata_by_id@)
+}
+
+/// Where one successful attempt from `s` leads, on the view (a rejected operation changes nothing).
+pub open spec fn p1_goal(s: ClusterState, ctx: NodeContext, o: ConsensusOperations) -> m::CState {
+    if p1_accepts(s, ctx, o) { qa::apply_all(view(s), p1_acts(s, o)) } else { view(s) }
+}
+
+/// Two states with the same view hold the same collection names.
+pub proof fn lemma_view_names(a: ClusterState, b: ClusterState)
+    requires view(a) == view(b),
+    ensures a.collections@.dom() == b.collections@.dom(), a.collections@.len() == b.collections@.len(),
+{
+    assert forall|k: String| a.collections@.contains_key(k) <==> b.collections@.contains_key(k) by {
+        lemma_collections_view(a.collections@, k);
+        lemma_collections_view(b.collections@, k);
+    }
+    assert(a.collections@.dom() =~= b.collections@.dom());
+}
+
+/// P1 for a committed operation, from a crash after the first `j` state-changing actions of the first attempt's plan:
+/// the operation is still in scope; a replay is accepted, reaches the goal, and has the trajectory shape; or it is
+/// rejected, and the crash had reached the goal.
+pub proof fn lemma_p1_retry(s0: ClusterState, x: ClusterState, ctx: NodeContext, o: ConsensusOperations, j: int)
+    requires
+        p1_scope(s0, ctx, o), p1_premises(s0, o), p1_accepts(s0, ctx, o),
+        0 <= j <= p1_acts(s0, o).len(),
+        view(x) == qa::apply_all(view(s0), p1_acts(s0, o).take(j)),
+        p1_kept(s0, x, o),
+    ensures
+        p1_scope(x, ctx, o),
+        p1_accepts(x, ctx, o) ==> qa::apply_all(view(x), p1_acts(x, o)) == p1_goal(s0, ctx, o)
+            && replay_shaped(view(s0), p1_acts(s0, o), j, p1_acts(x, o)),
+        !p1_accepts(x, ctx, o) ==> view(x) == p1_goal(s0, ctx, o),
+{
+    if !(o is CollectionMeta) { return; }
+    let mo = o->CollectionMeta_0;
+    match *mo {
+        CollectionMetaOperations::TransferShard(name, op) => {
+            assert(resolve(x, name@) == resolve(s0, name@));
+            lemma_transfer_replay(view(s0), resolve(s0, name@)@, op, j);
+        },
+        CollectionMetaOperations::SetShardReplicaState(op) => {
+            assert(resolve(x, op.collection_name@) == resolve(s0, op.collection_name@));
+            lemma_set_replay(view(s0), resolve(s0, op.collection_name@)@, op.shard_id, op.peer_id, rstate_view(op.state),
+                opt_rstate_view(op.from_state), j);
+        },
+        CollectionMetaOperations::UpdateCollection(op) => {
+            assert(resolve(x, op.collection_name@) == resolve(s0, op.collection_name@));
+            let ch = op.shard_replica_changes.unwrap()@[0];
+            lemma_remove_replay(view(s0), resolve(s0, op.collection_name@)@, change_shard(ch), change_peer(ch), j);
+        },
+        CollectionMetaOperations::CreateCollection(op) => {
+            let a = create_acts(op);
+            if j == 0 {
+                assert(a.take(0) =~= Seq::<qa::Act>::empty());
+                lemma_view_names(x, s0);
+                lemma_shaped_none(view(s0), a, 0);
+                assert(Seq::<qa::Act>::empty() + a.skip(0) =~= a);
+            } else {
+                assert(a.take(1) =~= a);
+                lemma_one(view(s0), a[0]);
+                lemma_collections_view(x.collections@, op.collection_name);
+                assert(view(x).collections.contains_key(op.collection_name@));
+            }
+        },
+        CollectionMetaOperations::DeleteCollection(op) => {
+            lemma_delete_replay(view(s0), op.0@, j);
+        },
+        _ => {},
+    }
+}
+
+/// [QD5a-2] Two states that agree on the compared part (`hview`) agree on P1's scope, acceptance and actions.
+pub proof fn lemma_p1_same_hview(c: ClusterState, s: ClusterState, ctx: NodeContext, o: ConsensusOperations)
+    requires hview(c) == hview(s),
+    ensures
+        p1_scope(c, ctx, o) == p1_scope(s, ctx, o),
+        p1_accepts(c, ctx, o) == p1_accepts(s, ctx, o),
+        p1_acts(c, o) == p1_acts(s, o),
+{
+    assert(forall|name: Seq<char>| resolve(c, name) == resolve(s, name));
+    assert(cancellation_fixed(c) == cancellation_fixed(s));
+    lemma_view_names(c, s);
+}
+
+/// [QD5a-2] Actions that touch neither the aliases nor the peers leave them as they were on the compared part.
+pub proof fn lemma_hsteps_keeps(h: HView, acts: Seq<Action>)
+    requires keeps_aliases_and_peers(acts),
+    ensures hsteps(h, acts).1 == h.1, hsteps(h, acts).2 == h.2, hsteps(h, acts).3 == h.3,
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        let d = acts.drop_last();
+        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is UpdateAliases || d[i] is AddPeer
+            || d[i] is RemovePeer || d[i] is SetPeerMetadata) by {
+            assert(d[i] == acts[i]);
+        }
+        lemma_hsteps_keeps(h, d);
+        assert(!(acts[acts.len() - 1] is UpdateAliases || acts[acts.len() - 1] is SetPeerMetadata));
+    }
+}
+
+/// [QD5a-2] A storage state the first `k` actions of a plan lead to, seen through P1: on the trajectory of the plan's
+/// state-changing actions, with the aliases and peers kept.
+pub proof fn lemma_crash_point(s0: ClusterState, s1: ClusterState, acts: Seq<Action>, k: int, o: ConsensusOperations)
+    requires in_slice(acts), 0 <= k <= acts.len(), hview(s1) == hsteps(hview(s0), acts.take(k)), p1_keeps(o, acts),
+    ensures
+        traj_point(view(s0), strip(acts_view(acts)), view(s1)),
+        p1_kept(s0, s1, o),
+        k == acts.len() ==> view(s1) == qa::apply_all(view(s0), strip(acts_view(acts))),
+{
+    let t = acts.take(k);
+    assert forall|i: int| 0 <= i < t.len() implies #[trigger] act_view(t[i]) is Some by {
+        assert(t[i] == acts[i]);
+    }
+    lemma_hsteps_view(hview(s0), t);
+    lemma_acts_view_take(acts, k);
+    let a = acts_view(acts);
+    lemma_strip_apply(view(s0), a.take(k));
+    lemma_strip_prefix(a, k);
+    let n = strip(a.take(k)).len() as int;
+    assert(qa::apply_all(view(s0), strip(a).take(n)) == view(s1));
+    if !p1_deletes(o) {
+        assert forall|i: int| 0 <= i < t.len() implies !(#[trigger] t[i] is UpdateAliases || t[i] is AddPeer
+            || t[i] is RemovePeer || t[i] is SetPeerMetadata) by {
+            assert(t[i] == acts[i]);
+        }
+        lemma_hsteps_keeps(hview(s0), t);
+    }
+    if k == acts.len() {
+        assert(t =~= acts);
+        lemma_strip_apply(view(s0), a);
     }
 }
 

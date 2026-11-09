@@ -12,8 +12,11 @@ use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::csm::{Action, ClusterState, NodeContext, Plan};
 use crate::protocol::Qdrant::model as qm;
 use crate::protocol::Qdrant::safety as qs;
+use crate::protocol::Qdrant::actions as qa;
+use crate::ports::qdrant::replay as rp;
 
 pub mod action_applier;
+pub mod retry; // [QD5a-2] the retry, verified
 pub mod state_machine;
 pub mod validation;
 
@@ -123,6 +126,32 @@ pub open spec fn applied_one<C: CollectionContainer>(
         &&& m1.host_inv()
         &&& r is Ok ==> view(s1) == qm::step(view(s0), op.unwrap()).unwrap()
         &&& r is Err ==> s1 == s0 || m1.state_machine.needs_reload && crashed(s0, op.unwrap(), s1)
+    }
+}
+
+/// [QD5a-2] One attempt at an operation P1 covers (`replay.rs`, `p1_scope`), from any state where the driver's
+/// invariant holds, a retry after a crash included:
+/// - the invariant holds again;
+/// - on success, the plan was accepted and storage took the plan's state-changing actions;
+/// - on failure, either the plan was rejected, storage is unchanged and the cache is not marked; or an action failed,
+///   the cache is marked for reloading, and storage stopped on the trajectory of the plan's state-changing actions.
+/// A success and a crash keep the aliases and the peers (`p1_kept`).
+pub open spec fn retried_one<C: CollectionContainer>(
+    m0: ConsensusManager<C>,
+    m1: ConsensusManager<C>,
+    o: ConsensusOperations,
+    r: StorageResult<bool>,
+) -> bool {
+    let s0 = m0.storage();
+    let s1 = m1.storage();
+    let ctx = m0.toc.spec_node_context();
+    let acts = rp::p1_acts(s0, o);
+    m0.host_inv() && rp::p1_scope(s0, ctx, o) ==> {
+        &&& m1.host_inv()
+        &&& r is Ok ==> rp::p1_accepts(s0, ctx, o) && view(s1) == qa::apply_all(view(s0), acts) && rp::p1_kept(s0, s1, o)
+        &&& r is Err ==> (s1 == s0 && !rp::p1_accepts(s0, ctx, o) && !m1.state_machine.needs_reload)
+            || (m1.state_machine.needs_reload && rp::p1_accepts(s0, ctx, o)
+                && rp::traj_point(view(s0), acts, view(s1)) && rp::p1_kept(s0, s1, o))
     }
 }
 
