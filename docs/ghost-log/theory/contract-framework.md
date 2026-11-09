@@ -987,9 +987,21 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
   queries. All kad modules 610 verified (605 before; five lemmas are new), 0 errors, no trigger notes; the audit
   surface's views gain `gqueries_of`.
 
+- Kademlia's `glearned` (inside the disjoint-paths iterator) is fixed by the replay where it matters (the union
+  view's domain), but the iterator has no access to the node's log: its own step lemmas use the set's evolution.
+  Removing it means passing the log-derived set into the iterator's abstraction. Not done.
+- OpenRaft's eleven are not only caches (branch `ghost-mirrors-or-wip`, not merged). Removed mechanically
+  (`GhostState::st()` the replay, 82 writes, 95 contract items, 352 reads), 1,134 of 1,142 items verify. Five of the
+  eight failures show a second use: the proofs build hypothetical states by setting the mirrors and keeping the
+  ticket log (restart's durable view `dv` and `gs_of_view`, the follower's cut state `acc_b1`, the snapshot
+  install's `q`) and apply the coupling's predicates to them (`mem_ok`, `log_ids_agree`, `gate_log`, ...), which read
+  the spec state through the mirrors. In every reachable state the mirrors are the replay's, so the classification
+  stands, but removing them takes a change of interface: the 59 predicates that read them take the spec state as an
+  argument. The other three failures are rlimit (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
+
 **Follow-ups, not started.**
-- Remove the remaining MIRROR fields: OpenRaft's eleven as raft-rs's A14 H did, Kademlia's `glearned`, and quinn's
-  `g`.
+- Remove the remaining MIRROR fields: OpenRaft's eleven (the predicates take the spec state, then the WIP branch),
+  Kademlia's `glearned` (the iterator's abstraction takes the learned set), and quinn's `g` once quinn merges.
 - Give the deferral snapshots one representation (the §6.4 tokens), so that the AUX row becomes a library kind
   rather than per-case fields.
 - When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field
