@@ -1159,7 +1159,8 @@ verus! {
     /// committed index to reach the earlier one, which is committed, ConfCommitted).
     ///
     /// As a follower (`!resume`) the node forgets the rest: votes received,
-    /// replication progress, the accepted prefix, the sent prefix, the read queue;
+    /// replication progress, the accepted prefix (a follower may keep the part
+    /// within its durable log, [B45, M1b]), the sent prefix, the read queue;
     /// its applied configuration is recomputed from the saved committed prefix,
     /// as after an installed snapshot. A leader resumes its term (`resume`:
     /// openraft's leader restore, K7) only when nothing it relied on is lost:
@@ -1205,11 +1206,22 @@ verus! {
             // [S9 §4f] openraft rebuilds its known-committed membership from the last two configuration entries
             // of the durable log (`get_membership`), at either role
             conf_committed: if c.conf_eager { restart_conf_committed(dlog, new_commit) } else { s.conf_committed },
-            accepted: if resume { s.durable_len } else { 0int },
+            accepted: s_.accepted,   // [B45, M1b] below
             durable_len: s.durable_len,
             sent_len: if resume { s.sent_len } else { 0int },
         })
+        &&& restart_accepted_ok(s, s_, resume)   // [B45, M1b]
         &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// [B45, M1b] The accepted prefix after a restart. A resuming leader accepts its durable log. A follower accepts
+    /// nothing yet, or keeps the accepted prefix it holds within the durable log (raft-rs: a follower restarts with its
+    /// stored log, and the match its leader recorded for it stands, so the leader's heartbeats may commit up to it).
+    // Refinement-target only (not transpiled).
+    pub open spec fn restart_accepted_ok(s: LState, s_: LState, resume: bool) -> bool {
+        if resume { s_.accepted == s.durable_len } else {
+            s_.accepted == 0 || (s.role is Follower && 0 < s_.accepted <= s.accepted && s_.accepted <= s.durable_len)
+        }
     }
 
     /// Spec helper: the term of the entry at the commit position (0 when

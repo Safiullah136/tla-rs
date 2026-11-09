@@ -554,6 +554,23 @@ needs RaftOR's restart to admit that configuration.
 unchanged. RaftOR and openraft's restart module re-verified: 866 verified, 0 errors with `--verify-module` over
 the 48 RaftOR modules and `ports::openraft::coupling::restart`.
 
+#### S8-4 — a restarted follower keeps its accepted prefix (2026-11-09, raft-rs B45 M1b)
+
+**Change.** After a non-resuming restart, `accepted` is 0 as before, or, for a node that was a follower, any value
+in `(0, min(accepted, durable_len)]` (`restart_accepted_ok`). A resuming leader still accepts its durable log.
+openraft's port keeps passing 0.
+
+**Why.** raft-rs's leader keeps the match it recorded for a follower across that follower's crash, and its
+heartbeats carry commits up to that match. The raft-rs follower adopts them. RaftOR's follower commits at most up
+to its accepted prefix (S6), so with `accepted = 0` after the restart the lift of that heartbeat fails. The
+follower's acknowledged positions were durable when it acknowledged them (its replies wait for its fsync), and the
+part of the accepted prefix within the durable log still agrees with its term's leader log, so keeping it is sound.
+
+**Proof.** `AcceptedAgrees` at a restart: the kept prefix is a prefix of the old one, inside the cut log, and a
+follower's step leaves the term logs (`lemma_accepted_restart`). The new condition is a named predicate, hidden in
+`lemma_lotl_same_leader`, which does not read it and was at the edge of its limit. Re-verified: 871 verified,
+0 errors (the 48 RaftOR modules, `ports::openraft::coupling::restart`, and `subsumption::plus`).
+
 #### 1. What is safe, and what is not
 
 Two configurations that can both decide (elect or commit) in overlapping terms need intersecting quorums. raft-rs

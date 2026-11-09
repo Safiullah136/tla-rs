@@ -209,11 +209,14 @@ verus! {
     }
 
     /// [S8-2] A restart: a resumed leader accepts its whole durable log (it is
-    /// exempt from the agreement clause); a follower accepts nothing yet.
+    /// exempt from the agreement clause); a follower accepts nothing yet, or
+    /// keeps the part of its accepted prefix within the durable log ([B45, M1b]),
+    /// still a prefix of its term's leader log.
     proof fn lemma_accepted_restart(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
             st.kind is Restart,
+            AcceptedAgrees(ds),
         ensures accepted_goal(ds_, st.server_id),
     {
         let s = st_s(ds, st);
@@ -223,8 +226,17 @@ verus! {
         assert(s_.log == s.log.take(s.durable_len) && s_.log.len() == s.durable_len);
         if st.kind->Restart_resume {
             assert(s_.role is Leader && s_.accepted == s.durable_len);
-        } else {
-            assert(s_.accepted == 0);
+        } else if s_.accepted > 0 {
+            let t = s.current_term;
+            assert(s.role is Follower && s_.accepted <= s.accepted && s_.accepted <= s.durable_len);
+            assert(ds.server_states[st.server_id] == s);
+            assert(ds.term_log.dom().contains(t) && prefix_eq(s.log, ds.term_log[t], s.accepted));
+            assert(s_.current_term == t && !(s_.role is Leader));
+            assert(ds_.term_log == ds.term_log);   // a follower's step leaves the term logs
+            assert forall |k: int| #![trigger s_.log[k]] 0 <= k < s_.accepted implies s_.log[k] == ds_.term_log[t][k] by {
+                assert(s_.log[k] == s.log[k]);
+                assert(s.log[k] == ds.term_log[t][k]);
+            }
         }
     }
 
