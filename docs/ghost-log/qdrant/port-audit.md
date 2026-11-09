@@ -255,3 +255,16 @@ action; `plan_delete_collection` states its one state-changing action. The test 
 | Id | Transformation | Where | Why |
 |---|---|---|---|
 | QS6 | `NodeContext::collection_config` (trusted) returns `spec_collection_config(context, op, shards)`, an uninterpreted function | `csm/mod.rs` | a replay plans the creation again; its acceptance must not change between two calls |
+
+**QD4-2d (2026-11-09): P1 for the replica-state change and the removal.** No ported line changed.
+`is_last_source_of_truth` states its result (`replay.rs`, `last_source_code`). `plan_set_shard_replica_state`,
+`plan_replica_changes` and `plan_update_collection` state, at any state of the slice, exactly when they accept
+(`set_accepts`, `remove_accepts`) and their state-changing actions (`set_acts`, `remove_acts`). The abort loops abort
+at most one transfer: names are unique in a state that satisfies P2 (`couple.rs`, `lemma_code_keys_unique`,
+`lemma_list_short`). The test functions `replay_set_state` and `replay_update` join the others.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `active_replica_peers` states its result (each active replica's peer, once); `transfers_of_replica` states that no key repeats when no two registered transfers share a name | `support_specs.rs` | the last-source check, and the abort loop's length |
+| QT19 (more) | `apply_collection_config_diffs` (trusted) states that an update naming no configuration field yields no diff and leaves the configuration as it was | `csm/action.rs` | P1 for a removal without a configuration change |
+| QS5 (revised) | `spec_all_peers_at_version` takes the two peer maps it reads, not the whole state | `csm/state/mod.rs` | a crash leaves the peers as they were, so the cancellation fix still holds on replay |

@@ -229,11 +229,21 @@ impl CollectionConfigDiff {
 /// Only `Vectors` and `SparseVectors` can be rejected, both for naming a vector the collection
 /// does not have. `config` holds a partial result when that happens, so the caller has to work
 /// on a copy.
+/// [QD4-2] An update that names no configuration field.
+pub open spec fn update_is_empty(u: UpdateCollection) -> bool {
+    &&& u.vectors is None && u.optimizers_config is None && u.params is None && u.hnsw_config is None
+    &&& u.quantization_config is None && u.sparse_vectors is None && u.strict_mode_config is None && u.metadata is None
+}
+
 #[verifier::external_body] // [QD2-c] not yet verified
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
 pub fn apply_collection_config_diffs(
     config: &mut CollectionConfigInternal,
     update: &UpdateCollection,
-) -> Result<Vec<CollectionConfigDiff>, StorageError> {
+) -> (r: Result<Vec<CollectionConfigDiff>, StorageError>)
+    ensures // [QD4-2] with nothing to change: no diff, and the configuration as it was
+        update_is_empty(*update) ==> r is Ok && r.unwrap()@.len() == 0 && *final(config) == *old(config),
+{
     let UpdateCollection {
         vectors,
         optimizers_config,

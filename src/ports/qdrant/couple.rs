@@ -254,7 +254,8 @@ pub open spec fn update_op_view(s: ClusterState, op: UpdateCollectionOperation) 
 /// Premise (scope, category 3a): every peer runs the transfer-cancellation fix (Qdrant 1.16). Before it, removing a
 /// replica also aborts the peer's transfers of other shards (spec.md §2, mixed-version clusters).
 pub open spec fn cancellation_fixed(s: ClusterState) -> bool {
-    crate::ports::qdrant::csm::state::spec_all_peers_at_version(s, crate::ports::qdrant::support_specs::spec_version(1, 16, 0))
+    crate::ports::qdrant::csm::state::spec_all_peers_at_version(s.peer_address_by_id@, s.peer_metadata_by_id@,
+        crate::ports::qdrant::support_specs::spec_version(1, 16, 0))
 }
 
 /// What the validation of one removal knows (`plan_replica_changes`): the replica exists, and the list names exactly
@@ -769,6 +770,7 @@ pub proof fn lemma_first_abort(st: State, shard: ShardId, peer: PeerId, key: Sha
         qm::involved(coll_view(st), shard, peer),
         qm::abort(coll_view(st), key_view(key), skip) == qm::abort_involving(coll_view(st), shard, peer, skip),
         !qm::involved(qm::abort(coll_view(st), key_view(key), skip), shard, peer),
+        qm::transfer_of(coll_view(st), key_view(key)) == qm::involving(coll_view(st), shard, peer), // [QD4-2]
 {
     let coll = coll_view(st);
     let t = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == key && transfer_view(t).involves(shard, peer);
@@ -777,6 +779,7 @@ pub proof fn lemma_first_abort(st: State, shard: ShardId, peer: PeerId, key: Sha
     assert(coll.transfers.contains(tv) && tv.involves(shard, peer));
     let x = qm::involving(coll, shard, peer);
     lemma_involving_unique(coll, x, tv, shard, peer);
+    lemma_abort_with(coll, tv, skip);
     let after = qm::abort(coll, key_view(key), skip);
     if qm::involved(after, shard, peer) {
         let y = choose|y: m::Transfer| #[trigger] after.transfers.contains(y) && y.involves(shard, peer);
@@ -870,6 +873,47 @@ pub proof fn theorem_plan_keeps_p2(s: ClusterState, op: qm::Op, acts: Seq<Action
     ensures qs::inv(qa::apply_all(view(s), acts_view(acts))),
 {
     crate::protocol::Qdrant::p2::theorem_p2_step(view(s), op);
+}
+
+/// [QD4-2] No two registered transfers of a collection in the slice share a name.
+pub proof fn lemma_code_keys_unique(st: State)
+    requires coll_gate(st), qs::coll_transfers_ok(coll_view(st)),
+    ensures
+        forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger st.transfers@.contains(t1), st.transfers@.contains(t2)]
+            st.transfers@.contains(t1) && st.transfers@.contains(t2) && spec_key(t1) == spec_key(t2) ==> t1 == t2,
+{
+    assert forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger st.transfers@.contains(t1), st.transfers@.contains(t2)]
+        st.transfers@.contains(t1) && st.transfers@.contains(t2) && spec_key(t1) == spec_key(t2) implies t1 == t2 by {
+        lemma_transfer_in_view(st, t1);
+        lemma_transfer_in_view(st, t2);
+        lemma_key_unique(coll_view(st), transfer_view(t1), transfer_view(t2));
+        lemma_transfer_view_injective(t1, t2);
+    }
+}
+
+/// [QD4-2] The keys of the transfers a replica takes part in, without repeats, are at most one.
+pub proof fn lemma_list_short(st: State, shard: ShardId, peer: PeerId, keys: Seq<ShardTransferKey>, fixed: bool)
+    requires
+        coll_gate(st), qs::coll_transfers_ok(coll_view(st)), keys.no_duplicates(),
+        forall|i: int| #![trigger keys[i]] 0 <= i < keys.len()
+            ==> crate::ports::qdrant::support_specs::replica_key(st.transfers@, keys[i], peer, shard, fixed),
+    ensures keys.len() <= 1,
+{
+    if keys.len() >= 2 {
+        assert(crate::ports::qdrant::support_specs::replica_key(st.transfers@, keys[0], peer, shard, fixed));
+        assert(crate::ports::qdrant::support_specs::replica_key(st.transfers@, keys[1], peer, shard, fixed));
+        let t0 = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == keys[0]
+            && replica_filter(t, peer, shard, fixed);
+        let t1 = choose|t: ShardTransfer| #[trigger] st.transfers@.contains(t) && spec_key(t) == keys[1]
+            && replica_filter(t, peer, shard, fixed);
+        lemma_filters(t0, peer, shard, fixed);
+        lemma_filters(t1, peer, shard, fixed);
+        lemma_transfer_in_view(st, t0);
+        lemma_transfer_in_view(st, t1);
+        lemma_involving_unique(coll_view(st), transfer_view(t0), transfer_view(t1), shard, peer);
+        lemma_transfer_view_injective(t0, t1);
+        assert(keys[0] == keys[1]);
+    }
 }
 
 } // verus!

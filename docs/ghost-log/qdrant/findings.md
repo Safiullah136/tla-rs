@@ -32,6 +32,10 @@ state below.
 whose destination is Active, which the generator rarely builds, so random search does not find it. The authors'
 deterministic test covers it.
 
+**In the proof (QD4-2d).** P1 for one replica removal is proved at the code under premise `e1_free` (`replay.rs`,
+`replay_update`). Without it, the proof fails at one place: after a crash past the abort's discard, the replay must be
+accepted (`evidence/qd4-diagnostics.txt`).
+
 ## E1b: a replayed deactivation of a transfer's source is rejected (E1 through `SetShardReplicaState`)
 
 `plan_set_shard_replica_state` has E1's shape. It checks "is this the last active replica" on the state before the
@@ -50,6 +54,10 @@ W5 goal: replicas={43: Dead, 42: Dead, 44: Initializing}
 W5 replay after 2 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
 W5 replay after 4 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
 ```
+
+**In the proof (QD4-2d).** P1 for `SetShardReplicaState` is proved at the code under premises `e1b_free` and
+`e1c_free` (`replay.rs`, `replay_set_state`). Without `e1b_free`, the proof fails at one place: after a crash past the
+abort's discard, the replay must be accepted (`evidence/qd4-diagnostics.txt`).
 
 After the crash at 4, the transfer is aborted and 43 is `Dead`, but 42 stays `Active`. Qdrant proposes `Dead` for
 a replica that failed to apply updates, so a replica that missed updates keeps serving.
@@ -75,6 +83,9 @@ W6 sync=true: replay after 2 of 5 actions: ok=false, reached_goal=false, transfe
 W6 sync=false: replay after 3 of 6 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
 W6 sync=false: replay after 5 of 6 actions: ok=false, reached_goal=false, transfers before replay=0, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
 ```
+
+**In the proof (QD4-2d).** Premise `e1c_free` of `replay_set_state`. Without it, the proof fails at the same place as
+without `e1b_free`, through the `from_state` check (`evidence/qd4-diagnostics.txt`).
 
 Unlike K1, L8, E1 and E1b, this needs no unusual state: a running transfer whose destination fails is enough.
 The authors' generator has not produced it, or the failure would show in `replay_after_crash_converges`.

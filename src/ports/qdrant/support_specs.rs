@@ -87,7 +87,12 @@ pub fn transfer_set_find(transfers: &HashSet<ShardTransfer>, key: ShardTransferK
 /// `replicas.iter().filter_map(|(&peer_id, &state)| state.is_active().then_some(peer_id)).collect()` (plan.rs,
 /// `is_last_source_of_truth`).
 #[verifier::external_body]
-pub fn active_replica_peers(replicas: &HashMap<PeerId, ReplicaState>) -> Vec<PeerId> {
+pub fn active_replica_peers(replicas: &HashMap<PeerId, ReplicaState>) -> (r: Vec<PeerId>)
+    ensures // [QD4-2] std `iter`, `filter_map`, `collect`: each active replica's peer, once
+        r@.no_duplicates(),
+        forall|p: PeerId| #[trigger] r@.contains(p) <==> replicas@.contains_key(p)
+            && (replicas@[p] is Active || replicas@[p] is ReshardingScaleDown),
+{
     replicas
         .iter()
         .filter_map(|(&peer_id, &state)| state.is_active().then_some(peer_id))
@@ -348,6 +353,10 @@ pub fn transfers_of_replica(
         forall|i: int| #![trigger r@[i]] 0 <= i < r.len() ==> replica_key(transfers@, r@[i], peer_id, shard_id, fixed_cancellation),
         forall|t: ShardTransfer| #[trigger] transfers@.contains(t) && replica_filter(t, peer_id, shard_id, fixed_cancellation)
             ==> r@.contains(spec_key(t)),
+        // [QD4-2] each matching transfer once: when no two registered transfers share a name, no key repeats
+        (forall|t1: ShardTransfer, t2: ShardTransfer| #![trigger transfers@.contains(t1), transfers@.contains(t2)]
+            transfers@.contains(t1) && transfers@.contains(t2) && spec_key(t1) == spec_key(t2) ==> t1 == t2)
+            ==> r@.no_duplicates(),
 {
     transfers
         .iter()

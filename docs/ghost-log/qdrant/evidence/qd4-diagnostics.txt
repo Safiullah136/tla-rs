@@ -18,3 +18,45 @@ verification results:: 160 verified, 1 errors (partial verification with `--veri
 == reading
 replay.rs:187 is the case of a crash after RegisterTransfer (j = 1): the replay must be accepted, and is not when the
 destination already is in a transfer state. Nothing else fails.
+
+# QD4-2d diagnostics (2026-11-09): P1 for SetShardReplicaState (replay.rs, replay_set_state), without premise E1b or E1c
+# verus-1018, default rlimit, the 16 Qdrant modules; each diagnostic drops one premise from lemma_set_replay and replay_set_state.
+
+== e1b premise dropped
+error: postcondition not satisfied
+   --> src/ports/qdrant/replay.rs:794:13
+error: aborting due to 1 previous error; 346 warnings emitted
+
+DONE
+verification results:: 181 verified, 1 errors (partial verification with `--verify-*`)
+
+== e1c premise dropped
+error: postcondition not satisfied
+   --> src/ports/qdrant/replay.rs:794:13
+error: aborting due to 1 previous error; 346 warnings emitted
+
+DONE
+verification results:: 181 verified, 1 errors (partial verification with `--verify-*`)
+
+== reading
+replay.rs:794 is lemma_set_replay's postcondition: after a crash past the abort's discard of the destination, the replay
+must be accepted. Without E1b the last-source check rejects it; without E1c the from_state (or existence) check does.
+Nothing else fails.
+
+# QD4-2d diagnostic (2026-11-09): P1 for one replica removal (replay.rs, replay_update), without premise E1
+
+== as committed
+verification results:: 184 verified, 0 errors (partial verification with `--verify-*`)
+trigger notes (default mode): 0
+
+== e1 premise dropped
+error: postcondition not satisfied
+    --> src/ports/qdrant/replay.rs:964:13
+error: aborting due to 1 previous error; 346 warnings emitted
+
+DONE
+verification results:: 183 verified, 1 errors (partial verification with `--verify-*`)
+
+== reading
+replay.rs:964 is lemma_remove_replay's postcondition: after a crash past the abort's discard, the replay of the removal
+must be accepted, and the guard (only replica, or last source of truth) rejects it. Nothing else fails.

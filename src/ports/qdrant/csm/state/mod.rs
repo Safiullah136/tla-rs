@@ -45,7 +45,11 @@ impl Clone for ClusterState {
 }
 
 /// [QD3-3] `all_peers_at_version`, left opaque (semver order over the peers' reported versions).
-pub uninterp spec fn spec_all_peers_at_version(s: ClusterState, version: Version) -> bool;
+pub uninterp spec fn spec_all_peers_at_version(
+    peers: Map<PeerId, Uri>,
+    metadata: Map<PeerId, PeerMetadata>,
+    version: Version,
+) -> bool;
 
 impl ClusterState {
     pub fn collection(&self, collection: &str) -> (r: Option<&State>)
@@ -89,7 +93,7 @@ impl ClusterState {
     /// Implementation intentionally matches `ChannelService::all_peers_at_version`.
     #[verifier::external_body] // [QD2-c] not yet verified; [QD3-3] a function of the state
     pub fn all_peers_at_version(&self, version: &Version) -> (r: bool)
-        ensures r == spec_all_peers_at_version(*self, *version),
+        ensures r == spec_all_peers_at_version(self.peer_address_by_id@, self.peer_metadata_by_id@, *version), // [QD4-2] it reads the peers only
     {
         // TODO:
         // Check that peer address map and peer metadata map contain the same peers
