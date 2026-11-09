@@ -13,7 +13,7 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | L8 | P2 (one transfer per name), P3 (agreement) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W3); a premise of the refinement |
 | L9 | P1 (a partially applied operation is never rejected) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W4) |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
-| L6 | P4 (responses) | the pin | — | lead, read only |
+| L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
 
 **Upstream drafts (2026-11-09, not posted).** `reports/upstream-drafts/qdrant/`: 01 E1c (with the verified patch), 02
 K1 with L8 and E1b (one cause, three consequences; no patch), 03 L9. Their tests fail on `dev` 2cf6695c5, where the
@@ -247,6 +247,12 @@ only selects actions that do not change `ClusterState` (the drivers, proxies and
 On a service error, `apply_entries_impl` then stops consensus (`:438-442`). The entry stays unapplied, and is applied
 again after a restart. A client can be told that an operation failed when it is applied later. This is to check
 against P4.
+
+**Checked (QD5b, 2026-11-09): by design, not a finding.** Qdrant's own test
+`state_machine_service_error_notifies_and_reloads_for_replay` (`consensus_manager.rs`) asserts exactly this: the
+waiting client receives the service error, the entry stays unapplied, and the replay applies it. A service error is
+Qdrant's "outcome unknown". P4 is stated accordingly (`host.md` §2, `responded_one`): a success and an error that is
+not a service error carry their meaning; a service error carries none.
 
 ## L7: a transfer without a method stops every peer's consensus (read, low priority)
 

@@ -536,7 +536,7 @@ impl AliasMapping {
 
 pub type StorageResult<T> = Result<T, StorageError>;
 
-#[derive(Debug, Clone)] // [QT1] thiserror's derive dropped
+#[derive(Debug)] // [QT1] thiserror's derive dropped; [port, QT18] `Clone` below
 pub enum StorageError {
     BadInput { description: String },
     AlreadyExists { description: String },
@@ -561,6 +561,33 @@ pub enum StorageError {
     ShardUnavailable { description: String },
     EmptyPartialSnapshot { shard_id: ShardId },
     InsufficientStorage { description: String },
+}
+
+// [port, QT18] the derived `Clone`, written out: the same variant-wise clone, trusted to return an equal value
+impl Clone for StorageError {
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        match self {
+            StorageError::BadInput { description } => StorageError::BadInput { description: description.clone() },
+            StorageError::AlreadyExists { description } => StorageError::AlreadyExists { description: description.clone() },
+            StorageError::NotFound { description } => StorageError::NotFound { description: description.clone() },
+            StorageError::ServiceError { description, backtrace } => StorageError::ServiceError { description: description.clone(), backtrace: backtrace.clone() },
+            StorageError::BadRequest { description } => StorageError::BadRequest { description: description.clone() },
+            StorageError::StandaloneMode { description } => StorageError::StandaloneMode { description: description.clone() },
+            StorageError::Locked { description } => StorageError::Locked { description: description.clone() },
+            StorageError::Timeout { description } => StorageError::Timeout { description: description.clone() },
+            StorageError::ChecksumMismatch { expected, actual } => StorageError::ChecksumMismatch { expected: expected.clone(), actual: actual.clone() },
+            StorageError::Forbidden { description } => StorageError::Forbidden { description: description.clone() },
+            StorageError::PreconditionFailed { description } => StorageError::PreconditionFailed { description: description.clone() },
+            StorageError::InferenceError { description } => StorageError::InferenceError { description: description.clone() },
+            StorageError::RateLimitExceeded { description, retry_after } => StorageError::RateLimitExceeded { description: description.clone(), retry_after: retry_after.clone() },
+            StorageError::ShardUnavailable { description } => StorageError::ShardUnavailable { description: description.clone() },
+            StorageError::EmptyPartialSnapshot { shard_id } => StorageError::EmptyPartialSnapshot { shard_id: shard_id.clone() },
+            StorageError::InsufficientStorage { description } => StorageError::InsufficientStorage { description: description.clone() },
+        }
+    }
 }
 
 // The constructors of lib/storage/src/content_manager/errors.rs: trusted, with the variant as their contract (the

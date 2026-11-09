@@ -16,6 +16,7 @@ use crate::protocol::Qdrant::actions as qa;
 use crate::ports::qdrant::replay as rp;
 
 pub mod action_applier;
+pub mod entry; // [QD5b] `apply_normal_entry`
 pub mod retry; // [QD5a-2] the retry, verified
 pub mod state_machine;
 pub mod validation;
@@ -50,6 +51,9 @@ pub struct ConsensusManager<C: CollectionContainer> {
     pub persistent: Persistent, // [port, QT-H1] `RwLock<Persistent>`
     pub toc: C, // [port, QT-H1] `Arc<C>`; [port, QT-H5] public
     pub state_machine: CachedStateMachine, // [port, QT-H1] `Mutex<CachedStateMachine>`; [port, QT-H5] public
+    /// [QD5b, port-owned] IOMatch's output record: the results the driver handed the notifier, with their operations
+    /// (`notify_operation`). It is the side P4 compares with what storage did, so it is not computed from storage.
+    pub responses: Ghost<Seq<(ConsensusOperations, StorageResult<bool>)>>,
     // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
     // sender, the thread status, the diagnostics) are left out
 }
@@ -166,6 +170,35 @@ pub open spec fn stuttered_one<C: CollectionContainer>(
     r: StorageResult<bool>,
 ) -> bool {
     m0.host_inv() && local_op(o) ==> m1.host_inv() && view(m1.storage()) == view(m0.storage())
+}
+
+/// [QD5b] The operation a committed entry carries (`serde_cbor::from_slice` of its data; `None`: it does not decode).
+pub uninterp spec fn spec_entry_op(data: Seq<u8>) -> Option<ConsensusOperations>;
+
+/// [QD5b] P4, the responses (IOMatch, output), for one committed normal entry. An entry that does not decode, or that
+/// carries a peer change, stops consensus with a service error, and no client is answered. Any other entry's operation
+/// is applied and its result is handed to the operation's waiting clients (`responses`), and:
+/// - a success means storage took the operation (`applied_one`, `retried_one`, `stuttered_one`), with the plan's
+///   result;
+/// - an error that is not a service error means the plan rejected the operation, and storage is unchanged;
+/// - a service error makes no claim: the entry is applied again after a restart (L6, as Qdrant's own test
+///   `state_machine_service_error_notifies_and_reloads_for_replay` expects).
+pub open spec fn responded_one<C: CollectionContainer>(
+    m0: ConsensusManager<C>,
+    m1: ConsensusManager<C>,
+    data: Seq<u8>,
+    r: StorageResult<bool>,
+) -> bool {
+    match spec_entry_op(data) {
+        None => r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.storage() == m0.storage(),
+        Some(o) => if o is AddPeer || o is RemovePeer {
+            r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.storage() == m0.storage()
+        } else {
+            &&& m1.responses@ == m0.responses@.push((o, r))
+            &&& r is Err && !(r->Err_0 is ServiceError) ==> m1.storage() == m0.storage()
+            &&& applied_one(m0, m1, o, r) && retried_one(m0, m1, o, r) && stuttered_one(m0, m1, o, r)
+        },
+    }
 }
 
 } // verus!

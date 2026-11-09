@@ -339,3 +339,19 @@ no replica change, and `ConsensusStateMachine::plan` states it for every `local_
 | QT6 (more) | `value.is_null()` as `json_is_null(value)` | `plan_update_cluster_metadata` | the opaque `JsonValue`'s method is outside `verus!` |
 | QT14 (more) | `key.into()` (a `&str` into a `String`) as `key.to_owned()` | `plan_update_cluster_metadata` | no spec for `Into<String> for &str` |
 | QT19 (more) | `plan_change_aliases` (trusted) states that its plan is local, none or one `UpdateAliases` | `plan.rs` | its iterator chains collect into a `BTreeMap` and a `BTreeSet`, which verified code cannot build |
+
+**QD5b (2026-11-09): the responses.** `host/entry.rs` holds `apply_normal_entry` from `consensus_manager.rs`. Every
+line is kept except `entry.try_into()?` (QT-H8). `notify_operation` (`state_machine.rs`) is trusted (QT-H9).
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H1 (more) | `apply_normal_entry` and `notify_operation` take `&mut self` | `host/` | as the rest of the driver |
+| QT-H7 | `ConsensusManager::responses`, a port-owned ghost field: the results handed to the notifier | `host/mod.rs` | IOMatch's output record (P4) |
+| QT-H8 | `entry.try_into()?` (`TryFrom<&RaftEntry>`, `serde_cbor::from_slice`, its error converted into a service error) as the trusted `operation_of_entry(entry)?`; `RaftEntry` is the raft-rs port's `Entry` | `host/entry.rs` | no spec for the blanket `TryInto` or for serde_cbor |
+| QT-H9 | `notify_operation` trusted: the notifier (`on_consensus_op_apply`, broadcast senders behind a lock) stays with the host; its contract records the result in `responses` | `host/state_machine.rs` | the channels and the lock are external |
+| QT18 (more) | `StorageError`'s derived `Clone` written out (16 variants, trusted) | `deps.rs` | the driver hands the notifier a clone of the result |
+| QS9 | std's `Result::clone`, variant by variant | `support_specs.rs` | the same |
+
+C1 gains one clause: the applier reports every failure as a service error (`action_applier.rs` wraps the others).
+`make_portcheck.sh` leaves out `host/entry.rs`, which names the raft-rs port's `Entry`; the host is not mounted in the
+fork.

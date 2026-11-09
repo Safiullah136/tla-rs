@@ -122,5 +122,28 @@ custom shard ids).
 
 Verified: Qdrant's 21 modules, 219 verified (210 before), 0 errors, 0 trigger notes; the port builds as a plain crate. Gate on 8eda2fc8: green, rolling 8,964 verified, 0 errors, 0 trigger notes.
 
+**QD5b (2026-11-09): P4, the responses (IOMatch, output).** `host/entry.rs` ports `apply_normal_entry`
+(`consensus_manager.rs`): decode the committed entry, refuse a peer change outside a configuration entry, apply the
+operation through the driver, and hand the result to the operation's waiting clients (`notify_operation`). The
+notifier, a map of broadcast senders behind a lock, stays with the host. The results it is handed form the I/O record
+`responses`, a port-owned ghost field: it is the side P4 compares with storage, so it is not computed from storage.
+The theorem is `responded_one`, the postcondition of `apply_normal_entry`:
+- an entry that does not decode, or that carries a peer change, answers no client and changes nothing in storage
+  (consensus stops on the service error);
+- otherwise the operation and its result are appended to `responses`, and:
+  - a success means storage took the operation (`applied_one`, `retried_one`, `stuttered_one`), the result being the
+    plan's;
+  - an error that is not a service error means the plan rejected the operation and storage is unchanged. This needs
+    one more clause of C1: the applier reports every failure as a service error (it wraps them, `action_applier.rs`);
+  - a service error claims nothing: the entry is applied again after a restart. This is lead L6, by design: Qdrant's
+    own test `state_machine_service_error_notifies_and_reloads_for_replay` expects it (`findings.md` L6).
+
+A negative control: `assert(false)` after the notification, on the success path and on the rejection path, both fail.
+Verified: Qdrant's 22 modules, 219 verified, 0 errors, 0 trigger notes (`apply_normal_entry` adds one; `StorageError`'s
+derived `Clone`, which Verus counted, is now written out and trusted).
+
+The run-level IOMatch, the i-th response against the i-th applied committed entry, needs the order in which entries
+are applied. That comes from the raft side (`apply_entries`, the WAL, the raft-rs theorem), with LogRefines.
+
 **Not in QD5a.** Configuration changes (`apply_conf_change_with_state_machine`, R1), the responses to clients
 (`notify_operation`, P4 and L6), and the snapshot (L1, `apply_snapshot`).

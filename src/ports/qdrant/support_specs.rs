@@ -270,6 +270,12 @@ pub struct ExWalConfigDiff(WalConfigDiff);
 pub struct ExSnapshotStatus(SnapshotStatus);
 
 
+/// [QD5b, QS9] std's `Result::clone`, variant by variant (the driver hands the notifier a clone of the result).
+pub assume_specification<T: Clone, E: Clone>[ <Result<T, E> as Clone>::clone ](r: &Result<T, E>) -> (o: Result<T, E>)
+    ensures
+        r is Ok ==> o is Ok && call_ensures(T::clone, (&r->Ok_0,), o->Ok_0),
+        r is Err ==> o is Err && call_ensures(E::clone, (&r->Err_0,), o->Err_0);
+
 pub assume_specification[ <Uri as Clone>::clone ](x: &Uri) -> (r: Uri) ensures r == *x;
 pub assume_specification[ <JsonValue as Clone>::clone ](x: &JsonValue) -> (r: JsonValue) ensures r == *x;
 pub assume_specification[ <JsonPath as Clone>::clone ](x: &JsonPath) -> (r: JsonPath) ensures r == *x;

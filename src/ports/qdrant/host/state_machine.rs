@@ -27,6 +27,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     ) -> (r: StorageResult<bool>)
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
+            final(self).responses == old(self).responses, // [QD5b]
+            // [QD5b] an error that is not a service error is the plan's rejection: nothing was executed
+            r is Err && !(r->Err_0 is ServiceError) ==> final(self).storage() == old(self).storage(),
             applied_one(*old(self), *final(self), *operation, r), // [QD5a-1]
             retried_one(*old(self), *final(self), *operation, r), // [QD5a-2]
             stuttered_one(*old(self), *final(self), *operation, r), // [QD5a-3]
@@ -63,6 +66,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre3 == (old(self).host_inv() && local_op(*operation)),
                 pre3 ==> all_local(plan.actions@),
                 self.state_machine == sm,
+                self.responses == old(self).responses,
                 !sm.needs_reload,
                 self.toc.spec_node_context() == ctx,
                 pre ==> refines(s0, op.unwrap(), plan.actions@),
@@ -133,6 +137,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     fn plan_operation(&mut self, operation: &ConsensusOperations) -> (r: StorageResult<Plan>) // [port, QT-H1] `&self`
         ensures
+            final(self).responses == old(self).responses, // [QD5b]
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             !final(self).state_machine.needs_reload,
@@ -164,6 +169,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     fn prepare_state_machine(&mut self) -> (r: &CachedStateMachine) // [port, QT-H1] `&self`, a `MutexGuard`
         ensures
+            final(self).responses == old(self).responses, // [QD5b]
             *r == final(self).state_machine,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
@@ -190,6 +196,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     fn finish_state_machine(&mut self, operations: &[ConsensusOperations], plans: &[Plan]) // [port, QT-H1] `&self`
         ensures
+            final(self).responses == old(self).responses, // [QD5b]
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             old(self).state_machine.needs_reload ==> final(self).state_machine == old(self).state_machine,
@@ -265,6 +272,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn invalidate_state_machine(&mut self) // [port, QT-H1] `&self`; [port, QT-H5] `pub(super)`
         ensures
+            final(self).responses == old(self).responses, // [QD5b]
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             final(self).state_machine.machine == old(self).state_machine.machine,
@@ -275,6 +283,25 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             log::debug!("Consensus state machine invalidated");
         }
         self.state_machine.needs_reload = true;
+    }
+
+    /// [QD5b] Hand the result to the operation's waiting clients. [port, QT-H9] trusted: the notifier (a map of
+    /// broadcast senders behind a lock, `on_consensus_op_apply`) stays with the host. The result it is handed is
+    /// recorded in `responses`.
+    #[verifier::external_body]
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn notify_operation( // [port, QT-H5] `pub(super)`
+        &mut self, // [port, QT-H1] `&self`
+        operation: &ConsensusOperations,
+        result: StorageResult<bool>,
+    )
+        ensures
+            final(self).responses@ == old(self).responses@.push((*operation, result)),
+            final(self).toc == old(self).toc,
+            final(self).persistent == old(self).persistent,
+            final(self).state_machine == old(self).state_machine,
+    {
+        unimplemented!("the notifier stays with the host")
     }
 
     #[verifier::external_body]
