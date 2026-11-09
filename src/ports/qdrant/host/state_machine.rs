@@ -29,12 +29,14 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             applied_one(*old(self), *final(self), *operation, r), // [QD5a-1]
             retried_one(*old(self), *final(self), *operation, r), // [QD5a-2]
+            stuttered_one(*old(self), *final(self), *operation, r), // [QD5a-3]
     {
         let ghost s0 = self.storage();
         let ghost ctx = self.toc.spec_node_context();
         let ghost op = op_view(s0, *operation);
         let ghost pre = self.host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap());
         let ghost pre2 = self.host_inv() && rp::p1_scope(s0, ctx, *operation);
+        let ghost pre3 = self.host_inv() && local_op(*operation);
 
         let plan = self.plan_operation(operation)?;
 
@@ -43,6 +45,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         proof {
             if pre {
                 lemma_same_hview(cache, s0, *operation, op.unwrap(), plan.actions@);
+            }
+            if pre3 {
+                lemma_all_local(view(s0), plan.actions@, 0);
             }
         }
         // [port, QT16] `for action in &plan.actions`: by index
@@ -55,6 +60,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 op == op_view(s0, *operation),
                 pre == (old(self).host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap())),
                 pre2 == (old(self).host_inv() && rp::p1_scope(s0, ctx, *operation)),
+                pre3 == (old(self).host_inv() && local_op(*operation)),
+                pre3 ==> all_local(plan.actions@),
                 self.state_machine == sm,
                 !sm.needs_reload,
                 self.toc.spec_node_context() == ctx,
@@ -62,7 +69,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre2 ==> rp::p1_accepts(s0, ctx, *operation) && in_slice(plan.actions@)
                     && rp::strip(acts_view(plan.actions@)) == rp::p1_acts(s0, *operation)
                     && rp::p1_keeps(*operation, plan.actions@),
-                pre || pre2 ==> in_slice(plan.actions@) && coupled(cache, s0) && sm.machine.spec_state() == cache
+                pre || pre2 || pre3 ==> in_slice(plan.actions@) && coupled(cache, s0) && sm.machine.spec_state() == cache
                     && sm.machine.spec_context() == ctx
                     && on_trajectory(s0, plan.actions@, i as int, self.storage()),
             decreases plan.actions.len() - i,
@@ -70,7 +77,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             let action = &plan.actions[i];
             let ghost before = self.storage();
             proof {
-                if pre || pre2 {
+                if pre || pre2 || pre3 {
                     assert(act_view(plan.actions@[i as int]) is Some);
                     lemma_hsteps_take(hview(s0), plan.actions@, i as int);
                 }
@@ -79,12 +86,16 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 // An action may have persisted only part of its work. Retry from applied state.
                 self.invalidate_state_machine();
                 proof {
-                    if pre || pre2 {
+                    if pre || pre2 || pre3 {
                         let s1 = self.storage();
                         let k = if hview(s1) == hview(before) { i as int } else { i as int + 1 };
                         assert(on_trajectory(s0, plan.actions@, k, s1));
                         if pre2 {
                             rp::lemma_crash_point(s0, s1, plan.actions@, k, *operation);
+                        }
+                        if pre3 { // [QD5a-3] local actions: the view stays
+                            lemma_all_local(view(s0), plan.actions@, k);
+                            lemma_hsteps_view(hview(s0), plan.actions@.take(k));
                         }
                     }
                 }
@@ -94,13 +105,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         }
 
         proof {
-            if pre || pre2 {
+            if pre || pre2 || pre3 {
                 assert(plans_in_slice(seq![plan])) by { assert(seq![plan][0] == plan); }
             }
         }
         self.finish_state_machine(std::slice::from_ref(operation), std::slice::from_ref(&plan));
         proof {
-            if pre || pre2 {
+            if pre || pre2 || pre3 {
                 let acts = plan.actions@;
                 assert(acts.take(acts.len() as int) =~= acts);
                 assert(seq![plan].drop_last() =~= Seq::<Plan>::empty());
@@ -110,6 +121,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 lemma_hsteps_view(hview(s0), acts);
                 if pre2 {
                     rp::lemma_crash_point(s0, self.storage(), acts, acts.len() as int, *operation);
+                }
+                if pre3 {
+                    lemma_all_local(view(s0), acts, acts.len() as int);
                 }
             }
         }
@@ -135,6 +149,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     && rp::strip(acts_view(r.unwrap().actions@)) == rp::p1_acts(old(self).storage(), *operation)
                     && rp::p1_keeps(*operation, r.unwrap().actions@)
             },
+            local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@), // [QD5a-3]
     {
         let plan = self.prepare_state_machine().machine.plan(operation);
         proof { // [QD5a-2]

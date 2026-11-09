@@ -185,6 +185,8 @@ impl ClusterState {
                     && strip(acts_view(r.unwrap()@)) == remove_acts(view(*self), c, change_shard(ch), change_peer(ch))
                     && keeps_aliases_and_peers(r.unwrap()@)
             },
+            // [QD5a-3] a configuration change alone plans only local actions
+            r is Ok && op.shard_replica_changes is None ==> all_local(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         proof { lemma_collections_view(self.collections@, resolve(*self, op.collection_name@)); } // [QD4-2]
@@ -246,6 +248,7 @@ impl ClusterState {
                 0 <= i <= split <= diffs.len(),
                 in_slice(planned@) && qa::apply_all(g0, acts_view(planned@)) == g0, // [QD3-3] configuration only
                 diffs@.len() == 0 ==> planned@.len() == 0, // [QD4-2]
+                all_local(planned@), // [QD5a-3]
             decreases split - i,
         {
             let ghost before = planned@;
@@ -253,7 +256,10 @@ impl ClusterState {
                 collection: collection.clone(),
                 diff: Box::new(diffs[i].clone()),
             });
-            proof { lemma_pushed(g0, before, planned@, planned@.last()); }
+            proof {
+                lemma_pushed(g0, before, planned@, planned@.last());
+                lemma_local_push(before, planned@, planned@.last()); // [QD5a-3]
+            }
             i += 1;
         }
 
@@ -279,6 +285,7 @@ impl ClusterState {
                 split <= i <= diffs.len(),
                 mid_in_slice ==> in_slice(planned@) && qa::apply_all(g0, acts_view(planned@)) == gm, // [QD3-3]
                 diffs@.len() == 0 ==> planned@ == mid, // [QD4-2]
+                op.shard_replica_changes is None ==> all_local(planned@), // [QD5a-3]
             decreases diffs.len() - i,
         {
             let ghost before = planned@;
@@ -286,7 +293,10 @@ impl ClusterState {
                 collection: collection.clone(),
                 diff: Box::new(diffs[i].clone()),
             });
-            proof { lemma_pushed(g0, before, planned@, planned@.last()); }
+            proof {
+                lemma_pushed(g0, before, planned@, planned@.last());
+                if op.shard_replica_changes is None { lemma_local_push(before, planned@, planned@.last()); } // [QD5a-3]
+            }
             i += 1;
         }
         proof {
@@ -592,8 +602,9 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_create_named_vector(&self, op: &CreateNamedVector) -> StorageResult<Actions> {
+    pub fn plan_create_named_vector(&self, op: &CreateNamedVector) -> (r: StorageResult<Actions>)
+        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+    {
         let CreateNamedVector {
             collection_name,
             vector_name,
@@ -623,8 +634,9 @@ impl ClusterState {
         }])
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_delete_named_vector(&self, op: &DeleteNamedVector) -> StorageResult<Actions> {
+    pub fn plan_delete_named_vector(&self, op: &DeleteNamedVector) -> (r: StorageResult<Actions>)
+        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+    {
         let DeleteNamedVector {
             collection_name,
             vector_name,
@@ -641,7 +653,9 @@ impl ClusterState {
     }
 
     #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_change_aliases(&self, op: &ChangeAliasesOperation) -> StorageResult<Actions> {
+    pub fn plan_change_aliases(&self, op: &ChangeAliasesOperation) -> (r: StorageResult<Actions>)
+        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3, QT19] none or one `UpdateAliases`
+    {
         let ChangeAliasesOperation { actions } = op;
 
         // Validate all `actions` before emitting anything, and emit a single `UpdateAliases`,
@@ -677,8 +691,9 @@ impl ClusterState {
         Ok(vec![Action::UpdateAliases { set, remove }])
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_create_payload_index(&self, op: &CreatePayloadIndex) -> StorageResult<Actions> {
+    pub fn plan_create_payload_index(&self, op: &CreatePayloadIndex) -> (r: StorageResult<Actions>)
+        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+    {
         let CreatePayloadIndex {
             collection_name,
             field_name,
@@ -694,8 +709,9 @@ impl ClusterState {
         }])
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_drop_payload_index(&self, op: &DropPayloadIndex) -> StorageResult<Actions> {
+    pub fn plan_drop_payload_index(&self, op: &DropPayloadIndex) -> (r: StorageResult<Actions>)
+        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+    {
         let DropPayloadIndex {
             collection_name,
             field_name,
@@ -2378,8 +2394,9 @@ impl ClusterState {
         Ok(actions)
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_update_peer_metadata(&self, peer_id: PeerId, metadata: &PeerMetadata) -> Actions {
+    pub fn plan_update_peer_metadata(&self, peer_id: PeerId, metadata: &PeerMetadata) -> (r: Actions)
+        ensures all_local(r@), // [QD5a-3]
+    {
         // Check if operation is already applied
         if self.peer_metadata_by_id.get(&peer_id) == Some(metadata) {
             return Actions::new();
@@ -2391,12 +2408,13 @@ impl ClusterState {
         }]
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_update_cluster_metadata(&self, key: &str, value: &JsonValue) -> Actions {
+    pub fn plan_update_cluster_metadata(&self, key: &str, value: &JsonValue) -> (r: Actions)
+        ensures all_local(r@), // [QD5a-3]
+    {
         let current = self.cluster_metadata.get(key);
 
         // Check if operation is already applied
-        let applied = match value.is_null() {
+        let applied = match json_is_null(value) { // [port, QT6] `value.is_null()`
             true => current.is_none(),
             false => current == Some(value),
         };
@@ -2406,13 +2424,14 @@ impl ClusterState {
         }
 
         vec![Action::SetClusterMetadataKey {
-            key: key.into(),
+            key: key.to_owned(), // [port, QT14] `key.into()`
             value: value.clone(),
         }]
     }
 
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn plan_set_quota_config(&self, config: &QuotaConfig) -> Actions { // [port, QT14] `&config: &QuotaConfig` (a pattern parameter)
+    pub fn plan_set_quota_config(&self, config: &QuotaConfig) -> (r: Actions)
+        ensures all_local(r@), // [QD5a-3]
+    { // [port, QT14] `&config: &QuotaConfig` (a pattern parameter)
         let config = *config; // [port, QT14]
         // `QuotaManager::set_config` additionally clears exceeded-quota flags,
         // so we always emit the action, even if the config is the same

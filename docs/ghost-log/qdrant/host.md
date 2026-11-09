@@ -98,5 +98,29 @@ rejected, leave storage where one successful attempt from the first state leaves
 A negative control: `assert(false)` on the success-after-a-crash path and on the crash-after-a-crash path both fail,
 so both paths are reachable under the preconditions.
 
+Gate on 00606c1f (QD5a-1 and QD5a-2): green, rolling 8,955 verified, 0 errors, 0 trigger notes.
+
+**QD5a-3 (2026-11-09): the operations the model does not see.** A run of committed operations also contains
+operations outside the first slice whose plans are all local (`couple.rs`, `local_op`): the peers' metadata (each peer
+reports its version), the cluster's metadata, the quota, aliases, payload indexes, named vectors, a collection's
+configuration (an update with no replica change), and `Nop`. A third postcondition of `apply_with_state_machine`,
+`stuttered_one`, covers them. From any state where the driver's invariant holds, whatever the outcome, the invariant
+holds again and storage's view is unchanged. The cache stays coupled with storage through them, aliases and peer
+metadata included (`hstep` tracks `UpdateAliases` and `SetPeerMetadata`).
+
+The plans of these operations were trusted (`external_body`, "not yet verified"). Seven are now verified with no
+ported line changed except `value.is_null()` (QT6) and `key.into()` (QT14): `plan_set_quota_config`,
+`plan_update_peer_metadata`, `plan_update_cluster_metadata`, `plan_create_payload_index`, `plan_drop_payload_index`,
+`plan_create_named_vector` and `plan_delete_named_vector`. `plan_update_collection` (verified already) states that a
+configuration change alone plans only local actions. `plan_change_aliases` stays trusted. Its iterator chains build a
+`BTreeMap` and a `BTreeSet`, which verified code cannot construct. It carries the clause that its plan is local: none
+or one `UpdateAliases` (QT19).
+
+Together, `applied_one`, `retried_one` and `stuttered_one` cover every committed operation except those that leave the
+slice: shard keys, resharding, peers joining or leaving (R1), and a transfer the slice does not cover (resharding,
+custom shard ids).
+
+Verified: Qdrant's 21 modules, 219 verified (210 before), 0 errors, 0 trigger notes; the port builds as a plain crate.
+
 **Not in QD5a.** Configuration changes (`apply_conf_change_with_state_machine`, R1), the responses to clients
 (`notify_operation`, P4 and L6), and the snapshot (L1, `apply_snapshot`).

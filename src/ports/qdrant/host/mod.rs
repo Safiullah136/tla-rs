@@ -155,4 +155,17 @@ pub open spec fn retried_one<C: CollectionContainer>(
     }
 }
 
+/// [QD5a-3] One attempt at an operation the model does not see (`couple.rs`, `local_op`: the peers' and the cluster's
+/// metadata, the quota, aliases, payload indexes, named vectors, `Nop`), from any state where the driver's invariant
+/// holds: whatever the outcome, the invariant holds again and storage's view is unchanged. With `applied_one` and
+/// `retried_one`, a run of such operations and the first slice's keeps the cache coupled with storage.
+pub open spec fn stuttered_one<C: CollectionContainer>(
+    m0: ConsensusManager<C>,
+    m1: ConsensusManager<C>,
+    o: ConsensusOperations,
+    r: StorageResult<bool>,
+) -> bool {
+    m0.host_inv() && local_op(o) ==> m1.host_inv() && view(m1.storage()) == view(m0.storage())
+}
+
 } // verus!

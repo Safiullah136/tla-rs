@@ -995,4 +995,59 @@ pub proof fn lemma_same_hview(c: ClusterState, s: ClusterState, o: ConsensusOper
     assert(forall|name: Seq<char>| resolve(c, name) == resolve(s, name));
 }
 
+// ---------------------------------------------------------------------------------------------
+// [QD5a-3] Operations the model does not see
+// ---------------------------------------------------------------------------------------------
+
+/// Every action is `Local`: the model sees none of them.
+pub open spec fn all_local(acts: Seq<Action>) -> bool {
+    forall|i: int| 0 <= i < acts.len() ==> #[trigger] act_view(acts[i]) == Some(qa::Act::Local)
+}
+
+/// Local actions are in the slice and change nothing the model sees; so does any prefix of them.
+pub proof fn lemma_all_local(s: m::CState, acts: Seq<Action>, k: int)
+    requires all_local(acts), 0 <= k <= acts.len(),
+    ensures in_slice(acts), in_slice(acts.take(k)), qa::apply_all(s, acts_view(acts.take(k))) == s,
+    decreases k,
+{
+    assert forall|i: int| 0 <= i < acts.take(k).len() implies #[trigger] act_view(acts.take(k)[i]) is Some by {
+        assert(acts.take(k)[i] == acts[i]);
+    }
+    if k > 0 {
+        lemma_all_local(s, acts, k - 1);
+        assert(acts.take(k).drop_last() =~= acts.take(k - 1));
+        assert(acts_view(acts.take(k)).drop_last() =~= acts_view(acts.take(k - 1)));
+        assert(act_view(acts[k - 1]) == Some(qa::Act::Local));
+        assert(acts.take(k)[k - 1] == acts[k - 1]);
+    }
+}
+
+/// Collection-metadata operations whose plans are all local: aliases, payload indexes, named vectors, a collection's
+/// configuration (an update with no replica change), `Nop`.
+pub open spec fn meta_local_op(o: CollectionMetaOperations) -> bool {
+    o is Nop || o is ChangeAliases || o is CreatePayloadIndex || o is DropPayloadIndex || o is CreateNamedVector
+        || o is DeleteNamedVector || (o is UpdateCollection && o->UpdateCollection_0.shard_replica_changes is None)
+}
+
+/// One more local action, an `UpdateCollectionConfig`.
+pub proof fn lemma_local_push(before: Seq<Action>, after: Seq<Action>, a: Action)
+    requires all_local(before), after == before.push(a), a is UpdateCollectionConfig,
+    ensures all_local(after),
+{
+    assert forall|j: int| 0 <= j < after.len() implies #[trigger] act_view(after[j]) == Some(qa::Act::Local) by {
+        if j < before.len() { assert(after[j] == before[j]); }
+    }
+}
+
+/// Committed operations whose plans are all local: those, and the peers' metadata, the cluster's metadata and the
+/// quota.
+pub open spec fn local_op(o: ConsensusOperations) -> bool {
+    match o {
+        ConsensusOperations::CollectionMeta(mo) => meta_local_op(*mo),
+        ConsensusOperations::UpdatePeerMetadata { .. } | ConsensusOperations::UpdateClusterMetadata { .. }
+        | ConsensusOperations::SetQuotaConfig(..) => true,
+        _ => false,
+    }
+}
+
 } // verus!

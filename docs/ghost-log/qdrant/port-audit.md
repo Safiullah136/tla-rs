@@ -327,3 +327,15 @@ shape; `ConsensusStateMachine::plan` and `plan_collection_meta` state P1's accep
 actions for the seven operations; `plan_create_collection` states that its plan touches neither the aliases nor the
 peers; `plan_operation` and `apply_with_state_machine` carry the contract to storage (`retried_one`). New port-owned
 code: `host/retry.rs`, the verified retry loop. No new trusted code and no new contract.
+
+**QD5a-3 (2026-11-09): the operations the model does not see.** Seven plan functions that were trusted are now
+verified: `plan_set_quota_config`, `plan_update_peer_metadata`, `plan_update_cluster_metadata`,
+`plan_create_payload_index`, `plan_drop_payload_index`, `plan_create_named_vector`, `plan_delete_named_vector`. Each
+states that its plan is local (`couple.rs`, `all_local`). `plan_update_collection` states the same for an update with
+no replica change, and `ConsensusStateMachine::plan` states it for every `local_op`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT6 (more) | `value.is_null()` as `json_is_null(value)` | `plan_update_cluster_metadata` | the opaque `JsonValue`'s method is outside `verus!` |
+| QT14 (more) | `key.into()` (a `&str` into a `String`) as `key.to_owned()` | `plan_update_cluster_metadata` | no spec for `Into<String> for &str` |
+| QT19 (more) | `plan_change_aliases` (trusted) states that its plan is local, none or one `UpdateAliases` | `plan.rs` | its iterator chains collect into a `BTreeMap` and a `BTreeSet`, which verified code cannot build |

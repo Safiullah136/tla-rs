@@ -124,6 +124,8 @@ impl ConsensusStateMachine {
                     && rp::strip(acts_view(r.unwrap().actions@)) == rp::p1_acts(self.spec_state(), *operation)
                     && rp::p1_keeps(*operation, r.unwrap().actions@)
             },
+            // [QD5a-3] the operations the model does not see plan only local actions
+            local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@),
     {
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
@@ -182,6 +184,7 @@ impl ConsensusStateMachine {
                 &&& r is Ok ==> in_slice(r.unwrap()@) && rp::strip(acts_view(r.unwrap()@)) == rp::meta_p1_acts(self.state, *operation)
                     && (*operation is DeleteCollection || rp::keeps_aliases_and_peers(r.unwrap()@))
             },
+            meta_local_op(*operation) && r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
     {
         match operation {
             CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),
