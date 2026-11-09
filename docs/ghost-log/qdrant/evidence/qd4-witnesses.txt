@@ -1,0 +1,20 @@
+# QD4 witnesses W3 (L8) and W4 (L9), 2026-11-09, qdrant 0dc965afc (the pin)
+# scripts/bench/qdrant/witness/run.sh <file> <name> ops/transfer.rs
+
+== W3: w3_two_records_one_name.rs
+== qdrant 0dc965afc w3_two_records_one_name (appended to tests/ops/transfer.rs)
+W3 second start under the same name: ok=true, records under the name=2
+W3 abort on 64 peers with rebuilt transfer sets: replica 43 afterwards -> {"None": 30, "Some(Dead)": 34}
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.01s
+
+== W4: w4_start_replay_rejected.rs
+== qdrant 0dc965afc w4_start_replay_rejected (appended to tests/ops/transfer.rs)
+W4 ManualRecovery/StreamRecords: replay after 0 of 3 actions: ok=true, reached_goal=false
+W4 ManualRecovery/StreamRecords: replay after 1 of 3 actions: ok=false, reached_goal=false, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+W4 ManualRecovery/StreamRecords: replay after 2 of 3 actions: ok=false, reached_goal=true, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+W4 ManualRecovery/StreamRecords: replay after 3 of 3 actions: ok=false, reached_goal=true, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+W4 Partial/Snapshot: replay after 0 of 3 actions: ok=true, reached_goal=false
+W4 Partial/Snapshot: replay after 1 of 3 actions: ok=false, reached_goal=false, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+W4 Partial/Snapshot: replay after 2 of 3 actions: ok=false, reached_goal=true, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+W4 Partial/Snapshot: replay after 3 of 3 actions: ok=false, reached_goal=true, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s

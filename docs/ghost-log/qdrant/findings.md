@@ -8,7 +8,8 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 |---|---|---|---|---|
 | E1 | P1 (a partially applied operation is never rejected) | the pin | #10894 open (flaky proptest); the authors' own test asserts the rejection | known |
 | K1 | P2 (every shard keeps an Active replica) | the pin | no report found (2026-11-08 searches) | lead, witnessed at the CSM level (W1); host-level witness pending |
-| L8 | P2 (one transfer per name), P3 (agreement) | the pin | — | lead, read only; a premise of the refinement |
+| L8 | P2 (one transfer per name), P3 (agreement) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W3); a premise of the refinement |
+| L9 | P1 (a partially applied operation is never rejected) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W4) |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | lead, read only |
 
@@ -110,7 +111,47 @@ follows.
 
 **In the refinement.** The model's `StartTransfer` requires that the name is not registered (one record per name is
 part of P2). The refinement takes this as premise `l8_free`. Without it, the proof fails at the start and nowhere
-else (`evidence/qd3-diagnostics.txt`). A witness (W3, at the CSM level, then on a cluster) is QD6 work.
+else (`evidence/qd3-diagnostics.txt`).
+
+**Witness W3** (`witness/w3_two_records_one_name.rs`, on the pin, `evidence/qd4-witnesses.txt`). Steps 1 to 3 as
+above (a sync stream-records transfer, the destination set Active, then a snapshot move under the same name). Then
+the abort by name runs on 64 copies of the state whose transfer set was rebuilt with a fresh `RandomState`, as a
+peer that loads the collection has:
+
+```
+W3 second start under the same name: ok=true, records under the name=2
+W3 abort on 64 peers with rebuilt transfer sets: replica 43 afterwards -> {"None": 30, "Some(Dead)": 34}
+```
+
+The same committed operation removes the replica on some peers and marks it `Dead` on others, so the peers' cluster
+states diverge (P3). A cluster witness is QD6 work.
+
+## L9: a start whose destination already is in a transfer state is rejected on replay
+
+P1, the module's first rule, says that a partially applied operation is never rejected on replay. `validate_transfer`
+checks the destination's state only when the transfer's name is registered (`state/plan.rs:1984`), so a start to a
+destination that already is `Partial`, `Recovery` or `ManualRecovery` is accepted. Its plan is `RegisterTransfer`,
+then the destination's `SetReplicaState`, then the driver. After a crash past `RegisterTransfer`, the replay finds
+the name registered and the destination in a transfer state, and rejects the start as "already involved". The
+transfer stays registered: its destination never reaches the running state, and no driver is spawned.
+
+**Witness W4** (`witness/w4_start_replay_rejected.rs`, on the pin). Variant (a): 43 set `ManualRecovery`, then a
+stream-records start (running state `Partial`). Variant (b): 43 set `Partial`, then a snapshot start (running state
+`Recovery`).
+
+```
+W4 ManualRecovery/StreamRecords: replay after 1 of 3 actions: ok=false, reached_goal=false, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+W4 Partial/Snapshot: replay after 1 of 3 actions: ok=false, reached_goal=false, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+```
+
+The authors' `replay_after_crash_converges` checks exactly this, and does not exempt `Start`. Its generator does not
+build a destination in a transfer state without a transfer.
+
+**How the destination gets there.** A collection snapshot recovery on a peer proposes `ManualRecovery` for the
+peer's replicas (`Partial` when some peer runs a version before 1.16.4, `snapshots/recover.rs:243-275`) while it recovers. A start to that peer
+in this window is accepted.
+
+**In the proof.** P1 at the code is QD4-2. L9 is where it fails for `Start`.
 
 ## L5: plans read node-local configuration
 
