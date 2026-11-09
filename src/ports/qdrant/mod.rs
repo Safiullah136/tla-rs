@@ -3,6 +3,7 @@ pub mod deps; // the types the core reads from other crates (copied or opaque)
 pub mod support_specs; // trusted support: std behaviour, library helpers, key model
 pub mod ops; // the operations the CSM plans (collection_meta_ops.rs, ConsensusOperations)
 pub mod csm; // lib/storage/src/content_manager/consensus_state_machine
+pub mod couple; // [QD3] the view to the cluster-metadata model, the slice's gate, shared lemmas
 
 /// [QT7] The `log` macros as no-ops: Qdrant's `log::debug!`, `log::warn!`, `log::error!` and the rest keep their call
 /// sites; the crate has no `log`.

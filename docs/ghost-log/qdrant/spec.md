@@ -57,3 +57,11 @@ the remaining operations.
 that change nothing (drivers, proxies, local shards). `apply` is Qdrant's `ClusterState::apply_action` on the
 abstract state: total, and a no-op for a missing collection or shard. P1 and the refinement are stated over any
 planner; the port proves them of Qdrant's `plan`.
+
+## 4. Changes for the coupling (QD3)
+
+**S2 (2026-11-09, mine).** Collection names are their characters (`CId = Seq<char>`), so the view of a `String` key
+is its characters. Peer and shard identifiers keep the implementation's widths (`u64`, `u32`). The model only compares
+identifiers and never computes with them, so this removes a layer of conversions without making the model less
+abstract.
+

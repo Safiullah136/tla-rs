@@ -7,6 +7,8 @@ use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::support_specs::*;
+use crate::ports::qdrant::couple::*;
+use crate::protocol::Qdrant::actions as qa;
 
 verus! {
 
@@ -21,9 +23,13 @@ impl ClusterState {
                 Action::DropCollection { collection } => old(self).collections@.dom().remove(collection),
                 _ => old(self).collections@.dom(),
             },
+            // [QD3-2] the refinement of the model's storage actions (first: the replica actions K1 runs through)
+            (action is SetReplicaState || action is RemoveReplica) ==>
+                view(*final(self)) == qa::apply(view(*old(self)), act_view(*action).unwrap()),
     {
         broadcast use crate::ports::qdrant::support_specs::group_string_keys,
-            crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
+            crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms,
+            crate::ports::raftrs::shims::axiom_key_of;
         match action {
             Action::AddPeer { peer_id, uri } => {
                 self.peer_address_by_id.insert(*peer_id, uri.clone());
@@ -220,10 +226,19 @@ impl ClusterState {
                 };
 
                 let Some(shard) = state.shards.get_mut(shard_id) else {
+                    proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2]
                     return;
                 };
 
                 shard.replicas.insert(*peer_id, *replica_state);
+                proof { // [QD3-2] the view: one replica set, in one shard, in one collection
+                    let k = str_key(collection@);
+                    let st0 = old(self).collections@[k];
+                    lemma_replicas_view_insert(st0.shards@[*shard_id].replicas@, *peer_id, *replica_state);
+                    lemma_shards_view_insert(st0.shards@, *shard_id, state.shards@[*shard_id]);
+                    lemma_collections_view_insert(old(self).collections@, k, *state);
+                    lemma_collections_view(old(self).collections@, k);
+                }
             }
 
             Action::RemoveReplica {
@@ -236,10 +251,19 @@ impl ClusterState {
                 };
 
                 let Some(shard) = state.shards.get_mut(shard_id) else {
+                    proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2]
                     return;
                 };
 
                 shard.replicas.remove(peer_id);
+                proof { // [QD3-2] the view: one replica removed, in one shard, in one collection
+                    let k = str_key(collection@);
+                    let st0 = old(self).collections@[k];
+                    lemma_replicas_view_remove(st0.shards@[*shard_id].replicas@, *peer_id);
+                    lemma_shards_view_insert(st0.shards@, *shard_id, state.shards@[*shard_id]);
+                    lemma_collections_view_insert(old(self).collections@, k, *state);
+                    lemma_collections_view(old(self).collections@, k);
+                }
             }
 
             // Builds or resets a node-local shard without changing consensus state
@@ -358,6 +382,7 @@ impl ClusterState {
         ensures
             match r {
                 Some(st) => old(self).collections@.contains_key(str_key(collection@))
+                    && *st == old(self).collections@[str_key(collection@)]
                     && final(self).collections@ == old(self).collections@.insert(str_key(collection@), *final(st)),
                 None => !old(self).collections@.contains_key(str_key(collection@))
                     && final(self).collections@ == old(self).collections@,

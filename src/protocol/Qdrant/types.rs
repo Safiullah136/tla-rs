@@ -6,12 +6,13 @@ use vstd::prelude::*;
 
 verus! {
 
-pub type PeerId = nat;
+/// [QD3-1, S2] Peer and shard identifiers keep the implementation's widths: the model only compares them.
+pub type PeerId = u64;
 
-pub type ShardId = nat;
+pub type ShardId = u32;
 
-/// A collection name, already resolved.
-pub type CId = int;
+/// [QD3-1, S2] A collection name (its characters), already resolved.
+pub type CId = Seq<char>;
 
 /// A replica's state (Qdrant's `ReplicaState`, all eleven).
 pub enum RState {
