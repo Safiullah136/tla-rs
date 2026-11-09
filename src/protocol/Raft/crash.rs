@@ -91,6 +91,34 @@ pub open spec fn commit_quorum_plus(s: LState, c: LConstants, idx: int, d: int) 
     quorum_ok(replicator_set_plus(s, c, idx, d), s.config, s.outgoing)
 }
 
+// ---------------------------------------------------------------
+// [B45, M4] What a candidate or a leader of one term does to its log (the restart cut)
+// ---------------------------------------------------------------
+
+/// `a` is a prefix of `b`.
+pub open spec fn log_prefix(a: Seq<LLogEntry>, b: Seq<LLogEntry>) -> bool {
+    &&& a.len() <= b.len()
+    &&& forall|k: int| 0 <= k < a.len() ==> #[trigger] b[k] == a[k]
+}
+
+pub open spec fn campaigning(s: LState) -> bool {
+    s.role is Candidate || s.role is Leader
+}
+
+/// Within a term, only a candidate or a leader becomes a candidate or a leader (a campaign raises the term).
+pub proof fn lemma_step_campaigning_back(s: LState, s_: LState, c: LConstants)
+    requires LNextAtomic(s, s_, c), s_.current_term == s.current_term, campaigning(s_),
+    ensures campaigning(s),
+{
+}
+
+/// Within a term, a candidate or a leader that stays one only appends to its log.
+pub proof fn lemma_step_campaigning_log(s: LState, s_: LState, c: LConstants)
+    requires LNextAtomic(s, s_, c), s_.current_term == s.current_term, campaigning(s), campaigning(s_),
+    ensures log_prefix(s.log, s_.log),
+{
+}
+
 /// raft-rs's labels, and the restart.
 pub enum PlusLabel {
     Raft(ActionLabel),

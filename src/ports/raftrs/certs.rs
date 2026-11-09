@@ -362,9 +362,9 @@ pub proof fn lemma_tv_grow_kept(l: Seq<GEntry>, l2: Seq<GEntry>, t: u64, v: u64,
 }
 
 /// A push that is no `Ready` mark keeps it.
-pub broadcast proof fn lemma_tv_push_auto(l: Seq<GEntry>, e: GEntry, t: u64, v: u64, pend: Option<u64>, pos: int)
+pub proof fn lemma_tv_push_auto(l: Seq<GEntry>, e: GEntry, t: u64, v: u64, pend: Option<u64>, pos: int)
     requires tv_log_ok(l, t, v, pend, pos), !is_ready_mark(e),
-    ensures #[trigger] tv_log_ok(l.push(e), t, v, pend, pos),
+    ensures tv_log_ok(l.push(e), t, v, pend, pos),
 {
     crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
     assert forall|k: int| l.len() <= k < l.push(e).len() implies !is_ready_mark(#[trigger] l.push(e)[k]) by {
@@ -534,6 +534,166 @@ pub proof fn lemma_tv_restart(prev: Seq<GEntry>, hs: HardState)
         assert forall|p: int| prev.len() <= p < l.len() && is_ready_mark(#[trigger] l[p]) implies mark_hs(l[p]).term == hs.term && mark_hs(l[p]).vote == hs.vote by {
             if p == prev.len() + 1 { assert(l[p] == persisted_mark_of(0)); }
         }
+    }
+}
+
+// ---------------------------------------------------------------
+// [B45, T1] No append or snapshot to the node itself, and the bundle `certs_ok` carries
+// ---------------------------------------------------------------
+
+/// A send of an append or a snapshot to `me`.
+pub open spec fn self_send(e: GEntry, me: int) -> bool {
+    &&& e is Send
+    &&& e->Send_0 == me
+    &&& (e->Send_1 is AppendEntries || e->Send_1 is Snapshot)
+}
+
+/// [T1] The log records no append and no snapshot sent to `me` (raft-rs's leader skips itself, `leader_send_ok`):
+/// what makes every send step of the node's history address another node (`subsumption::plus::plus_clean`).
+pub open spec fn no_self_sends(log: Seq<GEntry>, me: int) -> bool {
+    forall|k: int| 0 <= k < log.len() ==> !self_send(#[trigger] log[k], me)
+}
+
+/// [B45] The log facts the restart cut needs, as one opaque clause of `certs_ok` (one broadcast lemma keeps it).
+#[verifier::opaque]
+pub open spec fn b45_log_ok(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int) -> bool {
+    &&& tv_log_ok(log, t, v, pend, pos)
+    &&& no_self_sends(log, me)
+}
+
+pub proof fn lemma_b45_parts(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires b45_log_ok(log, me, t, v, pend, pos),
+    ensures tv_log_ok(log, t, v, pend, pos), no_self_sends(log, me),
+{
+    reveal(b45_log_ok);
+}
+
+pub proof fn lemma_b45_of_parts(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires tv_log_ok(log, t, v, pend, pos), no_self_sends(log, me),
+    ensures b45_log_ok(log, me, t, v, pend, pos),
+{
+    reveal(b45_log_ok);
+}
+
+/// Growth without a `Ready` mark and without a send to `me` keeps it.
+pub proof fn lemma_b45_grow(l: Seq<GEntry>, l2: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires
+        b45_log_ok(l, me, t, v, pend, pos), log_grows(l, l2),
+        forall|k: int| l.len() <= k < l2.len() ==> !is_ready_mark(#[trigger] l2[k]) && !self_send(l2[k], me),
+    ensures b45_log_ok(l2, me, t, v, pend, pos),
+{
+    reveal(b45_log_ok);
+    lemma_tv_grow(l, l2, t, v, pend, pos);
+    assert forall|k: int| 0 <= k < l2.len() implies !self_send(#[trigger] l2[k], me) by {
+        if k < l.len() { assert(l2.take(l.len() as int)[k] == l[k]); }
+    }
+}
+
+/// A push that is no `Ready` mark and no send to `me` keeps it.
+pub broadcast proof fn lemma_b45_push_auto(l: Seq<GEntry>, e: GEntry, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires b45_log_ok(l, me, t, v, pend, pos), !is_ready_mark(e), !self_send(e, me),
+    ensures #[trigger] b45_log_ok(l.push(e), me, t, v, pend, pos),
+{
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
+    assert forall|k: int| l.len() <= k < l.push(e).len() implies !is_ready_mark(#[trigger] l.push(e)[k]) && !self_send(l.push(e)[k], me) by {
+        assert(k == l.len() && l.push(e)[k] == e);
+    }
+    lemma_b45_grow(l, l.push(e), me, t, v, pend, pos);
+}
+
+/// Rolling back a pushed entry that is no mark keeps it.
+pub proof fn lemma_b45_drop_plain(l0: Seq<GEntry>, e: GEntry, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires b45_log_ok(l0.push(e), me, t, v, pend, pos), !is_ready_mark(e), !is_persisted_mark(e),
+    ensures b45_log_ok(l0, me, t, v, pend, pos),
+{
+    reveal(b45_log_ok);
+    lemma_tv_drop_plain(l0, e, t, v, pend, pos);
+    assert forall|k: int| 0 <= k < l0.len() implies !self_send(#[trigger] l0[k], me) by {
+        assert(l0.push(e)[k] == l0[k]);
+    }
+}
+
+/// Growth that keeps the last certificate and sends nothing to `me` keeps it.
+pub proof fn lemma_b45_grow_kept(l: Seq<GEntry>, l2: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires b45_log_ok(l, me, t, v, pend, pos), log_grows(l, l2), marks_kept(l, l2),
+        forall|k: int| l.len() <= k < l2.len() ==> !self_send(#[trigger] l2[k], me),
+    ensures b45_log_ok(l2, me, t, v, pend, pos),
+{
+    lemma_last_ready_bounds(l);
+    assert forall|k: int| l.len() <= k < l2.len() implies !is_ready_mark(#[trigger] l2[k]) && !self_send(l2[k], me) by {
+        if is_ready_mark(l2[k]) { core::lemma_last_ready_ge::<RaftP>(l2, k); }
+    }
+    lemma_b45_grow(l, l2, me, t, v, pend, pos);
+}
+
+pub proof fn lemma_b45_push_ready(l: Seq<GEntry>, hs: HardState, n: u64, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires b45_log_ok(l, me, t, v, pend, pos),
+    ensures ({
+        let changed = hs.term != t || hs.vote != v;
+        b45_log_ok(l.push(ready_mark_of(hs, n)), me, hs.term, hs.vote, if changed { Some(n) } else { pend }, if changed { l.len() as int } else { pos })
+    }),
+{
+    reveal(b45_log_ok);
+    lemma_tv_push_ready(l, hs, n, t, v, pend, pos);
+    assert forall|k: int| 0 <= k < l.push(ready_mark_of(hs, n)).len() implies !self_send(#[trigger] l.push(ready_mark_of(hs, n))[k], me) by {
+        if k < l.len() { assert(l.push(ready_mark_of(hs, n))[k] == l[k]); }
+    }
+}
+
+pub proof fn lemma_b45_push_persisted(l: Seq<GEntry>, n: u64, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires b45_log_ok(l, me, t, v, pend, pos),
+    ensures b45_log_ok(l.push(persisted_mark_of(n)), me, t, v, if (pend matches Some(m) && m <= n) { None } else { pend }, pos),
+{
+    reveal(b45_log_ok);
+    lemma_tv_push_persisted(l, n, t, v, pend, pos);
+    assert forall|k: int| 0 <= k < l.push(persisted_mark_of(n)).len() implies !self_send(#[trigger] l.push(persisted_mark_of(n))[k], me) by {
+        if k < l.len() { assert(l.push(persisted_mark_of(n))[k] == l[k]); }
+    }
+}
+
+pub proof fn lemma_b45_restart(prev: Seq<GEntry>, hs: HardState, me: int)
+    requires no_self_sends(prev, me),
+    ensures b45_log_ok(prev.push(ready_mark_of(hs, 0)).push(persisted_mark_of(0)), me, hs.term, hs.vote, None, prev.len() as int),
+{
+    reveal(b45_log_ok);
+    lemma_tv_restart(prev, hs);
+    let l = prev.push(ready_mark_of(hs, 0)).push(persisted_mark_of(0));
+    assert forall|k: int| 0 <= k < l.len() implies !self_send(#[trigger] l[k], me) by {
+        if k < prev.len() { assert(l[k] == prev[k]); }
+    }
+}
+
+pub proof fn lemma_b45_empty(me: int, pos: int)
+    ensures b45_log_ok(Seq::<GEntry>::empty(), me, 0, 0, None, pos),
+{
+    reveal(b45_log_ok);
+    lemma_tv_empty(pos);
+}
+
+pub proof fn lemma_b45_early(log: Seq<GEntry>, me: int, t: u64, v: u64, pos: int)
+    requires b45_log_ok(log, me, t, v, None, pos), has_ready(log),
+    ensures tv_early_ok(log),
+{
+    reveal(b45_log_ok);
+    lemma_tv_early(log, t, v, pos);
+}
+
+/// No send recorded at or after position `n` (what a function that only writes fields leaves).
+pub open spec fn no_sends_from(l: Seq<GEntry>, n: int) -> bool {
+    forall|k: int| n <= k < l.len() ==> !((#[trigger] l[k]) is Send)
+}
+
+pub proof fn lemma_no_sends_from_here(l: Seq<GEntry>)
+    ensures no_sends_from(l, l.len() as int),
+{
+}
+
+pub broadcast proof fn lemma_no_sends_from_push(l: Seq<GEntry>, e: GEntry, n: int)
+    requires no_sends_from(l, n), !(e is Send),
+    ensures #[trigger] no_sends_from(l.push(e), n),
+{
+    assert forall|k: int| n <= k < l.push(e).len() implies !((#[trigger] l.push(e)[k]) is Send) by {
+        if k < l.len() { assert(l.push(e)[k] == l[k]); }
     }
 }
 

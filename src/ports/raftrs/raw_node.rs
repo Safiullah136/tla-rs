@@ -61,7 +61,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
-    crate::ports::raftrs::certs::lemma_tv_push_auto, // [B45, fix f10'] and the Readies' term and vote
+    crate::ports::raftrs::certs::lemma_b45_push_auto, // [B45, fix f10', T1] and the Readies' term and vote, and no send to itself
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::lemma_sent_ok_grow_auto, // [A19] and IOMatch's send half through them
@@ -858,6 +858,7 @@ impl<T: Storage> RawNode<T> {
         &&& crate::protocol::Raft::ghost_log::wf(prev)
         &&& crate::protocol::Raft::ghost_log::routed(prev)
         &&& crate::ports::raftrs::certs::certs_ok_of(cc, u, prev) // [A14 H2] its own `Ready` marks carry certificates
+        &&& crate::ports::raftrs::certs::no_self_sends(prev, cc.my_id) // [B45, T1] and it sent no append or snapshot to itself
         &&& v.current_term == hs.term as int
         &&& v.has_voted == (hs.vote != 0)
         &&& v.voted_for == (if hs.vote == 0 { 0int } else { rank(u, hs.vote) })
@@ -885,6 +886,7 @@ impl<T: Storage> RawNode<T> {
                 LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) }, u),
             crate::ports::raftrs::certs::certs_ok_of(
                 LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) }, u, k.log), // [A14 H2]
+            crate::ports::raftrs::certs::no_self_sends(k.log, rank(u, c.id)), // [B45, T1] a prefix of a log that kept it
             u.contains(c.id) && !u.contains(INVALID_ID),
             Self::restart_store_ok(c, store),
             // the store holds the certificate's hard state and log
@@ -1046,14 +1048,14 @@ impl<T: Storage> RawNode<T> {
             crate::protocol::Raft::ghost_log::lemma_push_mark(lq, crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0, r.c@);
             lemma_routed_push_non_close(lq, crate::ports::raftrs::certs::persisted_mark_of(0));
             assert(r.wire_ok());
-            crate::ports::raftrs::certs::lemma_tv_restart(prev, hs);
+            crate::ports::raftrs::certs::lemma_b45_restart(prev, hs, r.c@.my_id);
             assert(r.certs_ok());
         }
         // [A11] the restart segment: one step-aside
         let ghost l0 = r.log@;
         r.log = Ghost(l0.push(GhostEntry::Tick));
         proof {
-            crate::ports::raftrs::certs::lemma_tv_push_auto(l0, GhostEntry::Tick, r.tv.term, r.tv.vote, r.tv.pending, r.tv.pos@); // [B45, fix f10']
+            crate::ports::raftrs::certs::lemma_b45_push_auto(l0, GhostEntry::Tick, r.c@.my_id, r.tv.term, r.tv.vote, r.tv.pending, r.tv.pos@); // [B45, fix f10']
             lemma_seg_open(l0, GhostEntry::Tick, r.c@);
             lemma_routed_push_non_close(l0, GhostEntry::Tick);
             assert(r.wire_ok());
@@ -1586,7 +1588,7 @@ impl<T: Storage> RawNode<T> {
         rd.is_persisted_msg = self.raft.state != StateRole::Leader || self.raft.tv.pending.is_some();
         proof {
             if !rd.is_persisted_msg {
-                crate::ports::raftrs::certs::lemma_tv_early(self.raft.log@, self.raft.tv.term, self.raft.tv.vote, self.raft.tv.pos@);
+                crate::ports::raftrs::certs::lemma_b45_early(self.raft.log@, self.raft.c@.my_id, self.raft.tv.term, self.raft.tv.vote, self.raft.tv.pos@);
             }
         }
         proof {

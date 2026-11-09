@@ -85,7 +85,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
-    crate::ports::raftrs::certs::lemma_tv_push_auto, // [B45, fix f10'] and the Readies' term and vote
+    crate::ports::raftrs::certs::lemma_b45_push_auto, // [B45, fix f10', T1] and the Readies' term and vote, and no send to itself
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::group_recvs; // [A19] and IOMatch's receive half through them
@@ -2244,6 +2244,7 @@ impl<T: Storage> Raft<T> {
             term < u64::MAX,
         ensures
             self.tv == old(self).tv, // [B45, fix f10'] no Ready is marked
+            crate::ports::raftrs::certs::no_sends_from(self.log@, old(self).log@.len() as int), // [B45, T1] and nothing is sent
             crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,
             self.wf(), self.gate_base(), self.coupled(),
@@ -2288,7 +2289,9 @@ impl<T: Storage> Raft<T> {
                 ..replay(old(self).log@)
             }),
     {
+        broadcast use crate::ports::raftrs::certs::lemma_no_sends_from_push; // [B45, T1] only writes are recorded
         let ghost lg0 = self.log@;
+        proof { crate::ports::raftrs::certs::lemma_no_sends_from_here(lg0); }
         if self.term != term {
             self.r.term = term;
             let ghost lg1 = self.log@;
