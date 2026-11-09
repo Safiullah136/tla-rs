@@ -1,15 +1,17 @@
 //! The snapshot example on the R7 library (`r7.rs`): what the instance writes once the placement rule is in the
 //! library. Compare `logged.rs`, the same proof with the rule proved in place.
 //!
-//! What a reviewer reads here (the rest is checked):
-//! - §1 the instrumentation: `LE`, `entries`;
-//! - §2 the replay: `PS`, `pr_apply`;
-//! - §4 the coupling: `inv` and its clauses (StateMatch), with `valid(explain(log))` as LogRefines.
-//! §3 is the instance of the trait: the classification of entries and the split of a spec state, with the five
-//! obligations O1-O5 proved. §5-§6 are the proof.
+//! What a reviewer reads here (the rest is checked): §1 the instrumentation (`LE`, `entries`, `log_ev`) and §3
+//! the coupling (`inv` and its clauses: StateMatch, with `l_valid(explain(log))` as LogRefines). The replay and
+//! the theorem are the library's (`r7::replay`, `r7::theorem`). §2 instantiates the library's two traits: the
+//! classification of entries, the split of a spec state, the implementation's steps, with the obligations
+//! O1-O6 and I1-I4 proved. §4-§5 are the proof.
 use vstd::prelude::*;
 use crate::model::*;
-use crate::r7::*;
+use crate::r7::{R7, Instance, last_of, count, explain, ex_range, will_end, quiet, touches, dex, run, valid, trace_l, replay, trace_e,
+    lemma_last_of_push, lemma_last_of_bounds, lemma_take_push, lemma_take_step, lemma_count_push, lemma_count_mono,
+    lemma_push_neutral, lemma_push_end, lemma_insert, lemma_part_stable, lemma_projection, lemma_trace, lemma_replay_push,
+    lemma_run_push, theorem};
 
 verus! {
 
@@ -47,50 +49,7 @@ pub open spec fn entries(c: Cfg, s: AS, l: AL) -> Seq<LE> {
     }
 }
 
-pub open spec fn log_of(c: Cfg, als: Seq<AL>) -> Seq<LE>
-    decreases als.len(),
-{
-    if als.len() == 0 {
-        Seq::empty()
-    } else {
-        log_of(c, als.drop_last()) + entries(c, a_run(c, als.drop_last()), als.last())
-    }
-}
-
-// ================================================================================================
-// §2 Replay: the spec state without the readers' istate
-// ================================================================================================
-
-pub struct PS {
-    pub mem: Mem,
-    pub rif: Seq<RIf>,
-    pub wif: Seq<WIf>,
-    pub wst: Seq<WSt>,
-}
-
-pub open spec fn proj(s: LS) -> PS {
-    PS { mem: s.mem, rif: s.rif, wif: s.wif, wst: s.wst }
-}
-
-pub open spec fn pr_apply(p: PS, e: LE) -> PS {
-    match e {
-        LE::BW(j, v) => PS {
-            wif: p.wif.update(j as int, WIf::Writing(v)),
-            wst: p.wst.update(j as int, WSt::Cmd(v)),
-            ..p
-        },
-        LE::DW(j) => PS {
-            mem: p.mem.update(j as int, p.wst[j as int]->Cmd_0),
-            wst: p.wst.update(j as int, WSt::Out),
-            ..p
-        },
-        LE::EW(j) => PS { wif: p.wif.update(j as int, WIf::Idle), ..p },
-        LE::BR(i) => PS { rif: p.rif.update(i as int, RIf::Reading), ..p },
-        LE::ER(i, m) => PS { rif: p.rif.update(i as int, RIf::Idle(m)), ..p },
-        _ => p,
-    }
-}
-
+/// The visible events an entry carries.
 pub open spec fn log_ev(e: LE) -> Seq<Ev> {
     match e {
         LE::BW(j, v) => seq![Ev::BeginWr(j, v)],
@@ -102,10 +61,22 @@ pub open spec fn log_ev(e: LE) -> Seq<Ev> {
 }
 
 // ================================================================================================
-// §3 The instance of the library's trait
+// §2 The instance of the library's traits
 // ================================================================================================
 
 pub struct Snap;
+
+/// The spec state without any reader's istate: what the log replays to.
+pub struct PS {
+    pub mem: Mem,
+    pub rif: Seq<RIf>,
+    pub wif: Seq<WIf>,
+    pub wst: Seq<WSt>,
+}
+
+pub open spec fn proj(s: LS) -> PS {
+    PS { mem: s.mem, rif: s.rif, wif: s.wif, wst: s.wst }
+}
 
 /// A reader's private part of the spec state: its interface and its istate.
 pub open spec fn rest_of(s: LS, i: nat) -> LS {
@@ -201,14 +172,6 @@ impl R7 for Snap {
         proj(s)
     }
 
-    open spec fn pinit(c: Cfg) -> PS {
-        proj(l_init(c))
-    }
-
-    open spec fn pstep(c: Cfg, ps: PS, e: LE) -> PS {
-        pr_apply(ps, e)
-    }
-
     open spec fn vis_e(e: LE) -> Seq<Ev> {
         log_ev(e)
     }
@@ -242,7 +205,7 @@ impl R7 for Snap {
         assert(l_apply(c, s, LL::DoRd(i)).rst.update(ii, RSt::Cmd) =~= s.rst.update(ii, RSt::Cmd));
     }
 
-    proof fn o3_proj(c: Cfg, s: LS, e: LE, i: nat) {
+    proof fn o3_proj(c: Cfg, s1: LS, s2: LS, l: LL, i: nat) {
     }
 
     proof fn o6_wf(c: Cfg, s: LS, l: LL) {
@@ -252,6 +215,66 @@ impl R7 for Snap {
     }
 
     proof fn o5_classes(e: LE, p: nat, q: nat) {
+    }
+}
+
+impl Instance for Snap {
+    type AS = AS;
+    type AL = AL;
+
+    open spec fn cfg_ok(c: Cfg) -> bool {
+        c.nw > 0
+    }
+
+    open spec fn a_init(c: Cfg) -> AS {
+        crate::model::a_init(c)
+    }
+
+    open spec fn a_enabled(c: Cfg, s: AS, l: AL) -> bool {
+        crate::model::a_enabled(c, s, l)
+    }
+
+    open spec fn a_apply(c: Cfg, s: AS, l: AL) -> AS {
+        crate::model::a_apply(c, s, l)
+    }
+
+    open spec fn a_vis(l: AL) -> Seq<Ev> {
+        crate::model::a_vis(l)
+    }
+
+    open spec fn entries(c: Cfg, s: AS, l: AL) -> Seq<LE> {
+        entries(c, s, l)
+    }
+
+    open spec fn inv(c: Cfg, s: AS, log: Seq<LE>) -> bool {
+        inv(c, s, log)
+    }
+
+    proof fn i1_init(c: Cfg) {
+        lemma_init(c);
+    }
+
+    proof fn i2_step(c: Cfg, s: AS, log: Seq<LE>, l: AL) {
+        lemma_step(c, s, log, l);
+    }
+
+    proof fn i3_refines(c: Cfg, s: AS, log: Seq<LE>) {
+        lemma_bridge(c, explain::<Snap>(log));
+    }
+
+    proof fn i4_vis(c: Cfg, s: AS, l: AL) {
+        let es = entries(c, s, l);
+        let e0 = Seq::<LE>::empty();
+        lemma_replay_push::<Snap>(c, e0, es[0]);
+        assert(trace_e::<Snap>(e0) == Seq::<Ev>::empty());
+        if es.len() == 2 {
+            lemma_replay_push::<Snap>(c, e0.push(es[0]), es[1]);
+            assert(es =~= e0.push(es[0]).push(es[1]));
+            assert(Seq::<Ev>::empty() + log_ev(es[0]) + log_ev(es[1]) =~= a_vis(l));
+        } else {
+            assert(es =~= e0.push(es[0]));
+            assert(Seq::<Ev>::empty() + log_ev(es[0]) =~= a_vis(l));
+        }
     }
 }
 
@@ -309,7 +332,7 @@ pub proof fn lemma_bridge(c: Cfg, ls: Seq<LL>)
 }
 
 // ================================================================================================
-// §4 The coupling
+// §3 The coupling
 // ================================================================================================
 
 /// Register j as A stores it (value, write count), just before log position x.
@@ -403,17 +426,15 @@ pub open spec fn inv(c: Cfg, s: AS, log: Seq<LE>) -> bool {
 }
 
 // ================================================================================================
-// §5 Instance lemmas
+// §4 Instance lemmas
 // ================================================================================================
 
 pub proof fn lemma_replay_wf(c: Cfg, log: Seq<LE>)
     ensures
         p_wf(c, replay::<Snap>(c, log)),
-    decreases log.len(),
 {
-    if log.len() > 0 {
-        lemma_replay_wf(c, log.drop_last());
-    }
+    lemma_bridge(c, dex::<Snap>(log));
+    lemma_run_len(c, dex::<Snap>(log));
 }
 
 /// Between two positions with the same write count of register j, the register's value does not change.
@@ -430,12 +451,15 @@ pub proof fn lemma_same_cnt_same_val(c: Cfg, log: Seq<LE>, a: int, b: int, j: na
         lemma_count_mono(log, a, b - 1, LE::DW(j));
         assert(log[b - 1] != LE::DW(j));
         lemma_same_cnt_same_val(c, log, a, b - 1, j);
-        let p = replay::<Snap>(c, log.take(b - 1));
         let e = log[b - 1];
-        assert(replay::<Snap>(c, log.take(b)) == pr_apply(p, e));
+        let prev = log.take(b - 1);
+        lemma_replay_push::<Snap>(c, prev, e);
+        let x = run::<Snap>(c, dex::<Snap>(prev));
+        assert(proj(x) == replay::<Snap>(c, prev));
         match e {
             LE::DW(r) => {
                 assert(r != j);
+                assert(replay::<Snap>(c, log.take(b)) == proj(l_apply(c, x, LL::DoWr(r))));
             },
             _ => {},
         }
@@ -447,7 +471,7 @@ pub proof fn lemma_proj_full(c: Cfg, log: Seq<LE>)
         proj(l_run(c, explain::<Snap>(log))) == replay::<Snap>(c, log),
         l_run(c, explain::<Snap>(log)).rst.len() == c.nr,
 {
-    lemma_projection::<Snap>(c, log, log.len() as int, 0);
+    lemma_projection::<Snap>(c, log, log.len() as int);
     lemma_bridge(c, explain::<Snap>(log));
     assert(log.take(log.len() as int) =~= log);
     lemma_run_len(c, explain::<Snap>(log));
@@ -458,6 +482,8 @@ pub proof fn lemma_run_len(c: Cfg, ls: Seq<LL>)
         l_run(c, ls).rst.len() == c.nr,
         l_run(c, ls).rif.len() == c.nr,
         l_run(c, ls).mem.len() == c.nw,
+        l_run(c, ls).wif.len() == c.nw,
+        l_run(c, ls).wst.len() == c.nw,
     decreases ls.len(),
 {
     if ls.len() > 0 {
@@ -593,7 +619,7 @@ pub proof fn lemma_writer_frame(c: Cfg, s: AS, s2: AS, p: PS, p2: PS, log: Seq<L
 }
 
 // ================================================================================================
-// §6 The induction
+// §5 The induction
 // ================================================================================================
 
 pub proof fn lemma_init(c: Cfg)
@@ -622,7 +648,8 @@ pub proof fn lemma_push_direct(c: Cfg, log: Seq<LE>, e: LE, l: LL)
         explain::<Snap>(log.push(e)) == explain::<Snap>(log).push(l),
         l_valid(c, explain::<Snap>(log.push(e))),
         l_run(c, explain::<Snap>(log.push(e))) == l_apply(c, l_run(c, explain::<Snap>(log)), l),
-        replay::<Snap>(c, log.push(e)) == pr_apply(replay::<Snap>(c, log), e),
+        replay::<Snap>(c, log.push(e)) == proj(l_apply(c, run::<Snap>(c, dex::<Snap>(log)), l)),
+        proj(run::<Snap>(c, dex::<Snap>(log))) == replay::<Snap>(c, log),
 {
     lemma_push_neutral::<Snap>(log, e);
     lemma_l_push(c, explain::<Snap>(log), l);
@@ -667,6 +694,9 @@ pub proof fn lemma_step_writer(c: Cfg, s: AS, log: Seq<LE>, l: AL)
     assert(writer_ok(c, s, p, log, jj));
     assert(l_enabled(c, ls, lbl));
     lemma_push_direct(c, log, e, lbl);
+    let x = run::<Snap>(c, dex::<Snap>(log));
+    assert(proj(x) == p);
+    assert(replay::<Snap>(c, log2) == proj(l_apply(c, x, lbl)));
     lemma_proj_full(c, log2);
     lemma_replay_wf(c, log2);
     let p2 = replay::<Snap>(c, log2);
@@ -701,6 +731,9 @@ pub proof fn lemma_step_begin_rd(c: Cfg, s: AS, log: Seq<LE>, i: nat)
     lemma_proj_full(c, log);
     assert(reader_ok(c, s, p, ls.rst, log, i as int));
     lemma_push_direct(c, log, e, LL::BeginRd(i));
+    let x = run::<Snap>(c, dex::<Snap>(log));
+    assert(proj(x) == p);
+    assert(replay::<Snap>(c, log2) == proj(l_apply(c, x, LL::BeginRd(i))));
     lemma_proj_full(c, log2);
     lemma_replay_wf(c, log2);
     let p2 = replay::<Snap>(c, log2);
@@ -975,7 +1008,7 @@ pub proof fn lemma_step_end_rd(c: Cfg, s: AS, log: Seq<LE>, i: nat, m: Mem)
     lemma_run_len(c, pre);
     assert(l_run(c, pre).rif[ii] is Reading && l_run(c, pre).rst[ii] is Cmd);
     assert(l_enabled(c, l_run(c, pre), d));
-    lemma_projection::<Snap>(c, log, k, 0);
+    lemma_projection::<Snap>(c, log, k);
     lemma_double_collect(c, s, log, ii);
     assert(l_run(c, pre).mem == m);
     // obligation 2 was `quiet`, consumed by lemma_push_end; the library inserts the DoRd
@@ -992,6 +1025,9 @@ pub proof fn lemma_step_end_rd(c: Cfg, s: AS, log: Seq<LE>, i: nat, m: Mem)
     lemma_l_push(c, mid, LL::EndRd(i, m));
     let ls2 = l_run(c, explain::<Snap>(log2));
     lemma_replay_push::<Snap>(c, log, e);
+    let x = run::<Snap>(c, dex::<Snap>(log));
+    assert(proj(x) == p);
+    assert(replay::<Snap>(c, log2) == proj(l_apply(c, x, LL::EndRd(i, m))));
     lemma_proj_full(c, log2);
     lemma_replay_wf(c, log2);
     let p2 = replay::<Snap>(c, log2);
@@ -1025,59 +1061,31 @@ pub proof fn lemma_step(c: Cfg, s: AS, log: Seq<LE>, l: AL)
     }
 }
 
-/// IOMatch: the entries of a step carry its visible events.
-pub proof fn lemma_entries_trace(c: Cfg, s: AS, log: Seq<LE>, l: AL)
+/// The library's theorem, in the model's terms: the trait's steps are the model's, so its runs are the model's.
+pub proof fn lemma_code_bridge(c: Cfg, als: Seq<AL>)
     ensures
-        trace_e::<Snap>(log + entries(c, s, l)) == trace_e::<Snap>(log) + a_vis(l),
-{
-    let es = entries(c, s, l);
-    lemma_replay_push::<Snap>(c, log, es[0]);
-    if es.len() == 2 {
-        lemma_replay_push::<Snap>(c, log.push(es[0]), es[1]);
-        assert(log + es =~= log.push(es[0]).push(es[1]));
-        assert(trace_e::<Snap>(log) + log_ev(es[0]) + log_ev(es[1]) =~= trace_e::<Snap>(log) + a_vis(l));
-    } else {
-        assert(log + es =~= log.push(es[0]));
-        assert(trace_e::<Snap>(log) + log_ev(es[0]) =~= trace_e::<Snap>(log) + a_vis(l));
-    }
-}
-
-pub proof fn lemma_run(c: Cfg, als: Seq<AL>)
-    requires
-        c.nw > 0,
-        a_valid(c, als),
-    ensures
-        inv(c, a_run(c, als), log_of(c, als)),
-        trace_e::<Snap>(log_of(c, als)) == a_trace(als),
+        crate::r7::a_run::<Snap>(c, als) == crate::model::a_run(c, als),
+        crate::r7::a_valid::<Snap>(c, als) == crate::model::a_valid(c, als),
+        crate::r7::a_trace::<Snap>(als) == crate::model::a_trace(als),
     decreases als.len(),
 {
-    if als.len() == 0 {
-        lemma_init(c);
-    } else {
-        let prev = als.drop_last();
-        lemma_run(c, prev);
-        lemma_a_push(c, prev, als.last());
-        assert(prev.push(als.last()) =~= als);
-        lemma_step(c, a_run(c, prev), log_of(c, prev), als.last());
-        lemma_entries_trace(c, a_run(c, prev), log_of(c, prev), als.last());
+    if als.len() > 0 {
+        lemma_code_bridge(c, als.drop_last());
     }
 }
 
-/// The theorem: every execution of AfekSimplified has a LinearSnapshot execution with the same visible events.
 pub proof fn theorem_r7(c: Cfg, als: Seq<AL>) -> (lls: Seq<LL>)
     requires
         c.nw > 0,
-        a_valid(c, als),
+        crate::model::a_valid(c, als),
     ensures
         l_valid(c, lls),
-        l_trace(lls) == a_trace(als),
+        l_trace(lls) == crate::model::a_trace(als),
 {
-    lemma_run(c, als);
-    let log = log_of(c, als);
-    lemma_trace::<Snap>(c, log, log.len() as int, 0);
-    lemma_bridge(c, explain::<Snap>(log));
-    assert(log.take(log.len() as int) =~= log);
-    explain::<Snap>(log)
+    lemma_code_bridge(c, als);
+    let lls = theorem::<Snap>(c, als);
+    lemma_bridge(c, lls);
+    lls
 }
 
 } // verus!

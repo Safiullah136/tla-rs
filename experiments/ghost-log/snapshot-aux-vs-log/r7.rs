@@ -53,12 +53,10 @@ pub trait R7: Sized {
     spec fn apply(c: Self::C, s: Self::S, l: Self::L) -> Self::S;
     spec fn vis_l(l: Self::L) -> Seq<Self::Ev>;
 
-    // --- the split of a spec state, and the replay
+    // --- the split of a spec state: one participant's private part and the rest; every part removed (`proj`)
     spec fn part(s: Self::S, p: Self::P) -> Self::Part;
     spec fn rest(s: Self::S, p: Self::P) -> Self::Rest;
     spec fn proj(s: Self::S) -> Self::PS;
-    spec fn pinit(c: Self::C) -> Self::PS;
-    spec fn pstep(c: Self::C, ps: Self::PS, e: Self::E) -> Self::PS;
     spec fn vis_e(e: Self::E) -> Seq<Self::Ev>;
 
     /// O1: a step that does not mention p neither reads nor writes p's part.
@@ -84,17 +82,12 @@ pub trait R7: Sized {
             Self::rest(Self::apply(c, s, Self::deferred(p)), p) == Self::rest(s, p),
     ;
 
-    /// O3: the projection commutes with the steps; a deferred step and a non-direct entry leave it alone.
-    proof fn o3_proj(c: Self::C, s: Self::S, e: Self::E, p: Self::P)
+    /// O3: a step's effect outside the private parts depends only on the state outside them; a deferred step
+    /// changes nothing outside them.
+    proof fn o3_proj(c: Self::C, s1: Self::S, s2: Self::S, l: Self::L, p: Self::P)
         ensures
-            Self::proj(Self::init(c)) == Self::pinit(c),
-            Self::direct(e) is Some ==> Self::proj(Self::apply(c, s, Self::direct(e)->Some_0)) == Self::pstep(
-                c,
-                Self::proj(s),
-                e,
-            ),
-            Self::direct(e) is None ==> Self::pstep(c, Self::proj(s), e) == Self::proj(s),
-            Self::proj(Self::apply(c, s, Self::deferred(p))) == Self::proj(s),
+            Self::proj(s1) == Self::proj(s2) ==> Self::proj(Self::apply(c, s1, l)) == Self::proj(Self::apply(c, s2, l)),
+            Self::proj(Self::apply(c, s1, Self::deferred(p))) == Self::proj(s1),
     ;
 
     /// O4: the visible events of an entry are those of its step; marks and deferred steps are silent.
@@ -227,10 +220,17 @@ pub open spec fn trace_l<T: R7>(ls: Seq<T::L>) -> Seq<T::Ev>
     if ls.len() == 0 { Seq::empty() } else { trace_l::<T>(ls.drop_last()) + T::vis_l(ls.last()) }
 }
 
-pub open spec fn replay<T: R7>(c: T::C, log: Seq<T::E>) -> T::PS
+/// The direct steps of a log, marks ignored: what the log replays through.
+pub open spec fn dex<T: R7>(log: Seq<T::E>) -> Seq<T::L>
     decreases log.len(),
 {
-    if log.len() == 0 { T::pinit(c) } else { T::pstep(c, replay::<T>(c, log.drop_last()), log.last()) }
+    if log.len() == 0 { Seq::empty() } else { opt_push(dex::<T>(log.drop_last()), T::direct(log.last())) }
+}
+
+/// The replay of a log: the spec state its direct steps reach, outside the participants' private parts (which
+/// the deferred steps, placed later, own).
+pub open spec fn replay<T: R7>(c: T::C, log: Seq<T::E>) -> T::PS {
+    T::proj(run::<T>(c, dex::<T>(log)))
 }
 
 pub open spec fn trace_e<T: R7>(log: Seq<T::E>) -> Seq<T::Ev>
@@ -252,12 +252,51 @@ pub proof fn lemma_run_push<T: R7>(c: T::C, ls: Seq<T::L>, l: T::L)
     assert(ls.push(l).drop_last() =~= ls);
 }
 
+/// One more entry: the replay moves by the entry's direct step, applied to any state with the old replay.
 pub proof fn lemma_replay_push<T: R7>(c: T::C, log: Seq<T::E>, e: T::E)
     ensures
-        replay::<T>(c, log.push(e)) == T::pstep(c, replay::<T>(c, log), e),
+        dex::<T>(log.push(e)) == opt_push(dex::<T>(log), T::direct(e)),
+        T::direct(e) is Some ==> replay::<T>(c, log.push(e)) == T::proj(
+            T::apply(c, run::<T>(c, dex::<T>(log)), T::direct(e)->Some_0),
+        ),
+        T::direct(e) is None ==> replay::<T>(c, log.push(e)) == replay::<T>(c, log),
+        T::proj(run::<T>(c, dex::<T>(log))) == replay::<T>(c, log),
         trace_e::<T>(log.push(e)) == trace_e::<T>(log) + T::vis_e(e),
 {
     assert(log.push(e).drop_last() =~= log);
+    match T::direct(e) {
+        Some(l) => {
+            lemma_run_push::<T>(c, dex::<T>(log), l);
+        },
+        None => {},
+    }
+}
+
+/// A step applied to two states with the same replay gives the same replay (O3, restated).
+pub proof fn lemma_replay_step<T: R7>(c: T::C, s1: T::S, s2: T::S, l: T::L)
+    requires
+        T::proj(s1) == T::proj(s2),
+    ensures
+        T::proj(T::apply(c, s1, l)) == T::proj(T::apply(c, s2, l)),
+{
+    T::o3_proj(c, s1, s2, l, arbitrary());
+}
+
+pub proof fn lemma_trace_e_concat<T: R7>(a: Seq<T::E>, b: Seq<T::E>)
+    ensures
+        trace_e::<T>(a + b) == trace_e::<T>(a) + trace_e::<T>(b),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+        assert(trace_e::<T>(a) + Seq::<T::Ev>::empty() =~= trace_e::<T>(a));
+    } else {
+        assert((a + b).drop_last() =~= a + b.drop_last());
+        lemma_trace_e_concat::<T>(a, b.drop_last());
+        assert(trace_e::<T>(a) + trace_e::<T>(b.drop_last()) + T::vis_e(b.last()) =~= trace_e::<T>(a) + (trace_e::<T>(
+            b.drop_last(),
+        ) + T::vis_e(b.last())));
+    }
 }
 
 pub proof fn lemma_count_push<E>(log: Seq<E>, e: E, f: E)
@@ -702,8 +741,9 @@ pub proof fn lemma_run_concat<T: R7>(c: T::C, a: Seq<T::L>, b: Seq<T::L>)
 // Projection and trace
 // ------------------------------------------------------------------------------------------------
 
-/// The explanation's state, projected, is the log's replay, at every prefix.
-pub proof fn lemma_projection<T: R7>(c: T::C, log: Seq<T::E>, n: int, p0: T::P)
+/// The explanation's state, projected, is the log's replay, at every prefix: the deferred steps placed among the
+/// direct ones change nothing outside the private parts.
+pub proof fn lemma_projection<T: R7>(c: T::C, log: Seq<T::E>, n: int)
     requires
         0 <= n <= log.len(),
     ensures
@@ -712,25 +752,26 @@ pub proof fn lemma_projection<T: R7>(c: T::C, log: Seq<T::E>, n: int, p0: T::P)
 {
     if n == 0 {
         assert(log.take(0) =~= Seq::<T::E>::empty());
-        T::o3_proj(c, T::init(c), log[0], p0);
     } else {
-        lemma_projection::<T>(c, log, n - 1, p0);
+        lemma_projection::<T>(c, log, n - 1);
         lemma_take_step(log, n);
-        let s = run::<T>(c, ex_range::<T>(log, 0, n - 1));
         let e = log[n - 1];
+        let s = run::<T>(c, ex_range::<T>(log, 0, n - 1));
+        let d = run::<T>(c, dex::<T>(log.take(n - 1)));
+        lemma_replay_push::<T>(c, log.take(n - 1), e);
         match T::is_mark(e) {
             Some(p) => {
                 T::o5_classes(e, p, p);
-                T::o3_proj(c, s, e, p);
                 if will_end::<T>(log, n - 1, p) {
                     lemma_run_push::<T>(c, ex_range::<T>(log, 0, n - 1), T::deferred(p));
+                    T::o3_proj(c, s, s, T::deferred(p), p);
                 }
             },
             None => {
-                T::o3_proj(c, s, e, p0);
                 match T::direct(e) {
                     Some(l) => {
                         lemma_run_push::<T>(c, ex_range::<T>(log, 0, n - 1), l);
+                        lemma_replay_step::<T>(c, s, d, l);
                     },
                     None => {},
                 }
@@ -740,7 +781,7 @@ pub proof fn lemma_projection<T: R7>(c: T::C, log: Seq<T::E>, n: int, p0: T::P)
 }
 
 /// The explanation's visible events are the log's.
-pub proof fn lemma_trace<T: R7>(c: T::C, log: Seq<T::E>, n: int, p0: T::P)
+pub proof fn lemma_trace<T: R7>(c: T::C, log: Seq<T::E>, n: int)
     requires
         0 <= n <= log.len(),
     ensures
@@ -750,7 +791,7 @@ pub proof fn lemma_trace<T: R7>(c: T::C, log: Seq<T::E>, n: int, p0: T::P)
     if n == 0 {
         assert(log.take(0) =~= Seq::<T::E>::empty());
     } else {
-        lemma_trace::<T>(c, log, n - 1, p0);
+        lemma_trace::<T>(c, log, n - 1);
         lemma_take_step(log, n);
         let e = log[n - 1];
         let prev = ex_range::<T>(log, 0, n - 1);
@@ -764,7 +805,7 @@ pub proof fn lemma_trace<T: R7>(c: T::C, log: Seq<T::E>, n: int, p0: T::P)
                 assert(trace_l::<T>(prev) + Seq::<T::Ev>::empty() =~= trace_l::<T>(prev));
             },
             None => {
-                T::o4_vis(e, p0);
+                T::o4_vis(e, arbitrary());
                 match T::direct(e) {
                     Some(l) => {
                         lemma_run_push::<T>(c, prev, l);
@@ -776,6 +817,126 @@ pub proof fn lemma_trace<T: R7>(c: T::C, log: Seq<T::E>, n: int, p0: T::P)
             },
         }
     }
+}
+
+
+// ------------------------------------------------------------------------------------------------
+// The instrumented implementation and the theorem
+// ------------------------------------------------------------------------------------------------
+
+/// An instrumented implementation: its steps, what each appends to the log, and the coupling invariant. The
+/// instance proves that the invariant holds initially (I1), that every step keeps it (I2), that it contains
+/// LogRefines (I3), and that a step's entries carry its visible events (I4).
+pub trait Instance: R7 {
+    type AS;  // implementation state
+    type AL;  // implementation step
+
+    spec fn cfg_ok(c: Self::C) -> bool;
+    spec fn a_init(c: Self::C) -> Self::AS;
+    spec fn a_enabled(c: Self::C, s: Self::AS, l: Self::AL) -> bool;
+    spec fn a_apply(c: Self::C, s: Self::AS, l: Self::AL) -> Self::AS;
+    spec fn a_vis(l: Self::AL) -> Seq<Self::Ev>;
+    spec fn entries(c: Self::C, s: Self::AS, l: Self::AL) -> Seq<Self::E>;
+    spec fn inv(c: Self::C, s: Self::AS, log: Seq<Self::E>) -> bool;
+
+    proof fn i1_init(c: Self::C)
+        requires
+            Self::cfg_ok(c),
+        ensures
+            Self::inv(c, Self::a_init(c), Seq::<Self::E>::empty()),
+    ;
+
+    proof fn i2_step(c: Self::C, s: Self::AS, log: Seq<Self::E>, l: Self::AL)
+        requires
+            Self::inv(c, s, log),
+            Self::a_enabled(c, s, l),
+        ensures
+            Self::inv(c, Self::a_apply(c, s, l), log + Self::entries(c, s, l)),
+    ;
+
+    proof fn i3_refines(c: Self::C, s: Self::AS, log: Seq<Self::E>)
+        requires
+            Self::inv(c, s, log),
+        ensures
+            valid::<Self>(c, explain::<Self>(log)),
+    ;
+
+    proof fn i4_vis(c: Self::C, s: Self::AS, l: Self::AL)
+        ensures
+            trace_e::<Self>(Self::entries(c, s, l)) == Self::a_vis(l),
+    ;
+}
+
+pub open spec fn a_run<T: Instance>(c: T::C, ls: Seq<T::AL>) -> T::AS
+    decreases ls.len(),
+{
+    if ls.len() == 0 { T::a_init(c) } else { T::a_apply(c, a_run::<T>(c, ls.drop_last()), ls.last()) }
+}
+
+pub open spec fn a_valid<T: Instance>(c: T::C, ls: Seq<T::AL>) -> bool
+    decreases ls.len(),
+{
+    if ls.len() == 0 {
+        true
+    } else {
+        a_valid::<T>(c, ls.drop_last()) && T::a_enabled(c, a_run::<T>(c, ls.drop_last()), ls.last())
+    }
+}
+
+pub open spec fn a_trace<T: Instance>(ls: Seq<T::AL>) -> Seq<T::Ev>
+    decreases ls.len(),
+{
+    if ls.len() == 0 { Seq::empty() } else { a_trace::<T>(ls.drop_last()) + T::a_vis(ls.last()) }
+}
+
+pub open spec fn log_of<T: Instance>(c: T::C, als: Seq<T::AL>) -> Seq<T::E>
+    decreases als.len(),
+{
+    if als.len() == 0 {
+        Seq::empty()
+    } else {
+        log_of::<T>(c, als.drop_last()) + T::entries(c, a_run::<T>(c, als.drop_last()), als.last())
+    }
+}
+
+pub proof fn lemma_run_inv<T: Instance>(c: T::C, als: Seq<T::AL>)
+    requires
+        T::cfg_ok(c),
+        a_valid::<T>(c, als),
+    ensures
+        T::inv(c, a_run::<T>(c, als), log_of::<T>(c, als)),
+        trace_e::<T>(log_of::<T>(c, als)) == a_trace::<T>(als),
+    decreases als.len(),
+{
+    if als.len() == 0 {
+        T::i1_init(c);
+    } else {
+        let prev = als.drop_last();
+        let l = als.last();
+        lemma_run_inv::<T>(c, prev);
+        let s = a_run::<T>(c, prev);
+        T::i2_step(c, s, log_of::<T>(c, prev), l);
+        T::i4_vis(c, s, l);
+        lemma_trace_e_concat::<T>(log_of::<T>(c, prev), T::entries(c, s, l));
+    }
+}
+
+/// The theorem, once: every valid execution of the implementation has a valid execution of the spec, the
+/// explanation of its log, with the same visible events.
+pub proof fn theorem<T: Instance>(c: T::C, als: Seq<T::AL>) -> (lls: Seq<T::L>)
+    requires
+        T::cfg_ok(c),
+        a_valid::<T>(c, als),
+    ensures
+        valid::<T>(c, lls),
+        trace_l::<T>(lls) == a_trace::<T>(als),
+{
+    lemma_run_inv::<T>(c, als);
+    let log = log_of::<T>(c, als);
+    T::i3_refines(c, a_run::<T>(c, als), log);
+    lemma_trace::<T>(c, log, log.len() as int);
+    assert(log.take(log.len() as int) =~= log);
+    explain::<T>(log)
 }
 
 } // verus!
