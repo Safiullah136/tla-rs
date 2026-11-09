@@ -685,6 +685,16 @@ impl std::str::FromStr for Uri {
 }
 
 impl Version {
+    /// [QS2, QD7] A stand-in for semver's parser: the fork calls the real one. Pre-release versions (`-dev`) sort just
+    /// below their release, as semver orders them.
+    pub fn parse(text: &str) -> Result<Version, ()> {
+        let core = text.split('-').next().unwrap_or(text);
+        let mut parts = core.split('.').map(|p| p.parse::<u64>().map_err(|_| ()));
+        let (major, minor, patch) = (parts.next().ok_or(())??, parts.next().ok_or(())??, parts.next().ok_or(())??);
+        let release = Version::new(major, minor, patch).0 * 2;
+        Ok(Version(if core.len() < text.len() { release - 1 } else { release }))
+    }
+
     pub const fn new(major: u64, minor: u64, patch: u64) -> Version {
         Version(major * 1_000_000 + minor * 1_000 + patch) // [QS2] a stand-in for semver's order on release versions
     }

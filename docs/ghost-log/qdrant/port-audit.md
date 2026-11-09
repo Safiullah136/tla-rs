@@ -268,3 +268,18 @@ at most one transfer: names are unique in a state that satisfies P2 (`couple.rs`
 | QT8 (more) | `active_replica_peers` states its result (each active replica's peer, once); `transfers_of_replica` states that no key repeats when no two registered transfers share a name | `support_specs.rs` | the last-source check, and the abort loop's length |
 | QT19 (more) | `apply_collection_config_diffs` (trusted) states that an update naming no configuration field yields no diff and leaves the configuration as it was | `csm/action.rs` | P1 for a removal without a configuration change |
 | QS5 (revised) | `spec_all_peers_at_version` takes the two peer maps it reads, not the whole state | `csm/state/mod.rs` | a crash leaves the peers as they were, so the cancellation fix still holds on replay |
+
+**QD7 (2026-11-09): a port error found by Qdrant's own tests on the fork.** The two `LazyLock<Version>` statics
+(QT13) had been written from memory as `Version::new(1, 15, 0)` and `Version::new(1, 16, 0)`. Qdrant's values are
+`1.14.2-dev` (`CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE`) and `1.16.3-dev`
+(`ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`). On the fork, `create_shard_key_default_initial_state` failed for a
+peer at 1.14.2. Both functions are now `external_body` with Qdrant's text, `Version::parse(..)`. The fix version is
+an uninterpreted constant to the proofs (`spec_abort_fix_version`), and the premise `cancellation_fixed` names it.
+The port's opaque `Version` gained a `parse` stand-in (QS2). The fork uses semver's. This is the second constant or
+predicate written from memory (after `is_partial_or_recovery`, batch 3). The scripted comparison of copied methods
+did not cover constants; it now has to.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT13 (corrected) | the two statics as trusted functions with Qdrant's text, `Version::parse("1.14.2-dev")` and `Version::parse("1.16.3-dev")` | `support_specs.rs` | a static of an opaque type cannot be built in `verus!`; the values were wrong |
+| QS2 (more) | `Version::parse` on the opaque shim: release versions as before, a pre-release just below its release | `deps.rs` | the verbatim text of the statics |

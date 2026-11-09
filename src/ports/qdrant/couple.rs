@@ -251,11 +251,11 @@ pub open spec fn update_op_view(s: ClusterState, op: UpdateCollectionOperation) 
     }
 }
 
-/// Premise (scope, category 3a): every peer runs the transfer-cancellation fix (Qdrant 1.16). Before it, removing a
+/// Premise (scope, category 3a): every peer runs the transfer-cancellation fix (Qdrant 1.16.3). Before it, removing a
 /// replica also aborts the peer's transfers of other shards (spec.md §2, mixed-version clusters).
 pub open spec fn cancellation_fixed(s: ClusterState) -> bool {
     crate::ports::qdrant::csm::state::spec_all_peers_at_version(s.peer_address_by_id@, s.peer_metadata_by_id@,
-        crate::ports::qdrant::support_specs::spec_version(1, 16, 0))
+        crate::ports::qdrant::support_specs::spec_abort_fix_version())
 }
 
 /// What the validation of one removal knows (`plan_replica_changes`): the replica exists, and the list names exactly

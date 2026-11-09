@@ -327,17 +327,23 @@ pub broadcast group group_string_keys {
 
 // ---- [QT13] collection's `LazyLock<Version>` statics, as functions returning the version
 
-/// `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`.
+/// [QD3-3] `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`: a fixed version (its value stays opaque to the proofs).
+pub uninterp spec fn spec_abort_fix_version() -> Version;
+
+/// `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION` (collection_ops.rs), verbatim. [QD7] It was written as
+/// `Version::new(1, 16, 0)` from memory; Qdrant's own tests on the fork showed the other constant wrong (port-audit.md).
+#[verifier::external_body]
 pub fn abort_transfers_on_shard_drop_fix_from_version() -> (r: Version)
-    ensures r == spec_version(1, 16, 0), // [QD3-3]
+    ensures r == spec_abort_fix_version(),
 {
-    Version::new(1, 16, 0)
+    Version::parse("1.16.3-dev").expect("valid version string")
 }
 
-/// `CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE`.
+/// `CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE` (collection_meta_ops.rs), verbatim. [QD7] It was written as
+/// `Version::new(1, 15, 0)`; Qdrant's `create_shard_key_default_initial_state` fails on the fork with that value.
 #[verifier::external_body]
 pub fn create_custom_shards_in_initializing_state() -> Version {
-    Version::new(1, 15, 0)
+    Version::parse("1.14.2-dev").unwrap()
 }
 
 // ---- [QT8] plan.rs, `plan_set_shard_replica_state`: the transfers a deactivated replica takes part in, verbatim
