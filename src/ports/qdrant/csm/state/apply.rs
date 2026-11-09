@@ -33,6 +33,10 @@ impl ClusterState {
             !(*action is AddPeer || *action is RemovePeer || *action is SetPeerMetadata) ==>
                 final(self).peer_address_by_id == old(self).peer_address_by_id
                 && final(self).peer_metadata_by_id == old(self).peer_metadata_by_id,
+            // [QD5a] and what the two change: the cache and storage, given the same action, agree after it
+            final(self).aliases.0@ == alias_step(old(self).aliases.0@, *action),
+            *action is SetPeerMetadata ==> final(self).peer_address_by_id == old(self).peer_address_by_id
+                && final(self).peer_metadata_by_id@ == metadata_step(old(self).peer_metadata_by_id@, *action),
     {
         broadcast use crate::ports::qdrant::support_specs::group_string_keys,
             crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms,

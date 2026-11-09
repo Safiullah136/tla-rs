@@ -283,3 +283,41 @@ did not cover constants; it now has to.
 |---|---|---|---|
 | QT13 (corrected) | the two statics as trusted functions with Qdrant's text, `Version::parse("1.14.2-dev")` and `Version::parse("1.16.3-dev")` | `support_specs.rs` | a static of an opaque type cannot be built in `verus!`; the values were wrong |
 | QS2 (more) | `Version::parse` on the opaque shim: release versions as before, a pre-release just below its release | `deps.rs` | the verbatim text of the statics |
+
+**QD5a-1 (2026-11-09): the host's driver of the CSM.** `src/ports/qdrant/host/`. `state_machine.rs` is
+`lib/storage/src/content_manager/consensus_manager/state_machine.rs` at the pin: `apply_with_state_machine`,
+`plan_operation`, `prepare_state_machine`, `finish_state_machine`, `invalidate_state_machine`,
+`should_check_state_machine`, `CachedStateMachine`, `read_cluster_state` and `resync_collections`. Of these functions'
+130 non-blank lines, 91 are kept verbatim (70.0%). The other 39 are the lock guards written as the fields they guard
+(QT-H1, 17 lines), signatures (`&self`, `pub(super)`, named results), the three `for` loops (QT16), `rand` (QT-H6), and
+`read_cluster_state`'s body (trusted, QT-H3). `action_applier.rs` holds the executor's contract C1, `validation.rs` the
+debug-build check, and `mod.rs` the manager's fields that the driver reads, the `CollectionContainer` methods it
+calls, and the theorem (`applied_one`). Not ported: the configuration-change path (`plan_operations`,
+`apply_conf_change_*`, `apply_raft_conf_change`; R1), `notify_operation` (P4), and the tests module.
+
+The CSM gained ensures that the driver needs; no ported line of the CSM changed. `ClusterState::apply_action`
+states what `UpdateAliases` and `SetPeerMetadata` leave (`couple.rs`, `alias_step`, `metadata_step`).
+`ConsensusStateMachine::apply_actions` states the compared part (`hview`) after the actions. `ConsensusStateMachine::new`
+states its fields.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H1 | the locks as the consensus thread's exclusive access: `RwLock<Persistent>`, `Mutex<CachedStateMachine>` and `Arc<C>` as plain fields; the driver's `&self` methods take `&mut self`; the guards `persistent` and `cached` written as the fields they guard; `prepare_state_machine` returns `&CachedStateMachine` (a `MutexGuard`) | `host/` | Verus has no model of these locks. The cache's only other user is discovery, which only sets `needs_reload`, and the invariant allows a reload at any point (host.md §2) |
+| QT-H2 | the manager keeps the three fields the driver reads; `CollectionContainer` declares the three methods the driver calls | `host/mod.rs` | the rest belongs to the host |
+| QT-H3 | `Persistent` opaque; the bodies of `read_cluster_state` and `apply_action` (`apply_action_impl`) stay with the host, trusted, under contract C1 | `host/` | they read and write the ToC and the persistent files |
+| QT-H4 | `take_dirty_collections` returns a `Vec` (upstream a `BTreeSet`), and `resync_collections` iterates it by index | `host/` | verified code cannot iterate a `BTreeSet` |
+| QT-H5 | visibility: the `pub(super)` items, and the private fields of the manager and the cache, public | `host/` | the theorem in `host/mod.rs` names them |
+| QT-H6 | `validation::compare` trusted, its result unconstrained; `should_check_state_machine` trusted, without `\|\| rand::random_ratio(1, 100)` | `host/` | the crate has no `rand`; on a report the driver only marks the cache for reloading |
+| QT16 (more) | the driver's three `for` loops by index | `state_machine.rs` | no slice or iterator `for` in verified code |
+| QT17 (more) | the debug-build `panic!` as `diverged_panic`; its message gives the operations by count | `state_machine.rs` | `format!`; the port's operation types derive no `Debug` |
+| QT18 (more) | the derived `Clone` of `Action` (33 variants, trusted) and of `PeerMetadata` (verified) written out | `csm/action.rs`, `deps.rs` | the executor gets `action.clone()`; `SetPeerMetadata` stores a clone |
+| QS7 | `update_aliases` (trusted) returns `spec_update_aliases(aliases, remove, set)`, an uninterpreted function | `support_specs.rs` | the cache and storage apply the same alias action to the same aliases |
+| QS8 | std's `slice::from_ref`, already specified in the Timely shims, is used here | `src/ports/timely/shims.rs` | `finish_state_machine` takes one-element slices |
+
+Contracts the driver takes (gate-condition taxonomy):
+
+| Contract | Category | Where |
+|---|---|---|
+| C1: storage executes an action of the first slice as `ClusterState::apply_action` executes it; a failed action took effect whole or not at all; `read_cluster_state` returns storage | 1b (the collection and persistent-state code) | `action_applier.rs`, `read_cluster_state` |
+| the node's context does not change, and `node_context` returns it | 1b | `CollectionContainer::node_context` |
+| D1: no collection is dirty (only a partial snapshot recovery marks one) | 3a | `CollectionContainer::take_dirty_collections` |

@@ -1,0 +1,129 @@
+//! [QD5a] The host's driver of the consensus state machine (docs/ghost-log/qdrant/host.md §2). Qdrant's
+//! `ConsensusManager` as far as the driver reads it (`lib/storage/src/content_manager/consensus_manager.rs`), the
+//! `CollectionContainer` methods it calls (`content_manager/mod.rs`), the driver (`state_machine.rs`), and the storage
+//! contract C1 (`action_applier.rs`, `read_cluster_state`). Port changes are marked `[port, QT-Hn]` (port-audit.md,
+//! QD5a). The theorem, `applied_one`, is the driver's postcondition.
+#![allow(unused_imports)]
+use vstd::prelude::*;
+
+use crate::ports::qdrant::deps::*;
+use crate::ports::qdrant::ops::*;
+use crate::ports::qdrant::couple::*;
+use crate::ports::qdrant::csm::{Action, ClusterState, NodeContext, Plan};
+use crate::protocol::Qdrant::model as qm;
+use crate::protocol::Qdrant::safety as qs;
+
+pub mod action_applier;
+pub mod state_machine;
+pub mod validation;
+
+pub use self::state_machine::{CachedStateMachine, read_cluster_state};
+
+verus! {
+
+/// `consensus::persistent::Persistent`: Raft's state on disk, the peers' addresses and metadata, the cluster metadata.
+/// [port, QT-H3] Opaque: the driver reads it only through `read_cluster_state` and the debug-build check.
+pub struct Persistent {
+    _opaque: u64,
+}
+
+/// The table of contents as the driver calls it (`content_manager/mod.rs`). [port, QT-H2] the methods the driver
+/// calls; the implementation (the ToC) stays with the host.
+pub trait CollectionContainer {
+    /// [QD5a] This node's context: it is built from the node's storage configuration and does not change.
+    spec fn spec_node_context(&self) -> NodeContext;
+
+    fn node_context(&self) -> (r: NodeContext)
+        ensures r == self.spec_node_context();
+
+    fn collection_state(&self, collection: &str) -> Option<State>;
+
+    /// [port, QT-H4] the dirty names as a `Vec` (a `BTreeSet`: the driver only iterates it, in order)
+    fn take_dirty_collections(&self) -> (r: Vec<CollectionId>)
+        ensures r@.len() == 0; // [QD5a, D1] only a partial snapshot recovery marks a collection dirty: out of scope (3a)
+}
+
+pub struct ConsensusManager<C: CollectionContainer> {
+    pub persistent: Persistent, // [port, QT-H1] `RwLock<Persistent>`
+    pub toc: C, // [port, QT-H1] `Arc<C>`; [port, QT-H5] public
+    pub state_machine: CachedStateMachine, // [port, QT-H1] `Mutex<CachedStateMachine>`; [port, QT-H5] public
+    // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
+    // sender, the thread status, the diagnostics) are left out
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD5a] Storage, and what the driver keeps of it
+// ---------------------------------------------------------------------------------------------
+
+/// The applied state in storage: what `read_cluster_state` returns from the ToC and the persistent state (C1).
+pub uninterp spec fn applied<C>(toc: C, persistent: Persistent) -> ClusterState;
+
+/// The cache agrees with storage on the compared part (`couple.rs`, `hview`), and both are inside the first slice.
+pub open spec fn coupled(cache: ClusterState, storage: ClusterState) -> bool {
+    gate(cache) && gate(storage) && hview(cache) == hview(storage)
+}
+
+/// Storage `t` is where the first `k` of actions `acts` lead from storage `s` (C1 applies an action whole or not at
+/// all).
+pub open spec fn on_trajectory(s: ClusterState, acts: Seq<Action>, k: int, t: ClusterState) -> bool {
+    0 <= k <= acts.len() && gate(t) && hview(t) == hsteps(hview(s), acts.take(k))
+}
+
+/// The execution of a plan that refines the model's operation `op` on storage `s` stopped at `t`.
+pub open spec fn crashed(s: ClusterState, op: qm::Op, t: ClusterState) -> bool {
+    exists|acts: Seq<Action>, k: int| refines(s, op, acts) && #[trigger] on_trajectory(s, acts, k, t)
+}
+
+/// The plans' actions are all in the first slice.
+pub open spec fn plans_in_slice(plans: Seq<Plan>) -> bool {
+    forall|i: int| 0 <= i < plans.len() ==> in_slice(#[trigger] plans[i].actions@)
+}
+
+/// The plans' actions, plan after plan, on the compared part.
+pub open spec fn hsteps_plans(h: HView, plans: Seq<Plan>) -> HView
+    decreases plans.len(),
+{
+    if plans.len() == 0 { h } else { hsteps(hsteps_plans(h, plans.drop_last()), plans.last().actions@) }
+}
+
+impl<C: CollectionContainer> ConsensusManager<C> {
+    pub open spec fn storage(self) -> ClusterState {
+        applied(self.toc, self.persistent)
+    }
+
+    pub open spec fn cache(self) -> ClusterState {
+        self.state_machine.machine.spec_state()
+    }
+
+    /// The driver's invariant: storage is inside the first slice, and a cache not marked for reloading is coupled with
+    /// it and carries this node's context.
+    pub open spec fn host_inv(self) -> bool {
+        &&& gate(self.storage())
+        &&& !self.state_machine.needs_reload ==> coupled(self.cache(), self.storage())
+            && self.state_machine.machine.spec_context() == self.toc.spec_node_context()
+    }
+}
+
+/// [QD5a-1] The theorem, for one committed operation `o` of the first slice. From a state where the driver's invariant
+/// holds, storage satisfies P2's invariant, and the operation's premises hold:
+/// - the invariant holds again;
+/// - on success, storage took the model's step;
+/// - on failure, either the plan was rejected and storage is unchanged, or an action failed: the cache is marked for
+///   reloading and storage stopped on the trajectory of a plan that refines the step (P1 takes it from there).
+pub open spec fn applied_one<C: CollectionContainer>(
+    m0: ConsensusManager<C>,
+    m1: ConsensusManager<C>,
+    o: ConsensusOperations,
+    r: StorageResult<bool>,
+) -> bool {
+    let s0 = m0.storage();
+    let s1 = m1.storage();
+    let op = op_view(s0, o);
+    m0.host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap()) ==> {
+        &&& m1.host_inv()
+        &&& r is Ok ==> view(s1) == qm::step(view(s0), op.unwrap()).unwrap()
+        &&& r is Err ==> s1 == s0 || m1.state_machine.needs_reload && crashed(s0, op.unwrap(), s1)
+    }
+}
+
+} // verus!

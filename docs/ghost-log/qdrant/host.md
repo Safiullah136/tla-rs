@@ -48,5 +48,33 @@ is its only other user, and an invalidation only forces a reload from storage, w
 The port models the lock as the consensus thread's exclusive access, with invalidations as an environment step that
 sets `needs_reload` (a T-ledger entry).
 
+**QD5a-1 (2026-11-09): done.** `src/ports/qdrant/host/` (port-audit.md, QD5a-1). What changed from the design above:
+
+- *What is compared.* The cache's actions are proved against the model only through the view, so the cache and
+  storage are compared on the part the theorem needs (`couple.rs`, `hview`). That part is the model's view, the
+  aliases (an operation names its collection through them) and the peers with their metadata (the premise on the
+  cancellation fix reads them). On that part, one action of the first slice is a function (`hstep`). Storage in C1 and
+  the cache in `ClusterState::apply_action` both follow it, so the two agree after the same actions.
+- *The failed action.* C1 says it took effect whole or not at all. Upstream's comment says an action "may have
+  persisted only part of its work"; on what `read_cluster_state` returns, the contract claims that the part is the
+  whole action or none of it. This is the trust C1 adds over `ClusterState::apply_action`.
+- *The theorem* is the driver's postcondition, `applied_one` (`host/mod.rs`). Take an operation of the first slice, a
+  state where the driver's invariant holds (`host_inv`: storage is in the slice; a cache not marked for reloading
+  agrees with it and carries the node's context), storage satisfying P2's invariant, and the premises holding. Then
+  the invariant holds again, and:
+  - on success, storage took the model's step;
+  - on failure, either the plan was rejected and storage is unchanged, or an action failed: the cache is marked for
+    reloading, and storage stopped after some prefix of a plan that refines the step (`crashed`).
+- *Contracts* (category): C1 (1b); the node's context is fixed (1b); D1, no dirty collection (3a).
+
+Verified with the CSM and the replay test (Qdrant's 20 modules): Verus 0.2026.10.18, default rlimit, 197 verified
+(184 before), 0 errors, 0 trigger notes. The port still builds as a plain crate (`make_portcheck.sh`).
+
+**Next, QD5a-2: the retry.** `crashed` names some plan that refines the step. The replay lemmas need the plan the code
+makes: its accepted-iff condition and its state-changing actions (`replay.rs`, `*_accepts`, `*_acts`). Step 1 lifts
+these from the slice's plan functions to `ConsensusStateMachine::plan`. Step 2 restates P1 on the trajectory: a replay
+planned at a crash point is again a plan whose every prefix lands on the original plan's trajectory. Then any number
+of failed attempts followed by a successful one ends where one successful attempt ends.
+
 **Not in QD5a.** Configuration changes (`apply_conf_change_with_state_machine`, R1), the responses to clients
 (`notify_operation`, P4 and L6), and the snapshot (L1, `apply_snapshot`).

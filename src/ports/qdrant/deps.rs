@@ -484,10 +484,19 @@ pub struct CollectionConfigInternal {
 // lib/collection/src/operations/types.rs, lib/storage/src/{types.rs, content_manager/alias_mapping.rs}
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)] // [QT1]
+#[derive(Debug, PartialEq, Eq)] // [QT1]; [port, QT18] `Clone` below
 pub struct PeerMetadata {
     /// Peer Qdrant version
     pub version: Version,
+}
+
+// [port, QT18] the derived `Clone`, written out (verified: `Version` is `Copy`)
+impl Clone for PeerMetadata {
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        PeerMetadata { version: self.version }
+    }
 }
 
 pub type PeerAddressById = HashMap<PeerId, Uri>;

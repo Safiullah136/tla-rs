@@ -9,7 +9,7 @@ use crate::ports::qdrant::ops::UpdateCollection;
 
 verus! {
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)] // [port, QT18] `Clone` below
 pub enum Action {
     AddPeer {
         peer_id: PeerId,
@@ -183,6 +183,50 @@ pub enum Action {
         config: QuotaConfig,
     },
     // [port, QT5] the five `staging` test actions (`#[cfg(feature = "staging")]`) are not in the default build
+}
+
+// [port, QT18] the derived `Clone`, written out: the same variant-wise clone, trusted to return an equal value
+impl Clone for Action {
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        match self {
+            Action::AddPeer { peer_id, uri } => Action::AddPeer { peer_id: peer_id.clone(), uri: uri.clone() },
+            Action::RemovePeer { peer_id } => Action::RemovePeer { peer_id: peer_id.clone() },
+            Action::CreateCollection { collection, state } => Action::CreateCollection { collection: collection.clone(), state: state.clone() },
+            Action::DropCollection { collection } => Action::DropCollection { collection: collection.clone() },
+            Action::UpdateCollectionConfig { collection, diff } => Action::UpdateCollectionConfig { collection: collection.clone(), diff: diff.clone() },
+            Action::AddNamedVector { collection, vector_name, config } => Action::AddNamedVector { collection: collection.clone(), vector_name: vector_name.clone(), config: config.clone() },
+            Action::DropNamedVector { collection, vector_name } => Action::DropNamedVector { collection: collection.clone(), vector_name: vector_name.clone() },
+            Action::SetPayloadIndex { collection, field_name, field_schema } => Action::SetPayloadIndex { collection: collection.clone(), field_name: field_name.clone(), field_schema: field_schema.clone() },
+            Action::DropPayloadIndex { collection, field_name } => Action::DropPayloadIndex { collection: collection.clone(), field_name: field_name.clone() },
+            Action::CreateAndRegisterShards { collection, shard_key, shards } => Action::CreateAndRegisterShards { collection: collection.clone(), shard_key: shard_key.clone(), shards: shards.clone() },
+            Action::InvalidateCleanLocalShards { collection, shard_ids } => Action::InvalidateCleanLocalShards { collection: collection.clone(), shard_ids: shard_ids.clone() },
+            Action::RemoveShardKey { collection, shard_key } => Action::RemoveShardKey { collection: collection.clone(), shard_key: shard_key.clone() },
+            Action::DropShard { collection, shard_id } => Action::DropShard { collection: collection.clone(), shard_id: shard_id.clone() },
+            Action::SetShardNumber { collection, shard_number } => Action::SetShardNumber { collection: collection.clone(), shard_number: shard_number.clone() },
+            Action::RemoveShardFromKeyMapping { collection, shard_id, shard_key } => Action::RemoveShardFromKeyMapping { collection: collection.clone(), shard_id: shard_id.clone(), shard_key: shard_key.clone() },
+            Action::SetReplicaState { collection, shard_id, peer_id, state } => Action::SetReplicaState { collection: collection.clone(), shard_id: shard_id.clone(), peer_id: peer_id.clone(), state: state.clone() },
+            Action::RemoveReplica { collection, shard_id, peer_id } => Action::RemoveReplica { collection: collection.clone(), shard_id: shard_id.clone(), peer_id: peer_id.clone() },
+            Action::InitLocalShard { collection, shard_id, mode } => Action::InitLocalShard { collection: collection.clone(), shard_id: shard_id.clone(), mode: mode.clone() },
+            Action::RegisterTransfer { collection, transfer } => Action::RegisterTransfer { collection: collection.clone(), transfer: transfer.clone() },
+            Action::SetTransferMethod { collection, key, method } => Action::SetTransferMethod { collection: collection.clone(), key: key.clone(), method: method.clone() },
+            Action::DeleteMigratedPoints { collection, key } => Action::DeleteMigratedPoints { collection: collection.clone(), key: key.clone() },
+            Action::RevertHashRing { collection, key } => Action::RevertHashRing { collection: collection.clone(), key: key.clone() },
+            Action::SetReshardingState { collection, state } => Action::SetReshardingState { collection: collection.clone(), state: state.clone() },
+            Action::SetReshardingStage { collection, stage } => Action::SetReshardingStage { collection: collection.clone(), stage: stage.clone() },
+            Action::StopTransferDriver { collection, key } => Action::StopTransferDriver { collection: collection.clone(), key: key.clone() },
+            Action::RevertProxyShard { collection, shard_id } => Action::RevertProxyShard { collection: collection.clone(), shard_id: shard_id.clone() },
+            Action::UnproxifyShard { collection, shard_id } => Action::UnproxifyShard { collection: collection.clone(), shard_id: shard_id.clone() },
+            Action::SpawnTransferDriver { collection, transfer } => Action::SpawnTransferDriver { collection: collection.clone(), transfer: transfer.clone() },
+            Action::UnregisterTransfer { collection, key, outcome } => Action::UnregisterTransfer { collection: collection.clone(), key: key.clone(), outcome: outcome.clone() },
+            Action::UpdateAliases { set, remove } => Action::UpdateAliases { set: set.clone(), remove: remove.clone() },
+            Action::SetPeerMetadata { peer_id, metadata } => Action::SetPeerMetadata { peer_id: peer_id.clone(), metadata: metadata.clone() },
+            Action::SetClusterMetadataKey { key, value } => Action::SetClusterMetadataKey { key: key.clone(), value: value.clone() },
+            Action::SetQuotaConfig { config } => Action::SetQuotaConfig { config: config.clone() },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Structural)] // [port, QT2]

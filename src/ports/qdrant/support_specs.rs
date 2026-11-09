@@ -54,6 +54,11 @@ pub fn find_transfer(transfers: &HashSet<ShardTransfer>, key: ShardTransferKey) 
     transfers.iter().find(|transfer| key.check(transfer)).cloned()
 }
 
+/// [QD5a] What `update_aliases` leaves: a function of the aliases and the action's two lists (std's ordered iteration;
+/// the content stays opaque). The cache and storage apply the same action to the same aliases.
+pub uninterp spec fn spec_update_aliases(aliases: Map<String, CollectionId>, remove: BTreeSet<String>,
+    set: BTreeMap<String, CollectionId>) -> Map<String, CollectionId>;
+
 /// `state.transfers.retain(|transfer| !key.check(transfer))` (apply.rs, `UnregisterTransfer`).
 #[verifier::external_body]
 #[verifier::deprecated_postcondition_mut_ref_style(false)]
@@ -65,7 +70,10 @@ pub fn retain_other_transfers(transfers: &mut HashSet<ShardTransfer>, key: Shard
 
 /// `for alias in remove { self.aliases.remove(alias); } for (alias, collection) in set { self.aliases.insert(..) }`.
 #[verifier::external_body]
-pub fn update_aliases(aliases: &mut AliasMapping, remove: &BTreeSet<String>, set: &BTreeMap<String, CollectionId>) {
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn update_aliases(aliases: &mut AliasMapping, remove: &BTreeSet<String>, set: &BTreeMap<String, CollectionId>)
+    ensures final(aliases).0@ == spec_update_aliases(old(aliases).0@, *remove, *set), // [QD5a] a function of its inputs
+{
     for alias in remove {
         aliases.remove(alias);
     }

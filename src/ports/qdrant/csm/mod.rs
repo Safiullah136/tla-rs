@@ -27,7 +27,9 @@ pub struct ConsensusStateMachine {
 }
 
 impl ConsensusStateMachine {
-    pub fn new(state: ClusterState, context: NodeContext) -> Self {
+    pub fn new(state: ClusterState, context: NodeContext) -> (r: Self)
+        ensures r.spec_state() == state, r.spec_context() == context, // [QD5a]
+    {
         Self { state, context }
     }
 
@@ -68,6 +70,9 @@ impl ConsensusStateMachine {
             // [QD3-3] the cached state follows the model's actions, and stays in the first slice
             gate(old(self).spec_state()) && in_slice(actions@) ==> gate(final(self).spec_state())
                 && view(final(self).spec_state()) == qa::apply_all(view(old(self).spec_state()), acts_view(actions@)),
+            // [QD5a] the part the host compares with storage
+            gate(old(self).spec_state()) && in_slice(actions@) ==>
+                hview(final(self).spec_state()) == hsteps(hview(old(self).spec_state()), actions@),
             final(self).spec_context() == old(self).spec_context(),
     {
         // [port, QT16] `for action in actions`: by index
@@ -78,15 +83,24 @@ impl ConsensusStateMachine {
                 self.context == old(self).context,
                 gate(old(self).state) && in_slice(actions@) ==> gate(self.state)
                     && view(self.state) == qa::apply_all(view(old(self).state), acts_view(actions@.take(i as int))),
+                gate(old(self).state) && in_slice(actions@) ==> // [QD5a]
+                    hview(self.state) == hsteps(hview(old(self).state), actions@.take(i as int)),
             decreases actions.len() - i,
         {
             proof {
                 if gate(old(self).state) && in_slice(actions@) {
                     assert(act_view(actions@[i as int]) is Some);
                     lemma_acts_take(view(old(self).state), actions@, i as int);
+                    lemma_hsteps_take(hview(old(self).state), actions@, i as int); // [QD5a]
                 }
             }
+            let ghost before = self.state; // [QD5a]
             self.state.apply_action(&actions[i]);
+            proof { // [QD5a] the compared part moves by the action
+                if gate(old(self).state) && in_slice(actions@) {
+                    assert(hview(self.state) == hstep(hview(before), actions@[i as int]));
+                }
+            }
             i += 1;
         }
         proof { assert(actions@.take(actions@.len() as int) =~= actions@); }

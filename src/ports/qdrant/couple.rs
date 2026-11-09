@@ -11,7 +11,7 @@ use crate::protocol::Qdrant::safety as qs;
 use crate::ports::qdrant::csm::action::Action;
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::csm::state::ClusterState;
-use crate::ports::qdrant::support_specs::{str_key, conflicts, replica_filter, removed_replica_filter};
+use crate::ports::qdrant::support_specs::{str_key, conflicts, replica_filter, removed_replica_filter, spec_update_aliases};
 use crate::ports::qdrant::ops::{ShardTransferOperations, SetShardReplicaState, UpdateCollectionOperation, Change,
     CreateCollectionOperation, CollectionMetaOperations, ConsensusOperations};
 use crate::ports::qdrant::support_specs::dist_view;
@@ -916,5 +916,83 @@ pub proof fn lemma_list_short(st: State, shard: ShardId, peer: PeerId, keys: Seq
     }
 }
 
-} // verus!
+// ---------------------------------------------------------------------------------------------
+// [QD5a] What the host compares between its cached state and storage
+// ---------------------------------------------------------------------------------------------
 
+/// The part of a cluster state the host's theorem compares between the cached state and storage: the model's view,
+/// the aliases (operations name collections through them, `resolve`), and the peers with their metadata (the premise
+/// on the cancellation fix reads them, `cancellation_fixed`).
+pub type HView = (m::CState, Map<String, CollectionId>, Map<PeerId, Uri>, Map<PeerId, PeerMetadata>);
+
+pub open spec fn hview(s: ClusterState) -> HView {
+    (view(s), s.aliases.0@, s.peer_address_by_id@, s.peer_metadata_by_id@)
+}
+
+/// One action on the aliases: only `UpdateAliases` changes them.
+pub open spec fn alias_step(al: Map<String, CollectionId>, a: Action) -> Map<String, CollectionId> {
+    match a {
+        Action::UpdateAliases { set, remove } => spec_update_aliases(al, remove, set),
+        _ => al,
+    }
+}
+
+/// One action of the first slice on the peers' metadata: only `SetPeerMetadata` changes it (`AddPeer` and
+/// `RemovePeer` are outside the slice).
+pub open spec fn metadata_step(md: Map<PeerId, PeerMetadata>, a: Action) -> Map<PeerId, PeerMetadata> {
+    match a {
+        Action::SetPeerMetadata { peer_id, metadata } => md.insert(peer_id, metadata),
+        _ => md,
+    }
+}
+
+/// One action of the first slice on the compared part (the peers' addresses change only outside the slice).
+pub open spec fn hstep(h: HView, a: Action) -> HView {
+    (qa::apply(h.0, act_view(a).unwrap()), alias_step(h.1, a), h.2, metadata_step(h.3, a))
+}
+
+/// Actions of the first slice, in order, on the compared part.
+pub open spec fn hsteps(h: HView, acts: Seq<Action>) -> HView
+    decreases acts.len(),
+{
+    if acts.len() == 0 { h } else { hstep(hsteps(h, acts.drop_last()), acts.last()) }
+}
+
+/// One more action.
+pub proof fn lemma_hsteps_take(h: HView, acts: Seq<Action>, i: int)
+    requires 0 <= i < acts.len(),
+    ensures hsteps(h, acts.take(i + 1)) == hstep(hsteps(h, acts.take(i)), acts[i]),
+{
+    assert(acts.take(i + 1).drop_last() =~= acts.take(i));
+}
+
+/// The model's part of `hsteps` is `apply_all`.
+pub proof fn lemma_hsteps_view(h: HView, acts: Seq<Action>)
+    requires in_slice(acts),
+    ensures hsteps(h, acts).0 == qa::apply_all(h.0, acts_view(acts)),
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        let d = acts.drop_last();
+        assert forall|i: int| 0 <= i < d.len() implies #[trigger] act_view(d[i]) is Some by {
+            assert(d[i] == acts[i]);
+        }
+        lemma_hsteps_view(h, d);
+        assert(acts_view(acts).drop_last() =~= acts_view(d));
+        assert(act_view(acts[acts.len() - 1]) is Some);
+    }
+}
+
+/// A state that agrees with another on the compared part names the same operations, takes the same premises, and
+/// refines the same plans.
+pub proof fn lemma_same_hview(c: ClusterState, s: ClusterState, o: ConsensusOperations, op: qm::Op, acts: Seq<Action>)
+    requires hview(c) == hview(s),
+    ensures
+        op_view(c, o) == op_view(s, o),
+        premises(c, op) == premises(s, op),
+        refines(c, op, acts) == refines(s, op, acts),
+{
+    assert(forall|name: Seq<char>| resolve(c, name) == resolve(s, name));
+}
+
+} // verus!
