@@ -20,6 +20,8 @@
 //! - `behavior`: the theorem `theorem_subsumption` (every prefix of a clean raft-rs behavior lifts to a valid RaftOR
 //!   behavior ending in relation with its last state) and `theorem_subsumption_safety` (RaftOR's safety invariant at
 //!   the lift).
+//! - `plus` [B45, M2b]: Raft⁺, raft-rs's distributed model with crashes and early sends (durable lengths, flush and
+//!   restart steps, RaftOR's guards on a campaign and on the leader's own count).
 pub mod map;
 pub mod lifts;
 pub mod actions;
@@ -30,3 +32,4 @@ pub mod sim;
 pub mod node;
 pub mod step;
 pub mod behavior;
+pub mod plus;
