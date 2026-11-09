@@ -231,13 +231,13 @@ pub proof fn lemma_transfers_view_insert(ts: Set<ShardTransfer>, t: ShardTransfe
     assert(transfers_view(ts.insert(t)) =~= transfers_view(ts).insert(transfer_view(t))) by {
         assert forall|x: m::Transfer| #[trigger] transfers_view(ts.insert(t)).contains(x)
             implies transfers_view(ts).insert(transfer_view(t)).contains(x) by {
-            let y = choose|y: ShardTransfer| ts.insert(t).contains(y) && transfer_view(y) == x;
+            let y = choose|y: ShardTransfer| #[trigger] ts.insert(t).contains(y) && transfer_view(y) == x;
             if y != t { assert(ts.contains(y)); }
         }
         assert forall|x: m::Transfer| #[trigger] transfers_view(ts).insert(transfer_view(t)).contains(x)
             implies transfers_view(ts.insert(t)).contains(x) by {
             if x != transfer_view(t) {
-                let y = choose|y: ShardTransfer| ts.contains(y) && transfer_view(y) == x;
+                let y = choose|y: ShardTransfer| #[trigger] ts.contains(y) && transfer_view(y) == x;
                 assert(ts.insert(t).contains(y));
             } else {
                 assert(ts.insert(t).contains(t));
@@ -262,7 +262,7 @@ pub proof fn lemma_transfers_view_filter(ts: Set<ShardTransfer>, key: ShardTrans
         assert(ts.contains(y));
     }
     assert forall|x: m::Transfer| #[trigger] r.contains(x) implies l.contains(x) by {
-        let y = choose|y: ShardTransfer| ts.contains(y) && transfer_view(y) == x;
+        let y = choose|y: ShardTransfer| #[trigger] ts.contains(y) && transfer_view(y) == x;
         assert(ts.filter(|t: ShardTransfer| spec_key(t) != key).contains(y));
     }
     assert(l =~= r);
