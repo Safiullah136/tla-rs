@@ -56,7 +56,10 @@ pub fn find_transfer(transfers: &HashSet<ShardTransfer>, key: ShardTransferKey) 
 
 /// `state.transfers.retain(|transfer| !key.check(transfer))` (apply.rs, `UnregisterTransfer`).
 #[verifier::external_body]
-pub fn retain_other_transfers(transfers: &mut HashSet<ShardTransfer>, key: ShardTransferKey) {
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn retain_other_transfers(transfers: &mut HashSet<ShardTransfer>, key: ShardTransferKey)
+    ensures final(transfers)@ == old(transfers)@.filter(|t: ShardTransfer| spec_key(t) != key), // std `retain`
+{
     transfers.retain(|transfer| !key.check(transfer));
 }
 

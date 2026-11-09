@@ -207,7 +207,7 @@ impl ReplicaState {
 // lib/collection/src/shards/transfer/mod.rs
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Structural)] // [QT1], [QT2]
+#[derive(Debug, PartialEq, Eq, Hash, Structural)] // [QT1], [QT2]; [port, QT18] `Clone` below
 pub struct ShardTransfer {
     pub shard_id: ShardId,
     /// Target shard ID if different than source shard ID
@@ -225,8 +225,33 @@ pub struct ShardTransfer {
     pub filter: Option<Filter>,
 }
 
+// [port, QT18] the derived `Clone`, written out: the same field-wise clone, trusted to return an equal value
+impl Clone for ShardTransfer {
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        ShardTransfer {
+            shard_id: self.shard_id,
+            to_shard_id: self.to_shard_id,
+            from: self.from,
+            to: self.to,
+            sync: self.sync,
+            method: self.method,
+            filter: self.filter,
+        }
+    }
+}
+
+/// [QD3-2] `ShardTransfer::key` as a spec function.
+pub open spec fn spec_key(t: ShardTransfer) -> ShardTransferKey {
+    ShardTransferKey { shard_id: t.shard_id, to_shard_id: t.to_shard_id, from: t.from, to: t.to }
+}
+
 impl ShardTransfer {
-    pub fn key(&self) -> ShardTransferKey {
+    pub fn key(&self) -> (r: ShardTransferKey)
+        ensures r == spec_key(*self),
+    {
         let ShardTransfer {
             shard_id,
             to_shard_id,

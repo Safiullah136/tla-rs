@@ -196,3 +196,13 @@ original `match`, the same result). Both are now verbatim. A scripted comparison
 | QT17 (more) | 14 error functions for the transfer group, plus `err_internal_signal`. Its message leaves out the formatted operation, because the operations carry opaque fields | the transfer group, the machine's `plan` | `format!` |
 | QS4 | std's `Box::as_ref` specified | `support_specs.rs` | the machine reads the boxed operation through it |
 
+**QD3-2 (2026-11-09): `apply_action` refines the model.** For every action of the first slice (`act_view` is
+`Some`), and from any state inside the slice (`gate`), `view(after) == actions::apply(view(before), act_view(action))`
+and the state stays inside the slice. The lemmas are in `couple.rs`: the view commutes with updating or removing a
+replica, a shard or a collection, with registering a transfer, and with unregistering one by name.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT18 (more) | `ShardTransfer`'s derived `Clone` written out the same way | `deps.rs` | `RegisterTransfer` stores a clone |
+| QT8 (more) | `retain_other_transfers` states std `retain`'s effect (a filter by `spec_key`) | `support_specs.rs` | `UnregisterTransfer`'s refinement needs it |
+

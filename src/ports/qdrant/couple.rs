@@ -206,5 +206,67 @@ pub proof fn lemma_collections_view_same(c: Map<String, State>, name: String, st
     assert(collections_view(c).insert(name@, coll_view(st)) =~= collections_view(c));
 }
 
+/// The view commutes with dropping one collection (by name).
+pub proof fn lemma_collections_view_remove(c: Map<String, State>, name: String)
+    ensures collections_view(c.remove(name)) == collections_view(c).remove(name@),
+{
+    broadcast use crate::ports::qdrant::support_specs::group_string_keys;
+    let l = collections_view(c.remove(name));
+    let r = collections_view(c).remove(name@);
+    assert forall|k: Seq<char>| #[trigger] l.contains_key(k) == r.contains_key(k) by {
+        lemma_collections_view(c.remove(name), str_key(k));
+        lemma_collections_view(c, str_key(k));
+    }
+    assert forall|k: Seq<char>| #[trigger] l.contains_key(k) implies l[k] == r[k] by {
+        lemma_collections_view(c.remove(name), str_key(k));
+        lemma_collections_view(c, str_key(k));
+    }
+    assert(l =~= r);
+}
+
+/// The view commutes with registering one transfer.
+pub proof fn lemma_transfers_view_insert(ts: Set<ShardTransfer>, t: ShardTransfer)
+    ensures transfers_view(ts.insert(t)) == transfers_view(ts).insert(transfer_view(t)),
+{
+    assert(transfers_view(ts.insert(t)) =~= transfers_view(ts).insert(transfer_view(t))) by {
+        assert forall|x: m::Transfer| #[trigger] transfers_view(ts.insert(t)).contains(x)
+            implies transfers_view(ts).insert(transfer_view(t)).contains(x) by {
+            let y = choose|y: ShardTransfer| ts.insert(t).contains(y) && transfer_view(y) == x;
+            if y != t { assert(ts.contains(y)); }
+        }
+        assert forall|x: m::Transfer| #[trigger] transfers_view(ts).insert(transfer_view(t)).contains(x)
+            implies transfers_view(ts.insert(t)).contains(x) by {
+            if x != transfer_view(t) {
+                let y = choose|y: ShardTransfer| ts.contains(y) && transfer_view(y) == x;
+                assert(ts.insert(t).contains(y));
+            } else {
+                assert(ts.insert(t).contains(t));
+            }
+        }
+    }
+}
+
+/// The view commutes with unregistering the transfers named `key` (in the slice: no target shard).
+pub proof fn lemma_transfers_view_filter(ts: Set<ShardTransfer>, key: ShardTransferKey)
+    requires
+        key.to_shard_id is None,
+        forall|t: ShardTransfer| #[trigger] ts.contains(t) ==> ordinary(t),
+    ensures
+        transfers_view(ts.filter(|t: ShardTransfer| spec_key(t) != key))
+            == transfers_view(ts).filter(|x: m::Transfer| x.key() != key_view(key)),
+{
+    let l = transfers_view(ts.filter(|t: ShardTransfer| spec_key(t) != key));
+    let r = transfers_view(ts).filter(|x: m::Transfer| x.key() != key_view(key));
+    assert forall|x: m::Transfer| #[trigger] l.contains(x) implies r.contains(x) by {
+        let y = choose|y: ShardTransfer| ts.filter(|t: ShardTransfer| spec_key(t) != key).contains(y) && transfer_view(y) == x;
+        assert(ts.contains(y));
+    }
+    assert forall|x: m::Transfer| #[trigger] r.contains(x) implies l.contains(x) by {
+        let y = choose|y: ShardTransfer| ts.contains(y) && transfer_view(y) == x;
+        assert(ts.filter(|t: ShardTransfer| spec_key(t) != key).contains(y));
+    }
+    assert(l =~= r);
+}
+
 } // verus!
 

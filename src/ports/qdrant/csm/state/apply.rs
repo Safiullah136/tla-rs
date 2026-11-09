@@ -23,9 +23,11 @@ impl ClusterState {
                 Action::DropCollection { collection } => old(self).collections@.dom().remove(collection),
                 _ => old(self).collections@.dom(),
             },
-            // [QD3-2] the refinement of the model's storage actions (first: the replica actions K1 runs through)
-            (action is SetReplicaState || action is RemoveReplica) ==>
+            // [QD3-2] the refinement of the model's storage actions, for every action of the first slice
+            gate(*old(self)) && act_view(*action) is Some ==>
                 view(*final(self)) == qa::apply(view(*old(self)), act_view(*action).unwrap()),
+            // [QD3-2] and stays inside the slice
+            gate(*old(self)) && act_view(*action) is Some ==> gate(*final(self)),
     {
         broadcast use crate::ports::qdrant::support_specs::group_string_keys,
             crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms,
@@ -43,12 +45,14 @@ impl ClusterState {
             Action::CreateCollection { collection, state } => {
                 self.collections
                     .insert(collection.clone(), (**state).clone());
+                proof { lemma_collections_view_insert(old(self).collections@, *collection, **state); } // [QD3-2]
             }
 
             // Missing collection is legal here: the applier also deletes the directory
             // a collection that failed to load leaves behind
             Action::DropCollection { collection } => {
                 self.collections.remove(collection);
+                proof { lemma_collections_view_remove(old(self).collections@, *collection); } // [QD3-2]
             }
 
             Action::UpdateCollectionConfig { collection, diff } => {
@@ -61,6 +65,7 @@ impl ClusterState {
                     debug_unreachable("rejected config diff reached the state"); // [port, QT7] `debug_assert!(false, ..)`
                     log_error("Failed to update config"); // [port, QT7] `log::error!`
                 }
+                proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2] the view keeps no configuration
             }
 
             Action::AddNamedVector {
@@ -82,6 +87,7 @@ impl ClusterState {
                     debug_unreachable("rejected named vector reached the state"); // [port, QT7]
                     log_error("Failed to add named vector"); // [port, QT7]
                 }
+                proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2] the view keeps no configuration
             }
 
             Action::DropNamedVector {
@@ -96,6 +102,7 @@ impl ClusterState {
                     &mut state.config.params,
                     vector_name,
                 );
+                proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2] the view keeps no configuration
             }
 
             Action::SetPayloadIndex {
@@ -111,6 +118,7 @@ impl ClusterState {
                     .payload_index_schema
                     .schema
                     .insert(field_name.clone(), field_schema.clone());
+                proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2] the view keeps no configuration
             }
 
             Action::DropPayloadIndex {
@@ -122,6 +130,7 @@ impl ClusterState {
                 };
 
                 state.payload_index_schema.schema.remove(field_name);
+                proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2] the view keeps no configuration
             }
 
             Action::CreateAndRegisterShards {
@@ -197,6 +206,7 @@ impl ClusterState {
                 };
 
                 state.config.params.shard_number = *shard_number;
+                proof { lemma_collections_view_same(old(self).collections@, str_key(collection@), *state); } // [QD3-2] the view keeps no configuration
             }
 
             Action::RemoveShardFromKeyMapping {
@@ -278,6 +288,12 @@ impl ClusterState {
                 };
 
                 state.transfers.insert(transfer.clone());
+                proof { // [QD3-2] the view: one transfer registered, in one collection
+                    let k = str_key(collection@);
+                    lemma_transfers_view_insert(old(self).collections@[k].transfers@, *transfer);
+                    lemma_collections_view_insert(old(self).collections@, k, *state);
+                    lemma_collections_view(old(self).collections@, k);
+                }
             }
 
             Action::SetTransferMethod {
@@ -348,6 +364,15 @@ impl ClusterState {
                 };
 
                 retain_other_transfers(&mut state.transfers, *key); // [port, QT8] `.retain(|transfer| !key.check(transfer))`
+                proof { // [QD3-2] the view: the transfers named `key` unregistered, in one collection
+                    let k = str_key(collection@);
+                    if gate(*old(self)) && act_view(*action) is Some {
+                        assert(old(self).collections@.contains_key(k));
+                        lemma_transfers_view_filter(old(self).collections@[k].transfers@, *key);
+                    }
+                    lemma_collections_view_insert(old(self).collections@, k, *state);
+                    lemma_collections_view(old(self).collections@, k);
+                }
             }
 
             Action::UpdateAliases { set, remove } => {
