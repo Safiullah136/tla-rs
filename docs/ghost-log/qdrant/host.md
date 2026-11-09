@@ -147,3 +147,39 @@ are applied. That comes from the raft side (`apply_entries`, the WAL, the raft-r
 
 **Not in QD5a.** Configuration changes (`apply_conf_change_with_state_machine`, R1), the responses to clients
 (`notify_operation`, P4 and L6), and the snapshot (L1, `apply_snapshot`).
+
+## 3. QD5c: the raft side, on main's raft-rs (2026-11-09)
+
+The user expects the B45 line not to reach main, and asked to build on main's raft-rs. That needs no B45: on main,
+B45 and B30 are host-contract rows of the raft-rs gate (`raftrs/coupling.md` §5.3), and Qdrant's host is outside both
+(its leader sends `Ready.messages` before persisting; `batch_append` is on). By D2 they become P3's premises: P3 holds
+for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5a and QD5b do not depend on them.
+
+**Scope** (each a row of the case's gate table):
+- B45 and B30, as above (3a);
+- a fixed peer set: R1 is not lifted. Main's raft-rs takes the initial configuration to be the universe, while
+  Qdrant starts from one peer and adds the others by configuration changes (3a);
+- no restart: main's raft-rs does not model one (its gated constructor checks a zero hard state). A service error
+  ends the run there; the retry of QD5a-2 holds per node and is not composed (3a);
+- no snapshot install (L1) and no configuration-change entry after the start (R1) (3a);
+- L5: every peer has the same `NodeContext` except `peer_id` (an operator's configuration, 2).
+
+**Steps.**
+1. *QD5c-1, the node.* Port `apply_entries_impl` (`consensus_manager.rs`): the loop over the unapplied range, the WAL
+   read trusted (C3: it returns the entry the store appended at that index), normal entries through
+   `apply_normal_entry`. Each application of a committed operation that completes (a success, or a rejection by the
+   plan) appends one segment to a ghost history, `applied`: the roadmap's §4 log. The node's theorem: StateMatch,
+   storage's view is the model's run of the history; LogRefines, each segment is a model step (first slice, under
+   its premises) or a stutter (rejection, local operation); IOMatch, the responses of QD5b match the segments.
+2. *QD5c-2, the bridge to raft-rs.* The entries `apply_entries` reads are the node's committed entries, in log order:
+   `on_ready` appends each Ready's entries to the WAL before it hands the committed ones over
+   (`handle_committed_entries` sets the unapplied range from them). Stated as the raft-rs gate's host-contract rows,
+   each checked against Qdrant's `on_ready` in a table; B45 and B30 are the rows it breaks.
+3. *QD5c-3, P3.* By raft-rs's state machine safety (`theorem_compose_safety`), two peers' committed logs agree on
+   their common prefix. Two peers that applied the same committed prefix, from the same initial state, with the same
+   context except `peer_id`, agree on the compared part (`hview`). This rests on the plans' determinism:
+   - for the operations P1 covers, acceptance and the state-changing actions are functions of `hview` and the
+     context (QD5a-2);
+   - local operations leave the view unchanged. Their alias and metadata updates are functions of `hview` and the
+     operation (`plan_change_aliases` would carry this as a QT19 clause);
+   - `peer_id` selects only actions outside the view (L5's lemma).
