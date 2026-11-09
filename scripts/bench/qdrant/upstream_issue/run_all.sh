@@ -15,7 +15,7 @@ TESTS="deactivating_transfer_destination_is_replay_safe removing_transfer_source
 run() {
   echo "== $1 (qdrant $(git -C "$T" rev-parse --short HEAD))"
   for t in $TESTS; do
-    r=$(cd "$T" && cargo test -q -p storage --lib "$t" -- --nocapture 2>&1 | grep -E "^test result" | head -1)
+    r=$(cd "$T" && cargo test -q -p storage --lib "$t" -- --nocapture 2>&1 | grep -E "^test result" | head -1 || true)
     echo "$t: ${r:-no result}"
   done
 }

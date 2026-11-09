@@ -15,6 +15,10 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | lead, read only |
 
+**Upstream drafts (2026-11-09, not posted).** `reports/upstream-drafts/qdrant/`: 01 E1c (with the verified patch), 02
+K1 with L8 and E1b (one cause, three consequences; no patch), 03 L9. Their tests fail on `dev` 2cf6695c5, where the
+code is unchanged since the pin; 01's passes with its patch (`evidence/qd6-upstream-drafts.txt`).
+
 ## E1: a replay after a crash rejects a partially applied replica removal (#10894)
 
 `plan_replica_changes` (`state/plan.rs:201-290`) validates each replica removal against the collection's state
