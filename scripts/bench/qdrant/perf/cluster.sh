@@ -13,15 +13,20 @@ done
 OUT="$D/cluster-out"; mkdir -p "$OUT"
 run_one() {
   local t=$1 r=$2 bin="$D/target-$1/perf/qdrant" dir="$D/cluster-$1" pids=()
+  for p in $((BASE + 13)) $((BASE + 15)) $((BASE + 23)) $((BASE + 25)) $((BASE + 33)) $((BASE + 35)); do
+    if ss -ltn | grep -q ":$p "; then echo "port $p busy before round $t.$r" >&2; exit 1; fi
+  done
   rm -rf "$dir"; mkdir -p "$dir"
   for k in 1 2 3; do
     local http=$((BASE + 10 * k + 3)) grpc=$((BASE + 10 * k + 4)) p2p=$((BASE + 10 * k + 5))
     local args=(--uri "http://127.0.0.1:$p2p"); [ "$k" = 1 ] || args+=(--bootstrap "http://127.0.0.1:$((BASE + 15))")
     mkdir -p "$dir/n$k"
-    (cd "$dir/n$k" && QDRANT__CLUSTER__ENABLED=true QDRANT__SERVICE__HTTP_PORT=$http QDRANT__SERVICE__GRPC_PORT=$grpc \
-      QDRANT__CLUSTER__P2P__PORT=$p2p QDRANT__STORAGE__STORAGE_PATH="$dir/n$k/storage" \
+    # `exec` all the way down, so that the recorded PID is the node's own
+    (cd "$dir/n$k" && exec env QDRANT__CLUSTER__ENABLED=true QDRANT__SERVICE__HTTP_PORT=$http \
+      QDRANT__SERVICE__GRPC_PORT=$grpc QDRANT__CLUSTER__P2P__PORT=$p2p QDRANT__STORAGE__STORAGE_PATH="$dir/n$k/storage" \
       QDRANT__STORAGE__SNAPSHOTS_PATH="$dir/n$k/snapshots" QDRANT__TELEMETRY_DISABLED=true QDRANT__LOG_LEVEL=WARN \
-      setsid "$bin" "${args[@]}" > "$dir/n$k/log" 2>&1 & echo $! > "$dir/n$k/pid")
+      setsid "$bin" "${args[@]}" > "$dir/n$k/log" 2>&1) &
+    echo $! > "$dir/n$k/pid"
     pids+=("$(cat "$dir/n$k/pid")")
     sleep 2
   done
@@ -31,6 +36,10 @@ run_one() {
   done
   python3 "$HERE/cluster_ops.py" $((BASE + 13)) "$N" > "$OUT/$t.$r" || true
   for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+  for p in "${pids[@]}"; do
+    for _ in $(seq 30); do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+    kill -KILL "$p" 2>/dev/null || true
+  done
   sleep 2
 }
 for r in $(seq "$REPS"); do run_one orig "$r"; run_one fork "$r"; done
