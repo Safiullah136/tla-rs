@@ -1168,13 +1168,17 @@ verus! {
     /// applied configuration and its sent prefix, starts its replication progress
     /// afresh, and accepts its whole durable log.
     pub open spec fn LRestart(
-        s: LState, s_: LState, c: LConstants, resume: bool, new_commit: int, sent_packets: Seq<LRaftMessage>,
+        s: LState, s_: LState, c: LConstants, resume: bool, new_commit: int, new_applied: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         let dlog = s.log.take(s.durable_len);
         let clog = s.log.take(new_commit);
         &&& 0 <= s.durable_len <= s.log.len()
         &&& 0 <= new_commit <= s.commit_index
         &&& new_commit <= s.durable_len
+        // [B45, M1] the applied index the node restarts with (raft-rs: `Config::applied`, with the ConfState stored
+        // at apply, B47) may lag the saved committed index; a resuming leader and an eager restart take the commit
+        &&& 0 <= new_applied <= new_commit
+        &&& ((resume || c.conf_eager) ==> new_applied == new_commit)
         &&& (!c.conf_eager ==> superseded_conf_committed(dlog, new_commit)) // K13; [S9] at commit only (an eager restart takes the last configuration entry of the durable log)
         &&& (resume ==> s.role is Leader && s.sent_len <= s.durable_len && s.commit_index <= s.durable_len
                 && new_commit == s.commit_index)
@@ -1192,10 +1196,12 @@ verus! {
             served_ctxs: if resume { s.served_ctxs } else { Set::<int>::empty() },
             // [S9, RaftOR] a resuming leader keeps its configuration unless its active entry was
             // not durable; a follower's is the last configuration entry of the durable log (eager)
-            // or of the saved committed prefix (at commit, as before)
-            config: if resume { conf_after_cut(c, s, s.durable_len).0 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_commit))).0 },
-            outgoing: if resume { conf_after_cut(c, s, s.durable_len).1 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_commit))).1 },
-            conf_index: if resume { conf_after_cut(c, s, s.durable_len).2 } else { restart_conf_index(c, dlog, new_commit) },
+            // or of the saved applied prefix (at commit; [B45, M1] the applied index may lag the
+            // committed one, and the committed entries beyond it are applied afterwards, by
+            // LApplyConfChange, as in a run without a crash)
+            config: if resume { conf_after_cut(c, s, s.durable_len).0 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_applied))).0 },
+            outgoing: if resume { conf_after_cut(c, s, s.durable_len).1 } else { prefix_config(c, dlog.take(restart_conf_index(c, dlog, new_applied))).1 },
+            conf_index: if resume { conf_after_cut(c, s, s.durable_len).2 } else { restart_conf_index(c, dlog, new_applied) },
             // [S9 §4f] openraft rebuilds its known-committed membership from the last two configuration entries
             // of the durable log (`get_membership`), at either role
             conf_committed: if c.conf_eager { restart_conf_committed(dlog, new_commit) } else { s.conf_committed },

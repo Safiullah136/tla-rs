@@ -535,6 +535,25 @@ The widening keeps raft-rs's runs as a special case (the O9 obligation). It is s
 not of openraft's API, and it is chosen so that the one unsafe path the 2026-10-09 survey found (F-O4) violates a
 guard instead of being absorbed.
 
+
+#### S8-3 — the applied index at a restart (2026-11-09, raft-rs B45 M1)
+
+**Change.** `LRestart` takes one more parameter, `new_applied`, with `0 <= new_applied <= new_commit`.
+- A follower restarted under the at-commit discipline (`!conf_eager`, `!resume`) takes the last configuration
+  entry at or below `new_applied`. Before, it took the one at or below `new_commit`.
+- The committed configuration entries beyond the applied index are applied afterwards by `LApplyConfChange`,
+  exactly as in a run without a crash. RaftOR's configuration already lags the commit index there.
+- A resuming leader and an eager restart have `new_applied == new_commit`, so openraft's restart is unchanged; its
+  port passes the commit index.
+
+**Why.** raft-rs restarts from the ConfState stored at apply time and `Config::applied` (B47), which may lag the
+stored committed index across a configuration entry. Lifting a raft-rs crash to RaftOR (`docs/ghost-log/raftrs/b45.md`)
+needs RaftOR's restart to admit that configuration.
+
+**Proof.** One lemma generalised (`lemma_conf_srv_restart` takes the applied index); every other restart proof was
+unchanged. RaftOR and openraft's restart module re-verified: 866 verified, 0 errors with `--verify-module` over
+the 48 RaftOR modules and `ports::openraft::coupling::restart`.
+
 #### 1. What is safe, and what is not
 
 Two configurations that can both decide (elect or commit) in overlapping terms need intersecting quorums. raft-rs

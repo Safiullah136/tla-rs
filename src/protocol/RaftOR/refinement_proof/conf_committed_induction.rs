@@ -149,8 +149,8 @@ verus! {
             StepKind::InstallSnapshot { pkt, term, index, snap_term, prefix } => {
                 assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, st.sent));
             },
-            StepKind::Restart { resume, new_commit } => {
-                assert(LRestart(s, s_, c, resume, new_commit, st.sent));
+            StepKind::Restart { resume, new_commit, new_applied } => {
+                assert(LRestart(s, s_, c, resume, new_commit, new_applied, st.sent));
             },
             _ => {},
         }

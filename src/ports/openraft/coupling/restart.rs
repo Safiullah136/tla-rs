@@ -378,7 +378,7 @@ impl Engine {
         let ghost dlog = s.log.take(n);
         let ghost sets = sets_restart_follower(c, dlog, nc);
         let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
-        let ghost label = ActionLabel::Restart { resume, new_commit: nc };
+        let ghost label = ActionLabel::Restart { resume, new_commit: nc, new_applied: nc }; // [B45, M1] eager: the applied index is the commit
         proof {
             reveal(Engine::wf);
             assert(s == (LState { durable_len: n, ..v }));
@@ -390,7 +390,7 @@ impl Engine {
             lemma_apply_restart_follower(c, s, dlog, nc);
             assert(send_msgs(no_sends) =~= Seq::<LRaftMessage>::empty());
             assert(s.durable_len == n);
-            assert(LRestart(s, apply_sets(s, sets), c, resume, nc, send_msgs(no_sends)));
+            assert(LRestart(s, apply_sets(s, sets), c, resume, nc, nc, send_msgs(no_sends)));
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
