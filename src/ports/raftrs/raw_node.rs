@@ -61,7 +61,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
-    crate::ports::raftrs::certs::lemma_b45_push_auto, // [B45, fix f10', T1] and the Readies' term and vote, and no send to itself
+    crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::lemma_sent_ok_grow_auto, // [A19] and IOMatch's send half through them
@@ -735,7 +735,7 @@ impl<T: Storage> RawNode<T> {
             assert(r.gate_role());
             assert(r.gate());
         }
-        // [B45, fix f10'] no Ready handed out yet
+        // [fix F10] (B45) no Ready handed out yet
         r.tv = crate::ports::raftrs::raft::TvTrack { term: 0, vote: 0, pending: None, pos: Ghost(0) };
         // [A9] load the (static) configuration: the first closed segment
         r.load_config();
@@ -1042,7 +1042,7 @@ impl<T: Storage> RawNode<T> {
         }
         let ghost lq = r.log@;
         r.log = Ghost(lq.push(crate::ports::raftrs::certs::persisted_mark_of(0)));
-        // [B45, fix f10'] the stored term and vote, nothing pending
+        // [fix F10] (B45) the stored term and vote, nothing pending
         r.tv = crate::ports::raftrs::raft::TvTrack { term: hs.term, vote: hs.vote, pending: None, pos: Ghost(prev.len() as int) };
         proof {
             crate::protocol::Raft::ghost_log::lemma_push_mark(lq, crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0, r.c@);
@@ -1055,7 +1055,7 @@ impl<T: Storage> RawNode<T> {
         let ghost l0 = r.log@;
         r.log = Ghost(l0.push(GhostEntry::Tick));
         proof {
-            crate::ports::raftrs::certs::lemma_b45_push_auto(l0, GhostEntry::Tick, r.c@.my_id, r.tv.term, r.tv.vote, r.tv.pending, r.tv.pos@); // [B45, fix f10']
+            crate::ports::raftrs::certs::lemma_b45_push_auto(l0, GhostEntry::Tick, r.c@.my_id, r.tv.term, r.tv.vote, r.tv.pending, r.tv.pos@); // [fix F10] (B45)
             lemma_seg_open(l0, GhostEntry::Tick, r.c@);
             lemma_routed_push_non_close(l0, GhostEntry::Tick);
             assert(r.wire_ok());
@@ -1466,7 +1466,7 @@ impl<T: Storage> RawNode<T> {
             // [A13 F2] every read output this Ready hands out is a read the spec completed,
             // witnessed in the Ready's certificate
             crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.last_cert().log),
-            // [B45, fix f10'] messages that may leave before this Ready is persisted: every Ready from the durable
+            // [fix F10] (B45) messages that may leave before this Ready is persisted: every Ready from the durable
             // one on, the durable certificate included, carries this Ready's term and vote
             rd.spec_messages().len() > 0 ==> crate::ports::raftrs::certs::tv_early_ok(self.raft.log@),
     {
@@ -1583,7 +1583,7 @@ impl<T: Storage> RawNode<T> {
         self.raft.ghost_mark_ready(self.max_number);
         // Leader can send messages immediately to make replication concurrently.
         // For more details, check raft thesis 10.2.1.
-        // [B45, fix f10'] but not while a Ready that changed the term or the vote is not reported persisted:
+        // [fix F10] (B45) but not while a Ready that changed the term or the vote is not reported persisted:
         // a crash would restore the older term and vote while the messages carry the newer (Finding 10)
         rd.is_persisted_msg = self.raft.state != StateRole::Leader || self.raft.tv.pending.is_some();
         proof {

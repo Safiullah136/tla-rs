@@ -33,7 +33,7 @@ use crate::ports::raftrs::eraftpb::{Message, MessageType, ConfState, Snapshot};
 pub use crate::ports::raftrs::surface::{views::*, scope::*, couple::*, bindings::*}; // [A16] the audit surface: the definitions the proofs below are about
 use crate::ports::raftrs::alpha::lemma_change_view;
 use crate::ports::raftrs::eraftpb::{ConfChangeV2, ConfChangeType};
-use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID, TvTrack}; // [B45, fix f10'] TvTrack
+use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID, TvTrack}; // [fix F10] (B45) TvTrack
 use crate::ports::raftrs::ProgressState;
 use crate::ports::raftrs::confchange::MapChangeType;
 use crate::ports::raftrs::tracker::fresh_progress_ok;
@@ -45,7 +45,7 @@ verus! {
 broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 H3] the view over a view is the view
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
-    crate::ports::raftrs::certs::lemma_b45_push_auto, // [B45, fix f10', T1] and the Readies' term and vote, and no send to itself
+    crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows_push, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::group_recvs, // [A19] and IOMatch's receive half through them
@@ -1560,10 +1560,10 @@ pub open spec fn ghost_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool 
 
 pub open spec fn exec_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool {
     &&& exec_frame_sans_tv(pre, post)
-    &&& post.tv == pre.tv // [B45, fix f10']
+    &&& post.tv == pre.tv // [fix F10] (B45)
 }
 
-/// [B45, fix f10'] `exec_frame` but for the Readies' term and vote, which only the marks move.
+/// [fix F10] (B45) `exec_frame` but for the Readies' term and vote, which only the marks move.
 pub open spec fn exec_frame_sans_tv<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool {
     &&& post.r == pre.r
     &&& post.prs == pre.prs
@@ -1981,7 +1981,7 @@ impl<T: Storage> Raft<T> {
             pre.wire_ok(), pre.certs_ok(), pre.read_outs_ok(), pre.c_bound(),
             post.msgs == pre.msgs, post.r.id == pre.r.id, post.r.read_states == pre.r.read_states,
             post.c == pre.c, post.universe == pre.universe,
-            post.tv == pre.tv, // [B45, fix f10']
+            post.tv == pre.tv, // [fix F10] (B45)
             crate::ports::raftrs::certs::no_sends_from(post.log@, pre.log@.len() as int), // [B45, T1] it sent nothing
             log_grows(pre.log@, post.log@), crate::ports::raftrs::certs::marks_kept(pre.log@, post.log@),
             log_wf(post.log@),
@@ -2020,7 +2020,7 @@ impl<T: Storage> Raft<T> {
             exec_frame_sans_tv(old(self), self),
             replay(self.log@) == replay(old(self).log@),
             self.has_ready(), self.last_cert() == old(self).cert_now(n),
-            // [B45, fix f10'] a Ready that changes the term or the vote starts a pending run
+            // [fix F10] (B45) a Ready that changes the term or the vote starts a pending run
             self.tv.term == old(self).r.term && self.tv.vote == old(self).r.vote,
             (old(self).r.term != old(self).tv.term || old(self).r.vote != old(self).tv.vote) ==> self.tv.pending == Some(n),
             !(old(self).r.term != old(self).tv.term || old(self).r.vote != old(self).tv.vote) ==> self.tv.pending == old(self).tv.pending,
@@ -2032,7 +2032,7 @@ impl<T: Storage> Raft<T> {
             self.lemma_cert_now_ok(n);
             crate::ports::raftrs::certs::lemma_b45_push_ready(l, self.spec_hard_state(), n, self.c@.my_id, tv0.term, tv0.vote, tv0.pending, tv0.pos@);
         }
-        // [B45, fix f10'] the term and vote of this Ready; a change is pending until the host reports it persisted
+        // [fix F10] (B45) the term and vote of this Ready; a change is pending until the host reports it persisted
         if self.r.term != self.tv.term || self.r.vote != self.tv.vote {
             self.tv = TvTrack { term: self.r.term, vote: self.r.vote, pending: Some(n), pos: Ghost(l.len() as int) };
         } else {
@@ -2056,7 +2056,7 @@ impl<T: Storage> Raft<T> {
             exec_frame_sans_tv(old(self), self), crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@),
             replay(self.log@) == replay(old(self).log@),
             old(self).has_ready() ==> self.has_ready() && self.last_cert() == old(self).last_cert(),
-            // [B45, fix f10'] a pending run whose first Ready is now persisted is over
+            // [fix F10] (B45) a pending run whose first Ready is now persisted is over
             self.tv.term == old(self).tv.term && self.tv.vote == old(self).tv.vote,
     {
         let ghost l = self.log@;
@@ -2211,7 +2211,7 @@ impl<T: Storage> Raft<T> {
             post.prs.progress@ == pre.prs.progress@.insert(id, crate::ports::raftrs::Progress {
                 commit_group_id: post.prs.progress@[id].commit_group_id, ..pre.prs.progress@[id] }),
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
-            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.tv == pre.tv, // [B45, fix f10']
+            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.tv == pre.tv, // [fix F10] (B45)
             (post.c == pre.c && post.universe == pre.universe),
             post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g(),
             post.served_g() == pre.served_g(), // [A11]
@@ -2254,7 +2254,7 @@ impl<T: Storage> Raft<T> {
                 post.prs.progress@[id] == (crate::ports::raftrs::Progress {
                     recent_active: post.prs.progress@[id].recent_active, ..pre.prs.progress@[id] }),
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
-            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.tv == pre.tv, // [B45, fix f10']
+            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.tv == pre.tv, // [fix F10] (B45)
             (post.c == pre.c && post.universe == pre.universe),
             post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g() && post.conf_g() == pre.conf_g(),
             post.served_g() == pre.served_g(), // [A11]
@@ -2994,7 +2994,7 @@ impl<T: Storage> Raft<T> {
             post.prs.progress@[id] == (crate::ports::raftrs::Progress { ins: post.prs.progress@[id].ins, ..pre.prs.progress@[id] }),
             post.prs.progress@[id].ins.wf(),
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
-            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.tv == pre.tv, // [B45, fix f10']
+            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.tv == pre.tv, // [fix F10] (B45)
            
             post.c == pre.c, post.universe == pre.universe,
             post.votes_g() == pre.votes_g(), post.match_g() == pre.match_g(), post.next_g() == pre.next_g(),
@@ -3516,7 +3516,7 @@ impl<T: Storage> Raft<T> {
                     lemma_rank_injective(voters, ms[j].to, self.r.id);
                 }
             }
-            crate::ports::raftrs::certs::lemma_b45_grow(l, self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@); // [B45, fix f10', T1]
+            crate::ports::raftrs::certs::lemma_b45_grow(l, self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@); // [fix F10] (B45, T1)
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(self.log@)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, self.log@); // [A13 F2]
             let e = self.log@;
@@ -3638,7 +3638,7 @@ impl<T: Storage> Raft<T> {
                 !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) && !crate::ports::raftrs::certs::self_send(e[t], self.c@.my_id) by {
                 if k >= 2 { } else if t == l.len() { assert(e[t] == e_log); } else { assert(e[t] == e_ci); }
             }
-            crate::ports::raftrs::certs::lemma_b45_grow(l, e, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@); // [B45, fix f10', T1]
+            crate::ports::raftrs::certs::lemma_b45_grow(l, e, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@); // [fix F10] (B45, T1)
             assert(log_wf(e));
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(e)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, e); // [A13 F2]
@@ -4242,14 +4242,14 @@ impl<T: Storage> Raft<T> {
             old(self).voters() == old(self).universe(), // the initial configuration is the universe
             old(self).prs.conf.voters.outgoing_view() == Set::<u64>::empty(), // [A9-2] and stable
             old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
-            old(self).tv.term == 0 && old(self).tv.vote == 0 && old(self).tv.pending is None, // [B45, fix f10'] no Ready yet
+            old(self).tv.term == 0 && old(self).tv.vote == 0 && old(self).tv.pending is None, // [fix F10] (B45) no Ready yet
         ensures
             self.inv(),
             ghost_frame(old(self), self),
     {
         let ghost c = self.c@;
         proof {
-            crate::ports::raftrs::certs::lemma_b45_empty(self.c@.my_id, self.tv.pos@); // [B45, fix f10', T1]
+            crate::ports::raftrs::certs::lemma_b45_empty(self.c@.my_id, self.tv.pos@); // [fix F10] (B45, T1)
             self.lemma_init_replay(); crate::ports::raftrs::certs::lemma_certs_empty(self.c@, self.universe());
             assert(self.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
             crate::ports::raftrs::outputs::lemma_read_outs_empty(self.log@);

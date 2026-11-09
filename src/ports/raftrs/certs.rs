@@ -226,7 +226,7 @@ pub proof fn lemma_durable_pos_restart(prev: Seq<GEntry>, hs: HardState, log: Se
 { core::lemma_durable_pos_restart::<RaftP>(prev, hs, log); }
 
 // ---------------------------------------------------------------
-// [B45, fix f10'] The term and vote the Readies carried
+// [fix F10] (B45) The term and vote the Readies carried
 // ---------------------------------------------------------------
 
 /// Every `Ready` mark at or after `from` carries term `t` and vote `v`.

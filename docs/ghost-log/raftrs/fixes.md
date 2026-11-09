@@ -186,7 +186,7 @@ Verified (Verus 0.2026.10.18, default rlimit), F1 to F3 with F5 to F9: every `po
 
 ### Finding 10: a leader's messages wait while a Ready that changed the term or the vote is unreported (f10′)
 
-**Code** (`src/ports/raftrs/{raft.rs, coupling.rs, raw_node.rs}`, `[B45, fix f10']`; upstream patch for the
+**Code** (`src/ports/raftrs/{raft.rs, coupling.rs, raw_node.rs}`, `[fix F10]`; upstream patch for the
 narrower f10: `scripts/bench/raftrs/upstream_issue/patches/f10-leader-messages-wait-for-a-new-term.patch`). The
 port's `Raft` keeps `tv: TvTrack`: the term and vote of the last Ready handed out, and the number of the last Ready
 that changed them until the host reports it persisted. `ghost_mark_ready` updates it with each Ready (and each
