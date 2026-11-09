@@ -578,6 +578,62 @@ finding, not a reason to close it. A flag closed as a caller or host contract mu
 tracker (etcd/raft: has the same mechanism been reported?). The caller-contract rows B23, B34, B37, B41,
 B42, B45, B46, B47 and B49 are to be re-examined under this rule.
 
+## Finding 10: a single-voter leader's early send outlives a crash that loses its new term
+
+**Status (2026-11-09):** found while designing the proof that lifts B45 (leader early send) into the gate;
+witnessed on upstream; fixed and checked on upstream (patch f10). Not flagged by the verifier yet: the proof
+that would flag it is not built. Not reported upstream. A Raft safety violation (state machine safety at a
+learner), the second after Finding 9.
+
+**What happens.** raft-rs lets a leader send its Ready's `messages()` before persisting the Ready
+(`raw_node.rs`, `rd.is_persisted_msg = raft.state != StateRole::Leader`). This follows the Raft thesis
+§10.2.1: the leader writes its log in parallel with replication, and counts itself in a commit quorum only
+after its own write. The crate's docs list `messages()` as step 1 of handling a Ready, before persisting. Their
+asynchronous-write rules require only that `persisted_messages()` wait for the writes.
+
+A single voter wins its election inside `campaign()`, so the Ready that carries its first appends also carries
+the new term's hard state (term, vote), not yet persisted. The scenario:
+1. The leader sends those appends to a learner, and the learner keeps the entries under the new term.
+2. The node crashes before its fsync and restarts at the old term.
+3. It campaigns into the same term again and appends different entries at the same indices.
+4. The learner's log-matching check sees equal (index, term) pairs and keeps the first incarnation's entries.
+5. Both nodes commit and apply different entries at one index.
+
+In a cluster with more than one voter, this cannot happen. A candidate's vote requests are persisted messages,
+so its term is durable before it can win.
+
+**Witness** (`scripts/bench/raftrs/upstream_issue/leader_early_send_single_voter.rs`, run by `run.sh`).
+- Setup: voter 1, learner 2, MemStorage.
+- Host: raft-rs's documented asynchronous-write loop:
+  1. send `messages()` at once;
+  2. write the Ready into the storage's cache;
+  3. call `advance_append_async`;
+  4. keep stepping messages.
+- Trace:
+  1. Campaign, propose X. The probe append (the no-op) leaves early.
+  2. The learner acknowledges; the append of X leaves early.
+  3. The node crashes before the first fsync and restarts from the durable state, which holds nothing of term 1.
+  4. It campaigns into term 1 again and proposes Y.
+- Result on `ad13f3d9`: the leader applies Y at (2, 1), the learner applies X at (2, 1)
+  (`evidence/finding10-witness-ad13f3d9.txt`).
+
+**Fix f10** (`scripts/bench/raftrs/upstream_issue/patches/f10-leader-messages-wait-for-a-new-term.patch`).
+A Ready that changes the term or the vote hands out its messages as persisted messages, even on a leader. It
+reuses the condition that already sets `must_sync`.
+- Leader early send stays for every other Ready.
+- This is the rule etcd's documentation states for hosts: no message before the latest HardState is persisted;
+  entries of the same batch may still be in flight.
+- Check (`run_fix.sh`): raft-rs's suite passes (271 passed, 0 failed), and two regression tests pass
+  (`upstream_issue/fixed/leader_early_send_single_voter.rs`): the new-term Ready sends nothing before its fsync,
+  and a crash after the term is durable lets the restarted node start a new term that overwrites the lost entry
+  (`evidence/finding10-fix-f10.txt`).
+
+**For the B45 proof.** It fixes the contract the lifted proof can state (B45′): a leader's messages may leave
+before their Ready is persisted, unless that Ready changes the term or the vote. Equivalently, the restart cut
+always has the leader's current term. The open question is whether TiKV's asynchronous io sends a single-voter
+leader's first messages before the hard state's fsync. That matters for regions with one voter and TiFlash
+learners; it is not checked.
+
 ## Re-audit of the caller- and host-contract rows (2026-10-04)
 
 Done under the triage rule above, for the nine rows the port closes as a contract rather than deciding in
@@ -851,6 +907,7 @@ upstream status of each finding, checked on 2026-10-07:
 | 7 | nothing | Yes. A one-line fix: check `promotable` in `hup`, as etcd does |
 | 8 | nothing. etcd fixed the pending-snapshot half (etcd-io/etcd#12163); the persisted-but-unapplied half remains in raft-rs | Yes. TiKV avoids it with a tick guard whose comment misreads the consequence; other hosts that apply snapshots asynchronously would hit it |
 | 9 | nothing | **Yes, first.** One issue in tikv/raft-rs: port etcd-io/raft#397, citing etcd-io/raft#392 and the TiKV witness. One in tikv/tikv: `retry_pending_reads` reuses the `Uuid`, and a fresh `Uuid` per retry avoids the bug on the host side. Say plainly that the trigger needs scripted message delays |
+| 10 | nothing found (issues searched 2026-11-09; PR #433 introduced the leader-message split without the term case) | Likely yes, with the f10 patch; the author decides. etcd's host contract avoids it; raft-rs's docs do not |
 
 Filing early also matters for priority: Finding 2 is already public under someone else's name, while
 Findings 7, 8 and 9 still have no public record.

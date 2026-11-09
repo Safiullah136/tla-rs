@@ -1,0 +1,5 @@
+# scripts/bench/raftrs/upstream_issue/run.sh leader_early_send_single_voter (unpatched raft-rs ad13f3d9, 2026-11-09)
+test single_voter_leader_early_send_then_crash_diverges_a_learner ... early: to 2 MsgAppend index 0 log_term 0 entries [(1, 1, "")] commit 0
+early: to 2 MsgAppend index 1 log_term 1 entries [(2, 1, "X")] commit 0
+index 2, term 1: leader applied Some("Y"), learner applied Some("X")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s

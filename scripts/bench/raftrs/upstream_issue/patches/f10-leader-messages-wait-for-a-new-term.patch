@@ -1,0 +1,28 @@
+diff --git a/src/raw_node.rs b/src/raw_node.rs
+index d43f31c..7ad2de0 100644
+--- a/src/raw_node.rs
++++ b/src/raw_node.rs
+@@ -512,9 +512,11 @@ impl<T: Storage> RawNode<T> {
+             rd.ss = Some(ss);
+         }
+         let hs = raft.hard_state();
++        let mut term_or_vote_changed = false;
+         if hs != self.prev_hs {
+             if hs.vote != self.prev_hs.vote || hs.term != self.prev_hs.term {
+                 rd.must_sync = true;
++                term_or_vote_changed = true;
+             }
+             rd.hs = Some(hs);
+         }
+@@ -552,7 +554,10 @@ impl<T: Storage> RawNode<T> {
+ 
+         // Leader can send messages immediately to make replication concurrently.
+         // For more details, check raft thesis 10.2.1.
+-        rd.is_persisted_msg = raft.state != StateRole::Leader;
++        // Except when this Ready changes the term or the vote: a single voter becomes leader in the
++        // step that starts its term, and messages sent before the new term is persisted can outlive a
++        // crash that loses it. The restarted node would then reuse the term with other entries.
++        rd.is_persisted_msg = raft.state != StateRole::Leader || term_or_vote_changed;
+         rd.light = self.gen_light_ready();
+         self.records.push_back(rd_record);
+         rd

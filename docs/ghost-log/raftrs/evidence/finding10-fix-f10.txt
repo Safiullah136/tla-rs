@@ -1,0 +1,5 @@
+# run_fix.sh patches/f10-leader-messages-wait-for-a-new-term.patch leader_early_send_single_voter (2026-11-09)
+raft-rs suite: 9 test binaries ok, 271 passed, 0 failed
+test single_voter_leader_holds_messages_until_the_new_term_is_persisted ... ok
+test term_persisted_then_early_append_lost_in_a_crash_is_overwritten ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
