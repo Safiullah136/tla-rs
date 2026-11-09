@@ -6,6 +6,8 @@ use vstd::prelude::*;
 pub mod model;
 pub mod logged;
 pub mod aux;
+pub mod r7;
+pub mod snapshot_r7;
 
 verus! {
 } // verus!
