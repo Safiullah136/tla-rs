@@ -65,8 +65,8 @@ pub open spec fn LRestartRS(
         log: dlog,
         commit_index: new_commit,
         votes_granted: Set::<int>::empty(),
-        match_index: Map::<u64, u64>::empty(),
-        next_index: Map::<u64, u64>::empty(),
+        match_index: s_.match_index,   // [B45, M1c] a follower's replication progress is unused: any
+        next_index: s_.next_index,
         config: prefix_config(c, dlog.take(k)).0,
         outgoing: prefix_config(c, dlog.take(k)).1,
         conf_index: k,

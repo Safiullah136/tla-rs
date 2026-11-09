@@ -1191,8 +1191,11 @@ verus! {
             log: dlog,
             commit_index: new_commit,
             votes_granted: if resume { s.votes_granted } else { Set::<int>::empty() },
-            match_index: Map::<u64, u64>::empty(),
-            next_index: Map::<u64, u64>::empty(),
+            // [B45, M1c] a resuming leader starts its replication progress afresh; a follower's is unused (only a
+            // leader reads it, and becoming one resets it), so a follower may come back with any (raft-rs keeps
+            // the stale one it held: `LStepAside` leaves it)
+            match_index: if resume { Map::<u64, u64>::empty() } else { s_.match_index },
+            next_index: if resume { Map::<u64, u64>::empty() } else { s_.next_index },
             pending_reads: if resume { s.pending_reads } else { Seq::<LReadReq>::empty() },
             served_ctxs: if resume { s.served_ctxs } else { Set::<int>::empty() },
             // [S9, RaftOR] a resuming leader keeps its configuration unless its active entry was

@@ -571,6 +571,19 @@ follower's step leaves the term logs (`lemma_accepted_restart`). The new conditi
 `lemma_lotl_same_leader`, which does not read it and was at the edge of its limit. Re-verified: 871 verified,
 0 errors (the 48 RaftOR modules, `ports::openraft::coupling::restart`, and `subsumption::plus`).
 
+#### S8-5 — a restarted follower's replication progress is free (2026-11-09, raft-rs B45 M1c)
+
+**Change.** A non-resuming `LRestart` leaves `match_index` and `next_index` free (a resuming leader still starts
+them empty). openraft's port keeps passing empty maps.
+
+**Why.** raft-rs's restart keeps the stale progress the node held (its restart segment is an `LStepAside`, which
+leaves it), and the lift of a raft-rs crash (`LRestartRS`, `docs/ghost-log/raftrs/b45.md` §3b) must land on that
+state. Only a leader reads its progress, becoming one resets it, and `MatchIndexFromResponses` speaks of leaders
+only.
+
+**Proof.** No proof changed. RaftOR, openraft's restart module, `Raft::crash` and the subsumption⁺ modules: 927
+verified, 0 errors.
+
 #### 1. What is safe, and what is not
 
 Two configurations that can both decide (elect or commit) in overlapping terms need intersecting quorums. raft-rs
