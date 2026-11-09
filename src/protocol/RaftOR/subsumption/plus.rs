@@ -30,6 +30,7 @@ use crate::protocol::Raft::raft as RA;
 use crate::protocol::Raft::refinement_proof::state_machine as RS;
 use crate::protocol::Raft::refinement_proof::step_kinds as SK;
 use crate::protocol::Raft::crash::LRestartRS;
+pub use crate::protocol::Raft::crash::{replicator_set_plus, commit_quorum_plus};
 
 verus! {
 
@@ -57,20 +58,11 @@ pub open spec fn durable_after(k: SK::StepKind, s: R::LState, s_: R::LState, d: 
     }
 }
 
-/// [S8] The servers that have the log up to `idx`, among the voters: the leader only up to its durable length `d`
-/// (RaftOR's `replicator_set`).
-pub open spec fn replicator_set_plus(s: R::LState, c: R::LConstants, idx: int, d: int) -> Set<int> {
-    RA::voters_of(s).filter(|v: int|
-        (v == c.my_id && idx <= d)
-        || (s.match_index.contains_key(v as u64) && s.match_index[v as u64] as int >= idx)
-    )
-}
-
 /// The guards Raft⁺ adds to raft-rs's, at durable length `d`.
 pub open spec fn plus_guard(k: SK::StepKind, s: R::LState, c: R::LConstants, d: int) -> bool {
     match k {
         SK::StepKind::Timeout => d == s.log.len(),
-        SK::StepKind::AdvanceCommit { nci } => RA::quorum_ok(replicator_set_plus(s, c, nci, d), s.config, s.outgoing),
+        SK::StepKind::AdvanceCommit { nci } => commit_quorum_plus(s, c, nci, d),
         _ => true,
     }
 }

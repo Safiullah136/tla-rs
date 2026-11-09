@@ -61,6 +61,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
+    crate::ports::raftrs::certs::lemma_tv_push_auto, // [B45, fix f10'] and the Readies' term and vote
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::lemma_sent_ok_grow_auto, // [A19] and IOMatch's send half through them
@@ -734,6 +735,8 @@ impl<T: Storage> RawNode<T> {
             assert(r.gate_role());
             assert(r.gate());
         }
+        // [B45, fix f10'] no Ready handed out yet
+        r.tv = crate::ports::raftrs::raft::TvTrack { term: 0, vote: 0, pending: None, pos: Ghost(0) };
         // [A9] load the (static) configuration: the first closed segment
         r.load_config();
         proof { assert(r.inv()); }
@@ -1023,7 +1026,7 @@ impl<T: Storage> RawNode<T> {
             assert(r.c_bound());
             assert(r.wire_ok());
             assert(r.wf());
-            assert(r.certs_ok());
+            assert(crate::ports::raftrs::certs::certs_ok_of(r.c@, r.universe(), r.log@));
         }
         // [A14 H2] the restart's marks: the previous certificate, covered
         let ghost lp = r.log@;
@@ -1037,16 +1040,20 @@ impl<T: Storage> RawNode<T> {
         }
         let ghost lq = r.log@;
         r.log = Ghost(lq.push(crate::ports::raftrs::certs::persisted_mark_of(0)));
+        // [B45, fix f10'] the stored term and vote, nothing pending
+        r.tv = crate::ports::raftrs::raft::TvTrack { term: hs.term, vote: hs.vote, pending: None, pos: Ghost(prev.len() as int) };
         proof {
             crate::protocol::Raft::ghost_log::lemma_push_mark(lq, crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0, r.c@);
             lemma_routed_push_non_close(lq, crate::ports::raftrs::certs::persisted_mark_of(0));
             assert(r.wire_ok());
+            crate::ports::raftrs::certs::lemma_tv_restart(prev, hs);
             assert(r.certs_ok());
         }
         // [A11] the restart segment: one step-aside
         let ghost l0 = r.log@;
         r.log = Ghost(l0.push(GhostEntry::Tick));
         proof {
+            crate::ports::raftrs::certs::lemma_tv_push_auto(l0, GhostEntry::Tick, r.tv.term, r.tv.vote, r.tv.pending, r.tv.pos@); // [B45, fix f10']
             lemma_seg_open(l0, GhostEntry::Tick, r.c@);
             lemma_routed_push_non_close(l0, GhostEntry::Tick);
             assert(r.wire_ok());
@@ -1457,6 +1464,9 @@ impl<T: Storage> RawNode<T> {
             // [A13 F2] every read output this Ready hands out is a read the spec completed,
             // witnessed in the Ready's certificate
             crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.last_cert().log),
+            // [B45, fix f10'] messages that may leave before this Ready is persisted: every Ready from the durable
+            // one on, the durable certificate included, carries this Ready's term and vote
+            rd.spec_messages().len() > 0 ==> crate::ports::raftrs::certs::tv_early_ok(self.raft.log@),
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -1552,9 +1562,6 @@ impl<T: Storage> RawNode<T> {
             rd_record.last_entry = Some((e.get_index(), e.get_term()));
         }
 
-        // Leader can send messages immediately to make replication concurrently.
-        // For more details, check raft thesis 10.2.1.
-        rd.is_persisted_msg = self.raft.state != StateRole::Leader;
         let ghost pre_l = self.raft;
         rd.light = self.gen_light_ready();
         // [A11] the certificate this Ready hands the host: the log as it stands (closed),
@@ -1571,7 +1578,17 @@ impl<T: Storage> RawNode<T> {
             }
         }
         let ghost k = self.raft.cert_now(self.max_number);
-        self.raft.ghost_mark_ready(Ghost(self.max_number));
+        self.raft.ghost_mark_ready(self.max_number);
+        // Leader can send messages immediately to make replication concurrently.
+        // For more details, check raft thesis 10.2.1.
+        // [B45, fix f10'] but not while a Ready that changed the term or the vote is not reported persisted:
+        // a crash would restore the older term and vote while the messages carry the newer (Finding 10)
+        rd.is_persisted_msg = self.raft.state != StateRole::Leader || self.raft.tv.pending.is_some();
+        proof {
+            if !rd.is_persisted_msg {
+                crate::ports::raftrs::certs::lemma_tv_early(self.raft.log@, self.raft.tv.term, self.raft.tv.vote, self.raft.tv.pos@);
+            }
+        }
         proof {
             assert(self.raft.last_cert() == k);
             // [A11 B45] the outbox this Ready carries was recorded in its certificate
@@ -1752,7 +1769,7 @@ impl<T: Storage> RawNode<T> {
         // [A11, A14 H2] the report is recorded: every `Ready` mark numbered up to it is
         // covered, and the durable certificate is the last of them (a Ready's, or its
         // LightReady's: `durable_cert`)
-        self.raft.ghost_mark_persisted(Ghost(number));
+        self.raft.ghost_mark_persisted(number);
         if snap_index != 0 {
             self.raft.on_persist_snap(snap_index);
         }
@@ -1857,7 +1874,7 @@ impl<T: Storage> RawNode<T> {
         // the hard state with the new commit index
         let ghost pre_cert = self.raft;
         let ghost k = self.raft.cert_now(self.max_number);
-        self.raft.ghost_mark_ready(Ghost(self.max_number));
+        self.raft.ghost_mark_ready(self.max_number);
         proof {
             assert(self.raft.last_cert() == k);
             assert(k.durable == self.prev_hs);

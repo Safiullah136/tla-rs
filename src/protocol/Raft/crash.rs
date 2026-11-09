@@ -23,7 +23,7 @@ use vstd::prelude::*;
 use crate::protocol::ghost_log_core as core;
 use crate::protocol::ghost_log_core::{Entry, LogProtocol};
 use crate::protocol::Raft::types::*;
-use crate::protocol::Raft::raft::{prefix_config, last_conf_index};
+use crate::protocol::Raft::raft::{prefix_config, last_conf_index, voters_of, quorum_ok};
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::ghost_log::{RaftP, ActionLabel, LogField, LogValue, LMark, init_state, apply_set, action_holds,
     label_compatible, dst_ok};
@@ -74,6 +74,21 @@ pub open spec fn LRestartRS(
         served_ctxs: Set::<int>::empty(),
     })
     &&& sent == Seq::<LRaftMessage>::empty()
+}
+
+/// [B45] The servers that have the log up to `idx`, among the voters, the node itself only up to its durable length
+/// `d` (RaftOR's `replicator_set`; raft-rs: the leader's own progress has `matched == persisted`).
+pub open spec fn replicator_set_plus(s: LState, c: LConstants, idx: int, d: int) -> Set<int> {
+    voters_of(s).filter(|v: int|
+        (v == c.my_id && idx <= d)
+        || (s.match_index.contains_key(v as u64) && s.match_index[v as u64] as int >= idx)
+    )
+}
+
+/// [B45] A commit the node may make with durable length `d`: a quorum of its applied configuration has `idx`, the
+/// node counting only up to `d`.
+pub open spec fn commit_quorum_plus(s: LState, c: LConstants, idx: int, d: int) -> bool {
+    quorum_ok(replicator_set_plus(s, c, idx, d), s.config, s.outgoing)
 }
 
 /// raft-rs's labels, and the restart.

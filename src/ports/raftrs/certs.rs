@@ -225,4 +225,316 @@ pub proof fn lemma_durable_pos_restart(prev: Seq<GEntry>, hs: HardState, log: Se
     ensures durable_pos(log) == prev.len(), durable_cert(log).log == prev, durable_cert(log).durable == hs,
 { core::lemma_durable_pos_restart::<RaftP>(prev, hs, log); }
 
+// ---------------------------------------------------------------
+// [B45, fix f10'] The term and vote the Readies carried
+// ---------------------------------------------------------------
+
+/// Every `Ready` mark at or after `from` carries term `t` and vote `v`.
+pub open spec fn tv_from(log: Seq<GEntry>, from: int, t: u64, v: u64) -> bool {
+    forall|p: int| 0 <= p && from <= p < log.len() && is_ready_mark(#[trigger] log[p]) ==> mark_hs(log[p]).term == t && mark_hs(log[p]).vote == v
+}
+
+/// [fix f10'] What the node tracks of the Readies it handed out: `(t, v)` is the term and vote of the last one (0, 0
+/// before any); with nothing pending, every Ready from the durable one on carries them, the durable certificate
+/// included; with `Some(m)` pending, every Ready from the one numbered `m` (at `pos`) on carries them. A leader may
+/// send early only with nothing pending: then a crash's store, whatever Ready it last persisted at or after the
+/// durable one, holds the term and vote of the Ready whose messages left.
+#[verifier::opaque]
+pub open spec fn tv_log_ok(log: Seq<GEntry>, t: u64, v: u64, pend: Option<u64>, pos: int) -> bool {
+    &&& has_ready(log) ==> mark_hs(log[last_ready_pos(log)]).term == t && mark_hs(log[last_ready_pos(log)]).vote == v
+    &&& !has_ready(log) ==> t == 0 && v == 0
+    &&& match pend {
+        None => durable_cert(log).durable.term == t && durable_cert(log).durable.vote == v && tv_from(log, durable_pos(log), t, v),
+        Some(m) => 0 <= pos < log.len() && is_ready_mark(log[pos]) && mark_number(log[pos]) == m && tv_from(log, pos, t, v),
+    }
+}
+
+/// What an early send relies on: the last Ready's term and vote are the durable certificate's and every Ready's
+/// from the durable one on.
+pub open spec fn tv_early_ok(log: Seq<GEntry>) -> bool {
+    let hs = mark_hs(log[last_ready_pos(log)]);
+    &&& has_ready(log)
+    &&& durable_cert(log).durable.term == hs.term && durable_cert(log).durable.vote == hs.vote
+    &&& tv_from(log, durable_pos(log), hs.term, hs.vote)
+}
+
+pub proof fn lemma_tv_early(log: Seq<GEntry>, t: u64, v: u64, pos: int)
+    requires tv_log_ok(log, t, v, None, pos), has_ready(log),
+    ensures tv_early_ok(log),
+{
+    reveal(tv_log_ok);
+}
+
+/// The empty log.
+pub proof fn lemma_tv_empty(pos: int)
+    ensures tv_log_ok(Seq::<GEntry>::empty(), 0, 0, None, pos),
+{
+    reveal(tv_log_ok);
+    let l = Seq::<GEntry>::empty();
+    assert(last_ready_pos(l) == -1);
+    assert(!has_ready(l));
+    assert(durable_pos_upto(l, 0) == -1);
+    assert(durable_pos(l) == -1);
+    assert(durable_cert(l) == core::Cert::<RaftP>::empty());
+    assert(<RaftP as core::CertProtocol>::init_durable() == (HardState { term: 0, vote: 0, commit: 0 }));
+    assert(durable_cert(l).durable == (HardState { term: 0, vote: 0, commit: 0 }));
+    assert(tv_from(l, -1, 0, 0));
+}
+
+/// The durable certificate of a log that grew with its durable position kept is the old one.
+pub proof fn lemma_durable_cert_grow(l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires log_grows(l, l2), durable_pos(l2) == durable_pos(l),
+    ensures durable_cert(l2) == durable_cert(l),
+{
+    let d = durable_pos(l);
+    if d >= 0 {
+        lemma_durable_pos_bounds(l, l.len() as int);
+        assert(l2.take(l.len() as int)[d] == l[d]);
+        assert(l2.take(d) =~= l.take(d)) by {
+            assert forall|k: int| 0 <= k < d implies #[trigger] l2.take(d)[k] == l.take(d)[k] by {
+                assert(l2.take(l.len() as int)[k] == l[k]);
+            }
+        }
+    }
+}
+
+/// Growth without a `Ready` mark keeps it.
+pub proof fn lemma_tv_grow(l: Seq<GEntry>, l2: Seq<GEntry>, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires tv_log_ok(l, t, v, pend, pos), log_grows(l, l2), forall|k: int| l.len() <= k < l2.len() ==> !is_ready_mark(#[trigger] l2[k]),
+    ensures tv_log_ok(l2, t, v, pend, pos),
+{
+    reveal(tv_log_ok);
+    core::lemma_marks_kept_grow::<RaftP>(l, l2);
+    lemma_last_ready_bounds(l);
+    let r = last_ready_pos(l);
+    assert(last_ready_pos(l2) == r);
+    assert forall|p: int| 0 <= p < l.len() implies #[trigger] l2[p] == l[p] by {
+        assert(l2.take(l.len() as int)[p] == l[p]);
+    }
+    assert forall|p: int| 0 <= p < l2.len() && is_ready_mark(#[trigger] l2[p]) implies p < l.len() by {
+        if p >= l.len() { assert(!is_ready_mark(l2[p])); }
+    }
+    assert(has_ready(l2) == has_ready(l));
+    if has_ready(l) { assert(l2[r] == l[r]); }
+    match pend {
+        None => {
+            core::lemma_durable_pos_grow::<RaftP>(l, l2);
+            lemma_durable_pos_bounds(l, l.len() as int);
+            let d = durable_pos(l);
+            let d2 = durable_pos(l2);
+            assert(d <= d2);
+            if d2 >= 0 {
+                assert(is_ready_mark(l[d2]) && l2[d2] == l[d2]);
+                assert(mark_hs(l[d2]).term == t && mark_hs(l[d2]).vote == v);
+                assert(durable_cert(l2).durable == mark_hs(l2[d2]));
+            } else {
+                assert(d == -1);
+                assert(durable_cert(l2) == core::Cert::<RaftP>::empty());
+                assert(durable_cert(l) == core::Cert::<RaftP>::empty());
+            }
+            assert(tv_from(l2, d2, t, v)) by {
+                assert forall|p: int| 0 <= p && d2 <= p < l2.len() && is_ready_mark(#[trigger] l2[p]) implies mark_hs(l2[p]).term == t && mark_hs(l2[p]).vote == v by {
+                    assert(p < l.len() && l2[p] == l[p]);
+                }
+            }
+        },
+        Some(m) => {
+            assert(l2[pos] == l[pos]);
+            assert(tv_from(l2, pos, t, v)) by {
+                assert forall|p: int| 0 <= p && pos <= p < l2.len() && is_ready_mark(#[trigger] l2[p]) implies mark_hs(l2[p]).term == t && mark_hs(l2[p]).vote == v by {
+                    assert(p < l.len() && l2[p] == l[p]);
+                }
+            }
+        },
+    }
+}
+
+/// Growth that keeps the last certificate keeps it (the frame of a function that records no `Ready`).
+pub proof fn lemma_tv_grow_kept(l: Seq<GEntry>, l2: Seq<GEntry>, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires tv_log_ok(l, t, v, pend, pos), log_grows(l, l2), marks_kept(l, l2),
+    ensures tv_log_ok(l2, t, v, pend, pos),
+{
+    lemma_last_ready_bounds(l);
+    assert forall|k: int| l.len() <= k < l2.len() implies !is_ready_mark(#[trigger] l2[k]) by {
+        if is_ready_mark(l2[k]) { core::lemma_last_ready_ge::<RaftP>(l2, k); }
+    }
+    lemma_tv_grow(l, l2, t, v, pend, pos);
+}
+
+/// A push that is no `Ready` mark keeps it.
+pub broadcast proof fn lemma_tv_push_auto(l: Seq<GEntry>, e: GEntry, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires tv_log_ok(l, t, v, pend, pos), !is_ready_mark(e),
+    ensures #[trigger] tv_log_ok(l.push(e), t, v, pend, pos),
+{
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
+    assert forall|k: int| l.len() <= k < l.push(e).len() implies !is_ready_mark(#[trigger] l.push(e)[k]) by {
+        assert(k == l.len() && l.push(e)[k] == e);
+    }
+    lemma_tv_grow(l, l.push(e), t, v, pend, pos);
+}
+
+/// Rolling back a pushed entry that is no mark keeps it.
+pub proof fn lemma_tv_drop_plain(l0: Seq<GEntry>, e: GEntry, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires tv_log_ok(l0.push(e), t, v, pend, pos), !is_ready_mark(e), !is_persisted_mark(e),
+    ensures tv_log_ok(l0, t, v, pend, pos),
+{
+    reveal(tv_log_ok);
+    let l = l0.push(e);
+    if pend is Some { assert(l[l0.len() as int] == e); assert(pos < l0.len()); }
+    lemma_last_ready_push(l0, e);
+    lemma_last_ready_bounds(l0);
+    core::lemma_durable_pos_push_plain::<RaftP>(l0, e);
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l0, e);
+    lemma_durable_cert_grow(l0, l);
+    assert forall|p: int| 0 <= p < l0.len() implies #[trigger] l0[p] == l[p] by {}
+    let r = last_ready_pos(l0);
+    if has_ready(l0) { assert(l[r] == l0[r]); }
+    match pend {
+        None => {
+            let d = durable_pos(l0);
+            assert(tv_from(l0, d, t, v)) by {
+                assert forall|p: int| 0 <= p && d <= p < l0.len() && is_ready_mark(#[trigger] l0[p]) implies mark_hs(l0[p]).term == t && mark_hs(l0[p]).vote == v by {
+                    assert(l[p] == l0[p]);
+                }
+            }
+        },
+        Some(m) => {
+            assert(l[pos] == l0[pos]);
+            assert(tv_from(l0, pos, t, v)) by {
+                assert forall|p: int| 0 <= p && pos <= p < l0.len() && is_ready_mark(#[trigger] l0[p]) implies mark_hs(l0[p]).term == t && mark_hs(l0[p]).vote == v by {
+                    assert(l[p] == l0[p]);
+                }
+            }
+        },
+    }
+}
+
+/// A `Ready` mark: the term and vote become its own; a change starts a pending run at the new mark.
+pub proof fn lemma_tv_push_ready(l: Seq<GEntry>, hs: HardState, n: u64, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires tv_log_ok(l, t, v, pend, pos),
+    ensures ({
+        let changed = hs.term != t || hs.vote != v;
+        tv_log_ok(l.push(ready_mark_of(hs, n)), hs.term, hs.vote, if changed { Some(n) } else { pend }, if changed { l.len() as int } else { pos })
+    }),
+{
+    reveal(tv_log_ok);
+    let e = ready_mark_of(hs, n);
+    let l2 = l.push(e);
+    assert(is_ready_mark(e) && !is_persisted_mark(e) && mark_hs(e) == hs && mark_number(e) == n);
+    assert(l2.last() == e);
+    assert(last_ready_pos(l2) == l.len());
+    assert(has_ready(l2));
+    assert forall|p: int| 0 <= p < l.len() implies #[trigger] l2[p] == l[p] by {}
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
+    if !(hs.term != t || hs.vote != v) {
+        match pend {
+            None => {
+                // the durable position stays: the new mark is not covered, no mark covers more
+                assert forall|p: int| 0 <= p < l.len() implies (covered(l2, p) <==> covered(l, p)) by {
+                    if covered(l2, p) {
+                        let q = choose|q: int| p < q < l2.len() && is_persisted_mark(#[trigger] l2[q]) && mark_number(l2[p]) <= mark_number(l2[q]);
+                        assert(q < l.len());
+                        assert(l2[q] == l[q] && l2[p] == l[p]);
+                    }
+                    if covered(l, p) {
+                        let q = choose|q: int| p < q < l.len() && is_persisted_mark(#[trigger] l[q]) && mark_number(l[p]) <= mark_number(l[q]);
+                        assert(l2[q] == l[q] && l2[p] == l[p]);
+                    }
+                }
+                assert(!covered(l2, l.len() as int));
+                lemma_durable_pos_same(l, l2);
+                lemma_durable_cert_grow(l, l2);
+                let d = durable_pos(l);
+                assert(tv_from(l2, d, t, v)) by {
+                    assert forall|p: int| 0 <= p && d <= p < l2.len() && is_ready_mark(#[trigger] l2[p]) implies mark_hs(l2[p]).term == t && mark_hs(l2[p]).vote == v by {
+                        if p < l.len() { assert(l2[p] == l[p]); }
+                    }
+                }
+            },
+            Some(m) => {
+                assert(l2[pos] == l[pos]);
+                assert(tv_from(l2, pos, t, v)) by {
+                    assert forall|p: int| 0 <= p && pos <= p < l2.len() && is_ready_mark(#[trigger] l2[p]) implies mark_hs(l2[p]).term == t && mark_hs(l2[p]).vote == v by {
+                        if p < l.len() { assert(l2[p] == l[p]); }
+                    }
+                }
+            },
+        }
+    } else {
+        assert(tv_from(l2, l.len() as int, hs.term, hs.vote)) by {
+            assert forall|p: int| l.len() <= p < l2.len() && is_ready_mark(#[trigger] l2[p]) implies mark_hs(l2[p]).term == hs.term && mark_hs(l2[p]).vote == hs.vote by {
+                assert(p == l.len());
+            }
+        }
+    }
+}
+
+/// Two logs, the second one entry longer, with the same covered marks below the first's length and the last entry
+/// uncovered, have the same durable position.
+proof fn lemma_durable_pos_same(l: Seq<GEntry>, l2: Seq<GEntry>)
+    requires
+        l2.len() == l.len() + 1,
+        forall|p: int| 0 <= p < l.len() ==> (covered(l2, p) <==> covered(l, p)),
+        !covered(l2, l.len() as int),
+    ensures durable_pos(l2) == durable_pos(l),
+{
+    lemma_durable_pos_upto_same2(l, l2, l.len() as int);
+}
+
+proof fn lemma_durable_pos_upto_same2(l: Seq<GEntry>, l2: Seq<GEntry>, n: int)
+    requires n <= l.len(), forall|p: int| 0 <= p < l.len() ==> (covered(l2, p) <==> covered(l, p)),
+    ensures durable_pos_upto(l2, n) == durable_pos_upto(l, n),
+    decreases n,
+{
+    if n > 0 && !covered(l, n - 1) {
+        lemma_durable_pos_upto_same2(l, l2, n - 1);
+    }
+}
+
+/// A `Persisted(n)` mark: a pending run whose first Ready is numbered at most `n` is now durable.
+pub proof fn lemma_tv_push_persisted(l: Seq<GEntry>, n: u64, t: u64, v: u64, pend: Option<u64>, pos: int)
+    requires tv_log_ok(l, t, v, pend, pos),
+    ensures tv_log_ok(l.push(persisted_mark_of(n)), t, v, if (pend matches Some(m) && m <= n) { None } else { pend }, pos),
+{
+    let e = persisted_mark_of(n);
+    let l2 = l.push(e);
+    assert(!is_ready_mark(e));
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
+    lemma_tv_grow(l, l2, t, v, pend, pos);
+    if pend matches Some(m) && m <= n {
+        reveal(tv_log_ok);
+        assert(l2[pos] == l[pos]);
+        assert(covered(l2, pos)) by {
+            assert(is_persisted_mark(l2[l.len() as int]) && mark_number(l2[pos]) <= mark_number(l2[l.len() as int]));
+        }
+        core::lemma_durable_pos_ge::<RaftP>(l2, l2.len() as int, pos);
+        lemma_durable_pos_bounds(l2, l2.len() as int);
+        let d2 = durable_pos(l2);
+        assert(is_ready_mark(l2[d2]));
+        assert(durable_cert(l2).durable == mark_hs(l2[d2]));
+    }
+}
+
+/// A restart's marks: `Ready(0)` with the stored hard state right after the previous certificate, covered by
+/// `Persisted(0)`; the term and vote are the stored ones, nothing pending.
+pub proof fn lemma_tv_restart(prev: Seq<GEntry>, hs: HardState)
+    ensures tv_log_ok(prev.push(ready_mark_of(hs, 0)).push(persisted_mark_of(0)), hs.term, hs.vote, None, prev.len() as int),
+{
+    reveal(tv_log_ok);
+    let l1 = prev.push(ready_mark_of(hs, 0));
+    let l = l1.push(persisted_mark_of(0));
+    assert(l1.last() == ready_mark_of(hs, 0));
+    assert(last_ready_pos(l1) == prev.len());
+    lemma_last_ready_push(l1, persisted_mark_of(0));
+    assert(last_ready_pos(l) == prev.len());
+    assert(l[prev.len() as int] == ready_mark_of(hs, 0));
+    assert(l.take(prev.len() as int) =~= prev);
+    lemma_durable_pos_restart(prev, hs, l);
+    assert(tv_from(l, prev.len() as int, hs.term, hs.vote)) by {
+        assert forall|p: int| prev.len() <= p < l.len() && is_ready_mark(#[trigger] l[p]) implies mark_hs(l[p]).term == hs.term && mark_hs(l[p]).vote == hs.vote by {
+            if p == prev.len() + 1 { assert(l[p] == persisted_mark_of(0)); }
+        }
+    }
+}
+
 } // verus!

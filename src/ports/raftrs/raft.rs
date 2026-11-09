@@ -85,6 +85,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
+    crate::ports::raftrs::certs::lemma_tv_push_auto, // [B45, fix f10'] and the Readies' term and vote
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::group_recvs; // [A19] and IOMatch's receive half through them
@@ -338,6 +339,18 @@ pub struct Raft<T: Storage> {
     /// gate. Ranks are taken over the universe, never over the current voters.
     pub universe: Ghost<Set<u64>>,
     // [A14 H2] the persistence certificates are the `Ready` marks of `log` (certs.rs)
+    /// [B45, fix f10'] The term and vote the Readies carried (`certs::tv_log_ok`): a leader's messages may leave
+    /// before their Ready is persisted only while no Ready that changed them is unreported.
+    pub tv: TvTrack,
+}
+
+/// [B45, fix f10'] The term and vote of the last Ready handed out, and the number of the last Ready that changed them
+/// while the host has not reported it persisted (`pos`: its mark's position in the ghost log).
+pub struct TvTrack {
+    pub term: u64,
+    pub vote: u64,
+    pub pending: Option<u64>,
+    pub pos: Ghost<int>,
 }
 
 impl<T: Storage> Deref for Raft<T> {
@@ -807,6 +820,7 @@ impl<T: Storage> Raft<T> {
             log: Ghost(Seq::empty()),
             c: Ghost(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }),
             universe: Ghost(Set::empty()),
+            tv: TvTrack { term: 0, vote: 0, pending: None, pos: Ghost(0) }, // [B45, fix f10'] no Ready yet
             r: RaftCore {
                 id: c.id,
                 read_states: Vec::new(),
@@ -1107,7 +1121,7 @@ impl<T: Storage> Raft<T> {
         while k < ids.len()
             invariant
                 k <= ids.len(), self.inv(),
-                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [B45, fix f10']
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(), self.conf_g() == g0.conf_g(),
                 self.prs.progress@.dom() == g0.prs.progress@.dom(),
                 self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
@@ -1143,7 +1157,7 @@ impl<T: Storage> Raft<T> {
         for k in 0..ids.len()
             invariant
                 self.inv(),
-                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [B45, fix f10']
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(), self.conf_g() == g0.conf_g(),
                 self.prs.progress@.dom() == g0.prs.progress@.dom(),
                 self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
@@ -2223,6 +2237,7 @@ impl<T: Storage> Raft<T> {
             log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@), routed(old(self).log@),
             term < u64::MAX,
         ensures
+            self.tv == old(self).tv, // [B45, fix f10'] no Ready is marked
             crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
             self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,
             self.wf(), self.gate_base(), self.coupled(),
@@ -2357,7 +2372,7 @@ impl<T: Storage> Raft<T> {
                 self.prs.conf == g0.prs.conf,
                 self.prs.votes@ == g0.prs.votes@,
                 self.prs.group_commit == g0.prs.group_commit,
-                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [B45, fix f10']
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
                 self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(), // [A8]
                 ids@.to_set() == old(self).prs.progress@.dom(),
@@ -3082,6 +3097,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // semantic send (rule E1) and, as their second component, the CommitInfo
     // of an LShareCommit recorded here. A pre-vote copy is that CommitInfo
     // alone (the pre-vote round changes no modeled state).
+    #[verifier::spinoff_prover] // [B45, fix f10'] the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn campaign_kind(&mut self, campaign_type: CampaignType)
         requires old(self).inv(), old(self).headroom(), old(self).r.promotable,
             old(self).r.state != StateRole::Leader,
@@ -3435,6 +3451,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // message's own action(s) under the same trigger; `settle` rolls a
     // group back when nothing happened.
     #[verifier::rlimit(200)] // [A9+] 120 passed with the local (PyPI) z3 but not with the release z3 on CI
+    #[verifier::spinoff_prover] // [B45, fix f10'] the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).inv(), old(self).step_pre(m), old(self).propose_in_universe(m), // [A9 B34]
         ensures log_grows(old(self).log@, self.log@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@, self.log@, m), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
@@ -5379,6 +5396,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // unapplied configuration change abdicates (LStepAside). The position
     // is the message's CommitInfo component (`ci_view`), received here as a
     // group of its own: the vote's own group is done by now.
+    #[verifier::spinoff_prover] // [B45, fix f10'] the Readies' term-and-vote clause of `inv` tipped it over its limit
     fn maybe_commit_by_vote(&mut self, m: &Message)
         requires
             old(self).inv_mid(),
@@ -5721,6 +5739,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // [A3] A candidate that hears a leader at its term abdicates first
     // (LStepAside: raft-rs clears its tally) and then handles the append
     // or heartbeat as a follower; a vote response goes to `poll`.
+    #[verifier::spinoff_prover] // [B45, fix f10'] the Readies' term-and-vote clause of `inv` tipped it over its limit
     fn step_candidate(&mut self, m: Message, Ghost(l0): Ghost<Seq<GEntry>>) -> (r: Result<()>)
         requires
             old(self).inv_mid(), old(self).step_pre(m),
@@ -6071,6 +6090,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // [A11-2] 300: at 200 it sat on the cliff (passing in one run, failing in the next)
     // [A19] 500: the growth and receive clauses of the step template (fails at 300, passes at 400, 2026-11-05)
     #[verifier::rlimit(500)]
+    #[verifier::spinoff_prover] // [B45, fix f10'] the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
@@ -6809,7 +6829,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.prs.conf == g0.prs.conf,
                 self.prs.votes@ == g0.prs.votes@,
                 self.prs.group_commit == g0.prs.group_commit,
-                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [B45, fix f10']
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
                 self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(),
                 ids@.to_set() == old(self).prs.progress@.dom(),
@@ -7100,6 +7120,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // [port, T3] the `Changer` methods are reached through the gated wrappers
     // (a `Changer` borrows the tracker across the match).
     #[verifier::rlimit(80)]
+    #[verifier::spinoff_prover] // [B45, fix f10'] the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn apply_conf_change(&mut self, cc: &ConfChangeV2) -> (r: Result<ConfState>)
         requires old(self).inv(), old(self).apply_pre(*cc),
         ensures log_grows(old(self).log@, self.log@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),

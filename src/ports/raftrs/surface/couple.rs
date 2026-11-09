@@ -121,7 +121,9 @@ impl<T: Storage> Raft<T> {
     /// What a crash leaves is the durable one (`durable_cert`); a restart resumes
     /// from it (`new_from_store`).
     pub open spec fn certs_ok(&self) -> bool {
-        crate::ports::raftrs::certs::certs_ok_of(self.c@, self.universe(), self.log@)
+        &&& crate::ports::raftrs::certs::certs_ok_of(self.c@, self.universe(), self.log@)
+        // [B45, fix f10'] and the term and vote the Readies carried
+        &&& crate::ports::raftrs::certs::tv_log_ok(self.log@, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@)
     }
 
     /// The mid-action invariant: everything `inv` says except that the log
