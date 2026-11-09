@@ -1988,7 +1988,7 @@ impl<T: Storage> Raft<T> {
         ensures post.wire_ok(), post.certs_ok(), post.read_outs_ok(), post.c_bound(),
     {
         assert forall|k: int| pre.log@.len() <= k < post.log@.len() implies !crate::ports::raftrs::certs::self_send(#[trigger] post.log@[k], pre.c@.my_id) by {}
-        crate::ports::raftrs::certs::lemma_b45_grow_kept(pre.log@, post.log@, pre.c@.my_id, pre.tv.term, pre.tv.vote, pre.tv.pending, pre.tv.pos@);
+        crate::ports::raftrs::certs::lemma_b45_grow_kept(pre.log@, post.log@, pre.c@.my_id, pre.tv.term, pre.tv.vote, pre.tv.pending);
         assert forall|i: int| 0 <= i < post.msgs@.len() implies post.wire_msg_ok(#[trigger] post.msgs@[i]) by {
             let m = post.msgs@[i];
             assert(pre.wire_msg_ok(m));
@@ -2030,13 +2030,13 @@ impl<T: Storage> Raft<T> {
         let ghost tv0 = self.tv;
         proof {
             self.lemma_cert_now_ok(n);
-            crate::ports::raftrs::certs::lemma_b45_push_ready(l, self.spec_hard_state(), n, self.c@.my_id, tv0.term, tv0.vote, tv0.pending, tv0.pos@);
+            crate::ports::raftrs::certs::lemma_b45_push_ready(l, self.spec_hard_state(), n, self.c@.my_id, tv0.term, tv0.vote, tv0.pending);
         }
         // [fix F10] (B45) the term and vote of this Ready; a change is pending until the host reports it persisted
         if self.r.term != self.tv.term || self.r.vote != self.tv.vote {
-            self.tv = TvTrack { term: self.r.term, vote: self.r.vote, pending: Some(n), pos: Ghost(l.len() as int) };
+            self.tv = TvTrack { term: self.r.term, vote: self.r.vote, pending: Some(n) };
         } else {
-            self.tv = TvTrack { term: self.r.term, vote: self.r.vote, pending: self.tv.pending, pos: self.tv.pos };
+            self.tv = TvTrack { term: self.r.term, vote: self.r.vote, pending: self.tv.pending };
         }
         crate::protocol::ghost_log_node::record_mark(self, Ghost(e->Mark_0));
         proof {
@@ -2062,10 +2062,10 @@ impl<T: Storage> Raft<T> {
         let ghost l = self.log@;
         let ghost e = crate::ports::raftrs::certs::persisted_mark_of(n);
         let ghost tv0 = self.tv;
-        proof { crate::ports::raftrs::certs::lemma_b45_push_persisted(l, n, self.c@.my_id, tv0.term, tv0.vote, tv0.pending, tv0.pos@); }
+        proof { crate::ports::raftrs::certs::lemma_b45_push_persisted(l, n, self.c@.my_id, tv0.term, tv0.vote, tv0.pending); }
         let cleared = match self.tv.pending { Some(m) => m <= n, None => false };
         if cleared {
-            self.tv = TvTrack { term: self.tv.term, vote: self.tv.vote, pending: None, pos: self.tv.pos };
+            self.tv = TvTrack { term: self.tv.term, vote: self.tv.vote, pending: None };
         }
         crate::protocol::ghost_log_node::record_mark(self, Ghost(e->Mark_0));
         proof {
@@ -3439,7 +3439,7 @@ impl<T: Storage> Raft<T> {
         let ghost l = self.log@;
         crate::protocol::ghost_log_node::settle(self, Ghost(l0));
         proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.c@, self.universe(), l0, l); crate::ports::raftrs::certs::lemma_marks_kept_drop_opener(l0, l);
-            crate::ports::raftrs::certs::lemma_b45_drop_plain(l0, l.last(), self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@); } } // [A11, A14 H2; B45 f10']
+            crate::ports::raftrs::certs::lemma_b45_drop_plain(l0, l.last(), self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending); } } // [A11, A14 H2; B45 f10']
         proof {
             if dangling_opener(l, l0) {
                 crate::protocol::Raft::ghost_log::lemma_replay_push_passive(l0, l.last());
@@ -3516,7 +3516,7 @@ impl<T: Storage> Raft<T> {
                     lemma_rank_injective(voters, ms[j].to, self.r.id);
                 }
             }
-            crate::ports::raftrs::certs::lemma_b45_grow(l, self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@); // [fix F10] (B45, T1)
+            crate::ports::raftrs::certs::lemma_b45_grow(l, self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending); // [fix F10] (B45, T1)
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(self.log@)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, self.log@); // [A13 F2]
             let e = self.log@;
@@ -3638,7 +3638,7 @@ impl<T: Storage> Raft<T> {
                 !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t]) && !crate::ports::raftrs::certs::self_send(e[t], self.c@.my_id) by {
                 if k >= 2 { } else if t == l.len() { assert(e[t] == e_log); } else { assert(e[t] == e_ci); }
             }
-            crate::ports::raftrs::certs::lemma_b45_grow(l, e, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending, self.tv.pos@); // [fix F10] (B45, T1)
+            crate::ports::raftrs::certs::lemma_b45_grow(l, e, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending); // [fix F10] (B45, T1)
             assert(log_wf(e));
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(e)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, e); // [A13 F2]
@@ -4249,7 +4249,7 @@ impl<T: Storage> Raft<T> {
     {
         let ghost c = self.c@;
         proof {
-            crate::ports::raftrs::certs::lemma_b45_empty(self.c@.my_id, self.tv.pos@); // [fix F10] (B45, T1)
+            crate::ports::raftrs::certs::lemma_b45_empty(self.c@.my_id); // [fix F10] (B45, T1)
             self.lemma_init_replay(); crate::ports::raftrs::certs::lemma_certs_empty(self.c@, self.universe());
             assert(self.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
             crate::ports::raftrs::outputs::lemma_read_outs_empty(self.log@);

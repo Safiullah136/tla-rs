@@ -736,7 +736,7 @@ impl<T: Storage> RawNode<T> {
             assert(r.gate());
         }
         // [fix F10] (B45) no Ready handed out yet
-        r.tv = crate::ports::raftrs::raft::TvTrack { term: 0, vote: 0, pending: None, pos: Ghost(0) };
+        r.tv = crate::ports::raftrs::raft::TvTrack { term: 0, vote: 0, pending: None };
         // [A9] load the (static) configuration: the first closed segment
         r.load_config();
         proof { assert(r.inv()); }
@@ -1043,7 +1043,7 @@ impl<T: Storage> RawNode<T> {
         let ghost lq = r.log@;
         r.log = Ghost(lq.push(crate::ports::raftrs::certs::persisted_mark_of(0)));
         // [fix F10] (B45) the stored term and vote, nothing pending
-        r.tv = crate::ports::raftrs::raft::TvTrack { term: hs.term, vote: hs.vote, pending: None, pos: Ghost(prev.len() as int) };
+        r.tv = crate::ports::raftrs::raft::TvTrack { term: hs.term, vote: hs.vote, pending: None };
         proof {
             crate::protocol::Raft::ghost_log::lemma_push_mark(lq, crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0, r.c@);
             lemma_routed_push_non_close(lq, crate::ports::raftrs::certs::persisted_mark_of(0));
@@ -1055,7 +1055,7 @@ impl<T: Storage> RawNode<T> {
         let ghost l0 = r.log@;
         r.log = Ghost(l0.push(GhostEntry::Tick));
         proof {
-            crate::ports::raftrs::certs::lemma_b45_push_auto(l0, GhostEntry::Tick, r.c@.my_id, r.tv.term, r.tv.vote, r.tv.pending, r.tv.pos@); // [fix F10] (B45)
+            crate::ports::raftrs::certs::lemma_b45_push_auto(l0, GhostEntry::Tick, r.c@.my_id, r.tv.term, r.tv.vote, r.tv.pending); // [fix F10] (B45)
             lemma_seg_open(l0, GhostEntry::Tick, r.c@);
             lemma_routed_push_non_close(l0, GhostEntry::Tick);
             assert(r.wire_ok());
@@ -1588,7 +1588,7 @@ impl<T: Storage> RawNode<T> {
         rd.is_persisted_msg = self.raft.state != StateRole::Leader || self.raft.tv.pending.is_some();
         proof {
             if !rd.is_persisted_msg {
-                crate::ports::raftrs::certs::lemma_b45_early(self.raft.log@, self.raft.c@.my_id, self.raft.tv.term, self.raft.tv.vote, self.raft.tv.pos@);
+                crate::ports::raftrs::certs::lemma_b45_early(self.raft.log@, self.raft.c@.my_id, self.raft.tv.term, self.raft.tv.vote);
             }
         }
         proof {

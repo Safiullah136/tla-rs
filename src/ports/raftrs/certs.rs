@@ -554,127 +554,136 @@ pub open spec fn no_self_sends(log: Seq<GEntry>, me: int) -> bool {
     forall|k: int| 0 <= k < log.len() ==> !self_send(#[trigger] log[k], me)
 }
 
-/// [B45] The log facts the restart cut needs, as one opaque clause of `certs_ok` (one broadcast lemma keeps it).
+/// [B45] The log facts the restart cut needs, as one opaque clause of `certs_ok` (one broadcast lemma keeps it). The
+/// position of the pending Ready is read off the log (A14: no ghost field beside the log).
 #[verifier::opaque]
-pub open spec fn b45_log_ok(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int) -> bool {
-    &&& tv_log_ok(log, t, v, pend, pos)
+pub open spec fn b45_log_ok(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>) -> bool {
+    &&& exists|pos: int| #[trigger] tv_log_ok(log, t, v, pend, pos)
     &&& no_self_sends(log, me)
 }
 
-pub proof fn lemma_b45_parts(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
-    requires b45_log_ok(log, me, t, v, pend, pos),
+pub proof fn lemma_b45_parts(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>) -> (pos: int)
+    requires b45_log_ok(log, me, t, v, pend),
     ensures tv_log_ok(log, t, v, pend, pos), no_self_sends(log, me),
 {
     reveal(b45_log_ok);
+    choose|pos: int| #[trigger] tv_log_ok(log, t, v, pend, pos)
 }
 
 pub proof fn lemma_b45_of_parts(log: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
     requires tv_log_ok(log, t, v, pend, pos), no_self_sends(log, me),
-    ensures b45_log_ok(log, me, t, v, pend, pos),
+    ensures b45_log_ok(log, me, t, v, pend),
 {
     reveal(b45_log_ok);
 }
 
 /// Growth without a `Ready` mark and without a send to `me` keeps it.
-pub proof fn lemma_b45_grow(l: Seq<GEntry>, l2: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
+pub proof fn lemma_b45_grow(l: Seq<GEntry>, l2: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>)
     requires
-        b45_log_ok(l, me, t, v, pend, pos), log_grows(l, l2),
+        b45_log_ok(l, me, t, v, pend), log_grows(l, l2),
         forall|k: int| l.len() <= k < l2.len() ==> !is_ready_mark(#[trigger] l2[k]) && !self_send(l2[k], me),
-    ensures b45_log_ok(l2, me, t, v, pend, pos),
+    ensures b45_log_ok(l2, me, t, v, pend),
 {
-    reveal(b45_log_ok);
+    let pos = lemma_b45_parts(l, me, t, v, pend);
     lemma_tv_grow(l, l2, t, v, pend, pos);
     assert forall|k: int| 0 <= k < l2.len() implies !self_send(#[trigger] l2[k], me) by {
         if k < l.len() { assert(l2.take(l.len() as int)[k] == l[k]); }
     }
+    lemma_b45_of_parts(l2, me, t, v, pend, pos);
 }
 
 /// A push that is no `Ready` mark and no send to `me` keeps it.
-pub broadcast proof fn lemma_b45_push_auto(l: Seq<GEntry>, e: GEntry, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
-    requires b45_log_ok(l, me, t, v, pend, pos), !is_ready_mark(e), !self_send(e, me),
-    ensures #[trigger] b45_log_ok(l.push(e), me, t, v, pend, pos),
+pub broadcast proof fn lemma_b45_push_auto(l: Seq<GEntry>, e: GEntry, me: int, t: u64, v: u64, pend: Option<u64>)
+    requires b45_log_ok(l, me, t, v, pend), !is_ready_mark(e), !self_send(e, me),
+    ensures #[trigger] b45_log_ok(l.push(e), me, t, v, pend),
 {
     crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
     assert forall|k: int| l.len() <= k < l.push(e).len() implies !is_ready_mark(#[trigger] l.push(e)[k]) && !self_send(l.push(e)[k], me) by {
         assert(k == l.len() && l.push(e)[k] == e);
     }
-    lemma_b45_grow(l, l.push(e), me, t, v, pend, pos);
+    lemma_b45_grow(l, l.push(e), me, t, v, pend);
 }
 
 /// Rolling back a pushed entry that is no mark keeps it.
-pub proof fn lemma_b45_drop_plain(l0: Seq<GEntry>, e: GEntry, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
-    requires b45_log_ok(l0.push(e), me, t, v, pend, pos), !is_ready_mark(e), !is_persisted_mark(e),
-    ensures b45_log_ok(l0, me, t, v, pend, pos),
+pub proof fn lemma_b45_drop_plain(l0: Seq<GEntry>, e: GEntry, me: int, t: u64, v: u64, pend: Option<u64>)
+    requires b45_log_ok(l0.push(e), me, t, v, pend), !is_ready_mark(e), !is_persisted_mark(e),
+    ensures b45_log_ok(l0, me, t, v, pend),
 {
-    reveal(b45_log_ok);
+    let pos = lemma_b45_parts(l0.push(e), me, t, v, pend);
     lemma_tv_drop_plain(l0, e, t, v, pend, pos);
     assert forall|k: int| 0 <= k < l0.len() implies !self_send(#[trigger] l0[k], me) by {
         assert(l0.push(e)[k] == l0[k]);
     }
+    lemma_b45_of_parts(l0, me, t, v, pend, pos);
 }
 
 /// Growth that keeps the last certificate and sends nothing to `me` keeps it.
-pub proof fn lemma_b45_grow_kept(l: Seq<GEntry>, l2: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
-    requires b45_log_ok(l, me, t, v, pend, pos), log_grows(l, l2), marks_kept(l, l2),
+pub proof fn lemma_b45_grow_kept(l: Seq<GEntry>, l2: Seq<GEntry>, me: int, t: u64, v: u64, pend: Option<u64>)
+    requires b45_log_ok(l, me, t, v, pend), log_grows(l, l2), marks_kept(l, l2),
         forall|k: int| l.len() <= k < l2.len() ==> !self_send(#[trigger] l2[k], me),
-    ensures b45_log_ok(l2, me, t, v, pend, pos),
+    ensures b45_log_ok(l2, me, t, v, pend),
 {
     lemma_last_ready_bounds(l);
     assert forall|k: int| l.len() <= k < l2.len() implies !is_ready_mark(#[trigger] l2[k]) && !self_send(l2[k], me) by {
         if is_ready_mark(l2[k]) { core::lemma_last_ready_ge::<RaftP>(l2, k); }
     }
-    lemma_b45_grow(l, l2, me, t, v, pend, pos);
+    lemma_b45_grow(l, l2, me, t, v, pend);
 }
 
-pub proof fn lemma_b45_push_ready(l: Seq<GEntry>, hs: HardState, n: u64, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
-    requires b45_log_ok(l, me, t, v, pend, pos),
+pub proof fn lemma_b45_push_ready(l: Seq<GEntry>, hs: HardState, n: u64, me: int, t: u64, v: u64, pend: Option<u64>)
+    requires b45_log_ok(l, me, t, v, pend),
     ensures ({
         let changed = hs.term != t || hs.vote != v;
-        b45_log_ok(l.push(ready_mark_of(hs, n)), me, hs.term, hs.vote, if changed { Some(n) } else { pend }, if changed { l.len() as int } else { pos })
+        b45_log_ok(l.push(ready_mark_of(hs, n)), me, hs.term, hs.vote, if changed { Some(n) } else { pend })
     }),
 {
-    reveal(b45_log_ok);
+    let pos = lemma_b45_parts(l, me, t, v, pend);
     lemma_tv_push_ready(l, hs, n, t, v, pend, pos);
-    assert forall|k: int| 0 <= k < l.push(ready_mark_of(hs, n)).len() implies !self_send(#[trigger] l.push(ready_mark_of(hs, n))[k], me) by {
-        if k < l.len() { assert(l.push(ready_mark_of(hs, n))[k] == l[k]); }
+    let l2 = l.push(ready_mark_of(hs, n));
+    assert forall|k: int| 0 <= k < l2.len() implies !self_send(#[trigger] l2[k], me) by {
+        if k < l.len() { assert(l2[k] == l[k]); }
     }
+    let changed = hs.term != t || hs.vote != v;
+    lemma_b45_of_parts(l2, me, hs.term, hs.vote, if changed { Some(n) } else { pend }, if changed { l.len() as int } else { pos });
 }
 
-pub proof fn lemma_b45_push_persisted(l: Seq<GEntry>, n: u64, me: int, t: u64, v: u64, pend: Option<u64>, pos: int)
-    requires b45_log_ok(l, me, t, v, pend, pos),
-    ensures b45_log_ok(l.push(persisted_mark_of(n)), me, t, v, if (pend matches Some(m) && m <= n) { None } else { pend }, pos),
+pub proof fn lemma_b45_push_persisted(l: Seq<GEntry>, n: u64, me: int, t: u64, v: u64, pend: Option<u64>)
+    requires b45_log_ok(l, me, t, v, pend),
+    ensures b45_log_ok(l.push(persisted_mark_of(n)), me, t, v, if (pend matches Some(m) && m <= n) { None } else { pend }),
 {
-    reveal(b45_log_ok);
+    let pos = lemma_b45_parts(l, me, t, v, pend);
     lemma_tv_push_persisted(l, n, t, v, pend, pos);
-    assert forall|k: int| 0 <= k < l.push(persisted_mark_of(n)).len() implies !self_send(#[trigger] l.push(persisted_mark_of(n))[k], me) by {
-        if k < l.len() { assert(l.push(persisted_mark_of(n))[k] == l[k]); }
+    let l2 = l.push(persisted_mark_of(n));
+    assert forall|k: int| 0 <= k < l2.len() implies !self_send(#[trigger] l2[k], me) by {
+        if k < l.len() { assert(l2[k] == l[k]); }
     }
+    lemma_b45_of_parts(l2, me, t, v, if (pend matches Some(m) && m <= n) { None } else { pend }, pos);
 }
 
 pub proof fn lemma_b45_restart(prev: Seq<GEntry>, hs: HardState, me: int)
     requires no_self_sends(prev, me),
-    ensures b45_log_ok(prev.push(ready_mark_of(hs, 0)).push(persisted_mark_of(0)), me, hs.term, hs.vote, None, prev.len() as int),
+    ensures b45_log_ok(prev.push(ready_mark_of(hs, 0)).push(persisted_mark_of(0)), me, hs.term, hs.vote, None),
 {
-    reveal(b45_log_ok);
     lemma_tv_restart(prev, hs);
     let l = prev.push(ready_mark_of(hs, 0)).push(persisted_mark_of(0));
     assert forall|k: int| 0 <= k < l.len() implies !self_send(#[trigger] l[k], me) by {
         if k < prev.len() { assert(l[k] == prev[k]); }
     }
+    lemma_b45_of_parts(l, me, hs.term, hs.vote, None, prev.len() as int);
 }
 
-pub proof fn lemma_b45_empty(me: int, pos: int)
-    ensures b45_log_ok(Seq::<GEntry>::empty(), me, 0, 0, None, pos),
+pub proof fn lemma_b45_empty(me: int)
+    ensures b45_log_ok(Seq::<GEntry>::empty(), me, 0, 0, None),
 {
-    reveal(b45_log_ok);
-    lemma_tv_empty(pos);
+    lemma_tv_empty(0);
+    lemma_b45_of_parts(Seq::<GEntry>::empty(), me, 0, 0, None, 0);
 }
 
-pub proof fn lemma_b45_early(log: Seq<GEntry>, me: int, t: u64, v: u64, pos: int)
-    requires b45_log_ok(log, me, t, v, None, pos), has_ready(log),
+pub proof fn lemma_b45_early(log: Seq<GEntry>, me: int, t: u64, v: u64)
+    requires b45_log_ok(log, me, t, v, None), has_ready(log),
     ensures tv_early_ok(log),
 {
-    reveal(b45_log_ok);
+    let pos = lemma_b45_parts(log, me, t, v, None);
     lemma_tv_early(log, t, v, pos);
 }
 

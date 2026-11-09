@@ -345,12 +345,11 @@ pub struct Raft<T: Storage> {
 }
 
 /// [fix F10] (B45) The term and vote of the last Ready handed out, and the number of the last Ready that changed them
-/// while the host has not reported it persisted (`pos`: its mark's position in the ghost log).
+/// while the host has not reported it persisted.
 pub struct TvTrack {
     pub term: u64,
     pub vote: u64,
     pub pending: Option<u64>,
-    pub pos: Ghost<int>,
 }
 
 impl<T: Storage> Deref for Raft<T> {
@@ -820,7 +819,7 @@ impl<T: Storage> Raft<T> {
             log: Ghost(Seq::empty()),
             c: Ghost(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }),
             universe: Ghost(Set::empty()),
-            tv: TvTrack { term: 0, vote: 0, pending: None, pos: Ghost(0) }, // [fix F10] (B45) no Ready yet
+            tv: TvTrack { term: 0, vote: 0, pending: None }, // [fix F10] (B45) no Ready yet
             r: RaftCore {
                 id: c.id,
                 read_states: Vec::new(),
