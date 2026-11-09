@@ -50,7 +50,7 @@ the remaining operations.
 | # | Where | Statement |
 |---|---|---|
 | P1 | `actions.rs`: `replay_safe(plan)` | after a crash that executed the first `k` actions of an accepted plan, planning the operation again is accepted and reaches the state the whole plan reaches; a rejection is allowed only if that state was reached already |
-| P2 | `safety.rs`: `inv`, `p2()` | every shard has a source of truth (`sources_ok`); every transfer names an existing shard and two different peers, one transfer per name, and two transfers of one shard share no peer (`transfers_ok`). `theorem_p2_init` proved; the step proof is QD4 |
+| P2 | `safety.rs`: `inv`, `p2()` | every shard has a source of truth (`sources_ok`); every transfer names an existing shard and two different peers, one transfer per name, and two transfers of one shard share no peer (`transfers_ok`). `theorem_p2_init` proved; every operation keeps it, accepted or rejected (`p2.rs`, `theorem_p2`, QD4-1) |
 | refinement | `actions.rs`: `plans_refine(plan)` | an accepted plan executes to the model's step; `plans_complete(plan)` is the converse (not needed for safety) |
 
 **Storage actions** (`actions.rs`). `Act` keeps the actions that change cluster state, and `Local` stands for the ones

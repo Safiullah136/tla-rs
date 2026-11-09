@@ -828,5 +828,15 @@ pub proof fn lemma_create_refines(s: ClusterState, name: String, st: State, op: 
     }
 }
 
+/// [QD4-1] P2 at the code: an accepted plan that refines the model's step executes to a state whose view satisfies
+/// P2. With `ConsensusStateMachine::plan`'s and `apply_actions`' contracts, every committed operation of the first
+/// slice, under the premises, keeps P2 of the cached state.
+pub proof fn theorem_plan_keeps_p2(s: ClusterState, op: qm::Op, acts: Seq<Action>)
+    requires qs::inv(view(s)), refines(s, op, acts),
+    ensures qs::inv(qa::apply_all(view(s), acts_view(acts))),
+{
+    crate::protocol::Qdrant::p2::theorem_p2_step(view(s), op);
+}
+
 } // verus!
 

@@ -3,4 +3,5 @@
 pub mod types;
 pub mod model;
 pub mod safety; // P2
+pub mod p2; // [QD4-1] P2 proved
 pub mod actions; // storage actions, P1, the plan's refinement of the model
