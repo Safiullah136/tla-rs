@@ -470,6 +470,7 @@ pub open spec fn conflicts(existing: ShardTransfer, transfer: ShardTransfer) -> 
 pub fn conflicting_transfer<'a>(transfers: &'a HashSet<ShardTransfer>, transfer: &ShardTransfer) -> (r: Option<&'a ShardTransfer>)
     ensures // [QD3-3] std `filter`, `find`
         r is None ==> forall|e: ShardTransfer| #[trigger] transfers@.contains(e) ==> !conflicts(e, *transfer),
+        r is Some ==> transfers@.contains(*r.unwrap()) && conflicts(*r.unwrap(), *transfer), // [QD4-2]
 {
     transfers
         .iter()

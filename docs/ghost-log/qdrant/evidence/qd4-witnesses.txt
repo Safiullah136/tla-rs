@@ -1,4 +1,4 @@
-# QD4 witnesses W3 (L8) and W4 (L9), 2026-11-09, qdrant 0dc965afc (the pin)
+# QD4 witnesses W3 (L8), W4 (L9) and W5 (E1b), 2026-11-09, qdrant 0dc965afc (the pin)
 # scripts/bench/qdrant/witness/run.sh <file> <name> ops/transfer.rs
 
 == W3: w3_two_records_one_name.rs
@@ -17,4 +17,15 @@ W4 Partial/Snapshot: replay after 0 of 3 actions: ok=true, reached_goal=false
 W4 Partial/Snapshot: replay after 1 of 3 actions: ok=false, reached_goal=false, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
 W4 Partial/Snapshot: replay after 2 of 3 actions: ok=false, reached_goal=true, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
 W4 Partial/Snapshot: replay after 3 of 3 actions: ok=false, reached_goal=true, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s
+
+== W5: w5_deactivate_replay_rejected.rs
+== qdrant 0dc965afc w5_deactivate_replay_rejected (appended to tests/ops/transfer.rs)
+W5 goal: replicas={43: Dead, 42: Dead, 44: Initializing}
+W5 replay after 0 of 5 actions: ok=true, reached_goal=false
+W5 replay after 1 of 5 actions: ok=true, reached_goal=false
+W5 replay after 2 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W5 replay after 3 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W5 replay after 4 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W5 replay after 5 of 5 actions: ok=false, reached_goal=true, error: Wrong input: Replica 42 of shard 0 has state Some(Dead), but expected Some(Active)
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s

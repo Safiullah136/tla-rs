@@ -1,0 +1,20 @@
+# QD4-2a diagnostics (2026-11-09): P1 for a transfer start (replay.rs, replay_start), with and without premise L9
+# verus-1018, default rlimit, the 16 Qdrant modules (protocol::Qdrant::*, ports::qdrant::*).
+
+== as committed
+verification results:: 161 verified, 0 errors (partial verification with `--verify-*`)
+trigger notes (default mode): 0
+
+== L9 premise dropped (lemma_start_replay and replay_start without l9_free)
+error: assertion failed
+   --> src/ports/qdrant/replay.rs:187:16
+187 |         assert(start_accepts(s1, c, t));
+    |                ^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+error: aborting due to 1 previous error; 346 warnings emitted
+
+DONE
+verification results:: 160 verified, 1 errors (partial verification with `--verify-*`)
+
+== reading
+replay.rs:187 is the case of a crash after RegisterTransfer (j = 1): the replay must be accepted, and is not when the
+destination already is in a transfer state. Nothing else fails.

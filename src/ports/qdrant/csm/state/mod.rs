@@ -70,6 +70,7 @@ impl ClusterState {
             r is Ok ==> self.collections@.contains_key(r.unwrap()),
             r is Ok ==> r.unwrap() == crate::ports::qdrant::couple::resolve(*self, collection@), // [QD3-3]
             r is Err ==> r.unwrap_err() is NotFound,
+            r is Err ==> !self.collections@.contains_key(crate::ports::qdrant::couple::resolve(*self, collection@)), // [QD4-2]
     {
         broadcast use crate::ports::qdrant::support_specs::group_string_keys, crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
         let resolved = match self.aliases.get(collection) {

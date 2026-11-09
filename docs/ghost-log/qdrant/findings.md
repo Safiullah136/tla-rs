@@ -7,6 +7,7 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 | Id | Property | Affected | Status | Kind |
 |---|---|---|---|---|
 | E1 | P1 (a partially applied operation is never rejected) | the pin | #10894 open (flaky proptest); the authors' own test asserts the rejection | known |
+| E1b | P1 | the pin | #10894 covers replica removal only, and the authors' test exempts only that | E1's mechanism on `SetShardReplicaState(Dead)`; witnessed at the CSM level (W5) |
 | K1 | P2 (every shard keeps an Active replica) | the pin | no report found (2026-11-08 searches) | lead, witnessed at the CSM level (W1); host-level witness pending |
 | L8 | P2 (one transfer per name), P3 (agreement) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W3); a premise of the refinement |
 | L9 | P1 (a partially applied operation is never rejected) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W4) |
@@ -29,6 +30,36 @@ state below.
 **Run.** With the exemption off, 20,000 proptest cases pass (`e1/run.sh guard 20000`). The case needs a transfer
 whose destination is Active, which the generator rarely builds, so random search does not find it. The authors'
 deterministic test covers it.
+
+## E1b: a replayed deactivation of a transfer's source is rejected (E1 through `SetShardReplicaState`)
+
+`plan_set_shard_replica_state` has E1's shape. It checks "is this the last active replica" on the state before the
+operation; then, for `Dead`, it aborts the transfers the replica takes part in, and an abort marks the destination
+`Dead`. When the destination was Active, a crash after the abort leaves a state in which the replica is the last
+active one, and the replay is rejected. The authors' test exempts only the removal (`replica_removal_guard_may_reject`
+matches `UpdateCollection`), so this case breaks their own property.
+
+**Witness W5** (`witness/w5_deactivate_replay_rejected.rs`, on the pin, `evidence/qd4-witnesses.txt`). Shard 0: 42
+Active; 43 the destination of a sync transfer from 42, set Active; 44 `Initializing`, a founding replica, so the
+uncrashed result keeps a source of truth and K1's premise holds. Then `SetShardReplicaState(42, Dead, from
+Active)`:
+
+```
+W5 goal: replicas={43: Dead, 42: Dead, 44: Initializing}
+W5 replay after 2 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W5 replay after 4 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+```
+
+After the crash at 4, the transfer is aborted and 43 is `Dead`, but 42 stays `Active`. Qdrant proposes `Dead` for
+a replica that failed to apply updates, so a replica that missed updates keeps serving.
+
+## One enabling step behind K1, L8, E1 and E1b
+
+Each needs a transfer's destination to leave its transfer state while the transfer stays registered, which
+`SetShardReplicaState` allows at any time (`activate_shard` after a shard snapshot recovery proposes it). K1 and E1/E1b
+need the destination Active; L8 needs it out of a transfer state. A plan that ends or aborts the transfer when its
+destination is set to anything but its running state would close all four. This is a direction for the report, not
+a fix we have verified.
 
 ## K1: removing the source replica during a transfer to an Active destination leaves no Active replica
 
@@ -151,7 +182,9 @@ build a destination in a transfer state without a transfer.
 peer's replicas (`Partial` when some peer runs a version before 1.16.4, `snapshots/recover.rs:243-275`) while it recovers. A start to that peer
 in this window is accepted.
 
-**In the proof.** P1 at the code is QD4-2. L9 is where it fails for `Start`.
+**In the proof (QD4-2a).** P1 for a start is proved at the code under premise `l9_free` (`replay.rs`,
+`replay_start`: the authors' test, verified). Without the premise, the proof fails at one place: the replay after
+`RegisterTransfer` must be accepted (`evidence/qd4-diagnostics.txt`).
 
 ## L5: plans read node-local configuration
 

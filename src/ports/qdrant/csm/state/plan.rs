@@ -14,6 +14,7 @@ use crate::ports::qdrant::csm::{NodeContext, Plan};
 use crate::ports::qdrant::csm::aliases::apply_alias_actions;
 use crate::ports::qdrant::log;
 use crate::ports::qdrant::couple::*;
+use crate::ports::qdrant::replay::*;
 use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::model as qm;
 use crate::protocol::Qdrant::types as qt;
@@ -1258,6 +1259,14 @@ impl ClusterState {
             r is Ok && gate(*self) && qs::inv(view(*self)) && transfer_op_view(*self, collection_name@, *op) is Some
                 && op_premises(view(*self), transfer_op_view(*self, collection_name@, *op).unwrap())
                 ==> refines(*self, transfer_op_view(*self, collection_name@, *op).unwrap(), r.unwrap()@),
+            // [QD4-2] a start, at any state of the slice: when it is accepted, and what it does
+            gate(*self) && context.is_distributed && start_of(*op) is Some && ordinary(start_of(*op).unwrap()) ==> {
+                let c = resolve(*self, collection_name@)@;
+                let t = transfer_view(start_of(*op).unwrap());
+                &&& r is Ok <==> start_accepts(view(*self), c, t)
+                &&& r is Ok ==> in_slice(r.unwrap()@) && strip(acts_view(r.unwrap()@)) == start_acts(c, t)
+                    && keeps_aliases_and_peers(r.unwrap()@)
+            },
     {
         // TODO: Validate transfer keys and operations.
         //
@@ -1271,6 +1280,7 @@ impl ClusterState {
         //
         // Current validation accepts some invalid combinations and rejects some valid ones.
 
+        proof { lemma_collections_view(self.collections@, resolve(*self, collection_name@)); } // [QD4-2]
         let collection = self.resolve_collection(collection_name)?;
 
         if !context.is_distributed {
@@ -1324,12 +1334,24 @@ impl ClusterState {
             r is Ok && gate(*self) && ordinary(*transfer)
                 && op_premises(view(*self), qm::Op::StartTransfer { c: collection@, t: transfer_view(*transfer) })
                 ==> refines(*self, qm::Op::StartTransfer { c: collection@, t: transfer_view(*transfer) }, r.unwrap()@),
+            // [QD4-2] for P1, at any state of the slice: when the start is accepted, and what it does
+            gate(*self) && ordinary(*transfer) ==>
+                (r is Ok <==> start_accepts(view(*self), collection@, transfer_view(*transfer))),
+            r is Ok && gate(*self) && ordinary(*transfer) ==> in_slice(r.unwrap()@)
+                && strip(acts_view(r.unwrap()@)) == start_acts(collection@, transfer_view(*transfer))
+                && keeps_aliases_and_peers(r.unwrap()@),
     {
         let ghost g0 = view(*self);
         let ghost cs = collection;
         let ghost t0 = *transfer;
         let ghost slice = ordinary(*transfer);
         let ghost mut g = g0;
+        proof {
+            if gate(*self) && slice {
+                lemma_view_coll(*self, cs);
+                lemma_validate_view(self.collections@[cs], self.peer_address_by_id@, t0, g0, cs@);
+            }
+        }
         let state = self.collection(&collection).expect("collection exists");
         validate_transfer(transfer, &self.peer_address_by_id, state)?;
 
@@ -1340,7 +1362,10 @@ impl ClusterState {
         proof { if slice { assert(transfer == t0); } }
 
         let mut actions = Actions::new();
-        proof { lemma_acts_empty(g0, actions@); }
+        proof {
+            lemma_acts_empty(g0, actions@);
+            assert(acts_view(actions@).len() == 0);
+        }
 
         #[cfg(feature = "staging")]
         if context.peer_id == transfer.from {
@@ -1356,6 +1381,8 @@ impl ClusterState {
             if slice {
                 lemma_pushed(g0, before, actions@, actions@.last());
                 g = qa::apply(g, act_view(actions@.last()).unwrap());
+                lemma_pushed_strip(before, actions@, actions@.last());
+                lemma_keeps_push(before, actions@, actions@.last());
             }
         }
 
@@ -1368,7 +1395,11 @@ impl ClusterState {
                 shard_id: destination_shard,
                 mode: LocalShardInitMode::EnsureExists,
             });
-            proof { lemma_pushed(g0, before, actions@, actions@.last()); }
+            proof {
+                lemma_pushed(g0, before, actions@, actions@.last());
+                lemma_pushed_strip(before, actions@, actions@.last());
+                lemma_keeps_push(before, actions@, actions@.last());
+            }
         }
 
         let initial_state = initial_replica_state_for_transfer(state, method)?;
@@ -1383,6 +1414,8 @@ impl ClusterState {
         proof {
             lemma_pushed(g0, before, actions@, actions@.last());
             g = qa::apply(g, act_view(actions@.last()).unwrap());
+            lemma_pushed_strip(before, actions@, actions@.last());
+            lemma_keeps_push(before, actions@, actions@.last());
         }
 
         if context.peer_id == transfer.from {
@@ -1391,10 +1424,19 @@ impl ClusterState {
                 collection,
                 transfer,
             });
-            proof { lemma_pushed(g0, before, actions@, actions@.last()); }
+            proof {
+                lemma_pushed(g0, before, actions@, actions@.last());
+                lemma_pushed_strip(before, actions@, actions@.last());
+                lemma_keeps_push(before, actions@, actions@.last());
+            }
         }
 
         proof {
+            if gate(*self) && slice {
+                let tv = transfer_view(t0);
+                assert(rstate_view(initial_state) == tv.running_state());
+                assert(strip(acts_view(actions@)) =~= start_acts(cs@, tv));
+            }
             let op = qm::Op::StartTransfer { c: cs@, t: transfer_view(t0) };
             if gate(*self) && slice && op_premises(g0, op) {
                 lemma_view_coll(*self, cs);
@@ -2500,6 +2542,8 @@ fn validate_transfer(
                 || state.shards@[transfer.shard_id].replicas@[transfer.from] is ReshardingScaleDown
             &&& forall|e: ShardTransfer| #[trigger] state.transfers@.contains(e) ==> !conflicts(e, *transfer)
         },
+        // [QD4-2] for an ordinary transfer, exactly when
+        ordinary(*transfer) ==> (r is Ok <==> validate_ok(*transfer, peer_addresses@, *state)),
 {
     // [port, QT16] `.get(..).map(|shard| &shard.replicas)`: matched
     let source_replicas = match state.shards.get(&transfer.shard_id) {

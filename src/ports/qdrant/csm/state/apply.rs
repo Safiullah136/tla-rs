@@ -28,6 +28,11 @@ impl ClusterState {
                 view(*final(self)) == qa::apply(view(*old(self)), act_view(*action).unwrap()),
             // [QD3-2] and stays inside the slice
             gate(*old(self)) && act_view(*action) is Some ==> gate(*final(self)),
+            // [QD4-2] the frame replays rely on: only the alias action changes the aliases, only peer actions the peers
+            !(*action is UpdateAliases) ==> final(self).aliases == old(self).aliases,
+            !(*action is AddPeer || *action is RemovePeer || *action is SetPeerMetadata) ==>
+                final(self).peer_address_by_id == old(self).peer_address_by_id
+                && final(self).peer_metadata_by_id == old(self).peer_metadata_by_id,
     {
         broadcast use crate::ports::qdrant::support_specs::group_string_keys,
             crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms,

@@ -225,3 +225,17 @@ blocks (ghost code, erased when compiled), and the trusted wrappers gained the `
 | QT13 (revised) | `abort_transfers_on_shard_drop_fix_from_version()` verified (it returns `Version::new(1, 16, 0)`) | `support_specs.rs` | the premise on the fix names the version |
 | QT19 (more) | `NodeContext::shard_distribution` (trusted) states that it returns the operation's distribution when there is one | `csm/mod.rs` | `CreateCollection`'s refinement |
 | QS5 | `Version::new` returns `spec_version(major, minor, patch)`, an uninterpreted function; `all_peers_at_version` (trusted) returns `spec_all_peers_at_version(state, version)`, also uninterpreted | `support_specs.rs`, `csm/state/mod.rs` | both are functions of their arguments; the semver order stays opaque |
+
+**QD4-2a (2026-11-09): P1 for a start.** No ported line changed.
+- **Verified contracts.** `apply_action` states its frame for replays: only `UpdateAliases` changes the aliases, only
+  the peer actions change the peers. `resolve_collection` states its rejection (the resolved name is missing).
+  `validate_transfer` states exactly when it accepts an ordinary transfer (`replay.rs`, `validate_ok`).
+  `plan_start_transfer` and `plan_transfer` state, at any state of the slice, when a start is accepted
+  (`start_accepts`) and what it does (`start_acts`, after dropping the `Local` actions).
+- **Port-owned code.** `src/ports/qdrant/replay.rs` holds the authors' test `replay_after_crash_converges`
+  (`consensus_state_machine/tests/replay.rs`) as a verified function, `replay_start`, and `apply_prefix`, the
+  loop the test writes inline. Nothing calls them; they exist to be verified.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `conflicting_transfer` also states its `Some` result (a registered transfer that conflicts) | `support_specs.rs` | `validate_transfer`'s acceptance, both directions |
