@@ -110,7 +110,6 @@ TABLE = {
     ('kad', 'behaviour.rs', 'Behaviour.glog'): ('H', 'the ghost log'),
     ('kad', 'behaviour.rs', 'Behaviour.gcfg'): ('K', 'the model constants'),
     ('kad', 'behaviour.rs', 'Behaviour.ginputs'): ('IO', 'the events the host handed in (IOMatch-in)'),
-    ('kad', 'behaviour.rs', 'Behaviour.gqueries'): ('MIRROR', 'the spec query records the pool does not keep'),
     ('kad', 'query/peers/closest/disjoint.rs', 'ClosestDisjointPeersIter.glearned'):
         ('MIRROR', "the peers the spec's union view learned from recorded replies (KAD-10)"),
     ('kad', 'behaviour.rs', 'Behaviour.gtab'):

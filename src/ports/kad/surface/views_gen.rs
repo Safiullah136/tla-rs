@@ -31,7 +31,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
             pending: self.gpending(),
             issued: self.gissued(),
             next_query: self.queries.spec_next_id(),
-            queries: queries_view(self.queries, self.gqueries@),
+            queries: queries_view(self.queries, self.gqueries_of()),
             outputs: self.goutputs(),
             table: table_of(self.gtouched(), self.gtab@),
             manual: self.gmanual(),

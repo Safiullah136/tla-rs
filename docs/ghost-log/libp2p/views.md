@@ -21,7 +21,7 @@ With `id` = `self.gid()`, `st` = `self.store.records_view()`, `pv` = `self.store
 | `pending` | `self.gpending()` | replay | the requests awaiting a reply |
 | `issued` | `self.gissued()` | replay | the requests issued |
 | `next_query` | `self.queries.spec_next_id()` | `queries` | the pool's next identifier |
-| `queries` | `queries_view(self.queries, self.gqueries@)` | `queries` + `gqueries` | the pool's queries as the spec's, and the ghost record of those the pool removed (`surface/couple.rs`) |
+| `queries` | `queries_view(self.queries, self.gqueries_of())` | `queries` + `gqueries` | the pool's queries as the spec's, and the ghost record of those the pool removed (`surface/couple.rs`) |
 | `outputs` | `self.goutputs()` | replay | the outputs handed to the application |
 | `table` | `table_of(self.gtouched(), self.gtab@)` | `gtab` (the logged table) + replay | the spec's table from the touched buckets of the logged routing table (`surface/couple.rs`) |
 | `manual` | `self.gmanual()` | replay | the peers the application added by hand |

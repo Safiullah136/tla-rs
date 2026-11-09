@@ -918,12 +918,12 @@ the branch tips with `--root`: delta-rs at `f79aca67`, quinn at `d94c201e`, Qdra
 | OpenRaft | 1 | 0 | 2 | 0 | 11 | 2 | 0 | 0 | 0 | 0 | 0 | 16 |
 | TiKV | 1 | 2 | 0 | 0 | 0 | 1 | 0 | 16 | 5 | 0 | 0 | 25 |
 | smoltcp | 1 | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
-| Kademlia | 1 | 1 | 1 | 0 | 2 | 2 | 3 | 0 | 0 | 0 | 1 | 11 |
+| Kademlia | 1 | 1 | 1 | 0 | 1 | 2 | 3 | 0 | 0 | 0 | 1 | 10 |
 | Timely | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 9 |
 | delta-rs | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | quinn | 1 | 0 | 2 | 0 | 1 | 0 | 3 | 0 | 0 | 1 | 0 | 8 |
 | Qdrant | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| **All** | 9 | 8 | 12 | 1 | 14 | 5 | 6 | 16 | 5 | 8 | 1 | 85 |
+| **All** | 9 | 8 | 12 | 1 | 13 | 5 | 6 | 16 | 5 | 8 | 1 | 84 |
 
 Notes on the rows:
 - TiKV's store keeps its history, view and run behind the `Engine` trait's spec accessors (`surface/store.rs`), not
@@ -975,10 +975,21 @@ direct refinement of the same code would keep. That comparison is §9.6 of `log-
   logs it, and `lemma_grec_of` carries the view across the log's growth. Seven helpers state that their segment
   leaves it, as they already did for the six. `ports::kad::behaviour` 219 verified (218 before; the lemma is new),
   the other kad modules 386, 0 errors; the audit surface's views gain `grec_of` (index regenerated).
+- Kademlia's `gqueries` (the spec's query records) is gone too: `gqueries_of()` is the replay's queries. The field
+  held more than the log fixes: for a query still in the pool, its candidates, paths, owner and acknowledgements
+  were read from the pool by the view (`queries_view`) and free in the field. The replay holds them as the pool reads
+  them, so the invariant now says that the replay agrees with the pool there. Where the pool moves and a segment
+  catches up (`log_advanced`, `log_removed`, `log_sent`, `log_request_failed`, the response arms), the segment's
+  lemma gives the replay as the new pool's reading of the old records, and `lemma_gqueries_norm` (the reading is
+  idempotent, `lemma_queries_view_idem`, and keeps the queries' invariant, `lemma_query_inv_norm`) carries the
+  invariant over. The six segments that update one record already state the replay's queries, so their field writes
+  just go. 168 reads renamed, 9 writes and 9 frame clauses gone; `catch_up` states that its segment leaves the
+  queries. All kad modules 610 verified (605 before; five lemmas are new), 0 errors, no trigger notes; the audit
+  surface's views gain `gqueries_of`.
 
 **Follow-ups, not started.**
-- Remove the remaining MIRROR fields: OpenRaft's eleven as raft-rs's A14 H did, Kademlia's `gqueries` and
-  `glearned`, and quinn's `g`.
+- Remove the remaining MIRROR fields: OpenRaft's eleven as raft-rs's A14 H did, Kademlia's `glearned`, and quinn's
+  `g`.
 - Give the deferral snapshots one representation (the §6.4 tokens), so that the AUX row becomes a library kind
   rather than per-case fields.
 - When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field

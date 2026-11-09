@@ -200,6 +200,56 @@ pub(crate) open spec fn queries_view(pool: QueryPool, meta: Map<spec::QueryId, s
     Map::new(meta.dom(), |m: spec::QueryId| match pool.at(m) { Some(pq) => query_view(pq, meta[m]), None => meta[m] })
 }
 
+/// [ghost-mirrors] Reading a query record through a pool query twice is reading it once.
+pub(crate) proof fn lemma_query_view_idem(pq: Query, mq: spec::Query)
+    ensures query_view(pq, query_view(pq, mq)) == query_view(pq, mq),
+{
+    let v = query_view(pq, mq);
+    if pq.is_disjoint() {
+        assert(query_view(pq, v).paths =~= v.paths);
+    }
+}
+
+/// [ghost-mirrors] The pool's reading of the query records is idempotent.
+pub(crate) proof fn lemma_queries_view_idem(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>)
+    ensures queries_view(pool, queries_view(pool, meta)) == queries_view(pool, meta),
+{
+    let v = queries_view(pool, meta);
+    assert forall|m: spec::QueryId| #[trigger] v.contains_key(m) implies queries_view(pool, v)[m] == v[m] by {
+        if let Some(pq) = pool.at(m) { lemma_query_view_idem(pq, meta[m]); }
+    }
+    assert(queries_view(pool, v) =~= v);
+}
+
+/// [ghost-mirrors] The queries' invariant holds of the pool's reading of the records it holds of: what it asks of a
+/// pool query's record the reading keeps (the paths' number, step, kind, quorum, activity), or reads from the pool.
+pub(crate) proof fn lemma_query_inv_norm(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
+    requires query_inv(pool, meta, c),
+    ensures query_inv(pool, queries_view(pool, meta), c),
+{
+    reveal(query_inv);
+    let v = queries_view(pool, meta);
+    assert forall|m: spec::QueryId| #[trigger] meta.contains_key(m) implies #[trigger] v.contains_key(m) && m < pool.spec_next_id() by {}
+    assert forall|m: spec::QueryId| #[trigger] pool.at(m) is Some implies v.contains_key(m) && pq_ok(pool.at(m).unwrap(), v[m])
+        && publishes_among_closest(pool.at(m).unwrap(), v[m], c) by {
+        let pq = pool.at(m).unwrap();
+        let mq = meta[m];
+        let vq = query_view(pq, mq);
+        pq.lemma_disjoint_looks_up();
+        assert(v[m] == vq);
+        assert(pq_ok(pq, mq) && publishes_among_closest(pq, mq, c));
+        // the reading keeps the record's step, kind, quorum and activity, and the paths' number
+        assert(vq.step == mq.step && vq.kind == mq.kind && vq.required == mq.required && vq.active == mq.active);
+        assert(vq.paths.len() == mq.paths.len());
+        if !pq.looks_up() {
+            assert(vq.cands == mq.cands);
+            assert(vq.paths == mq.paths);
+        }
+        assert(pq_ok(pq, vq));
+        assert(publishes_among_closest(pq, vq, c));
+    }
+}
+
 /// [port, K3] The queries (K3-6): the pool is well formed; every query the spec
 /// knows is older than the next identifier; every pool query has a ghost record it agrees with (`pq_ok`). An active
 /// query the pool no longer holds is one whose end the behaviour is about to log (K3-6d: the pool removed it, its
@@ -302,7 +352,7 @@ impl<TStore: crate::ports::kad::record::store::RecordStore> crate::ports::kad::b
         &&& kbucket::honest_key(self.kbuckets.spec_local_key()) // [K7-1] the local key is the node's hash (bootstrap's target)
         &&& self.store.owner_rank() == self.gid()
         &&& table_inv(self.gtab@, self.gtouched(), self.gid(), self.gcfg@)
-        &&& query_inv(self.queries, self.gqueries@, self.gcfg@)
+        &&& query_inv(self.queries, self.gqueries_of(), self.gcfg@)
         // the live table may be ahead of the logged one by the maintenance the application's walks did (`kbuckets`,
         // `kbucket`): the next entry point that touches the table logs it first (`catch_up`)
         &&& live_ok(self.gtab@, self.kbuckets)

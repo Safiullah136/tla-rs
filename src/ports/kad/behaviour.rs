@@ -142,7 +142,6 @@ pub struct Behaviour<TStore> {
     pub(crate) glog: Ghost<Seq<gl::Entry>>,
     pub(crate) gcfg: Ghost<spec::Config>,
     pub(crate) gnow: Ghost<nat>,
-    pub(crate) gqueries: Ghost<Map<spec::QueryId, spec::Query>>,
     pub(crate) gtab: Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>, // [port, K3, I] the table the log has reached
     // [IOMatch-in] the events the host handed in, as far as the log consumed one (`surface/inputs.rs`)
     pub(crate) ginputs: Tracked<crate::ports::kad::surface::inputs::InputLog>,
@@ -179,6 +178,10 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     pub closed spec fn gtouched(&self) -> Set<nat> { gl::replay(self.gid(), self.glog@).table.dom() }
     // [ghost-mirrors 2026-11-09] the stored records' provenance (origin, hops), which the code's `Record` lacks: read
     // from the replay's store as well (the mirror field `grec` until then; contract-framework §8.3)
+    // [ghost-mirrors 2026-11-09] the spec's queries, read from the replay (the mirror field `gqueries` until then): a
+    // pool query's candidates, paths, owner and acknowledgements are the pool's there (the invariant's
+    // `queries_view`), the rest is what the log recorded
+    pub closed spec fn gqueries_of(&self) -> Map<spec::QueryId, spec::Query> { gl::replay(self.gid(), self.glog@).queries }
     pub closed spec fn grec_of(&self) -> Map<spec::Key, (Option<nat>, nat)> {
         let st = gl::replay(self.gid(), self.glog@).store;
         Map::new(st.dom(), |k: spec::Key| (st[k].origin, st[k].hops))
@@ -1472,6 +1475,19 @@ fn replace_eq_k3(addrs: &mut crate::ports::kad::shims::smallvec::SmallVec<[Multi
 /// [port, K3-7] The spec's store for the code's store `st` and the ghost provenance `g` (as `node_view`).
 pub(crate) open spec fn store_view(st: Map<spec::Key, Record>, g: Map<spec::Key, (Option<nat>, nat)>) -> Map<spec::Key, spec::Record> {
     Map::new(st.dom(), |k: spec::Key| record_view(st[k], g[k]))
+}
+
+/// [ghost-mirrors] When the replay's queries are the pool's reading of `meta` (a step's lemma states its log so), the
+/// queries read from the replay are that reading, the view reads the same, and the queries' invariant carries over.
+pub(crate) proof fn lemma_gqueries_norm<TStore: RecordStore>(b: Behaviour<TStore>, meta: Map<spec::QueryId, spec::Query>)
+    requires gl::replay(b.gid(), b.glog@).queries == queries_view(b.queries, meta),
+    ensures
+        b.gqueries_of() == queries_view(b.queries, meta),
+        queries_view(b.queries, b.gqueries_of()) == queries_view(b.queries, meta),
+        query_inv(b.queries, meta, b.gcfg@) ==> query_inv(b.queries, b.gqueries_of(), b.gcfg@),
+{
+    lemma_queries_view_idem(b.queries, meta);
+    if query_inv(b.queries, meta, b.gcfg@) { lemma_query_inv_norm(b.queries, meta, b.gcfg@); }
 }
 
 /// [ghost-mirrors] When the replay's store is the store's view under the provenance `g`, the provenance read from the
@@ -3132,7 +3148,6 @@ where
             glog: Ghost(Seq::empty()),
             gcfg: Ghost(model_config(config.query_config.replication_factor.get() as nat, config.kbucket_config.spec_bucket_size())),
             gnow: Ghost(0),
-            gqueries: Ghost(Map::empty()),
             gtab: Ghost(arbitrary()),
             ginputs: Tracked(ginputs),
         };
@@ -3158,7 +3173,7 @@ where
             reveal(puts_ok); // [port, K3-5]
             reveal(waits_ok); // [port, K3-4b]
             assert forall|m: spec::QueryId| !(#[trigger] r.queries.at(m) is Some) by { r.queries.lemma_at_none(m); }
-            assert(query_inv(r.queries, r.gqueries@, r.gcfg@));
+            assert(query_inv(r.queries, r.gqueries_of(), r.gcfg@));
             reveal(boot_ok); // [port, K7-1] no query, none counted
             assert(boot_set(r.queries) =~= Set::<QueryId>::empty());
         }
@@ -3226,6 +3241,7 @@ where
             self.goutputs() == old(self).goutputs(),
             self.gmanual() == old(self).gmanual(),
             self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
+            self.gqueries_of() == old(self).gqueries_of(), // [ghost-mirrors] nor a `Queries` one
     {
         let ghost log0 = self.glog@;
         let ghost t0 = self.gtab@;
@@ -3268,7 +3284,7 @@ where
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
-            query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
+            query_inv(old(self).queries, old(self).gqueries_of(), old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
             old(self).store.owner_rank() == old(self).gid(),
@@ -3337,7 +3353,7 @@ where
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
-            query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
+            query_inv(old(self).queries, old(self).gqueries_of(), old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
             old(self).store.owner_rank() == old(self).gid(),
@@ -3393,8 +3409,8 @@ where
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
-            query_inv(p0, old(self).gqueries@, old(self).gcfg@),
-            v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries@), next_query: p0.spec_next_id(), ..old(self).node_view() }),
+            query_inv(p0, old(self).gqueries_of(), old(self).gcfg@),
+            v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries_of()), next_query: p0.spec_next_id(), ..old(self).node_view() }),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
             old(self).store.owner_rank() == old(self).gid(),
@@ -3447,7 +3463,7 @@ where
             forall|i: int| 0 <= i < seeds.len() ==> old(self).kbuckets.holds(#[trigger] seeds[i]),
         ensures
             self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
-            *self == (Behaviour { glog: self.glog, gtab: self.gtab, gqueries: self.gqueries, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
             // the new query, as the spec reads it; the rest of the node as when the query started
             self.node_view().queries.contains_key(r.idx()), self.node_view().queries[r.idx()].kind == kind,
             self.node_view().queries[r.idx()].active,
@@ -3502,13 +3518,13 @@ where
         self.glog = Ghost(crate::ports::kad::query_log::seeds_log(id, l3s, q, seeds, now));
         self.gtab = Ghost(self.kbuckets);
         let ghost mq = crate::ports::kad::query_log::seeded_all(f, seeds);
-        self.gqueries = Ghost(self.gqueries@.insert(q, mq));
+        // [ghost-mirrors] the replay's queries are the update (the segment's lemma)
         proof {
             lemma_live_refl(self.kbuckets);
             assert(table_inv(self.gtab@, self.gtouched(), self.gid(), self.gcfg@)) by { reveal(table_inv); }
-            lemma_new_query_view(self.queries, p0, r, old(self).gqueries@, c, kind, required, seeds);
+            lemma_new_query_view(self.queries, p0, r, old(self).gqueries_of(), c, kind, required, seeds);
             let s4 = gl::replay(id, self.glog@);
-            assert(s2.queries == queries_view(p0, old(self).gqueries@));
+            assert(s2.queries == queries_view(p0, old(self).gqueries_of()));
             assert(s4.queries == s2.queries.insert(q, mq)) by {
                 assert(s3s.queries.insert(q, mq) =~= s2.queries.insert(q, mq));
             }
@@ -3538,8 +3554,8 @@ where
             gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
             gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched(), old(self).gid(), old(self).gcfg@),
-            query_inv(p0, old(self).gqueries@, old(self).gcfg@),
-            v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries@), next_query: p0.spec_next_id(), ..old(self).node_view() }),
+            query_inv(p0, old(self).gqueries_of(), old(self).gcfg@),
+            v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries_of()), next_query: p0.spec_next_id(), ..old(self).node_view() }),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             kbucket::honest_key(old(self).kbuckets.spec_local_key()), // [port, K7-1]
             old(self).store.owner_rank() == old(self).gid(),
@@ -3556,8 +3572,8 @@ where
             old(self).kbuckets.num_buckets() == t0.num_buckets(),
             forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), old(self).kbuckets.bucket_at(j)),
             // the query, back under its identifier: its ghost record an ended node lookup that reported no result
-            p0.at(r.idx()) is None, old(self).gqueries@.contains_key(r.idx()), !old(self).gqueries@[r.idx()].active,
-            old(self).gqueries@[r.idx()].kind is FindNode, !snode::reported(v1, r.idx()),
+            p0.at(r.idx()) is None, old(self).gqueries_of().contains_key(r.idx()), !old(self).gqueries_of()[r.idx()].active,
+            old(self).gqueries_of()[r.idx()].kind is FindNode, !snode::reported(v1, r.idx()),
             old(self).queries.wf(), old(self).queries.spec_config() == p0.spec_config(),
             old(self).queries.spec_next_id() == p0.spec_next_id(),
             old(self).queries.pool().dom() == p0.pool().dom().insert(r),
@@ -3568,7 +3584,7 @@ where
             forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x) <==> seeds.contains(x),
             forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x)
                 ==> old(self).queries.pool()[r].cands()[x] == spec::Cand::NotContacted,
-            pq_ok(old(self).queries.pool()[r], start_of(crate::ports::kad::query_log::continued_query(old(self).gqueries@[r.idx()], key),
+            pq_ok(old(self).queries.pool()[r], start_of(crate::ports::kad::query_log::continued_query(old(self).gqueries_of()[r.idx()], key),
                 old(self).queries.pool()[r])), // [port, K7-2] split into its paths if it has disjoint ones
             fresh_paths(old(self).queries.pool()[r]),
             old(self).queries.pool()[r].spec_num_results() == old(self).gcfg@.replication,
@@ -3577,7 +3593,7 @@ where
             forall|i: int| 0 <= i < seeds.len() ==> old(self).kbuckets.holds(#[trigger] seeds[i]),
         ensures
             self.inv(), self.gtab@ == self.kbuckets, gl::log_grows(old(self).log_of(), self.log_of()),
-            *self == (Behaviour { glog: self.glog, gtab: self.gtab, gqueries: self.gqueries, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, gtab: self.gtab, ..*old(self) }),
     {
         let ghost id = self.gid();
         let ghost c = self.gcfg@;
@@ -3599,14 +3615,14 @@ where
             assert(s2.queries == v1.queries && s2.outputs == v1.outputs);
             assert(snode::reported(s2, m) == snode::reported(v1, m));
             p0.lemma_at(r);
-            assert(v1.queries[m] == old(self).gqueries@[m]);
+            assert(v1.queries[m] == old(self).gqueries_of()[m]);
             crate::ports::kad::query_log::lemma_continue_log(c, id, l2, m, key, now);
         }
         let ghost l3 = crate::ports::kad::query_log::continue_log(id, l2, m, key, now);
         let ghost s3 = gl::replay(id, l3);
         // [port, K7-2, I] a phase with disjoint paths splits (`Split`) before its seeds
         let ghost pq = self.queries.pool()[r];
-        let ghost f0 = crate::ports::kad::query_log::continued_query(old(self).gqueries@[m], key);
+        let ghost f0 = crate::ports::kad::query_log::continued_query(old(self).gqueries_of()[m], key);
         let ghost f = start_of(f0, pq);
         proof {
             pq.lemma_cands_lookup();
@@ -3624,13 +3640,13 @@ where
         self.glog = Ghost(crate::ports::kad::query_log::seeds_log(id, l3s, m, seeds, now));
         self.gtab = Ghost(self.kbuckets);
         let ghost mq = crate::ports::kad::query_log::seeded_all(f, seeds);
-        self.gqueries = Ghost(self.gqueries@.insert(m, mq));
+        // [ghost-mirrors] the replay's queries are the update (the segment's lemma)
         proof {
             lemma_live_refl(self.kbuckets);
             assert(table_inv(self.gtab@, self.gtouched(), self.gid(), self.gcfg@)) by { reveal(table_inv); }
-            lemma_continue_view(self.queries, p0, r, old(self).gqueries@, c, key, seeds);
+            lemma_continue_view(self.queries, p0, r, old(self).gqueries_of(), c, key, seeds);
             let s4 = gl::replay(id, self.glog@);
-            assert(s2.queries == queries_view(p0, old(self).gqueries@));
+            assert(s2.queries == queries_view(p0, old(self).gqueries_of()));
             assert(s4.queries == s2.queries.insert(m, mq)) by {
                 assert(s3s.queries.insert(m, mq) =~= s2.queries.insert(m, mq));
             }
@@ -3661,9 +3677,10 @@ where
         let ghost id = b0.gid();
         let ghost c = b0.gcfg@;
         let ghost log0 = b0.glog@;
-        let ghost q2 = queries_view(self.queries, self.gqueries@);
+        let ghost meta0 = self.gqueries_of(); // [ghost-mirrors] the records before the log grows
+        let ghost q2 = queries_view(self.queries, meta0);
         proof {
-            lemma_pool_advanced(b0.queries, self.queries, self.gqueries@, c);
+            lemma_pool_advanced(b0.queries, self.queries, self.gqueries_of(), c);
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
             lemma_puts_frame(b0.queries, self.queries, self.gpending(), self.gpending(), self.gissued()); // [port, K3-5]
             assert forall|q: QueryId| #[trigger] self.queries.pool().contains_key(q) implies b0.queries.pool().contains_key(q)
@@ -3673,6 +3690,7 @@ where
             lemma_waits(b0.queries, self.queries, self.gpending(), self.gpending()); // [port, K3-4b]
             let l = crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@); // [H] the concrete extension
             self.glog@ = l;
+            lemma_gqueries_norm(*self, meta0); // [ghost-mirrors] the replay's queries are the new pool's reading
         }
     }
 
@@ -3694,10 +3712,10 @@ where
             q.spec_finished() || crate::ports::kad::query::advanced(b0.queries.pool()[q.spec_id()], q),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
-            self.gqueries@.contains_key(q.spec_id().idx()), self.queries.at(q.spec_id().idx()) is None,
-            pq_ok(q, self.gqueries@[q.spec_id().idx()]),
-            query_view(q, self.gqueries@[q.spec_id().idx()]) == self.gqueries@[q.spec_id().idx()],
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
+            self.gqueries_of().contains_key(q.spec_id().idx()), self.queries.at(q.spec_id().idx()) is None,
+            pq_ok(q, self.gqueries_of()[q.spec_id().idx()]),
+            query_view(q, self.gqueries_of()[q.spec_id().idx()]) == self.gqueries_of()[q.spec_id().idx()],
             q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == self.gcfg@.replication,
             q.spec_info() is GetClosestPeers ==> !b0.queries.pool()[q.spec_id()].spec_finished(),
             // [port, K7-1] a bootstrap query handed back is still counted; its first phase looked up the node itself
@@ -3716,10 +3734,10 @@ where
         let ghost c = b0.gcfg@;
         let ghost log0 = b0.glog@;
         let ghost m = q.spec_id().idx();
-        let ghost meta2 = self.gqueries@.insert(m, query_view(q, self.gqueries@[m]));
+        let ghost meta2 = self.gqueries_of().insert(m, query_view(q, self.gqueries_of()[m]));
         let ghost q2 = queries_view(self.queries, meta2);
         proof {
-            lemma_pool_removed(b0.queries, self.queries, q, self.gqueries@, c);
+            lemma_pool_removed(b0.queries, self.queries, q, self.gqueries_of(), c);
             lemma_puts_frame(b0.queries, self.queries, self.gpending(), self.gpending(), self.gissued()); // [port, K3-5]
             assert forall|q2: QueryId| #[trigger] self.queries.pool().contains_key(q2) implies b0.queries.pool().contains_key(q2)
                 && shrinks(b0.queries.pool()[q2], self.queries.pool()[q2]) by {
@@ -3730,8 +3748,8 @@ where
             assert(b0.queries.pool().contains_key(q.spec_id()));
             let l = crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@); // [H] the concrete extension
             self.glog@ = l;
+            lemma_gqueries_norm(*self, meta2); // [ghost-mirrors] the replay's queries are the new pool's reading of meta2
         }
-        self.gqueries = Ghost(meta2);
     }
 
     /// [port, K3, I] Logs what `QueryPool::poll` did when it handed out query `qid` (reading `qv`) to contact `peer`, since
@@ -3776,11 +3794,12 @@ where
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost r = Self::lemma_sent(b0, self.queries, qid, qv, peer, ev, now, sends);
         self.glog = Ghost(r.0);
+        proof { lemma_gqueries_norm(*self, b0.gqueries_of()); } // [ghost-mirrors] the replay's queries: the new pool's reading
         proof { // [port, K3-5]
             let v0 = b0.node_view();
             crate::protocol::Kademlia::node_inv::lemma_log_node_ok(b0.gcfg@, b0.gid(), b0.glog@);
             lemma_puts_sent(b0.queries, self.queries, qid, qv, peer, v0.pending, v0.issued, v0.next_seq, r.1, r.2,
-                b0.gqueries@, b0.gcfg@);
+                b0.gqueries_of(), b0.gcfg@);
             lemma_waits_sent(b0.queries, self.queries, qid, qv, peer, v0.pending, v0.issued, v0.next_seq, r.1, r.2); // [port, K3-4b]
         }
         proof { lemma_queue_extend(b0.queued_events@, self.queued_events@, self.gid(), b0.glog@, self.glog@); } // [outputs]
@@ -3808,27 +3827,27 @@ where
             request_of(qv.spec_info(), qid, ev),
         ensures ({
             let m = qid.idx();
-            let v1 = queries_view(p1, b0.gqueries@);
+            let v1 = queries_view(p1, b0.gqueries_of());
             let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
             let s1 = gl::replay(b0.gid(), l1);
-            &&& query_inv(p1, b0.gqueries@, b0.gcfg@) && announce_ok(p1, b0.local_peer_id)
+            &&& query_inv(p1, b0.gqueries_of(), b0.gcfg@) && announce_ok(p1, b0.local_peer_id)
             &&& gl::log_inv(b0.gcfg@, b0.gid(), l1) && gl::fully_closed(l1) && gl::log_grows(b0.glog@, l1)
             &&& crate::ports::kad::surface::inputs::quiet(b0.glog@, l1) // [IOMatch-in]
             &&& s1 == (snode::Node { queries: q2, ..b0.node_view() })
             &&& s1.id == b0.gid() && b0.gid() == peer_rank(b0.local_peer_id)
             &&& b0.gcfg@.granularity == crate::ports::kad::surface::views::ticks_per_sec()
-            &&& s1.queries.contains_key(m) && s1.queries[m].kind == b0.gqueries@[m].kind
-            &&& s1.queries[m].active == b0.gqueries@[m].active && s1.queries[m].step == b0.gqueries@[m].step
-            &&& pq_ok(qv, b0.gqueries@[m])
+            &&& s1.queries.contains_key(m) && s1.queries[m].kind == b0.gqueries_of()[m].kind
+            &&& s1.queries[m].active == b0.gqueries_of()[m].active && s1.queries[m].step == b0.gqueries_of()[m].step
+            &&& pq_ok(qv, b0.gqueries_of()[m])
             &&& qv.looks_up() ==> s1.queries[m].cands.contains_key(peer_rank(peer))
                     && s1.queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted
                     && v1 == q2.insert(m, sent_view(q2[m], peer_rank(peer), qv.owner()[peer_rank(peer)]))
             &&& qv.looks_up() ==> crate::protocol::Kademlia::lookup_defs::is_disjoint(s1.queries[m]) == qv.is_disjoint() // [port, K7-2]
             &&& qv.is_disjoint() ==> path_send_ok(s1.queries[m], qv.owner()[peer_rank(peer)], peer_rank(peer))
-            &&& !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == b0.gqueries@[m].cands
-                    && s1.queries[m].paths == b0.gqueries@[m].paths
+            &&& !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == b0.gqueries_of()[m].cands
+                    && s1.queries[m].paths == b0.gqueries_of()[m].paths
                     && b0.queries.pool()[qid].members() == qv.members()
-                    && publishes_among_closest(b0.queries.pool()[qid], b0.gqueries@[m], b0.gcfg@)
+                    && publishes_among_closest(b0.queries.pool()[qid], b0.gqueries_of()[m], b0.gcfg@)
                     && !b0.queries.pool()[qid].looks_up() && v1 == q2
             &&& match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } =>
                     provider_id == b0.local_peer_id, _ => true }
@@ -3839,7 +3858,7 @@ where
         let id = b0.gid();
         let c = b0.gcfg@;
         let m = qid.idx();
-        let meta = b0.gqueries@;
+        let meta = b0.gqueries_of();
         let v1 = queries_view(p1, meta);
         let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
         lemma_pool_contacted(b0.queries, p1, qid, qv, peer, meta, c);
@@ -3873,10 +3892,10 @@ where
                 || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
             request_of(qv.spec_info(), qid, ev),
         ensures
-            query_inv(p1, b0.gqueries@, b0.gcfg@), announce_ok(p1, b0.local_peer_id),
+            query_inv(p1, b0.gqueries_of(), b0.gcfg@), announce_ok(p1, b0.local_peer_id),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@, r.0),
             crate::ports::kad::surface::inputs::quiet(b0.glog@, r.0), // [IOMatch-in]
-            gl::replay(b0.gid(), r.0) == (snode::Node { queries: queries_view(p1, b0.gqueries@), pending: r.1, issued: r.2,
+            gl::replay(b0.gid(), r.0) == (snode::Node { queries: queries_view(p1, b0.gqueries_of()), pending: r.1, issued: r.2,
                 next_seq: r.3, ..b0.node_view() }),
             sent_one(b0.node_view().pending, b0.node_view().issued, b0.node_view().next_seq, r.1, r.2, peer_rank(peer),
                 qid.idx(), qv.looks_up()), // [port, K3-5]
@@ -3890,7 +3909,7 @@ where
             if let QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { .. }, .. } = qv.spec_info() {
                 b0.lemma_provides(crate::ports::kad::surface::views::key_view(key)); // [fix, KAD-15]
             }
-            lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries@[m], qid, ev, now, b0.queries.pool()[qid],
+            lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries_of()[m], qid, ev, now, b0.queries.pool()[qid],
                 b0.local_peer_id, qv.owner()[peer_rank(peer)])
         } else {
             // [fix, KAD-15] an announcement the node no longer backs is not sent: the timeouts only
@@ -3904,12 +3923,12 @@ where
     fn log_end_step(&mut self, Ghost(m): Ghost<spec::QueryId>, Ghost(finish): Ghost<bool>)
         requires
             old(self).inv(), old(self).queries.at(m) is None,
-            old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active,
+            old(self).gqueries_of().contains_key(m), old(self).gqueries_of()[m].active,
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            self.gqueries@ == old(self).gqueries@.insert(m, if finish { spec::Query { active: false, ..old(self).gqueries@[m] } }
-                else { spec::Query { step: old(self).gqueries@[m].step + 1, ..old(self).gqueries@[m] } }),
-            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
+            self.gqueries_of() == old(self).gqueries_of().insert(m, if finish { spec::Query { active: false, ..old(self).gqueries_of()[m] } }
+                else { spec::Query { step: old(self).gqueries_of()[m].step + 1, ..old(self).gqueries_of()[m] } }),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
             self.goutputs() == old(self).goutputs(),
@@ -3921,14 +3940,14 @@ where
         let ghost id = self.gid();
         let ghost c = self.gcfg@;
         let ghost log0 = self.glog@;
-        let ghost mq = self.gqueries@[m];
+        let ghost mq = self.gqueries_of()[m];
         let ghost nq = if finish { spec::Query { active: false, ..mq } } else { spec::Query { step: mq.step + 1, ..mq } };
         proof {
-            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
+            lemma_meta_update(self.queries, self.gqueries_of(), m, nq, c);
             crate::ports::kad::query_log::lemma_end_step_log(c, id, log0, m, finish, self.gnow@);
         }
         self.glog = Ghost(crate::ports::kad::query_log::end_step_log(id, log0, m, finish, self.gnow@));
-        self.gqueries = Ghost(self.gqueries@.insert(m, nq));
+        // [ghost-mirrors] the replay's queries are the update (the segment's lemma)
         let ghost pend0 = old(self).gpending(); // [port, K3-5] the pending requests before this segment
         proof {
             lemma_puts_sub(self.queries, pend0, self.gpending(), self.gissued()); // [port, K3-5]
@@ -3941,13 +3960,13 @@ where
     fn log_report_closest(&mut self, Ghost(m): Ghost<spec::QueryId>, Ghost(ps): Ghost<Set<spec::PeerId>>)
         requires
             old(self).inv(), old(self).queries.at(m) is None,
-            old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active, old(self).gqueries@[m].kind is FindNode,
+            old(self).gqueries_of().contains_key(m), old(self).gqueries_of()[m].active, old(self).gqueries_of()[m].kind is FindNode,
             // [port, K7-2] ready and the closest answered peers; with disjoint paths, every path ready and the union of
             // their results (`ReportPaths`)
-            crate::protocol::Kademlia::lookup::result_ok(old(self).gqueries@[m], ps),
+            crate::protocol::Kademlia::lookup::result_ok(old(self).gqueries_of()[m], ps),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
             self.gmanual() == old(self).gmanual(),
@@ -3962,16 +3981,16 @@ where
         let ghost id = self.gid();
         let ghost c = self.gcfg@;
         let ghost log0 = self.glog@;
-        let ghost nq = spec::Query { active: false, ..self.gqueries@[m] };
+        let ghost nq = spec::Query { active: false, ..self.gqueries_of()[m] };
         proof {
-            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
-            if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries@[m]) {
+            lemma_meta_update(self.queries, self.gqueries_of(), m, nq, c);
+            if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries_of()[m]) {
                 crate::ports::kad::query_log::lemma_report_paths_log(c, id, log0, m, ps, self.gnow@);
             } else {
                 crate::ports::kad::query_log::lemma_report_closest_log(c, id, log0, m, ps, self.gnow@);
             }
         }
-        self.glog = Ghost(if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries@[m]) {
+        self.glog = Ghost(if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries_of()[m]) {
             crate::ports::kad::query_log::report_paths_log(id, log0, m, ps, self.gnow@) }
             else { crate::ports::kad::query_log::report_closest_log(id, log0, m, ps, self.gnow@) });
         proof { // [outputs, K3-10] the third write of the segment is the outputs, ending in this report
@@ -3979,13 +3998,13 @@ where
             let fs = seq![gl::Field::Pending(snode::cancel(s.pending, m)),
                 gl::Field::Queries(s.queries.insert(m, spec::Query { active: false, ..s.queries[m] })),
                 gl::Field::Outputs(s.outputs.push(spec::Output::Closest { query: m, peers: ps }))];
-            if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries@[m]) {
+            if crate::protocol::Kademlia::lookup_defs::is_disjoint(self.gqueries_of()[m]) {
                 crate::ports::kad::surface::outputs::lemma_local_seg_write(log0, self.gnow@, fs, snode::Step::ReportPaths { query: m, peers: ps }, 2);
             } else {
                 crate::ports::kad::surface::outputs::lemma_local_seg_write(log0, self.gnow@, fs, snode::Step::ReportClosest { query: m, peers: ps }, 2);
             }
         }
-        self.gqueries = Ghost(self.gqueries@.insert(m, nq));
+        // [ghost-mirrors] the replay's queries are the update (the segment's lemma)
         let ghost pend0 = old(self).gpending(); // [port, K3-5] the pending requests before this segment
         proof {
             lemma_puts_sub(self.queries, pend0, self.gpending(), self.gissued()); // [port, K3-5]
@@ -3998,29 +4017,29 @@ where
     fn log_report_put(&mut self, Ghost(m): Ghost<spec::QueryId>, Ghost(success): Ghost<bool>)
         requires
             old(self).inv(), old(self).queries.at(m) is None,
-            old(self).gqueries@.contains_key(m), old(self).gqueries@[m].active, old(self).gqueries@[m].kind is Put,
-            success == (old(self).gqueries@[m].acks.len() >= old(self).gqueries@[m].required),
+            old(self).gqueries_of().contains_key(m), old(self).gqueries_of()[m].active, old(self).gqueries_of()[m].kind is Put,
+            success == (old(self).gqueries_of()[m].acks.len() >= old(self).gqueries_of()[m].required),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
             self.gmanual() == old(self).gmanual(),
             self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
             self.gtouched() == old(self).gtouched(),
             self.gpending() == snode::cancel(old(self).gpending(), m),
-            self.goutputs() == old(self).goutputs().push(crate::ports::kad::query_log::put_output(m, old(self).gqueries@[m], success)),
+            self.goutputs() == old(self).goutputs().push(crate::ports::kad::query_log::put_output(m, old(self).gqueries_of()[m], success)),
             // [outputs, K3-10] the output's record, for the event the caller hands the application
             crate::ports::kad::surface::outputs::output_recorded(self.log_of(), old(self).log_of().len() as int + 3,
-                |o: spec::Output| o == crate::ports::kad::query_log::put_output(m, old(self).gqueries@[m], success)),
+                |o: spec::Output| o == crate::ports::kad::query_log::put_output(m, old(self).gqueries_of()[m], success)),
     {
         let ghost id = self.gid();
         let ghost c = self.gcfg@;
         let ghost log0 = self.glog@;
-        let ghost mq = self.gqueries@[m];
+        let ghost mq = self.gqueries_of()[m];
         let ghost nq = spec::Query { active: false, ..mq };
         proof {
-            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
+            lemma_meta_update(self.queries, self.gqueries_of(), m, nq, c);
             crate::ports::kad::query_log::lemma_report_put_log(c, id, log0, m, success, self.gnow@);
         }
         self.glog = Ghost(crate::ports::kad::query_log::report_put_log(id, log0, m, success, self.gnow@));
@@ -4030,9 +4049,9 @@ where
                 gl::Field::Queries(s.queries.insert(m, spec::Query { active: false, ..s.queries[m] })),
                 gl::Field::Outputs(s.outputs.push(crate::ports::kad::query_log::put_output(m, s.queries[m], success)))];
             crate::ports::kad::surface::outputs::lemma_local_seg_write(log0, self.gnow@, fs, snode::Step::ReportPut { query: m, success }, 2);
-            assert(s.queries[m] == old(self).gqueries@[m]);
+            assert(s.queries[m] == old(self).gqueries_of()[m]);
         }
-        self.gqueries = Ghost(self.gqueries@.insert(m, nq));
+        // [ghost-mirrors] the replay's queries are the update (the segment's lemma)
         let ghost pend0 = old(self).gpending(); // [port, K3-5] the pending requests before this segment
         proof {
             lemma_puts_sub(self.queries, pend0, self.gpending(), self.gissued()); // [port, K3-5]
@@ -4470,7 +4489,7 @@ where
         let ghost rem = peer_keys@;
         let ghost tkb = kbucket::into_kb(target);
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@);
             lemma_seeds_of(rem, self.kbuckets);
             crate::ports::kad::shims::std_specs::axiom_vec_into_iter(peer_keys);
         }
@@ -4598,7 +4617,7 @@ where
         let peers = self.kbuckets.closest_keys(&target);
         let ghost rem = peers.remaining();
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, gl::replay(peer_rank(self.local_peer_id), self.glog@).queries /* [ghost-mirrors] gqueries_of(), field-wise: `peers` borrows the table */, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
             assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
         }
@@ -4740,7 +4759,7 @@ where
             phase: PutRecordPhase::GetClosestPeers,
         };
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, gl::replay(peer_rank(self.local_peer_id), self.glog@).queries /* [ghost-mirrors] gqueries_of(), field-wise: `peers` borrows the table */, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
             assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
         }
@@ -4754,7 +4773,7 @@ where
         }
         let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
         proof {
-            lemma_query_cfg(p0, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(p0, self.gqueries_of(), self.gcfg@);
             // the start's guard, conjunct by conjunct
             assert(spec::quorum_ok(self.gcfg@, None, quorum.get() as nat));
             lemma_publish_guard(v1, rv, dl, tq, match self.record_ttl { Some(ttl) => crate::ports::kad::shims::web_time::dur_ticks(ttl), None => 0 });
@@ -4859,7 +4878,7 @@ where
                 get_closest_peers_stats: QueryStats::empty(),
             },
         };
-        proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); }
+        proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); }
         // [port, K3, I] the result is bound so that the start can be logged before returning
         proof { crate::ports::kad::shims::std_specs::axiom_vec_into_iter(peers); }
         let id = self.queries.add_fixed(peers, info);
@@ -4993,7 +5012,7 @@ where
             self.bootstrap_status.on_started();
             proof {
                 lemma_boot_started(self.queries, st0, self.bootstrap_status);
-                lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@);
                 lemma_seeds_of(rem, self.kbuckets);
                 crate::ports::kad::shims::std_specs::axiom_vec_into_iter(peers);
             }
@@ -5139,7 +5158,7 @@ where
             phase: AddProviderPhase::GetClosestPeers,
         };
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, gl::replay(peer_rank(self.local_peer_id), self.glog@).queries /* [ghost-mirrors] gqueries_of(), field-wise: `peers` borrows the table */, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
             assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
         }
@@ -5284,7 +5303,7 @@ where
         let peers = self.kbuckets.closest_keys(&target);
         let ghost rem = peers.remaining();
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, gl::replay(peer_rank(self.local_peer_id), self.glog@).queries /* [ghost-mirrors] gqueries_of(), field-wise: `peers` borrows the table */, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
             assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
         }
@@ -6036,8 +6055,8 @@ where
             next_phase == qv.spec_phase() + 1, // [fix, KAD-02]
             old(self).inv(), qv.spec_id() == query_id,
             qv.spec_info() == (QueryInfo::Bootstrap { peer, remaining, step }),
-            old(self).gqueries@.contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
-            pq_ok(qv, old(self).gqueries@[query_id.idx()]), qv.spec_num_results() == old(self).gcfg@.replication,
+            old(self).gqueries_of().contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
+            pq_ok(qv, old(self).gqueries_of()[query_id.idx()]), qv.spec_num_results() == old(self).gcfg@.replication,
             boot_room(old(self).queries, old(self).bootstrap_status),
             announced(qv.spec_info(), old(self).local_peer_id),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
@@ -6103,13 +6122,13 @@ where
     proof fn lemma_phase_unreported(&self, m: spec::QueryId, qv: Query)
         requires
             self.inv(), qv.spec_id().idx() == m, qv.spec_info() is Bootstrap,
-            self.gqueries@.contains_key(m), self.queries.at(m) is None, pq_ok(qv, self.gqueries@[m]),
+            self.gqueries_of().contains_key(m), self.queries.at(m) is None, pq_ok(qv, self.gqueries_of()[m]),
         ensures
-            !snode::reported(self.node_view(), m), self.gqueries@[m].active, self.gqueries@[m].kind is FindNode,
+            !snode::reported(self.node_view(), m), self.gqueries_of()[m].active, self.gqueries_of()[m].kind is FindNode,
     {
         let v = self.node_view();
         crate::protocol::Kademlia::node_inv::lemma_log_node_ok(self.gcfg@, self.gid(), self.glog@);
-        assert(v.queries[m] == self.gqueries@[m]);
+        assert(v.queries[m] == self.gqueries_of()[m]);
         if snode::reported(v, m) {
             let j = choose|j: int| 0 <= j < v.outputs.len() && snode::closest_of(#[trigger] v.outputs[j], m);
             assert(crate::protocol::Kademlia::lookup::closest_ok(self.gcfg@, v, v.outputs[j]));
@@ -6123,11 +6142,11 @@ where
     fn continue_phase_k3(&mut self, query_id: QueryId, target: kbucket::Key<PeerId>, info: QueryInfo, phase: usize,
         Ghost(qv): Ghost<Query>)
         requires
-            phase == old(self).gqueries@[query_id.idx()].step + 1, // [fix, KAD-02] the next phase is the next step
+            phase == old(self).gqueries_of()[query_id.idx()].step + 1, // [fix, KAD-02] the next phase is the next step
             old(self).inv(), qv.spec_id() == query_id, qv.spec_info() is Bootstrap,
-            old(self).gqueries@.contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
-            !old(self).gqueries@[query_id.idx()].active, old(self).gqueries@[query_id.idx()].kind is FindNode,
-            crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries@[query_id.idx()]) == old(self).gcfg@.replication,
+            old(self).gqueries_of().contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
+            !old(self).gqueries_of()[query_id.idx()].active, old(self).gqueries_of()[query_id.idx()].kind is FindNode,
+            crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries_of()[query_id.idx()]) == old(self).gcfg@.replication,
             !snode::reported(old(self).node_view(), query_id.idx()),
             boot_room(old(self).queries, old(self).bootstrap_status),
             kbucket::honest_key(target),
@@ -6148,7 +6167,7 @@ where
         let peers = self.kbuckets.closest_keys(&target);
         let ghost rem = peers.remaining();
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, gl::replay(peer_rank(self.local_peer_id), self.glog@).queries /* [ghost-mirrors] gqueries_of(), field-wise: `peers` borrows the table */, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
         }
         self.queries.continue_iter_closest(query_id, target, peers, info, phase); // [fix, KAD-02] the next phase
@@ -6213,9 +6232,9 @@ where
     fn query_finished(&mut self, q: Query) -> (r: Option<Event>)
         requires // [port, K3] contract: the pool has just removed `q`, its view frozen in its ghost record (§10)
             old(self).inv(), q.wf(),
-            old(self).gqueries@.contains_key(q.spec_id().idx()), old(self).queries.at(q.spec_id().idx()) is None,
-            pq_ok(q, old(self).gqueries@[q.spec_id().idx()]),
-            query_view(q, old(self).gqueries@[q.spec_id().idx()]) == old(self).gqueries@[q.spec_id().idx()],
+            old(self).gqueries_of().contains_key(q.spec_id().idx()), old(self).queries.at(q.spec_id().idx()) is None,
+            pq_ok(q, old(self).gqueries_of()[q.spec_id().idx()]),
+            query_view(q, old(self).gqueries_of()[q.spec_id().idx()]) == old(self).gqueries_of()[q.spec_id().idx()],
             q.spec_info() is GetClosestPeers && !q.is_disjoint() ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(),
                 q.spec_num_results(), crate::ports::kad::surface::views::key_of_kb(q.spec_target())),
             q.spec_finished(), // [port, K7-2] with disjoint paths, every path finished (and ready: `pq_ok`)
@@ -6228,7 +6247,7 @@ where
         let query_id = q.id();
         let ghost m = query_id.idx(); // [port, K3, I]
         let ghost qv = q;
-        let ghost mq = self.gqueries@[m];
+        let ghost mq = self.gqueries_of()[m];
         crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query finished");
         let next_phase = q.next_phase(); // [fix, KAD-02] the phase of a continuation
         match q.info {
@@ -6247,7 +6266,7 @@ where
                 let ghost ps = peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id)).to_set();
                 proof {
                     let rs = peers@.map_values(|pi: PeerInfo| peer_rank(pi.peer_id));
-                    lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                    lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@);
                     if qv.is_disjoint() { // [port, K7-2] the union of the paths' results, every path ready (`ReportPaths`)
                         qv.lemma_paths_result(rs);
                         qv.lemma_finished_paths();
@@ -6313,11 +6332,11 @@ where
                     },
                 };
                 let ghost p0 = self.queries; // [port, K3, I]
-                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.lemma_refile_pre(m, query_id); }
+                proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); self.lemma_refile_pre(m, query_id); }
                 self.queries
                     .continue_fixed(query_id, q.peers.into_peerids_iter(), info, next_phase); // [fix, KAD-02] the next phase
                 proof {
-                    lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
+                    lemma_refile(self.queries, p0, query_id, self.gqueries_of(), self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending(), self.gpending(), self.gissued()); // [port, K3-5]
                     lemma_waits_refile(p0, self.queries, query_id, self.gpending()); // [port, K3-4b]
                     lemma_boot_ok(p0, self.bootstrap_status, self.queries, self.bootstrap_status); // [port, K7-1]
@@ -6401,15 +6420,15 @@ where
                     assert(acks_of(gi) =~= Set::<spec::PeerId>::empty());
                 }
                 let ghost p0 = self.queries; // [port, K3, I]
-                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.lemma_refile_pre(m, query_id); }
+                proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); self.lemma_refile_pre(m, query_id); }
                 // [port, K3, I] the lookup's result is bound so that the publication's targets can be named
                 let result = q.peers.into_peerids_iter();
                 let ghost prem = result.remaining();
-                proof { lemma_put_targets(qv, mq, self.gqueries@[m], prem, self.gcfg@); }
+                proof { lemma_put_targets(qv, mq, self.gqueries_of()[m], prem, self.gcfg@); }
                 self.queries
                     .continue_fixed(query_id, result, info, next_phase); // [fix, KAD-02] the next phase
                 proof {
-                    lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
+                    lemma_refile(self.queries, p0, query_id, self.gqueries_of(), self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending(), self.gpending(), self.gissued()); // [port, K3-5]
                     lemma_waits_refile(p0, self.queries, query_id, self.gpending()); // [port, K3-4b]
                     lemma_boot_ok(p0, self.bootstrap_status, self.queries, self.bootstrap_status); // [port, K7-1]
@@ -6478,13 +6497,13 @@ where
     /// than the next identifier.
     /// [port, K3-5] A query that looks up has issued no PUT_VALUE request (`step_ok`).
     proof fn lemma_no_puts_yet(b: Self, m: spec::QueryId)
-        requires b.inv(), b.gqueries@.contains_key(m), crate::protocol::Kademlia::lookup_defs::is_lookup(b.gqueries@[m]),
+        requires b.inv(), b.gqueries_of().contains_key(m), crate::protocol::Kademlia::lookup_defs::is_lookup(b.gqueries_of()[m]),
         ensures forall|seq: nat| #[trigger] b.gissued().contains_key(seq) && b.gissued()[seq].query == m ==> !(b.gissued()[seq].kind is Put),
     {
         crate::protocol::Kademlia::node_inv::lemma_log_node_ok(b.gcfg@, b.gid(), b.glog@);
         let v = b.node_view();
         assert(v.queries.contains_key(m));
-        assert(v.queries[m].kind == b.gqueries@[m].kind && v.queries[m].step == b.gqueries@[m].step);
+        assert(v.queries[m].kind == b.gqueries_of()[m].kind && v.queries[m].step == b.gqueries_of()[m].step);
         assert forall|seq: nat| #[trigger] b.gissued().contains_key(seq) && b.gissued()[seq].query == m implies !(b.gissued()[seq].kind is Put) by {
             assert(v.issued.contains_key(seq));
         }
@@ -6492,7 +6511,7 @@ where
 
     proof fn lemma_refile_pre(&self, m: spec::QueryId, id: QueryId)
         requires id.idx() == m,
-            query_inv(self.queries, self.gqueries@, self.gcfg@), self.queries.at(m) is None, self.gqueries@.contains_key(m),
+            query_inv(self.queries, self.gqueries_of(), self.gcfg@), self.queries.at(m) is None, self.gqueries_of().contains_key(m),
         ensures !self.queries.pool().contains_key(id), id.idx() < self.queries.spec_next_id(),
     {
         reveal(query_inv);
@@ -6507,13 +6526,13 @@ where
         remaining: Option<vec::IntoIter<kbucket::Key<PeerId>>>, step: ProgressStep, next_phase: usize, Ghost(qv): Ghost<Query>)
         -> (r: Option<Event>)
         requires
-            next_phase == old(self).gqueries@[query_id.idx()].step + 1, // [fix, KAD-02]
+            next_phase == old(self).gqueries_of()[query_id.idx()].step + 1, // [fix, KAD-02]
             old(self).inv(), qv.spec_id() == query_id,
             qv.spec_info() == (QueryInfo::Bootstrap { peer, remaining, step }),
             // the phase has ended (`query_timeout` logged its `EndStep`) and reported no result
-            old(self).gqueries@.contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
-            !old(self).gqueries@[query_id.idx()].active, old(self).gqueries@[query_id.idx()].kind is FindNode,
-            crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries@[query_id.idx()]) == old(self).gcfg@.replication,
+            old(self).gqueries_of().contains_key(query_id.idx()), old(self).queries.at(query_id.idx()) is None,
+            !old(self).gqueries_of()[query_id.idx()].active, old(self).gqueries_of()[query_id.idx()].kind is FindNode,
+            crate::protocol::Kademlia::lookup_defs::find_count(old(self).gqueries_of()[query_id.idx()]) == old(self).gcfg@.replication,
             !snode::reported(old(self).node_view(), query_id.idx()),
             !step.last,
             boot_room(old(self).queries, old(self).bootstrap_status),
@@ -6572,32 +6591,32 @@ where
     /// publication's second phase has ended in the spec already. Ghost state only; restores the invariant.
     fn log_timeout(&mut self, Ghost(m): Ghost<spec::QueryId>)
         requires
-            old(self).inv(), old(self).queries.at(m) is None, old(self).gqueries@.contains_key(m),
-            old(self).gqueries@[m].kind is Put ==> old(self).gqueries@[m].active
-                && old(self).gqueries@[m].acks.len() < old(self).gqueries@[m].required,
+            old(self).inv(), old(self).queries.at(m) is None, old(self).gqueries_of().contains_key(m),
+            old(self).gqueries_of()[m].kind is Put ==> old(self).gqueries_of()[m].active
+                && old(self).gqueries_of()[m].acks.len() < old(self).gqueries_of()[m].required,
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
             self.gmanual() == old(self).gmanual(),
             self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
             self.gtouched() == old(self).gtouched(),
             // [port, K7-1] a lookup other than a publication ends without an output
-            !(old(self).gqueries@[m].kind is Put) ==> self.goutputs() == old(self).goutputs()
-                && self.gqueries@ == old(self).gqueries@.insert(m, spec::Query { active: false, ..old(self).gqueries@[m] }),
+            !(old(self).gqueries_of()[m].kind is Put) ==> self.goutputs() == old(self).goutputs()
+                && self.gqueries_of() == old(self).gqueries_of().insert(m, spec::Query { active: false, ..old(self).gqueries_of()[m] }),
             // [outputs, K3-10] a publication's timeout reports its failure
-            old(self).gqueries@[m].kind is Put ==> crate::ports::kad::surface::outputs::output_recorded(self.log_of(), old(self).log_of().len() as int + 3,
-                |o: spec::Output| o == crate::ports::kad::query_log::put_output(m, old(self).gqueries@[m], false)),
+            old(self).gqueries_of()[m].kind is Put ==> crate::ports::kad::surface::outputs::output_recorded(self.log_of(), old(self).log_of().len() as int + 3,
+                |o: spec::Output| o == crate::ports::kad::query_log::put_output(m, old(self).gqueries_of()[m], false)),
     {
         let ghost id = self.gid();
         let ghost c = self.gcfg@;
         let ghost log0 = self.glog@;
-        let ghost mq = self.gqueries@[m];
+        let ghost mq = self.gqueries_of()[m];
         let ghost nq = spec::Query { active: false, ..mq };
         let ghost put = mq.kind is Put;
         proof {
-            lemma_meta_update(self.queries, self.gqueries@, m, nq, c);
+            lemma_meta_update(self.queries, self.gqueries_of(), m, nq, c);
             if put {
                 crate::ports::kad::query_log::lemma_report_put_log(c, id, log0, m, false, self.gnow@);
             } else if mq.active {
@@ -6616,7 +6635,7 @@ where
                 assert(s.queries[m] == mq);
             }
         }
-        self.gqueries = Ghost(if put || mq.active { self.gqueries@.insert(m, nq) } else { self.gqueries@ });
+        // [ghost-mirrors] the replay's queries are the update (the segment's lemma)
         let ghost pend0 = old(self).gpending(); // [port, K3-5] the pending requests before this segment
         proof {
             lemma_puts_sub(self.queries, pend0, self.gpending(), self.gissued()); // [port, K3-5]
@@ -6624,8 +6643,8 @@ where
         }
         proof {
             if !(put || mq.active) {
-                assert(self.gqueries@ == old(self).gqueries@);
-                assert(old(self).gqueries@.insert(m, nq) =~= old(self).gqueries@) by {
+                assert(self.gqueries_of() == old(self).gqueries_of());
+                assert(old(self).gqueries_of().insert(m, nq) =~= old(self).gqueries_of()) by {
                     reveal(query_inv);
                 } // [port, K7-1] an inactive query is already ended
             }
@@ -6635,9 +6654,9 @@ where
     fn query_timeout(&mut self, query: Query) -> (r: Option<Event>)
         requires // [port, K3] contract: the pool has just removed `query`, its view frozen in its ghost record (§10)
             old(self).inv(), query.wf(), !query.spec_finished(),
-            old(self).gqueries@.contains_key(query.spec_id().idx()), old(self).queries.at(query.spec_id().idx()) is None,
-            pq_ok(query, old(self).gqueries@[query.spec_id().idx()]),
-            query_view(query, old(self).gqueries@[query.spec_id().idx()]) == old(self).gqueries@[query.spec_id().idx()],
+            old(self).gqueries_of().contains_key(query.spec_id().idx()), old(self).queries.at(query.spec_id().idx()) is None,
+            pq_ok(query, old(self).gqueries_of()[query.spec_id().idx()]),
+            query_view(query, old(self).gqueries_of()[query.spec_id().idx()]) == old(self).gqueries_of()[query.spec_id().idx()],
             query.spec_info() is Bootstrap ==> boot_room(old(self).queries, old(self).bootstrap_status), // [port, K7-1]
             announced(query.spec_info(), old(self).local_peer_id),
             query.looks_up() && !(query.spec_info() is GetClosestPeers) ==> query.spec_num_results() == old(self).gcfg@.replication,
@@ -6647,7 +6666,7 @@ where
         let query_id = query.id();
         let ghost qv0 = query; // [port, K7-1, I]
         let ghost m = query_id.idx(); // [port, K3, I]
-        let ghost mq = self.gqueries@[m];
+        let ghost mq = self.gqueries_of()[m];
         proof {
             // a publication that times out has not met its quorum (its acknowledgements are fewer than required)
             if mq.kind is Put {
@@ -6920,7 +6939,7 @@ where
         let peers = self.kbuckets.closest_keys(&target);
         let ghost rem = peers.remaining();
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, gl::replay(peer_rank(self.local_peer_id), self.glog@).queries /* [ghost-mirrors] gqueries_of(), field-wise: `peers` borrows the table */, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
             assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
         }
@@ -6968,7 +6987,7 @@ where
             phase: PutRecordPhase::GetClosestPeers,
         };
         proof {
-            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(self.queries, gl::replay(peer_rank(self.local_peer_id), self.glog@).queries /* [ghost-mirrors] gqueries_of(), field-wise: `peers` borrows the table */, self.gcfg@);
             assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
             assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
         }
@@ -6978,7 +6997,7 @@ where
         proof {
             lemma_seeds_of(rem, self.kbuckets);
             assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
-            lemma_query_cfg(p0, self.gqueries@, self.gcfg@);
+            lemma_query_cfg(p0, self.gqueries_of(), self.gcfg@);
             assert(spec::quorum_ok(self.gcfg@, None, quorum.get() as nat));
             // the start's guard: the record is the one stored under its key, with a deadline no later (the precondition)
             assert(v1.store == old(self).node_view().store);
@@ -7085,7 +7104,7 @@ where
                 invariant self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), crate::ports::kad::shims::web_time::clock_reading(now),
             {
                 self.gnow = Ghost(crate::ports::kad::surface::views::time_of(now)); // [port, K3, I] the poll's reading
-                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
+                proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); self.queries.lemma_wf_ids(); }
                 let ghost b0 = *self; // [port, K3, I]
                 match self.queries.poll(now) {
                     QueryPoolState::Finished(q) => {
@@ -7103,7 +7122,7 @@ where
                     QueryPoolState::Waiting(Some((query, peer_id))) => {
                         let ghost qv = *query; // [port, K3, I]
                         let ghost pid = peer_id;
-                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, qv.spec_id()); }
+                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries_of(), b0.gcfg@, qv.spec_id()); }
                         let event = query.info.to_request(query.request_id()); // [fix, KAD-02] `query.id()` -> with its phase
                         let ghost ev = event;
                         // TODO: AddProvider requests yield no response, so the query completes
@@ -7568,10 +7587,11 @@ where
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         let ghost r = Self::lemma_request_failed(b0, self.queries, qid, src);
         self.glog = Ghost(r.0);
+        proof { lemma_gqueries_norm(*self, b0.gqueries_of()); } // [ghost-mirrors] the replay's queries: the new pool's reading
         proof {
             lemma_puts_frame(b0.queries, self.queries, b0.gpending(), r.1, b0.gissued()); // [port, K3-5]
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
-            assert(self.node_view() == (snode::Node { pending: r.1, queries: queries_view(self.queries, self.gqueries@), ..b0.node_view() }));
+            assert(self.node_view() == (snode::Node { pending: r.1, queries: queries_view(self.queries, self.gqueries_of()), ..b0.node_view() }));
         }
     }
 
@@ -7620,10 +7640,10 @@ where
     proof fn lemma_request_failed(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>))
         requires b0.inv(), Self::informed(b0.queries, p1, qid, src),
         ensures
-            query_inv(p1, b0.gqueries@, b0.gcfg@),
+            query_inv(p1, b0.gqueries_of(), b0.gcfg@),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0), gl::log_grows(b0.glog@, r.0),
             crate::ports::kad::surface::inputs::quiet(b0.glog@, r.0), // [IOMatch-in]
-            gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, b0.gqueries@), ..b0.node_view() }),
+            gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, b0.gqueries_of()), ..b0.node_view() }),
             forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
                 && r.1[seq] == b0.node_view().pending[seq], // [port, K3-5]
             waits_ok(p1, r.1), // [port, K3-4b]
@@ -7632,7 +7652,7 @@ where
         let c = b0.gcfg@;
         let id = b0.gid();
         let p0 = b0.queries;
-        let meta = b0.gqueries@;
+        let meta = b0.gqueries_of();
         let v0 = b0.node_view();
         if p0.pool().contains_key(qid) {
             let m = qid.idx();
@@ -7793,7 +7813,7 @@ where
         let c = b0.gcfg@;
         let id = b0.gid();
         let p0 = b0.queries;
-        let meta = b0.gqueries@;
+        let meta = b0.gqueries_of();
         let v0 = b0.node_view();
         let m = qid.idx();
         let rk = peer_rank(src);
@@ -8125,7 +8145,7 @@ where
         let c = b0.gcfg@;
         let id = b0.gid();
         let p0 = b0.queries;
-        let meta = b0.gqueries@;
+        let meta = b0.gqueries_of();
         let v0 = b0.node_view();
         let iss = b0.gissued();
         let m = qid.idx();
@@ -8270,7 +8290,7 @@ where
             (r.0, r.1, r.2, b0.node_view().outputs)
         } else {
             if p0.pool().contains_key(qid) {
-                lemma_pool_pq_ok(p0, b0.gqueries@, b0.gcfg@, qid);
+                lemma_pool_pq_ok(p0, b0.gqueries_of(), b0.gcfg@, qid);
                 let q0 = p0.pool()[qid];
                 let q1 = p1.pool()[qid];
                 assert(learn_set(q0.cands(), peer_rank(src), Set::empty())
@@ -8302,7 +8322,7 @@ where
                 ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok.view(), p),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ginputs: self.ginputs, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ginputs: self.ginputs, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         proof { // [IOMatch-in] the event enters the record; every packet the response could be is read in it
@@ -8314,7 +8334,7 @@ where
         }
         let ghost r = Self::lemma_put_response(b0, self.queries, qid, src, body, ph, self.ginputs@.hist());
         self.glog = Ghost(r.0);
-        self.gqueries = Ghost(r.2);
+        proof { lemma_gqueries_norm(*self, r.2); } // [ghost-mirrors] the replay's queries are r.2 as the pool reads it
         proof {
             Self::lemma_put_frames(b0.queries, self.queries, qid, src, self.local_peer_id, self.store.providers_view(), b0.gid());
             assert(self.node_view() == (snode::Node { pending: r.1, queries: queries_view(self.queries, r.2), outputs: r.3, ..b0.node_view() }));
@@ -8365,7 +8385,7 @@ where
                 ==> crate::ports::kad::surface::inputs::reads(b0.gid(), tok.view(), p),
         ensures
             self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), // [H] the log only grows
-            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ginputs: self.ginputs, ..*old(self) }),
+            *self == (Behaviour { glog: self.glog, ginputs: self.ginputs, ..*old(self) }),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
         proof { // [IOMatch-in] the event enters the record; every packet the response could be is read in it
@@ -8377,7 +8397,7 @@ where
         }
         let ghost r = Self::lemma_response(b0, self.queries, qid, src, body, record, cs, rs, ph, self.ginputs@.hist());
         self.glog = Ghost(r.0);
-        self.gqueries = Ghost(r.2);
+        proof { lemma_gqueries_norm(*self, r.2); } // [ghost-mirrors] the replay's queries are r.2 as the pool reads it
         proof { // [outputs, K3-10] the queue: its entries at entry against the grown log, the arm's event against the output recorded
             crate::ports::kad::surface::transport::lemma_queue_ok_grows(b0.queued_events@, b0.gid(), b0.glog@, self.glog@);
             let q1 = self.queued_events@;
@@ -8560,7 +8580,7 @@ where
             } => {
                 let (query_id, ph) = (query_id.query, query_id.phase); // [fix, KAD-02] the query, and the phase that sent the request
                 let ghost b0 = *self; // [port, K3-5, I]
-                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); }
+                proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); }
                 // [port, K3-5, T9-call] `closer_peers.iter()` -> the references, collected (`refs_k3`)
                 let peers = crate::ports::kad::shims::std_specs::refs_k3(&closer_peers);
                 let ghost peers_v = peers@;
@@ -8570,7 +8590,7 @@ where
                 proof { assert(peers_v.take(candidates as int) =~= peers_v); }
                 // [port, K3-5, I] one segment: `RecvResponse` (FIND_NODE)
                 let ghost closer = closer_peers@.map_values(|p: KadPeer| peer_rank(p.node_id));
-                proof { Self::lemma_learnt_responded(b0.queries, b0.queries, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
+                proof { Self::lemma_learnt_responded(b0.queries, b0.queries, self.queries, query_id, source, cs, b0.gqueries_of(), b0.gcfg@); }
                 proof { lemma_reported_refs(peers_v, closer_peers@, self.local_peer_id, Seq::empty()); }
                 proof { // [A17b, KG2] the host's premise of this event, at the node's view at entry
                     assert(ev == ev0);
@@ -8657,7 +8677,7 @@ where
             } => {
                 let (query_id, ph) = (query_id.query, query_id.phase); // [fix, KAD-02] the query, and the phase that sent the request
                 let ghost b0 = *self; // [port, K3-5, I]
-                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); }
+                proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); }
                 // [port, K3-5, T9-call] `closer_peers.iter().chain(provider_peers.iter())` -> the references, collected
                 let peers = crate::ports::kad::shims::std_specs::refs_chain_k3(&closer_peers, &provider_peers);
                 let ghost peers_v = peers@;
@@ -8667,12 +8687,12 @@ where
                 let ghost cs = reported(peers@.take(candidates as int), self.local_peer_id);
                 let taken = self.discovered_k3(&query_id, &source, peers, candidates); // [fix, KAD-18]
                 let ghost p_mid = self.queries; // [port, K3-5, I]
-                proof { Self::lemma_learnt_responded(b0.queries, b0.queries, p_mid, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
+                proof { Self::lemma_learnt_responded(b0.queries, b0.queries, p_mid, query_id, source, cs, b0.gqueries_of(), b0.gcfg@); }
                 // [fix, KAD-18] the providers are reported only if the query took the reply (upstream reported them also
                 // when the query counts the peer as failed)
                 if taken {
                     if let Some(query) = self.queries.get_mut(&query_id) {
-                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, query_id); } // [port, K3-5, I]
+                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries_of(), b0.gcfg@, query_id); } // [port, K3-5, I]
                         let stats = *query.stats();
                         // [port, K3-5, T3] `ref key, ref mut providers_found, ref mut step` -> the same bindings through `&mut`
                         if let QueryInfo::GetProviders {
@@ -8711,7 +8731,7 @@ where
                 proof {
                     if taken { // [fix, KAD-18] otherwise the pool is as learning left it
                         assert(Self::info_changed(p_mid, self.queries, query_id));
-                        Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@);
+                        Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries_of(), b0.gcfg@);
                     }
                 }
                 proof { // [fix, KAD-16] the peers learnt are the closer peers
@@ -8740,7 +8760,7 @@ where
                 );
                 let ghost b0 = *self; // [port, K3-5, I]
                 proof {
-                    lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                    lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@);
                     self.queries.lemma_wf_ids();
                 }
                 // If the query to which the error relates is still active,
@@ -8881,7 +8901,7 @@ where
                 let ghost b0 = *self; // [port, K3-5, I]
                 let ghost rec = record;
                 proof {
-                    lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                    lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@);
                     self.queries.lemma_wf_ids();
                 }
                 // [fix, KAD-18] The reply is learnt first, and the query's progress (a record found, or a caching
@@ -8900,10 +8920,10 @@ where
                 let taken = self.discovered_k3(&query_id, &source, peers, candidates);
                 proof { assert(peers_v.take(candidates as int) =~= peers_v); }
                 let ghost p_mid = self.queries; // [port, K3-5, I]
-                proof { Self::lemma_learnt_responded(b0.queries, b0.queries, p_mid, query_id, source, cs, b0.gqueries@, b0.gcfg@); }
+                proof { Self::lemma_learnt_responded(b0.queries, b0.queries, p_mid, query_id, source, cs, b0.gqueries_of(), b0.gcfg@); }
                 if taken {
                     if let Some(query) = self.queries.get_mut(&query_id) {
-                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, query_id); } // [port, K3-5, I]
+                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries_of(), b0.gcfg@, query_id); } // [port, K3-5, I]
                         if let QueryInfo::GetRecord {
                             key,
                             step,
@@ -8950,7 +8970,7 @@ where
                 proof {
                     if taken { // [fix, KAD-18] otherwise the pool is as learning left it
                         assert(Self::info_changed(p_mid, self.queries, query_id));
-                        Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries@, b0.gcfg@);
+                        Self::lemma_info_responded(b0.queries, p_mid, self.queries, query_id, source, cs, b0.gqueries_of(), b0.gcfg@);
                     }
                 }
                 // [port, K3-5, I] one segment: `RecvResponse` (GET_VALUE)
@@ -8974,10 +8994,10 @@ where
                 let ghost body = match ev { HandlerEvent::PutRecordRes { key, value, .. } => spec::Body::PutValueResp {
                     key: crate::ports::kad::surface::views::key_view(key), value: crate::ports::kad::surface::views::value_of(value@) }, _ => arbitrary() };
                 proof {
-                    lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+                    lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@);
                     self.queries.lemma_wf_ids();
                 }
-                proof { if self.queries.pool().contains_key(query_id) { lemma_put_phase_fixed(self.queries, self.gqueries@, self.gcfg@, query_id); } } // [port, K7-2]
+                proof { if self.queries.pool().contains_key(query_id) { lemma_put_phase_fixed(self.queries, self.gqueries_of(), self.gcfg@, query_id); } } // [port, K7-2]
                 if let Some(query) = self.queries.get_mut(&query_id) {
                     let ghost q0 = *query; // [port, K3-5, I]
                     // [port, K3-5, T13-shell] `query.on_success(&source, vec![])` -> over no peers (`on_success_collected`)
@@ -9192,15 +9212,15 @@ where
                 reveal(query_inv);
                 p0.lemma_wf_ids();
                 QueryPool::lemma_views_frame(p1.pool()[qid], p0.pool()[qid]);
-                lemma_pool_pq_ok(p0, b0.gqueries@, b0.gcfg@, qid);
+                lemma_pool_pq_ok(p0, b0.gqueries_of(), b0.gcfg@, qid);
                 lemma_paths_ready_frame(p0.pool()[qid], p1.pool()[qid]); // [port, K7-2]
-                lemma_pool_updated(p0, p1, qid, b0.gqueries@, b0.gcfg@);
-                lemma_view_frame(p0.pool()[qid], p1.pool()[qid], b0.gqueries@[qid.idx()]);
-                assert(query_view(p1.pool()[qid], b0.gqueries@[qid.idx()]) == query_view(p0.pool()[qid], b0.gqueries@[qid.idx()]));
+                lemma_pool_updated(p0, p1, qid, b0.gqueries_of(), b0.gcfg@);
+                lemma_view_frame(p0.pool()[qid], p1.pool()[qid], b0.gqueries_of()[qid.idx()]);
+                assert(query_view(p1.pool()[qid], b0.gqueries_of()[qid.idx()]) == query_view(p0.pool()[qid], b0.gqueries_of()[qid.idx()]));
                 reveal(query_inv);
-                assert(queries_view(p1, b0.gqueries@) =~= queries_view(p0, b0.gqueries@));
+                assert(queries_view(p1, b0.gqueries_of()) =~= queries_view(p0, b0.gqueries_of()));
             } else {
-                lemma_pool_same(p0, p1, b0.gqueries@, b0.gcfg@);
+                lemma_pool_same(p0, p1, b0.gqueries_of(), b0.gcfg@);
             }
             assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
                 && p1.pool()[q].spec_info() == p0.pool()[q].spec_info() && p1.pool()[q].emitted() == p0.pool()[q].emitted()
@@ -9519,7 +9539,7 @@ where
                     decreases ids@.len() - k,
                 {
                     let ghost bk = *self; // [port, K3-4b, I]
-                    proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
+                    proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); self.queries.lemma_wf_ids(); }
                     if let Some(query) = self.queries.get_mut(&ids[k]) {
                         let ghost q0 = *query; // [port, K7-2, I]
                         query.on_failure(&peer_id);
@@ -9573,7 +9593,7 @@ where
                 decreases ids@.len() - k,
             {
                 let ghost bk = *self; // [port, K3-4b, I]
-                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
+                proof { lemma_query_cfg(self.queries, self.gqueries_of(), self.gcfg@); self.queries.lemma_wf_ids(); }
                 if let Some(query) = self.queries.get_mut(&ids[k]) {
                     let ghost q0 = *query; // [port, K7-2, I]
                     query.on_failure(&peer_id);
