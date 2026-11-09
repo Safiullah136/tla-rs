@@ -418,6 +418,7 @@ impl Engine {
         ensures
             post.inv(),
     {
+        hide(crate::protocol::RaftOR::raft::LRestart); // [B45, M1b/M1c] the widened restart is not read here and tipped this over its limit
         let u = self.state.universe();
         let s0 = replay(self.state.glog());
         let l1 = *self.leader.unwrap();

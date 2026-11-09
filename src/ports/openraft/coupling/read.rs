@@ -483,6 +483,7 @@ impl Engine {
             self.state.gs.reads_g@.len() == old(self).state.gs.reads_g@.len() + 1,
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
+        hide(crate::protocol::RaftOR::raft::LRestart); // [B45, M1b/M1c] the widened restart is not read here and tipped this over its limit
         let ghost pre = *self;
         let ghost s = replay(self.state.glog());
         let ghost c = self.state.gc();
