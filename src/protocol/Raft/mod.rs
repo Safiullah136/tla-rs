@@ -1,6 +1,7 @@
 pub mod ghost_log;
 pub mod ghost_log_fields; // [A14 T2] generated from ghost_log_schema.json
 pub mod ghost_log_compose;
+pub mod crash; // [B45, M2a] raft-rs with crashes (LRestartRS, RaftPlusP, the embedding)
 pub mod raft;
 pub mod read_index;
 pub mod membership;
