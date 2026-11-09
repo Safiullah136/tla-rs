@@ -4,3 +4,4 @@ verification results:: 219 verified, 0 errors (partial verification with `--veri
 # trigger notes in src/: 0
 # plain build (make_portcheck.sh, rustc 1.98.1): cargo build exit 0
 # gate on 00606c1f (QD5a-1 + QD5a-2), gate-quinn-q2: format/test/lint/rolling/mako/drift pass; rolling verification results:: 8955 verified, 0 errors; trigger notes 0
+# gate on 8eda2fc8 (QD5a-3), gate-quinn-q2: format/test/lint/rolling/mako/drift pass; rolling 8,964 verified, 0 errors; trigger notes 0

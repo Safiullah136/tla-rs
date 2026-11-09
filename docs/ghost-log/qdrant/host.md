@@ -120,7 +120,7 @@ Together, `applied_one`, `retried_one` and `stuttered_one` cover every committed
 slice: shard keys, resharding, peers joining or leaving (R1), and a transfer the slice does not cover (resharding,
 custom shard ids).
 
-Verified: Qdrant's 21 modules, 219 verified (210 before), 0 errors, 0 trigger notes; the port builds as a plain crate.
+Verified: Qdrant's 21 modules, 219 verified (210 before), 0 errors, 0 trigger notes; the port builds as a plain crate. Gate on 8eda2fc8: green, rolling 8,964 verified, 0 errors, 0 trigger notes.
 
 **Not in QD5a.** Configuration changes (`apply_conf_change_with_state_machine`, R1), the responses to clients
 (`notify_operation`, P4 and L6), and the snapshot (L1, `apply_snapshot`).
