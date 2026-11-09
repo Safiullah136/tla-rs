@@ -39,7 +39,34 @@ Each sample plans and applies on a fresh clone of the machine; the clone is not 
 trees with `--profile perf` (release without LTO), runs each five times alternating, and reports the median of the
 runs' medians (20,000 samples per run).
 
-Results: pending (`evidence/qd7-perf.txt` once run).
+**Results** (2026-11-09, `evidence/qd7-perf.txt`):
+
+| Operation | Pin (ns) | Fork (ns) | Fork / pin |
+|---|---:|---:|---:|
+| `CreateCollection`, 16 shards x 3 replicas | 3,740 | 3,700 | 0.99 |
+| `DeleteCollection` | 1,140 | 1,130 | 0.99 |
+| `SetShardReplicaState` (to `Partial`) | 30,401 | 30,292 | 1.00 |
+| `UpdateCollection`, one replica removal | 30,642 | 30,891 | 1.01 |
+| transfer `Start` | 660 | 710 | 1.08 |
+| transfer `Finish` | 510 | 500 | 0.98 |
+| transfer `Abort` | 580 | 580 | 1.00 |
+| `SetShardReplicaState` (to `Dead`, aborting a transfer) | 30,952 | 31,191 | 1.01 |
+
+Seven of the eight operations are within 2%. A start is 50 ns slower (7%), and the two builds' runs overlap
+(650–690 ns against 680–790 ns). The cause is not yet identified. The operations near 30 µs spend their time in
+the plan's clone of the cluster state (`planned = self.clone()`), which the port keeps as Qdrant has it. A consensus
+operation takes milliseconds end to end (§4), so differences of this size do not show there.
+
+## 4. Consensus operations on a local three-node cluster (QD7-4)
+
+`perf/cluster.sh` builds the `qdrant` binary of both trees (`--profile perf`). It starts three nodes of one build on
+this machine, with storage on the RAM disk, so that the disk does not hide CPU differences. `perf/cluster_ops.py`
+then times consensus operations through node 1's REST API, 30 of each, each call returning once its operation is
+applied there: create a collection (6 shards, replication factor 2), update its optimizer configuration, create
+an alias, replicate a shard (the start, and until the transfer is done), drop the replica, and delete the
+collection. The nodes are stopped by their recorded PIDs, and the other build runs next; three rounds.
+
+Results: running.
 
 ## 3. What is not measured, and why
 

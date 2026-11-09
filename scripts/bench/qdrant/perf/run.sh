@@ -21,8 +21,8 @@ bin() { ls -t "$D/target-$1"/perf/deps/storage-* | grep -v '\.d$' | head -1; }
 OB="$(bin orig)"; FB="$(bin fork)"; echo "orig: $OB"; echo "fork: $FB"
 OUT="$(mktemp -d)"
 for r in $(seq "$REPS"); do
-  "$OB" csm_bench --exact --nocapture --test-threads 1 2>/dev/null | grep '^BENCH' > "$OUT/orig.$r"
-  "$FB" csm_bench --exact --nocapture --test-threads 1 2>/dev/null | grep '^BENCH' > "$OUT/fork.$r"
+  "$OB" csm_bench --nocapture --test-threads 1 2>/dev/null | grep -o 'BENCH op=.*' > "$OUT/orig.$r"
+  "$FB" csm_bench --nocapture --test-threads 1 2>/dev/null | grep -o 'BENCH op=.*' > "$OUT/fork.$r"
 done
 python3 - "$OUT" "$REPS" <<'PY'
 import sys, re, statistics, glob
