@@ -28,8 +28,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).responses == old(self).responses, // [QD5b]
+            final(self).log == old(self).log, // [QD5c]
             // [QD5b] an error that is not a service error is the plan's rejection: nothing was executed
-            r is Err && !(r->Err_0 is ServiceError) ==> final(self).storage() == old(self).storage(),
+            r is Err && !(r->Err_0 is ServiceError) ==> final(self).storage() == old(self).storage()
+                && (old(self).host_inv() ==> final(self).host_inv()),
             applied_one(*old(self), *final(self), *operation, r), // [QD5a-1]
             retried_one(*old(self), *final(self), *operation, r), // [QD5a-2]
             stuttered_one(*old(self), *final(self), *operation, r), // [QD5a-3]
@@ -67,6 +69,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre3 ==> all_local(plan.actions@),
                 self.state_machine == sm,
                 self.responses == old(self).responses,
+                self.log == old(self).log,
                 !sm.needs_reload,
                 self.toc.spec_node_context() == ctx,
                 pre ==> refines(s0, op.unwrap(), plan.actions@),
@@ -138,6 +141,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     fn plan_operation(&mut self, operation: &ConsensusOperations) -> (r: StorageResult<Plan>) // [port, QT-H1] `&self`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
+            final(self).log == old(self).log, // [QD5c]
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             !final(self).state_machine.needs_reload,
@@ -170,6 +174,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     fn prepare_state_machine(&mut self) -> (r: &CachedStateMachine) // [port, QT-H1] `&self`, a `MutexGuard`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
+            final(self).log == old(self).log, // [QD5c]
             *r == final(self).state_machine,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
@@ -197,6 +202,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     fn finish_state_machine(&mut self, operations: &[ConsensusOperations], plans: &[Plan]) // [port, QT-H1] `&self`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
+            final(self).log == old(self).log, // [QD5c]
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             old(self).state_machine.needs_reload ==> final(self).state_machine == old(self).state_machine,
@@ -273,6 +279,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     pub fn invalidate_state_machine(&mut self) // [port, QT-H1] `&self`; [port, QT-H5] `pub(super)`
         ensures
             final(self).responses == old(self).responses, // [QD5b]
+            final(self).log == old(self).log, // [QD5c]
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             final(self).state_machine.machine == old(self).state_machine.machine,
@@ -297,6 +304,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     )
         ensures
             final(self).responses@ == old(self).responses@.push((*operation, result)),
+            final(self).log == old(self).log, // [QD5c]
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             final(self).state_machine == old(self).state_machine,

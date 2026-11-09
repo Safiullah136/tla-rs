@@ -23,6 +23,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).state_machine == old(self).state_machine,
             final(self).responses == old(self).responses,
+            final(self).log == old(self).log, // [QD5c]
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             r is Err ==> r->Err_0 is ServiceError, // [QD5b] the applier reports every failure as a service error
             gate(old(self).storage()) && act_view(action) is Some ==> gate(final(self).storage()),

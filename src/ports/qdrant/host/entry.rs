@@ -5,8 +5,10 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::ports::qdrant::deps::*;
+use crate::ports::qdrant::support_specs::clone_result;
 use crate::ports::qdrant::ops::ConsensusOperations;
 use crate::ports::raftrs::eraftpb::Entry as RaftEntry;
+use crate::protocol::Qdrant::model as qm;
 
 verus! {
 
@@ -27,7 +29,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             responded_one(*old(self), *final(self), entry.data@, r), // [QD5b] P4
+            old(self).node_inv() ==> final(self).node_inv(), // [QD5c] StateMatch, LogRefines, IOMatch
     {
+        let ghost m0 = *self;
         let operation: ConsensusOperations = operation_of_entry(entry)?; // [port, QT-H8] `entry.try_into()?`
 
         if matches!(
@@ -41,10 +45,37 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 
         let result = self.apply_with_state_machine(&operation);
         let ghost applied = *self;
-        self.notify_operation(&operation, result.clone());
+        self.notify_operation(&operation, clone_result(&result)); // [port, QS9] `result.clone()`
+        // [QD5c] the operation's segment
+        let ghost seg = Seg { op: operation, label: reading(m0, operation, result) };
+        self.log = Ghost(NodeLog { history: self.log@.history.push(seg), ..self.log@ });
         proof {
             assert(self.storage() == applied.storage());
             assert(self.host_inv() == applied.host_inv());
+            if m0.node_inv() {
+                let h0 = m0.log@.history;
+                let h1 = self.log@.history;
+                let v0 = m0.log@.view0;
+                assert(h1.drop_last() =~= h0);
+                assert(h1.take(h0.len() as int) =~= h0);
+                assert forall|i: int| 0 <= i < h1.len() && known(h1.take(i)) && (#[trigger] h1[i]).label is Step
+                    implies qm::step(run(v0, h1.take(i)), h1[i].label->Step_0) is Some by {
+                    if i < h0.len() {
+                        assert(h1.take(i) =~= h0.take(i));
+                        assert(h1[i] == h0[i]);
+                    }
+                }
+                assert forall|i: int| 0 <= i < h1.len() implies self.responses@[i].0 == (#[trigger] h1[i]).op
+                    && reads(h1[i].label, self.responses@[i].1) by {
+                    if i < h0.len() { assert(h1[i] == h0[i]); }
+                }
+                if known(h1) {
+                    assert forall|i: int| 0 <= i < h0.len() implies !(#[trigger] h0[i].label is Unknown) by {
+                        assert(h1[i] == h0[i]);
+                    }
+                    assert(!(h1[h0.len() as int].label is Unknown));
+                }
+            }
         }
         result
     }

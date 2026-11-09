@@ -11,6 +11,7 @@ use crate::ports::qdrant::ops::*;
 use crate::ports::qdrant::couple::*;
 use crate::ports::qdrant::csm::{Action, ClusterState, NodeContext, Plan};
 use crate::protocol::Qdrant::model as qm;
+use crate::protocol::Qdrant::types as m;
 use crate::protocol::Qdrant::safety as qs;
 use crate::protocol::Qdrant::actions as qa;
 use crate::ports::qdrant::replay as rp;
@@ -54,6 +55,9 @@ pub struct ConsensusManager<C: CollectionContainer> {
     /// [QD5b, port-owned] IOMatch's output record: the results the driver handed the notifier, with their operations
     /// (`notify_operation`). It is the side P4 compares with what storage did, so it is not computed from storage.
     pub responses: Ghost<Seq<(ConsensusOperations, StorageResult<bool>)>>,
+    /// [QD5c, port-owned] the node's history: one segment per committed operation applied (the roadmap's §4 log),
+    /// and the view of storage where it starts (a constant).
+    pub log: Ghost<NodeLog>,
     // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
     // sender, the thread status, the diagnostics) are left out
 }
@@ -128,7 +132,7 @@ pub open spec fn applied_one<C: CollectionContainer>(
     let op = op_view(s0, o);
     m0.host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap()) ==> {
         &&& m1.host_inv()
-        &&& r is Ok ==> view(s1) == qm::step(view(s0), op.unwrap()).unwrap()
+        &&& r is Ok ==> qm::step(view(s0), op.unwrap()) is Some && view(s1) == qm::step(view(s0), op.unwrap()).unwrap()
         &&& r is Err ==> s1 == s0 || m1.state_machine.needs_reload && crashed(s0, op.unwrap(), s1)
     }
 }
@@ -190,14 +194,108 @@ pub open spec fn responded_one<C: CollectionContainer>(
     r: StorageResult<bool>,
 ) -> bool {
     match spec_entry_op(data) {
-        None => r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.storage() == m0.storage(),
+        None => r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.log == m0.log
+            && m1.storage() == m0.storage(),
         Some(o) => if o is AddPeer || o is RemovePeer {
-            r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.storage() == m0.storage()
+            r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.log == m0.log
+                && m1.storage() == m0.storage()
         } else {
             &&& m1.responses@ == m0.responses@.push((o, r))
+            // [QD5c] the history gains the operation's segment
+            &&& m1.log@ == NodeLog { history: m0.log@.history.push(Seg { op: o, label: reading(m0, o, r) }), ..m0.log@ }
             &&& r is Err && !(r->Err_0 is ServiceError) ==> m1.storage() == m0.storage()
             &&& applied_one(m0, m1, o, r) && retried_one(m0, m1, o, r) && stuttered_one(m0, m1, o, r)
         },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD5c] The node's history: StateMatch, LogRefines, IOMatch
+// ---------------------------------------------------------------------------------------------
+
+/// The model's reading of one applied committed operation: a step of the model (the first slice, under its premises),
+/// a stutter (a rejection by the plan, or an operation the model does not see), or unknown (anything else: from there
+/// on the history claims nothing about storage).
+pub enum Label {
+    Step(qm::Op),
+    Stutter,
+    Unknown,
+}
+
+/// One segment: a committed operation, applied, with its reading.
+pub struct Seg {
+    pub op: ConsensusOperations,
+    pub label: Label,
+}
+
+pub struct NodeLog {
+    pub view0: m::CState,
+    pub history: Seq<Seg>,
+}
+
+/// The model's run of a history from `v`.
+pub open spec fn run(v: m::CState, h: Seq<Seg>) -> m::CState
+    decreases h.len(),
+{
+    if h.len() == 0 {
+        v
+    } else {
+        let w = run(v, h.drop_last());
+        match h.last().label {
+            Label::Step(op) => qm::step(w, op).unwrap(),
+            _ => w,
+        }
+    }
+}
+
+/// Every segment has a reading.
+pub open spec fn known(h: Seq<Seg>) -> bool {
+    forall|i: int| 0 <= i < h.len() ==> !(#[trigger] h[i].label is Unknown)
+}
+
+/// LogRefines: every step the history reads, after a known prefix, is a step the model takes there.
+pub open spec fn log_refines(v: m::CState, h: Seq<Seg>) -> bool {
+    forall|i: int| 0 <= i < h.len() && known(h.take(i)) && (#[trigger] h[i]).label is Step
+        ==> qm::step(run(v, h.take(i)), h[i].label->Step_0) is Some
+}
+
+/// What a segment's reading says of the response its operation got: a step was a success; a stutter, a success (an
+/// operation the model does not see) or the plan's rejection; unknown, anything.
+pub open spec fn reads(label: Label, r: StorageResult<bool>) -> bool {
+    match label {
+        Label::Step(_) => r is Ok,
+        Label::Stutter => r is Ok || !(r->Err_0 is ServiceError),
+        Label::Unknown => true,
+    }
+}
+
+impl<C: CollectionContainer> ConsensusManager<C> {
+    /// The node's invariant: the framework's three properties over the history.
+    /// - StateMatch: while every segment has a reading, the driver's invariant holds and storage's view is the model's
+    ///   run of the history;
+    /// - LogRefines: `log_refines`;
+    /// - IOMatch: the responses and the history agree segment by segment, operation and outcome.
+    pub open spec fn node_inv(self) -> bool {
+        &&& known(self.log@.history) ==> self.host_inv() && view(self.storage()) == run(self.log@.view0, self.log@.history)
+        &&& log_refines(self.log@.view0, self.log@.history)
+        &&& self.responses@.len() == self.log@.history.len()
+        &&& forall|i: int| 0 <= i < self.log@.history.len() ==> self.responses@[i].0 == (#[trigger] self.log@.history[i]).op
+            && reads(self.log@.history[i].label, self.responses@[i].1)
+    }
+}
+
+/// The reading of one application of `o` from manager `m0` that returned `r`, as `apply_normal_entry` records it.
+pub open spec fn reading<C: CollectionContainer>(m0: ConsensusManager<C>, o: ConsensusOperations, r: StorageResult<bool>) -> Label {
+    let s0 = m0.storage();
+    let op = op_view(s0, o);
+    if m0.host_inv() && qs::inv(view(s0)) && op is Some && premises(s0, op.unwrap()) && r is Ok {
+        Label::Step(op.unwrap())
+    } else if m0.host_inv() && local_op(o) && r is Ok {
+        Label::Stutter
+    } else if r is Err && !(r->Err_0 is ServiceError) {
+        Label::Stutter
+    } else {
+        Label::Unknown
     }
 }
 

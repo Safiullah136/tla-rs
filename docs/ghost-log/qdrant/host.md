@@ -171,6 +171,13 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
    plan) appends one segment to a ghost history, `applied`: the roadmap's §4 log. The node's theorem: StateMatch,
    storage's view is the model's run of the history; LogRefines, each segment is a model step (first slice, under
    its premises) or a stutter (rejection, local operation); IOMatch, the responses of QD5b match the segments.
+   **QD5c-1a (2026-11-09): the history.** `ConsensusManager::log` holds the history and its starting view;
+   `apply_normal_entry` appends one segment per decoded, non-peer entry, read by `reading` (a step for an operation of
+   the first slice applied with success under its premises; a stutter for an operation the model does not see, or a
+   rejection by the plan; unknown otherwise). It keeps `node_inv`: StateMatch while every segment has a reading (the
+   driver's invariant, and storage's view is the model's `run` of the history), LogRefines (`log_refines`: each step
+   after a known prefix is one the model takes), and IOMatch (responses and segments agree, operation and outcome,
+   `reads`). Next: the loop `apply_entries_impl`.
 2. *QD5c-2, the bridge to raft-rs.* The entries `apply_entries` reads are the node's committed entries, in log order:
    `on_ready` appends each Ready's entries to the WAL before it hands the committed ones over
    (`handle_committed_entries` sets the unapplied range from them). Stated as the raft-rs gate's host-contract rows,

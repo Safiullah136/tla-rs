@@ -350,7 +350,7 @@ line is kept except `entry.try_into()?` (QT-H8). `notify_operation` (`state_mach
 | QT-H8 | `entry.try_into()?` (`TryFrom<&RaftEntry>`, `serde_cbor::from_slice`, its error converted into a service error) as the trusted `operation_of_entry(entry)?`; `RaftEntry` is the raft-rs port's `Entry` | `host/entry.rs` | no spec for the blanket `TryInto` or for serde_cbor |
 | QT-H9 | `notify_operation` trusted: the notifier (`on_consensus_op_apply`, broadcast senders behind a lock) stays with the host; its contract records the result in `responses` | `host/state_machine.rs` | the channels and the lock are external |
 | QT18 (more) | `StorageError`'s derived `Clone` written out (16 variants, trusted) | `deps.rs` | the driver hands the notifier a clone of the result |
-| QS9 | std's `Result::clone`, variant by variant | `support_specs.rs` | the same |
+| QS9 | `result.clone()` as the trusted `clone_result(&result)` (std's `Result::clone` for `StorageResult<bool>`: an equal value) | `host/entry.rs`, `support_specs.rs` | the driver hands the notifier a clone of the result. A crate-wide specification of `Result::clone` (the first form, at 00e2f47b) pushed smoltcp's `process_payload` past its rlimit in the gate |
 
 C1 gains one clause: the applier reports every failure as a service error (`action_applier.rs` wraps the others).
 `make_portcheck.sh` leaves out `host/entry.rs`, which names the raft-rs port's `Entry`; the host is not mounted in the
