@@ -906,24 +906,24 @@ field with its kind and reason.
 | CONC | a concurrency resource: a token, a ghost-variable half, an invariant, a location | no: any concurrent proof needs it |
 | COMP | the model of a trusted component's state | no |
 | PREMISE | a flag the theorem is conditioned on: a premise held so far, or the coupling has started | no |
-| DEAD | never written after construction | no: a candidate for removal |
+| IN | an input reading held across an entry point's helpers (a clock reading), recorded in the segments it closes | no: any method needs the environment's inputs |
 
 **The census.** Seven cases on main at `044f7734`. The three cases still on their own branches were read from
 the branch tips with `--root`: delta-rs at `f79aca67`, quinn at `d94c201e`, Qdrant at `0ccfcdc2`.
 
-| Case | H | IO | K | MSG | MIRROR | AUX | LOCAL | CONC | COMP | PREMISE | DEAD | Total |
+| Case | H | IO | K | MSG | MIRROR | AUX | LOCAL | CONC | COMP | PREMISE | IN | Total |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | raft-rs | 1 | 3 | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
 | Mako | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | OpenRaft | 1 | 0 | 2 | 0 | 11 | 2 | 0 | 0 | 0 | 0 | 0 | 16 |
 | TiKV | 1 | 2 | 0 | 0 | 0 | 1 | 0 | 16 | 5 | 0 | 0 | 25 |
 | smoltcp | 1 | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
-| Kademlia | 1 | 1 | 1 | 0 | 3 | 2 | 3 | 0 | 0 | 0 | 1 | 12 |
+| Kademlia | 1 | 1 | 1 | 0 | 2 | 2 | 3 | 0 | 0 | 0 | 1 | 11 |
 | Timely | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 9 |
 | delta-rs | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | quinn | 1 | 0 | 2 | 0 | 1 | 0 | 3 | 0 | 0 | 1 | 0 | 8 |
 | Qdrant | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| **All** | 9 | 8 | 12 | 1 | 15 | 5 | 6 | 16 | 5 | 8 | 1 | 86 |
+| **All** | 9 | 8 | 12 | 1 | 14 | 5 | 6 | 16 | 5 | 8 | 1 | 85 |
 
 Notes on the rows:
 - TiKV's store keeps its history, view and run behind the `Engine` trait's spec accessors (`surface/store.rs`), not
@@ -965,9 +965,20 @@ Notes on the rows:
 does not absorb (deferral snapshots and naming) and shows no second history anywhere. It does not measure what a
 direct refinement of the same code would keep. That comparison is §9.6 of `log-abstraction.md` for one example.
 
+**Corrections and removals since the census (branch `ghost-mirrors`, 2026-11-09).**
+- Kademlia's `Behaviour::gnow` was listed as DEAD ("set to 0 at construction, read once, never written"). It is not:
+  every entry point that reads the clock sets it (six writes), and the segments it closes carry it as their
+  label's `now`. It is the entry point's input reading, the new kind IN. Commit `218aa450` (2026-10-15) had already
+  called it an input. No field is DEAD.
+- Kademlia's `grec` (the stored records' origin and hops) is gone. `grec_of()` reads them from the replay's store,
+  beside the six replay views of `218aa450`. A step computes its `Store` field with a local provenance `g2` and
+  logs it, and `lemma_grec_of` carries the view across the log's growth. Seven helpers state that their segment
+  leaves it, as they already did for the six. `ports::kad::behaviour` 219 verified (218 before; the lemma is new),
+  the other kad modules 386, 0 errors; the audit surface's views gain `grec_of` (index regenerated).
+
 **Follow-ups, not started.**
-- Remove the MIRROR fields: OpenRaft's eleven as raft-rs's A14 H did, Kademlia's three, and quinn's `g`. Then
-  remove Kademlia's DEAD `Behaviour::gnow`, which is set to 0 at construction and never written.
+- Remove the remaining MIRROR fields: OpenRaft's eleven as raft-rs's A14 H did, Kademlia's `gqueries` and
+  `glearned`, and quinn's `g`.
 - Give the deferral snapshots one representation (the §6.4 tokens), so that the AUX row becomes a library kind
   rather than per-case fields.
 - When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field

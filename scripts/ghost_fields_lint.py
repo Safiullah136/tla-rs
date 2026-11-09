@@ -36,6 +36,7 @@ KINDS = {
     'CONC': 'a concurrency resource: a token, a ghost-variable half, an invariant, a location',
     'COMP': "the model of a trusted component's state",
     'PREMISE': 'a flag the theorem is conditioned on: a premise held so far, or the coupling has started',
+    'IN': "an input reading held across an entry point's helpers (a clock reading), recorded in the segments it closes",
     'DEAD': 'never written after construction',
 }
 STRICT = {'raftrs': {'H', 'IO', 'K', 'MSG'}}
@@ -109,7 +110,6 @@ TABLE = {
     ('kad', 'behaviour.rs', 'Behaviour.glog'): ('H', 'the ghost log'),
     ('kad', 'behaviour.rs', 'Behaviour.gcfg'): ('K', 'the model constants'),
     ('kad', 'behaviour.rs', 'Behaviour.ginputs'): ('IO', 'the events the host handed in (IOMatch-in)'),
-    ('kad', 'behaviour.rs', 'Behaviour.grec'): ('MIRROR', "records' origin and hops (the code's Record has neither)"),
     ('kad', 'behaviour.rs', 'Behaviour.gqueries'): ('MIRROR', 'the spec query records the pool does not keep'),
     ('kad', 'query/peers/closest/disjoint.rs', 'ClosestDisjointPeersIter.glearned'):
         ('MIRROR', "the peers the spec's union view learned from recorded replies (KAD-10)"),
@@ -117,7 +117,9 @@ TABLE = {
         ('AUX', 'the code-level table at the log position: the live table runs ahead until catch_up logs it'),
     ('kad', 'surface/views.rs', 'GhostNat.v'):
         ('AUX', "as KBucket's gnow: the clock reading of the bucket's last apply_pending, which catch_up logs later"),
-    ('kad', 'behaviour.rs', 'Behaviour.gnow'): ('DEAD', 'set to 0 at construction, read once, never written'),
+    # [ghost-mirrors 2026-11-09] not DEAD: every entry point that reads the clock sets it (six writes), and the
+    # segments it closes carry it (KadLabel.now)
+    ('kad', 'behaviour.rs', 'Behaviour.gnow'): ('IN', "the entry point's clock reading, which its segments record"),
     ('kad', 'kbucket.rs', 'ClosestBucketsIter.gyielded'): ('LOCAL', "an iterator's cursor"),
     ('kad', 'query/peers/fixed.rs', 'FixedPeersIter.gmembers'): ('LOCAL', 'the peers the iterator was built with'),
     ('kad', 'record/store/memory.rs', 'MemoryStore.gpv'): ('LOCAL', "the store's providers by class (wf_parts)"),

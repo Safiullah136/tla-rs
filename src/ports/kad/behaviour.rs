@@ -141,7 +141,6 @@ pub struct Behaviour<TStore> {
     // queries, outputs); `gtouched`: the buckets the log has changed (the spec's table has only those)
     pub(crate) glog: Ghost<Seq<gl::Entry>>,
     pub(crate) gcfg: Ghost<spec::Config>,
-    pub(crate) grec: Ghost<Map<spec::Key, (Option<nat>, nat)>>,
     pub(crate) gnow: Ghost<nat>,
     pub(crate) gqueries: Ghost<Map<spec::QueryId, spec::Query>>,
     pub(crate) gtab: Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>, // [port, K3, I] the table the log has reached
@@ -178,6 +177,12 @@ impl<TStore: RecordStore> Behaviour<TStore> {
     pub closed spec fn goutputs(&self) -> Seq<spec::Output> { gl::replay(self.gid(), self.glog@).outputs }
     pub closed spec fn gmanual(&self) -> Set<spec::PeerId> { gl::replay(self.gid(), self.glog@).manual }
     pub closed spec fn gtouched(&self) -> Set<nat> { gl::replay(self.gid(), self.glog@).table.dom() }
+    // [ghost-mirrors 2026-11-09] the stored records' provenance (origin, hops), which the code's `Record` lacks: read
+    // from the replay's store as well (the mirror field `grec` until then; contract-framework §8.3)
+    pub closed spec fn grec_of(&self) -> Map<spec::Key, (Option<nat>, nat)> {
+        let st = gl::replay(self.gid(), self.glog@).store;
+        Map::new(st.dom(), |k: spec::Key| (st[k].origin, st[k].hops))
+    }
 
     /// [port, K4] The node's ghost log.
     pub closed spec fn log_of(&self) -> Seq<gl::Entry> { self.glog@ }
@@ -1467,6 +1472,20 @@ fn replace_eq_k3(addrs: &mut crate::ports::kad::shims::smallvec::SmallVec<[Multi
 /// [port, K3-7] The spec's store for the code's store `st` and the ghost provenance `g` (as `node_view`).
 pub(crate) open spec fn store_view(st: Map<spec::Key, Record>, g: Map<spec::Key, (Option<nat>, nat)>) -> Map<spec::Key, spec::Record> {
     Map::new(st.dom(), |k: spec::Key| record_view(st[k], g[k]))
+}
+
+/// [ghost-mirrors] When the replay's store is the store's view under the provenance `g`, the provenance read from the
+/// replay gives that view: a step computes its `Store` field with `g`, logs it, and the view follows.
+pub(crate) proof fn lemma_grec_of<TStore: RecordStore>(b: Behaviour<TStore>, g: Map<spec::Key, (Option<nat>, nat)>)
+    requires gl::replay(b.gid(), b.glog@).store == store_view(b.store.records_view(), g),
+    ensures store_view(b.store.records_view(), b.grec_of()) == store_view(b.store.records_view(), g),
+{
+    let st = b.store.records_view();
+    assert forall|k: spec::Key| st.dom().contains(k) implies #[trigger] record_view(st[k], b.grec_of()[k]) == record_view(st[k], g[k]) by {
+        assert(store_view(st, g).contains_key(k));
+        assert(b.grec_of()[k] == (store_view(st, g)[k].origin, store_view(st, g)[k].hops));
+    }
+    assert(store_view(st, b.grec_of()) =~= store_view(st, g));
 }
 
 /// [port, K3-7] The `Expire` segments of a record job's removals `rm` (snapshot copies it found expired at `tnow`, the
@@ -3112,7 +3131,6 @@ where
             // [port, K3, I] the ghost state starts empty: the log replays to `init_node`
             glog: Ghost(Seq::empty()),
             gcfg: Ghost(model_config(config.query_config.replication_factor.get() as nat, config.kbucket_config.spec_bucket_size())),
-            grec: Ghost(Map::empty()),
             gnow: Ghost(0),
             gqueries: Ghost(Map::empty()),
             gtab: Ghost(arbitrary()),
@@ -3207,6 +3225,7 @@ where
             self.gnext_seq() == old(self).gnext_seq(),
             self.goutputs() == old(self).goutputs(),
             self.gmanual() == old(self).gmanual(),
+            self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
     {
         let ghost log0 = self.glog@;
         let ghost t0 = self.gtab@;
@@ -3341,6 +3360,7 @@ where
             self.gnext_seq() == old(self).gnext_seq(),
             self.goutputs() == old(self).goutputs(),
             self.gmanual() == old(self).gmanual(),
+            self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
     {
         proof {
             reveal(table_inv);
@@ -3894,6 +3914,7 @@ where
             self.gnext_seq() == old(self).gnext_seq(),
             self.goutputs() == old(self).goutputs(),
             self.gmanual() == old(self).gmanual(),
+            self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
             self.gtouched() == old(self).gtouched(),
             self.gpending() == snode::cancel(old(self).gpending(), m),
     {
@@ -3930,6 +3951,7 @@ where
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
             self.gmanual() == old(self).gmanual(),
+            self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
             self.gtouched() == old(self).gtouched(),
             self.gpending() == snode::cancel(old(self).gpending(), m),
             self.goutputs() == old(self).goutputs().push(spec::Output::Closest { query: m, peers: ps }),
@@ -3984,6 +4006,7 @@ where
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
             self.gmanual() == old(self).gmanual(),
+            self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
             self.gtouched() == old(self).gtouched(),
             self.gpending() == snode::cancel(old(self).gpending(), m),
             self.goutputs() == old(self).goutputs().push(crate::ports::kad::query_log::put_output(m, old(self).gqueries@[m], success)),
@@ -4531,7 +4554,12 @@ where
                     assert(self.node_view().providers =~= v0.providers);
                     assert(self.node_view().provided =~= v0.provided);
                 }
+                let ghost g0 = self.grec_of(); // [ghost-mirrors] the provenance before the log grows
                 self.glog = Ghost(crate::ports::kad::query_log::expire_log(self.gid(), log0, kv, tnow));
+                proof {
+                    lemma_grec_of(*self, g0);
+                    assert(self.node_view().store =~= v0.store.remove(kv));
+                }
                 self.gnow = Ghost(tnow);
                 None
             } else {
@@ -4615,7 +4643,7 @@ where
                 crate::ports::kad::surface::outputs::lemma_local_seg_write(log2, tnow, seq![gl::Field::Outputs(v2.outputs.push(o))],
                     snode::Step::ReportLocal { query: id.idx() }, 0);
                 assert(crate::ports::kad::surface::outputs::recorded(self.glog@, log2.len() as int + 1) == Some(o));
-                assert(v2.store[kv] == record_view(self.store.records_view()[kv], self.grec@[kv]));
+                assert(v2.store[kv] == record_view(self.store.records_view()[kv], self.grec_of()[kv]));
                 crate::ports::kad::surface::outputs::lemma_event_ok_witness(gev, self.glog@, log2.len() as int + 1, o);
                 lemma_queue_extend(qb, self.queued_events@, self.gid(), self.glog@, self.glog@);
             }
@@ -4661,23 +4689,28 @@ where
         // [port, K3, I] one segment: PublishLocal (the store half; the publication query is K3-6's)
         let ghost kv = crate::ports::kad::surface::views::key_view(record.key);
         let ghost dl = crate::ports::kad::surface::views::deadline_view(record.expires);
-        self.grec = Ghost(self.grec@.insert(kv, (dl, 0nat)));
-        let ghost fs = seq![gl::Field::Store(self.node_view().store)];
+        // [ghost-mirrors] the record's provenance after the store, logged with it
+        let ghost g2 = self.grec_of().insert(kv, (dl, 0nat));
+        let ghost fs = seq![gl::Field::Store(store_view(self.store.records_view(), g2))];
         let ghost step = snode::Step::PublishLocal {
             key: kv, value: crate::ports::kad::surface::views::value_of(record.value@), expires: dl };
         proof {
-            assert(self.node_view().store =~= v0.store.insert(kv,
+            assert(store_view(self.store.records_view(), g2) =~= v0.store.insert(kv,
                 spec::Record { key: kv, value: crate::ports::kad::surface::views::value_of(record.value@), publisher: v0.id,
                     expires: dl, origin: dl, hops: 0 }));
             assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
             assert(gl::apply_sets(v0, fs.drop_last()) == v0);
             assert(gl::apply_sets(v0, fs) == gl::apply_set(v0, fs.last()));
-            assert(self.node_view().providers =~= v0.providers);
-            assert(self.node_view().provided =~= v0.provided);
-            assert(self.node_view() == gl::apply_sets(v0, fs));
             gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
         }
         self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
+        proof {
+            lemma_grec_of(*self, g2);
+            assert(self.node_view().store =~= store_view(self.store.records_view(), g2));
+            assert(self.node_view().providers =~= v0.providers);
+            assert(self.node_view().provided =~= v0.provided);
+            assert(self.node_view() == gl::apply_sets(v0, fs));
+        }
         let ghost old_exp = record.expires; // [port, K3, I]
         // [port, K2, T3] `record.expires.or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl))` -> a `match`
         record.expires = match record.expires {
@@ -4880,7 +4913,15 @@ where
                 assert(self.node_view() == gl::apply_sets(v0, fs));
                 gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
             }
+            let ghost g0 = self.grec_of(); // [ghost-mirrors] the provenance the segment's store was read with
             self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
+            proof {
+                lemma_grec_of(*self, g0);
+                assert(self.node_view().store =~= v0.store.remove(crate::ports::kad::surface::views::key_view(*key)));
+                assert(self.node_view().providers =~= v0.providers);
+                assert(self.node_view().provided =~= v0.provided);
+                assert(self.node_view() == gl::apply_sets(v0, fs));
+            }
             }
         }
     }
@@ -6540,6 +6581,7 @@ where
             self.gissued() == old(self).gissued(),
             self.gnext_seq() == old(self).gnext_seq(),
             self.gmanual() == old(self).gmanual(),
+            self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
             self.gtouched() == old(self).gtouched(),
             // [port, K7-1] a lookup other than a publication ends without an output
             !(old(self).gqueries@[m].kind is Put) ==> self.goutputs() == old(self).goutputs()
@@ -6796,8 +6838,8 @@ where
                     self.log_job_removals(Ghost(b1), Ghost(now)); // [port, K3-7, I] the snapshot copies it removed: `Expire`
                     // [port, K3-7] the record is the stored one ([fix, KAD-04] case D: the job checks it; KG33 before)
                     proof {
-                        lemma_still_stored(self.store.records_view(), self.grec@, r);
-                        assert(self.node_view().store =~= store_view(self.store.records_view(), self.grec@));
+                        lemma_still_stored(self.store.records_view(), self.grec_of(), r);
+                        assert(self.node_view().store =~= store_view(self.store.records_view(), self.grec_of()));
                     }
                     let context =
                         if r.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
@@ -6842,12 +6884,13 @@ where
     {
         let ghost rm = choose|rm: Seq<Record>| #[trigger] crate::ports::kad::jobs::job_removed(b0.store.records_view(),
             self.store.records_view(), rm, now);
-        let ghost l = lemma_job_expires(b0.gcfg@, b0.gid(), b0.glog@, b0.gnow@, b0.store.records_view(), b0.grec@, rm, now);
+        let ghost l = lemma_job_expires(b0.gcfg@, b0.gid(), b0.glog@, b0.gnow@, b0.store.records_view(), b0.grec_of(), rm, now);
         self.glog = Ghost(l);
         proof {
-            assert(self.node_view().store =~= store_view(self.store.records_view(), self.grec@));
-            assert(b0.node_view().store =~= store_view(b0.store.records_view(), b0.grec@));
-            assert(self.node_view() == (snode::Node { store: store_view(crate::ports::kad::jobs::remove_recs(b0.store.records_view(), rm), b0.grec@), ..b0.node_view() }));
+            lemma_grec_of(*self, b0.grec_of()); // [ghost-mirrors] the provenance of what stays is b0's
+            assert(self.node_view().store =~= store_view(self.store.records_view(), self.grec_of()));
+            assert(b0.node_view().store =~= store_view(b0.store.records_view(), b0.grec_of()));
+            assert(self.node_view() == (snode::Node { store: store_view(crate::ports::kad::jobs::remove_recs(b0.store.records_view(), rm), b0.grec_of()), ..b0.node_view() }));
         }
     }
 
@@ -6903,7 +6946,7 @@ where
             // [port, K3-7] the record is the stored one under its key, with a deadline no later (the job's call site:
             // KG33, KAD-04 case D)
             snode::query_record_source(old(self).node_view(),
-                crate::ports::kad::surface::views::record_view(record, old(self).grec@[crate::ports::kad::surface::views::key_view(record.key)])),
+                crate::ports::kad::surface::views::record_view(record, old(self).grec_of()[crate::ports::kad::surface::views::key_view(record.key)])),
         ensures self.inv(), gl::log_grows(old(self).log_of(), self.log_of()), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job, // [H] the log only grows
             self.put_record_job == old(self).put_record_job,
     {
@@ -6913,7 +6956,7 @@ where
         let ghost v1 = self.node_view();
         let ghost p0 = self.queries;
         let ghost kv = crate::ports::kad::surface::views::key_view(record.key);
-        let ghost rv = crate::ports::kad::surface::views::record_view(record, self.grec@[kv]);
+        let ghost rv = crate::ports::kad::surface::views::record_view(record, self.grec_of()[kv]);
         let quorum = quorum.eval(self.queries.config().replication_factor);
         let target = kbucket::Key::new(record.key.clone());
         let peers = self.kbuckets.closest_keys(&target);
@@ -7190,6 +7233,7 @@ where
         proof { crate::ports::kad::surface::transport::axiom_handled_after(pkt, now); } // [port, K3, I] KG3
         let ghost tnow = crate::ports::kad::surface::views::time_of(now);
         let ghost mut stored = false;
+        let ghost mut g2 = self.grec_of(); // [ghost-mirrors] the provenance after the step
 
         // Calculate the expiration exponentially inversely proportional to the
         // number of nodes between the local node and the closest node to the key
@@ -7245,7 +7289,7 @@ where
                 StoreInserts::Unfiltered => match self.store.put(record.clone()) {
                     Ok(()) => {
                         proof { stored = true; } // [port, K3, I]
-                        self.grec = Ghost(self.grec@.insert(w.key, (w.origin, w.hops + 1)));
+                        proof { g2 = g2.insert(w.key, (w.origin, w.hops + 1)); } // [ghost-mirrors]
                         crate::ports::kad::shims::tracing::debug!(
                             record=?record.key,
                             "Record stored: {} bytes",
@@ -7305,28 +7349,29 @@ where
         // [port, K3, I] one segment: RecvPut, stored or not, echoed
         let ghost ps = seq![snode::reply(v0, pkt, spec::Body::PutValueResp { key: w.key, value: w.value }, tnow)];
         let ghost dl = crate::ports::kad::surface::views::deadline_view(record.expires);
-        let ghost fs = if stored { seq![gl::Field::Store(self.node_view().store)] } else { Seq::<gl::Field>::empty() };
+        let ghost fs = if stored { seq![gl::Field::Store(store_view(self.store.records_view(), g2))] } else { Seq::<gl::Field>::empty() };
         let ghost step = snode::Step::RecvPut { stored, expires: if stored { dl } else { None } };
         proof {
             assert(ps.to_set() =~= set![ps[0]]);
             if stored {
                 assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
                 assert(gl::apply_sets(v0, fs.drop_last()) == v0);
-                assert(self.node_view().providers =~= v0.providers);
-                assert(self.node_view().provided =~= v0.provided);
-                assert(self.node_view().store =~= v0.store.insert(w.key, spec::Record { expires: dl, ..spec::decode(w, tnow) }));
-                assert(self.node_view() == gl::apply_sets(v0, fs));
+                assert(store_view(self.store.records_view(), g2) =~= v0.store.insert(w.key, spec::Record { expires: dl, ..spec::decode(w, tnow) }));
                 assert(spec::live(dl, tnow));
                 assert(spec::no_later(dl, spec::decode(w, tnow).expires)); // with KG13
             } else {
-                assert(self.node_view().store =~= v0.store);
-                assert(self.node_view().providers =~= v0.providers);
-                assert(self.node_view().provided =~= v0.provided);
-                assert(self.node_view() == gl::apply_sets(v0, fs));
+                assert(store_view(self.store.records_view(), g2) =~= v0.store);
             }
             gl::lemma_full_seg(self.gcfg@, self.gid(), log0, tnow, Some(pkt), fs, ps, step);
         }
         self.glog = Ghost(gl::full_seg(log0, tnow, Some(pkt), fs, ps, step));
+        proof { // [ghost-mirrors] the view follows the logged store
+            lemma_grec_of(*self, g2);
+            assert(self.node_view().store =~= store_view(self.store.records_view(), g2));
+            assert(self.node_view().providers =~= v0.providers);
+            assert(self.node_view().provided =~= v0.provided);
+            assert(self.node_view() == gl::apply_sets(v0, fs));
+        }
         self.gnow = Ghost(tnow);
         let ghost ev = HandlerIn::PutRecordRes { key: record.key, value: record.value, request_id }; // [outputs]
         self.queued_events.push_back(ToSwarm::NotifyHandler {
@@ -7517,6 +7562,7 @@ where
             self.gnext_seq() == old(self).gnext_seq(),
             self.goutputs() == old(self).goutputs(),
             self.gmanual() == old(self).gmanual(),
+            self.grec_of() == old(self).grec_of(), // [ghost-mirrors] no `Store` field in the segment
             self.gtouched() == old(self).gtouched(),
     {
         proof { lemma_boot_ok(b0.queries, b0.bootstrap_status, old(self).queries, old(self).bootstrap_status); } // [port, K7-1]
@@ -8747,7 +8793,12 @@ where
                                 assert(self.node_view().providers =~= v0.providers);
                                 assert(self.node_view().provided =~= v0.provided);
                             }
+                            let ghost g0 = self.grec_of(); // [ghost-mirrors] the provenance before the log grows
                             self.glog = Ghost(crate::ports::kad::query_log::expire_log(self.gid(), log0, kv, tnow));
+                            proof {
+                                lemma_grec_of(*self, g0);
+                                assert(self.node_view().store =~= v0.store.remove(kv));
+                            }
                             self.gnow = Ghost(tnow);
                             None
                         } else {
@@ -8784,6 +8835,7 @@ where
                     self.lemma_serves_closest(kb, src);
                 }
                 let ghost vs = self.node_view(); // [outputs] the node the reply is from
+                let ghost gvs = self.grec_of(); // [ghost-mirrors] its records' provenance
                 self.log_serve(Tracked(tok), Ghost(pkt), Ghost(spec::Body::GetValueResp { record: wrec, closer }), Ghost(tnow),
                     Ghost(snode::Step::ServeGet { ttl, closer }));
 
@@ -8810,7 +8862,7 @@ where
                         // copy has its key and value
                     if let Some(r) = rec0 {
                         assert(r == self.store.records_view()[kv]);
-                        assert(vs.store[kv] == record_view(self.store.records_view()[kv], self.grec@[kv]));
+                        assert(vs.store[kv] == record_view(self.store.records_view()[kv], gvs[kv]));
                         // the lifetime is the record's deadline encoded at the handler's reading
                         assert(ttl == crate::ports::kad::surface::transport::proto_ttl(r.expires, crate::ports::kad::surface::transport::reply_encoded_at(pkt)));
                     }

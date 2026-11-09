@@ -17,7 +17,7 @@
     "lets": [["id", "self.gid()"], ["st", "self.store.records_view()"], ["pv", "self.store.providers_view()"]],
     "fields": [
       ["id", "id", "`local_peer_id`", "the node's rank (`peer_rank`, KG1)"],
-      ["store", "Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec@[k]))", "`store` (records)", "each record with its ghost deadline and version (`grec`)"],
+      ["store", "Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec_of()[k]))", "`store` (records)", "each record with its provenance, read from the replay (`grec_of`)"],
       ["providers", "Map::new(pv.dom(), |kp: (spec::Key, spec::PeerId)| provider_view(pv[kp]))", "`store` (provider records)", "by key and provider"],
       ["provided", "Map::new(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).map(|kp: (spec::Key, spec::PeerId)| kp.0),\n                |k: spec::Key| provider_view(pv[(k, id)]).addrs)", "`store` (own provider records)", "the keys this node provides, with its addresses"],
       ["next_seq", "self.gnext_seq()", "replay", "the request counter"],

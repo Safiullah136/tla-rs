@@ -23,7 +23,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         let pv = self.store.providers_view();
         snode::Node {
             id: id,
-            store: Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec@[k])),
+            store: Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec_of()[k])),
             providers: Map::new(pv.dom(), |kp: (spec::Key, spec::PeerId)| provider_view(pv[kp])),
             provided: Map::new(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).map(|kp: (spec::Key, spec::PeerId)| kp.0),
                 |k: spec::Key| provider_view(pv[(k, id)]).addrs),
