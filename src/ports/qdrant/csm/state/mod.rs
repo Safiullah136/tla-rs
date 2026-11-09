@@ -44,6 +44,9 @@ impl Clone for ClusterState {
     }
 }
 
+/// [QD3-3] `all_peers_at_version`, left opaque (semver order over the peers' reported versions).
+pub uninterp spec fn spec_all_peers_at_version(s: ClusterState, version: Version) -> bool;
+
 impl ClusterState {
     pub fn collection(&self, collection: &str) -> (r: Option<&State>)
         ensures
@@ -65,6 +68,7 @@ impl ClusterState {
     pub fn resolve_collection(&self, collection: &str) -> (r: Result<String, StorageError>)
         ensures
             r is Ok ==> self.collections@.contains_key(r.unwrap()),
+            r is Ok ==> r.unwrap() == crate::ports::qdrant::couple::resolve(*self, collection@), // [QD3-3]
             r is Err ==> r.unwrap_err() is NotFound,
     {
         broadcast use crate::ports::qdrant::support_specs::group_string_keys, crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
@@ -82,8 +86,10 @@ impl ClusterState {
 
     /// Whether every known peer runs at least `version`.
     /// Implementation intentionally matches `ChannelService::all_peers_at_version`.
-    #[verifier::external_body] // [QD2-c] not yet verified
-    pub fn all_peers_at_version(&self, version: &Version) -> bool {
+    #[verifier::external_body] // [QD2-c] not yet verified; [QD3-3] a function of the state
+    pub fn all_peers_at_version(&self, version: &Version) -> (r: bool)
+        ensures r == spec_all_peers_at_version(*self, *version),
+    {
         // TODO:
         // Check that peer address map and peer metadata map contain the same peers
         // and each peer matches required version

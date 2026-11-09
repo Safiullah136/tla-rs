@@ -16,7 +16,8 @@ pub enum Op {
     CreateCollection { c: CId, shards: Map<ShardId, Set<PeerId>> },
     DeleteCollection { c: CId },
     StartTransfer { c: CId, t: Transfer },
-    FinishTransfer { c: CId, k: TKey },
+    /// [S3] Qdrant's `Finish` carries the transfer it finishes; its `sync` decides whether the source goes.
+    FinishTransfer { c: CId, t: Transfer },
     AbortTransfer { c: CId, k: TKey },
     SetReplicaState { c: CId, shard: ShardId, peer: PeerId, state: RState, from: Option<RState> },
     RemoveReplica { c: CId, shard: ShardId, peer: PeerId },
@@ -80,6 +81,25 @@ pub open spec fn keeps_sources(before: Coll, after: Coll) -> bool {
             ==> has_source(after.shards[sh])
 }
 
+/// What aborting the transfer named `k` leaves (before the guard).
+pub open spec fn abort_after(coll: Coll, k: TKey) -> Coll {
+    abort(coll, k, None)
+}
+
+/// What setting replica `peer` of `shard` to `state` leaves (before the guard): deactivating a replica first aborts
+/// the transfers it takes part in.
+pub open spec fn set_after(coll: Coll, shard: ShardId, peer: PeerId, state: RState) -> Coll {
+    let c1 = if state is Dead { abort_involving(coll, shard, peer, None) } else { coll };
+    set_replica(c1, shard, peer, state)
+}
+
+/// What removing replica `peer` of `shard` leaves (before the guard): the transfers it takes part in are aborted,
+/// its own copy left to the removal.
+pub open spec fn remove_after(coll: Coll, shard: ShardId, peer: PeerId) -> Coll {
+    let c1 = abort_involving(coll, shard, peer, Some((shard, peer)));
+    drop_replica(c1, shard, peer)
+}
+
 // ---------------------------------------------------------------------------------------------
 // The operations
 // ---------------------------------------------------------------------------------------------
@@ -109,35 +129,31 @@ pub open spec fn coll_step(s: CState, coll: Coll, op: Op) -> Option<Coll> {
                 None
             }
         },
-        Op::FinishTransfer { c: _, k } => {
-            if has_key(coll, k) {
-                let t = transfer_of(coll, k);
+        Op::FinishTransfer { c: _, t } => {
+            if has_key(coll, t.key()) {
                 let dest = coll.shards.contains_key(t.shard) && coll.shards[t.shard].contains_key(t.to);
                 let c1 = if dest { set_replica(coll, t.shard, t.to, RState::Active) } else { coll };
                 // a move hands the shard over: the source replica goes once the destination is active
-                let c2 = if !t.sync && dest && c1.shards[t.shard].contains_key(t.from) { drop_replica(c1, t.shard, t.from) } else { c1 };
-                Some(Coll { transfers: c2.transfers.filter(|x: Transfer| x.key() != k), ..c2 })
+                let c2 = if !t.sync && dest { drop_replica(c1, t.shard, t.from) } else { c1 };
+                Some(Coll { transfers: c2.transfers.filter(|x: Transfer| x.key() != t.key()), ..c2 })
             } else {
                 None
             }
         },
         Op::AbortTransfer { c: _, k } => {
-            let after = abort(coll, k, None);
+            let after = abort_after(coll, k);
             if has_key(coll, k) && keeps_sources(coll, after) { Some(after) } else { None }
         },
         Op::SetReplicaState { c: _, shard, peer, state, from } => {
             let ok = coll.shards.contains_key(shard)
                 && (s.peers.contains(peer) || coll.shards[shard].contains_key(peer))
                 && (from is Some ==> coll.shards[shard].contains_key(peer) && coll.shards[shard][peer] == from.unwrap());
-            // deactivating a replica first aborts the transfers it takes part in
-            let c1 = if state is Dead { abort_involving(coll, shard, peer, None) } else { coll };
-            let after = set_replica(c1, shard, peer, state);
+            let after = set_after(coll, shard, peer, state);
             if ok && keeps_sources(coll, after) { Some(after) } else { None }
         },
         Op::RemoveReplica { c: _, shard, peer } => {
             let ok = coll.shards.contains_key(shard) && coll.shards[shard].contains_key(peer);
-            let c1 = abort_involving(coll, shard, peer, Some((shard, peer)));
-            let after = drop_replica(c1, shard, peer);
+            let after = remove_after(coll, shard, peer);
             if ok && keeps_sources(coll, after) { Some(after) } else { None }
         },
         _ => None,
@@ -159,7 +175,7 @@ pub open spec fn step(s: CState, op: Op) -> Option<CState> {
         Op::CreateCollection { c, shards } => {
             let ok = !s.collections.contains_key(c)
                 && (forall|sh: ShardId| #![trigger shards.contains_key(sh)] shards.contains_key(sh) ==>
-                        shards[sh].subset_of(s.peers) && shards[sh] != Set::<PeerId>::empty());
+                        shards[sh] != Set::<PeerId>::empty());
             if ok { Some(CState { collections: s.collections.insert(c, new_coll(shards)), ..s }) } else { None }
         },
         // deleting an absent collection is accepted and changes nothing (Qdrant answers `false`)

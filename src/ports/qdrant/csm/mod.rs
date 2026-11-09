@@ -7,6 +7,9 @@ use vstd::prelude::*;
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::ops::*;
 use crate::ports::qdrant::support_specs::*;
+use crate::ports::qdrant::couple::*;
+use crate::protocol::Qdrant::actions as qa;
+use crate::protocol::Qdrant::safety as qs;
 
 pub mod action;
 pub mod aliases;
@@ -48,20 +51,57 @@ impl ConsensusStateMachine {
         };
     }
 
+    /// [QD3-3] The cached cluster state (the field is private).
+    pub closed spec fn spec_state(self) -> ClusterState {
+        self.state
+    }
+
+    /// [QD3-3] This node's context (the field is private).
+    pub closed spec fn spec_context(self) -> NodeContext {
+        self.context
+    }
+
     /// Advance the state through actions whose storage execution completed successfully
-    pub fn apply_actions(&mut self, actions: &[Action]) {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn apply_actions(&mut self, actions: &[Action])
+        ensures
+            // [QD3-3] the cached state follows the model's actions, and stays in the first slice
+            gate(old(self).spec_state()) && in_slice(actions@) ==> gate(final(self).spec_state())
+                && view(final(self).spec_state()) == qa::apply_all(view(old(self).spec_state()), acts_view(actions@)),
+            final(self).spec_context() == old(self).spec_context(),
+    {
         // [port, QT16] `for action in actions`: by index
         let mut i: usize = 0;
         while i < actions.len()
+            invariant
+                0 <= i <= actions.len(),
+                self.context == old(self).context,
+                gate(old(self).state) && in_slice(actions@) ==> gate(self.state)
+                    && view(self.state) == qa::apply_all(view(old(self).state), acts_view(actions@.take(i as int))),
             decreases actions.len() - i,
         {
+            proof {
+                if gate(old(self).state) && in_slice(actions@) {
+                    assert(act_view(actions@[i as int]) is Some);
+                    lemma_acts_take(view(old(self).state), actions@, i as int);
+                }
+            }
             self.state.apply_action(&actions[i]);
             i += 1;
         }
+        proof { assert(actions@.take(actions@.len() as int) =~= actions@); }
     }
 
     /// Plan an operation without changing state, preserving its response even for cleanup actions
-    pub fn plan(&self, operation: &ConsensusOperations) -> Result<Plan, StorageError> {
+    pub fn plan(&self, operation: &ConsensusOperations) -> (r: Result<Plan, StorageError>)
+        ensures
+            // [QD3-3] the refinement: an accepted operation of the first slice, under the premises, plans actions that
+            // lead where the model's step does
+            r is Ok && gate(self.spec_state()) && qs::inv(view(self.spec_state()))
+                && op_view(self.spec_state(), *operation) is Some
+                && premises(self.spec_state(), op_view(self.spec_state(), *operation).unwrap())
+                ==> refines(self.spec_state(), op_view(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
+    {
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
             ConsensusOperations::CollectionMeta(operation) => match operation.as_ref() {
@@ -107,7 +147,13 @@ impl ConsensusStateMachine {
     fn plan_collection_meta(
         &self,
         operation: &CollectionMetaOperations,
-    ) -> Result<Vec<Action>, StorageError> {
+    ) -> (r: Result<Vec<Action>, StorageError>)
+        ensures
+            // [QD3-3]
+            r is Ok && gate(self.state) && qs::inv(view(self.state)) && meta_op_view(self.state, *operation) is Some
+                && premises(self.state, meta_op_view(self.state, *operation).unwrap())
+                ==> refines(self.state, meta_op_view(self.state, *operation).unwrap(), r.unwrap()@),
+    {
         match operation {
             CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),
 
@@ -194,7 +240,9 @@ impl NodeContext {
     pub fn shard_distribution(
         &self,
         op: &CreateCollectionOperation,
-    ) -> Vec<(ShardId, Vec<PeerId>)> {
+    ) -> (r: Vec<(ShardId, Vec<PeerId>)>)
+        ensures op.distribution is Some ==> r@ == op.distribution.unwrap().distribution@, // [QD3-3] the proposer's
+    {
         if let Some(distribution) = op.distribution() {
             return distribution.distribution.clone();
         }

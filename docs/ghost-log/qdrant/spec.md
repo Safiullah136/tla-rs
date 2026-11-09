@@ -26,10 +26,10 @@ nothing.
 
 | Operation | Precondition | Effect |
 |---|---|---|
-| `CreateCollection(c, shards)` | `c` is new; every shard lists at least one peer, all of them cluster peers | every listed replica `Initializing` |
+| `CreateCollection(c, shards)` | `c` is new; every shard lists at least one peer | every listed replica `Initializing` |
 | `DeleteCollection(c)` | none | `c` removed (accepted even when absent: Qdrant answers `false`) |
 | `StartTransfer(c, t)` | the shard exists; both peers exist and differ; the source replica is active; no transfer has `t`'s name; no other transfer of the shard shares a peer with `t` | the destination replica set to the method's running state; `t` registered |
-| `FinishTransfer(c, k)` | a transfer named `k` | the destination `Active`; for a move, the source replica removed; `k` unregistered |
+| `FinishTransfer(c, t)` | a transfer named as `t` is registered | the destination `Active`; if `t` is a move, the source replica removed; `t`'s name unregistered |
 | `AbortTransfer(c, k)` | a transfer named `k`; **no shard loses its source of truth** | the destination's copy discarded (`Dead` for a replication, removed for a move); `k` unregistered |
 | `SetReplicaState(c, shard, peer, st, from)` | the shard exists; the peer exists or holds a replica; `from` matches if given; **no shard loses its source of truth** | if `st` is `Dead`, the transfers the replica takes part in are aborted first; then the replica set to `st` |
 | `RemoveReplica(c, shard, peer)` | the replica exists; **no shard loses its source of truth** | the transfers the replica takes part in are aborted (its own copy left to the removal); the replica removed |
@@ -65,3 +65,15 @@ is its characters. Peer and shard identifiers keep the implementation's widths (
 identifiers and never computes with them, so this removes a layer of conversions without making the model less
 abstract.
 
+**S3 (2026-11-09, mine).** `FinishTransfer` carries the transfer it finishes, as Qdrant's `Finish(ShardTransfer)` does,
+and the operation's `sync` decides whether the source replica goes. Qdrant reads `sync` from the operation, not from
+the registered record. The proposer is the transfer driver, which holds a copy of the record, so the two agree unless a
+record was replaced under the same name (L8). P2 holds either way: the destination is Active before the source goes.
+
+**S4 (2026-11-09, mine).** `CreateCollection` no longer requires the listed peers to be cluster peers. No property
+needs it, and Qdrant does not check it: the proposer places the shards on the peers it knows, and a peer can leave
+before the operation commits. The precondition "at least one peer per shard" stays, because P2 needs it; Qdrant does
+not check it either, and the refinement takes it as the proposer's contract (`couple.rs`, `op_wf`).
+
+**Refactoring for the coupling (no change in meaning).** The effects of the three guarded operations are named:
+`abort_after`, `set_after` and `remove_after`. The refinement's premise K1 is stated on them.

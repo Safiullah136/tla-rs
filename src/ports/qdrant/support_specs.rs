@@ -76,7 +76,11 @@ pub fn update_aliases(aliases: &mut AliasMapping, remove: &BTreeSet<String>, set
 
 /// `state.transfers.iter().find(|transfer| transfer.key() == key)` (plan.rs, `transfer_by_key`).
 #[verifier::external_body]
-pub fn transfer_set_find(transfers: &HashSet<ShardTransfer>, key: ShardTransferKey) -> Option<&ShardTransfer> {
+pub fn transfer_set_find(transfers: &HashSet<ShardTransfer>, key: ShardTransferKey) -> (r: Option<&ShardTransfer>)
+    ensures // [QD3-3] std `find`
+        r is Some ==> transfers@.contains(*r.unwrap()) && spec_key(*r.unwrap()) == key,
+        r is None ==> forall|t: ShardTransfer| #[trigger] transfers@.contains(t) ==> spec_key(t) != key,
+{
     transfers.iter().find(|transfer| transfer.key() == key)
 }
 
@@ -122,7 +126,11 @@ pub assume_specification<T: ?Sized, A: core::alloc::Allocator>[ <Box<T, A> as co
 
 // ---- methods of the opaque shims the plans call (deps.rs), unspecified
 
-pub assume_specification[ Version::new ](major: u64, minor: u64, patch: u64) -> Version;
+/// [QD3-3] A version is a function of its three numbers (semver's constructor; the order stays opaque).
+pub uninterp spec fn spec_version(major: u64, minor: u64, patch: u64) -> Version;
+
+pub assume_specification[ Version::new ](major: u64, minor: u64, patch: u64) -> (r: Version)
+    ensures r == spec_version(major, minor, patch);
 
 pub assume_specification[ OptimizersConfig::update ](config: &OptimizersConfig, diff: &OptimizersConfigDiff) -> OptimizersConfig;
 
@@ -315,8 +323,9 @@ pub broadcast group group_string_keys {
 // ---- [QT13] collection's `LazyLock<Version>` statics, as functions returning the version
 
 /// `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`.
-#[verifier::external_body]
-pub fn abort_transfers_on_shard_drop_fix_from_version() -> Version {
+pub fn abort_transfers_on_shard_drop_fix_from_version() -> (r: Version)
+    ensures r == spec_version(1, 16, 0), // [QD3-3]
+{
     Version::new(1, 16, 0)
 }
 
@@ -334,7 +343,12 @@ pub fn transfers_of_replica(
     peer_id: PeerId,
     shard_id: ShardId,
     fixed_cancellation: bool,
-) -> Vec<ShardTransferKey> {
+) -> (r: Vec<ShardTransferKey>)
+    ensures // [QD3-3] std `filter`, `map`, `collect`: the keys of exactly the matching transfers
+        forall|i: int| #![trigger r@[i]] 0 <= i < r.len() ==> replica_key(transfers@, r@[i], peer_id, shard_id, fixed_cancellation),
+        forall|t: ShardTransfer| #[trigger] transfers@.contains(t) && replica_filter(t, peer_id, shard_id, fixed_cancellation)
+            ==> r@.contains(spec_key(t)),
+{
     transfers
         .iter()
         .filter(|transfer| {
@@ -357,7 +371,13 @@ pub fn transfers_of_removed_replica(
     peer_id: PeerId,
     shard_id: ShardId,
     fixed_cancellation: bool,
-) -> Vec<ShardTransferKey> {
+) -> (r: Vec<ShardTransferKey>)
+    ensures // [QD3-3] std `filter`, `map`, `collect`: the keys of exactly the matching transfers
+        forall|i: int| #![trigger r@[i]] 0 <= i < r.len()
+            ==> removed_replica_key(transfers@, r@[i], peer_id, shard_id, fixed_cancellation),
+        forall|t: ShardTransfer| #[trigger] transfers@.contains(t)
+            && removed_replica_filter(t, peer_id, shard_id, fixed_cancellation) ==> r@.contains(spec_key(t)),
+{
     transfers
         .iter()
         .filter(|transfer| {
@@ -371,9 +391,23 @@ pub fn transfers_of_removed_replica(
         .collect()
 }
 
+/// [QD3-3] A shard distribution as a map from shard to peers; a later entry for a shard replaces an earlier one, as
+/// `collect` into a map does.
+pub open spec fn dist_view(d: Seq<(ShardId, Vec<PeerId>)>) -> Map<ShardId, Set<PeerId>>
+    decreases d.len(),
+{
+    if d.len() == 0 { Map::empty() } else { dist_view(d.drop_last()).insert(d.last().0, d.last().1@.to_set()) }
+}
+
 /// plan.rs, `plan_create_collection`: every listed replica `Initializing`, verbatim.
 #[verifier::external_body]
-pub fn initializing_shards(distribution: Vec<(ShardId, Vec<PeerId>)>) -> AHashMap<ShardId, ShardInfo> {
+pub fn initializing_shards(distribution: Vec<(ShardId, Vec<PeerId>)>) -> (r: AHashMap<ShardId, ShardInfo>)
+    ensures // [QD3-3] std `map`, `collect` into maps
+        r@.dom() == dist_view(distribution@).dom(),
+        forall|sh: ShardId| #[trigger] r@.contains_key(sh) ==> r@[sh].replicas@.dom() == dist_view(distribution@)[sh],
+        forall|sh: ShardId, p: PeerId| #![trigger r@[sh].replicas@[p]]
+            r@.contains_key(sh) && r@[sh].replicas@.contains_key(p) ==> r@[sh].replicas@[p] == ReplicaState::Initializing,
+{
     distribution
         .into_iter()
         .map(|(shard_id, peers)| {
@@ -393,9 +427,50 @@ pub fn aliases_of(aliases: &AliasMapping, collection: &str) -> BTreeSet<String> 
     aliases.collection_aliases(collection).collect()
 }
 
+/// [QD3-3] `ShardTransfer::is_source_or_target` (deps.rs) as a spec function.
+pub open spec fn spec_source_or_target(t: ShardTransfer, peer_id: PeerId, shard_id: ShardId) -> bool {
+    (t.from == peer_id && t.shard_id == shard_id)
+        || (t.to == peer_id && (match t.to_shard_id { Some(s) => s, None => t.shard_id }) == shard_id)
+}
+
+/// [QD3-3] The filter of `transfers_of_replica`.
+pub open spec fn replica_filter(t: ShardTransfer, peer_id: PeerId, shard_id: ShardId, fixed_cancellation: bool) -> bool {
+    if fixed_cancellation {
+        spec_source_or_target(t, peer_id, shard_id)
+    } else {
+        t.shard_id == shard_id && (t.from == peer_id || t.to == peer_id)
+    }
+}
+
+/// [QD3-3] The filter of `transfers_of_removed_replica`.
+pub open spec fn removed_replica_filter(t: ShardTransfer, peer_id: PeerId, shard_id: ShardId, fixed_cancellation: bool) -> bool {
+    if fixed_cancellation { spec_source_or_target(t, peer_id, shard_id) } else { t.from == peer_id || t.to == peer_id }
+}
+
+/// [QD3-3] `k` is the key of a registered transfer `transfers_of_replica` matches.
+pub open spec fn replica_key(ts: Set<ShardTransfer>, k: ShardTransferKey, peer_id: PeerId, shard_id: ShardId, fixed_cancellation: bool) -> bool {
+    exists|t: ShardTransfer| #[trigger] ts.contains(t) && spec_key(t) == k && replica_filter(t, peer_id, shard_id, fixed_cancellation)
+}
+
+/// [QD3-3] `k` is the key of a registered transfer `transfers_of_removed_replica` matches.
+pub open spec fn removed_replica_key(ts: Set<ShardTransfer>, k: ShardTransferKey, peer_id: PeerId, shard_id: ShardId, fixed_cancellation: bool) -> bool {
+    exists|t: ShardTransfer| #[trigger] ts.contains(t) && spec_key(t) == k
+        && removed_replica_filter(t, peer_id, shard_id, fixed_cancellation)
+}
+
+/// [QD3-3] `existing` conflicts with `transfer`: another transfer (by key) of the shard that shares a peer with it.
+pub open spec fn conflicts(existing: ShardTransfer, transfer: ShardTransfer) -> bool {
+    spec_key(existing) != spec_key(transfer) && existing.shard_id == transfer.shard_id
+        && (existing.from == transfer.from || existing.to == transfer.from || existing.from == transfer.to
+            || existing.to == transfer.to)
+}
+
 /// plan.rs, `validate_transfer`: another transfer of the shard sharing a peer, verbatim.
 #[verifier::external_body]
-pub fn conflicting_transfer<'a>(transfers: &'a HashSet<ShardTransfer>, transfer: &ShardTransfer) -> Option<&'a ShardTransfer> {
+pub fn conflicting_transfer<'a>(transfers: &'a HashSet<ShardTransfer>, transfer: &ShardTransfer) -> (r: Option<&'a ShardTransfer>)
+    ensures // [QD3-3] std `filter`, `find`
+        r is None ==> forall|e: ShardTransfer| #[trigger] transfers@.contains(e) ==> !conflicts(e, *transfer),
+{
     transfers
         .iter()
         .filter(|existing| {
@@ -420,7 +495,13 @@ pub fn shard_key_of(mapping: &ShardKeyMapping, shard_id: ShardId) -> Option<&Sha
 
 /// `transfers.sort_by_key(|&key| transfer_sort_key(key))`.
 #[verifier::external_body]
-pub fn sort_transfer_keys(transfers: &mut Vec<ShardTransferKey>) {
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn sort_transfer_keys(transfers: &mut Vec<ShardTransferKey>)
+    ensures // [QD3-3] std `sort_by_key` permutes: the same keys
+        final(transfers)@.len() == old(transfers)@.len(),
+        forall|k: ShardTransferKey| #![trigger final(transfers)@.contains(k)] #![trigger old(transfers)@.contains(k)]
+            final(transfers)@.contains(k) <==> old(transfers)@.contains(k),
+{
     transfers.sort_by_key(|&key| (key.shard_id, key.to_shard_id, key.from, key.to));
 }
 
@@ -703,10 +784,14 @@ pub fn err_internal_signal() -> (r: StorageError)
 
 #[verifier::deprecated_postcondition_mut_ref_style(false)]
 pub fn extend_vec<T>(v: &mut Vec<T>, more: Vec<T>)
-    ensures final(v)@ == old(v)@ + more@,
+    ensures
+        final(v)@ == old(v)@ + more@,
+        final(v)@.subrange(old(v)@.len() as int, final(v)@.len() as int) == more@, // [QD3-3] the appended part
 {
+    let ghost m = more@;
     let mut more = more;
     v.append(&mut more);
+    proof { assert(v@.subrange(old(v)@.len() as int, v@.len() as int) =~= m); }
 }
 
 // ---- the key model: the derived `Hash` and `Eq` of the map keys agree with structural equality

@@ -146,7 +146,9 @@ pub enum ReplicaState {
 impl ReplicaState {
     /// Check if replica state is active
     /// Used to define if this replica can be used as a source of truth.
-    pub fn is_active(self) -> bool {
+    pub fn is_active(self) -> (r: bool)
+        ensures r == (self is Active || self is ReshardingScaleDown), // [QD3-3]
+    {
         match self {
             ReplicaState::Active => true,
             ReplicaState::ReshardingScaleDown => true,
@@ -168,7 +170,9 @@ impl ReplicaState {
     /// In other words: is the state related to shard transfers?
     //
     // TODO(resharding): What's the best way to handle `ReshardingScaleDown` properly!?
-    pub fn is_partial_or_recovery(self) -> bool {
+    pub fn is_partial_or_recovery(self) -> (r: bool)
+        ensures r == !(self is Active || self is Dead || self is Initializing || self is Listener), // [QD3-3]
+    {
         match self {
             ReplicaState::Partial
             | ReplicaState::ManualRecovery
@@ -286,7 +290,9 @@ impl ShardTransferKey {
 }
 
 impl ShardTransfer {
-    pub fn is_resharding(&self) -> bool {
+    pub fn is_resharding(&self) -> (r: bool)
+        ensures r == (self.method is Some && self.method.unwrap() is ReshardingStreamRecords), // [QD3-3]
+    {
         // [port, QT16] `self.method.is_some_and(|method| method.is_resharding())`: a match
         match self.method {
             Some(method) => method.is_resharding(),
@@ -296,7 +302,9 @@ impl ShardTransfer {
 }
 
 impl ShardTransferMethod {
-    pub fn is_resharding(&self) -> bool {
+    pub fn is_resharding(&self) -> (r: bool)
+        ensures r == (*self is ReshardingStreamRecords), // [QD3-3]
+    {
         match self {
             Self::ReshardingStreamRecords => true,
             Self::StreamRecords | Self::Snapshot | Self::WalDelta => false,
@@ -492,7 +500,13 @@ pub type Alias = String;
 pub struct AliasMapping(pub HashMap<Alias, CollectionId>);
 
 impl AliasMapping {
-    pub fn get(&self, alias: &str) -> Option<&CollectionId> {
+    pub fn get(&self, alias: &str) -> (r: Option<&CollectionId>)
+        ensures // [QD3-3]
+            r is Some <==> self.0@.contains_key(crate::ports::qdrant::support_specs::str_key(alias@)),
+            r is Some ==> *r.unwrap() == self.0@[crate::ports::qdrant::support_specs::str_key(alias@)],
+    {
+        broadcast use vstd::std_specs::hash::group_hash_axioms, crate::ports::qdrant::support_specs::axiom_qdrant_keys,
+            crate::ports::qdrant::support_specs::group_string_keys;
         self.0.get(alias)
     }
 

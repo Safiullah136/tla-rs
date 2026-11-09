@@ -206,3 +206,22 @@ replica, a shard or a collection, with registering a transfer, and with unregist
 | QT18 (more) | `ShardTransfer`'s derived `Clone` written out the same way | `deps.rs` | `RegisterTransfer` stores a clone |
 | QT8 (more) | `retain_other_transfers` states std `retain`'s effect (a filter by `spec_key`) | `support_specs.rs` | `UnregisterTransfer`'s refinement needs it |
 
+**QD3-3 (2026-11-09): the plans refine the model.** No ported line changed. The plans gained contracts and proof
+blocks (ghost code, erased when compiled), and the trusted wrappers gained the `ensures` their bodies have:
+- **Verified contracts.** `ClusterState::apply_actions` (the planner's) and `ConsensusStateMachine::apply_actions`: a
+  sequence of slice actions refines the model's `apply_all` and keeps the `gate`. The plans of the slice's seven
+  operations state their model step (`roadmap.md` QD3), and so do `plan_collection_meta` and `plan`.
+  `validate_transfer`, `resolve_transfer_method`, `initial_replica_state_for_transfer`, `transfer_by_key`,
+  `resolve_collection` (the alias resolution, `couple.rs` `resolve`), `AliasMapping::get` and the `ReplicaState` and
+  `ShardTransfer` predicates (`is_active`, `is_partial_or_recovery`, `is_resharding`) state their result.
+  `extend_vec` also states the appended part.
+- **Proof blocks inside the code's control flow.** In `plan_transfer`, the `Abort` arm's expression is wrapped in a
+  block that starts with a proof block. In `plan_replica_changes`, the `transfer.is_none()` branch holds one. Both
+  are erased when compiled.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `ensures` stating the iterator chains' results: `transfer_set_find` (std `find`), `transfers_of_replica` and `transfers_of_removed_replica` (the keys of exactly the matching transfers), `sort_transfer_keys` (a permutation: same length, same keys), `conflicting_transfer` (`None`: no conflicting transfer), `initializing_shards` (the distribution as a map, a later entry for a shard replacing an earlier one) | `support_specs.rs` | the refinement reads what these return |
+| QT13 (revised) | `abort_transfers_on_shard_drop_fix_from_version()` verified (it returns `Version::new(1, 16, 0)`) | `support_specs.rs` | the premise on the fix names the version |
+| QT19 (more) | `NodeContext::shard_distribution` (trusted) states that it returns the operation's distribution when there is one | `csm/mod.rs` | `CreateCollection`'s refinement |
+| QS5 | `Version::new` returns `spec_version(major, minor, patch)`, an uninterpreted function; `all_peers_at_version` (trusted) returns `spec_all_peers_at_version(state, version)`, also uninterpreted | `support_specs.rs`, `csm/state/mod.rs` | both are functions of their arguments; the semver order stays opaque |

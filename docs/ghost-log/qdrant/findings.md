@@ -8,6 +8,7 @@ module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`);
 |---|---|---|---|---|
 | E1 | P1 (a partially applied operation is never rejected) | the pin | #10894 open (flaky proptest); the authors' own test asserts the rejection | known |
 | K1 | P2 (every shard keeps an Active replica) | the pin | no report found (2026-11-08 searches) | lead, witnessed at the CSM level (W1); host-level witness pending |
+| L8 | P2 (one transfer per name), P3 (agreement) | the pin | — | lead, read only; a premise of the refinement |
 | L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
 | L6 | P4 (responses) | the pin | — | lead, read only |
 
@@ -82,6 +83,34 @@ All three steps are operator actions. A host-level witness on a 3-node cluster i
 replica", "no active replica", "drop replica during transfer" and "is_last_source_of_truth". Related: #10885 (closed;
 a replay-safety failure of replica removal during a transfer abort), and the TODO at `state/plan.rs:209-212` (a batch
 of removals is each checked against the initial set). K1 is a single removal.
+
+**In the refinement (QD3-3, 2026-11-09).** K1 is where the plans and the model part. The refinement of
+`ConsensusStateMachine::plan` holds under premise `k1_free` (`couple.rs`): the abort, the deactivation or the removal
+leaves every shard a source of truth, which is the model's guard. Without the premise, the proof fails at the three
+operations and nowhere else (`evidence/qd3-diagnostics.txt`).
+
+## L8: a second start under a registered transfer's name adds a second record (read, not run)
+
+`validate_transfer` (`state/plan.rs:1937`) accepts a `Start` whose name (shard, source, destination) is already
+registered, if the destination replica is not in a transfer state (`:1984`). The proposer-side copy explains why
+(`collection/src/shards/transfer/helpers.rs:113-121`): this re-applies the same start after a crash. The check
+cannot tell a re-application from a different transfer with the same name. `RegisterTransfer` inserts the new
+`ShardTransfer` into a `HashSet`, so when the new start differs in `sync`, `method` or `filter`, the set holds two
+records under one name.
+
+Every later lookup by name (`transfer_by_key`, `:1865`) then takes whichever record the set's iteration finds first.
+The set is std's `HashSet` (`collection_state.rs:25`), whose iteration order is random per process, so peers can
+take different records. An abort reads the found record's `sync` (`plan_abort_transfer_record`, `:1486`): one peer
+would mark the destination `Dead` while another removes it.
+
+**How the state arises.** The destination must leave its transfer state while the transfer stays registered. That
+is K1's step 2: `SetShardReplicaState(destination, Active)`, which `activate_shard` proposes after a shard snapshot
+recovery. A second move or replication request for the same shard and peers, with another method or the other kind,
+follows.
+
+**In the refinement.** The model's `StartTransfer` requires that the name is not registered (one record per name is
+part of P2). The refinement takes this as premise `l8_free`. Without it, the proof fails at the start and nowhere
+else (`evidence/qd3-diagnostics.txt`). A witness (W3, at the CSM level, then on a cluster) is QD6 work.
 
 ## L5: plans read node-local configuration
 
