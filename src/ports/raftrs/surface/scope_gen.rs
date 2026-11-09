@@ -107,6 +107,8 @@ impl<T: Storage> Raft<T> {
                 self.prs.progress@[id].matched <= self.r.raft_log.spec_last_index()
                 && self.prs.progress@[id].next_idx <= self.r.raft_log.spec_last_index() + 1
                 && self.prs.progress@[id].pending_snapshot <= self.r.raft_log.spec_last_index()
+        // self-match-persisted (invariant): a leader's own progress is at most its persisted index: raft-rs advances it only in `on_persist_entries` (`append_entry` leaves it); what lets a commit count the leader only up to what it has persisted (Raft+'s commit guard) [B45]
+        &&& self.r.state == StateRole::Leader ==> self.prs.progress@.contains_key(self.r.id) ==> self.prs.progress@[self.r.id].matched <= self.r.raft_log.persisted
         // confs-below-pending (invariant): a leader's configuration entries sit at or below `pending_conf_index` (raft-rs sets it to the last index on election, to the entry's index on a proposal): what makes "no pending change" mean "every one applied" [A9]
         &&& self.r.state == StateRole::Leader ==> log_conf_free(self.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())
         // no-unapplied-conf-at-candidate (invariant): a (pre-)candidate found no committed configuration entry waiting to be applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down): the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the campaign's segment closes; stated from the applied configuration's index, so a snapshot's configuration counts as applied [A9, A10]

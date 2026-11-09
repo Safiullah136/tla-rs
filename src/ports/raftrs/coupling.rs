@@ -3131,6 +3131,90 @@ impl<T: Storage> Raft<T> {
         assert(majority(hv) == half.len() / 2 + 1);
     }
 
+    /// [B45] `lemma_replicators_majority_of` with the leader counted only up to its persisted index (Raft+'s commit
+    /// guard): its own progress is at most that index (`gate_role`'s `self-match-persisted`).
+    pub proof fn lemma_replicators_plus_majority_of(&self, half: Set<u64>, w: Set<u64>, idx: int)
+        requires
+            self.gate_base(), self.gate_role(), self.c_bound(), self.role_inv(),
+            self.r.state == StateRole::Leader,
+            idx > 0,
+            half.subset_of(self.all_voters()),
+            w.subset_of(half),
+            w.len() >= half.len() / 2 + 1,
+            forall|v: u64| #[trigger] w.contains(v) ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= idx,
+        ensures
+            majority_of(crate::protocol::Raft::crash::replicator_set_plus(self.state_view(), self.c@, idx, self.r.raft_log.persisted as int),
+                idx_view(self.universe(), half)),
+    {
+        broadcast use vstd::set::Set::lemma_map_contains;
+        broadcast use vstd::set::Set::lemma_map_by_contains;
+        let s = self.state_view();
+        let c = self.c@;
+        let u = self.universe();
+        let all = self.all_voters();
+        assert(all.subset_of(u));
+        assert(half.subset_of(u));
+        assert(w.subset_of(u));
+        let wi = idx_view(u, w);
+        let hv = idx_view(u, half);
+        lemma_idx_view_len(u, w);
+        lemma_idx_view_len(u, half);
+        self.lemma_voters_of_view();
+        assert(voters_of(s) == idx_view(u, all));
+        let counted = crate::protocol::Raft::crash::replicator_set_plus(s, c, idx, self.r.raft_log.persisted as int);
+        assert(wi.subset_of(counted.intersect(hv))) by {
+            assert forall|x: int| #[trigger] wi.contains(x) implies counted.intersect(hv).contains(x) by {
+                let v = choose|v: u64| #[trigger] w.contains(v) && x == rank(u, v);
+                assert(half.contains(v));
+                assert(all.contains(v));
+                assert(voters_of(s).contains(x));
+                assert(hv.contains(x));
+                lemma_rank_bounds(u, v);
+                if v != self.r.id {
+                    assert(self.match_ids().contains(v));
+                    lemma_rank_key(u, v);
+                    assert(self.match_view().dom().contains(rank_key(u)(v)));
+                    assert(self.match_view()[rank_key(u)(v)] == self.prs.progress@[v].matched);
+                } else {
+                    // the leader's own progress is at most its persisted index
+                    assert(self.prs.progress@[v].matched <= self.r.raft_log.persisted);
+                    assert(x == c.my_id);
+                }
+                assert(counted.contains(x));
+            }
+        }
+        vstd::set_lib::lemma_len_subset(wi, counted.intersect(hv));
+        assert(majority(hv) == half.len() / 2 + 1);
+    }
+
+    /// [B45] The tracker's commit witnesses give Raft+'s commit guard at the persisted index.
+    pub proof fn lemma_commit_quorum_plus(&self, idx: u64)
+        requires
+            self.gate_base(), self.gate_role(), self.c_bound(), self.role_inv(),
+            self.r.state == StateRole::Leader,
+            idx > 0,
+            crate::ports::raftrs::ProgressTracker::committed_witness(self.voters(), self.prs.progress@, idx),
+            crate::ports::raftrs::ProgressTracker::committed_witness(self.prs.conf.voters.outgoing_view(), self.prs.progress@, idx),
+        ensures crate::protocol::Raft::crash::commit_quorum_plus(self.state_view(), self.c@, idx as int, self.r.raft_log.persisted as int),
+    {
+        let inc = self.voters();
+        let out = self.prs.conf.voters.outgoing_view();
+        assert(inc.len() > 0);
+        let w = choose|w: Set<u64>| #[trigger] w.subset_of(inc) && w.len() >= inc.len() / 2 + 1
+            && forall|v: u64| #[trigger] w.contains(v) ==> (idx > 0 ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= idx);
+        assert(inc.subset_of(self.all_voters()));
+        self.lemma_replicators_plus_majority_of(inc, w, idx as int);
+        self.lemma_stable_iff();
+        if out.len() == 0 {
+            out.lemma_len0_is_empty();
+        } else {
+            let w2 = choose|w: Set<u64>| #[trigger] w.subset_of(out) && w.len() >= out.len() / 2 + 1
+                && forall|v: u64| #[trigger] w.contains(v) ==> (idx > 0 ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= idx);
+            assert(out.subset_of(self.all_voters()));
+            self.lemma_replicators_plus_majority_of(out, w2, idx as int);
+        }
+    }
+
     /// [A9-2] The tracker's commit witnesses for both halves give the spec's
     /// commit quorum: `maximal_committed_index`'s answer is committed by a quorum
     /// of the applied configuration.

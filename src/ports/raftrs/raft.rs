@@ -2041,6 +2041,10 @@ impl<T: Storage> Raft<T> {
             Self::same_ghost(old(self), self),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
             self.log_view() == old(self).log_view(), // [A14 H3] the commit moves no entry, and the replay's log stays (the view reads it)
+            // [B45] the commit counts the leader only up to its persisted index (Raft+'s commit guard)
+            r ==> crate::protocol::Raft::crash::commit_quorum_plus(replay(old(self).log@), old(self).c@,
+                self.r.raft_log.committed as int, old(self).r.raft_log.persisted as int),
+            self.r.raft_log.persisted == old(self).r.raft_log.persisted,
     {
         let ghost l0 = self.log@;
         let ghost s0 = replay(self.log@);
@@ -2055,6 +2059,8 @@ impl<T: Storage> Raft<T> {
                 // [A9-2] the tracker's witnesses for both halves: a quorum of the applied configuration
                 self.lemma_commit_quorum(mci);
                 assert(commit_quorum_ok(s0, self.c@, mci as int));
+                self.lemma_commit_quorum_plus(mci); // [B45]
+                assert(crate::protocol::Raft::crash::commit_quorum_plus(s0, self.c@, mci as int, old(self).r.raft_log.persisted as int));
                 assert(LAdvanceCommitIndex(s0, replay(self.log@), self.c@, mci as int, seg_sends(self.log@)));
             }
             self.close_seg(Ghost(ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }));
@@ -2631,6 +2637,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     && self.prs.progress@[idx].pending_snapshot <= self.r.raft_log.spec_last_index() by {
                     if idx != self_id { assert(self.prs.progress@[idx] == pre.prs.progress@[idx]); }
                 }
+                // [B45] the leader's own progress reaches at most the index just persisted
+                assert(self.prs.progress@[self_id].matched <= self.r.raft_log.persisted);
                 assert(self.inv());
             }
             if updated && self.maybe_commit() && self.should_bcast_commit() {

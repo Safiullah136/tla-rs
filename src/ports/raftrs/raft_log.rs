@@ -1407,6 +1407,7 @@ impl<T: Storage> RaftLog<T> {
         requires old(self).wf(),
         ensures self.wf(), r ==> index < u64::MAX && self.persisted == index,
             *self == (RaftLog { persisted: self.persisted, ..*old(self) }),
+            r ==> index > old(self).persisted, !r ==> self.persisted == old(self).persisted, // [B45] the persisted index only grows
             // [port, A3] only positions below the unstable window persist, so inside the log
             r ==> index <= self.spec_last_index(),
             old(self).persisted < old(self).unstable.offset ==> self.persisted < self.unstable.offset, // [A10]
