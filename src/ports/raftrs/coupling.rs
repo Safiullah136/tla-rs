@@ -46,6 +46,8 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
+    crate::ports::raftrs::certs::lemma_persisted_ok_grow, // [B45, R2' (P3)] and what a leader's persisted index rests on
+    crate::ports::raftrs::certs::lemma_persisted_ok_push_auto, // [B45, R2' (P3)] (a push)
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows_push, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::group_recvs, // [A19] and IOMatch's receive half through them
@@ -3439,7 +3441,14 @@ impl<T: Storage> Raft<T> {
         let ghost l = self.log@;
         crate::protocol::ghost_log_node::settle(self, Ghost(l0));
         proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.c@, self.universe(), l0, l); crate::ports::raftrs::certs::lemma_marks_kept_drop_opener(l0, l);
-            crate::ports::raftrs::certs::lemma_b45_drop_plain(l0, l.last(), self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending); } } // [A11, A14 H2; B45 f10']
+            crate::ports::raftrs::certs::lemma_b45_drop_plain(l0, l.last(), self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending);
+            // [B45, R2' (P3)] and what a leader's persisted index rests on
+            let pp = self.r.raft_log.persisted;
+            let tp = self.log_view()[pp - 1].term;
+            assert(l =~= l0.push(l.last()));
+            if crate::ports::raftrs::certs::persisted_ok_log(l, pp, self.r.term as int, tp) {
+                crate::ports::raftrs::certs::lemma_persisted_ok_drop_opener(l0, l.last(), pp, self.r.term as int, tp);
+            } } } // [A11, A14 H2; B45 f10']
         proof {
             if dangling_opener(l, l0) {
                 crate::protocol::Raft::ghost_log::lemma_replay_push_passive(l0, l.last());

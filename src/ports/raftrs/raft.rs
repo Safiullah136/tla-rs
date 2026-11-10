@@ -86,6 +86,8 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
+    crate::ports::raftrs::certs::lemma_persisted_ok_grow, // [B45, R2' (P3)] and what a leader's persisted index rests on
+    crate::ports::raftrs::certs::lemma_persisted_ok_push_auto, // [B45, R2' (P3)] (a push)
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::group_recvs; // [A19] and IOMatch's receive half through them
@@ -588,6 +590,16 @@ impl<T: Storage> Raft<T> {
     /// what the host has acknowledged (raft-rs's `become_leader` asserts it).
     pub open spec fn log_persisted(&self) -> bool {
         self.r.raft_log.persisted == self.r.raft_log.spec_last_index()
+    }
+
+    /// [B45, R2' (P3)] What a leader's persisted index rests on: the commit index (a commit never counts the leader
+    /// there), or its log (`persisted_ok_log`): the log at its election, or a covered certificate that agrees with
+    /// the log on the entry there. M5 places the Raft+ flush that a commit counting the leader asks for on it.
+    pub open spec fn persisted_rests(&self) -> bool {
+        let p = self.r.raft_log.persisted;
+        ||| p <= self.r.raft_log.committed
+        ||| (p <= self.r.raft_log.spec_last_index()
+            && crate::ports::raftrs::certs::persisted_ok_log(self.log@, p, self.r.term as int, self.log_view()[p - 1].term))
     }
 
     /// [0b-0 B23] `log_persisted` where it matters for a campaign: a sole voter
@@ -2578,6 +2590,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(!is_conf);
                 }
             }
+            // [B45, R2' (P3)] the persisted index and the entry there stay: the log grew only at its end
+            if !(self.r.raft_log.persisted <= self.r.raft_log.committed) {
+                assert(self.r.raft_log.persisted == pre.r.raft_log.persisted);
+                assert(log1[self.r.raft_log.persisted - 1] == log0[self.r.raft_log.persisted - 1]);
+            }
             assert(self.gate_role());
         }
         self.close_seg(Ghost(label));
@@ -2592,6 +2609,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // (`maybe_commit`, LAdvanceCommitIndex) and push (`bcast_append`).
     pub fn on_persist_entries(&mut self, index: u64, term: u64)
         requires old(self).inv(),
+            // [B45, R2' (P3)] the Ready the host reported names this entry, and its mark is covered (`RawNode`'s
+            // records and marks)
+            index != 0 ==> crate::ports::raftrs::certs::persisted_witness(old(self).log@, index, term as int),
         ensures log_grows(old(self).log@, self.log@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             // [0b-0] what `RawNode::advance_append` needs: role, term and vote are untouched, the
             // commit index only moves up, nothing is applied, and a non-leader sends nothing
@@ -2606,6 +2626,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof {
             assert(self.log_view() =~= pre0.log_view());
             assert(self.state_view() == pre0.state_view());
+            // [B45, R2' (P3)] a raise rests on the reported Ready: below a pending snapshot at the commit index, else
+            // on the covered mark, whose entry there the term check found in the log
+            if update {
+                if pre0.r.raft_log.unstable.snapshot is None {
+                    assert(self.r.raft_log.entry_view_at(self.base(), index as int).term == term as int);
+                    assert(self.log_view()[index - 1] == self.r.raft_log.entry_view_at(self.base(), index as int));
+                    reveal(crate::ports::raftrs::certs::persisted_ok_log);
+                    assert(crate::ports::raftrs::certs::persisted_ok_log(self.log@, index, self.r.term as int, self.log_view()[index - 1].term));
+                }
+                assert(self.persisted_rests());
+            }
         }
         if update && self.state == StateRole::Leader {
             // Actually, if it is a leader and persisted index is updated, this term
@@ -3006,7 +3037,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.match_view() =~= Map::<u64, u64>::empty());
             assert(LBecomeLeader(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
         }
+        let ghost pre_close_log = self.log@; // [B45, R2' (P3)]
         self.close_seg(Ghost(ActionLabel::BecomeLeader));
+        proof {
+            // [B45, R2' (P3)] the leader's persisted index stands at its log at its election
+            assert(self.r.raft_log.persisted == old(self).r.raft_log.persisted);
+            assert(self.r.raft_log.spec_last_index() == old(self).r.raft_log.spec_last_index());
+            assert(replay(self.log@) == self.state_view());
+            assert(self.state_view().log.len() == self.r.raft_log.spec_last_index());
+            crate::ports::raftrs::certs::lemma_lead_witness_close(pre_close_log, self.r.raft_log.persisted, self.r.term as int);
+            reveal(crate::ports::raftrs::certs::persisted_ok_log);
+            assert(self.persisted_rests());
+        }
 
         let last_index = self.raft_log.last_index();
         // If there is only one peer, it becomes leader after campaigning

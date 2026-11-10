@@ -15,7 +15,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
-use crate::protocol::Raft::ghost_log::{Entry as GEntry, LMark, wf as log_wf, routed, replay};
+use crate::protocol::Raft::ghost_log::{Entry as GEntry, LMark, wf as log_wf, routed, replay, ActionLabel};
 use crate::protocol::Raft::ghost_log::{log_grows, lemma_routed_empty, dangling_opener};
 use crate::ports::raftrs::surface::views::rank; // [A16]
 use crate::ports::raftrs::eraftpb::HardState;
@@ -704,6 +704,194 @@ pub broadcast proof fn lemma_no_sends_from_push(l: Seq<GEntry>, e: GEntry, n: in
     assert forall|k: int| n <= k < l.push(e).len() implies !((#[trigger] l.push(e)[k]) is Send) by {
         if k < l.len() { assert(l.push(e)[k] == l[k]); }
     }
+}
+
+// ---------------------------------------------------------------
+// [B45, R2' (c)] A Ready record and its mark
+// ---------------------------------------------------------------
+
+/// The log holds the `Ready` mark numbered `number` whose certificate's log ends at entry `idx`, of term `term`: what
+/// a Ready record with entries `(idx, term)` stands for (`ready()` takes every unstable entry, which end at the last
+/// index).
+#[verifier::opaque]
+pub open spec fn record_marked(log: Seq<GEntry>, number: u64, idx: u64, term: u64) -> bool {
+    exists|q: int| #![trigger log[q]] 0 <= q < log.len() && is_ready_mark(log[q]) && mark_number(log[q]) == number
+        && idx >= 1 && cert_at(log, q).view.log.len() == idx as int
+        && cert_at(log, q).view.log[idx - 1].term == term as int
+}
+
+/// Growth keeps the mark where it was.
+pub broadcast proof fn lemma_record_marked_grow(l: Seq<GEntry>, l2: Seq<GEntry>, number: u64, idx: u64, term: u64)
+    requires record_marked(l, number, idx, term), log_grows(l, l2),
+    ensures #![trigger record_marked(l, number, idx, term), log_grows(l, l2)] record_marked(l2, number, idx, term),
+{
+    reveal(record_marked);
+    let q = choose|q: int| #![trigger l[q]] 0 <= q < l.len() && is_ready_mark(l[q]) && mark_number(l[q]) == number
+        && idx >= 1 && cert_at(l, q).view.log.len() == idx as int
+        && cert_at(l, q).view.log[idx - 1].term == term as int;
+    assert(l2.take(l.len() as int)[q] == l[q]);
+    assert(l2.take(q) =~= l.take(q)) by {
+        assert forall|k: int| 0 <= k < q implies #[trigger] l2.take(q)[k] == l.take(q)[k] by {
+            assert(l2.take(l.len() as int)[k] == l[k]);
+        }
+    }
+    assert(l2[q] == l[q]);
+    assert(cert_at(l2, q) == cert_at(l, q));
+}
+
+/// The mark just pushed for a Ready whose last entry is `(idx, term)`.
+pub proof fn lemma_record_marked_push(l: Seq<GEntry>, hs: HardState, number: u64, view: LState, idx: u64, term: u64)
+    requires
+        replay(l) == view, idx >= 1, view.log.len() == idx as int, view.log[idx - 1].term == term as int,
+    ensures record_marked(l.push(ready_mark_of(hs, number)), number, idx, term),
+{
+    reveal(record_marked);
+    let l2 = l.push(ready_mark_of(hs, number));
+    let q = l.len() as int;
+    assert(l2.take(q) =~= l);
+    assert(is_ready_mark(l2[q]) && mark_number(l2[q]) == number);
+    assert(cert_at(l2, q).view == view);
+}
+
+// ---------------------------------------------------------------
+// [B45, R2' (P3)] A leader's persisted index
+// ---------------------------------------------------------------
+
+/// The log closes a `BecomeLeader` segment at term `t` whose log has at least `p` entries: a leader's `persisted`
+/// stands at most at its log at its election (raft-rs's `become_leader` asserts `persisted == last_index`).
+#[verifier::opaque]
+pub open spec fn lead_witness(log: Seq<GEntry>, p: u64, t: int) -> bool {
+    exists|b: int| #![trigger log[b]] 0 <= b < log.len() && log[b] == GEntry::Close(ActionLabel::BecomeLeader)
+        && replay(log.take(b + 1)).current_term == t && p as int <= replay(log.take(b + 1)).log.len()
+}
+
+/// A covered `Ready` mark whose certificate's log reaches `p`, with term `term` there: a persisted index the host
+/// reported (`on_persist_entries` raises it to a popped record's last entry after checking the term).
+#[verifier::opaque]
+pub open spec fn persisted_witness(log: Seq<GEntry>, p: u64, term: int) -> bool {
+    exists|q: int| #![trigger log[q]] covered(log, q) && 1 <= p && p as int <= cert_at(log, q).view.log.len()
+        && cert_at(log, q).view.log[p - 1].term == term
+}
+
+#[verifier::opaque]
+/// What a leader's persisted index `p` rests on, read off its log: its log at its election (term `t`), or a covered
+/// certificate that agrees with the current log on the entry at `p` (term `tp`). M5 closes the second case with
+/// RaftOR's log matching (b45.md §3c).
+pub open spec fn persisted_ok_log(log: Seq<GEntry>, p: u64, t: int, tp: int) -> bool {
+    lead_witness(log, p, t) || persisted_witness(log, p, tp)
+}
+
+/// Growth keeps both witnesses where they were.
+pub broadcast proof fn lemma_persisted_ok_grow(l: Seq<GEntry>, l2: Seq<GEntry>, p: u64, t: int, tp: int)
+    requires persisted_ok_log(l, p, t, tp), log_grows(l, l2),
+    ensures #![trigger persisted_ok_log(l, p, t, tp), log_grows(l, l2)] persisted_ok_log(l2, p, t, tp),
+{
+    reveal(persisted_ok_log);
+    if lead_witness(l, p, t) {
+        reveal(lead_witness);
+        let b = choose|b: int| #![trigger l[b]] 0 <= b < l.len() && l[b] == GEntry::Close(ActionLabel::BecomeLeader)
+            && replay(l.take(b + 1)).current_term == t && p as int <= replay(l.take(b + 1)).log.len();
+        assert(l2.take(l.len() as int)[b] == l[b]);
+        assert(l2.take(b + 1) =~= l.take(b + 1)) by {
+            assert forall|k: int| 0 <= k < b + 1 implies #[trigger] l2.take(b + 1)[k] == l.take(b + 1)[k] by {
+                assert(l2.take(l.len() as int)[k] == l[k]);
+            }
+        }
+        assert(l2[b] == l[b]);
+    } else {
+        lemma_persisted_witness_grow(l, l2, p, tp);
+    }
+}
+
+/// A push keeps both witnesses.
+pub broadcast proof fn lemma_persisted_ok_push_auto(l: Seq<GEntry>, e: GEntry, p: u64, t: int, tp: int)
+    requires persisted_ok_log(l, p, t, tp),
+    ensures #[trigger] persisted_ok_log(l.push(e), p, t, tp),
+{
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
+    lemma_persisted_ok_grow(l, l.push(e), p, t, tp);
+}
+
+/// Rolling back a pushed opener keeps both witnesses (a `Close` and the marks sit before it).
+pub proof fn lemma_persisted_ok_drop_opener(l0: Seq<GEntry>, e: GEntry, p: u64, t: int, tp: int)
+    requires persisted_ok_log(l0.push(e), p, t, tp), e is Recv || e is Tick,
+    ensures persisted_ok_log(l0, p, t, tp),
+{
+    reveal(persisted_ok_log);
+    let l = l0.push(e);
+    if lead_witness(l, p, t) {
+        reveal(lead_witness);
+        let b = choose|b: int| #![trigger l[b]] 0 <= b < l.len() && l[b] == GEntry::Close(ActionLabel::BecomeLeader)
+            && replay(l.take(b + 1)).current_term == t && p as int <= replay(l.take(b + 1)).log.len();
+        assert(b < l0.len());
+        assert(l.take(b + 1) =~= l0.take(b + 1));
+        assert(l0[b] == l[b]);
+    } else {
+        reveal(persisted_witness);
+        let q = choose|q: int| #![trigger l[q]] covered(l, q) && 1 <= p && p as int <= cert_at(l, q).view.log.len()
+            && cert_at(l, q).view.log[p - 1].term == tp;
+        assert(q < l0.len());
+        let z = choose|z: int| q < z < l.len() && is_persisted_mark(#[trigger] l[z]) && mark_number(l[q]) <= mark_number(l[z]);
+        assert(z < l0.len());
+        assert(l0[z] == l[z] && l0[q] == l[q]);
+        assert(covered(l0, q));
+        assert(l.take(q) =~= l0.take(q));
+        assert(cert_at(l0, q) == cert_at(l, q));
+    }
+}
+
+/// Growth keeps a persisted witness.
+pub proof fn lemma_persisted_witness_grow(l: Seq<GEntry>, l2: Seq<GEntry>, p: u64, term: int)
+    requires persisted_witness(l, p, term), log_grows(l, l2),
+    ensures persisted_witness(l2, p, term),
+{
+    reveal(persisted_witness);
+    let q = choose|q: int| #![trigger l[q]] covered(l, q) && 1 <= p && p as int <= cert_at(l, q).view.log.len()
+        && cert_at(l, q).view.log[p - 1].term == term;
+    core::lemma_covered_grow::<RaftP>(l, l2, q);
+    assert(l2.take(l.len() as int)[q] == l[q]);
+    assert(l2.take(q) =~= l.take(q)) by {
+        assert forall|k: int| 0 <= k < q implies #[trigger] l2.take(q)[k] == l.take(q)[k] by {
+            assert(l2.take(l.len() as int)[k] == l[k]);
+        }
+    }
+    assert(l2[q] == l[q]);
+    assert(cert_at(l2, q) == cert_at(l, q));
+}
+
+/// The `BecomeLeader` close just pushed: the log there has at least `p` entries.
+pub proof fn lemma_lead_witness_close(l: Seq<GEntry>, p: u64, t: int)
+    requires
+        replay(l.push(GEntry::Close(ActionLabel::BecomeLeader))).current_term == t,
+        p as int <= replay(l.push(GEntry::Close(ActionLabel::BecomeLeader))).log.len(),
+    ensures lead_witness(l.push(GEntry::Close(ActionLabel::BecomeLeader)), p, t),
+{
+    reveal(lead_witness);
+    let l2 = l.push(GEntry::Close(ActionLabel::BecomeLeader));
+    let b = l.len() as int;
+    assert(l2.take(b + 1) =~= l2);
+    assert(l2[b] == GEntry::Close(ActionLabel::BecomeLeader));
+}
+
+/// The host reported persisted a Ready numbered at least `nr`, whose record ends at `(idx, term)`: its mark is now
+/// covered.
+pub proof fn lemma_persisted_witness_report(l: Seq<GEntry>, number: u64, nr: u64, idx: u64, term: u64)
+    requires record_marked(l, nr, idx, term), nr <= number,
+    ensures persisted_witness(l.push(persisted_mark_of(number)), idx, term as int),
+{
+    reveal(record_marked);
+    reveal(persisted_witness);
+    let l2 = l.push(persisted_mark_of(number));
+    let q = choose|q: int| #![trigger l[q]] 0 <= q < l.len() && is_ready_mark(l[q]) && mark_number(l[q]) == nr
+        && idx >= 1 && cert_at(l, q).view.log.len() == idx as int
+        && cert_at(l, q).view.log[idx - 1].term == term as int;
+    assert(l2[q] == l[q]);
+    assert(l2.take(q) =~= l.take(q));
+    assert(cert_at(l2, q) == cert_at(l, q));
+    let z = l.len() as int;
+    assert(is_persisted_mark(l2[z]) && mark_number(l2[z]) == number);
+    assert(q < z && mark_number(l2[q]) <= mark_number(l2[z]));
+    assert(covered(l2, q));
 }
 
 } // verus!
