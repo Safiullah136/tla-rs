@@ -193,11 +193,23 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
 
    Configuration changes stay trusted (`apply_conf_change_entry`, R1). Verified: Qdrant's 23 modules, 230 verified,
    0 errors, 0 trigger notes.
-2. *QD5c-2, the bridge to raft-rs.* The entries `apply_entries` reads are the node's committed entries, in log order:
+2. *QD5c-2, the bridge to raft-rs* (decided 2026-11-10: the premise route, first). On main, raft-rs's
+   `Ready::take_committed_entries` / `LightReady::take_committed_entries` carry no contract tying the entries to the
+   node's Raft log: the raft-rs port's apply-output IOMatch is open. The user chose to take the agreement as a premise
+   first. **R-Agree** (3a, with a gap row naming that open output contract): two peers' WALs hold the same entry at
+   every raft index both queued for application. It rests on raft-rs's state machine safety, which the raft-rs model
+   proves (`theorem_compose_safety`), and on Qdrant's `on_ready` order: a Ready's entries go to the WAL before its
+   committed entries are queued (`handle_committed_entries`). Closing the gap is a later option: an output contract
+   on the Ready's committed entries in the raft-rs port, composed through `theorem_compose_safety`.
+   Original plan for this step: The entries `apply_entries` reads are the node's committed entries, in log order:
    `on_ready` appends each Ready's entries to the WAL before it hands the committed ones over
    (`handle_committed_entries` sets the unapplied range from them). Stated as the raft-rs gate's host-contract rows,
    each checked against Qdrant's `on_ready` in a table; B45 and B30 are the rows it breaks.
-3. *QD5c-3, P3.* By raft-rs's state machine safety (`theorem_compose_safety`), two peers' committed logs agree on
+3. *QD5c-3, P3.* Work items (2026-11-10): local "function of its inputs" specifications for the trusted alias
+   computations (`aliases_of`, `plan_change_aliases`, the empty map `plan_delete_collection` builds), never
+   crate-wide (the QD5b gate failure); the next compared part as a function of the compared part, the context and the
+   operation (`hnext`), proved for each completed application of an operation in P3's scope (P1's seven, the local
+   ones); its run over `entry_ops`; the two-peer theorem from R-Agree and L5. Original plan: By raft-rs's state machine safety (`theorem_compose_safety`), two peers' committed logs agree on
    their common prefix. Two peers that applied the same committed prefix, from the same initial state, with the same
    context except `peer_id`, agree on the compared part (`hview`). This rests on the plans' determinism:
    - for the operations P1 covers, acceptance and the state-changing actions are functions of `hview` and the
