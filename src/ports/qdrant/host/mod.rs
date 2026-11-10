@@ -19,6 +19,7 @@ use crate::ports::qdrant::replay as rp;
 pub mod action_applier;
 pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
 pub mod entry_queue; // [QD5c] the range of committed entries still to apply
+pub mod events; // [QD5d] the node's event log, grouping (paper §4)
 pub mod p3; // [QD5c-3] P3 over a run of committed entries
 pub mod retry; // [QD5a-2] the retry, verified
 pub mod state_machine;
