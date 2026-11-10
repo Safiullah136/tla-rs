@@ -854,8 +854,16 @@ runs it (`audit_surface_check.sh`, the rolling job): a gap not listed in its `KN
 | TiKV, concurrent host | `CHost`: critical sections, not function boundaries | the atomic invariant (§9, §10) | — | `io_out` in the invariant | — |
 | Mako | 2 (`step`, `step_checked`) | `inv`, `ginv` | **not stated** at the step | per call (`sends_recorded`) | per call (`recvs_from_input`) |
 | openraft | 28 (17 `Engine` entry points, 11 carrier methods) | `inv`, or `inv_owed` after an append (its commit step is owed, O10-13) | `log_grows` (since O11-1: `gcert` grows, sends stay recorded) | `recorded` (the reply) | **stated on the append path only** (`recvs_of`) |
+| Qdrant | 2 (the host: `apply_entries`, `apply_normal_entry`) | `node_inv`, `events_inv`, each kept as an implication (`old(self).inv() ==> final(self).inv()`) | `is_prefix_of` inline (the history, the event log) | `reads` in `node_inv` (lifetime: the responses and the history agree segment by segment) | `entry_ops` (the loop: the history gains the queued entries' operations), `spec_entry_op` (one entry) |
 
 Mako is a crate of its own and is not in the crate's VIR; its row is read by hand from `core/src/event.rs`.
+
+**Qdrant's implication form (2026-11-10).** Qdrant's steps keep the invariant as an implication instead of requiring
+it, so that they are total: a step called outside the invariant claims nothing and still returns. The checker reads
+this form for the case (`inv_form='implication'`): a step is a `&mut self` entry point with a clause
+`old(self).inv() ... ==> final(self).inv()`, read from the source, and the invariant counts only when the clause
+restates the same one. The step contract follows by the same induction over the calls: from a state where the
+invariant holds, every step leaves it holding. Both steps carry all four columns, with no gap.
 
 **Two forms of IOMatch, both sound.** A lifetime record kept in the invariant (raft-rs, Timely's `logs`, TiKV's
 `io_out`) states the paper's `IOMatch(io, H)` directly. A per-call clause (smoltcp, Mako, Kademlia's `poll_k3`)

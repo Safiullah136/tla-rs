@@ -17,7 +17,9 @@ Usage (from the repository root):
   python3 scripts/locality/step_contracts.py funcs.json --check    # exit 1 on a gap not listed in KNOWN_GAPS
 A row's columns are the names found (or `-`). The per-case vocabulary is the table STEPS below: `inv` is a regex on
 the invariant's full path (its own type's, so that another type's `wf` in a premise does not count); a step is a
-`&mut self` method whose premise names it.
+`&mut self` method whose premise names it. A case whose contracts keep the invariant as an implication (Qdrant:
+`old(self).node_inv() ==> final(self).node_inv()`, so that the step is total) sets `inv_form='implication'`: there
+a step is a `&mut self` entry point with such a clause, and the `inv` column lists the invariants it restates so.
 """
 import json
 import os
@@ -48,6 +50,12 @@ STEPS = {
                                ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
                                 'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
                      crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows'], send=['recorded'], recv=['recvs_of']),
+    # the host's apply loop and one committed entry (qdrant/host.md §3, §4): the history's invariant (StateMatch,
+    # LogRefines, IOMatch) and the event log's, each kept as an implication; the responses out (`reads`, in
+    # `node_inv`), the committed entries in (`entry_ops`, `spec_entry_op`)
+    'qdrant': dict(entries=[('lib::ports::qdrant::host::entry', 'src/ports/qdrant/host/entry.rs', [])],
+                   inv=r'host::impl&%\d+::(node_inv|events_inv)$', inv_form='implication', growth=['is_prefix_of'],
+                   send=['reads'], recv=['entry_ops', 'spec_entry_op']),
 }
 
 # Gaps a reviewer has read (2026-11-06, `theory/contract-framework.md` §8.2), each with its reason. `accepted`: the
@@ -137,6 +145,46 @@ def mut_self(f, name, files):
     return bool(sig) and '&mut self' in sig
 
 
+def contract_clauses(f, name):
+    """The clauses of the function's contract, read from the source (split at top-level commas), or [] when the
+    source is not found."""
+    try:
+        lines = open(f['file']).read().split('\n')
+    except OSError:
+        return []
+    lo = max(0, f.get('line_lo', 1) - 1)
+    start = next((i for i in range(lo, min(len(lines), lo + 60)) if re.search(r'\bfn ' + re.escape(name) + r'\b', lines[i])), None)
+    if start is None:
+        return []
+    text = []
+    for i in range(start, len(lines)):
+        if re.match(r'^\s*\{\s*$', lines[i]):
+            break
+        text.append(re.sub(r'//.*', '', lines[i]))
+    m = re.search(r'\b(requires|ensures)\b', '\n'.join(text))
+    body = '\n'.join(text)[m.start():] if m else ''
+    out, cur, d = [], '', 0
+    for ch in body:
+        if ch in '([{': d += 1
+        elif ch in ')]}': d -= 1
+        if ch == ',' and d == 0:
+            out.append(cur); cur = ''
+        else:
+            cur += ch
+    return out + [cur]
+
+
+def kept_as_implication(clauses, inv):
+    """Whether a clause reads `old(self).inv() ... ==> final(self).inv()`."""
+    for c in clauses:
+        if '==>' not in c:
+            continue
+        lhs, rhs = c.split('==>', 1)
+        if re.search(r'old\(self\)\.' + inv + r'\(\)', lhs) and re.search(r'final\(self\)\.' + inv + r'\(\)', rhs):
+            return True
+    return False
+
+
 def refs(f, sec):
     return [q for q in f['sections'].get(sec, []) if not q.startswith(LIB_PREFIXES)]
 
@@ -162,9 +210,15 @@ def audit(name, by):
     for p in entries(case, step, by):
         f = by[p]
         pre, post = refs(f, 'require'), refs(f, 'ensure')
-        if not any(re.search(step['inv'], q) for q in pre) or not mut_self(f, last(p), files):
-            continue                                          # not a step: an accessor, a constructor, a check
-        inv = sorted({last(q) for q in post if re.search(step['inv'], q)})
+        if step.get('inv_form') == 'implication':
+            cl = contract_clauses(f, last(p))
+            inv = sorted({last(q) for q in post if re.search(step['inv'], q) and kept_as_implication(cl, last(q))})
+            if not inv or not mut_self(f, last(p), files):
+                continue                                      # not a step
+        else:
+            if not any(re.search(step['inv'], q) for q in pre) or not mut_self(f, last(p), files):
+                continue                                      # not a step: an accessor, a constructor, a check
+            inv = sorted({last(q) for q in post if re.search(step['inv'], q)})
         growth = sorted({last(q) for q in post if last(q) in step['growth']})
         reach = {last(q) for q in closure(by, post)}
         send = sorted(set(step['send']) & reach)
