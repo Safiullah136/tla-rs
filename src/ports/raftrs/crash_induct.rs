@@ -103,14 +103,14 @@ pub open spec fn pbeh(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, k:
 // The premises
 // ---------------------------------------------------------------
 
-/// Every node's history is valid, and a crashed incarnation's persisted certificate has loaded a configuration
-/// (raft-rs loads it at construction, before any Ready: the bridge's).
+/// Every node's history is valid, and a crashed incarnation's persisted certificate is not at its log's start (a node
+/// builds its log at construction before any Ready: the certificate's view has loaded a configuration).
 pub open spec fn hists_ok(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>) -> bool {
     &&& 0 < n <= u64::MAX as int
     &&& rc::cfg0_ok(n, cfg0)
     &&& hs.len() == n
     &&& forall|i: int| 0 <= i < n ==> hist_ok(#[trigger] hs[i], rc::cluster_c(n, cfg0, i), u)
-    &&& forall|i: int, j: int| 0 <= i < n && 0 <= j < hs[i].cuts.len() ==> loaded_rs(#[trigger] p_view(hs[i], j))
+    &&& forall|i: int, j: int| 0 <= i < n && 0 <= j < hs[i].cuts.len() ==> #[trigger] p_of(hs[i], j) > 0
 }
 
 /// Every step names a node with an event left.
@@ -555,6 +555,22 @@ proof fn lemma_p_facts(h: Hist, c: LConstants, u: Set<u64>, j: int)
     lemma_kpos_mono(l, pp, h.cuts[j]);
 }
 
+/// A crashed incarnation's persisted certificate past its log's start has loaded a configuration (the Raft
+/// certificate's local conditions).
+proof fn lemma_p_loaded(h: Hist, c: LConstants, u: Set<u64>, j: int)
+    requires hist_ok(h, c, u), 0 <= j < h.cuts.len(), p_of(h, j) > 0,
+    ensures loaded_rs(p_view(h, j)),
+{
+    let l = h.incs[j];
+    let pp = p_of(h, j);
+    assert(inc_ok(l, c, u));
+    assert(crash_ok(h, j));
+    crate::ports::raftrs::certs::lemma_durable_pos_bounds(l, l.len() as int);
+    assert(covered(l, pp));
+    crate::ports::raftrs_crash_run::lemma_cert_at_ok(c, u, l, pp);
+    assert(cert_at(l, pp).log.len() > 0);
+}
+
 /// The next incarnation's restart prefix: `P`'s segments, the same states, then the step-aside; and if it crashes,
 /// its persisted certificate is no earlier than its own part, so a stretch starting there starts at the restarted
 /// state.
@@ -624,7 +640,8 @@ proof fn lemma_step_restart(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, 
     assert(stretch_ok(h, e, p.durable[i]));
     assert(passed_ok(h, c, e));
     assert(node_ok(pre_at(l, kp_of(h, j)), c));
-    assert(loaded_rs(p_view(hs[i], j)));
+    assert(p_of(hs[i], j) > 0);
+    lemma_p_loaded(h, c, u, j);
     lemma_restart(p, n, cfg0, u, i, h, j);
     assert(p_ == restart_next(p, h, i, j));
     lemma_next_prefix(h, c, u, j);

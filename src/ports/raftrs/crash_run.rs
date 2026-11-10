@@ -432,6 +432,7 @@ pub proof fn lemma_flush_covered(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: 
 
 /// [M5-3] Between the persisted certificate `P` and an early cut `x`, a commit's witnessed count `d` lies within
 /// `P`'s log (given the term bound at the covered marks' states: RaftOR's invariant there, M5-4).
+#[verifier::spinoff_prover]
 pub proof fn lemma_flush_bound(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: int, lo: int, cc: int, d: u64)
     requires
         gc::node_cert_from::<RaftP>(init_state(), l, c),

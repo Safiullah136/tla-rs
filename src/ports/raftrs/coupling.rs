@@ -2058,6 +2058,13 @@ impl<T: Storage> Raft<T> {
         requires self.inv(),
         ensures self.cert_ok(self.cert_now(n)),
     {
+        // [B45, M5] the configuration is loaded: the voters are never empty (`voters-nonempty`)
+        assert(self.voters().len() > 0);
+        assert(self.voters() != Set::<u64>::empty());
+        let x = self.voters().choose();
+        assert(self.voters().contains(x));
+        lemma_idx_view_contains(self.universe(), self.voters(), x);
+        assert(self.state_view().config.contains(rank(self.universe(), x)));
     }
 
     /// [A14 H2] Records a `Ready` handed to the host: a mark carrying the Ready's

@@ -57,6 +57,9 @@ impl core::CertProtocol for RaftP {
         &&& view.commit_index == hs.commit as int
         &&& view.has_voted == (hs.vote != 0)
         &&& view.voted_for == (if hs.vote == 0 { 0int } else { rank(u, hs.vote) })
+        // [B45, M5] a node hands out a certificate only once it has loaded a configuration (the gate's
+        // `voters-nonempty`; a restart's stored ConfState): what the crash composition's restart reads
+        &&& (log.len() > 0 ==> (view.conf_index > 0 || view.config != Set::<int>::empty()))
     }
     proof fn lemma_cert_local_empty(c: LConstants, u: Set<u64>) {
         lemma_routed_empty();

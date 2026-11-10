@@ -880,6 +880,18 @@ impl<T: Storage> RawNode<T> {
         &&& (v.conf_index == 0 ==> cs.voters@.to_set() == u && cs.voters_outgoing@.to_set() == Set::<u64>::empty())
     }
 
+    /// [B45, M5] The certificate a restart resumes from has loaded a configuration: the stored ConfState, the whole
+    /// universe when no change was applied.
+    pub proof fn lemma_restart_loaded(c: Config, store: T, u: Set<u64>, prev: Seq<GhostEntry>)
+        requires Self::restart_cert_ok(c, store, u, prev),
+        ensures replay(prev).conf_index > 0 || replay(prev).config != Set::<int>::empty(),
+    {
+        let v = replay(prev);
+        if v.conf_index == 0 {
+            crate::ports::raftrs::coupling::lemma_idx_view_contains(u, store.spec_conf_state().voters@.to_set(), c.id);
+        }
+    }
+
     /// [A13 F3] The bridge from the host's store to `restart_cert_ok`: a certificate this
     /// node handed out (`cert_ok_of`, for the cluster `u` and this id) plus what the host
     /// must have stored and done, stated in storage terms, give the restart constructor's
@@ -1042,6 +1054,7 @@ impl<T: Storage> RawNode<T> {
             crate::protocol::Raft::ghost_log::lemma_push_mark(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0)->Mark_0, r.c@);
             lemma_routed_push_non_close(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0));
             assert(r.wire_ok());
+            Self::lemma_restart_loaded(*config, store, u, prev); // [B45, M5] the restored configuration is loaded
             assert(crate::ports::raftrs::certs::cert_ok_of(Cert { log: lp, view: replay(lp), durable: hs, number: 0 }, r.c@, u));
             crate::ports::raftrs::certs::lemma_certs_push_ready(r.c@, u, lp, hs, 0);
         }
@@ -1475,6 +1488,10 @@ impl<T: Storage> RawNode<T> {
             // [fix F10] (B45) messages that may leave before this Ready is persisted: every Ready from the durable
             // one on, the durable certificate included, carries this Ready's term and vote
             rd.spec_messages().len() > 0 ==> crate::ports::raftrs::certs::tv_early_ok(self.raft.log@),
+            // [B45, M5] and the node is a leader at the Ready's mark (the last entry): a cut for the crash composition
+            rd.spec_messages().len() > 0 ==> self.raft.log@.len() > 0
+                && crate::ports::raftrs::certs::is_ready_mark(self.raft.log@.last())
+                && replay(self.raft.log@.drop_last()).role is Leader,
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -1604,6 +1621,10 @@ impl<T: Storage> RawNode<T> {
         proof {
             if !rd.is_persisted_msg {
                 crate::ports::raftrs::certs::lemma_b45_early(self.raft.log@, self.raft.c@.my_id, self.raft.tv.term, self.raft.tv.vote);
+                // [B45, M5] the mark just pushed, on the leader's state
+                assert(self.raft.log@.drop_last() =~= pre_cert.log@);
+                assert(replay(pre_cert.log@) == pre_cert.state_view());
+                assert(pre_cert.r.state == StateRole::Leader);
             }
         }
         proof {

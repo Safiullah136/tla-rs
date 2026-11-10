@@ -766,4 +766,24 @@ pub proof fn lemma_plus_init_ok(n: int, cfg0: Set<int>)
     }
 }
 
+// ---------------------------------------------------------------
+// [M5-6] The bridge: the port's logs are incarnations
+// ---------------------------------------------------------------
+
+impl<T: crate::ports::raftrs::storage::Storage> crate::ports::raftrs::Raft<T> {
+    /// At any handler boundary the node's ghost log is an incarnation the crash composition accepts, for the
+    /// cluster of its universe (the constants `theorem_compose` uses: `lemma_node_cert`).
+    pub proof fn lemma_inc_ok(&self)
+        requires self.inv(),
+        ensures
+            inc_ok(self.log@, self.c@, self.universe()),
+            self.c@ == rc::cluster_c(self.universe().len() as int,
+                crate::ports::raftrs::coupling::idx_view(self.universe(), self.universe()),
+                crate::ports::raftrs::coupling::rank(self.universe(), self.r.id)),
+    {
+        self.lemma_node_cert();
+        crate::ports::raftrs::certs::lemma_b45_parts(self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending);
+    }
+}
+
 } // verus!
