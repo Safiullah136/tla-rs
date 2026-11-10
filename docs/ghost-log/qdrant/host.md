@@ -244,3 +244,30 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
    - local operations leave the view unchanged. Their alias and metadata updates are functions of `hview` and the
      operation (`plan_change_aliases` would carry this as a QT19 clause);
    - `peer_id` selects only actions outside the view (L5's lemma).
+
+## 4. QD5d: the partial snapshot recovery, with grouping (2026-11-10, the user)
+
+**Why there is interleaving.** A committed operation is one spec action. The driver executes its plan as several
+storage writes, one `apply_action` per action, each a short critical section (`consensus_state_machine/mod.rs`:
+"Applying the first N actions reproduces state left by a crash after N writes"). A partial snapshot recovery (B) runs
+on an API thread, outside consensus, in a critical section of its own. It can land between two of A's writes, both
+on the steady path (`finish_state_machine`'s comment: "Partial snapshot recovery may have changed collection state
+during execution") and while consensus is stopped after a failed write. So A's segment is open across B's.
+
+**What B writes** (read 2026-11-10, distributed mode): the shard's data, the collection's `payload_index_schema`, the
+partial-snapshot metadata, and, on a failed restore, the local "locally disabled" mark. None of these is in the
+model, so B is a stutter there; the collection is marked dirty. Its follow-up, `activate_shard`, is a consensus
+proposal: a separate committed operation.
+
+**Plan** (S4: ghost log, grouping, three obligations).
+1. `host/events.rs`. Events: `Act(action)` (a storage write of the consensus thread), `Env(PartialRecovery(c))`
+   (B, a one-event closed segment), and `Close(seg)` (an operation completed). `group` moves the `Env` events ahead of
+   the open consensus segment. Lemmas: grouping only reorders (multiset equality), GroupValid (replay unchanged),
+   and LogLegal on the grouped log (each closed segment, from the state the preceding segments leave, satisfies its
+   action).
+2. The driver. The executor's contract gains the environment: B may have run at each lock boundary (C4, the
+   environment's writes, recorded at the boundary where the consensus thread observes them). The driver records `Env`
+   and `Act` events, and `apply_normal_entry` records `Close`. StateMatch holds after every write (open segments
+   included). LogLegal is proved at each `Close`.
+3. D1 lifted. The dirty set may be non-empty; `collection_state` and `resync_collections` get contracts, and the
+   cache stays coupled.
