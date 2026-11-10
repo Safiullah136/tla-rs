@@ -89,4 +89,33 @@ pub proof fn lemma_plus_restart_global(p: PlusState, DS: OS::RaftDistributedStat
     lemma_prefix_config_lift(c, s.log.take(ci));
 }
 
+/// A node's configuration halves are finite (RaftOR's `ConfigsInUniverse`: within the servers).
+pub proof fn lemma_plus_configs_finite(p: PlusState, DS: OS::RaftDistributedState, i: int)
+    requires sim_plus(p, DS), OI::RaftSafetyInvariant(DS), 0 <= i < p.ds.num_servers,
+    ensures p.ds.server_states[i].config.finite(), p.ds.server_states[i].outgoing.finite(),
+{
+    hide(OI::RaftSafetyInvariant);
+    let s = p.ds.server_states[i];
+    let S = DS.server_states[i];
+    assert(lifted(S, s));
+    lemma_or_configs(DS, i);
+    let r = Set::<int>::range(0, DS.num_servers);
+    vstd::set_lib::lemma_int_range(0, DS.num_servers);
+    assert(S.config =~= r.intersect(S.config));
+    assert(S.outgoing =~= r.intersect(S.outgoing));
+    assert(r.intersect(S.config).finite());
+    assert(r.intersect(S.outgoing).finite());
+}
+
+proof fn lemma_or_configs(DS: OS::RaftDistributedState, i: int)
+    requires OI::RaftSafetyInvariant(DS), 0 <= i < DS.num_servers,
+    ensures
+        DS.server_states[i].config.subset_of(Set::<int>::range(0, DS.num_servers)),
+        DS.server_states[i].outgoing.subset_of(Set::<int>::range(0, DS.num_servers)),
+{
+    assert(OLI::LogInvariants(DS));
+    assert(OMB::MembershipInvariants(DS));
+    assert(OMB::ConfigsInUniverse(DS));
+}
+
 } // verus!

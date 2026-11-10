@@ -24,7 +24,7 @@ use crate::protocol::ghost_log_core as core;
 use crate::protocol::ghost_log_core::{Entry, LogProtocol};
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::Raft::types::*;
-use crate::protocol::Raft::raft::{prefix_config, last_conf_index, voters_of, quorum_ok};
+use crate::protocol::Raft::raft::{prefix_config, last_conf_index, voters_of, quorum_ok, majority_of, majority, stable};
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::ghost_log::{RaftP, ActionLabel, LogField, LogValue, LMark, init_state, apply_set, action_holds,
     label_compatible, dst_ok};
@@ -95,6 +95,22 @@ pub open spec fn commit_quorum_plus(s: LState, c: LConstants, idx: int, d: int) 
 // ---------------------------------------------------------------
 // [B45, M4] What a candidate or a leader of one term does to its log (the restart cut)
 // ---------------------------------------------------------------
+
+/// [B45, M5] Counting the node up to more (or, when it was not counted, up to anything) keeps the commit quorum.
+pub proof fn lemma_quorum_plus_mono(s: LState, c: LConstants, idx: int, d: int, d2: int)
+    requires
+        commit_quorum_plus(s, c, idx, d), d <= d2 || d < idx,
+        s.config.finite(), s.outgoing.finite(),
+    ensures commit_quorum_plus(s, c, idx, d2),
+{
+    let q1 = replicator_set_plus(s, c, idx, d);
+    let q2 = replicator_set_plus(s, c, idx, d2);
+    assert(q1.subset_of(q2));
+    assert(q1.intersect(s.config).subset_of(q2.intersect(s.config)));
+    vstd::set_lib::lemma_len_subset(q1.intersect(s.config), q2.intersect(s.config));
+    assert(q1.intersect(s.outgoing).subset_of(q2.intersect(s.outgoing)));
+    vstd::set_lib::lemma_len_subset(q1.intersect(s.outgoing), q2.intersect(s.outgoing));
+}
 
 /// `a` is a prefix of `b`.
 pub open spec fn log_prefix(a: Seq<LLogEntry>, b: Seq<LLogEntry>) -> bool {
@@ -223,6 +239,16 @@ pub open spec fn restart_global_ok(v: LState, c: LConstants) -> bool {
     &&& last_conf_index(v.log.take(v.conf_index)) == v.conf_index
     &&& v.config == prefix_config(c, v.log.take(v.conf_index)).0
     &&& v.outgoing == prefix_config(c, v.log.take(v.conf_index)).1
+}
+
+/// [B45, M5] A leader's commit index rises only by an `AdvanceCommitIndex` segment (whose witnessed count the port
+/// records, `certs::commits_ok`).
+pub proof fn lemma_leader_commit_label(label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>)
+    requires
+        action_holds(label, s, s_, c, sent), s.role is Leader, s_.role is Leader, s_.current_term == s.current_term,
+        s_.commit_index > s.commit_index,
+    ensures label == (ActionLabel::AdvanceCommitIndex { new_commit_index: s_.commit_index }),
+{
 }
 
 /// A step never lowers the commit index (every update is a maximum or a raise).
