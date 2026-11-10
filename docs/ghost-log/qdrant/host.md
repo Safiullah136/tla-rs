@@ -156,7 +156,7 @@ B45 and B30 are host-contract rows of the raft-rs gate (`raftrs/coupling.md` §5
 for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5a and QD5b do not depend on them.
 
 **Scope** (each a row of the case's gate table):
-- B45 and B30, as above (3a);
+- B45 and B30, as above (3b since 2026-11-10: they mask raft-rs's findings, counted in raft-rs's row; 3a before);
 - a fixed peer set: R1 is not lifted. Main's raft-rs takes the initial configuration to be the universe, while
   Qdrant starts from one peer and adds the others by configuration changes (3a);
 - no restart: main's raft-rs does not model one (its gated constructor checks a zero hard state). A service error
@@ -196,7 +196,7 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
 2. *QD5c-2, the bridge to raft-rs* (decided 2026-11-10: the premise route, first). On main, raft-rs's
    `Ready::take_committed_entries` / `LightReady::take_committed_entries` carry no contract tying the entries to the
    node's Raft log: the raft-rs port's apply-output IOMatch is open. The user chose to take the agreement as a premise
-   first. **R-Agree** (3a, with a gap row naming that open output contract): two peers' WALs hold the same entry at
+   first. **R-Agree** (category 2 since 2026-11-10, 3a before: a correct Raft and Ready loop meet it; the open output contract would discharge it): two peers' WALs hold the same entry at
    every raft index both queued for application. It rests on raft-rs's state machine safety, which the raft-rs model
    proves (`theorem_compose_safety`), and on Qdrant's `on_ready` order: a Ready's entries go to the WAL before its
    committed entries are queued (`handle_committed_entries`). Closing the gap is a later option: an output contract
