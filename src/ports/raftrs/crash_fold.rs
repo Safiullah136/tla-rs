@@ -14,14 +14,16 @@ use crate::protocol::Raft::ghost_log_compose as rc;
 use crate::protocol::Raft::raft as RA;
 use crate::protocol::Raft::refinement_proof::state_machine as RS;
 use crate::protocol::Raft::refinement_proof::step_kinds as SK;
-use crate::protocol::RaftOR::subsumption::plus::{PlusState, PlusStep, plus_step_ok, act_ok, durable_after, durable_inv, plus_guard};
+use crate::protocol::RaftOR::subsumption::plus::{PlusState, PlusStep, plus_step_ok, act_ok, durable_after, durable_inv, plus_guard,
+    restart_ok};
 use crate::protocol::RaftOR::subsumption::plus_embed::lemma_kind_log_kept;
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_core as core;
 use crate::ports::raftrs::certs::{durable_pos, mark_hs, restart_log, cert_at, certs_ok_of, commits_ok, no_self_sends,
     self_send, is_commit_close, commit_close_index, commit_witnessed, persisted_ok_log};
 use crate::ports::raftrs_crash_run::{cut_ok, restarted, lemma_closed_pos, lemma_kpos_mono, lemma_cert_at_closed,
-    lemma_restart_log_replay};
+    lemma_restart_log_replay, lemma_restart_step};
+use crate::protocol::Raft::crash::{LRestartRS, restart_global_ok};
 
 verus! {
 
@@ -459,6 +461,7 @@ pub open spec fn act_next(p: PlusState, n: int, cfg0: Set<int>, i: int, l: Seq<G
 }
 
 /// [M5-4] Segment `k` of an incarnation is one clean `Act` step of Raft⁺.
+#[verifier::spinoff_prover]
 pub proof fn lemma_act(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i: int, l: Seq<GEntry>, k: int)
     requires
         0 < n <= u64::MAX as int, rc::cfg0_ok(n, cfg0), rc::ds_inv(n, cfg0, p.ds), durable_inv(p),
@@ -538,6 +541,77 @@ pub proof fn lemma_act(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i: int
             assert(p_.durable[j] == p.durable[j]);
             assert(p_.ds.server_states[j] == ds.server_states[j]);
         }
+    }
+}
+
+// ---------------------------------------------------------------
+// [M5-4] A crash and a restart as a Raft⁺ step
+// ---------------------------------------------------------------
+
+/// Incarnation `j`'s persisted certificate's state.
+pub open spec fn p_view(h: Hist, j: int) -> LState { cert_at(h.incs[j], p_of(h, j)).view }
+
+pub open spec fn restart_plus_step(h: Hist, i: int, j: int) -> PlusStep {
+    let v = p_view(h, j);
+    PlusStep::Restart { i, pre: v.log.len() as int, new_commit: v.commit_index, new_applied: v.conf_index }
+}
+
+pub open spec fn restart_next(p: PlusState, h: Hist, i: int, j: int) -> PlusState {
+    let v = p_view(h, j);
+    PlusState {
+        ds: RS::RaftDistributedState { server_states: p.ds.server_states.update(i, restarted(v)), ..p.ds },
+        durable: p.durable.update(i, v.log.len() as int),
+    }
+}
+
+/// [M5-4] Incarnation `j`'s crash at its cut and the restart from its persisted certificate are one `Restart` step
+/// of Raft⁺, given its durable length within the certificate's log (the fold's invariant) and the certificate's
+/// global facts (RaftOR's invariant where the node was at it).
+#[verifier::spinoff_prover]
+pub proof fn lemma_restart(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i: int, h: Hist, j: int)
+    requires
+        0 < n <= u64::MAX as int, rc::cfg0_ok(n, cfg0), rc::ds_inv(n, cfg0, p.ds), durable_inv(p),
+        0 <= i < n, hist_ok(h, rc::cluster_c(n, cfg0, i), u), 0 <= j < h.cuts.len(),
+        p.ds.server_states[i] == replay(h.incs[j].take(h.cuts[j])),
+        p.durable[i] <= p_view(h, j).log.len(),
+        restart_global_ok(p_view(h, j), rc::cluster_c(n, cfg0, i)),
+    ensures
+        plus_step_ok(p, restart_next(p, h, i, j), restart_plus_step(h, i, j)),
+        durable_inv(restart_next(p, h, i, j)),
+        rc::ds_inv(n, cfg0, restart_next(p, h, i, j).ds),
+        restart_next(p, h, i, j).ds.server_states[i] == restarted(p_view(h, j)),
+        forall|jj: int| 0 <= jj < n && jj != i ==> #[trigger] restart_next(p, h, i, j).ds.server_states[jj] == p.ds.server_states[jj]
+            && restart_next(p, h, i, j).durable[jj] == p.durable[jj],
+{
+    let c = rc::cluster_c(n, cfg0, i);
+    let l = h.incs[j];
+    let x = h.cuts[j];
+    let v = p_view(h, j);
+    let s = p.ds.server_states[i];
+    assert(inc_ok(l, c, u));
+    assert(crash_ok(h, j));
+    lemma_restart_step(l, c, u, x);
+    lemma_restart_log_replay(l.take(p_of(h, j)), mark_hs(l[p_of(h, j)]));
+    assert(replay(restart_log(l.take(p_of(h, j)), mark_hs(l[p_of(h, j)]))) == restarted(v));
+    assert(LRestartRS(s, restarted(v), c, v.log.len() as int, v.commit_index, v.conf_index, Seq::<LRaftMessage>::empty()));
+    rc::lemma_inv_wf(n, cfg0, p.ds);
+    assert(p.ds.server_constants[i] == c);
+    let p_ = restart_next(p, h, i, j);
+    assert(p_.ds.server_states[i] == restarted(v));
+    if s.role is Follower {
+        // a non-leader's cut is its persisted certificate
+        assert(x == p_of(h, j));
+        assert(s == v);
+    }
+    assert(restart_ok(p, p_, i, v.log.len() as int, v.commit_index, v.conf_index));
+    assert forall|jj: int| #![trigger p_.durable[jj]] 0 <= jj < p_.ds.num_servers implies
+        0 <= p_.durable[jj] <= p_.ds.server_states[jj].log.len() by {
+        if jj != i {
+            assert(p_.durable[jj] == p.durable[jj]);
+        }
+    }
+    assert forall|pkt: LRaftPacket| #[trigger] p_.ds.network.contains(pkt) implies 0 <= pkt.src < n && 0 <= pkt.dst < n by {
+        assert(p.ds.network.contains(pkt));
     }
 }
 
