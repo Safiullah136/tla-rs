@@ -375,3 +375,24 @@ non-blank lines are kept verbatim (70.1%). `host/entry_queue.rs` ports `EntryApp
 
 `make_portcheck.sh` now leaves the whole host out (it names the raft-rs port's `Entry`, `EntryType`, `RawNode` and
 `Storage`); the host is not mounted in the fork, and Verus's run type-checks it.
+
+**QD5c-3 (2026-11-10): P3's determinism.** No ported line changed except the derive below. New port-owned files:
+`agree.rs`, `host/p3.rs`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT2 (more) | `PeerMetadata` derives `Structural` | `deps.rs` | the metadata plan's `==` must mean equality |
+| QT8 (more) | `aliases_of` (trusted) states its result: the aliases naming the collection | `support_specs.rs` | a deletion's alias effect |
+| QT19 (more) | `plan_change_aliases` (trusted) returns `spec_plan_change_aliases(aliases, collection names, op)`, an uninterpreted function, and only `UpdateAliases` actions | `plan.rs`, `couple.rs` | P3: two peers compute the same alias change |
+| QS6 (revised) | `NodeContext::collection_config` (trusted) returns `spec_collection_config(ctx_shared(context), op, shards)`: not a function of `peer_id` | `csm/mod.rs` | L5: it reads the defaults, the WAL, optimizer, HNSW and payload settings |
+| QS7 (revised) | `update_aliases` (trusted) is stated: the aliases in `remove` removed, then those in `set` set (`spec_update_aliases`, now open) | `support_specs.rs` | a deletion's alias effect |
+
+Contracts P3 adds (gate-condition taxonomy):
+
+| Contract | Category | Where |
+|---|---|---|
+| R-Agree: two peers' WALs hold the same entry at every index both queued for application (raft-rs's state machine safety, through Qdrant's `on_ready` order) | 3a: the raft-rs port's output contract on a Ready's committed entries is open | `host/p3.rs`, `theorem_p3` |
+| L5: every peer has the same `NodeContext` except `peer_id` | 2 (the operator's configuration) | `theorem_p3` |
+| B45, B30: the host persists before it sends, batching off | 3a (D2) | host.md §3 |
+| a fixed peer set, no configuration change in range (R1) | 3a | `no_conf_changes` |
+| no restart, no snapshot install | 3a | host.md §3 |

@@ -209,7 +209,34 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
    computations (`aliases_of`, `plan_change_aliases`, the empty map `plan_delete_collection` builds), never
    crate-wide (the QD5b gate failure); the next compared part as a function of the compared part, the context and the
    operation (`hnext`), proved for each completed application of an operation in P3's scope (P1's seven, the local
-   ones); its run over `entry_ops`; the two-peer theorem from R-Agree and L5. Original plan: By raft-rs's state machine safety (`theorem_compose_safety`), two peers' committed logs agree on
+   ones); its run over `entry_ops`; the two-peer theorem from R-Agree and L5.
+
+   **QD5c-3 (2026-11-10): done.** `agree.rs`, `host/p3.rs`.
+   - *Determinism of a plan.* `p3_next(s, ctx, o)` is the compared part after a completed application of an
+     operation in P3's scope (`p3_scope`: P1's seven in P1's scope, and the local operations). For P1's operations it
+     comes from P1's contract, plus a deletion's alias effect. For the local ones it is metadata set, aliases changed
+     by `plan_change_aliases`'s result, or nothing. `ConsensusStateMachine::plan` states that a completed plan has
+     this effect (`hsteps`). `lemma_p3_same_hview` shows that `p3_next` depends on the compared part only.
+     `lemma_p3_ctx` shows that it does not depend on `peer_id` (L5; `NodeContext::collection_config` reads the
+     defaults, WAL, optimizer, HNSW and payload settings, not `peer_id`, now stated through `ctx_shared`).
+   - *The alias computations* got local specifications, none crate-wide:
+     - `update_aliases` is stated (remove, then set);
+     - `aliases_of` is stated (the aliases that name the collection);
+     - `plan_change_aliases` is a function of the aliases, the collections' names and the operation (QT19);
+     - the deletion's empty map uses vstd's `BTreeMap::default`;
+     - `PeerMetadata` is `Structural`, so the metadata plan's comparison means equality.
+   - *The driver and the loop.* `p3_one` is a fourth postcondition of `apply_with_state_machine`, carried by
+     `apply_normal_entry`. `apply_entries` gains a clause: with no configuration change in range, every queued entry
+     applied (`Ok(false)`), and every operation in scope where it is applied (`p3_scoped`), the node's storage ends at
+     `p3_run` of the queued entries' operations from where it started.
+   - *The theorem.* `theorem_p3` covers two peers that applied the same queued range from the same compared part,
+     with contexts that differ in `peer_id` only (L5), and whose WALs agree on the range (R-Agree). Their runs are the
+     same run: the same operations, the same scope, and the same compared part after them. With `apply_entries`'s
+     clause, the two peers' storage agrees on the model's view, the aliases, and the peers with their metadata.
+   - A negative control: `assert(false)` at the end of a scoped full pass, and after a scoped step, both fail.
+   - Verified: Qdrant's 25 modules, 247 verified, 0 errors, 0 trigger notes.
+
+   Original plan: By raft-rs's state machine safety (`theorem_compose_safety`), two peers' committed logs agree on
    their common prefix. Two peers that applied the same committed prefix, from the same initial state, with the same
    context except `peer_id`, agree on the compared part (`hview`). This rests on the plans' determinism:
    - for the operations P1 covers, acceptance and the state-changing actions are functions of `hview` and the

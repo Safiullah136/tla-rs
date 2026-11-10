@@ -370,7 +370,7 @@ impl NodeContext {
         op: &CreateCollection,
         shards: usize,
     ) -> (r: Result<CollectionConfigInternal, StorageError>)
-        ensures r == spec_collection_config(*self, *op, shards), // [QD4-2] a function of its inputs
+        ensures r == spec_collection_config(ctx_shared(*self), *op, shards), // [QD4-2] a function of its inputs; [QD5c-3] not of `peer_id`
     {
         node_collection_config(self, op, shards)
     }
@@ -378,6 +378,11 @@ impl NodeContext {
 
 /// [QD4-2] What `NodeContext::collection_config` returns: a function of the node's context, the operation and the
 /// shard count (the configuration merging stays opaque).
+/// [QD5c-3] A node's context without its `peer_id`: what L5's premise says every peer shares.
+pub open spec fn ctx_shared(context: NodeContext) -> NodeContext {
+    NodeContext { peer_id: 0, ..context }
+}
+
 pub uninterp spec fn spec_collection_config(context: NodeContext, op: CreateCollection, shards: usize)
     -> Result<CollectionConfigInternal, StorageError>;
 

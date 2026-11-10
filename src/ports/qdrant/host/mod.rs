@@ -19,6 +19,7 @@ use crate::ports::qdrant::replay as rp;
 pub mod action_applier;
 pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
 pub mod entry_queue; // [QD5c] the range of committed entries still to apply
+pub mod p3; // [QD5c-3] P3 over a run of committed entries
 pub mod retry; // [QD5a-2] the retry, verified
 pub mod state_machine;
 pub mod validation;
@@ -368,6 +369,21 @@ pub open spec fn reading<C: CollectionContainer>(m0: ConsensusManager<C>, o: Con
     } else {
         Label::Unknown
     }
+}
+
+/// [QD5c-3] One completed application (a success, or a rejection by the plan) of an operation P3 covers, from a state
+/// where the driver's invariant holds: the invariant holds again, and storage's compared part is `p3_next` of the
+/// state before.
+pub open spec fn p3_one<C: CollectionContainer>(
+    m0: ConsensusManager<C>,
+    m1: ConsensusManager<C>,
+    o: ConsensusOperations,
+    r: StorageResult<bool>,
+) -> bool {
+    let s0 = m0.storage();
+    let ctx = m0.toc.spec_node_context();
+    m0.host_inv() && crate::ports::qdrant::agree::p3_scope(s0, ctx, o) && (r is Ok || !(r->Err_0 is ServiceError))
+        ==> m1.host_inv() && hview(m1.storage()) == crate::ports::qdrant::agree::p3_next(s0, ctx, o)
 }
 
 } // verus!

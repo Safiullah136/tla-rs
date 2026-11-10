@@ -6,6 +6,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use super::p3::*;
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::support_specs::clone_result;
 use crate::ports::qdrant::ops::ConsensusOperations;
@@ -100,6 +101,17 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
                 ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
             },
+            // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
+            old(self).host_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some && r == Ok::<bool, StorageError>(false) && ({
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                super::p3::p3_scoped(hview(old(self).storage()), old(self).toc.spec_node_context(),
+                    entry_ops(old(self).wal, first as int, last + 1))
+            }) ==> final(self).host_inv() && hview(final(self).storage()) == {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                super::p3::p3_run(hview(old(self).storage()), old(self).toc.spec_node_context(),
+                    entry_ops(old(self).wal, first as int, last + 1))
+            },
     {
         let result = self.apply_entries_impl(raw_node);
 
@@ -135,10 +147,25 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
                 ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
             },
+            // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
+            old(self).host_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some && r == Ok::<bool, StorageError>(false) && ({
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                super::p3::p3_scoped(hview(old(self).storage()), old(self).toc.spec_node_context(),
+                    entry_ops(old(self).wal, first as int, last + 1))
+            }) ==> final(self).host_inv() && hview(final(self).storage()) == {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                super::p3::p3_run(hview(old(self).storage()), old(self).toc.spec_node_context(),
+                    entry_ops(old(self).wal, first as int, last + 1))
+            },
     {
         let ghost m0 = *self;
         let ghost q0 = self.persistent.apply_progress_queue;
         let ghost scoped = no_conf_changes(self.wal, q0);
+        let ghost ctx = self.toc.spec_node_context();
+        let ghost h0 = hview(self.storage());
+        let ghost p3c = self.host_inv() && scoped && q0.0 is Some && super::p3::p3_scoped(h0, ctx,
+            entry_ops(self.wal, q0.0.unwrap().0 as int, q0.0.unwrap().1 + 1)); // [QD5c-3]
         self.persistent.save_if_dirty()?; // [port, QT-H10] `.context(..)` dropped
         proof {
             if q0.0 is Some {
@@ -169,6 +196,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     &&& scoped ==> ops(self.log@.history) == ops(m0.log@.history) + entry_ops(m0.wal, first as int, cur as int)
                 },
                 m0.node_inv() && scoped ==> self.node_inv(),
+                // [QD5c-3]
+                ctx == m0.toc.spec_node_context(),
+                h0 == hview(m0.storage()),
+                p3c == (m0.host_inv() && scoped && q0.0 is Some && super::p3::p3_scoped(h0, ctx,
+                    entry_ops(m0.wal, q0.0.unwrap().0 as int, q0.0.unwrap().1 + 1))),
+                p3c ==> self.host_inv() && hview(self.storage()) == super::p3::p3_run(h0, ctx,
+                    entry_ops(m0.wal, q0.0.unwrap().0 as int, self.persistent.apply_progress_queue.0.unwrap().0 as int)),
             ensures
                 // [QD5c] the loop ends when the cursor passed the last queued entry
                 q0.0 is Some ==> self.persistent.apply_progress_queue.0.unwrap().0 > q0.0.unwrap().1,
@@ -197,6 +231,22 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 match entry.get_entry_type() {
                     EntryType::EntryNormal => {
                         let operation_result = self.apply_normal_entry(&entry);
+                        proof { // [QD5c-3] a completed application moves the compared part by the run's next step
+                            if p3c && (operation_result is Ok || !(operation_result->Err_0 is ServiceError)) {
+                                let (first, last) = q0.0.unwrap();
+                                let w = m0.wal;
+                                let o = spec_entry_op(entry.data@).unwrap();
+                                assert(spec_wal_entry(w, entry_index) == Some(entry));
+                                assert(entry.entry_type != EntryType::EntryConfChangeV2);
+                                assert(op_at(w, entry_index) =~= seq![o]);
+                                let pre_ops = entry_ops(w, first as int, entry_index as int);
+                                assert(entry_ops(w, first as int, entry_index as int + 1) =~= pre_ops.push(o));
+                                super::p3::lemma_entry_ops_split(w, first as int, entry_index as int + 1, last + 1);
+                                super::p3::lemma_p3_scoped_prefix(h0, ctx, entry_ops(w, first as int, entry_index as int + 1),
+                                    entry_ops(w, entry_index as int + 1, last + 1));
+                                super::p3::lemma_p3_run_push(h0, ctx, pre_ops, o, before.storage());
+                            }
+                        }
 
                         match operation_result {
                             Ok(status) => {
@@ -257,6 +307,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     assert(spec_wal_entry(w, entry_index) == Some(entry));
                     assert(spec_wal_entry(w, entry_index) is Some);
                     assert(entry.entry_type != EntryType::EntryConfChangeV2);
+                    if !(entry.data@.len() > 0 && entry.entry_type == EntryType::EntryNormal) && p3c { // [QD5c-3]
+                        assert(op_at(w, entry_index) =~= Seq::<ConsensusOperations>::empty());
+                        assert(entry_ops(w, first as int, entry_index as int + 1) =~= entry_ops(w, first as int, entry_index as int));
+                    }
                     if entry.data@.len() > 0 && entry.entry_type == EntryType::EntryNormal {
                         let o = spec_entry_op(entry.data@).unwrap();
                         assert(self.log@.history =~= before.log@.history.push(self.log@.history.last()));
@@ -314,6 +368,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal, // [QD5c]
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).log@.view0 == old(self).log@.view0,
+            // [QD5c-3] a completed application of the entry's operation, if P3 covers it
+            match spec_entry_op(entry.data@) {
+                Some(o) => !(o is AddPeer || o is RemovePeer) ==> p3_one(*old(self), *final(self), o, r),
+                None => true,
+            },
     {
         let ghost m0 = *self;
         let operation: ConsensusOperations = operation_of_entry(entry)?; // [port, QT-H8] `entry.try_into()?`

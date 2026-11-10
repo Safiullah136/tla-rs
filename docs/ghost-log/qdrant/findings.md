@@ -237,7 +237,9 @@ two peers can read different values for the same operation". Plans read:
 - `is_distributed`;
 - `peer_id`.
 
-P3 therefore needs a premise: every peer has the same `NodeContext` except `peer_id`. It also needs a lemma: `peer_id`
+P3 therefore needs a premise: every peer has the same `NodeContext` except `peer_id`. **Settled (QD5c-3, 2026-11-10):** the premise is `ctx_shared`
+equality in `theorem_p3`. The plans read `peer_id` nowhere in what the compared part keeps (`p3_next` does not
+mention it; `collection_config` does not read it). It also needs a lemma: `peer_id`
 only selects actions that do not change `ClusterState` (the drivers, proxies and local shards: `state/apply.rs:128,
 225, 270-275`).
 

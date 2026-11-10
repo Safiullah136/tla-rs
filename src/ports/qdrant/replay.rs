@@ -769,7 +769,7 @@ pub open spec fn create_accepts(s: ClusterState, ctx: NodeContext, op: CreateCol
     &&& !s.collections@.contains_key(op.collection_name)
     &&& (ctx.max_collections is Some ==> s.collections@.len() < ctx.max_collections.unwrap())
     &&& !s.aliases.0@.contains_key(op.collection_name)
-    &&& crate::ports::qdrant::csm::spec_collection_config(ctx, op.create_collection,
+    &&& crate::ports::qdrant::csm::spec_collection_config(crate::ports::qdrant::csm::ctx_shared(ctx), op.create_collection,
             op.distribution.unwrap().distribution@.len() as usize) is Ok
 }
 

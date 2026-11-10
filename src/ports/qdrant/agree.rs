@@ -107,4 +107,12 @@ pub proof fn lemma_p1_effect(h: HView, acts: Seq<Action>, a: Seq<qa::Act>, al: M
     lemma_hsteps_parts(h, acts);
 }
 
+/// L5: two contexts that differ only in `peer_id` give the same scope and the same compared part.
+pub proof fn lemma_p3_ctx(s: ClusterState, a: NodeContext, b: NodeContext, o: ConsensusOperations)
+    requires crate::ports::qdrant::csm::ctx_shared(a) == crate::ports::qdrant::csm::ctx_shared(b),
+    ensures p3_scope(s, a, o) == p3_scope(s, b, o), p3_next(s, a, o) == p3_next(s, b, o),
+{
+    assert(a.is_distributed == b.is_distributed && a.max_collections == b.max_collections);
+}
+
 } // verus!

@@ -16,6 +16,7 @@ use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::model as qm;
 use crate::protocol::Qdrant::safety as qs;
 use crate::ports::qdrant::replay as rp;
+use crate::ports::qdrant::agree;
 
 verus! {
 
@@ -37,6 +38,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             applied_one(*old(self), *final(self), *operation, r), // [QD5a-1]
             retried_one(*old(self), *final(self), *operation, r), // [QD5a-2]
             stuttered_one(*old(self), *final(self), *operation, r), // [QD5a-3]
+            p3_one(*old(self), *final(self), *operation, r), // [QD5c-3]
     {
         let ghost s0 = self.storage();
         let ghost ctx = self.toc.spec_node_context();
@@ -69,6 +71,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 pre2 == (old(self).host_inv() && rp::p1_scope(s0, ctx, *operation)),
                 pre3 == (old(self).host_inv() && local_op(*operation)),
                 pre3 ==> all_local(plan.actions@),
+                pre2 || pre3 ==> hsteps(hview(s0), plan.actions@) == agree::p3_next(s0, ctx, *operation), // [QD5c-3]
                 self.state_machine == sm,
                 self.responses == old(self).responses,
                 self.log == old(self).log,
@@ -136,6 +139,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 if pre3 {
                     lemma_all_local(view(s0), acts, acts.len() as int);
                 }
+                assert(hview(self.storage()) == hsteps(hview(s0), acts)); // [QD5c-3]
             }
         }
         Ok(plan.result)
@@ -165,11 +169,19 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     && rp::p1_keeps(*operation, r.unwrap().actions@)
             },
             local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@), // [QD5a-3]
+            // [QD5c-3] P3's determinism (`ConsensusStateMachine::plan`), carried from the cache to storage
+            old(self).host_inv() && agree::p3_scope(old(self).storage(), old(self).toc.spec_node_context(), *operation) ==> {
+                &&& r is Ok ==> in_slice(r.unwrap().actions@) && hsteps(hview(old(self).storage()), r.unwrap().actions@)
+                    == agree::p3_next(old(self).storage(), old(self).toc.spec_node_context(), *operation)
+                &&& r is Err ==> agree::p3_next(old(self).storage(), old(self).toc.spec_node_context(), *operation)
+                    == hview(old(self).storage())
+            },
     {
         let plan = self.prepare_state_machine().machine.plan(operation);
         proof { // [QD5a-2]
             if old(self).host_inv() {
                 rp::lemma_p1_same_hview(self.cache(), self.storage(), self.toc.spec_node_context(), *operation);
+                agree::lemma_p3_same_hview(self.cache(), self.storage(), self.toc.spec_node_context(), *operation); // [QD5c-3]
             }
         }
         log::debug!("Consensus state machine operation {operation:?}: {plan:?}");
