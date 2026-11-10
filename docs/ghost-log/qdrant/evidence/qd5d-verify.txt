@@ -9,3 +9,4 @@ verification results:: 268 verified, 0 errors (partial verification with `--veri
 #       |                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
 #   verification results:: 15 verified, 2 errors (partial verification with `--verify-*`)
 # plain build (make_portcheck.sh, the host left out): cargo build exit 0
+# gate on 580bdaec (QD5d), gate-quinn-q2: six jobs pass; rolling verification results:: 9013 verified, 0 errors; trigger notes 0
