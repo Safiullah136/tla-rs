@@ -21,6 +21,7 @@ use crate::ports::raftrs_crash_fold::*;
 use crate::ports::raftrs_crash_run::{lemma_flush_bound, lemma_stretch, lemma_cert_at_closed, lemma_closed_pos,
     lemma_kpos_mono, lemma_seg_lo_closed, cut_ok, restarted};
 use crate::protocol::ghost_log_core as core;
+use crate::protocol::ghost_log_run as gr;
 use crate::protocol::Raft::crash::{lemma_range_monotone, lemma_chain, campaigning};
 use crate::protocol::Raft::refinement_proof::step_kinds as SK;
 use crate::protocol::Raft::raft as RA;
@@ -740,6 +741,132 @@ pub proof fn theorem_crash_run_safety(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: 
 {
     lemma_fold_inv(hs, n, cfg0, u, sched, k);
     lemma_or_at(hs, n, cfg0, sched, k)
+}
+
+// ---------------------------------------------------------------
+// [M5-5] The schedule from the stamps (C1, C2 on events)
+// ---------------------------------------------------------------
+
+pub open spec fn ev_counts(hs: Seq<Hist>) -> Seq<int> {
+    Seq::new(hs.len(), |i: int| evs(hs[i]).len() as int)
+}
+
+/// The packet event `e` of node `i` consumes, if any (a restart consumes none).
+pub open spec fn ev_consumed(hs: Seq<Hist>, i: int, e: int) -> Option<LRaftPacket> {
+    match evs(hs[i])[e] {
+        Ev::Seg { j, k } => if rc::seg_recv(hs[i].incs[j], k) is Some {
+            Some(rc::seg_pkt(hs[i].incs[j], k, i))
+        } else {
+            None
+        },
+        Ev::Restart { .. } => None,
+    }
+}
+
+/// Event `e` of node `i` emits `pkt` (a restart emits none).
+pub open spec fn ev_emits(hs: Seq<Hist>, n: int, i: int, e: int, pkt: LRaftPacket) -> bool {
+    match evs(hs[i])[e] {
+        Ev::Seg { j, k } => rc::seg_pkts(i, n, hs[i].incs[j], k).contains(pkt),
+        Ev::Restart { .. } => false,
+    }
+}
+
+/// The run as the trusted contracts describe it, on events: C1 (a stamp per event, not decreasing along a node's
+/// events; a restart's stamp is the new incarnation's start) and C2 (every consumed packet was emitted by an event
+/// that began earlier).
+pub open spec fn crash_run_ok(hs: Seq<Hist>, n: int, stamp: Seq<Seq<int>>) -> bool {
+    &&& gr::stamps_ok(ev_counts(hs), stamp)
+    &&& forall|i: int, e: int| 0 <= i < n && 0 <= e < evs(hs[i]).len() && (#[trigger] ev_consumed(hs, i, e)) is Some ==>
+            exists|j: int, e1: int| 0 <= j < n && 0 <= e1 < evs(hs[j]).len()
+                && #[trigger] ev_emits(hs, n, j, e1, ev_consumed(hs, i, e)->Some_0)
+                && stamp[j][e1] < stamp[i][e]
+}
+
+/// The network only grows along the fold.
+proof fn lemma_net_grows(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, m1: int, m2: int, pkt: LRaftPacket)
+    requires 0 <= m1 <= m2 <= sched.len(), pst(hs, n, cfg0, sched, m1).ds.network.contains(pkt),
+    ensures pst(hs, n, cfg0, sched, m2).ds.network.contains(pkt),
+    decreases m2 - m1,
+{
+    if m1 < m2 {
+        lemma_net_grows(hs, n, cfg0, sched, m1, m2 - 1, pkt);
+        let p = pst(hs, n, cfg0, sched, m2 - 1);
+        let i = sched[m2 - 1];
+        let e = gc::count(sched, i, m2 - 1);
+        match evs(hs[i])[e] {
+            Ev::Seg { j, k } => {
+                assert(act_next(p, n, cfg0, i, hs[i].incs[j], k).ds == rc::ds_step_log(p.ds, n, cfg0, i, hs[i].incs[j], k));
+            },
+            Ev::Restart { j } => {},
+        }
+    }
+}
+
+/// [M5-5] Every consumed packet is in the network when its event runs, under the stamps' schedule.
+proof fn lemma_causal(hs: Seq<Hist>, n: int, cfg0: Set<int>, stamp: Seq<Seq<int>>)
+    requires hs.len() == n, crash_run_ok(hs, n, stamp),
+    ensures causal(hs, n, cfg0, gr::stamp_sched(ev_counts(hs), stamp)),
+{
+    let ns = ev_counts(hs);
+    let sched = gr::stamp_sched(ns, stamp);
+    gr::lemma_stamp_sched(ns, stamp);
+    assert forall|k: int| 0 <= k < sched.len() implies #[trigger] admitted(hs, n, cfg0, sched, k) by {
+        let i = sched[k];
+        let e = gc::count(sched, i, k);
+        assert(0 <= i < ns.len() && e < ns[i]);
+        gc::lemma_count_nonneg(sched, i, k);
+        if let Some(pkt) = ev_consumed(hs, i, e) {
+            let (j, e1) = choose|j: int, e1: int| 0 <= j < n && 0 <= e1 < evs(hs[j]).len()
+                && #[trigger] ev_emits(hs, n, j, e1, pkt) && stamp[j][e1] < stamp[i][e];
+            assert(stamp[j][e1] < stamp[sched[k]][gc::count(sched, sched[k], k)]);
+            assert(gc::count(sched, j, k) > e1);
+            gc::lemma_count_scheduled(sched, j, k, e1);
+            let m1 = choose|m1: int| 0 <= m1 < k && #[trigger] sched[m1] == j && gc::count(sched, j, m1) == e1;
+            let p1 = pst(hs, n, cfg0, sched, m1);
+            match evs(hs[j])[e1] {
+                Ev::Seg { j: jj, k: kk } => {
+                    assert(pst(hs, n, cfg0, sched, m1 + 1).ds == rc::ds_step_log(p1.ds, n, cfg0, j, hs[j].incs[jj], kk));
+                    assert(pst(hs, n, cfg0, sched, m1 + 1).ds.network.contains(pkt));
+                },
+                Ev::Restart { .. } => {},
+            }
+            lemma_net_grows(hs, n, cfg0, sched, m1 + 1, k, pkt);
+        }
+    }
+}
+
+/// RaftOR's safety invariant holds at a lift of the Raft⁺ state.
+pub open spec fn or_safe(p: PlusState) -> bool {
+    exists|DS: OS::RaftDistributedState| #![trigger sim_plus(p, DS)] sim_plus(p, DS) && OI::RaftSafetyInvariant(DS)
+}
+
+/// [B45, M5-5] THE CRASH RUN THEOREM: crashing raft-rs nodes, each with a valid history (the port's certified
+/// incarnations, cut where their messages last left), in a run that meets the trusted contracts (C1, C2 on their
+/// events), have a schedule that runs every event once, in the order the events began; it is a clean Raft⁺ run, and
+/// RaftOR's safety invariant holds at the lift of every state of it.
+pub proof fn theorem_crash_run(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, stamp: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires hists_ok(hs, n, cfg0, u), crash_run_ok(hs, n, stamp),
+    ensures
+        sched_ok(hs, n, sched),
+        causal(hs, n, cfg0, sched),
+        forall|i: int| 0 <= i < n ==> #[trigger] gc::count(sched, i, sched.len() as int) == evs(hs[i]).len(),
+        plus_run(pbeh(hs, n, cfg0, sched, sched.len() as int), psteps(hs, n, cfg0, sched, sched.len() as int)),
+        plus_clean(psteps(hs, n, cfg0, sched, sched.len() as int)),
+        forall|k: int| 0 <= k <= sched.len() ==> or_safe(#[trigger] pst(hs, n, cfg0, sched, k)),
+{
+    let ns = ev_counts(hs);
+    let sched = gr::stamp_sched(ns, stamp);
+    gr::lemma_stamp_sched(ns, stamp);
+    assert(sched_ok(hs, n, sched));
+    lemma_causal(hs, n, cfg0, stamp);
+    assert forall|i: int| 0 <= i < n implies #[trigger] gc::count(sched, i, sched.len() as int) == evs(hs[i]).len() by {
+        assert(ns[i] == evs(hs[i]).len());
+    }
+    let DS = theorem_crash_run_safety(hs, n, cfg0, u, sched, sched.len() as int);
+    assert forall|k: int| 0 <= k <= sched.len() implies or_safe(#[trigger] pst(hs, n, cfg0, sched, k)) by {
+        let DSk = theorem_crash_run_safety(hs, n, cfg0, u, sched, k);
+    }
+    sched
 }
 
 } // verus!
