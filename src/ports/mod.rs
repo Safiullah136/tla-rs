@@ -20,6 +20,9 @@ pub mod raftrs_crash_run;
 /// [B45, M5-4] raft-rs with crashes: the run, folded by hand (verification-only; see file).
 #[path = "raftrs/crash_fold.rs"]
 pub mod raftrs_crash_fold;
+/// [B45, M5-4] raft-rs with crashes: the fold's invariant and the induction (verification-only; see file).
+#[path = "raftrs/crash_induct.rs"]
+pub mod raftrs_crash_induct;
 /// [O5] openraft port -> composition-theorem certificate (verification-only; see file).
 #[path = "openraft/compose_bridge.rs"]
 pub mod openraft_compose_bridge;

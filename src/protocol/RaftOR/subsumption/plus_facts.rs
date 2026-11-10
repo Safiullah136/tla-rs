@@ -118,4 +118,23 @@ proof fn lemma_or_configs(DS: OS::RaftDistributedState, i: int)
     assert(OMB::ConfigsInUniverse(DS));
 }
 
+/// A node's commit index lies within its log (RaftOR's `CommitIndexBounded`).
+pub proof fn lemma_plus_commit_bounded(p: PlusState, DS: OS::RaftDistributedState, i: int)
+    requires sim_plus(p, DS), OI::RaftSafetyInvariant(DS), 0 <= i < p.ds.num_servers,
+    ensures p.ds.server_states[i].commit_index <= p.ds.server_states[i].log.len(),
+{
+    hide(OI::RaftSafetyInvariant);
+    let s = p.ds.server_states[i];
+    let S = DS.server_states[i];
+    assert(lifted(S, s));
+    lemma_or_commit(DS, i);
+}
+
+proof fn lemma_or_commit(DS: OS::RaftDistributedState, i: int)
+    requires OI::RaftSafetyInvariant(DS), 0 <= i < DS.num_servers,
+    ensures DS.server_states[i].commit_index <= DS.server_states[i].log.len(),
+{
+    assert(OI::CommitIndexBounded(DS));
+}
+
 } // verus!
