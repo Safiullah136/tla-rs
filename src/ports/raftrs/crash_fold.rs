@@ -8,10 +8,18 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::ghost_log::{Entry as GEntry, RaftP, replay, init_state};
-use crate::protocol::Raft::crash::pre_at;
+use crate::protocol::Raft::crash::{pre_at, commit_quorum_plus, lemma_leader_commit_label, lemma_quorum_plus_mono};
+use crate::protocol::Raft::ghost_log::{seg_state, ActionLabel, action_holds};
+use crate::protocol::Raft::ghost_log_compose as rc;
+use crate::protocol::Raft::raft as RA;
+use crate::protocol::Raft::refinement_proof::state_machine as RS;
+use crate::protocol::Raft::refinement_proof::step_kinds as SK;
+use crate::protocol::RaftOR::subsumption::plus::{PlusState, PlusStep, plus_step_ok, act_ok, durable_after, durable_inv, plus_guard};
+use crate::protocol::RaftOR::subsumption::plus_embed::lemma_kind_log_kept;
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_core as core;
-use crate::ports::raftrs::certs::{durable_pos, mark_hs, restart_log, cert_at, certs_ok_of, commits_ok, no_self_sends};
+use crate::ports::raftrs::certs::{durable_pos, mark_hs, restart_log, cert_at, certs_ok_of, commits_ok, no_self_sends,
+    self_send, is_commit_close, commit_close_index, commit_witnessed, persisted_ok_log};
 use crate::ports::raftrs_crash_run::{cut_ok, restarted, lemma_closed_pos, lemma_kpos_mono, lemma_cert_at_closed,
     lemma_restart_log_replay};
 
@@ -271,6 +279,264 @@ pub proof fn lemma_next_state(h: Hist, c: LConstants, u: Set<u64>, e: int)
             assert(evs(h).len() == e + 1) by {
                 lemma_evs_prefix(h, j + 2, m);
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------
+// [M5-4] A segment as a Raft⁺ step
+// ---------------------------------------------------------------
+
+/// The durable length after a step of kind `kd` from durable length `d` stays within the new log.
+pub proof fn lemma_kind_rule(kd: SK::StepKind, ds: RS::RaftDistributedState, i: int, s: LState, s_: LState, c: LConstants,
+    sp: Seq<LRaftMessage>, d: int)
+    requires SK::kind_holds(kd, ds, i, s, s_, c, sp), 0 <= s.commit_index <= s.log.len(), 0 <= d <= s.log.len(),
+    ensures 0 <= durable_after(kd, s, s_, d) <= s_.log.len(),
+{
+    match kd {
+        SK::StepKind::FollowerAppend { .. } => {},
+        SK::StepKind::StaleAppend { term, prev, .. } => {
+            assert(RA::LFollowerStaleAppend(s, s_, c, term, prev, sp));
+            assert(s_.log == s.log);
+        },
+        SK::StepKind::InstallSnapshot { term, index, snap_term, prefix, .. } => {
+            assert(RA::LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sp));
+            if s_ == s {
+            } else if s_.log == s.log {
+                assert(index <= s.log.len()) by {
+                    if !(s.commit_index <= index <= s.log.len() && s.log[index - 1].term == snap_term) {
+                        assert(s_.log == prefix);
+                    }
+                }
+            } else {
+                assert(s_.log == prefix);
+            }
+        },
+        _ => {
+            lemma_kind_log_kept(kd, ds, i, s, s_, c, sp);
+        },
+    }
+}
+
+/// The state a segment opened in, read where it closes: the state before it.
+pub proof fn lemma_seg_state_at_close(l: Seq<GEntry>, c: LConstants, k: int)
+    requires gc::node_cert_from::<RaftP>(init_state(), l, c), 0 <= k < gc::nsegs::<RaftP>(l),
+    ensures ({
+        let cc = gc::seg_hi::<RaftP>(l, k) - 1;
+        &&& 0 <= cc < l.len()
+        &&& core::is_close(l[cc])
+        &&& seg_state(l.take(cc)) == pre_at(l, k)
+    }),
+{
+    gc::lemma_seg_facts::<RaftP>(init_state(), l, c, k);
+    gc::lemma_boundaries_adjacent::<RaftP>(l, k);
+    core::lemma_boundaries_basic::<RaftP>(l);
+    let lo = gc::seg_lo::<RaftP>(l, k);
+    let cc = gc::seg_hi::<RaftP>(l, k) - 1;
+    let lc = l.take(cc);
+    assert forall|t: int| lo <= t < cc implies !core::is_close(#[trigger] l[t]) by {}
+    if lo == 0 {
+        gc::lemma_boundaries_no_close::<RaftP>(l, cc);
+    } else {
+        assert(core::is_boundary::<RaftP>(l, lo)) by { core::lemma_boundaries_closes::<RaftP>(l); }
+        assert(core::is_close(l[lo - 1])) by { core::lemma_boundaries_closes::<RaftP>(l); }
+        assert forall|t: int| lo - 1 < t < cc implies !core::is_close(#[trigger] l[t]) by {}
+        gc::lemma_boundaries_last_close::<RaftP>(l, cc, lo - 1);
+    }
+    core::lemma_boundaries_basic::<RaftP>(lc);
+    core::lemma_last_boundary_is_boundary::<RaftP>(lc);
+    let lb = core::last_boundary::<RaftP>(lc);
+    assert(core::boundaries::<RaftP>(lc).last() == lo);
+    assert forall|t: int| lo <= t < lb implies core::is_mark(#[trigger] l[t]) by {
+        assert(lc[t] == l[t]);
+    }
+    crate::ports::raftrs_crash_run::lemma_replay_marks(l, lo, lb);
+    assert(lc.take(lb) =~= l.take(lb));
+}
+
+/// [T1] A send segment addresses another node: its one Send goes to the follower, and the log sends no append to
+/// its own node (a snapshot send names another node itself).
+pub proof fn lemma_seg_target_other(l: Seq<GEntry>, n: int, cfg0: Set<int>, i: int, k: int)
+    requires rc::node_cert(l, n, cfg0, i), 0 <= k < gc::nsegs::<RaftP>(l), no_self_sends(l, i),
+    ensures rc::seg_target(l, k) != Some(i),
+{
+    let c = rc::cluster_c(n, cfg0, i);
+    gc::lemma_seg_facts::<RaftP>(init_state(), l, c, k);
+    let label = gc::seg_label::<RaftP>(l, k);
+    let lo = gc::seg_lo::<RaftP>(l, k);
+    let hi = gc::seg_hi::<RaftP>(l, k);
+    let sent = gc::seg_sent::<RaftP>(l, k);
+    if let ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx } = label {
+        if follower == i {
+            assert(RA::LSendAppendEntries(pre_at(l, k), gc::seg_post_from::<RaftP>(init_state(), l, k), c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
+            assert(sent.len() == 1);
+            let t = lemma_sends_nonempty(l, lo, hi);
+            assert(t < hi - 1);
+            let d = l[t]->Send_0;
+            let m = l[t]->Send_1;
+            assert(l[t] == GEntry::Send(d, m));
+            rc::lemma_send_in_sends_between(l, lo, hi, t, d, m);
+            assert(m == sent[0]);
+            assert(self_send(l[t], i));
+        }
+    }
+}
+
+/// A non-empty send list has a Send entry in its range.
+pub proof fn lemma_sends_nonempty(l: Seq<GEntry>, lo: int, hi: int) -> (t: int)
+    requires 0 <= lo <= hi <= l.len(), core::sends_between::<RaftP>(l, lo, hi).len() > 0,
+    ensures lo <= t < hi, l[t] is Send, hi >= 1 && core::is_close(l[hi - 1]) ==> t < hi - 1,
+    decreases hi - lo,
+{
+    if l[hi - 1] is Send {
+        hi - 1
+    } else {
+        lemma_sends_nonempty(l, lo, hi - 1)
+    }
+}
+
+/// The step record of segment `k`: its own witnesses, and a kind they satisfy.
+pub open spec fn kind_ok(kd: SK::StepKind, ds: RS::RaftDistributedState, i: int, s: LState, s_: LState, c: LConstants,
+    sent: Seq<LRaftMessage>, rf: Option<int>, tg: Option<int>) -> bool {
+    &&& SK::kind_holds(kd, ds, i, s, s_, c, sent)
+    &&& (SK::kind_pkt(kd) is Some) == (rf is Some)
+    &&& (SK::kind_pkt(kd) is Some ==> rf == Some(SK::kind_pkt(kd).unwrap().src))
+    &&& (SK::kind_target(kd) is Some) == (tg is Some)
+    &&& (SK::kind_target(kd) is Some ==> tg == SK::kind_target(kd))
+}
+
+pub open spec fn act_step(ds: RS::RaftDistributedState, n: int, cfg0: Set<int>, i: int, l: Seq<GEntry>, k: int) -> SK::Step {
+    let c = rc::cluster_c(n, cfg0, i);
+    let s = pre_at(l, k);
+    let s_ = pre_at(l, k + 1);
+    let sent = rc::seg_sent(l, k);
+    let rf = rc::seg_recv(l, k);
+    let tg = rc::seg_target(l, k);
+    SK::Step { server_id: i, sent, received_from: rf, target: tg,
+        kind: choose|kd: SK::StepKind| kind_ok(kd, ds, i, s, s_, c, sent, rf, tg) }
+}
+
+/// What a commit's record witnesses: a quorum counting the node up to `d`, and `d` at or below the commit index or
+/// resting on the log (`certs::commit_witnessed`, unfolded).
+pub open spec fn wit_body(l: Seq<GEntry>, s: LState, c: LConstants, nci: int, d: u64) -> bool {
+    &&& commit_quorum_plus(s, c, nci, d as int)
+    &&& (d as int <= s.commit_index
+        || (d as int <= s.log.len() && persisted_ok_log(l, d, s.current_term, s.log[d - 1].term)))
+}
+
+/// The witnessed count of segment `k`'s commit (0 if none).
+pub open spec fn wit_d(l: Seq<GEntry>, c: LConstants, k: int) -> int {
+    let cc = gc::seg_hi::<RaftP>(l, k) - 1;
+    let s = pre_at(l, k);
+    let nci = commit_close_index(l[cc]);
+    if exists|d: u64| wit_body(l.take(cc), s, c, nci, d) {
+        (choose|d: u64| wit_body(l.take(cc), s, c, nci, d)) as int
+    } else {
+        0
+    }
+}
+
+/// The durable length a step flushes to first: a campaign's whole log, a commit's witnessed count past the commit
+/// index, else the durable length.
+pub open spec fn act_pre(d: int, s: LState, kd: SK::StepKind, w: int) -> int {
+    match kd {
+        SK::StepKind::Timeout => s.log.len() as int,
+        SK::StepKind::AdvanceCommit { .. } => if w > s.commit_index && w > d { w } else { d },
+        _ => d,
+    }
+}
+
+pub open spec fn act_plus_step(p: PlusState, n: int, cfg0: Set<int>, i: int, l: Seq<GEntry>, k: int) -> PlusStep {
+    let st = act_step(p.ds, n, cfg0, i, l, k);
+    let s = pre_at(l, k);
+    let pre = act_pre(p.durable[i], s, st.kind, wit_d(l, rc::cluster_c(n, cfg0, i), k));
+    PlusStep::Act { st, pre, post: durable_after(st.kind, s, pre_at(l, k + 1), pre) }
+}
+
+pub open spec fn act_next(p: PlusState, n: int, cfg0: Set<int>, i: int, l: Seq<GEntry>, k: int) -> PlusState {
+    let ps = act_plus_step(p, n, cfg0, i, l, k);
+    PlusState { ds: rc::ds_step_log(p.ds, n, cfg0, i, l, k), durable: p.durable.update(i, ps->Act_post) }
+}
+
+/// [M5-4] Segment `k` of an incarnation is one clean `Act` step of Raft⁺.
+pub proof fn lemma_act(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i: int, l: Seq<GEntry>, k: int)
+    requires
+        0 < n <= u64::MAX as int, rc::cfg0_ok(n, cfg0), rc::ds_inv(n, cfg0, p.ds), durable_inv(p),
+        0 <= i < n, inc_ok(l, rc::cluster_c(n, cfg0, i), u), 0 <= k < gc::nsegs::<RaftP>(l),
+        p.ds.server_states[i] == pre_at(l, k),
+        rc::seg_recv(l, k) is Some ==> p.ds.network.contains(rc::seg_pkt(l, k, i)),
+        0 <= pre_at(l, k).commit_index <= pre_at(l, k).log.len(),
+        pre_at(l, k).config.finite(), pre_at(l, k).outgoing.finite(),
+    ensures
+        plus_step_ok(p, act_next(p, n, cfg0, i, l, k), act_plus_step(p, n, cfg0, i, l, k)),
+        act_step(p.ds, n, cfg0, i, l, k).target != Some(i),
+        durable_inv(act_next(p, n, cfg0, i, l, k)),
+        rc::ds_inv(n, cfg0, act_next(p, n, cfg0, i, l, k).ds),
+        act_next(p, n, cfg0, i, l, k).ds.server_states[i] == pre_at(l, k + 1),
+        forall|j: int| 0 <= j < n && j != i ==> #[trigger] act_next(p, n, cfg0, i, l, k).ds.server_states[j] == p.ds.server_states[j]
+            && act_next(p, n, cfg0, i, l, k).durable[j] == p.durable[j],
+{
+    let c = rc::cluster_c(n, cfg0, i);
+    let ds = p.ds;
+    let ds_ = rc::ds_step_log(ds, n, cfg0, i, l, k);
+    let s = pre_at(l, k);
+    let s_ = pre_at(l, k + 1);
+    let sent = rc::seg_sent(l, k);
+    let rf = rc::seg_recv(l, k);
+    let tg = rc::seg_target(l, k);
+    assert(inc_ok(l, c, u));
+    assert(rc::node_cert(l, n, cfg0, i));
+    rc::lemma_seg_net(ds, n, cfg0, i, l, k);
+    rc::lemma_seg_action(ds, l, n, cfg0, i, k);
+    assert(rc::seg_pre(l, k) == s);
+    assert(rc::seg_post(l, k) == s_);
+    let kd0 = SK::classify_step(ds, i, s, s_, c, sent, rf, tg);
+    assert(kind_ok(kd0, ds, i, s, s_, c, sent, rf, tg));
+    let st = act_step(ds, n, cfg0, i, l, k);
+    assert(kind_ok(st.kind, ds, i, s, s_, c, sent, rf, tg));
+    RS::lemma_action_produces_t_implies_atomic(ds, i, s, s_, c, sent, rf, tg);
+    assert(ds.server_constants[i] == c);
+    assert(RS::ghost_step(ds, ds_, i, s, s_, c, sent));
+    assert(SK::step_ok(ds, ds_, st));
+    rc::lemma_inv_wf(n, cfg0, ds);
+    rc::lemma_inv_wf(n, cfg0, ds_);
+    lemma_seg_target_other(l, n, cfg0, i, k);
+    // the flush before the step and the guard
+    let d = p.durable[i];
+    let w = wit_d(l, c, k);
+    let pre = act_pre(d, s, st.kind, w);
+    assert(0 <= d <= s.log.len());
+    if let SK::StepKind::AdvanceCommit { nci } = st.kind {
+        assert(RA::LAdvanceCommitIndex(s, s_, c, nci, sent));
+        gc::lemma_seg_facts::<RaftP>(init_state(), l, c, k);
+        let label = gc::seg_label::<RaftP>(l, k);
+        lemma_leader_commit_label(label, s, s_, c, sent);
+        lemma_seg_state_at_close(l, c, k);
+        let cc = gc::seg_hi::<RaftP>(l, k) - 1;
+        assert(l[cc] == GEntry::Close(label));
+        reveal(crate::ports::raftrs::certs::commits_ok);
+        assert(is_commit_close(l[cc]));
+        assert(commit_close_index(l[cc]) == nci);
+        assert(commit_witnessed(l.take(cc), s, c, nci));
+        let dw = choose|dw: u64| #![trigger commit_quorum_plus(s, c, nci, dw as int)] commit_quorum_plus(s, c, nci, dw as int)
+            && (dw as int <= s.commit_index
+                || (dw as int <= s.log.len() && persisted_ok_log(l.take(cc), dw, s.current_term, s.log[dw - 1].term)));
+        assert(wit_body(l.take(cc), s, c, nci, dw));
+        assert(wit_body(l.take(cc), s, c, nci, w as u64));
+        assert(w >= 0);
+        lemma_quorum_plus_mono(s, c, nci, w, pre);
+        assert(plus_guard(st.kind, s, c, pre));
+    }
+    assert(d <= pre <= s.log.len());
+    lemma_kind_rule(st.kind, ds, i, s, s_, c, sent, pre);
+    let p_ = act_next(p, n, cfg0, i, l, k);
+    assert(p_.ds == ds_);
+    assert(act_ok(p, p_, st, pre, durable_after(st.kind, s, s_, pre)));
+    assert forall|j: int| #![trigger p_.durable[j]] 0 <= j < p_.ds.num_servers implies
+        0 <= p_.durable[j] <= p_.ds.server_states[j].log.len() by {
+        if j != i {
+            assert(p_.durable[j] == p.durable[j]);
+            assert(p_.ds.server_states[j] == ds.server_states[j]);
         }
     }
 }
