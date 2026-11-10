@@ -12,6 +12,11 @@ which of the cases, the ten of the OSDI set and Mako, have it in their code, and
 read-only work on `origin/main` `044f7734`, `origin/quinn` `d94c201e`, kube `d956e12a` and qdrant `0dc965af`. Line
 numbers refer to those trees. Rows marked *(inferred)* come from reading code, not from a proof or a run.
 
+**Update 2026-11-10 (Qdrant, after its QD5d, branch `qdrant` `580bdaec`).** The Qdrant row was inferred before the
+port. The suspected F1 turned out to be a commuting interleaving. The partial snapshot recovery writes only state the
+model does not keep, so the retry's re-plan does not depend on it at the spec level. Reading the code also found the
+same interleaving on the steady path. It is now proved with grouping (§3).
+
 ## 1. Forms
 
 | Form | What happens | Library support |
@@ -37,17 +42,20 @@ numbers refer to those trees. Rows marked *(inferred)* come from reading code, n
 | quinn-proto | buffered writes, deferred credit, retransmission | spec-permissive: one action per frame | F5, S | no |
 | delta-rs | none: a writer's one effect is a put | spec has separate Prepare, Commit, Respond | S | no |
 | Mako (not in the paper's set) | persistence removed from the core | batching only | F5 | no |
-| Qdrant CSM (not ported) | yes: apply, then the applied index persisted, then the reply; a retry re-plans after a partial apply | *(inferred)* F3 on the steady path; **F1 on the failure path** | F1, F2/F3, F5 | would |
+| Qdrant CSM (ported) | yes: one committed operation is several storage writes, each its own critical section, and a partial snapshot recovery (an API thread, outside consensus) can land between two of them, on the steady path and while consensus is stopped after a failed write | grouping (QD5d): the recovery is an environment segment moved ahead of the open segment; the swap is trivial, since it writes only what the model does not keep; the reply before the applied index is persisted stays F3 (restart not composed) | F4-like (an environment writer), F3, F5 | **yes** |
 | kube-runtime (not ported) | relist: pages buffered, then swapped into the store | *(inferred)* F2 | F2, F3, F5 | possibly |
 
 **Findings.**
 1. **No proof in the gate has an F1 site.** No case has an action whose remaining effects depend on what an
-   interleaved action changed. The one F1 found is in Qdrant's failure path, which is not ported *(inferred)*.
+   interleaved action changed. Qdrant's failure path was the one suspected F1. Once ported (QD5d), it is a commuting
+   interleaving: the interleaved writer writes nothing the model keeps.
 2. **The running example's shape appears in the code of three cases**: openraft, raft-rs and Qdrant. The first two
    handle it differently. openraft fixes the reply at the accept but other actions read the pending writes (F1′).
    It uses tickets, though early certification also verified. raft-rs builds the ack before the flush, so
    early certification suffices.
-3. **Only openraft uses the grouping machinery.** Every other proof has fully closed histories at every call boundary.
+3. **Two proofs use grouping**: openraft (tickets, interleaved actions read the pending writes) and Qdrant (QD5d,
+   an environment segment moved out of an open segment, a trivial swap). Every other proof has fully closed histories
+   at every call boundary.
 4. **Two more mechanisms exist but carry little weight**: kad's defer theorem (proved, not wired into `inv`) and
    TiKV's latch-based cross-thread composition (F4, which the paper already describes).
 5. **Several cases avoid the challenge by an abstract spec** (smoltcp, quinn, Timely, delta-rs). This fits the
@@ -162,17 +170,25 @@ A writer's only effect is one conditional put; its reads have no effects (`docs/
 - **Batching** (F5): multi-entry appends, heartbeat rounds. Persistence was removed from the core (B6).
 - **B17 is an F4-like bug**: a leadership check before taking the lock. It is excluded by a premise.
 
-### Qdrant CSM with its raft-rs host (not ported; *inferred*)
+### Qdrant CSM with its raft-rs host (ported; proved on branch `qdrant`, `docs/ghost-log/qdrant/host.md` §4)
 - **Steady path** (F3). A committed entry is planned into storage actions
   (`lib/storage/src/content_manager/consensus_manager/state_machine.rs:14-29`). Then come the cached state, the reply
-  (`consensus_manager.rs:616`), and the persisted applied index (`:480`).
-- **Failure path** (F1). An action fails mid-operation and the state machine is invalidated (`:387`). The thread
-  restarts after a backoff (`src/consensus.rs:150-200`). Meanwhile a partial snapshot recovery changes a collection
-  (`src/common/snapshots.rs:358-361`). The retry re-plans the missing actions from the changed state
-  (`consensus_state_machine/mod.rs:10-17`), so A's later effects depend on B. A serial order exists only if the
-  applied part commutes with B.
-- **A failed save** leaves the change in memory, made durable later, while the proposer was told `ServiceError`
-  (`action_applier.rs:35-39`, `persistent.rs:398-406`). This has the running example's shape.
+  (`consensus_manager.rs:616`), and the persisted applied index (`:480`). The reply before the persisted index is
+  not composed (restart is out of QD5c's scope).
+- **The interleaving** (grouped, QD5d). Each storage action is its own `apply_action`, a short critical section; no
+  lock spans the plan. A partial snapshot recovery runs on an API thread outside consensus and can land between two
+  actions: on the steady path (`finish_state_machine`'s comment: "Partial snapshot recovery may have changed
+  collection state during execution"), and while consensus is stopped after a failed write.
+  - What it writes: the shard's data, the payload index schema, the partial-snapshot metadata and, on a failed
+    restore, the local disabled mark. Its follow-up `activate_shard` is a consensus proposal, a separate operation.
+  - None of these writes is in the model. So the retry's re-plan does not depend on the recovery at the spec level,
+    and the suspected F1 is a commuting interleaving.
+  - The proof records the recovery as an environment segment (`Env`, contract C4). `group` moves it ahead of the open
+    segment, and the paper's three obligations are proved: grouping only reorders (multiset), GroupValid, and
+    LogLegal at each close.
+- **A failed save** leaves the change in memory while the proposer is told `ServiceError`. This is by design: Qdrant's
+  own test `state_machine_service_error_notifies_and_reloads_for_replay` expects the error reply and the replay
+  (Qdrant `findings.md` L6). P4 states it: a service error claims nothing.
 - The raft host loop (step up to 128 messages, persist, send, apply) is raft-rs's pattern, not new.
 
 ### kube-runtime (not ported; *inferred*)
@@ -197,5 +213,6 @@ that one has a verified alternative. Ways to strengthen the claim, from cheapest
    that uses a reordering rule (F2).
 3. **Bring raft-rs's leader early send into the gate** (B45, today 3a). This would be a second Raft proof with a
    deferred durable append, and it would remove a 3a row.
-4. **Qdrant's failure path** is the only true F1 found. It is not our case. Its owner may want to model the retry
-   (re-planning after a partial apply) with tickets.
+4. **Qdrant** is a second proof that uses grouping (QD5d). Its interleaving comes from threads (an environment
+   writer between a plan's critical sections), not from deferral, and the swap is trivial. It shows the machinery
+   applied to a concurrent writer outside the protocol.
