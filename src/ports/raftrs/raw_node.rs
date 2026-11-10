@@ -938,14 +938,7 @@ impl<T: Storage> RawNode<T> {
     /// with the certificate's hard state, covered by `Persisted(0)`, so that the
     /// durable certificate of the new incarnation is `prev` (`durable_cert`).
     pub open spec fn restart_log(prev: Seq<GhostEntry>, hs: HardState) -> Seq<GhostEntry> {
-        prev.push(crate::ports::raftrs::certs::ready_mark_of(hs, 0))
-            .push(crate::ports::raftrs::certs::persisted_mark_of(0))
-            .push(GhostEntry::Tick)
-            .push(GhostEntry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)))
-            .push(GhostEntry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())))
-            .push(GhostEntry::Set(LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())))
-            .push(GhostEntry::Set(LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())))
-            .push(GhostEntry::Close(ActionLabel::StepAside))
+        crate::ports::raftrs::certs::restart_log(prev, hs) // [B45, M5] stated where the composition reads it
     }
 
     /// [A11] The restart constructor the certificate covers: `new_gated`'s twin for a

@@ -188,6 +188,28 @@ impl crate::protocol::ghost_log_local::LocalInv for RaftPlusP {
     }
 }
 
+/// Within a term, a leader never becomes a candidate again.
+pub proof fn lemma_step_leader_not_candidate(s: LState, s_: LState, c: LConstants)
+    requires LNextAtomic(s, s_, c), s_.current_term == s.current_term, s.role is Leader,
+    ensures !(s_.role is Candidate),
+{
+}
+
+/// Within a term, a candidate that stays campaigning keeps its log (a candidate appends nothing; becoming leader
+/// keeps the log, the leader's first entry is a step of its own).
+pub proof fn lemma_step_candidate_log(s: LState, s_: LState, c: LConstants)
+    requires LNextAtomic(s, s_, c), s_.current_term == s.current_term, s.role is Candidate, campaigning(s_),
+    ensures s_.log == s.log,
+{
+}
+
+/// Within a term, what a campaigning node appends carries that term.
+pub proof fn lemma_step_campaigning_tail(s: LState, s_: LState, c: LConstants)
+    requires LNextAtomic(s, s_, c), s_.current_term == s.current_term, campaigning(s), campaigning(s_),
+    ensures forall|k: int| s.log.len() <= k < s_.log.len() ==> (#[trigger] s_.log[k]).term == s.current_term,
+{
+}
+
 /// A step never lowers the commit index (every update is a maximum or a raise).
 pub proof fn lemma_step_commit_monotone(s: LState, s_: LState, c: LConstants)
     requires LNextAtomic(s, s_, c),
@@ -264,6 +286,65 @@ pub proof fn lemma_chain(log: Seq<Entry<RaftP>>, c: LConstants, k1: int, k2: int
                 assert(s2.log[j] == s1.log[j]);
             }
         }
+    }
+}
+
+/// Within one term ending campaigning, what was appended from `k1` to `k2` carries the term.
+pub proof fn lemma_chain_tail(log: Seq<Entry<RaftP>>, c: LConstants, k1: int, k2: int)
+    requires
+        gc::node_cert_from::<RaftP>(init_state(), log, c),
+        0 <= k1 <= k2 <= gc::nsegs::<RaftP>(log),
+        pre_at(log, k2).current_term == pre_at(log, k1).current_term,
+        campaigning(pre_at(log, k2)),
+    ensures
+        forall|k: int| pre_at(log, k1).log.len() <= k < pre_at(log, k2).log.len() ==>
+            (#[trigger] pre_at(log, k2).log[k]).term == pre_at(log, k1).current_term,
+    decreases k2 - k1,
+{
+    if k1 < k2 {
+        let s = pre_at(log, k1);
+        let s1 = pre_at(log, k1 + 1);
+        let s2 = pre_at(log, k2);
+        lemma_seg_step(log, c, k1);
+        crate::protocol::Raft::refinement_proof::invariants::lemma_lnext_term_monotone(s, s1, c);
+        lemma_range_monotone(log, c, k1 + 1, k2);
+        assert(s1.current_term == s.current_term);
+        lemma_chain(log, c, k1 + 1, k2);
+        lemma_chain_tail(log, c, k1 + 1, k2);
+        lemma_step_campaigning_back(s, s1, c);
+        lemma_step_campaigning_tail(s, s1, c);
+        assert forall|k: int| s.log.len() <= k < s2.log.len() implies (#[trigger] s2.log[k]).term == s.current_term by {
+            if k < s1.log.len() {
+                assert(s2.log[k] == s1.log[k]);
+                assert(s1.log[k].term == s.current_term);
+            }
+        }
+    }
+}
+
+/// Within one term, a node that is a candidate at `k2` was one from `k1` on, with the same log.
+pub proof fn lemma_chain_candidate(log: Seq<Entry<RaftP>>, c: LConstants, k1: int, k2: int)
+    requires
+        gc::node_cert_from::<RaftP>(init_state(), log, c),
+        0 <= k1 <= k2 <= gc::nsegs::<RaftP>(log),
+        pre_at(log, k2).current_term == pre_at(log, k1).current_term,
+        pre_at(log, k2).role is Candidate,
+    ensures pre_at(log, k1).role is Candidate, pre_at(log, k1).log == pre_at(log, k2).log,
+    decreases k2 - k1,
+{
+    if k1 < k2 {
+        let s = pre_at(log, k1);
+        let s1 = pre_at(log, k1 + 1);
+        lemma_seg_step(log, c, k1);
+        crate::protocol::Raft::refinement_proof::invariants::lemma_lnext_term_monotone(s, s1, c);
+        lemma_range_monotone(log, c, k1 + 1, k2);
+        assert(s1.current_term == s.current_term);
+        lemma_chain_candidate(log, c, k1 + 1, k2);
+        lemma_step_campaigning_back(s, s1, c);
+        if s.role is Leader {
+            lemma_step_leader_not_candidate(s, s1, c);
+        }
+        lemma_step_candidate_log(s, s1, c);
     }
 }
 

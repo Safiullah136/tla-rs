@@ -15,7 +15,7 @@
 
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
-use crate::protocol::Raft::ghost_log::{Entry as GEntry, LMark, wf as log_wf, routed, replay, ActionLabel};
+use crate::protocol::Raft::ghost_log::{Entry as GEntry, LMark, wf as log_wf, routed, replay, ActionLabel, LogField, LogValue};
 use crate::protocol::Raft::ghost_log::{log_grows, lemma_routed_empty, dangling_opener, seg_state};
 use crate::protocol::Raft::crash::commit_quorum_plus;
 use crate::ports::raftrs::surface::views::rank; // [A16]
@@ -705,6 +705,23 @@ pub broadcast proof fn lemma_no_sends_from_push(l: Seq<GEntry>, e: GEntry, n: in
     assert forall|k: int| n <= k < l.push(e).len() implies !((#[trigger] l.push(e)[k]) is Send) && !(l.push(e)[k] is Close) by {
         if k < l.len() { assert(l.push(e)[k] == l[k]); }
     }
+}
+
+// ---------------------------------------------------------------
+// [A11, B45 M5] The log a restart starts from
+// ---------------------------------------------------------------
+
+/// A restart's log (`RawNode::new_from_store`): the persisted certificate's log `prev`, a covered `Ready(0)` mark
+/// with the stored hard state, and a step-aside segment.
+pub open spec fn restart_log(prev: Seq<GEntry>, hs: HardState) -> Seq<GEntry> {
+    prev.push(ready_mark_of(hs, 0))
+        .push(persisted_mark_of(0))
+        .push(GEntry::Tick)
+        .push(GEntry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)))
+        .push(GEntry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())))
+        .push(GEntry::Set(LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())))
+        .push(GEntry::Set(LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())))
+        .push(GEntry::Close(ActionLabel::StepAside))
 }
 
 // ---------------------------------------------------------------

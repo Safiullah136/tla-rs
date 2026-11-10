@@ -14,6 +14,9 @@ pub mod tikv;
 /// [A4] raft-rs port -> composition-theorem certificate (verification-only; see file).
 #[path = "raftrs/compose_bridge.rs"]
 pub mod raftrs_compose_bridge;
+/// [B45, M5] raft-rs with crashes: the composition of crashing nodes (verification-only; see file).
+#[path = "raftrs/crash_run.rs"]
+pub mod raftrs_crash_run;
 /// [O5] openraft port -> composition-theorem certificate (verification-only; see file).
 #[path = "openraft/compose_bridge.rs"]
 pub mod openraft_compose_bridge;
