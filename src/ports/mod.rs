@@ -17,6 +17,9 @@ pub mod raftrs_compose_bridge;
 /// [B45, M5] raft-rs with crashes: the composition of crashing nodes (verification-only; see file).
 #[path = "raftrs/crash_run.rs"]
 pub mod raftrs_crash_run;
+/// [B45, M5-4] raft-rs with crashes: the run, folded by hand (verification-only; see file).
+#[path = "raftrs/crash_fold.rs"]
+pub mod raftrs_crash_fold;
 /// [O5] openraft port -> composition-theorem certificate (verification-only; see file).
 #[path = "openraft/compose_bridge.rs"]
 pub mod openraft_compose_bridge;
