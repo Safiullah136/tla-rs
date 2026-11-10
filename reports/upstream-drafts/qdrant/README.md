@@ -1,6 +1,6 @@
 # Qdrant issue drafts (2026-11-09)
 
-Drafts for qdrant/qdrant. **Not posted.** Each draft corresponds to findings in `docs/ghost-log/qdrant/findings.md`.
+Drafts for qdrant/qdrant. **Not posted; on hold (the user, 2026-11-10).** Each draft corresponds to findings in `docs/ghost-log/qdrant/findings.md`.
 
 **Checked on `dev` 2cf6695c5 (2026-11-09).** `consensus_state_machine/` and `collection/mod.rs` are unchanged since
 our pin 0dc965afc (2026-11-03). The tests run on `dev` (`scripts/bench/qdrant/upstream_issue/run_all.sh`).
