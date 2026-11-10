@@ -22,6 +22,7 @@
 use vstd::prelude::*;
 use crate::protocol::ghost_log_core as core;
 use crate::protocol::ghost_log_core::{Entry, LogProtocol};
+use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::{prefix_config, last_conf_index, voters_of, quorum_ok};
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
@@ -183,6 +184,85 @@ impl crate::protocol::ghost_log_local::LocalInv for RaftPlusP {
         match label {
             PlusLabel::Raft(l) => dst_ok(l, unembed_trigger(trigger), dst),
             PlusLabel::Restart { .. } => false,
+        }
+    }
+}
+
+/// A step never lowers the commit index (every update is a maximum or a raise).
+pub proof fn lemma_step_commit_monotone(s: LState, s_: LState, c: LConstants)
+    requires LNextAtomic(s, s_, c),
+    ensures s.commit_index <= s_.commit_index,
+{
+}
+
+// ---------------------------------------------------------------
+// [B45, M5] The chain of a certified log: segment pre-states
+// ---------------------------------------------------------------
+
+/// The state before segment `k` of a certified log (the state at its end for `k == nsegs`).
+pub open spec fn pre_at(log: Seq<Entry<RaftP>>, k: int) -> LState {
+    gc::seg_pre_from::<RaftP>(init_state(), log, k)
+}
+
+/// Segment `k` is one step from `pre_at(k)` to `pre_at(k + 1)`.
+pub proof fn lemma_seg_step(log: Seq<Entry<RaftP>>, c: LConstants, k: int)
+    requires gc::node_cert_from::<RaftP>(init_state(), log, c), 0 <= k < gc::nsegs::<RaftP>(log),
+    ensures LNextAtomic(pre_at(log, k), pre_at(log, k + 1), c),
+{
+    gc::lemma_seg_facts::<RaftP>(init_state(), log, c, k);
+    let s = pre_at(log, k);
+    let s_ = gc::seg_post_from::<RaftP>(init_state(), log, k);
+    assert(s_ == pre_at(log, k + 1));
+    <RaftP as LogProtocol>::lemma_action_next(gc::seg_label::<RaftP>(log, k), s, s_, c, gc::seg_sent::<RaftP>(log, k));
+}
+
+/// The term and the commit index only grow along a certified log.
+pub proof fn lemma_range_monotone(log: Seq<Entry<RaftP>>, c: LConstants, k1: int, k2: int)
+    requires gc::node_cert_from::<RaftP>(init_state(), log, c), 0 <= k1 <= k2 <= gc::nsegs::<RaftP>(log),
+    ensures
+        pre_at(log, k1).current_term <= pre_at(log, k2).current_term,
+        pre_at(log, k1).commit_index <= pre_at(log, k2).commit_index,
+    decreases k2 - k1,
+{
+    if k1 < k2 {
+        lemma_seg_step(log, c, k1);
+        crate::protocol::Raft::refinement_proof::invariants::lemma_lnext_term_monotone(pre_at(log, k1), pre_at(log, k1 + 1), c);
+        lemma_step_commit_monotone(pre_at(log, k1), pre_at(log, k1 + 1), c);
+        lemma_range_monotone(log, c, k1 + 1, k2);
+    }
+}
+
+/// Within one term, a node campaigning at segment `k2` campaigned from `k1` on, and its log and commit index only
+/// grew (the chain a leader's restart cut rests on, b45.md §3c).
+pub proof fn lemma_chain(log: Seq<Entry<RaftP>>, c: LConstants, k1: int, k2: int)
+    requires
+        gc::node_cert_from::<RaftP>(init_state(), log, c),
+        0 <= k1 <= k2 <= gc::nsegs::<RaftP>(log),
+        pre_at(log, k2).current_term == pre_at(log, k1).current_term,
+        campaigning(pre_at(log, k2)),
+    ensures
+        campaigning(pre_at(log, k1)),
+        log_prefix(pre_at(log, k1).log, pre_at(log, k2).log),
+        pre_at(log, k1).commit_index <= pre_at(log, k2).commit_index,
+    decreases k2 - k1,
+{
+    if k1 < k2 {
+        let s = pre_at(log, k1);
+        let s1 = pre_at(log, k1 + 1);
+        let s2 = pre_at(log, k2);
+        lemma_seg_step(log, c, k1);
+        crate::protocol::Raft::refinement_proof::invariants::lemma_lnext_term_monotone(s, s1, c);
+        lemma_step_commit_monotone(s, s1, c);
+        lemma_range_monotone(log, c, k1 + 1, k2);
+        assert(s1.current_term == s.current_term);
+        lemma_chain(log, c, k1 + 1, k2);
+        lemma_step_campaigning_back(s, s1, c);
+        lemma_step_campaigning_log(s, s1, c);
+        assert(log_prefix(s.log, s2.log)) by {
+            assert forall|j: int| 0 <= j < s.log.len() implies #[trigger] s2.log[j] == s.log[j] by {
+                assert(s1.log[j] == s.log[j]);
+                assert(s2.log[j] == s1.log[j]);
+            }
         }
     }
 }
