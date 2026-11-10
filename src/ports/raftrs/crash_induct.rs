@@ -138,15 +138,26 @@ pub open spec fn causal(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>) 
 // The invariant
 // ---------------------------------------------------------------
 
-pub open spec fn fold_inv(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int) -> bool {
+/// The run half of the invariant: a clean Raft⁺ run, and the shape.
+pub open spec fn fold_run(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int) -> bool {
     let p = pst(hs, n, cfg0, sched, k);
     &&& plus_run(pbeh(hs, n, cfg0, sched, k), psteps(hs, n, cfg0, sched, k))
     &&& plus_clean(psteps(hs, n, cfg0, sched, k))
     &&& rc::ds_inv(n, cfg0, p.ds)
     &&& durable_inv(p)
+}
+
+/// The node half: positions, passed states, stretches.
+pub open spec fn fold_nodes(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int) -> bool {
+    let p = pst(hs, n, cfg0, sched, k);
     &&& forall|i: int| 0 <= i < n ==> #[trigger] p.ds.server_states[i] == state_before(hs[i], gc::count(sched, i, k))
     &&& forall|i: int| 0 <= i < n ==> #[trigger] passed_ok(hs[i], rc::cluster_c(n, cfg0, i), gc::count(sched, i, k))
     &&& forall|i: int| 0 <= i < n ==> #[trigger] stretch_ok(hs[i], gc::count(sched, i, k), p.durable[i])
+}
+
+pub open spec fn fold_inv(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int) -> bool {
+    &&& fold_run(hs, n, cfg0, sched, k)
+    &&& fold_nodes(hs, n, cfg0, u, sched, k)
 }
 
 /// A node's first position is its first incarnation's start.
@@ -437,6 +448,19 @@ proof fn lemma_seg_stretch(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i:
 // One schedule step, by its event
 // ---------------------------------------------------------------
 
+/// The run half of one schedule step: a clean Raft⁺ step, and the shape.
+pub open spec fn step_run_post(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int) -> bool {
+    let i = sched[k];
+    let e = gc::count(sched, i, k);
+    let p = pst(hs, n, cfg0, sched, k);
+    let p_ = pst(hs, n, cfg0, sched, k + 1);
+    let ps = ev_step(hs, n, cfg0, p, i, e);
+    &&& plus_step_ok(p, p_, ps)
+    &&& (ps matches PlusStep::Act { st, .. } ==> st.target != Some(st.server_id))
+    &&& rc::ds_inv(n, cfg0, p_.ds)
+    &&& durable_inv(p_)
+}
+
 /// What one schedule step gives: a clean Raft⁺ step, the shape, the other nodes untouched, the stepping node in the
 /// state before its next event, the states it passed before it with RaftOR's facts, and the stretch bound.
 pub open spec fn step_post(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int) -> bool {
@@ -447,10 +471,7 @@ pub open spec fn step_post(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int
     let p = pst(hs, n, cfg0, sched, k);
     let p_ = pst(hs, n, cfg0, sched, k + 1);
     let ps = ev_step(hs, n, cfg0, p, i, e);
-    &&& plus_step_ok(p, p_, ps)
-    &&& (ps matches PlusStep::Act { st, .. } ==> st.target != Some(st.server_id))
-    &&& rc::ds_inv(n, cfg0, p_.ds)
-    &&& durable_inv(p_)
+    &&& step_run_post(hs, n, cfg0, sched, k)
     &&& (forall|jj: int| 0 <= jj < n && jj != i ==>
             #[trigger] p_.ds.server_states[jj] == p.ds.server_states[jj] && p_.durable[jj] == p.durable[jj])
     &&& p_.ds.server_states[i] == state_before(h, e + 1)
@@ -609,6 +630,116 @@ proof fn lemma_step_restart(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, 
     assert forall|k2: int| 0 <= k2 < own_lo(h, j + 1) implies node_ok(#[trigger] pre_at(h.incs[j + 1], k2), c) by {
         assert(pre_at(h.incs[j + 1], k2) == pre_at(l, k2));
     }
+}
+
+// ---------------------------------------------------------------
+// The induction and the theorem
+// ---------------------------------------------------------------
+
+/// One schedule step keeps the node half (given the step's facts and RaftOR's at the new state).
+#[verifier::spinoff_prover]
+proof fn lemma_fold_nodes_step(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int)
+    requires
+        hists_ok(hs, n, cfg0, u), sched_ok(hs, n, sched),
+        fold_nodes(hs, n, cfg0, u, sched, k), 0 <= k < sched.len(),
+        step_post(hs, n, cfg0, sched, k),
+        node_ok(pst(hs, n, cfg0, sched, k + 1).ds.server_states[sched[k]], rc::cluster_c(n, cfg0, sched[k])),
+    ensures fold_nodes(hs, n, cfg0, u, sched, k + 1),
+{
+    hide(step_run_post);
+    let i = sched[k];
+    let h = hs[i];
+    let e = gc::count(sched, i, k);
+    let c = rc::cluster_c(n, cfg0, i);
+    let p = pst(hs, n, cfg0, sched, k);
+    let p_ = pst(hs, n, cfg0, sched, k + 1);
+    assert(0 <= i < n);
+    assert forall|jj: int| 0 <= jj < n implies #[trigger] p_.ds.server_states[jj] == state_before(hs[jj], gc::count(sched, jj, k + 1)) by {
+        lemma_count_step(sched, k, jj);
+        if jj != i {
+            assert(p.ds.server_states[jj] == state_before(hs[jj], gc::count(sched, jj, k)));
+        }
+    }
+    assert forall|jj: int| 0 <= jj < n implies #[trigger] passed_ok(hs[jj], rc::cluster_c(n, cfg0, jj), gc::count(sched, jj, k + 1)) by {
+        lemma_count_step(sched, k, jj);
+        if jj != i {
+            assert(passed_ok(hs[jj], rc::cluster_c(n, cfg0, jj), gc::count(sched, jj, k)));
+        } else {
+            let q = pos_of(h, e + 1);
+            assert forall|k2: int| 0 <= k2 <= q.1 implies node_ok(#[trigger] pre_at(h.incs[q.0], k2), c) by {
+                if k2 == q.1 {
+                    assert(pre_at(h.incs[q.0], k2) == state_before(h, e + 1));
+                }
+            }
+        }
+    }
+    assert forall|jj: int| 0 <= jj < n implies #[trigger] stretch_ok(hs[jj], gc::count(sched, jj, k + 1), p_.durable[jj]) by {
+        lemma_count_step(sched, k, jj);
+        if jj != i {
+            assert(stretch_ok(hs[jj], gc::count(sched, jj, k), p.durable[jj]));
+        }
+    }
+}
+
+/// One schedule step keeps the fold's invariant.
+#[verifier::spinoff_prover]
+pub proof fn lemma_fold_step(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int)
+    requires
+        hists_ok(hs, n, cfg0, u), sched_ok(hs, n, sched), causal(hs, n, cfg0, sched),
+        fold_inv(hs, n, cfg0, u, sched, k), 0 <= k < sched.len(),
+    ensures fold_inv(hs, n, cfg0, u, sched, k + 1),
+{
+    let i = sched[k];
+    let h = hs[i];
+    let e = gc::count(sched, i, k);
+    let p_ = pst(hs, n, cfg0, sched, k + 1);
+    gc::lemma_count_nonneg(sched, i, k);
+    assert(0 <= i < n && 0 <= e < evs(h).len());
+    if evs(h)[e] is Seg {
+        lemma_step_seg(hs, n, cfg0, u, sched, k);
+    } else {
+        lemma_step_restart(hs, n, cfg0, u, sched, k);
+    }
+    assert(step_run_post(hs, n, cfg0, sched, k));
+    lemma_run_extend(hs, n, cfg0, sched, k);
+    let DS = lemma_or_at(hs, n, cfg0, sched, k + 1);
+    lemma_node_ok_at(p_, DS, n, cfg0, i);
+    lemma_fold_nodes_step(hs, n, cfg0, u, sched, k);
+}
+
+/// The fold's invariant at every step of the schedule.
+pub proof fn lemma_fold_inv(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int)
+    requires
+        hists_ok(hs, n, cfg0, u), sched_ok(hs, n, sched), causal(hs, n, cfg0, sched),
+        0 <= k <= sched.len(),
+    ensures fold_inv(hs, n, cfg0, u, sched, k),
+    decreases k,
+{
+    if k == 0 {
+        lemma_fold_init(hs, n, cfg0, u, sched);
+    } else {
+        lemma_fold_inv(hs, n, cfg0, u, sched, k - 1);
+        lemma_fold_step(hs, n, cfg0, u, sched, k - 1);
+    }
+}
+
+/// [B45, M5-4] THE CRASH RUN, schedule form: crashing raft-rs nodes, each with valid history of certified
+/// incarnations (the port's logs, cut where their messages last left), interleaved by a schedule under which every
+/// consumed packet is in the network, form a clean Raft⁺ run, and RaftOR's safety invariant holds at the lift of
+/// every state of it.
+pub proof fn theorem_crash_run_safety(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int)
+    -> (DS: OS::RaftDistributedState)
+    requires
+        hists_ok(hs, n, cfg0, u), sched_ok(hs, n, sched), causal(hs, n, cfg0, sched),
+        0 <= k <= sched.len(),
+    ensures
+        plus_run(pbeh(hs, n, cfg0, sched, k), psteps(hs, n, cfg0, sched, k)),
+        plus_clean(psteps(hs, n, cfg0, sched, k)),
+        sim_plus(pst(hs, n, cfg0, sched, k), DS),
+        OI::RaftSafetyInvariant(DS),
+{
+    lemma_fold_inv(hs, n, cfg0, u, sched, k);
+    lemma_or_at(hs, n, cfg0, sched, k)
 }
 
 } // verus!
