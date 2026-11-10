@@ -210,6 +210,21 @@ pub proof fn lemma_step_campaigning_tail(s: LState, s_: LState, c: LConstants)
 {
 }
 
+/// [B45, M5] The terms in a state's log are at most its term (RaftOR's `CurrentTermGeLogTerms`, at the state's lift).
+pub open spec fn terms_bounded(s: LState) -> bool {
+    forall|k: int| 0 <= k < s.log.len() ==> (#[trigger] s.log[k]).term <= s.current_term
+}
+
+/// [B45, M5] What a restart needs of the persisted certificate's state `v` besides the logs (RaftOR's invariant at
+/// its lift): K13, and the configuration it applied is its log's at its configuration index.
+pub open spec fn restart_global_ok(v: LState, c: LConstants) -> bool {
+    &&& superseded_conf_committed_rs(v.log, v.commit_index)
+    &&& 0 <= v.conf_index <= v.commit_index <= v.log.len()
+    &&& last_conf_index(v.log.take(v.conf_index)) == v.conf_index
+    &&& v.config == prefix_config(c, v.log.take(v.conf_index)).0
+    &&& v.outgoing == prefix_config(c, v.log.take(v.conf_index)).1
+}
+
 /// A step never lowers the commit index (every update is a maximum or a raise).
 pub proof fn lemma_step_commit_monotone(s: LState, s_: LState, c: LConstants)
     requires LNextAtomic(s, s_, c),

@@ -11,7 +11,7 @@ use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::ghost_log::{Entry as GEntry, RaftP, replay, init_state, LogField, LogValue, apply_set};
 use crate::protocol::Raft::raft::{prefix_config, last_conf_index};
 use crate::protocol::Raft::crash::{LRestartRS, superseded_conf_committed_rs, pre_at, lemma_chain, campaigning, log_prefix,
-    lemma_chain_tail, lemma_chain_candidate, lemma_range_monotone};
+    lemma_chain_tail, lemma_chain_candidate, lemma_range_monotone, terms_bounded, restart_global_ok};
 use crate::protocol::Raft::ghost_log::ActionLabel;
 use crate::protocol::ghost_log_compose as gc;
 use crate::protocol::ghost_log_core as core;
@@ -129,16 +129,6 @@ pub open spec fn cut_ok(l: Seq<GEntry>, x: int) -> bool {
     &&& (x == p || (tv_early_ok(l.take(x + 1)) && replay(l.take(x)).role is Leader))
 }
 
-/// The global facts the restart needs at the persisted certificate's state `v` (RaftOR's invariant there, M5-4):
-/// K13, and the configuration it applied is the log's at its configuration index.
-pub open spec fn restart_global_ok(v: LState, c: LConstants) -> bool {
-    &&& superseded_conf_committed_rs(v.log, v.commit_index)
-    &&& 0 <= v.conf_index <= v.commit_index <= v.log.len()
-    &&& last_conf_index(v.log.take(v.conf_index)) == v.conf_index
-    &&& v.config == prefix_config(c, v.log.take(v.conf_index)).0
-    &&& v.outgoing == prefix_config(c, v.log.take(v.conf_index)).1
-}
-
 /// [M5-2] A crash at cut `x` of incarnation `l` and the restart from its persisted certificate `P` are one
 /// `LRestartRS` step from the state at `x`: the log cut to `P`'s, `P`'s commit and configuration index, the term
 /// and vote kept (between `P` and `x` the leader's Readies all carry `x`'s, and within that term it only appended).
@@ -202,11 +192,6 @@ pub proof fn lemma_restart_step(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: i
 // ---------------------------------------------------------------
 // [M5-3] A commit's flush between the persisted certificate and the cut
 // ---------------------------------------------------------------
-
-/// The terms in a state's log are at most its term (RaftOR's `CurrentTermGeLogTerms`, at the state's lift).
-pub open spec fn terms_bounded(s: LState) -> bool {
-    forall|k: int| 0 <= k < s.log.len() ==> (#[trigger] s.log[k]).term <= s.current_term
-}
 
 /// The segment count of a prefix grows with it.
 pub proof fn lemma_kpos_mono(l: Seq<GEntry>, p1: int, p2: int)
