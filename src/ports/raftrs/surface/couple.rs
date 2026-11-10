@@ -124,6 +124,8 @@ impl<T: Storage> Raft<T> {
         &&& crate::ports::raftrs::certs::certs_ok_of(self.c@, self.universe(), self.log@)
         // [fix F10] (B45, T1) and the term and vote the Readies carried, and no append or snapshot sent to itself
         &&& crate::ports::raftrs::certs::b45_log_ok(self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending)
+        // [B45, R2' (e)] and what each commit counted the leader for
+        &&& crate::ports::raftrs::certs::commits_ok(self.log@, self.c@)
     }
 
     /// The mid-action invariant: everything `inv` says except that the log

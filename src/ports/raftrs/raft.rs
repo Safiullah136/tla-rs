@@ -88,6 +88,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
     crate::ports::raftrs::certs::lemma_persisted_ok_grow, // [B45, R2' (P3)] and what a leader's persisted index rests on
     crate::ports::raftrs::certs::lemma_persisted_ok_push_auto, // [B45, R2' (P3)] (a push)
+    crate::ports::raftrs::certs::lemma_commits_push_auto, // [B45, R2' (e)] and the commits' witnesses
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::group_recvs; // [A19] and IOMatch's receive half through them
@@ -2073,8 +2074,17 @@ impl<T: Storage> Raft<T> {
                 self.lemma_commit_quorum_plus(mci); // [B45]
                 assert(crate::protocol::Raft::crash::commit_quorum_plus(s0, self.c@, mci as int, old(self).r.raft_log.persisted as int));
                 assert(LAdvanceCommitIndex(s0, replay(self.log@), self.c@, mci as int, seg_sends(self.log@)));
+                // [B45, R2' (e)] the leader counted up to its persisted index, which rests on the log (`persisted-rests`)
+                assert(old(self).persisted_rests());
+                assert(s0.commit_index == old(self).r.raft_log.committed as int);
+                assert(s0.current_term == old(self).r.term as int);
+                assert(s0.log == old(self).log_view());
+                assert(seg_state(self.log@) == s0);
+                assert(crate::ports::raftrs::certs::commit_witnessed(self.log@, s0, self.c@, mci as int));
             }
+            let ghost lc = self.log@; // [B45, R2' (e)]
             self.close_seg(Ghost(ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }));
+            proof { crate::ports::raftrs::certs::lemma_commits_push_close(lc, self.c@, mci as int); }
             let (self_id, committed) = (self.id, self.raft_log.committed);
             let ghost prs0 = self.prs;
             let ghost pre = *self;

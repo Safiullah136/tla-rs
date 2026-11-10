@@ -65,6 +65,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::certs::lemma_record_marked_grow, // [B45, R2' (c)] and every Ready record's mark
     crate::ports::raftrs::certs::lemma_persisted_ok_grow, // [B45, R2' (P3)] and what a leader's persisted index rests on
     crate::ports::raftrs::certs::lemma_persisted_ok_push_auto, // [B45, R2' (P3)] (a push)
+    crate::ports::raftrs::certs::lemma_commits_push_auto, // [B45, R2' (e)] and the commits' witnesses
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::lemma_sent_ok_grow_auto, // [A19] and IOMatch's send half through them
@@ -866,6 +867,7 @@ impl<T: Storage> RawNode<T> {
         &&& crate::protocol::Raft::ghost_log::routed(prev)
         &&& crate::ports::raftrs::certs::certs_ok_of(cc, u, prev) // [A14 H2] its own `Ready` marks carry certificates
         &&& crate::ports::raftrs::certs::no_self_sends(prev, cc.my_id) // [B45, T1] and it sent no append or snapshot to itself
+        &&& crate::ports::raftrs::certs::commits_ok(prev, cc) // [B45, R2' (e)] and its commits are witnessed
         &&& v.current_term == hs.term as int
         &&& v.has_voted == (hs.vote != 0)
         &&& v.voted_for == (if hs.vote == 0 { 0int } else { rank(u, hs.vote) })
@@ -894,6 +896,8 @@ impl<T: Storage> RawNode<T> {
             crate::ports::raftrs::certs::certs_ok_of(
                 LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) }, u, k.log), // [A14 H2]
             crate::ports::raftrs::certs::no_self_sends(k.log, rank(u, c.id)), // [B45, T1] a prefix of a log that kept it
+            crate::ports::raftrs::certs::commits_ok(k.log, // [B45, R2' (e)] likewise
+                LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) }),
             u.contains(c.id) && !u.contains(INVALID_ID),
             Self::restart_store_ok(c, store),
             // the store holds the certificate's hard state and log

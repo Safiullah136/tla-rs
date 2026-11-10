@@ -48,6 +48,7 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
     crate::ports::raftrs::certs::lemma_persisted_ok_grow, // [B45, R2' (P3)] and what a leader's persisted index rests on
     crate::ports::raftrs::certs::lemma_persisted_ok_push_auto, // [B45, R2' (P3)] (a push)
+    crate::ports::raftrs::certs::lemma_commits_push_auto, // [B45, R2' (e)] and the commits' witnesses
     crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
     crate::protocol::Raft::ghost_log::group_log_grows_push, // [A19] the log-growth rules of the step template
     crate::ports::raftrs::outputs::group_recvs, // [A19] and IOMatch's receive half through them
@@ -854,6 +855,52 @@ pub proof fn lemma_emit_log_no_marks(voters: Set<u64>, log: Seq<GEntry>, msgs: S
     crate::protocol::ghost_log_wire::lemma_emit_log_no_marks::<crate::protocol::Raft::ghost_log::RaftP, RaftWire>(raft_wire(voters), log, msgs, lo, hi);
 }
 
+/// [B45, R2' (e)] An emission closes no commit: its closes carry send labels.
+pub proof fn lemma_emit_msg_no_commit(voters: Set<u64>, log: Seq<GEntry>, m: Message, i: int)
+    requires i >= 0,
+    ensures forall|t: int| log.len() <= t < emit_msg(voters, log, m, i).len() ==>
+        !crate::ports::raftrs::certs::is_commit_close(#[trigger] emit_msg(voters, log, m, i)[t]),
+    decreases i,
+{
+    if i > 0 {
+        lemma_emit_msg_no_commit(voters, log, m, i - 1);
+        lemma_emit_msg_no_marks(voters, log, m, i - 1);
+        let e0 = emit_msg(voters, log, m, i - 1);
+        let e = emit_msg(voters, log, m, i);
+        assert(e == e0.push(GEntry::Tick).push(GEntry::Send(raft_wire(voters).dst(m), raft_wire(voters).view_at(m, i - 1)))
+            .push(GEntry::Close(send_label_at(voters, m, i - 1))));
+        assert forall|t: int| log.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_commit_close(#[trigger] e[t]) by {
+            if t < e0.len() { assert(e[t] == e0[t]); }
+        }
+    }
+}
+
+pub proof fn lemma_emit_log_no_commit(voters: Set<u64>, log: Seq<GEntry>, msgs: Seq<Message>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= msgs.len(),
+    ensures forall|t: int| log.len() <= t < emit_log(voters, log, msgs, lo, hi).len() ==>
+        !crate::ports::raftrs::certs::is_commit_close(#[trigger] emit_log(voters, log, msgs, lo, hi)[t]),
+    decreases hi - lo,
+{
+    if lo < hi {
+        lemma_emit_log_no_commit(voters, log, msgs, lo, hi - 1);
+        lemma_emit_log_no_marks(voters, log, msgs, lo, hi - 1);
+        let e0 = emit_log(voters, log, msgs, lo, hi - 1);
+        let m = msgs[hi - 1];
+        let cnt = raft_wire(voters).count(m);
+        let e = emit_log(voters, log, msgs, lo, hi);
+        assert(e == emit_msg(voters, e0, m, cnt));
+        if cnt > 0 {
+            lemma_emit_msg_no_commit(voters, e0, m, cnt);
+            lemma_emit_msg_no_marks(voters, e0, m, cnt);
+        } else {
+            assert(e == e0);
+        }
+        assert forall|t: int| log.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_commit_close(#[trigger] e[t]) by {
+            if t < e0.len() { assert(e.take(e0.len() as int)[t] == e0[t]); }
+        }
+    }
+}
+
 /// `RaftLog::maybe_append`'s accept case, as a predicate on the conflict
 /// position it found (its functional contract, restated for the lemma above).
 pub open spec fn append_conflict<T: Storage>(rl0: crate::ports::raftrs::raft_log::RaftLog<T>,
@@ -1378,6 +1425,8 @@ pub proof fn lemma_append_groups_no_marks(voters: Set<u64>, my_id: int, src: int
             && forall|t: int| l.len() <= t < e.len() ==> !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
                 // [B45, T1] its sends are replies
                 && (e[t] is Send ==> e[t]->Send_1 is AppendResponse)
+                // [B45, R2' (e)] and it closes no commit
+                && !crate::ports::raftrs::certs::is_commit_close(e[t])
     }),
     decreases i,
 {
@@ -1387,7 +1436,7 @@ pub proof fn lemma_append_groups_no_marks(voters: Set<u64>, my_id: int, src: int
         let e = append_groups(voters, my_id, src, l, s0, m, i);
         assert(e.take(l.len() as int) =~= g.take(l.len() as int));
         assert forall|t: int| l.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] e[t])
-            && (e[t] is Send ==> e[t]->Send_1 is AppendResponse) by {
+            && (e[t] is Send ==> e[t]->Send_1 is AppendResponse) && !crate::ports::raftrs::certs::is_commit_close(e[t]) by {
             if t < g.len() { assert(e[t] == g[t]); }
         }
     } else {
@@ -1991,6 +2040,7 @@ impl<T: Storage> Raft<T> {
     {
         assert forall|k: int| pre.log@.len() <= k < post.log@.len() implies !crate::ports::raftrs::certs::self_send(#[trigger] post.log@[k], pre.c@.my_id) by {}
         crate::ports::raftrs::certs::lemma_b45_grow_kept(pre.log@, post.log@, pre.c@.my_id, pre.tv.term, pre.tv.vote, pre.tv.pending);
+        crate::ports::raftrs::certs::lemma_commits_grow(pre.log@, post.log@, pre.c@); // [B45, R2' (e)] it closed nothing
         assert forall|i: int| 0 <= i < post.msgs@.len() implies post.wire_msg_ok(#[trigger] post.msgs@[i]) by {
             let m = post.msgs@[i];
             assert(pre.wire_msg_ok(m));
@@ -3446,6 +3496,8 @@ impl<T: Storage> Raft<T> {
             let pp = self.r.raft_log.persisted;
             let tp = self.log_view()[pp - 1].term;
             assert(l =~= l0.push(l.last()));
+            assert(l.take(l0.len() as int) =~= l0);
+            crate::ports::raftrs::certs::lemma_commits_take(l, self.c@, l0.len() as int); // [B45, R2' (e)]
             if crate::ports::raftrs::certs::persisted_ok_log(l, pp, self.r.term as int, tp) {
                 crate::ports::raftrs::certs::lemma_persisted_ok_drop_opener(l0, l.last(), pp, self.r.term as int, tp);
             } } } // [A11, A14 H2; B45 f10']
@@ -3526,6 +3578,14 @@ impl<T: Storage> Raft<T> {
                 }
             }
             crate::ports::raftrs::certs::lemma_b45_grow(l, self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending); // [fix F10] (B45, T1)
+            // [B45, R2'] the emission closes no commit, and keeps what the leader's persisted index rests on
+            lemma_emit_log_no_commit(voters, l, ms, n0, ms.len() as int);
+            crate::ports::raftrs::certs::lemma_commits_grow(l, self.log@, self.c@);
+            let pp = self.r.raft_log.persisted;
+            let tp = self.log_view()[pp - 1].term;
+            if crate::ports::raftrs::certs::persisted_ok_log(l, pp, self.r.term as int, tp) {
+                crate::ports::raftrs::certs::lemma_persisted_ok_grow(l, self.log@, pp, self.r.term as int, tp);
+            }
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(self.log@)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, self.log@); // [A13 F2]
             let e = self.log@;
@@ -3648,6 +3708,11 @@ impl<T: Storage> Raft<T> {
                 if k >= 2 { } else if t == l.len() { assert(e[t] == e_log); } else { assert(e[t] == e_ci); }
             }
             crate::ports::raftrs::certs::lemma_b45_grow(l, e, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending); // [fix F10] (B45, T1)
+            // [B45, R2' (e)] the rewrite closes no commit
+            assert forall|t: int| l.len() <= t < e.len() implies !crate::ports::raftrs::certs::is_commit_close(#[trigger] e[t]) by {
+                if k >= 2 { } else if t == l.len() { assert(e[t] == e_log); } else { assert(e[t] == e_ci); }
+            }
+            crate::ports::raftrs::certs::lemma_commits_grow(l, e, self.c@);
             assert(log_wf(e));
             assert(crate::ports::raftrs::outputs::openers_at_boundaries(e)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, e); // [A13 F2]
@@ -4259,6 +4324,7 @@ impl<T: Storage> Raft<T> {
         let ghost c = self.c@;
         proof {
             crate::ports::raftrs::certs::lemma_b45_empty(self.c@.my_id); // [fix F10] (B45, T1)
+            crate::ports::raftrs::certs::lemma_commits_empty(self.c@); // [B45, R2' (e)]
             self.lemma_init_replay(); crate::ports::raftrs::certs::lemma_certs_empty(self.c@, self.universe());
             assert(self.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
             crate::ports::raftrs::outputs::lemma_read_outs_empty(self.log@);

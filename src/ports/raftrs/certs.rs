@@ -16,7 +16,8 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::ghost_log::{Entry as GEntry, LMark, wf as log_wf, routed, replay, ActionLabel};
-use crate::protocol::Raft::ghost_log::{log_grows, lemma_routed_empty, dangling_opener};
+use crate::protocol::Raft::ghost_log::{log_grows, lemma_routed_empty, dangling_opener, seg_state};
+use crate::protocol::Raft::crash::commit_quorum_plus;
 use crate::ports::raftrs::surface::views::rank; // [A16]
 use crate::ports::raftrs::eraftpb::HardState;
 
@@ -687,9 +688,9 @@ pub proof fn lemma_b45_early(log: Seq<GEntry>, me: int, t: u64, v: u64)
     lemma_tv_early(log, t, v, pos);
 }
 
-/// No send recorded at or after position `n` (what a function that only writes fields leaves).
+/// No send and no close recorded at or after position `n` (what a function that only writes fields leaves).
 pub open spec fn no_sends_from(l: Seq<GEntry>, n: int) -> bool {
-    forall|k: int| n <= k < l.len() ==> !((#[trigger] l[k]) is Send)
+    forall|k: int| n <= k < l.len() ==> !((#[trigger] l[k]) is Send) && !(l[k] is Close)
 }
 
 pub proof fn lemma_no_sends_from_here(l: Seq<GEntry>)
@@ -698,10 +699,10 @@ pub proof fn lemma_no_sends_from_here(l: Seq<GEntry>)
 }
 
 pub broadcast proof fn lemma_no_sends_from_push(l: Seq<GEntry>, e: GEntry, n: int)
-    requires no_sends_from(l, n), !(e is Send),
+    requires no_sends_from(l, n), !(e is Send), !(e is Close),
     ensures #[trigger] no_sends_from(l.push(e), n),
 {
-    assert forall|k: int| n <= k < l.push(e).len() implies !((#[trigger] l.push(e)[k]) is Send) by {
+    assert forall|k: int| n <= k < l.push(e).len() implies !((#[trigger] l.push(e)[k]) is Send) && !(l.push(e)[k] is Close) by {
         if k < l.len() { assert(l.push(e)[k] == l[k]); }
     }
 }
@@ -892,6 +893,106 @@ pub proof fn lemma_persisted_witness_report(l: Seq<GEntry>, number: u64, nr: u64
     assert(is_persisted_mark(l2[z]) && mark_number(l2[z]) == number);
     assert(q < z && mark_number(l2[q]) <= mark_number(l2[z]));
     assert(covered(l2, q));
+}
+
+// ---------------------------------------------------------------
+// [B45, R2' (e)] A leader's commits, with what they counted it for
+// ---------------------------------------------------------------
+
+pub open spec fn is_commit_close(e: GEntry) -> bool {
+    e matches GEntry::Close(ActionLabel::AdvanceCommitIndex { .. })
+}
+
+pub open spec fn commit_close_index(e: GEntry) -> int {
+    match e {
+        GEntry::Close(ActionLabel::AdvanceCommitIndex { new_commit_index }) => new_commit_index,
+        _ => 0,
+    }
+}
+
+/// A commit to `nci` from state `s` counts the node only up to a length its log `l` witnesses: one at or below the
+/// commit index (the node is then not counted), or one `persisted_ok_log` holds of (Raft+'s commit guard, read off
+/// the log: b45.md §3c).
+pub open spec fn commit_witnessed(l: Seq<GEntry>, s: LState, c: LConstants, nci: int) -> bool {
+    exists|d: u64| #![trigger commit_quorum_plus(s, c, nci, d as int)]
+        commit_quorum_plus(s, c, nci, d as int)
+        && (d as int <= s.commit_index
+            || (d as int <= s.log.len() && persisted_ok_log(l, d, s.current_term, s.log[d - 1].term)))
+}
+
+/// Every `AdvanceCommitIndex` segment of the log is witnessed where it closed.
+#[verifier::opaque]
+pub open spec fn commits_ok(log: Seq<GEntry>, c: LConstants) -> bool {
+    forall|k: int| #![trigger log[k]] 0 <= k < log.len() && is_commit_close(log[k]) ==>
+        commit_witnessed(log.take(k), seg_state(log.take(k)), c, commit_close_index(log[k]))
+}
+
+pub proof fn lemma_commits_empty(c: LConstants)
+    ensures commits_ok(Seq::<GEntry>::empty(), c),
+{
+    reveal(commits_ok);
+}
+
+/// A prefix keeps it.
+pub proof fn lemma_commits_take(l: Seq<GEntry>, c: LConstants, n: int)
+    requires commits_ok(l, c), 0 <= n <= l.len(),
+    ensures commits_ok(l.take(n), c),
+{
+    reveal(commits_ok);
+    let l2 = l.take(n);
+    assert forall|k: int| #![trigger l2[k]] 0 <= k < l2.len() && is_commit_close(l2[k]) implies
+        commit_witnessed(l2.take(k), seg_state(l2.take(k)), c, commit_close_index(l2[k])) by {
+        assert(l2[k] == l[k]);
+        assert(l2.take(k) =~= l.take(k));
+    }
+}
+
+/// Growth by no commit close keeps it.
+pub proof fn lemma_commits_grow(l: Seq<GEntry>, l2: Seq<GEntry>, c: LConstants)
+    requires commits_ok(l, c), log_grows(l, l2), forall|k: int| l.len() <= k < l2.len() ==> !is_commit_close(#[trigger] l2[k]),
+    ensures commits_ok(l2, c),
+{
+    reveal(commits_ok);
+    assert forall|k: int| #![trigger l2[k]] 0 <= k < l2.len() && is_commit_close(l2[k]) implies
+        commit_witnessed(l2.take(k), seg_state(l2.take(k)), c, commit_close_index(l2[k])) by {
+        assert(k < l.len());
+        assert(l2.take(l.len() as int)[k] == l[k]);
+        assert(l2.take(k) =~= l.take(k)) by {
+            assert forall|j: int| 0 <= j < k implies #[trigger] l2.take(k)[j] == l.take(k)[j] by {
+                assert(l2.take(l.len() as int)[j] == l[j]);
+            }
+        }
+    }
+}
+
+/// A push of anything but a commit close keeps it.
+pub broadcast proof fn lemma_commits_push_auto(l: Seq<GEntry>, e: GEntry, c: LConstants)
+    requires commits_ok(l, c), !is_commit_close(e),
+    ensures #[trigger] commits_ok(l.push(e), c),
+{
+    crate::protocol::Raft::ghost_log::lemma_log_grows_push(l, e);
+    assert forall|k: int| l.len() <= k < l.push(e).len() implies !is_commit_close(#[trigger] l.push(e)[k]) by {
+        assert(l.push(e)[k] == e);
+    }
+    lemma_commits_grow(l, l.push(e), c);
+}
+
+/// A commit close pushed with its witness keeps it.
+pub proof fn lemma_commits_push_close(l: Seq<GEntry>, c: LConstants, nci: int)
+    requires commits_ok(l, c), commit_witnessed(l, seg_state(l), c, nci),
+    ensures commits_ok(l.push(GEntry::Close(ActionLabel::AdvanceCommitIndex { new_commit_index: nci })), c),
+{
+    reveal(commits_ok);
+    let l2 = l.push(GEntry::Close(ActionLabel::AdvanceCommitIndex { new_commit_index: nci }));
+    assert forall|k: int| #![trigger l2[k]] 0 <= k < l2.len() && is_commit_close(l2[k]) implies
+        commit_witnessed(l2.take(k), seg_state(l2.take(k)), c, commit_close_index(l2[k])) by {
+        if k < l.len() {
+            assert(l2[k] == l[k]);
+            assert(l2.take(k) =~= l.take(k));
+        } else {
+            assert(l2.take(k) =~= l);
+        }
+    }
 }
 
 } // verus!
