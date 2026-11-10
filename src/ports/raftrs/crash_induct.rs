@@ -18,6 +18,17 @@ use crate::protocol::RaftOR::subsumption::plus_step::{sim_plus, theorem_subsumpt
 use crate::protocol::RaftOR::refinement_proof::state_machine as OS;
 use crate::protocol::RaftOR::refinement_proof::invariants as OI;
 use crate::ports::raftrs_crash_fold::*;
+use crate::ports::raftrs_crash_run::{lemma_flush_bound, lemma_stretch, lemma_cert_at_closed, lemma_closed_pos,
+    lemma_kpos_mono, lemma_seg_lo_closed, cut_ok};
+use crate::protocol::Raft::crash::{lemma_range_monotone, lemma_chain, campaigning};
+use crate::protocol::Raft::refinement_proof::step_kinds as SK;
+use crate::protocol::Raft::raft as RA;
+use crate::protocol::RaftOR::subsumption::plus::{act_ok, durable_after};
+use crate::protocol::RaftOR::subsumption::plus_facts::{lemma_plus_terms_bounded, lemma_plus_restart_global,
+    lemma_plus_configs_finite, lemma_plus_commit_bounded};
+use crate::protocol::RaftOR::subsumption::map::lifted;
+use crate::protocol::RaftOR::refinement_proof::membership_invariants as OMB;
+use crate::ports::raftrs::certs::{durable_pos, cert_at, covered, certs_ok_of};
 
 verus! {
 
@@ -216,6 +227,209 @@ proof fn core_boundaries_zero(l: Seq<GEntry>)
     ensures gc::seg_lo::<RaftP>(l, 0) == 0,
 {
     crate::protocol::ghost_log_core::lemma_boundaries_basic::<RaftP>(l);
+}
+
+// ---------------------------------------------------------------
+// The step
+// ---------------------------------------------------------------
+
+/// The run so far, one step longer.
+proof fn lemma_run_extend(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int)
+    requires
+        plus_run(pbeh(hs, n, cfg0, sched, k), psteps(hs, n, cfg0, sched, k)),
+        plus_clean(psteps(hs, n, cfg0, sched, k)),
+        0 <= k < sched.len(),
+        plus_step_ok(pst(hs, n, cfg0, sched, k), pst(hs, n, cfg0, sched, k + 1),
+            ev_step(hs, n, cfg0, pst(hs, n, cfg0, sched, k), sched[k], gc::count(sched, sched[k], k))),
+        ev_step(hs, n, cfg0, pst(hs, n, cfg0, sched, k), sched[k], gc::count(sched, sched[k], k)) matches PlusStep::Act { st, .. }
+            ==> st.target != Some(st.server_id),
+    ensures
+        plus_run(pbeh(hs, n, cfg0, sched, k + 1), psteps(hs, n, cfg0, sched, k + 1)),
+        plus_clean(psteps(hs, n, cfg0, sched, k + 1)),
+{
+    let b = pbeh(hs, n, cfg0, sched, k);
+    let b1 = pbeh(hs, n, cfg0, sched, k + 1);
+    let t = psteps(hs, n, cfg0, sched, k);
+    let t1 = psteps(hs, n, cfg0, sched, k + 1);
+    assert(b1[0] == b[0]);
+    assert forall|m: int| #![trigger t1[m]] 0 <= m < t1.len() implies plus_step_ok(b1[m], b1[m + 1], t1[m]) by {
+        if m < k {
+            assert(b1[m] == b[m] && b1[m + 1] == b[m + 1] && t1[m] == t[m]);
+        }
+    }
+    assert forall|m: int| #![trigger t1[m]] 0 <= m < t1.len() implies (match t1[m] {
+        PlusStep::Act { st, .. } => st.target != Some(st.server_id),
+        _ => true,
+    }) by {
+        if m < k {
+            assert(t1[m] == t[m]);
+        }
+    }
+}
+
+/// RaftOR's invariant at the run's state `k`.
+proof fn lemma_or_at(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int) -> (DS: OS::RaftDistributedState)
+    requires
+        plus_run(pbeh(hs, n, cfg0, sched, k), psteps(hs, n, cfg0, sched, k)),
+        plus_clean(psteps(hs, n, cfg0, sched, k)),
+        k >= 0,
+    ensures sim_plus(pst(hs, n, cfg0, sched, k), DS), OI::RaftSafetyInvariant(DS),
+{
+    let DS = theorem_subsumption_plus_safety(pbeh(hs, n, cfg0, sched, k), psteps(hs, n, cfg0, sched, k), k);
+    assert(pbeh(hs, n, cfg0, sched, k)[k] == pst(hs, n, cfg0, sched, k));
+    DS
+}
+
+/// RaftOR's facts of a node at a run state.
+proof fn lemma_node_ok_at(p: PlusState, DS: OS::RaftDistributedState, n: int, cfg0: Set<int>, i: int)
+    requires sim_plus(p, DS), OI::RaftSafetyInvariant(DS), 0 < n <= u64::MAX as int, rc::cfg0_ok(n, cfg0),
+        rc::ds_inv(n, cfg0, p.ds), 0 <= i < n,
+    ensures node_ok(p.ds.server_states[i], rc::cluster_c(n, cfg0, i)),
+{
+    let s = p.ds.server_states[i];
+    lemma_plus_terms_bounded(p, DS, i);
+    lemma_plus_commit_bounded(p, DS, i);
+    lemma_plus_configs_finite(p, DS, i);
+    assert(p.ds.server_constants[i] == rc::cluster_c(n, cfg0, i));
+    assert(p.ds.server_constants[0] == rc::cluster_c(n, cfg0, 0));
+    if loaded_rs(s) {
+        assert(lifted(DS.server_states[i], s));
+        assert(OMB::loaded(DS.server_states[i]));
+        lemma_plus_restart_global(p, DS, i);
+    }
+}
+
+/// The count of a node's steps after one more step.
+proof fn lemma_count_step(sched: Seq<int>, k: int, i: int)
+    requires 0 <= k < sched.len(),
+    ensures gc::count(sched, i, k + 1) == gc::count(sched, i, k) + (if sched[k] == i { 1int } else { 0int }),
+{
+}
+
+/// The covered marks of a crashed incarnation lie at states the node has passed by its persisted certificate.
+proof fn lemma_covered_passed(h: Hist, c: LConstants, u: Set<u64>, j: int, kk: int)
+    requires
+        hist_ok(h, c, u), 0 <= j < h.cuts.len(), kp_of(h, j) <= kk,
+        forall|k2: int| 0 <= k2 <= kk ==> node_ok(#[trigger] pre_at(h.incs[j], k2), c),
+    ensures forall|q: int| 0 <= q < h.incs[j].len() && covered(h.incs[j], q) ==> terms_bounded(#[trigger] cert_at(h.incs[j], q).view),
+{
+    let l = h.incs[j];
+    assert(inc_ok(l, c, u));
+    assert forall|q: int| 0 <= q < l.len() && covered(l, q) implies terms_bounded(#[trigger] cert_at(l, q).view) by {
+        crate::ports::raftrs::certs::lemma_durable_pos_bounds(l, l.len() as int);
+        crate::protocol::ghost_log_certs::lemma_durable_pos_ge::<RaftP>(l, l.len() as int, q);
+        let p = durable_pos(l);
+        assert(q <= p);
+        lemma_cert_at_closed(c, u, l, q);
+        lemma_closed_pos(l, q);
+        lemma_cert_at_closed(c, u, l, p);
+        lemma_kpos_mono(l, q, p);
+        assert(node_ok(pre_at(l, gc::nsegs::<RaftP>(l.take(q))), c));
+    }
+}
+
+/// Between a crashed incarnation's persisted certificate and its cut, consecutive states campaign in one term.
+proof fn lemma_stretch_steps(h: Hist, c: LConstants, u: Set<u64>, j: int, kk: int)
+    requires hist_ok(h, c, u), 0 <= j < h.cuts.len(), 0 <= kk, kp_of(h, j) <= kk < own_hi(h, j),
+    ensures
+        campaigning(pre_at(h.incs[j], kk)), campaigning(pre_at(h.incs[j], kk + 1)),
+        pre_at(h.incs[j], kk + 1).current_term == pre_at(h.incs[j], kk).current_term,
+        kk + 1 <= gc::nsegs::<RaftP>(h.incs[j]),
+{
+    let l = h.incs[j];
+    let x = h.cuts[j];
+    assert(inc_ok(l, c, u));
+    assert(crash_ok(h, j));
+    lemma_own_bounds(h, c, u, j);
+    let pp = durable_pos(l);
+    let kp = kp_of(h, j);
+    let kx = own_hi(h, j);
+    crate::ports::raftrs::certs::lemma_durable_pos_bounds(l, l.len() as int);
+    lemma_cert_at_closed(c, u, l, pp);
+    lemma_closed_pos(l, pp);
+    lemma_cert_at_closed(c, u, l, x);
+    lemma_closed_pos(l, x);
+    assert(x != pp);
+    lemma_stretch(l, c, u, x, x);
+    lemma_range_monotone(l, c, kp, kk);
+    lemma_range_monotone(l, c, kk, kk + 1);
+    lemma_range_monotone(l, c, kk + 1, kx);
+    lemma_chain(l, c, kk, kx);
+    lemma_chain(l, c, kk + 1, kx);
+}
+
+/// A commit's flush between a crashed incarnation's persisted certificate and its cut stays within the
+/// certificate's log (`lemma_flush_bound`, with the term bound at the covered marks from the passed states).
+#[verifier::spinoff_prover]
+#[verifier::rlimit(40)] // [B45, M5-4] lemma_flush_bound's premises, each from the history
+proof fn lemma_commit_flush(n: int, cfg0: Set<int>, u: Set<u64>, i: int, h: Hist, j: int, kk: int, nci: int)
+    requires
+        0 < n, 0 <= i < n,
+        hist_ok(h, rc::cluster_c(n, cfg0, i), u), 0 <= j < h.cuts.len(),
+        0 <= kk, kp_of(h, j) <= kk < own_hi(h, j),
+        forall|k2: int| 0 <= k2 <= kk ==> node_ok(#[trigger] pre_at(h.incs[j], k2), rc::cluster_c(n, cfg0, i)),
+        RA::LAdvanceCommitIndex(pre_at(h.incs[j], kk), pre_at(h.incs[j], kk + 1), rc::cluster_c(n, cfg0, i), nci,
+            rc::seg_sent(h.incs[j], kk)),
+        wit_d(h.incs[j], rc::cluster_c(n, cfg0, i), kk) > pre_at(h.incs[j], kk).commit_index >= 0,
+    ensures wit_d(h.incs[j], rc::cluster_c(n, cfg0, i), kk) <= p_view(h, j).log.len(),
+{
+    let c = rc::cluster_c(n, cfg0, i);
+    let l = h.incs[j];
+    let x = h.cuts[j];
+    assert(inc_ok(l, c, u));
+    assert(crash_ok(h, j));
+    lemma_own_bounds(h, c, u, j);
+    assert(kk < gc::nsegs::<RaftP>(l));
+    lemma_wit(l, n, cfg0, u, i, kk, nci);
+    let cc = gc::seg_hi::<RaftP>(l, kk) - 1;
+    lemma_seg_lo_closed(l, kk);
+    gc::lemma_boundaries_adjacent::<RaftP>(l, kk);
+    let lo = gc::seg_lo::<RaftP>(l, kk);
+    lemma_covered_passed(h, c, u, j, kk);
+    let pp = durable_pos(l);
+    crate::ports::raftrs::certs::lemma_durable_pos_bounds(l, l.len() as int);
+    lemma_cert_at_closed(c, u, l, pp);
+    lemma_cert_at_closed(c, u, l, x);
+    lemma_closed_pos(l, x);
+    assert(x != pp) by {
+        lemma_closed_pos(l, pp);
+    }
+    let w = wit_d(l, c, kk);
+    lemma_flush_bound(l, c, u, x, lo, cc, w as u64);
+}
+
+/// [M5-4] A segment between a crashed incarnation's persisted certificate and its cut keeps the durable length
+/// within the certificate's log: the step is the leader's, in one term, so it keeps the durable length or flushes a
+/// commit's witnessed count (`lemma_commit_flush`).
+proof fn lemma_seg_stretch(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i: int, h: Hist, j: int, kk: int)
+    requires
+        0 < n <= u64::MAX as int, 0 <= i < n,
+        hist_ok(h, rc::cluster_c(n, cfg0, i), u), 0 <= j < h.cuts.len(),
+        0 <= kk, kp_of(h, j) <= kk < own_hi(h, j),
+        i < p.durable.len(),
+        p.durable[i] <= p_view(h, j).log.len(),
+        pre_at(h.incs[j], kk).commit_index >= 0,
+        forall|k2: int| 0 <= k2 <= kk ==> node_ok(#[trigger] pre_at(h.incs[j], k2), rc::cluster_c(n, cfg0, i)),
+        kind_ok(act_step(p.ds, n, cfg0, i, h.incs[j], kk).kind, p.ds, i, pre_at(h.incs[j], kk), pre_at(h.incs[j], kk + 1),
+            rc::cluster_c(n, cfg0, i), rc::seg_sent(h.incs[j], kk), rc::seg_recv(h.incs[j], kk), rc::seg_target(h.incs[j], kk)),
+    ensures act_next(p, n, cfg0, i, h.incs[j], kk).durable[i] <= p_view(h, j).log.len(),
+{
+    let c = rc::cluster_c(n, cfg0, i);
+    let l = h.incs[j];
+    lemma_stretch_steps(h, c, u, j, kk);
+    let s = pre_at(l, kk);
+    let s_ = pre_at(l, kk + 1);
+    let st = act_step(p.ds, n, cfg0, i, l, kk);
+    let d = p.durable[i];
+    let w = wit_d(l, c, kk);
+    let pre = act_pre(d, s, st.kind, w);
+    lemma_stretch_kind(st.kind, p.ds, i, s, s_, c, rc::seg_sent(l, kk), pre);
+    if let SK::StepKind::AdvanceCommit { nci } = st.kind {
+        if w > s.commit_index && w > d {
+            assert(RA::LAdvanceCommitIndex(s, s_, c, nci, rc::seg_sent(l, kk)));
+            lemma_commit_flush(n, cfg0, u, i, h, j, kk, nci);
+        }
+    }
 }
 
 } // verus!

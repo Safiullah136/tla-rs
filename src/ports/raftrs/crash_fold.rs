@@ -248,7 +248,11 @@ pub open spec fn state_after(h: Hist, e: int) -> LState {
 /// The state after an event is the state before the next.
 pub proof fn lemma_next_state(h: Hist, c: LConstants, u: Set<u64>, e: int)
     requires hist_ok(h, c, u), 0 <= e < evs(h).len(),
-    ensures state_after(h, e) == state_before(h, e + 1),
+    ensures
+        state_after(h, e) == state_before(h, e + 1),
+        evs(h)[e] matches Ev::Seg { j, k } ==> pos_of(h, e + 1) == (j, k + 1) && 0 <= j < h.incs.len()
+            && own_lo(h, j) <= k < own_hi(h, j),
+        evs(h)[e] matches Ev::Restart { j } ==> pos_of(h, e + 1) == (j + 1, own_lo(h, j + 1)) && 0 <= j < h.cuts.len(),
 {
     let (j, t) = lemma_evs_where(h, e);
     lemma_evs_at(h, j, t);
@@ -474,6 +478,8 @@ pub proof fn lemma_act(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i: int
     ensures
         plus_step_ok(p, act_next(p, n, cfg0, i, l, k), act_plus_step(p, n, cfg0, i, l, k)),
         act_step(p.ds, n, cfg0, i, l, k).target != Some(i),
+        kind_ok(act_step(p.ds, n, cfg0, i, l, k).kind, p.ds, i, pre_at(l, k), pre_at(l, k + 1), rc::cluster_c(n, cfg0, i),
+            rc::seg_sent(l, k), rc::seg_recv(l, k), rc::seg_target(l, k)),
         durable_inv(act_next(p, n, cfg0, i, l, k)),
         rc::ds_inv(n, cfg0, act_next(p, n, cfg0, i, l, k).ds),
         act_next(p, n, cfg0, i, l, k).ds.server_states[i] == pre_at(l, k + 1),
@@ -500,7 +506,22 @@ pub proof fn lemma_act(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i: int
     assert(kind_ok(st.kind, ds, i, s, s_, c, sent, rf, tg));
     RS::lemma_action_produces_t_implies_atomic(ds, i, s, s_, c, sent, rf, tg);
     assert(ds.server_constants[i] == c);
+    assert(ds.server_states[i] == s && ds_.server_states[i] == s_);
     assert(RS::ghost_step(ds, ds_, i, s, s_, c, sent));
+    assert(st.sent == sent && st.received_from == rf && st.target == tg && st.server_id == i);
+    assert(SK::kind_holds(st.kind, ds, i, s, s_, c, sent));
+    assert(forall|j: int| #![trigger ds_.server_states[j]] 0 <= j < ds.num_servers && j != i ==> ds_.server_states[j] == ds.server_states[j]);
+    assert(forall|pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt));
+    assert forall|pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
+        ds_.network.contains(pkt) && !ds.network.contains(pkt) implies {
+            &&& pkt.src == st.server_id
+            &&& 0 <= pkt.dst < ds.num_servers
+            &&& (exists|x: int| 0 <= x < st.sent.len() && pkt.msg == st.sent[x])
+            &&& RS::routed_msg(st.received_from, st.target, pkt)
+        } by {
+        let x = choose|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x];
+        assert(0 <= x < st.sent.len() && pkt.msg == st.sent[x]);
+    }
     assert(SK::step_ok(ds, ds_, st));
     rc::lemma_inv_wf(n, cfg0, ds);
     rc::lemma_inv_wf(n, cfg0, ds_);
