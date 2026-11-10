@@ -886,6 +886,137 @@ The accepted entries and their reasons are in the script (`KNOWN_GAPS`). raft-rs
 gaps costs: the growth is one clause per function that can write the log, chained by three broadcast lemmas; a
 receive clause like raft-rs's is about as large again.
 
+### 8.3 Ghost state beside the log across the cases (2026-11-09)
+
+**The question.** Batching, pipelining and deferral, crash recovery, and code that forgets spec state each call
+for auxiliary state in a direct refinement: a pending list, a durable marker, a history variable per forgotten
+component, sometimes a prophecy. The ghost log claims one history serves them all. If it does, a port should need
+no ghost state beside the log except what any refinement needs anyway. This census counts what the ports actually
+keep.
+
+**The check.** `scripts/ghost_fields_lint.py` (raft-rs only until now, A14 H) covers every case. It parses each
+port's structs and lists every ghost field: a field in `ghost` or `tracked` mode, or of type `Ghost<..>` or
+`Tracked<..>`. Every field must have a kind in the script's `TABLE`, or the lint job fails. raft-rs keeps its
+stricter rule: only the log, constants, message content and the I/O record. The fields of a struct that is itself
+`ghost` or `tracked` are parts of a ghost value (a view, a token's content, a step record), so they are not counted:
+78 such parts, 76 of them in TiKV. `--report` prints the table below, and `--list` prints every
+field with its kind and reason.
+
+| Kind | Meaning | Bears on the claim |
+|---|---|---|
+| H | the history: the log | it is the claim |
+| IO | the I/O record that IOMatch compares the log with | no: every method needs the observations |
+| K | a constant, or the state the replay starts from | no |
+| MSG | ghost content a message carries (raft-rs's `Snapshot::prefix`) | no: a direct refinement needs it too |
+| MIRROR | spec state the code does not keep, held as a field although the invariant fixes it by the log | yes: redundant, a function of the history |
+| AUX | auxiliary state outside the log and not fixed by it | yes: this is what the claim says should not exist |
+| LOCAL | proof bookkeeping of the code's own data structure (an iterator's cursor, a starting snapshot) | no |
+| CONC | a concurrency resource: a token, a ghost-variable half, an invariant, a location | no: any concurrent proof needs it |
+| COMP | the model of a trusted component's state | no |
+| PREMISE | a flag the theorem is conditioned on: a premise held so far, or the coupling has started | no |
+| IN | an input reading held across an entry point's helpers (a clock reading), recorded in the segments it closes | no: any method needs the environment's inputs |
+
+**The census.** Seven cases on main at `044f7734`. The three cases still on their own branches were read from
+the branch tips with `--root`: delta-rs at `f79aca67`, quinn at `d94c201e`, Qdrant at `0ccfcdc2`.
+
+| Case | H | IO | K | MSG | MIRROR | AUX | LOCAL | CONC | COMP | PREMISE | IN | Total |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| raft-rs | 1 | 3 | 3 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
+| Mako | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| OpenRaft | 1 | 0 | 2 | 0 | 11 | 2 | 0 | 0 | 0 | 0 | 0 | 16 |
+| TiKV | 1 | 2 | 0 | 0 | 0 | 1 | 0 | 16 | 5 | 0 | 0 | 25 |
+| smoltcp | 1 | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
+| Kademlia | 1 | 1 | 1 | 0 | 1 | 2 | 3 | 0 | 0 | 0 | 1 | 10 |
+| Timely | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 0 | 9 |
+| delta-rs | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| quinn | 1 | 0 | 2 | 0 | 1 | 0 | 3 | 0 | 0 | 1 | 0 | 8 |
+| Qdrant | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| **All** | 11 | 9 | 12 | 1 | 13 | 5 | 6 | 16 | 5 | 8 | 1 | 87 |
+
+Notes on the rows:
+- TiKV's store keeps its history, view and run behind the `Engine` trait's spec accessors (`surface/store.rs`), not
+  in fields. Its one H field is `ECell::st_half`, the ghost-variable half that holds the store's state, history
+  included. Its 16 CONC fields, and 73 of its 76 uncounted parts, are the concurrent scheduler's resources (§9).
+- Qdrant's row is updated at its merge (2026-11-10; it had no ghost field at the census). Its three fields came with
+  the host (QD5b to QD5d): the history of applied operations and the event log of the paper's §4 (H, two logs:
+  `node_inv` reads the first, `events_inv` the second), and the results handed to the notifier (IO). Nothing beside H
+  and IO.
+- Mako's single field is the A14 H discipline applied there on 2026-10-15: the votes and match/next tables are
+  read from the replay.
+
+**Reading.**
+1. *One history per case.* Every case that has a ghost log has exactly one history field. No case keeps a second
+   history: no pending list or per-component history variable beside the log. Crash recovery (raft-rs A11,
+   OpenRaft S8), batching, pipelining and compaction add no history field. Persistence certificates are positions
+   found by marks in the log (raft-rs), or tickets inside the log value (OpenRaft's `TLog`). The only durable
+   markers, OpenRaft's `durable_g` and `sent_g`, mirror fields of its spec, where S8 put durability.
+2. *Most of the rest is neutral.* 56 of the 77 fields beside H are kinds any refinement method needs: the
+   observations, constants, message content, the code's own data-structure bookkeeping, concurrency resources,
+   trusted-component models and premise flags.
+3. *MIRROR: 15 fields, removable.* OpenRaft's eleven (`log_g`, `voted_g`, ..., `served_g`: `alpha` reads them and
+   `coupled` is `replay(glog) == alpha`), Kademlia's three (`grec`, `gqueries`, `glearned`: `inv` has
+   `replay(glog) == node_view`) and quinn's `g` (`g == replay(g0, glog)`) are caches of the replay. raft-rs had five
+   such fields and removed them in A14 H (net +190 lines, the gate unchanged; `raftrs/roadmap.md` §3 A14). They
+   are a residue of writing the coupling as "α reads ghost fields" rather than "α reads the replay", not a need of
+   the method.
+4. *AUX: 5 fields, all deferral or naming.*
+   - Kademlia's `gtab` and the bucket's clock reading (`GhostNat`): the deferred catch-up of §8.1. The application's
+     walks maintain the table outside every entry point, and the next entry point logs that maintenance. The
+     ghost keeps the code-level table at the log position and the reading the maintenance ran at.
+   - TiKV's `InFlight::v`: the view a command's snapshot read, which its certificate is computed at once the
+     command's effect lands (read now, certify later).
+   - OpenRaft's `next_ctx_g`, a fresh-name counter (a function of the history, which the invariant does not tie to
+     it), and `rkeys_g`, which maps each spec read context to the code instant its read was queued at.
+
+   The deferral fields are what the tokens of `log-abstraction.md` §6.4 would carry: a position in the log, or the
+   state there. Each case built its own today.
+
+**What the census does not show.** It measures the ghost-log side only. It locates the auxiliary state the log
+does not absorb (deferral snapshots and naming) and shows no second history anywhere. It does not measure what a
+direct refinement of the same code would keep. That comparison is §9.6 of `log-abstraction.md` for one example.
+
+**Corrections and removals since the census (branch `ghost-mirrors`, 2026-11-09).**
+- Kademlia's `Behaviour::gnow` was listed as DEAD ("set to 0 at construction, read once, never written"). It is not:
+  every entry point that reads the clock sets it (six writes), and the segments it closes carry it as their
+  label's `now`. It is the entry point's input reading, the new kind IN. Commit `218aa450` (2026-10-15) had already
+  called it an input. No field is DEAD.
+- Kademlia's `grec` (the stored records' origin and hops) is gone. `grec_of()` reads them from the replay's store,
+  beside the six replay views of `218aa450`. A step computes its `Store` field with a local provenance `g2` and
+  logs it, and `lemma_grec_of` carries the view across the log's growth. Seven helpers state that their segment
+  leaves it, as they already did for the six. `ports::kad::behaviour` 219 verified (218 before; the lemma is new),
+  the other kad modules 386, 0 errors; the audit surface's views gain `grec_of` (index regenerated).
+- Kademlia's `gqueries` (the spec's query records) is gone too: `gqueries_of()` is the replay's queries. The field
+  held more than the log fixes: for a query still in the pool, its candidates, paths, owner and acknowledgements
+  were read from the pool by the view (`queries_view`) and free in the field. The replay holds them as the pool reads
+  them, so the invariant now says that the replay agrees with the pool there. Where the pool moves and a segment
+  catches up (`log_advanced`, `log_removed`, `log_sent`, `log_request_failed`, the response arms), the segment's
+  lemma gives the replay as the new pool's reading of the old records, and `lemma_gqueries_norm` (the reading is
+  idempotent, `lemma_queries_view_idem`, and keeps the queries' invariant, `lemma_query_inv_norm`) carries the
+  invariant over. The six segments that update one record already state the replay's queries, so their field writes
+  just go. 168 reads renamed, 9 writes and 9 frame clauses gone; `catch_up` states that its segment leaves the
+  queries. All kad modules 610 verified (605 before; five lemmas are new), 0 errors, no trigger notes; the audit
+  surface's views gain `gqueries_of`.
+
+- Kademlia's `glearned` (inside the disjoint-paths iterator) is fixed by the replay where it matters (the union
+  view's domain), but the iterator has no access to the node's log: its own step lemmas use the set's evolution.
+  Removing it means passing the log-derived set into the iterator's abstraction. Not done.
+- OpenRaft's eleven are not only caches (branch `ghost-mirrors-or-wip`, not merged). Removed mechanically
+  (`GhostState::st()` the replay, 82 writes, 95 contract items, 352 reads), 1,134 of 1,142 items verify. Five of the
+  eight failures show a second use: the proofs build hypothetical states by setting the mirrors and keeping the
+  ticket log (restart's durable view `dv` and `gs_of_view`, the follower's cut state `acc_b1`, the snapshot
+  install's `q`) and apply the coupling's predicates to them (`mem_ok`, `log_ids_agree`, `gate_log`, ...), which read
+  the spec state through the mirrors. In every reachable state the mirrors are the replay's, so the classification
+  stands, but removing them takes a change of interface: the 59 predicates that read them take the spec state as an
+  argument. The other three failures are rlimit (`ghost_read_request`, `ghost_read_answer`, `ghost_vote_req`).
+
+**Follow-ups, not started.**
+- Remove the remaining MIRROR fields: OpenRaft's eleven (the predicates take the spec state, then the WIP branch),
+  Kademlia's `glearned` (the iterator's abstraction takes the learned set), and quinn's `g` once quinn merges.
+- Give the deferral snapshots one representation (the §6.4 tokens), so that the AUX row becomes a library kind
+  rather than per-case fields.
+- When delta-rs, quinn and Qdrant merge, the lint checks their fields against the rows already in `TABLE`. A field
+  added on a branch after this census fails the lint until it has a kind.
+
 ## 9. A common concurrency contract: preserve each step, justify dependencies as needed
 
 **Every step preserves `Inv` and records its effects accurately. Additional cross-step reasoning is needed only when a later operation depends on an earlier fact.** This section defines the common interfaces. Section 10 verifies one writer with queries; §11 verifies multiple writers and on-demand Resume; §12 verifies row locks and a shared ghost log, committing records in the atomic unlock operation. Atomic operations here use sequentially consistent memory ordering (`SeqCst`) only.

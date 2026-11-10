@@ -1046,6 +1046,12 @@ impl Query {
         self.peers.peer_iter matches QueryPeerIter::Closest(_) || self.peers.peer_iter matches QueryPeerIter::ClosestDisjoint(_)
     }
 
+    /// [ghost-mirrors] A lookup with disjoint paths is a lookup.
+    pub(crate) proof fn lemma_disjoint_looks_up(&self)
+        ensures self.is_disjoint() ==> self.looks_up(),
+    {
+    }
+
     /// [port, K7-2] The lookup runs disjoint paths. The path views read the iterator only (`QueryPeerIter`'s).
     pub(crate) open spec fn is_disjoint(&self) -> bool { self.peers.peer_iter.it_disjoint() }
 
