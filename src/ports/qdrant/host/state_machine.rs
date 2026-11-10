@@ -17,6 +17,8 @@ use crate::protocol::Qdrant::model as qm;
 use crate::protocol::Qdrant::safety as qs;
 use crate::ports::qdrant::replay as rp;
 use crate::ports::qdrant::agree;
+use super::events;
+use super::events::{Event, EnvOp};
 
 verus! {
 
@@ -32,6 +34,15 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).log == old(self).log, // [QD5c]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
+            // [QD5d] the operation's events: the environment's and the writes, no `Close`; StateMatch write by write
+            final(self).events@.h0 == old(self).events@.h0,
+            old(self).events@.ev.is_prefix_of(final(self).events@.ev),
+            events::no_close(final(self).events@.ev.skip(old(self).events@.ev.len() as int)),
+            events::ev_ok(final(self).events@.ev) && gate(old(self).storage())
+                && hview(old(self).storage()) == events::ereplay(old(self).events@.h0, old(self).events@.ev)
+                ==> gate(final(self).storage())
+                    && hview(final(self).storage()) == events::ereplay(old(self).events@.h0, final(self).events@.ev),
+            r is Err && !(r->Err_0 is ServiceError) ==> final(self).events == old(self).events,
             // [QD5b] an error that is not a service error is the plan's rejection: nothing was executed
             r is Err && !(r->Err_0 is ServiceError) ==> final(self).storage() == old(self).storage()
                 && (old(self).host_inv() ==> final(self).host_inv()),
@@ -75,6 +86,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 self.state_machine == sm,
                 self.responses == old(self).responses,
                 self.log == old(self).log,
+                // [QD5d]
+                self.events@.h0 == old(self).events@.h0,
+                old(self).events@.ev.is_prefix_of(self.events@.ev),
+                events::no_close(self.events@.ev.skip(old(self).events@.ev.len() as int)),
+                events::ev_ok(self.events@.ev) && gate(s0) && hview(s0) == events::ereplay(old(self).events@.h0, old(self).events@.ev)
+                    ==> gate(self.storage()) && hview(self.storage()) == events::ereplay(old(self).events@.h0, self.events@.ev),
                 self.wal == old(self).wal,
                 self.persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
                 !sm.needs_reload,
@@ -90,6 +107,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         {
             let action = &plan.actions[i];
             let ghost before = self.storage();
+            let ghost m_before = *self;
             proof {
                 if pre || pre2 || pre3 {
                     assert(act_view(plan.actions@[i as int]) is Some);
@@ -97,6 +115,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 }
             }
             if let Err(error) = self.apply_action(action.clone()) {
+                // [QD5d] the environment's writes in this window, and the write if it took effect
+                let ghost m_after = *self;
+                let ghost ev_new = record_window(m_before, m_after, plan.actions@[i as int]);
+                self.events = Ghost(events::EventLog { ev: ev_new, ..self.events@ });
+                proof { lemma_record_window(m_before, m_after, plan.actions@[i as int], old(self).events@.ev, s0); }
                 // An action may have persisted only part of its work. Retry from applied state.
                 self.invalidate_state_machine();
                 proof {
@@ -115,12 +138,25 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 }
                 return Err(error);
             }
+            // [QD5d] the environment's writes in this window, and the write
+            let ghost m_after = *self;
+            let ghost ev_new = record_window(m_before, m_after, plan.actions@[i as int]);
+            self.events = Ghost(events::EventLog { ev: ev_new, ..self.events@ });
+            proof { lemma_record_window(m_before, m_after, plan.actions@[i as int], old(self).events@.ev, s0); }
             i += 1;
         }
 
         proof {
             if pre || pre2 || pre3 {
                 assert(plans_in_slice(seq![plan])) by { assert(seq![plan][0] == plan); }
+                // [QD5d] storage is where the plan's actions lead from the cache
+                let acts = plan.actions@;
+                assert(acts.take(acts.len() as int) =~= acts);
+                assert(seq![plan].drop_last() =~= Seq::<Plan>::empty());
+                assert(seq![plan].last() == plan);
+                assert(hsteps_plans(hview(cache), Seq::<Plan>::empty()) == hview(cache));
+                assert(hsteps_plans(hview(cache), seq![plan]) == hsteps(hview(cache), acts));
+                assert(hview(self.storage()) == hsteps(hview(s0), acts));
             }
         }
         self.finish_state_machine(std::slice::from_ref(operation), std::slice::from_ref(&plan));
@@ -150,6 +186,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
@@ -193,13 +230,17 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             *r == final(self).state_machine,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             !final(self).state_machine.needs_reload,
-            !old(self).state_machine.needs_reload ==> final(self).state_machine == old(self).state_machine,
+            // [QD5d] a cache still trusted is resynchronized for the dirty collections: it stays coupled
+            !old(self).state_machine.needs_reload ==>
+                final(self).state_machine.machine.spec_context() == old(self).state_machine.machine.spec_context()
+                && (coupled(old(self).cache(), old(self).storage()) ==> coupled(final(self).cache(), final(self).storage())),
             old(self).state_machine.needs_reload ==> final(self).cache() == old(self).storage()
                 && final(self).state_machine.machine.spec_context() == old(self).toc.spec_node_context(),
     {
@@ -211,7 +252,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         if self.state_machine.needs_reload {
             self.state_machine = CachedStateMachine::new(&self.toc, &self.persistent);
         } else {
+            proof { lemma_synced_of_coupled(self.cache(), self.storage(), self.toc); }
             resync_collections(&mut self.state_machine.machine, &self.toc, dirty);
+            proof { lemma_coupled_of_synced(self.cache(), self.storage(), self.toc); }
         }
 
         &self.state_machine
@@ -223,16 +266,19 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             old(self).state_machine.needs_reload ==> final(self).state_machine == old(self).state_machine,
-            // [QD5a] a cache still trusted moves by the plans' actions
+            // [QD5a] a cache still trusted moves by the plans' actions; [QD5d] then the dirty collections are
+            // resynchronized: if storage is where the actions lead, the cache is coupled with it
             !old(self).state_machine.needs_reload && !final(self).state_machine.needs_reload ==>
                 final(self).state_machine.machine.spec_context() == old(self).state_machine.machine.spec_context()
-                && (gate(old(self).cache()) && plans_in_slice(plans@) ==> gate(final(self).cache())
-                    && hview(final(self).cache()) == hsteps_plans(hview(old(self).cache()), plans@)),
+                && (gate(old(self).cache()) && plans_in_slice(plans@) && gate(old(self).storage())
+                    && hsteps_plans(hview(old(self).cache()), plans@) == hview(old(self).storage())
+                    ==> coupled(final(self).cache(), final(self).storage())),
     {
         let report = {
             // [port, QT-H1] the guards `persistent` and `cached` as the fields they guard
@@ -263,11 +309,18 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             proof { assert(plans@.take(plans@.len() as int) =~= plans@); }
 
             // Partial snapshot recovery may have changed collection state during execution.
+            proof { // [QD5d]
+                if gate(old(self).cache()) && plans_in_slice(plans@) && gate(old(self).storage())
+                    && hsteps_plans(hview(old(self).cache()), plans@) == hview(old(self).storage()) {
+                    lemma_synced_of_coupled(self.cache(), self.storage(), self.toc);
+                }
+            }
             resync_collections(
                 &mut self.state_machine.machine,
                 &self.toc,
                 self.toc.take_dirty_collections(),
             );
+            proof { lemma_coupled_of_synced(self.cache(), self.storage(), self.toc); } // [QD5d]
 
             if Self::should_check_state_machine() {
                 let report = validation::compare(
@@ -302,6 +355,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
@@ -329,6 +383,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses@ == old(self).responses@.push((*operation, result)),
             final(self).log == old(self).log, // [QD5c]
+            final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
@@ -405,14 +460,26 @@ fn resync_collections(
     toc: &impl CollectionContainer,
     collections: Vec<CollectionId>, // [port, QT-H4] `impl IntoIterator<Item = CollectionId>`
 )
-    ensures collections@.len() == 0 ==> *final(machine) == *old(machine), // [QD5a] nothing dirty, nothing changes
+    ensures
+        collections@.len() == 0 ==> *final(machine) == *old(machine), // [QD5a] nothing dirty, nothing changes
+        // [QD5d] each dirty collection takes the ToC's state: a cache synchronized with the ToC stays so
+        final(machine).spec_context() == old(machine).spec_context(),
+        final(machine).spec_state() == (ClusterState {
+            collections: final(machine).spec_state().collections, ..old(machine).spec_state() }),
+        synced_with(old(machine).spec_state(), toc.spec_collections()@)
+            ==> synced_with(final(machine).spec_state(), toc.spec_collections()@),
 {
+    broadcast use crate::ports::qdrant::support_specs::group_string_keys;
     // [port, QT16] `for collection in collections`: by index
     let mut i: usize = 0;
     while i < collections.len()
         invariant
             0 <= i <= collections.len(),
             collections@.len() == 0 ==> *machine == *old(machine),
+            machine.spec_context() == old(machine).spec_context(),
+            machine.spec_state() == (ClusterState { collections: machine.spec_state().collections, ..old(machine).spec_state() }),
+            synced_with(old(machine).spec_state(), toc.spec_collections()@)
+                ==> synced_with(machine.spec_state(), toc.spec_collections()@),
         decreases collections.len() - i,
     {
         let collection = &collections[i];
@@ -421,8 +488,177 @@ fn resync_collections(
             "Consensus state machine resynchronizing collection {collection:?}: present={}",
             state.is_some(),
         );
+        let ghost before = machine.spec_state();
         machine.resync_collection(collection, state);
+        proof {
+            let cs: String = *collection;
+            crate::ports::qdrant::support_specs::axiom_str_key_of_string(cs);
+            assert(crate::ports::qdrant::support_specs::str_key(cs@) == cs);
+            assert(crate::ports::qdrant::support_specs::str_key(collection@) == *collection);
+            lemma_resync_one(before, machine.spec_state(), *collection, state, toc.spec_collections()@);
+        }
         i += 1;
+    }
+}
+
+/// [QD5d] A cache whose collections agree with the ToC's on the view, both inside the slice.
+pub open spec fn synced_with(st: ClusterState, cols: Map<CollectionId, State>) -> bool {
+    &&& collections_view(st.collections@) == collections_view(cols)
+    &&& gate(st)
+    &&& forall|k: CollectionId| #[trigger] cols.contains_key(k) ==> coll_gate(cols[k])
+}
+
+/// [QD5d] One collection resynchronized from the ToC keeps the cache synchronized.
+pub proof fn lemma_resync_one(before: ClusterState, after: ClusterState, c: CollectionId, state: Option<State>,
+    cols: Map<CollectionId, State>)
+    requires
+        after == (ClusterState { collections: after.collections, ..before }),
+        after.collections@ == match state { Some(st) => before.collections@.insert(c, st), None => before.collections@.remove(c) },
+        state is Some <==> cols.contains_key(c),
+        state is Some ==> state.unwrap() == cols[c],
+    ensures synced_with(before, cols) ==> synced_with(after, cols),
+{
+    broadcast use crate::ports::qdrant::support_specs::group_string_keys;
+    if synced_with(before, cols) {
+        lemma_collections_view(cols, c);
+        lemma_collections_view(before.collections@, c);
+        match state {
+            Some(st) => {
+                lemma_collections_view_insert(before.collections@, c, st);
+                assert(collections_view(before.collections@).insert(c@, coll_view(st)) =~= collections_view(cols));
+            },
+            None => {
+                lemma_collections_view_remove(before.collections@, c);
+                assert(collections_view(before.collections@).remove(c@) =~= collections_view(cols));
+            },
+        }
+        assert forall|k: String| #[trigger] after.collections@.contains_key(k) implies coll_gate(after.collections@[k]) by {
+            if k != c { assert(before.collections@.contains_key(k)); }
+        }
+    }
+}
+
+/// [QD5d] A cache coupled with storage is synchronized with the ToC's collections.
+pub proof fn lemma_synced_of_coupled<C: CollectionContainer>(cache: ClusterState, storage: ClusterState, toc: C)
+    requires storage == applied_rest_with(toc, storage),
+    ensures coupled(cache, storage) ==> synced_with(cache, toc.spec_collections()@),
+{
+}
+
+/// [QD5d] And back: a synchronized cache that kept everything but its collections is coupled.
+pub proof fn lemma_coupled_of_synced<C: CollectionContainer>(cache: ClusterState, storage: ClusterState, toc: C)
+    requires storage == applied_rest_with(toc, storage),
+    ensures
+        synced_with(cache, toc.spec_collections()@) && hview(cache).1 == hview(storage).1
+            && hview(cache).2 == hview(storage).2 && hview(cache).3 == hview(storage).3 && gate(storage)
+            ==> coupled(cache, storage),
+{
+}
+
+/// [QD5d] A state whose collections are the ToC's.
+pub open spec fn applied_rest_with<C: CollectionContainer>(toc: C, s: ClusterState) -> ClusterState {
+    ClusterState { collections: toc.spec_collections(), ..s }
+}
+
+/// [QD5d] The log after an executor call: the environment's writes in the window, then the write if it took effect
+/// (an action outside the slice is recorded as it is: the log stops reading as the model).
+pub open spec fn record_window<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, a: Action)
+    -> Seq<Event>
+{
+    let envs = env_ops(m0, m1).map_values(|o: EnvOp| Event::Env(o));
+    if act_view(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a) {
+        m0.events@.ev + envs + seq![Event::Act(a)]
+    } else {
+        m0.events@.ev + envs
+    }
+}
+
+/// [QD5d] One executor call keeps the log's growth and, while the log reads as the model, StateMatch.
+pub proof fn lemma_record_window<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, a: Action,
+    base: Seq<Event>, s0: ClusterState)
+    requires
+        base.is_prefix_of(m0.events@.ev),
+        events::no_close(m0.events@.ev.skip(base.len() as int)),
+        events::ev_ok(m0.events@.ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@.h0, base)
+            ==> gate(m0.storage()) && hview(m0.storage()) == events::ereplay(m0.events@.h0, m0.events@.ev),
+        gate(m0.storage()) && act_view(a) is Some ==> gate(m1.storage()),
+        gate(m0.storage()) && act_view(a) is Some ==>
+            hview(m1.storage()) == hview(m0.storage()) || hview(m1.storage()) == hstep(hview(m0.storage()), a),
+    ensures ({
+        let ev = record_window(m0, m1, a);
+        &&& base.is_prefix_of(ev)
+        &&& events::no_close(ev.skip(base.len() as int))
+        &&& events::ev_ok(ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@.h0, base)
+            ==> gate(m1.storage()) && hview(m1.storage()) == events::ereplay(m0.events@.h0, ev)
+    }),
+{
+    let h0 = m0.events@.h0;
+    let cur = m0.events@.ev;
+    let envs = env_ops(m0, m1).map_values(|o: EnvOp| Event::Env(o));
+    let ev = record_window(m0, m1, a);
+    let took = act_view(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a);
+    let tail = if took { envs + seq![Event::Act(a)] } else { envs };
+    assert(ev =~= cur + tail);
+    // the environment's writes replay to nothing
+    assert(events::env_part(envs) =~= envs) by { lemma_env_part_envs(env_ops(m0, m1)); }
+    assert(events::env_part(envs) == envs);
+    events::lemma_ereplay_append(h0, cur, envs);
+    events::lemma_ereplay_env(events::ereplay(h0, cur), envs);
+    assert(events::ereplay(h0, cur + envs) == events::ereplay(h0, cur));
+    if took {
+        let x = Event::Act(a);
+        assert(ev =~= (cur + envs) + seq![x]);
+        events::lemma_ereplay_append(h0, cur + envs, seq![x]);
+        assert(seq![x].drop_last() =~= Seq::<Event>::empty());
+        assert(events::ereplay(events::ereplay(h0, cur + envs), Seq::<Event>::empty()) == events::ereplay(h0, cur + envs));
+        assert(events::ereplay(events::ereplay(h0, cur + envs), seq![x]) == hstep(events::ereplay(h0, cur + envs), a));
+        assert(events::ereplay(h0, ev) == hstep(events::ereplay(h0, cur), a));
+    } else {
+        assert(ev =~= cur + envs);
+        assert(events::ereplay(h0, ev) == events::ereplay(h0, cur));
+    }
+    // growth
+    assert(base.is_prefix_of(ev)) by {
+        assert forall|i: int| 0 <= i < base.len() implies ev[i] == base[i] by { assert(ev[i] == cur[i]); }
+    }
+    assert(events::no_close(ev.skip(base.len() as int))) by {
+        let d = ev.skip(base.len() as int);
+        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is Close) by {
+            let j = i + base.len();
+            if j < cur.len() {
+                assert(d[i] == cur.skip(base.len() as int)[i]);
+            } else {
+                assert(d[i] == tail[j - cur.len()]);
+                if j - cur.len() < envs.len() {
+                    assert(tail[j - cur.len()] == envs[j - cur.len()]);
+                }
+            }
+        }
+    }
+    // StateMatch
+    if events::ev_ok(ev) && gate(s0) && hview(s0) == events::ereplay(h0, base) {
+        assert(events::ev_ok(cur)) by {
+            assert forall|i: int| 0 <= i < cur.len() implies match #[trigger] cur[i] {
+                Event::Act(x) => act_view(x) is Some,
+                Event::Close(s) => !(s.label is Unknown),
+                Event::Env(_) => true,
+            } by { assert(ev[i] == cur[i]); }
+        }
+        if took && act_view(a) is None {
+            let k = ev.len() - 1;
+            assert(ev[k] == Event::Act(a));
+        }
+    }
+}
+
+/// [QD5d] The environment's events of a window are all environment events.
+pub proof fn lemma_env_part_envs(ops: Seq<EnvOp>)
+    ensures events::env_part(ops.map_values(|o: EnvOp| Event::Env(o))) =~= ops.map_values(|o: EnvOp| Event::Env(o)),
+    decreases ops.len(),
+{
+    if ops.len() > 0 {
+        lemma_env_part_envs(ops.drop_last());
+        assert(ops.map_values(|o: EnvOp| Event::Env(o)).drop_last() =~= ops.drop_last().map_values(|o: EnvOp| Event::Env(o)));
     }
 }
 

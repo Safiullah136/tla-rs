@@ -218,4 +218,141 @@ pub proof fn lemma_group_valid(h: HView, ev: Seq<Event>)
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The node's log as the driver keeps it
+// ---------------------------------------------------------------------------------------------
+
+/// The node's event log and the compared part where it starts (a constant).
+pub struct EventLog {
+    pub h0: HView,
+    pub ev: Seq<Event>,
+}
+
+/// No `Close` among the events.
+pub open spec fn no_close(e: Seq<Event>) -> bool {
+    forall|i: int| 0 <= i < e.len() ==> !(#[trigger] e[i] is Close)
+}
+
+/// The log reads as the model: every write is an action of the first slice, every closed operation has a reading.
+pub open spec fn ev_ok(ev: Seq<Event>) -> bool {
+    forall|i: int| 0 <= i < ev.len() ==> match #[trigger] ev[i] {
+        Event::Act(a) => act_view(a) is Some,
+        Event::Close(s) => !(s.label is Unknown),
+        Event::Env(_) => true,
+    }
+}
+
+/// The environment's events of a stretch, in order.
+pub open spec fn env_part(e: Seq<Event>) -> Seq<Event>
+    decreases e.len(),
+{
+    if e.len() == 0 { Seq::empty() } else if e.last() is Env { env_part(e.drop_last()).push(e.last()) } else { env_part(e.drop_last()) }
+}
+
+/// The consensus thread's writes of a stretch, in order.
+pub open spec fn act_part(e: Seq<Event>) -> Seq<Event>
+    decreases e.len(),
+{
+    if e.len() == 0 { Seq::empty() } else if e.last() is Act { act_part(e.drop_last()).push(e.last()) } else { act_part(e.drop_last()) }
+}
+
+/// A stretch with no `Close` sends the environment's events to the closed part and the writes to the open part.
+pub proof fn lemma_grp_append(ev: Seq<Event>, e: Seq<Event>)
+    requires no_close(e),
+    ensures grp(ev + e) == (grp(ev).0 + env_part(e), grp(ev).1 + act_part(e)),
+    decreases e.len(),
+{
+    if e.len() == 0 {
+        assert(ev + e =~= ev);
+        assert(grp(ev).0 + env_part(e) =~= grp(ev).0);
+        assert(grp(ev).1 + act_part(e) =~= grp(ev).1);
+    } else {
+        let d = e.drop_last();
+        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is Close) by { assert(d[i] == e[i]); }
+        lemma_grp_append(ev, d);
+        assert((ev + e).drop_last() =~= ev + d);
+        assert((ev + e).last() == e.last());
+        assert(!(e[e.len() - 1] is Close));
+        let x = e.last();
+        if x is Env {
+            assert(grp(ev).0 + env_part(d).push(x) =~= (grp(ev).0 + env_part(d)).push(x));
+        } else {
+            assert(grp(ev).1 + act_part(d).push(x) =~= (grp(ev).1 + act_part(d)).push(x));
+        }
+    }
+}
+
+/// The environment's events leave the replay where it was.
+pub proof fn lemma_ereplay_env(h: HView, e: Seq<Event>)
+    ensures ereplay(h, env_part(e)) == h,
+    decreases e.len(),
+{
+    if e.len() > 0 {
+        lemma_ereplay_env(h, e.drop_last());
+        if e.last() is Env {
+            assert(env_part(e).drop_last() =~= env_part(e.drop_last()));
+        }
+    }
+}
+
+/// A stretch with no `Close` keeps the log legal.
+pub proof fn lemma_log_legal_append(h: HView, ev: Seq<Event>, e: Seq<Event>)
+    requires no_close(e), log_legal(h, ev),
+    ensures log_legal(h, ev + e),
+    decreases e.len(),
+{
+    if e.len() == 0 {
+        assert(ev + e =~= ev);
+    } else {
+        let d = e.drop_last();
+        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is Close) by { assert(d[i] == e[i]); }
+        lemma_log_legal_append(h, ev, d);
+        assert((ev + e).drop_last() =~= ev + d);
+        assert(!(e[e.len() - 1] is Close));
+    }
+}
+
+/// Where the open segment starts, after a stretch with no `Close` appended to a log with no open segment: where the
+/// log was (the environment's events, moved ahead of it, change nothing). Where it ends: where the whole log is.
+pub proof fn lemma_segment_bounds(h: HView, ev0: Seq<Event>, e: Seq<Event>)
+    requires no_close(e), grp(ev0).1.len() == 0,
+    ensures
+        ereplay(h, grp(ev0 + e).0) == ereplay(h, ev0),
+        ereplay(ereplay(h, grp(ev0 + e).0), grp(ev0 + e).1) == ereplay(h, ev0 + e),
+        grp(ev0 + e).1 == act_part(e),
+{
+    lemma_grp_append(ev0, e);
+    let out0 = grp(ev0).0;
+    lemma_ereplay_append(h, out0, env_part(e));
+    lemma_ereplay_env(ereplay(h, out0), e);
+    assert(group(ev0) =~= out0);
+    lemma_group_valid(h, ev0);
+    assert(grp(ev0).1 + act_part(e) =~= act_part(e));
+    lemma_group_valid(h, ev0 + e);
+    lemma_ereplay_append(h, grp(ev0 + e).0, grp(ev0 + e).1);
+}
+
+/// Closing the open segment.
+pub proof fn lemma_close(h: HView, ev: Seq<Event>, s: Seg)
+    ensures
+        grp(ev.push(Event::Close(s))).1.len() == 0,
+        ereplay(h, ev.push(Event::Close(s))) == ereplay(h, ev),
+        log_legal(h, ev.push(Event::Close(s)))
+            == (log_legal(h, ev) && seg_legal(ereplay(h, grp(ev).0), grp(ev).1, s)),
+{
+    assert(ev.push(Event::Close(s)).drop_last() =~= ev);
+}
+
+/// A prefix of a log that reads as the model reads as the model.
+pub proof fn lemma_ev_ok_prefix(a: Seq<Event>, b: Seq<Event>)
+    requires ev_ok(b), a.is_prefix_of(b),
+    ensures ev_ok(a),
+{
+    assert forall|i: int| 0 <= i < a.len() implies match #[trigger] a[i] {
+        Event::Act(x) => act_view(x) is Some,
+        Event::Close(s) => !(s.label is Unknown),
+        Event::Env(_) => true,
+    } by { assert(a[i] == b[i]); }
+}
+
 } // verus!

@@ -396,3 +396,22 @@ Contracts P3 adds (gate-condition taxonomy):
 | B45, B30: the host persists before it sends, batching off | 3a (D2) | host.md §3 |
 | a fixed peer set, no configuration change in range (R1) | 3a | `no_conf_changes` |
 | no restart, no snapshot install | 3a | host.md §3 |
+
+**QD5d (2026-11-10): the partial snapshot recovery, grouped (paper §4).** No ported line changed. New port-owned file:
+`host/events.rs`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H7 (more) | `ConsensusManager::events`, a port-owned ghost field: the node's event log (writes, the environment's writes, closes) and its starting compared part | `host/mod.rs` | the paper's log, at write granularity |
+| QT-H2 (more) | `CollectionContainer::collection_state` and `spec_collections`: the ToC's collections are part of the applied state (`applied` now open, `applied_rest` uninterpreted) | `host/mod.rs` | the resynchronization of dirty collections |
+
+Contracts:
+
+| Contract | Category | Where |
+|---|---|---|
+| C4: the partial snapshot recoveries that ran while the consensus thread was in an executor call (`env_ops`), observed at that call's lock boundary; each writes only what the compared part does not keep (C1's contract already allows those writes) | 2 (the environment; checked against the upstream code, host.md §4) | `host/mod.rs`, the driver |
+| C1 (more): `collection_state` returns the collection's applied state | 1b | `CollectionContainer` |
+| D1 (removed): dirty collections are now in scope | — | `take_dirty_collections` has no contract |
+
+A Verus note: `axiom_str_key_of_string` did not fire through its broadcast group in `resync_collections` and is
+instantiated by hand there.

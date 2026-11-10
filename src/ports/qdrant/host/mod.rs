@@ -5,6 +5,7 @@
 //! QD5a). The theorem, `applied_one`, is the driver's postcondition.
 #![allow(unused_imports)]
 use vstd::prelude::*;
+use std::collections::HashMap;
 
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::ops::*;
@@ -112,11 +113,17 @@ pub trait CollectionContainer {
     fn node_context(&self) -> (r: NodeContext)
         ensures r == self.spec_node_context();
 
-    fn collection_state(&self, collection: &str) -> Option<State>;
+    /// [QD5d] The collections the ToC holds (C1: part of the applied state).
+    spec fn spec_collections(&self) -> HashMap<CollectionId, State>;
 
-    /// [port, QT-H4] the dirty names as a `Vec` (a `BTreeSet`: the driver only iterates it, in order)
-    fn take_dirty_collections(&self) -> (r: Vec<CollectionId>)
-        ensures r@.len() == 0; // [QD5a, D1] only a partial snapshot recovery marks a collection dirty: out of scope (3a)
+    fn collection_state(&self, collection: &str) -> (r: Option<State>)
+        ensures // [QD5d] C1: the collection's applied state, if it exists
+            r is Some <==> self.spec_collections()@.contains_key(crate::ports::qdrant::support_specs::str_key(collection@)),
+            r is Some ==> r.unwrap() == self.spec_collections()@[crate::ports::qdrant::support_specs::str_key(collection@)];
+
+    /// [port, QT-H4] the dirty names as a `Vec` (a `BTreeSet`: the driver only iterates it, in order). [QD5d] D1
+    /// lifted: a partial snapshot recovery marks its collection dirty, so any names may come back.
+    fn take_dirty_collections(&self) -> (r: Vec<CollectionId>);
 }
 
 pub struct ConsensusManager<C: CollectionContainer> {
@@ -130,6 +137,9 @@ pub struct ConsensusManager<C: CollectionContainer> {
     /// [QD5c, port-owned] the node's history: one segment per committed operation applied (the roadmap's §4 log),
     /// and the view of storage where it starts (a constant).
     pub log: Ghost<NodeLog>,
+    /// [QD5d, port-owned] the node's event log (paper §4): the consensus thread's writes, the environment's writes,
+    /// and the operations' closes; and the compared part where it starts (a constant).
+    pub events: Ghost<self::events::EventLog>,
     // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
     // sender, the thread status, the diagnostics) are left out
 }
@@ -139,8 +149,13 @@ pub struct ConsensusManager<C: CollectionContainer> {
 // ---------------------------------------------------------------------------------------------
 
 /// The applied state in storage: what `read_cluster_state` returns from the ToC and the persistent state (C1). [QD5c]
-/// It reads the persistent state's fields other than the apply queue.
-pub uninterp spec fn applied<C>(toc: C, persistent: PersistentRest) -> ClusterState;
+/// It reads the persistent state's fields other than the apply queue. [QD5d] Its collections are the ToC's.
+pub open spec fn applied<C: CollectionContainer>(toc: C, persistent: PersistentRest) -> ClusterState {
+    ClusterState { collections: toc.spec_collections(), ..applied_rest(toc, persistent) }
+}
+
+/// [QD5d] The applied state's other parts (aliases, peers, metadata, quota).
+pub uninterp spec fn applied_rest<C>(toc: C, persistent: PersistentRest) -> ClusterState;
 
 /// The cache agrees with storage on the compared part (`couple.rs`, `hview`), and both are inside the first slice.
 pub open spec fn coupled(cache: ClusterState, storage: ClusterState) -> bool {
@@ -385,6 +400,27 @@ pub open spec fn p3_one<C: CollectionContainer>(
     let ctx = m0.toc.spec_node_context();
     m0.host_inv() && crate::ports::qdrant::agree::p3_scope(s0, ctx, o) && (r is Ok || !(r->Err_0 is ServiceError))
         ==> m1.host_inv() && hview(m1.storage()) == crate::ports::qdrant::agree::p3_next(s0, ctx, o)
+}
+
+/// [QD5d] C4, the environment: the partial snapshot recoveries that ran (on API threads) while the consensus thread
+/// was in an executor call, observed at that call's lock boundary. Each changes nothing the compared part keeps
+/// (host.md §4: the shard's data, the payload index schema, the local disabled mark), which C1's contract already
+/// allows.
+pub uninterp spec fn env_ops<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>) -> Seq<self::events::EnvOp>;
+
+impl<C: CollectionContainer> ConsensusManager<C> {
+    /// [QD5d] The node's invariant over its event log, at entry boundaries, while the log reads as the model
+    /// (`ev_ok`): the driver's invariant; StateMatch (storage's compared part is the replay of the log); no open
+    /// segment; and LogLegal (the grouped log's closed segments are legal spec actions).
+    pub open spec fn events_inv(self) -> bool {
+        let e = self.events@;
+        self::events::ev_ok(e.ev) ==> {
+            &&& self.host_inv()
+            &&& hview(self.storage()) == self::events::ereplay(e.h0, e.ev)
+            &&& self::events::grp(e.ev).1.len() == 0
+            &&& self::events::log_legal(e.h0, e.ev)
+        }
+    }
 }
 
 } // verus!

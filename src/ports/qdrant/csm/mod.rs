@@ -45,11 +45,23 @@ impl ConsensusStateMachine {
     }
 
     /// Replace collection state after an external change
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn resync_collection(
         &mut self,
         collection: &CollectionId,
         state: Option<State>,
-    ) {
+    )
+        ensures // [QD5d]
+            final(self).spec_state() == (ClusterState {
+                collections: final(self).spec_state().collections, ..old(self).spec_state() }),
+            final(self).spec_context() == old(self).spec_context(),
+            final(self).spec_state().collections@ == match state {
+                Some(st) => old(self).spec_state().collections@.insert(*collection, st),
+                None => old(self).spec_state().collections@.remove(*collection),
+            },
+    {
+        broadcast use crate::ports::qdrant::support_specs::group_string_keys,
+            crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
         match state {
             Some(state) => self.state.collections.insert(collection.clone(), state),
             None => self.state.collections.remove(collection),

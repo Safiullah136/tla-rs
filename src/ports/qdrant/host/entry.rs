@@ -7,6 +7,8 @@ use vstd::prelude::*;
 
 use super::*;
 use super::p3::*;
+use super::events;
+use super::events::Event;
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::support_specs::clone_result;
 use crate::ports::qdrant::ops::ConsensusOperations;
@@ -101,6 +103,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
                 ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
             },
+            // [QD5d] the event log, with no configuration change in range (R1): it grows, and a full pass keeps the
+            // node's invariant over it
+            final(self).events@.h0 == old(self).events@.h0,
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> old(self).events@.ev.is_prefix_of(final(self).events@.ev),
+            r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> final(self).events_inv(),
             // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
             old(self).host_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some && r == Ok::<bool, StorageError>(false) && ({
@@ -147,6 +156,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
                 ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
             },
+            // [QD5d] the event log, with no configuration change in range (R1): it grows, and a full pass keeps the
+            // node's invariant over it
+            final(self).events@.h0 == old(self).events@.h0,
+            no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> old(self).events@.ev.is_prefix_of(final(self).events@.ev),
+            r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> final(self).events_inv(),
             // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
             old(self).host_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some && r == Ok::<bool, StorageError>(false) && ({
@@ -196,6 +212,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     &&& scoped ==> ops(self.log@.history) == ops(m0.log@.history) + entry_ops(m0.wal, first as int, cur as int)
                 },
                 m0.node_inv() && scoped ==> self.node_inv(),
+                // [QD5d]
+                self.events@.h0 == m0.events@.h0,
+                scoped ==> m0.events@.ev.is_prefix_of(self.events@.ev),
+                m0.events_inv() && scoped ==> self.events_inv(),
                 // [QD5c-3]
                 ctx == m0.toc.spec_node_context(),
                 h0 == hview(m0.storage()),
@@ -354,6 +374,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
             final(self).log == old(self).log,
+            final(self).events@.h0 == old(self).events@.h0, // [QD5d] a ghost constant
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
     {
         unimplemented!("configuration changes are not in QD5 (R1)")
@@ -368,6 +389,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal, // [QD5c]
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).log@.view0 == old(self).log@.view0,
+            // [QD5d] the event log: it only grows; a completed application keeps the node's invariant over it
+            final(self).events@.h0 == old(self).events@.h0,
+            old(self).events@.ev.is_prefix_of(final(self).events@.ev),
+            old(self).events_inv() && !(r is Err && r->Err_0 is ServiceError) ==> final(self).events_inv(),
             // [QD5c-3] a completed application of the entry's operation, if P3 covers it
             match spec_entry_op(entry.data@) {
                 Some(o) => !(o is AddPeer || o is RemovePeer) ==> p3_one(*old(self), *final(self), o, r),
@@ -392,9 +417,35 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         // [QD5c] the operation's segment
         let ghost seg = Seg { op: operation, label: reading(m0, operation, result) };
         self.log = Ghost(NodeLog { history: self.log@.history.push(seg), ..self.log@ });
+        // [QD5d] a completed application closes the operation's segment; after a service error it stays open (the
+        // entry is applied again after a restart, and those writes belong to the same segment)
+        let ghost completed = result is Ok || !(result->Err_0 is ServiceError);
+        let ghost ev1 = if completed { self.events@.ev.push(Event::Close(seg)) } else { self.events@.ev };
+        self.events = Ghost(events::EventLog { ev: ev1, ..self.events@ });
         proof {
             assert(self.storage() == applied.storage());
             assert(self.host_inv() == applied.host_inv());
+            // [QD5d] growth, and LogLegal at the close
+            assert(m0.events@.ev.is_prefix_of(self.events@.ev)) by {
+                assert forall|i: int| 0 <= i < m0.events@.ev.len() implies #[trigger] self.events@.ev[i] == m0.events@.ev[i] by {
+                    assert(applied.events@.ev[i] == m0.events@.ev[i]);
+                }
+            }
+            if m0.events_inv() && completed && events::ev_ok(self.events@.ev) {
+                let h0 = m0.events@.h0;
+                let ev0 = m0.events@.ev;
+                let ev_mid = applied.events@.ev;
+                let e = ev_mid.skip(ev0.len() as int);
+                assert(ev_mid =~= ev0 + e);
+                events::lemma_ev_ok_prefix(ev_mid, self.events@.ev);
+                events::lemma_ev_ok_prefix(ev0, ev_mid);
+                events::lemma_segment_bounds(h0, ev0, e);
+                events::lemma_log_legal_append(h0, ev0, e);
+                events::lemma_close(h0, ev_mid, seg);
+                assert(self.events@.ev[self.events@.ev.len() - 1] == Event::Close(seg));
+                assert(!(seg.label is Unknown));
+                assert(hview(applied.storage()) == events::ereplay(h0, ev_mid));
+            }
             if m0.node_inv() {
                 let h0 = m0.log@.history;
                 let h1 = self.log@.history;

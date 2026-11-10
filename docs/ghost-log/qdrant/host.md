@@ -271,3 +271,34 @@ proposal: a separate committed operation.
    included). LogLegal is proved at each `Close`.
 3. D1 lifted. The dirty set may be non-empty; `collection_state` and `resync_collections` get contracts, and the
    cache stays coupled.
+
+**QD5d (2026-11-10): done.** `host/events.rs`, the driver, `apply_normal_entry`, `apply_entries`.
+- *The log.* `ConsensusManager::events` (port-owned ghost) holds the node's events and the compared part where they
+  start. After each executor call the driver records the environment's writes observed at that lock boundary (`Env`,
+  from C4 `env_ops`) and the write if it took effect (`Act`). `apply_normal_entry` records `Close` when the operation
+  completes (a success, or the plan's rejection). After a service error the segment stays open: the entry is applied
+  again after a restart, and those writes belong to the same segment.
+- *Grouping and its obligations* (`events.rs`).
+  - `group` moves the environment's segments ahead of the open consensus segment.
+  - It only reorders: `lemma_group_perm`, multiset equality.
+  - The replay is unchanged: `lemma_group_valid`, GroupValid.
+  - `log_legal` checks each closed segment of the grouped log, from the state the closed segments before it leave,
+    against its action: a step of the model, or a stutter.
+  - At a close, `lemma_segment_bounds` places the open segment's start at the state before the operation (the
+    environment's writes, moved ahead, change nothing the model keeps) and its end at the state after it.
+  - The operation's theorems (`applied_one`, `stuttered_one`, the rejection clause) then make the segment legal.
+- *The node's invariant over the log* (`events_inv`) holds while the log reads as the model (`ev_ok`: every write in
+  the slice, every closed operation with a reading). It is the driver's invariant plus the following:
+  - StateMatch: storage's compared part is the log's replay, open segments included;
+  - no open segment between entries;
+  - LogLegal.
+
+  `apply_normal_entry` keeps it for a completed application. `apply_entries` keeps it for a full pass with no
+  configuration change in range.
+- *D1 lifted.* The ToC's collections are part of the applied state (`applied`: `spec_collections`), and
+  `collection_state` returns a collection's applied state (C1). `resync_collections` keeps a cache synchronized with the
+  ToC's collections (`synced_with`). `prepare_state_machine` and `finish_state_machine` keep the cache coupled after
+  resynchronizing the dirty collections, so `take_dirty_collections` may return any names.
+- *Negative controls.* An `assert(false)` on the close path fails, and `env_ops(..).len() == 0` in the driver's loop
+  fails too: both paths are reachable, and environment events can fall inside an open segment.
+- Verified: Qdrant's 26 modules, 268 verified, 0 errors, 0 trigger notes.
