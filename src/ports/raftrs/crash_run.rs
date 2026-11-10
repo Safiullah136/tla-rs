@@ -66,6 +66,54 @@ pub proof fn lemma_closed_pos(l: Seq<GEntry>, p: int)
     assert(l.take(lo) =~= l.take(lo));
 }
 
+/// Segment starts increase strictly.
+pub proof fn lemma_seg_lo_mono(l: Seq<GEntry>, k1: int, k2: int)
+    requires 0 <= k1 < k2 <= gc::nsegs::<RaftP>(l),
+    ensures gc::seg_lo::<RaftP>(l, k1) < gc::seg_lo::<RaftP>(l, k2),
+    decreases k2 - k1,
+{
+    gc::lemma_boundaries_adjacent::<RaftP>(l, k1);
+    if k1 + 1 < k2 {
+        lemma_seg_lo_mono(l, k1 + 1, k2);
+    }
+}
+
+/// A segment's start is a closed position, with as many segments before it as its index.
+pub proof fn lemma_seg_lo_closed(l: Seq<GEntry>, k: int)
+    requires 0 <= k <= gc::nsegs::<RaftP>(l),
+    ensures
+        0 <= gc::seg_lo::<RaftP>(l, k) <= l.len(),
+        core::fully_closed::<RaftP>(l.take(gc::seg_lo::<RaftP>(l, k))),
+        gc::nsegs::<RaftP>(l.take(gc::seg_lo::<RaftP>(l, k))) == k,
+        replay(l.take(gc::seg_lo::<RaftP>(l, k))) == pre_at(l, k),
+{
+    let b = gc::seg_lo::<RaftP>(l, k);
+    core::lemma_boundaries_basic::<RaftP>(l);
+    core::lemma_boundaries_closes::<RaftP>(l);
+    let bl = core::boundaries::<RaftP>(l);
+    if b == 0 {
+        assert(l.take(0) =~= Seq::<GEntry>::empty());
+        assert(core::boundaries::<RaftP>(l.take(0)) =~= seq![0int]);
+        if k > 0 {
+            lemma_seg_lo_mono(l, 0, k);
+        }
+    } else {
+        assert(core::is_close(l[b - 1]));
+        let lb = l.take(b);
+        assert(lb.last() == l[b - 1]);
+        gc::lemma_boundaries_last_close::<RaftP>(l, b, b - 1);
+        gc::lemma_boundaries_take::<RaftP>(l, b);
+        let bs = core::boundaries::<RaftP>(lb);
+        let m = bs.len() - 1;
+        assert(bl[m] == b);
+        if m < k {
+            lemma_seg_lo_mono(l, m, k);
+        } else if m > k {
+            lemma_seg_lo_mono(l, k, m);
+        }
+    }
+}
+
 /// The durable position only grows with the log.
 pub proof fn lemma_durable_pos_take(l: Seq<GEntry>, n: int)
     requires 0 <= n <= l.len(),
@@ -265,7 +313,8 @@ pub proof fn lemma_stretch(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: int, l
         gc::node_cert_from::<RaftP>(init_state(), l, c),
         certs_ok_of(c, u, l),
         cut_ok(l, x), x > durable_pos(l),
-        durable_pos(l) <= lo <= x, core::fully_closed::<RaftP>(l.take(lo)),
+        0 <= lo <= l.len(), core::fully_closed::<RaftP>(l.take(lo)),
+        gc::nsegs::<RaftP>(l.take(durable_pos(l))) <= gc::nsegs::<RaftP>(l.take(lo)) <= gc::nsegs::<RaftP>(l.take(x)),
     ensures ({
         let p = durable_pos(l);
         let v = cert_at(l, p).view;
@@ -305,8 +354,6 @@ pub proof fn lemma_stretch(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: int, l
     let kp = gc::nsegs::<RaftP>(l.take(p));
     let klo = gc::nsegs::<RaftP>(l.take(lo));
     let kx = gc::nsegs::<RaftP>(l.take(x));
-    lemma_kpos_mono(l, p, lo);
-    lemma_kpos_mono(l, lo, x);
     lemma_range_monotone(l, c, kp, klo);
     lemma_range_monotone(l, c, klo, kx);
     lemma_chain(l, c, klo, kx);
@@ -321,7 +368,8 @@ pub proof fn lemma_flush_lead(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: int
         gc::node_cert_from::<RaftP>(init_state(), l, c),
         certs_ok_of(c, u, l),
         cut_ok(l, x), x > durable_pos(l),
-        durable_pos(l) <= lo <= x, core::fully_closed::<RaftP>(l.take(lo)),
+        0 <= lo <= l.len(), core::fully_closed::<RaftP>(l.take(lo)),
+        gc::nsegs::<RaftP>(l.take(durable_pos(l))) <= gc::nsegs::<RaftP>(l.take(lo)) <= gc::nsegs::<RaftP>(l.take(x)),
         0 <= b < lo, l[b] == GEntry::Close(ActionLabel::BecomeLeader),
         replay(l.take(b + 1)).current_term == replay(l.take(lo)).current_term,
     ensures replay(l.take(b + 1)).log.len() <= cert_at(l, durable_pos(l)).view.log.len(),
@@ -331,12 +379,10 @@ pub proof fn lemma_flush_lead(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: int
     let kp = gc::nsegs::<RaftP>(l.take(p));
     lemma_become_leader_at(l, c, b);
     let kb = gc::nsegs::<RaftP>(l.take(b + 1));
-    if b + 1 <= p {
-        lemma_kpos_mono(l, b + 1, p);
+    if kb <= kp {
         lemma_range_monotone(l, c, kb, kp);
         lemma_chain(l, c, kb, kp);
     } else {
-        lemma_kpos_mono(l, p, b + 1);
         if kp < kb {
             lemma_range_monotone(l, c, kp, kb - 1);
             lemma_chain_candidate(l, c, kp, kb - 1);
@@ -352,7 +398,8 @@ pub proof fn lemma_flush_covered(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: 
         gc::node_cert_from::<RaftP>(init_state(), l, c),
         certs_ok_of(c, u, l),
         cut_ok(l, x), x > durable_pos(l),
-        durable_pos(l) <= lo <= x, core::fully_closed::<RaftP>(l.take(lo)),
+        0 <= lo <= l.len(), core::fully_closed::<RaftP>(l.take(lo)),
+        gc::nsegs::<RaftP>(l.take(durable_pos(l))) <= gc::nsegs::<RaftP>(l.take(lo)) <= gc::nsegs::<RaftP>(l.take(x)),
         0 <= q < l.len(), covered(l, q), terms_bounded(cert_at(l, q).view),
         1 <= d <= cert_at(l, q).view.log.len(), d <= replay(l.take(lo)).log.len(),
         cert_at(l, q).view.log[d - 1].term == replay(l.take(lo)).log[d - 1].term,
@@ -390,7 +437,8 @@ pub proof fn lemma_flush_bound(l: Seq<GEntry>, c: LConstants, u: Set<u64>, x: in
         gc::node_cert_from::<RaftP>(init_state(), l, c),
         certs_ok_of(c, u, l),
         cut_ok(l, x), x > durable_pos(l),
-        durable_pos(l) <= lo <= x, core::fully_closed::<RaftP>(l.take(lo)),
+        0 <= lo <= l.len(), core::fully_closed::<RaftP>(l.take(lo)),
+        gc::nsegs::<RaftP>(l.take(durable_pos(l))) <= gc::nsegs::<RaftP>(l.take(lo)) <= gc::nsegs::<RaftP>(l.take(x)),
         lo <= cc < l.len(), forall|t: int| lo <= t < cc ==> !core::is_close(#[trigger] l[t]),
         1 <= d as int <= replay(l.take(lo)).log.len(),
         persisted_ok_log(l.take(cc), d, replay(l.take(lo)).current_term, replay(l.take(lo)).log[d - 1].term),
