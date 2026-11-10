@@ -23,7 +23,8 @@ use crate::ports::raftrs::certs::{durable_pos, mark_hs, restart_log, cert_at, ce
     self_send, is_commit_close, commit_close_index, commit_witnessed, persisted_ok_log};
 use crate::ports::raftrs_crash_run::{cut_ok, restarted, lemma_closed_pos, lemma_kpos_mono, lemma_cert_at_closed,
     lemma_restart_log_replay, lemma_restart_step};
-use crate::protocol::Raft::crash::{LRestartRS, restart_global_ok};
+use crate::protocol::Raft::crash::{LRestartRS, restart_global_ok, terms_bounded, campaigning};
+use crate::protocol::RaftOR::subsumption::plus::plus_init;
 
 verus! {
 
@@ -612,6 +613,135 @@ pub proof fn lemma_restart(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i:
     }
     assert forall|pkt: LRaftPacket| #[trigger] p_.ds.network.contains(pkt) implies 0 <= pkt.src < n && 0 <= pkt.dst < n by {
         assert(p.ds.network.contains(pkt));
+    }
+}
+
+// ---------------------------------------------------------------
+// [M5-4] Helpers for the fold
+// ---------------------------------------------------------------
+
+/// Within one term, a step between campaigning states is no campaign and keeps the durable length.
+pub proof fn lemma_stretch_kind(kd: SK::StepKind, ds: RS::RaftDistributedState, i: int, s: LState, s_: LState, c: LConstants,
+    sp: Seq<LRaftMessage>, d: int)
+    requires SK::kind_holds(kd, ds, i, s, s_, c, sp), campaigning(s), campaigning(s_), s_.current_term == s.current_term,
+    ensures durable_after(kd, s, s_, d) == d, !(kd is Timeout),
+{
+    match kd {
+        SK::StepKind::Timeout => {},
+        SK::StepKind::FollowerAppend { .. } => {},
+        SK::StepKind::StaleAppend { .. } => {},
+        SK::StepKind::InstallSnapshot { .. } => {},
+        _ => {},
+    }
+}
+
+/// A commit segment's record: the witnessed count the fold flushes to.
+pub proof fn lemma_wit(l: Seq<GEntry>, n: int, cfg0: Set<int>, u: Set<u64>, i: int, k: int, nci: int)
+    requires
+        inc_ok(l, rc::cluster_c(n, cfg0, i), u), 0 <= k < gc::nsegs::<RaftP>(l),
+        RA::LAdvanceCommitIndex(pre_at(l, k), pre_at(l, k + 1), rc::cluster_c(n, cfg0, i), nci, rc::seg_sent(l, k)),
+    ensures ({
+        let c = rc::cluster_c(n, cfg0, i);
+        let cc = gc::seg_hi::<RaftP>(l, k) - 1;
+        &&& 0 <= cc < l.len()
+        &&& forall|t: int| gc::seg_lo::<RaftP>(l, k) <= t < cc ==> !core::is_close(#[trigger] l[t])
+        &&& wit_d(l, c, k) >= 0
+        &&& wit_body(l.take(cc), pre_at(l, k), c, nci, wit_d(l, c, k) as u64)
+        &&& nci > pre_at(l, k).commit_index
+    }),
+{
+    let c = rc::cluster_c(n, cfg0, i);
+    let s = pre_at(l, k);
+    let s_ = pre_at(l, k + 1);
+    let sent = rc::seg_sent(l, k);
+    gc::lemma_seg_facts::<RaftP>(init_state(), l, c, k);
+    gc::lemma_boundaries_adjacent::<RaftP>(l, k);
+    let label = gc::seg_label::<RaftP>(l, k);
+    assert(gc::seg_post_from::<RaftP>(init_state(), l, k) == s_);
+    lemma_leader_commit_label(label, s, s_, c, sent);
+    lemma_seg_state_at_close(l, c, k);
+    let cc = gc::seg_hi::<RaftP>(l, k) - 1;
+    assert(l[cc] == GEntry::Close(label));
+    reveal(crate::ports::raftrs::certs::commits_ok);
+    assert(is_commit_close(l[cc]));
+    assert(commit_close_index(l[cc]) == nci);
+    assert(commit_witnessed(l.take(cc), s, c, nci));
+    let dw = choose|dw: u64| #![trigger commit_quorum_plus(s, c, nci, dw as int)] commit_quorum_plus(s, c, nci, dw as int)
+        && (dw as int <= s.commit_index
+            || (dw as int <= s.log.len() && persisted_ok_log(l.take(cc), dw, s.current_term, s.log[dw - 1].term)));
+    assert(wit_body(l.take(cc), s, c, nci, dw));
+}
+
+/// Two logs that share a closed prefix agree on the states before its segments.
+pub proof fn lemma_pre_at_common(l1: Seq<GEntry>, l2: Seq<GEntry>, m: int, k: int)
+    requires
+        0 <= m <= l1.len(), m <= l2.len(), l1.take(m) == l2.take(m), core::fully_closed::<RaftP>(l1.take(m)),
+        0 <= k <= gc::nsegs::<RaftP>(l1.take(m)),
+    ensures pre_at(l1, k) == pre_at(l2, k),
+{
+    gc::lemma_boundaries_take::<RaftP>(l1, m);
+    gc::lemma_boundaries_take::<RaftP>(l2, m);
+    core::lemma_boundaries_basic::<RaftP>(l1.take(m));
+    let bs = core::boundaries::<RaftP>(l1.take(m));
+    let b = bs[k];
+    assert(core::boundaries::<RaftP>(l1)[k] == b);
+    assert(core::boundaries::<RaftP>(l2)[k] == b);
+    assert(0 <= b <= m);
+    assert(l1.take(b) =~= l1.take(m).take(b));
+    assert(l2.take(b) =~= l2.take(m).take(b));
+}
+
+/// A restart log has one segment more than the certificate it restarts from.
+pub proof fn lemma_nsegs_restart_log(prev: Seq<GEntry>, hs: crate::ports::raftrs::eraftpb::HardState)
+    ensures gc::nsegs::<RaftP>(restart_log(prev, hs)) == gc::nsegs::<RaftP>(prev) + 1,
+{
+    let r = restart_log(prev, hs);
+    let l1 = prev.push(crate::ports::raftrs::certs::ready_mark_of(hs, 0));
+    let l2 = l1.push(crate::ports::raftrs::certs::persisted_mark_of(0));
+    let l3 = l2.push(GEntry::Tick);
+    let l4 = l3.push(GEntry::Set(crate::protocol::Raft::ghost_log::LogField::Role,
+        crate::protocol::Raft::ghost_log::LogValue::VRole(LServerRole::Follower)));
+    let l5 = l4.push(GEntry::Set(crate::protocol::Raft::ghost_log::LogField::VotesGranted,
+        crate::protocol::Raft::ghost_log::LogValue::VIntSet(Set::<int>::empty())));
+    let l6 = l5.push(GEntry::Set(crate::protocol::Raft::ghost_log::LogField::PendingReads,
+        crate::protocol::Raft::ghost_log::LogValue::VReads(Seq::<LReadReq>::empty())));
+    let l7 = l6.push(GEntry::Set(crate::protocol::Raft::ghost_log::LogField::ServedCtxs,
+        crate::protocol::Raft::ghost_log::LogValue::VIntSet(Set::<int>::empty())));
+    assert(r == l7.push(GEntry::Close(ActionLabel::StepAside)));
+    assert(l1.drop_last() =~= prev);
+    assert(l2.drop_last() =~= l1);
+    assert(l3.drop_last() =~= l2);
+    assert(l4.drop_last() =~= l3);
+    assert(l5.drop_last() =~= l4);
+    assert(l6.drop_last() =~= l5);
+    assert(l7.drop_last() =~= l6);
+    assert(r.drop_last() =~= l7);
+    assert(core::boundaries::<RaftP>(l1) == core::boundaries::<RaftP>(prev));
+    assert(core::boundaries::<RaftP>(l2) == core::boundaries::<RaftP>(l1));
+    assert(core::boundaries::<RaftP>(l3) == core::boundaries::<RaftP>(l2));
+    assert(core::boundaries::<RaftP>(l4) == core::boundaries::<RaftP>(l3));
+    assert(core::boundaries::<RaftP>(l5) == core::boundaries::<RaftP>(l4));
+    assert(core::boundaries::<RaftP>(l6) == core::boundaries::<RaftP>(l5));
+    assert(core::boundaries::<RaftP>(l7) == core::boundaries::<RaftP>(l6));
+    assert(core::boundaries::<RaftP>(r) == core::boundaries::<RaftP>(l7).push(r.len() as int));
+}
+
+/// The fold's initial state is Raft⁺'s.
+pub proof fn lemma_plus_init_ok(n: int, cfg0: Set<int>)
+    requires 0 < n <= u64::MAX as int, rc::cfg0_ok(n, cfg0),
+    ensures ({
+        let p = PlusState { ds: rc::ds_init_c(n, cfg0), durable: Seq::new(n as nat, |j: int| 0int) };
+        &&& plus_init(p)
+        &&& rc::ds_inv(n, cfg0, p.ds)
+        &&& durable_inv(p)
+    }),
+{
+    let ds = rc::ds_init_c(n, cfg0);
+    assert(rc::ds_inv(n, cfg0, ds));
+    rc::lemma_inv_wf(n, cfg0, ds);
+    assert forall|i: int| #![trigger ds.server_states[i]] #![trigger ds.server_constants[i]] 0 <= i < n implies
+        RA::LInit(ds.server_states[i], ds.server_constants[i]) by {
+        crate::protocol::Raft::ghost_log::lemma_init_state_satisfies_linit(rc::cluster_c(n, cfg0, i));
     }
 }
 
