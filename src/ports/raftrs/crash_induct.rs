@@ -19,7 +19,8 @@ use crate::protocol::RaftOR::refinement_proof::state_machine as OS;
 use crate::protocol::RaftOR::refinement_proof::invariants as OI;
 use crate::ports::raftrs_crash_fold::*;
 use crate::ports::raftrs_crash_run::{lemma_flush_bound, lemma_stretch, lemma_cert_at_closed, lemma_closed_pos,
-    lemma_kpos_mono, lemma_seg_lo_closed, cut_ok};
+    lemma_kpos_mono, lemma_seg_lo_closed, cut_ok, restarted};
+use crate::protocol::ghost_log_core as core;
 use crate::protocol::Raft::crash::{lemma_range_monotone, lemma_chain, campaigning};
 use crate::protocol::Raft::refinement_proof::step_kinds as SK;
 use crate::protocol::Raft::raft as RA;
@@ -429,6 +430,184 @@ proof fn lemma_seg_stretch(p: PlusState, n: int, cfg0: Set<int>, u: Set<u64>, i:
             assert(RA::LAdvanceCommitIndex(s, s_, c, nci, rc::seg_sent(l, kk)));
             lemma_commit_flush(n, cfg0, u, i, h, j, kk, nci);
         }
+    }
+}
+
+// ---------------------------------------------------------------
+// One schedule step, by its event
+// ---------------------------------------------------------------
+
+/// What one schedule step gives: a clean Raft⁺ step, the shape, the other nodes untouched, the stepping node in the
+/// state before its next event, the states it passed before it with RaftOR's facts, and the stretch bound.
+pub open spec fn step_post(hs: Seq<Hist>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int) -> bool {
+    let i = sched[k];
+    let h = hs[i];
+    let e = gc::count(sched, i, k);
+    let c = rc::cluster_c(n, cfg0, i);
+    let p = pst(hs, n, cfg0, sched, k);
+    let p_ = pst(hs, n, cfg0, sched, k + 1);
+    let ps = ev_step(hs, n, cfg0, p, i, e);
+    &&& plus_step_ok(p, p_, ps)
+    &&& (ps matches PlusStep::Act { st, .. } ==> st.target != Some(st.server_id))
+    &&& rc::ds_inv(n, cfg0, p_.ds)
+    &&& durable_inv(p_)
+    &&& (forall|jj: int| 0 <= jj < n && jj != i ==>
+            #[trigger] p_.ds.server_states[jj] == p.ds.server_states[jj] && p_.durable[jj] == p.durable[jj])
+    &&& p_.ds.server_states[i] == state_before(h, e + 1)
+    &&& (forall|k2: int| 0 <= k2 < pos_of(h, e + 1).1 ==> node_ok(#[trigger] pre_at(h.incs[pos_of(h, e + 1).0], k2), c))
+    &&& stretch_ok(h, e + 1, p_.durable[i])
+}
+
+/// The commit index is never negative along a certified log.
+proof fn lemma_commit_nonneg(l: Seq<GEntry>, c: LConstants, k: int)
+    requires gc::node_cert_from::<RaftP>(init_state(), l, c), 0 <= k <= gc::nsegs::<RaftP>(l),
+    ensures pre_at(l, k).commit_index >= 0,
+{
+    lemma_range_monotone(l, c, 0, k);
+    core_boundaries_zero(l);
+    assert(l.take(0) =~= Seq::<GEntry>::empty());
+}
+
+/// A segment event.
+#[verifier::spinoff_prover]
+proof fn lemma_step_seg(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int)
+    requires
+        hists_ok(hs, n, cfg0, u), sched_ok(hs, n, sched), causal(hs, n, cfg0, sched),
+        fold_inv(hs, n, cfg0, u, sched, k), 0 <= k < sched.len(),
+        evs(hs[sched[k]])[gc::count(sched, sched[k], k)] is Seg,
+    ensures step_post(hs, n, cfg0, sched, k),
+{
+    let i = sched[k];
+    let h = hs[i];
+    let e = gc::count(sched, i, k);
+    let c = rc::cluster_c(n, cfg0, i);
+    let p = pst(hs, n, cfg0, sched, k);
+    let p_ = pst(hs, n, cfg0, sched, k + 1);
+    gc::lemma_count_nonneg(sched, i, k);
+    assert(0 <= i < n && 0 <= e < evs(h).len());
+    assert(hist_ok(h, c, u));
+    let j = evs(h)[e]->Seg_j;
+    let kk = evs(h)[e]->Seg_k;
+    lemma_next_state(h, c, u, e);
+    let l = h.incs[j];
+    assert(inc_ok(l, c, u));
+    lemma_own_bounds(h, c, u, j);
+    assert(pos_of(h, e) == (j, kk));
+    assert(p.ds.server_states[i] == state_before(h, e));
+    assert(passed_ok(h, c, e));
+    assert(node_ok(pre_at(l, kk), c));
+    lemma_commit_nonneg(l, c, kk);
+    assert(admitted(hs, n, cfg0, sched, k));
+    lemma_act(p, n, cfg0, u, i, l, kk);
+    assert(p_ == act_next(p, n, cfg0, i, l, kk));
+    // the stretch
+    if crashed(h, j) && kk + 1 >= kp_of(h, j) {
+        if kk >= kp_of(h, j) {
+            assert(stretch_ok(h, e, p.durable[i]));
+            lemma_seg_stretch(p, n, cfg0, u, i, h, j, kk);
+        } else {
+            lemma_p_facts(h, c, u, j);
+            assert(pre_at(l, kk + 1) == p_view(h, j));
+        }
+    }
+}
+
+/// Incarnation `j`'s persisted certificate is the state before segment `kp_of`, at or before its cut.
+proof fn lemma_p_facts(h: Hist, c: LConstants, u: Set<u64>, j: int)
+    requires hist_ok(h, c, u), 0 <= j < h.cuts.len(),
+    ensures
+        0 <= kp_of(h, j) <= own_hi(h, j),
+        pre_at(h.incs[j], kp_of(h, j)) == p_view(h, j),
+        core::fully_closed::<RaftP>(h.incs[j].take(p_of(h, j))),
+        0 <= p_of(h, j) < h.incs[j].len(),
+{
+    let l = h.incs[j];
+    let pp = p_of(h, j);
+    assert(inc_ok(l, c, u));
+    assert(crash_ok(h, j));
+    lemma_own_bounds(h, c, u, j);
+    crate::ports::raftrs::certs::lemma_durable_pos_bounds(l, l.len() as int);
+    lemma_cert_at_closed(c, u, l, pp);
+    lemma_closed_pos(l, pp);
+    lemma_cert_at_closed(c, u, l, h.cuts[j]);
+    lemma_kpos_mono(l, pp, h.cuts[j]);
+}
+
+/// The next incarnation's restart prefix: `P`'s segments, the same states, then the step-aside; and if it crashes,
+/// its persisted certificate is no earlier than its own part, so a stretch starting there starts at the restarted
+/// state.
+proof fn lemma_next_prefix(h: Hist, c: LConstants, u: Set<u64>, j: int)
+    requires hist_ok(h, c, u), 0 <= j < h.cuts.len(),
+    ensures
+        own_lo(h, j + 1) == kp_of(h, j) + 1,
+        forall|k2: int| 0 <= k2 <= kp_of(h, j) ==> #[trigger] pre_at(h.incs[j + 1], k2) == pre_at(h.incs[j], k2),
+        pre_at(h.incs[j + 1], own_lo(h, j + 1)) == restarted(p_view(h, j)),
+        crashed(h, j + 1) && own_lo(h, j + 1) >= kp_of(h, j + 1) ==>
+            p_view(h, j + 1).log.len() == p_view(h, j).log.len(),
+{
+    let l = h.incs[j];
+    let l1 = h.incs[j + 1];
+    let pp = p_of(h, j);
+    lemma_p_facts(h, c, u, j);
+    lemma_restart_prefix_state(h, c, u, j);
+    lemma_nsegs_restart_log(l.take(pp), crate::ports::raftrs::certs::mark_hs(l[pp]));
+    let rl = rl_of(h, j);
+    assert(rl.take(pp) =~= l.take(pp));
+    assert(l1.take(pp) =~= l.take(pp)) by {
+        assert(l1.take(rl.len() as int) == rl);
+        assert(l1.take(pp) =~= l1.take(rl.len() as int).take(pp));
+    }
+    assert forall|k2: int| 0 <= k2 <= kp_of(h, j) implies #[trigger] pre_at(l1, k2) == pre_at(l, k2) by {
+        lemma_pre_at_common(l, l1, pp, k2);
+    }
+    if crashed(h, j + 1) && own_lo(h, j + 1) >= kp_of(h, j + 1) {
+        assert(crash_ok(h, j + 1));
+        assert(inc_ok(l1, c, u));
+        let pp1 = p_of(h, j + 1);
+        crate::ports::raftrs::certs::lemma_durable_pos_bounds(l1, l1.len() as int);
+        lemma_cert_at_closed(c, u, l1, pp1);
+        lemma_closed_pos(l1, pp1);
+        lemma_kpos_mono(l1, rl.len() as int, pp1);
+        assert(kp_of(h, j + 1) == own_lo(h, j + 1));
+        assert(p_view(h, j + 1) == pre_at(l1, own_lo(h, j + 1)));
+    }
+}
+
+/// A restart event.
+#[verifier::spinoff_prover]
+proof fn lemma_step_restart(hs: Seq<Hist>, n: int, cfg0: Set<int>, u: Set<u64>, sched: Seq<int>, k: int)
+    requires
+        hists_ok(hs, n, cfg0, u), sched_ok(hs, n, sched),
+        fold_inv(hs, n, cfg0, u, sched, k), 0 <= k < sched.len(),
+        evs(hs[sched[k]])[gc::count(sched, sched[k], k)] is Restart,
+    ensures step_post(hs, n, cfg0, sched, k),
+{
+    let i = sched[k];
+    let h = hs[i];
+    let e = gc::count(sched, i, k);
+    let c = rc::cluster_c(n, cfg0, i);
+    let p = pst(hs, n, cfg0, sched, k);
+    let p_ = pst(hs, n, cfg0, sched, k + 1);
+    gc::lemma_count_nonneg(sched, i, k);
+    assert(0 <= i < n && 0 <= e < evs(h).len());
+    assert(hist_ok(h, c, u));
+    let j = evs(h)[e]->Restart_j;
+    lemma_next_state(h, c, u, e);
+    let l = h.incs[j];
+    let v = p_view(h, j);
+    lemma_own_bounds(h, c, u, j);
+    lemma_p_facts(h, c, u, j);
+    assert(pos_of(h, e) == (j, own_hi(h, j)));
+    assert(p.ds.server_states[i] == state_before(h, e));
+    assert(stretch_ok(h, e, p.durable[i]));
+    assert(passed_ok(h, c, e));
+    assert(node_ok(pre_at(l, kp_of(h, j)), c));
+    assert(loaded_rs(p_view(hs[i], j)));
+    lemma_restart(p, n, cfg0, u, i, h, j);
+    assert(p_ == restart_next(p, h, i, j));
+    lemma_next_prefix(h, c, u, j);
+    assert forall|k2: int| 0 <= k2 < own_lo(h, j + 1) implies node_ok(#[trigger] pre_at(h.incs[j + 1], k2), c) by {
+        assert(pre_at(h.incs[j + 1], k2) == pre_at(l, k2));
     }
 }
 
