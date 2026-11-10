@@ -13,7 +13,7 @@ use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::csm::state::ClusterState;
 use crate::ports::qdrant::support_specs::{str_key, conflicts, replica_filter, removed_replica_filter, spec_update_aliases};
 use crate::ports::qdrant::ops::{ShardTransferOperations, SetShardReplicaState, UpdateCollectionOperation, Change,
-    CreateCollectionOperation, CollectionMetaOperations, ConsensusOperations};
+    CreateCollectionOperation, CollectionMetaOperations, ConsensusOperations, ChangeAliasesOperation};
 use crate::ports::qdrant::support_specs::dist_view;
 
 verus! {
@@ -1047,6 +1047,58 @@ pub open spec fn local_op(o: ConsensusOperations) -> bool {
         ConsensusOperations::UpdatePeerMetadata { .. } | ConsensusOperations::UpdateClusterMetadata { .. }
         | ConsensusOperations::SetQuotaConfig(..) => true,
         _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// [QD5c-3] The compared part, action by action
+// ---------------------------------------------------------------------------------------------
+
+/// The aliases after the actions (only `UpdateAliases` changes them).
+pub open spec fn aliases_after(al: Map<String, CollectionId>, acts: Seq<Action>) -> Map<String, CollectionId>
+    decreases acts.len(),
+{
+    if acts.len() == 0 { al } else { alias_step(aliases_after(al, acts.drop_last()), acts.last()) }
+}
+
+/// The peers' metadata after the actions (only `SetPeerMetadata` changes it).
+pub open spec fn metadata_after(md: Map<PeerId, PeerMetadata>, acts: Seq<Action>) -> Map<PeerId, PeerMetadata>
+    decreases acts.len(),
+{
+    if acts.len() == 0 { md } else { metadata_step(metadata_after(md, acts.drop_last()), acts.last()) }
+}
+
+/// [QT19] What `plan_change_aliases` (trusted) returns: a function of the aliases, the collections' names and the
+/// operation.
+pub uninterp spec fn spec_plan_change_aliases(aliases: Map<String, CollectionId>, names: Set<String>,
+    op: ChangeAliasesOperation) -> StorageResult<Vec<Action>>;
+
+/// `hsteps`, part by part.
+pub proof fn lemma_hsteps_parts(h: HView, acts: Seq<Action>)
+    ensures
+        hsteps(h, acts).1 == aliases_after(h.1, acts),
+        hsteps(h, acts).2 == h.2,
+        hsteps(h, acts).3 == metadata_after(h.3, acts),
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        lemma_hsteps_parts(h, acts.drop_last());
+    }
+}
+
+/// Actions that touch neither the aliases nor the peers leave both folds where they were.
+pub proof fn lemma_after_keeps(al: Map<String, CollectionId>, md: Map<PeerId, PeerMetadata>, acts: Seq<Action>)
+    requires forall|i: int| 0 <= i < acts.len() ==> !(#[trigger] acts[i] is UpdateAliases || acts[i] is SetPeerMetadata),
+    ensures aliases_after(al, acts) == al, metadata_after(md, acts) == md,
+    decreases acts.len(),
+{
+    if acts.len() > 0 {
+        let d = acts.drop_last();
+        assert forall|i: int| 0 <= i < d.len() implies !(#[trigger] d[i] is UpdateAliases || d[i] is SetPeerMetadata) by {
+            assert(d[i] == acts[i]);
+        }
+        lemma_after_keeps(al, md, d);
+        assert(!(acts[acts.len() - 1] is UpdateAliases || acts[acts.len() - 1] is SetPeerMetadata));
     }
 }
 

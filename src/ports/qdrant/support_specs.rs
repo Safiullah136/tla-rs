@@ -54,10 +54,16 @@ pub fn find_transfer(transfers: &HashSet<ShardTransfer>, key: ShardTransferKey) 
     transfers.iter().find(|transfer| key.check(transfer)).cloned()
 }
 
-/// [QD5a] What `update_aliases` leaves: a function of the aliases and the action's two lists (std's ordered iteration;
-/// the content stays opaque). The cache and storage apply the same action to the same aliases.
-pub uninterp spec fn spec_update_aliases(aliases: Map<String, CollectionId>, remove: BTreeSet<String>,
-    set: BTreeMap<String, CollectionId>) -> Map<String, CollectionId>;
+/// [QD5a] What `update_aliases` leaves; [QD5c-3] stated: the aliases removed, then the new ones set.
+pub open spec fn spec_update_aliases(aliases: Map<String, CollectionId>, remove: BTreeSet<String>,
+    set: BTreeMap<String, CollectionId>) -> Map<String, CollectionId> {
+    aliases.remove_keys(remove@).union_prefer_right(set@)
+}
+
+/// [QD5c-3] The aliases of a collection (`AliasMapping::collection_aliases`).
+pub open spec fn spec_aliases_of(aliases: Map<String, CollectionId>, collection: Seq<char>) -> Set<String> {
+    aliases.dom().filter(|a: String| aliases[a]@ == collection)
+}
 
 /// `state.transfers.retain(|transfer| !key.check(transfer))` (apply.rs, `UnregisterTransfer`).
 #[verifier::external_body]
@@ -456,7 +462,9 @@ pub fn initializing_shards(distribution: Vec<(ShardId, Vec<PeerId>)>) -> (r: AHa
 
 /// plan.rs, `plan_delete_collection`: `self.aliases.collection_aliases(collection).collect()`.
 #[verifier::external_body]
-pub fn aliases_of(aliases: &AliasMapping, collection: &str) -> BTreeSet<String> {
+pub fn aliases_of(aliases: &AliasMapping, collection: &str) -> (r: BTreeSet<String>)
+    ensures r@ == spec_aliases_of(aliases.0@, collection@), // [QD5c-3]
+{
     aliases.collection_aliases(collection).collect()
 }
 

@@ -11,6 +11,8 @@ use crate::ports::qdrant::couple::*;
 use crate::protocol::Qdrant::actions as qa;
 use crate::protocol::Qdrant::safety as qs;
 use crate::ports::qdrant::replay as rp;
+use crate::ports::qdrant::agree;
+use crate::ports::qdrant::support_specs::spec_aliases_of;
 
 pub mod action;
 pub mod aliases;
@@ -126,6 +128,12 @@ impl ConsensusStateMachine {
             },
             // [QD5a-3] the operations the model does not see plan only local actions
             local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@),
+            // [QD5c-3] P3's determinism: a completed plan's effect on the compared part
+            gate(self.spec_state()) && agree::p3_scope(self.spec_state(), self.spec_context(), *operation) ==> {
+                &&& r is Ok ==> in_slice(r.unwrap().actions@) && hsteps(hview(self.spec_state()), r.unwrap().actions@)
+                    == agree::p3_next(self.spec_state(), self.spec_context(), *operation)
+                &&& r is Err ==> agree::p3_next(self.spec_state(), self.spec_context(), *operation) == hview(self.spec_state())
+            },
     {
         // [port, QT10] a let chain with an `else`, as a match
         let result = match operation {
@@ -166,6 +174,51 @@ impl ConsensusStateMachine {
             }
         };
 
+        proof { // [QD5c-3]
+            let st = self.state;
+            let ctx = self.context;
+            let h = hview(st);
+            let acts = actions@;
+            if gate(st) && agree::p3_scope(st, ctx, *operation) {
+                if rp::p1_scope(st, ctx, *operation) {
+                    if rp::p1_deletes(*operation) {
+                        agree::lemma_p1_effect(h, acts, rp::p1_acts(st, *operation),
+                            h.1.remove_keys(spec_aliases_of(h.1, agree::deleted(*operation))), h.3);
+                    } else {
+                        assert forall|i: int| 0 <= i < acts.len() implies
+                            !(#[trigger] acts[i] is UpdateAliases || acts[i] is SetPeerMetadata) by {
+                            assert(!(acts[i] is UpdateAliases || acts[i] is AddPeer || acts[i] is RemovePeer
+                                || acts[i] is SetPeerMetadata));
+                        }
+                        lemma_after_keeps(h.1, h.3, acts);
+                        agree::lemma_p1_effect(h, acts, rp::p1_acts(st, *operation), h.1, h.3);
+                    }
+                } else {
+                    if *operation is UpdatePeerMetadata {
+                        let peer_id = operation->UpdatePeerMetadata_peer_id;
+                        let metadata = operation->UpdatePeerMetadata_metadata;
+                        if acts.len() == 0 {
+                            assert(h.3.insert(peer_id, metadata) =~= h.3);
+                        } else {
+                            let a = acts[0];
+                            assert(acts.drop_last() =~= Seq::<Action>::empty());
+                            assert(hsteps(h, Seq::<Action>::empty()) == h);
+                            assert(acts.last() == a);
+                            assert(hsteps(h, acts) == hstep(h, a));
+                            assert(qa::apply(h.0, qa::Act::Local) == h.0);
+                        }
+                    } else if *operation is CollectionMeta && *(operation->CollectionMeta_0) is ChangeAliases {
+                        lemma_all_local(h.0, acts, acts.len() as int);
+                        assert(acts.take(acts.len() as int) =~= acts);
+                        lemma_hsteps_view(h, acts);
+                        lemma_hsteps_parts(h, acts);
+                        agree::lemma_metadata_keeps(h.3, acts);
+                    } else {
+                        agree::lemma_inert(h, acts);
+                    }
+                }
+            }
+        }
         Ok(Plan { actions, result })
     }
 
@@ -185,6 +238,16 @@ impl ConsensusStateMachine {
                     && (*operation is DeleteCollection || rp::keeps_aliases_and_peers(r.unwrap()@))
             },
             meta_local_op(*operation) && r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+            // [QD5c-3] a deletion's alias and metadata effects; the alias change, a function of what it reads; the
+            // other local plans touch neither the aliases nor the peers
+            r is Ok && *operation is DeleteCollection ==>
+                aliases_after(self.state.aliases.0@, r.unwrap()@)
+                    == self.state.aliases.0@.remove_keys(spec_aliases_of(self.state.aliases.0@, operation->DeleteCollection_0.0@))
+                && metadata_after(self.state.peer_metadata_by_id@, r.unwrap()@) == self.state.peer_metadata_by_id@,
+            *operation is ChangeAliases ==>
+                r == spec_plan_change_aliases(self.state.aliases.0@, self.state.collections@.dom(), operation->ChangeAliases_0)
+                && (r is Ok ==> forall|i: int| 0 <= i < r.unwrap()@.len() ==> #[trigger] r.unwrap()@[i] is UpdateAliases),
+            meta_local_op(*operation) && !(*operation is ChangeAliases) && r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@),
     {
         match operation {
             CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),

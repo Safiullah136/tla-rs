@@ -126,6 +126,9 @@ impl ClusterState {
         ensures
             gate(*self) ==> refines(*self, qm::Op::DeleteCollection { c: op.0@ }, r@), // [QD3-3]
             in_slice(r@) && strip(acts_view(r@)) == seq![qa::Act::DropCollection { c: op.0@ }], // [QD4-2]
+            // [QD5c-3] the collection's aliases dropped, the peers' metadata untouched
+            aliases_after(self.aliases.0@, r@) == self.aliases.0@.remove_keys(spec_aliases_of(self.aliases.0@, op.0@)),
+            metadata_after(self.peer_metadata_by_id@, r@) == self.peer_metadata_by_id@,
     {
         let ghost g0 = view(*self);
         let DeleteCollectionOperation(collection) = op;
@@ -159,6 +162,26 @@ impl ClusterState {
         proof {
             lemma_pushed(g0, before, actions@, actions@.last());
             assert(strip(acts_view(actions@)) =~= seq![qa::Act::DropCollection { c: op.0@ }]); // [QD4-2]
+            // [QD5c-3]
+            let al = self.aliases.0@;
+            let md = self.peer_metadata_by_id@;
+            let rm = spec_aliases_of(al, op.0@);
+            assert(actions@.drop_last() =~= before);
+            assert(aliases_after(al, actions@) == aliases_after(al, before));
+            assert(metadata_after(md, actions@) == metadata_after(md, before));
+            if before.len() > 0 {
+                let ua = before[0];
+                assert(before.drop_last() =~= Seq::<Action>::empty());
+                assert(aliases_after(al, before) == alias_step(aliases_after(al, Seq::<Action>::empty()), ua));
+                assert(metadata_after(md, before) == metadata_after(md, Seq::<Action>::empty()));
+                assert(ua->UpdateAliases_remove@ == rm);
+                assert(ua->UpdateAliases_set@ == Map::<String, CollectionId>::empty());
+                assert(al.remove_keys(rm).union_prefer_right(Map::<String, CollectionId>::empty()) =~= al.remove_keys(rm));
+            } else {
+                assert(before =~= Seq::<Action>::empty());
+                assert(rm =~= Set::<String>::empty());
+                assert(al.remove_keys(rm) =~= al);
+            }
         }
 
         actions
@@ -186,7 +209,8 @@ impl ClusterState {
                     && keeps_aliases_and_peers(r.unwrap()@)
             },
             // [QD5a-3] a configuration change alone plans only local actions
-            r is Ok && op.shard_replica_changes is None ==> all_local(r.unwrap()@),
+            r is Ok && op.shard_replica_changes is None ==> all_local(r.unwrap()@)
+                && keeps_aliases_and_peers(r.unwrap()@), // [QD5c-3]
     {
         let ghost g0 = view(*self);
         proof { lemma_collections_view(self.collections@, resolve(*self, op.collection_name@)); } // [QD4-2]
@@ -249,6 +273,7 @@ impl ClusterState {
                 in_slice(planned@) && qa::apply_all(g0, acts_view(planned@)) == g0, // [QD3-3] configuration only
                 diffs@.len() == 0 ==> planned@.len() == 0, // [QD4-2]
                 all_local(planned@), // [QD5a-3]
+                keeps_aliases_and_peers(planned@), // [QD5c-3]
             decreases split - i,
         {
             let ghost before = planned@;
@@ -259,6 +284,7 @@ impl ClusterState {
             proof {
                 lemma_pushed(g0, before, planned@, planned@.last());
                 lemma_local_push(before, planned@, planned@.last()); // [QD5a-3]
+                lemma_keeps_push(before, planned@, planned@.last()); // [QD5c-3]
             }
             i += 1;
         }
@@ -285,7 +311,7 @@ impl ClusterState {
                 split <= i <= diffs.len(),
                 mid_in_slice ==> in_slice(planned@) && qa::apply_all(g0, acts_view(planned@)) == gm, // [QD3-3]
                 diffs@.len() == 0 ==> planned@ == mid, // [QD4-2]
-                op.shard_replica_changes is None ==> all_local(planned@), // [QD5a-3]
+                op.shard_replica_changes is None ==> all_local(planned@) && keeps_aliases_and_peers(planned@), // [QD5a-3, QD5c-3]
             decreases diffs.len() - i,
         {
             let ghost before = planned@;
@@ -295,7 +321,10 @@ impl ClusterState {
             });
             proof {
                 lemma_pushed(g0, before, planned@, planned@.last());
-                if op.shard_replica_changes is None { lemma_local_push(before, planned@, planned@.last()); } // [QD5a-3]
+                if op.shard_replica_changes is None { // [QD5a-3, QD5c-3]
+                    lemma_local_push(before, planned@, planned@.last());
+                    lemma_keeps_push(before, planned@, planned@.last());
+                }
             }
             i += 1;
         }
@@ -603,7 +632,7 @@ impl ClusterState {
     }
 
     pub fn plan_create_named_vector(&self, op: &CreateNamedVector) -> (r: StorageResult<Actions>)
-        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+        ensures r is Ok ==> all_local(r.unwrap()@) && keeps_aliases_and_peers(r.unwrap()@), // [QD5a-3, QD5c-3]
     {
         let CreateNamedVector {
             collection_name,
@@ -635,7 +664,7 @@ impl ClusterState {
     }
 
     pub fn plan_delete_named_vector(&self, op: &DeleteNamedVector) -> (r: StorageResult<Actions>)
-        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+        ensures r is Ok ==> all_local(r.unwrap()@) && keeps_aliases_and_peers(r.unwrap()@), // [QD5a-3, QD5c-3]
     {
         let DeleteNamedVector {
             collection_name,
@@ -654,7 +683,10 @@ impl ClusterState {
 
     #[verifier::external_body] // [QD2-c] not yet verified
     pub fn plan_change_aliases(&self, op: &ChangeAliasesOperation) -> (r: StorageResult<Actions>)
-        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3, QT19] none or one `UpdateAliases`
+        ensures
+            r is Ok ==> all_local(r.unwrap()@), // [QD5a-3, QT19] none or one `UpdateAliases`
+            r is Ok ==> forall|i: int| 0 <= i < r.unwrap()@.len() ==> #[trigger] r.unwrap()@[i] is UpdateAliases, // [QD5c-3, QT19]
+            r == spec_plan_change_aliases(self.aliases.0@, self.collections@.dom(), *op), // [QD5c-3, QT19] a function of what it reads
     {
         let ChangeAliasesOperation { actions } = op;
 
@@ -692,7 +724,7 @@ impl ClusterState {
     }
 
     pub fn plan_create_payload_index(&self, op: &CreatePayloadIndex) -> (r: StorageResult<Actions>)
-        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+        ensures r is Ok ==> all_local(r.unwrap()@) && keeps_aliases_and_peers(r.unwrap()@), // [QD5a-3, QD5c-3]
     {
         let CreatePayloadIndex {
             collection_name,
@@ -710,7 +742,7 @@ impl ClusterState {
     }
 
     pub fn plan_drop_payload_index(&self, op: &DropPayloadIndex) -> (r: StorageResult<Actions>)
-        ensures r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+        ensures r is Ok ==> all_local(r.unwrap()@) && keeps_aliases_and_peers(r.unwrap()@), // [QD5a-3, QD5c-3]
     {
         let DropPayloadIndex {
             collection_name,
@@ -2395,7 +2427,11 @@ impl ClusterState {
     }
 
     pub fn plan_update_peer_metadata(&self, peer_id: PeerId, metadata: &PeerMetadata) -> (r: Actions)
-        ensures all_local(r@), // [QD5a-3]
+        ensures
+            all_local(r@), // [QD5a-3]
+            // [QD5c-3] nothing when the peer already has this metadata, else the one action that sets it
+            (r@.len() == 0 && self.peer_metadata_by_id@.contains_key(peer_id) && self.peer_metadata_by_id@[peer_id] == *metadata)
+                || r@ == seq![Action::SetPeerMetadata { peer_id, metadata: *metadata }],
     {
         // Check if operation is already applied
         if self.peer_metadata_by_id.get(&peer_id) == Some(metadata) {
@@ -2409,7 +2445,7 @@ impl ClusterState {
     }
 
     pub fn plan_update_cluster_metadata(&self, key: &str, value: &JsonValue) -> (r: Actions)
-        ensures all_local(r@), // [QD5a-3]
+        ensures all_local(r@), keeps_aliases_and_peers(r@), // [QD5a-3, QD5c-3]
     {
         let current = self.cluster_metadata.get(key);
 
@@ -2430,7 +2466,7 @@ impl ClusterState {
     }
 
     pub fn plan_set_quota_config(&self, config: &QuotaConfig) -> (r: Actions)
-        ensures all_local(r@), // [QD5a-3]
+        ensures all_local(r@), keeps_aliases_and_peers(r@), // [QD5a-3, QD5c-3]
     { // [port, QT14] `&config: &QuotaConfig` (a pattern parameter)
         let config = *config; // [port, QT14]
         // `QuotaManager::set_config` additionally clears exceeded-quota flags,

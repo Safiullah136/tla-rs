@@ -484,7 +484,7 @@ pub struct CollectionConfigInternal {
 // lib/collection/src/operations/types.rs, lib/storage/src/{types.rs, content_manager/alias_mapping.rs}
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, PartialEq, Eq)] // [QT1]; [port, QT18] `Clone` below
+#[derive(Debug, PartialEq, Eq, Structural)] // [QT1]; [port, QT18] `Clone` below; [port, QT2] `Structural` (QD5c-3)
 pub struct PeerMetadata {
     /// Peer Qdrant version
     pub version: Version,
