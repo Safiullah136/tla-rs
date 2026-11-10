@@ -355,3 +355,23 @@ line is kept except `entry.try_into()?` (QT-H8). `notify_operation` (`state_mach
 C1 gains one clause: the applier reports every failure as a service error (`action_applier.rs` wraps the others).
 `make_portcheck.sh` leaves out `host/entry.rs`, which names the raft-rs port's `Entry`; the host is not mounted in the
 fork.
+
+**QD5c-1 (2026-11-09/10): the node's history and the apply loop.** `ConsensusManager` gains the history
+(`log`, port-owned ghost: one segment per applied committed operation, and the starting view) and the WAL.
+`apply_normal_entry` appends the segments. `host/entry.rs` ports `apply_entries` and `apply_entries_impl`: 61 of 87
+non-blank lines are kept verbatim (70.1%). `host/entry_queue.rs` ports `EntryApplyProgressQueue` (`new`, `current`,
+`applied`).
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H1 (more) | `Mutex<ConsensusOpWal>` as a plain field; `persistent.read()` / `.write()` as the field | `host/` | as before |
+| QT-H2 (more) | the diagnostics dropped: `Instant::now()`, `applied_log.record(..)` | `apply_entries_impl` | they change nothing the theorem reads |
+| QT-H3 (more) | `Persistent` exposes `apply_progress_queue` (the rest stays opaque); `save` and `save_if_dirty` trusted (C3); `ConsensusOpWal` opaque, `entry` trusted (C3); the applied cluster state reads the persistent state's other fields | `host/mod.rs` | file I/O |
+| QT-H7 (more) | `ConsensusManager::log`, a port-owned ghost field: the history and its starting view | `host/mod.rs` | the framework's log |
+| QT-H10 | `anyhow::Result<bool>` as `StorageResult<bool>`: `.context(..)` dropped, `anyhow!(..)` as a service error (`err_unexpected_entry_type`, QT17) | `apply_entries`, `apply_entries_impl` | no anyhow in verified code; every such error stops consensus, as a service error does |
+| QT-H11 | the queue's serde derives dropped | `host/entry_queue.rs` | not in the crate |
+| QT-H12 | `if let Some((current_index, _)) = &mut self.0 { *current_index += 1; }` as a match that rebuilds the pair | `EntryApplyProgressQueue::applied` | no mutable borrow into a tuple |
+| QT-H13 | `apply_conf_change_entry` trusted, its contract keeps the node's context, the WAL, the history and the queue | `host/entry.rs` | configuration changes are not in QD5 (R1) |
+
+`make_portcheck.sh` now leaves the whole host out (it names the raft-rs port's `Entry`, `EntryType`, `RawNode` and
+`Storage`); the host is not mounted in the fork, and Verus's run type-checks it.

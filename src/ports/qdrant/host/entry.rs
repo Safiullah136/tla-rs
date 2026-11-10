@@ -1,5 +1,7 @@
-//! [QD5b] lib/storage/src/content_manager/consensus_manager.rs at the pin: `apply_normal_entry`, a committed normal
-//! entry applied and its waiting clients answered. Port changes are marked `[port, QT-Hn]` (port-audit.md, QD5b).
+//! [QD5b, QD5c] lib/storage/src/content_manager/consensus_manager.rs at the pin: `apply_entries` and
+//! `apply_entries_impl` (the committed entries applied in index order) and `apply_normal_entry` (one committed normal
+//! entry applied and its waiting clients answered). Port changes are marked `[port, QT-Hn]` (port-audit.md, QD5b and
+//! QD5c). `apply_conf_change_entry` is not in QD5 (R1: a fixed peer set) and stays trusted.
 #![allow(unused_imports)]
 use vstd::prelude::*;
 
@@ -7,7 +9,10 @@ use super::*;
 use crate::ports::qdrant::deps::*;
 use crate::ports::qdrant::support_specs::clone_result;
 use crate::ports::qdrant::ops::ConsensusOperations;
-use crate::ports::raftrs::eraftpb::Entry as RaftEntry;
+use crate::ports::raftrs::eraftpb::{Entry as RaftEntry, EntryType};
+use crate::ports::raftrs::raw_node::RawNode;
+use crate::ports::raftrs::storage::Storage;
+use crate::ports::qdrant::log;
 use crate::protocol::Qdrant::model as qm;
 
 verus! {
@@ -23,13 +28,292 @@ pub fn operation_of_entry(entry: &RaftEntry) -> (r: StorageResult<ConsensusOpera
     unimplemented!("serde_cbor stays with the host")
 }
 
+/// [QD5c] The operation a committed entry contributes to the history: a non-empty normal entry whose data decode to an
+/// operation that is not a peer change (`apply_normal_entry` appends its segment); nothing otherwise.
+pub open spec fn op_at(w: ConsensusOpWal, i: u64) -> Seq<ConsensusOperations> {
+    match spec_wal_entry(w, i) {
+        Some(e) => if e.data@.len() > 0 && e.entry_type == EntryType::EntryNormal {
+            match spec_entry_op(e.data@) {
+                Some(o) => if o is AddPeer || o is RemovePeer { Seq::empty() } else { seq![o] },
+                None => Seq::empty(),
+            }
+        } else {
+            Seq::empty()
+        },
+        None => Seq::empty(),
+    }
+}
+
+/// The operations the entries at raft indices `lo` up to `hi` (excluded) contribute, in index order.
+pub open spec fn entry_ops(w: ConsensusOpWal, lo: int, hi: int) -> Seq<ConsensusOperations>
+    decreases hi - lo,
+{
+    if hi <= lo || hi - 1 > u64::MAX { Seq::empty() } else { entry_ops(w, lo, hi - 1) + op_at(w, (hi - 1) as u64) }
+}
+
+/// The history's operations.
+pub open spec fn ops(h: Seq<Seg>) -> Seq<ConsensusOperations> {
+    h.map_values(|s: Seg| s.op)
+}
+
+/// Scope (R1, 3a): no configuration-change entry in the queued range (the peer set is fixed).
+pub open spec fn no_conf_changes(w: ConsensusOpWal, q: EntryApplyProgressQueue) -> bool {
+    match q.0 {
+        Some((first, last)) => forall|i: u64| first <= i <= last && #[trigger] spec_wal_entry(w, i) is Some
+            ==> spec_wal_entry(w, i).unwrap().entry_type != EntryType::EntryConfChangeV2,
+        None => true,
+    }
+}
+
+/// [port, QT17] `anyhow!("Unexpected entry type: {ty:?}")`, as a service error (QT-H10)
+#[verifier::external_body]
+fn err_unexpected_entry_type(ty: EntryType) -> (r: StorageError)
+    ensures r is ServiceError,
+{
+    StorageError::service_error(format!("Unexpected entry type: {ty:?}"))
+}
+
 impl<C: CollectionContainer> ConsensusManager<C> {
+    /// Process the consensus operation, which are already committed.
+    /// If return Error - consensus should be stopped with error.
+    /// Return `true` if consensus should be stopped (peer removed)
+    /// Return `false` if everything is ok.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn apply_entries<T: Storage>(
+        &mut self, // [port, QT-H1] `&self`
+        raw_node: &mut RawNode<T>,
+    ) -> (r: StorageResult<bool>) // [port, QT-H10] `anyhow::Result<bool>`
+        requires
+            old(self).persistent.apply_progress_queue.0 is Some
+                ==> old(self).persistent.apply_progress_queue.0.unwrap().1 < u64::MAX, // [QD5c] raft indices
+        ensures
+            final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
+            final(self).wal == old(self).wal,
+            final(self).log@.view0 == old(self).log@.view0,
+            old(self).log@.history.is_prefix_of(final(self).log@.history), // [QD5c] the history only grows
+            // [QD5c] the node's invariant, with no configuration change in the queued range (R1)
+            old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> final(self).node_inv(),
+            // [QD5c] every queued entry applied: the history gained their operations, in index order
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some ==> {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
+            },
+    {
+        let result = self.apply_entries_impl(raw_node);
+
+        // Consensus reapplies a failed entry after restart.
+        //
+        // The handler or action applier may have persisted only part of the operation,
+        // while the in-memory state machine has applied it completely.
+        // Reload the state those writes left behind before planning the retry.
+        if result.is_err() {
+            self.invalidate_state_machine();
+        }
+
+        result
+    }
+
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn apply_entries_impl<T: Storage>(
+        &mut self, // [port, QT-H1] `&self`
+        raw_node: &mut RawNode<T>,
+    ) -> (r: StorageResult<bool>) // [port, QT-H10] `anyhow::Result<bool>`
+        requires
+            old(self).persistent.apply_progress_queue.0 is Some
+                ==> old(self).persistent.apply_progress_queue.0.unwrap().1 < u64::MAX,
+        ensures
+            final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
+            final(self).wal == old(self).wal,
+            final(self).log@.view0 == old(self).log@.view0,
+            old(self).log@.history.is_prefix_of(final(self).log@.history),
+            old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> final(self).node_inv(),
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some ==> {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
+            },
+    {
+        let ghost m0 = *self;
+        let ghost q0 = self.persistent.apply_progress_queue;
+        let ghost scoped = no_conf_changes(self.wal, q0);
+        self.persistent.save_if_dirty()?; // [port, QT-H10] `.context(..)` dropped
+        proof {
+            if q0.0 is Some {
+                let (first, last) = q0.0.unwrap();
+                assert(entry_ops(m0.wal, first as int, first as int) == Seq::<ConsensusOperations>::empty());
+                assert(ops(m0.log@.history) + Seq::<ConsensusOperations>::empty() =~= ops(m0.log@.history));
+            }
+            assert(m0.log@.history.is_prefix_of(self.log@.history)) by {
+                assert(self.log@.history =~= m0.log@.history);
+            }
+        }
+
+        loop
+            invariant
+                m0 == *old(self),
+                self.toc.spec_node_context() == m0.toc.spec_node_context(),
+                self.wal == m0.wal,
+                self.log@.view0 == m0.log@.view0,
+                m0.log@.history.is_prefix_of(self.log@.history),
+                q0 == m0.persistent.apply_progress_queue,
+                scoped == no_conf_changes(m0.wal, q0),
+                // the queue only moves its cursor, inside the first range
+                q0.0 is None ==> self.persistent.apply_progress_queue.0 is None,
+                q0.0 is Some ==> self.persistent.apply_progress_queue.0 is Some && {
+                    let (first, last) = q0.0.unwrap();
+                    let (cur, l) = self.persistent.apply_progress_queue.0.unwrap();
+                    &&& l == last && first <= cur && (cur <= last + 1 || cur == first) && last < u64::MAX
+                    &&& scoped ==> ops(self.log@.history) == ops(m0.log@.history) + entry_ops(m0.wal, first as int, cur as int)
+                },
+                m0.node_inv() && scoped ==> self.node_inv(),
+            ensures
+                // [QD5c] the loop ends when the cursor passed the last queued entry
+                q0.0 is Some ==> self.persistent.apply_progress_queue.0.unwrap().0 > q0.0.unwrap().1,
+            decreases (match self.persistent.apply_progress_queue.0 {
+                Some((c, l)) => if c > l { 0int } else { l - c + 1 },
+                None => 0int,
+            }),
+        {
+            let unapplied_index = self.persistent.current_unapplied_entry();
+
+            let Some(entry_index) = unapplied_index else {
+                break;
+            };
+
+            log::debug!("Applying committed entry with index {entry_index}");
+
+            let entry = self.wal.entry(entry_index)?; // [port, QT-H10] `.lock()` (QT-H1) and `.context(..)` dropped
+
+            // [port, QT-H2] `let apply_started = Instant::now();`: diagnostics, dropped
+            let ghost before = *self;
+
+            let stop_consensus: bool = if entry.data.is_empty() {
+                // Empty entry, when the peer becomes Leader it will send an empty entry.
+                false
+            } else {
+                match entry.get_entry_type() {
+                    EntryType::EntryNormal => {
+                        let operation_result = self.apply_normal_entry(&entry);
+
+                        match operation_result {
+                            Ok(status) => {
+                                log::debug!(
+                                    "Successfully applied consensus operation entry. \
+                                     Index: {}, status: {status}",
+                                    entry.index,
+                                );
+
+                                false
+                            }
+
+                            Err(err @ StorageError::ServiceError { .. }) => {
+                                // This is a service error - stop consensus. Peer can be restarted when the problem is fixed.
+                                return Err(err); // [port, QT-H10] `.context(..)` dropped
+                            }
+
+                            Err(err) => {
+                                log::warn!(
+                                    "Failed to apply collection meta operation entry with user error: {err}",
+                                );
+
+                                // This is a user error so we can safely consider it applied but with error as it was incorrect.
+                                false
+                            }
+                        }
+                    }
+
+                    EntryType::EntryConfChangeV2 => {
+                        let stop_consensus = self.apply_conf_change_entry(&entry, raw_node)?; // [port, QT-H10]
+
+                        log::debug!(
+                            "Successfully applied configuration change entry. \
+                             Index: {}, stop consensus: {stop_consensus}",
+                            entry.index,
+                        );
+
+                        stop_consensus
+                    }
+
+                    ty @ EntryType::EntryConfChange => {
+                        return Err(err_unexpected_entry_type(ty)); // [port, QT17, QT-H10] `anyhow!(..)`
+                    }
+                }
+            };
+
+            if stop_consensus {
+                return Ok(stop_consensus);
+            }
+
+            proof {
+                // the entry's operation joined the history (or it had none)
+                let (first, last) = q0.0.unwrap();
+                if scoped {
+                    let w = m0.wal;
+                    assert(entry_ops(w, first as int, entry_index as int + 1)
+                        == entry_ops(w, first as int, entry_index as int) + op_at(w, entry_index));
+                    assert(spec_wal_entry(w, entry_index) == Some(entry));
+                    assert(spec_wal_entry(w, entry_index) is Some);
+                    assert(entry.entry_type != EntryType::EntryConfChangeV2);
+                    if entry.data@.len() > 0 && entry.entry_type == EntryType::EntryNormal {
+                        let o = spec_entry_op(entry.data@).unwrap();
+                        assert(self.log@.history =~= before.log@.history.push(self.log@.history.last()));
+                        assert(ops(self.log@.history) =~= ops(before.log@.history).push(o));
+                    } else {
+                        assert(op_at(w, entry_index) =~= Seq::<ConsensusOperations>::empty());
+                    }
+                }
+            }
+
+            self.persistent.entry_applied()?; // [port, QT-H1, QT-H10] `.write()` and `.context(..)` dropped
+
+            // [port, QT-H2] `self.applied_log.record(&entry, apply_started.elapsed())`: diagnostics, dropped
+        }
+
+        proof {
+            // every queued entry was applied: the cursor passed the last one
+            if q0.0 is Some && scoped {
+                let (first, last) = q0.0.unwrap();
+                let (cur, l) = self.persistent.apply_progress_queue.0.unwrap();
+                assert(cur > last);
+                if cur != last + 1 {
+                    assert(entry_ops(m0.wal, first as int, cur as int) == Seq::<ConsensusOperations>::empty());
+                    assert(entry_ops(m0.wal, first as int, last + 1) == Seq::<ConsensusOperations>::empty());
+                }
+            }
+        }
+        Ok(false) // do not stop consensus
+    }
+
+    /// [QD5c, R1] Configuration changes are not in QD5 (a fixed peer set). Trusted; its contract keeps the node's
+    /// context, the WAL, the history and the apply queue, and nothing else.
+    #[verifier::external_body]
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn apply_conf_change_entry<T: Storage>(
+        &mut self, // [port, QT-H1] `&self`
+        entry: &RaftEntry,
+        raw_node: &mut RawNode<T>,
+    ) -> (r: Result<bool, StorageError>)
+        ensures
+            final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
+            final(self).wal == old(self).wal,
+            final(self).log == old(self).log,
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
+    {
+        unimplemented!("configuration changes are not in QD5 (R1)")
+    }
+
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn apply_normal_entry(&mut self, entry: &RaftEntry) -> (r: Result<bool, StorageError>) // [port, QT-H1] `&self`
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             responded_one(*old(self), *final(self), entry.data@, r), // [QD5b] P4
             old(self).node_inv() ==> final(self).node_inv(), // [QD5c] StateMatch, LogRefines, IOMatch
+            final(self).wal == old(self).wal, // [QD5c]
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
+            final(self).log@.view0 == old(self).log@.view0,
     {
         let ghost m0 = *self;
         let operation: ConsensusOperations = operation_of_entry(entry)?; // [port, QT-H8] `entry.try_into()?`

@@ -177,7 +177,22 @@ for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5
    rejection by the plan; unknown otherwise). It keeps `node_inv`: StateMatch while every segment has a reading (the
    driver's invariant, and storage's view is the model's `run` of the history), LogRefines (`log_refines`: each step
    after a known prefix is one the model takes), and IOMatch (responses and segments agree, operation and outcome,
-   `reads`). Next: the loop `apply_entries_impl`.
+   `reads`).
+
+   **QD5c-1b (2026-11-10): the loop.** `host/entry.rs` ports `apply_entries` and `apply_entries_impl`
+   (`consensus_manager.rs`); 61 of their 87 non-blank lines are kept verbatim (70.1%). The rest are locks (QT-H1),
+   anyhow's `.context(..)` (QT-H10), and the diagnostics (`Instant`, `applied_log`, QT-H2). The apply queue
+   (`consensus/entry_queue.rs`) is ported and verified (`host/entry_queue.rs`). The persistent state now exposes it,
+   with the state file's writes trusted (C3). The WAL is opaque and read through a trusted `entry` (C3). The applied
+   cluster state reads the persistent state's other fields only, so moving the queue's cursor changes no storage.
+   `apply_entries`'s postcondition:
+   - the WAL and the history's starting view are unchanged, and the history only grows (the step contract's growth);
+   - with no configuration change in the queued range (R1), `node_inv` is kept;
+   - if it returns `Ok(false)` (every queued entry applied), the history gained the queued entries' operations, in
+     index order (`entry_ops`: a non-empty normal entry that decodes to an operation other than a peer change).
+
+   Configuration changes stay trusted (`apply_conf_change_entry`, R1). Verified: Qdrant's 23 modules, 230 verified,
+   0 errors, 0 trigger notes.
 2. *QD5c-2, the bridge to raft-rs.* The entries `apply_entries` reads are the node's committed entries, in log order:
    `on_ready` appends each Ready's entries to the WAL before it hands the committed ones over
    (`handle_committed_entries` sets the unapplied range from them). Stated as the raft-rs gate's host-contract rows,

@@ -29,6 +29,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).wal == old(self).wal,
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             // [QD5b] an error that is not a service error is the plan's rejection: nothing was executed
             r is Err && !(r->Err_0 is ServiceError) ==> final(self).storage() == old(self).storage()
                 && (old(self).host_inv() ==> final(self).host_inv()),
@@ -70,6 +72,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 self.state_machine == sm,
                 self.responses == old(self).responses,
                 self.log == old(self).log,
+                self.wal == old(self).wal,
+                self.persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
                 !sm.needs_reload,
                 self.toc.spec_node_context() == ctx,
                 pre ==> refines(s0, op.unwrap(), plan.actions@),
@@ -142,6 +146,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).wal == old(self).wal,
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             !final(self).state_machine.needs_reload,
@@ -175,6 +181,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).wal == old(self).wal,
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             *r == final(self).state_machine,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
@@ -203,6 +211,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).wal == old(self).wal,
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             old(self).state_machine.needs_reload ==> final(self).state_machine == old(self).state_machine,
@@ -280,6 +290,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses == old(self).responses, // [QD5b]
             final(self).log == old(self).log, // [QD5c]
+            final(self).wal == old(self).wal,
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             final(self).state_machine.machine == old(self).state_machine.machine,
@@ -305,6 +317,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).responses@ == old(self).responses@.push((*operation, result)),
             final(self).log == old(self).log, // [QD5c]
+            final(self).wal == old(self).wal,
+            final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             final(self).toc == old(self).toc,
             final(self).persistent == old(self).persistent,
             final(self).state_machine == old(self).state_machine,
@@ -341,7 +355,7 @@ pub struct CachedStateMachine { // [port, QT-H5] `pub(super)`, the fields public
 impl CachedStateMachine {
     pub fn new(toc: &impl CollectionContainer, persistent: &Persistent) -> (r: Self) // [port, QT-H5] `pub(super)`
         ensures
-            r.machine.spec_state() == applied(*toc, *persistent),
+            r.machine.spec_state() == applied(*toc, persistent.rest),
             r.machine.spec_context() == toc.spec_node_context(),
             !r.needs_reload,
     {
@@ -368,7 +382,7 @@ impl CachedStateMachine {
 /// persistent peers and metadata, which the port keeps opaque; it stays with the host.
 #[verifier::external_body]
 pub fn read_cluster_state(toc: &impl CollectionContainer, persistent: &Persistent) -> (r: ClusterState)
-    ensures r == applied(*toc, *persistent),
+    ensures r == applied(*toc, persistent.rest),
 {
     unimplemented!("the storage read stays with the host (C1)")
 }

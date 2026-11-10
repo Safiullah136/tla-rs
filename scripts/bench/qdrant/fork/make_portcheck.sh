@@ -22,9 +22,9 @@ edition = "2021"
 [dependencies]
 vstd = { git = "https://github.com/verus-lang/verus.git", rev = "7d829946231d6413a398f6e4160cdfe951261dad" }
 TOML
-# [QD5b] the host's `entry` module names the raft-rs port's `Entry`, which this crate does not carry; the host is not
-# mounted in the fork, so the check leaves that one module out
-sed -i '/^pub mod entry;/d' "$OUT/src/ports/qdrant/host/mod.rs"; rm -f "$OUT/src/ports/qdrant/host/entry.rs"
+# [QD5b, QD5c] the host names the raft-rs port's `Entry`, `EntryType`, `RawNode` and `Storage`, which this crate does
+# not carry; the host is not mounted in the fork, so the check leaves the host module out
+sed -i '/^pub mod host;/d' "$OUT/src/ports/qdrant/mod.rs"; rm -rf "$OUT/src/ports/qdrant/host"
 python3 "$G/fork_ghost_imports.py" "$OUT/src/ports/qdrant" "$OUT/src/protocol/Qdrant"
-grep -rl '^\s*#\[verifier::external\]\s*$' "$OUT/src" | xargs -r sed -i -E 's/^(\s*)#\[verifier::external\]\s*$/\1#[cfg_attr(verus_keep_ghost, verifier::external)]/'
+{ grep -rl '^\s*#\[verifier::external\]\s*$' "$OUT/src" || true; } | xargs -r sed -i -E 's/^(\s*)#\[verifier::external\]\s*$/\1#[cfg_attr(verus_keep_ghost, verifier::external)]/'
 echo "portcheck: $OUT"

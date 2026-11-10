@@ -17,19 +17,88 @@ use crate::protocol::Qdrant::actions as qa;
 use crate::ports::qdrant::replay as rp;
 
 pub mod action_applier;
-pub mod entry; // [QD5b] `apply_normal_entry`
+pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
+pub mod entry_queue; // [QD5c] the range of committed entries still to apply
 pub mod retry; // [QD5a-2] the retry, verified
 pub mod state_machine;
 pub mod validation;
 
 pub use self::state_machine::{CachedStateMachine, read_cluster_state};
+pub use self::entry_queue::{EntryApplyProgressQueue, EntryId};
+use crate::ports::raftrs::eraftpb::{Entry as RaftEntry, EntryType};
 
 verus! {
 
 /// `consensus::persistent::Persistent`: Raft's state on disk, the peers' addresses and metadata, the cluster metadata.
-/// [port, QT-H3] Opaque: the driver reads it only through `read_cluster_state` and the debug-build check.
+/// [port, QT-H3] Opaque except the apply queue (QD5c): the driver reads the rest only through `read_cluster_state` and
+/// the debug-build check.
 pub struct Persistent {
+    pub apply_progress_queue: EntryApplyProgressQueue,
+    pub rest: PersistentRest,
+}
+
+/// [port, QT-H3] The persistent state's other fields, opaque.
+pub struct PersistentRest {
     _opaque: u64,
+}
+
+impl Persistent {
+    pub fn current_unapplied_entry(&self) -> (r: Option<EntryId>)
+        ensures r == self.apply_progress_queue.spec_current(),
+    {
+        self.apply_progress_queue.current()
+    }
+
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn entry_applied(&mut self) -> (r: Result<(), StorageError>)
+        requires
+            old(self).apply_progress_queue.0 is Some ==> old(self).apply_progress_queue.0.unwrap().0 < u64::MAX,
+        ensures
+            final(self).rest == old(self).rest,
+            final(self).apply_progress_queue.0 == match old(self).apply_progress_queue.0 {
+                Some((current_index, last_index)) => Some(((current_index + 1) as u64, last_index)),
+                None => None,
+            },
+    {
+        self.apply_progress_queue.applied();
+        self.save()
+    }
+
+    /// [port, QT-H3] trusted: the write of the state file (C3, category 1a)
+    #[verifier::external_body]
+    pub fn save(&self) -> Result<(), StorageError> {
+        unimplemented!("the state file stays with the host (C3)")
+    }
+
+    /// [port, QT-H3] trusted: the write of the state file if it changed in memory (C3)
+    #[verifier::external_body]
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn save_if_dirty(&mut self) -> (r: Result<(), StorageError>)
+        ensures *final(self) == *old(self),
+    {
+        unimplemented!("the state file stays with the host (C3)")
+    }
+}
+
+/// `consensus::consensus_wal::ConsensusOpWal`: the raft log on disk. [port, QT-H3] Opaque; read through the trusted
+/// `entry` (C3).
+pub struct ConsensusOpWal {
+    _opaque: u64,
+}
+
+/// [QD5c] The entry the WAL holds at a raft index (`None`: none there, or compacted).
+pub uninterp spec fn spec_wal_entry(w: ConsensusOpWal, raft_index: u64) -> Option<RaftEntry>;
+
+impl ConsensusOpWal {
+    /// [port, QT-H3] trusted (C3); [port, QT-H10] `raft::Result` and the caller's `.context(..)` as a service error
+    #[verifier::external_body]
+    pub fn entry(&self, raft_index: u64) -> (r: StorageResult<RaftEntry>)
+        ensures
+            r is Ok ==> spec_wal_entry(*self, raft_index) == Some(r.unwrap()),
+            r is Err ==> r->Err_0 is ServiceError,
+    {
+        unimplemented!("the WAL stays with the host (C3)")
+    }
 }
 
 /// The table of contents as the driver calls it (`content_manager/mod.rs`). [port, QT-H2] the methods the driver
@@ -52,6 +121,7 @@ pub struct ConsensusManager<C: CollectionContainer> {
     pub persistent: Persistent, // [port, QT-H1] `RwLock<Persistent>`
     pub toc: C, // [port, QT-H1] `Arc<C>`; [port, QT-H5] public
     pub state_machine: CachedStateMachine, // [port, QT-H1] `Mutex<CachedStateMachine>`; [port, QT-H5] public
+    pub wal: ConsensusOpWal, // [QD5c] [port, QT-H1] `Mutex<ConsensusOpWal>`; [port, QT-H5] public
     /// [QD5b, port-owned] IOMatch's output record: the results the driver handed the notifier, with their operations
     /// (`notify_operation`). It is the side P4 compares with what storage did, so it is not computed from storage.
     pub responses: Ghost<Seq<(ConsensusOperations, StorageResult<bool>)>>,
@@ -66,8 +136,9 @@ pub struct ConsensusManager<C: CollectionContainer> {
 // [QD5a] Storage, and what the driver keeps of it
 // ---------------------------------------------------------------------------------------------
 
-/// The applied state in storage: what `read_cluster_state` returns from the ToC and the persistent state (C1).
-pub uninterp spec fn applied<C>(toc: C, persistent: Persistent) -> ClusterState;
+/// The applied state in storage: what `read_cluster_state` returns from the ToC and the persistent state (C1). [QD5c]
+/// It reads the persistent state's fields other than the apply queue.
+pub uninterp spec fn applied<C>(toc: C, persistent: PersistentRest) -> ClusterState;
 
 /// The cache agrees with storage on the compared part (`couple.rs`, `hview`), and both are inside the first slice.
 pub open spec fn coupled(cache: ClusterState, storage: ClusterState) -> bool {
@@ -99,7 +170,7 @@ pub open spec fn hsteps_plans(h: HView, plans: Seq<Plan>) -> HView
 
 impl<C: CollectionContainer> ConsensusManager<C> {
     pub open spec fn storage(self) -> ClusterState {
-        applied(self.toc, self.persistent)
+        applied(self.toc, self.persistent.rest)
     }
 
     pub open spec fn cache(self) -> ClusterState {
