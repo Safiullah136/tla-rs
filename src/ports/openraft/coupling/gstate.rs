@@ -493,6 +493,7 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
             ==> raw_recorded(r, open_at(tl, j).sends[k].1),
         tl_bounds_kept(tl, r),
         crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
+        forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),   // [O12-2]
 {
     let r1 = crate::ports::openraft::coupling::tickets::tl_release_from(tl, c, flushed, 0);
     let n = settle_count(r1, flushed);
@@ -541,6 +542,10 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
     if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) {   // [O12] across the release, then the close of the covered prefix
         crate::ports::openraft::coupling::ahead::lemma_ahead_ok_parts(tl, c);
         crate::ports::openraft::coupling::ahead::lemma_ahead_ok_settle(tl, r1, r, c, flushed, n);
+    }
+    assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)
+        implies crate::ports::openraft::coupling::cover::cover_ok(r, v, acc) by {   // [O12-2] the same two moves
+        crate::ports::openraft::coupling::cover::lemma_cover_settle(tl, r1, r, n, v, acc);
     }
     r
 }

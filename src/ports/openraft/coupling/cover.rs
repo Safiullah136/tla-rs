@@ -19,9 +19,10 @@
 
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
-use crate::protocol::RaftOR::ghost_log::{ActionLabel, replay};
-use crate::ports::openraft::coupling::tickets::{TLog, open_at, view_upto, cert, grp, dep_le, io_le, fold_opens, lemma_fold_opens_same, lemma_io_le_refl, lemma_dep_le_trans};
-use crate::ports::openraft::coupling::ahead::{term_at, can_mark, closed_front, lemma_closed_front_views};
+use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay};
+use crate::ports::openraft::coupling::tickets::{TLog, open_at, view, view_upto, cert, grp, dep_le, io_le, lemma_fold_opens_same, lemma_io_le_refl};
+use crate::ports::openraft::coupling::ahead::{term_at, can_mark, closed_front, lemma_closed_front_views, may_raise_term, lemma_label_keeps_term};
+use crate::ports::openraft::coupling::segment::{segment, segment_ok, apply_sets, send_msgs};
 use crate::ports::openraft::coupling::gstate::next_dep;
 use crate::ports::openraft::raft_state::IOId;
 use crate::ports::openraft::type_config::alias::VoteOf;
@@ -269,21 +270,74 @@ pub proof fn lemma_next_dep_below(tl: TLog, v: VoteOf)
 }
 
 // ---------------------------------------------------------------
-// Coverage
+// A recording, and coverage
 // ---------------------------------------------------------------
 
-/// [O12-2] A vote refusal that writes nothing and is held on the current vote's io can be marked
-/// early: every earlier open ticket that changes the term has a dependency that io covers.
-pub proof fn lemma_cover_can_mark(tl: TLog, v: VoteOf, acc: Option<IOId>, i: int)
+/// What a recording owes the invariant, beside the invariant itself: the new ticket's dependency is
+/// bounded by the vote; if its label is one the specification lets raise the term, it keeps the
+/// term or its dependency is covered by the vote's io; a refusal writes nothing and is held on
+/// the vote's io.
+pub open spec fn rec_cover_pre(tl: TLog, v: VoteOf, dep: Option<IOId>, hold: Option<IOId>, sets: Seq<(LogField, LogValue)>, label: ActionLabel) -> bool {
+    &&& dvl(dep, v)
+    &&& (!may_raise_term(label) || apply_sets(replay(view(tl)), sets).current_term == replay(view(tl)).current_term || dep_le(dep, Some(IOId::of_vote_spec(v))))
+    &&& (label is RejectVote ==> sets.len() == 0 && hold == Some(IOId::of_vote_spec(v)))
+}
+
+/// [O12-2] Coverage. A vote refusal that writes nothing and is held on the current vote's io, just
+/// opened behind the tickets of a history with the invariant, can be marked early: every earlier
+/// open ticket that changes the term has a dependency that io covers.
+pub proof fn lemma_cover_can_mark(tl: TLog, r0: TLog, v: VoteOf, acc: Option<IOId>)
     requires
         cover_ok(tl, v, acc),
-        0 <= i < tl.opens.len(),
-        open_at(tl, i).label is RejectVote, open_at(tl, i).sets.len() == 0, open_at(tl, i).sent is None,
-        open_at(tl, i).rel == Some(IOId::of_vote_spec(v)),
-    ensures can_mark(tl, i),
+        cert(r0) == cert(tl), r0.opens.len() == tl.opens.len() + 1,
+        forall|i: int| 0 <= i < tl.opens.len() ==> #[trigger] r0.opens[i] == tl.opens[i] && open_at(r0, i) == open_at(tl, i),
+        open_at(r0, tl.opens.len() as int).label is RejectVote, open_at(r0, tl.opens.len() as int).sets.len() == 0, open_at(r0, tl.opens.len() as int).sent is None,
+        open_at(r0, tl.opens.len() as int).rel == Some(IOId::of_vote_spec(v)),
+    ensures can_mark(r0, tl.opens.len() as int),
 {
     reveal(cover_ok);
-    assert forall|j: int| 0 <= j < i && term_at(tl, j) != term_at(tl, j + 1) implies dep_le((#[trigger] open_at(tl, j)).dep, open_at(tl, i).rel) by {}
+    let t0 = tl.opens.len() as int;
+    assert(front_kept(tl, r0)) by {
+        assert forall|i: int| 0 <= i < tl.opens.len() implies grp(#[trigger] open_at(r0, i)) == grp(open_at(tl, i)) && open_at(r0, i).dep == open_at(tl, i).dep by { assert(r0.opens[i] == tl.opens[i]); }
+    }
+    assert forall|j: int| 0 <= j < t0 && term_at(r0, j) != term_at(r0, j + 1) implies dep_le((#[trigger] open_at(r0, j)).dep, open_at(r0, t0).rel) by {
+        lemma_front_views(tl, r0, j);
+        lemma_front_views(tl, r0, j + 1);
+        assert(r0.opens[j] == tl.opens[j]);
+        assert(dep_le(open_at(tl, j).dep, Some(IOId::of_vote_spec(v))));
+    }
+}
+
+/// One ticket opened (and marked early if it is a refusal) behind a history with the invariant.
+pub proof fn lemma_cover_recorded(tl: TLog, r1: TLog, c: LConstants, v: VoteOf, acc: Option<IOId>, dep: Option<IOId>, hold: Option<IOId>, opener: Entry,
+    sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel)
+    requires
+        cover_ok(tl, v, acc), rec_cover_pre(tl, v, dep, hold, sets, label),
+        cert(r1) == cert(tl), r1.opens.len() == tl.opens.len() + 1,
+        forall|i: int| 0 <= i < tl.opens.len() ==> #[trigger] r1.opens[i] == tl.opens[i] && open_at(r1, i) == open_at(tl, i),
+        grp(open_at(r1, tl.opens.len() as int)) == (opener, sets, sends, label), open_at(r1, tl.opens.len() as int).dep == dep,
+        view(r1) == segment(view(tl), opener, sets, sends, label),
+        replay(view(r1)) == apply_sets(replay(view(tl)), sets),
+        segment_ok(replay(view(tl)), c, opener, sets, sends, label),
+        label is RejectVote ==> open_at(r1, tl.opens.len() as int).early,
+    ensures cover_ok(r1, v, acc),
+{
+    let t0 = tl.opens.len() as int;
+    assert(front_kept(tl, r1)) by {
+        assert forall|i: int| 0 <= i < tl.opens.len() implies grp(#[trigger] open_at(r1, i)) == grp(open_at(tl, i)) && open_at(r1, i).dep == open_at(tl, i).dep by { assert(r1.opens[i] == tl.opens[i]); }
+    }
+    assert forall|i: int| 0 <= i < tl.opens.len() && (#[trigger] open_at(tl, i)).early implies open_at(r1, i).early by { assert(r1.opens[i] == tl.opens[i]); }
+    lemma_front_views(tl, r1, t0);
+    assert(tl.opens.take(t0) =~= tl.opens);
+    assert(r1.opens.take(t0 + 1) =~= r1.opens);
+    assert(view_upto(r1, t0) == view(tl));
+    assert(view_upto(r1, t0 + 1) == view(r1));
+    let s = replay(view(tl));
+    if !may_raise_term(label) {
+        lemma_label_keeps_term(label, s, apply_sets(s, sets), c, send_msgs(sends));
+    }
+    assert(term_at(r1, t0) != term_at(r1, t0 + 1) ==> dep_le(open_at(r1, t0).dep, Some(IOId::of_vote_spec(v))));
+    lemma_cover_front(tl, r1, v, acc);
 }
 
 } // verus!

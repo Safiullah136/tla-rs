@@ -185,6 +185,11 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
             || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == hold && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(sends[k].1)),
         crate::ports::openraft::coupling::gstate::tl_bounds_kept(tl, r),
         crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
+        // [O12-2] the coverage invariant, at any vote and accepted io the recording respects
+        forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+            crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c)
+            && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label)
+            ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),
 {
     let r0 = tl_group_open(tl, c, dep, hold, opener, sets, sends, label);
     let t0 = tl.opens.len() as int;
@@ -198,6 +203,19 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
     let o = open_at(r1, t0);
     assert(o.sends == sends && o.rel == hold && o.sent is None && o.dep == dep);
     let r = crate::ports::openraft::coupling::gstate::settle_tickets(r1, c, flushed);
+    assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+        crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c)
+        && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label)
+        implies crate::ports::openraft::coupling::cover::cover_ok(r, v, acc) by {   // [O12-2]
+        crate::ports::openraft::coupling::tickets::lemma_view_ok(tl, c);
+        lemma_segment(view(tl), opener, sets, sends, label, c);
+        if label is RejectVote {   // the refusal is marked: coverage
+            crate::ports::openraft::coupling::cover::lemma_cover_can_mark(tl, r0, v, acc);
+            assert(open_at(r1, t0).early);
+        }
+        crate::ports::openraft::coupling::cover::lemma_cover_recorded(tl, r1, c, v, acc, dep, hold, opener, sets, sends, label);
+        assert(crate::ports::openraft::coupling::cover::cover_ok(r1, v, acc));
+    }
     lemma_send_msgs_len(sends);
     assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies raw_recorded(r, sends[k].1)
         || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == hold && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(sends[k].1)) by {
