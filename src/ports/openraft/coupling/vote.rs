@@ -641,6 +641,7 @@ impl Engine {
     /// [O4-2] A vote response that is not a grant for the current candidacy: the code adopts the response's vote
     /// (uncommitted) when it is greater, which the spec reads as `LStepDown` to its term; an equal or lower vote changes
     /// nothing in the view.
+    #[verifier::rlimit(30)]   // [O12] at the default's edge: `log_ok` gained a clause (`ahead_ok`, one opaque atom) and the query tipped over
     pub(crate) fn ghost_vote_resp_reject(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>)
         requires
             pre.inv(),

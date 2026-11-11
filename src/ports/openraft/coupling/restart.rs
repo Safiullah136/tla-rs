@@ -298,6 +298,7 @@ impl Engine {
         ensures tl_ok(tl, c), tl.opens.len() == 0, cert(tl) == kl, crate::ports::openraft::coupling::tickets::view(tl) == kl,
             crate::ports::openraft::coupling::tickets::raw_state(tl) == replay(kl),
             forall|m: LRaftMessage| raw_recorded(tl, m) <==> recorded(kl, m),
+            crate::ports::openraft::coupling::ahead::ahead_ok(tl, c),   // [O12]
     {
         reveal(seq_disc);
         lemma_tl_empty(c);
@@ -318,6 +319,7 @@ impl Engine {
         assert(crate::protocol::ghost_log_tickets::raw_sends::<RaftOrP>(e.hist) =~= Seq::<LRaftMessage>::empty());
         assert(crate::protocol::ghost_log_tickets::raw_sends::<RaftOrP>(h) =~= crate::protocol::ghost_log_bind::sends_of::<RaftOrP>(kl));
         assert forall|m: LRaftMessage| raw_recorded(tl, m) <==> recorded(kl, m) by { crate::ports::openraft::coupling::gstate::lemma_recorded_sends_of(kl, m); }
+        crate::ports::openraft::coupling::ahead::lemma_ahead_no_opens(tl, c);
         tl
     }
 

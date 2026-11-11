@@ -184,9 +184,17 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(r, sends[k].1)
             || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == hold && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(sends[k].1)),
         crate::ports::openraft::coupling::gstate::tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
 {
-    let r1 = tl_group_open(tl, c, dep, hold, opener, sets, sends, label);
+    let r0 = tl_group_open(tl, c, dep, hold, opener, sets, sends, label);
     let t0 = tl.opens.len() as int;
+    // [O12] a vote refusal that writes nothing, behind tickets that keep the term or whose io its release io covers,
+    // may be released ahead of them: marked early before the settle that may release it
+    if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) { crate::ports::openraft::coupling::ahead::lemma_ahead_opened(tl, r0, c); }
+    let r1 = if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) && crate::ports::openraft::coupling::ahead::can_mark(r0, t0) { crate::ports::openraft::coupling::ahead::tl_mark_early(r0, c, t0) } else { r0 };
+    assert(view(r1) == view(r0) && cert(r1) == cert(r0));
+    assert forall|m: LRaftMessage| raw_recorded(r0, m) implies raw_recorded(r1, m) by {}
+    assert forall|j: int| 0 <= j < tl.opens.len() implies #[trigger] open_at(r1, j) == open_at(tl, j) by { assert(open_at(r0, j) == open_at(tl, j)); }
     let o = open_at(r1, t0);
     assert(o.sends == sends && o.rel == hold && o.sent is None && o.dep == dep);
     let r = crate::ports::openraft::coupling::gstate::settle_tickets(r1, c, flushed);

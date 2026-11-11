@@ -280,6 +280,7 @@ impl Engine {
     /// request's heartbeat component, `LFollowerHeartbeat`, which echoes `x` (openraft acknowledges the leader's read
     /// clock on any reply at the leader's vote, a success or a conflict). Nothing is recorded for `x == 0` or when this
     /// node stands at another vote (a higher one: the reply is a refusal).
+    #[verifier::rlimit(30)]   // [O12] at the default's edge: `log_ok` gained an opaque clause (`ahead_ok`)
     pub(crate) fn ghost_ae_echo(&mut self, Ghost(v): Ghost<VoteOf>, Ghost(x): Ghost<int>)
         requires
             old(self).inv(),
@@ -819,7 +820,7 @@ impl Engine {
 
     /// [O4-7] The reads up to `k` answered (`drain_satisfied`, or a single voter's read at once): `LReadAnswer`. They
     /// are local, so nothing is sent; their contexts retire.
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(500)]   // [O12] 60 before `log_ok` gained `ahead_ok`
     #[verifier::spinoff_prover]
     pub(crate) fn ghost_read_answer(&mut self, Ghost(k): Ghost<int>)
         requires

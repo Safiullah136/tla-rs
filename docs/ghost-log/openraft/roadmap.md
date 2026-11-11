@@ -305,6 +305,77 @@ entry's own parameter (auditable one by one, as raft-rs's were before A19), the 
 a trusted boundary row anyway, and the work is about the size of raft-rs's A19-4. Taken up again if the paper claims
 the full template for every case or a review asks.
 
+### 0.5 O12: every send belongs to a certified action (started 2026-11-11, branch `openraft`)
+
+**The requirement.** The exposure rule: a message the host has sent must belong to an action whose effects a
+restart keeps. In the ticket reading that is `raw_recorded(tl, m) ==> recorded(cert(tl), m)`. O10-13 does not
+have it as an invariant: it is the restart's explicit row (finding (i), `restart_ok`'s clause
+`raw_recorded(k0, m) ==> recorded(kl, m)`). The row fails to be a theorem for a ticket whose release io (`rel`)
+is covered while an earlier ticket's dependency (`dep`) is not:
+
+| Send released while an earlier ticket is open | `rel` | Status |
+|---|---|---|
+| vote refusal behind unflushed appends | `IOId::new(vote)` | O12-1 mechanism done; O12-2 coverage open |
+| repeated grant (the vote unchanged) behind unflushed appends | `IOId::new(vote)` | open: `LGrantVote` writes (`accepted`, `sent_len`, `pending_reads`), so it does not commute for free |
+| a leader's eager `AppendEntries` | none (sent at the step) | open, not analysed |
+| snapshot-install reply | `Condition::Snapshot` | open, not analysed (the residual early record of O10-13) |
+
+**Why the early ticket is not closed out of order.** The library could do it (a group with no write commutes
+with every pending effect; `swap_ok` generalizes from `Send` to "not a `Set`"). But `glog()` is the sequential
+view `view(tl) = cert ++ open groups`, which every Couple clause and every step lemma reads as a value, and a
+close ahead of an open ticket would move the closed group in front of the open ones: the view would no longer
+grow by extension, and `ghost_settle`'s `glog() == old(glog())` would be false. So the early ticket stays open,
+in place, and the invariant states what makes its send legal: its action holds from the certified state too.
+
+**O12-1, the mechanism (done 2026-11-11; `coupling/ahead.rs`).**
+- `Open.early`: the host may release this ticket's sends while earlier tickets are open. Set by `tl_mark_early`
+  under `can_mark`: the label is `RejectVote`, the ticket writes nothing, its sends are still owed, and every
+  earlier open ticket that changes the term has `dep ⪯` this ticket's `rel`. `record_ticket` (`segment.rs`)
+  marks a new ticket whenever `can_mark` holds, before the settle that may release it; no caller changed.
+- `early_ok` (kept by every ticket operation): the three facts above, for every early ticket.
+- `ahead_at(tl, c, i)`: the `i`-th open group is its labelled action from the certified state *and* from the
+  state after each earlier open ticket (`view_upto(tl, j)`, `j <= i`). The quantification over `j` is what a
+  restart needs: it closes a prefix of the open tickets and drops the rest.
+- `lemma_ahead`: at a settled history, a released early ticket has `ahead_at`. The argument: a still-open
+  earlier ticket is not closable (`settled_now`); if it changed the term its `dep` would be below the early
+  ticket's `rel`, which is flushed, so it would be closable (`lemma_releasable_below`); so the term is the same
+  at every `view_upto(tl, j)`, and an unguarded refusal that writes nothing is the same action from any state
+  of the same term (`lemma_reject_moves`).
+- `sends_acc`: every raw-recorded message is in the certified log or among the recorded sends of a ticket that
+  is still open. `sent_ahead`: every early ticket whose sends are recorded has `ahead_at`.
+- `ahead_ok = early_ok ∧ sends_acc ∧ sent_ahead` is a clause of `RaftState::log_ok`, kept by `settle_tickets`,
+  `extend_tickets`, `record_ticket`, the empty log and the restart's fresh history.
+- `theorem_sent_ahead`: under `ahead_ok`, every message sent is certified, or it is a recorded send of an open
+  ticket, and if that ticket is early its action holds from the certified state.
+
+**Cost on the existing proofs.** `ahead_ok` is opaque (one atom in `log_ok`); open, it pushed `ghost_vote_req` and
+`lemma_commit_guard` over their limits. With it opaque, four functions that sat at their limits needed more:
+`ghost_vote_resp_reject` and `ghost_ae_echo` (default to 30), `lemma_append_coupled` (30 to 90),
+`ghost_read_answer` (60 to 500). The last one is out of proportion (150 was not enough) and unexplained: to be
+profiled. Whole crate on verus-1018, local invocation: 9,037 verified; the only failures are two smoltcp
+functions (`Assembler::add_at`, `process_payload`) that fail the same way on a clean copy of `main` with this
+invocation, so they are not this change's.
+
+**O12-2, coverage (open).** O12-1 marks a refusal only when `can_mark` holds; nothing yet proves it holds at
+`ghost_vote_req`'s refusal. The fact needed: at a refusal, every open ticket that changes the term has
+`dep ⪯ IOId::new(current vote)`. It is true because a term change is a vote change, a vote change resets the
+accepted io to the new vote's io, and the vote only grows; proving it is an invariant across every step that
+changes the vote or the accepted io (`update_vote`, `elect`, the append path's step-down), plus the spec fact
+that the term never decreases along a legal log (so a step that keeps the term opens no term-changing ticket;
+proved, `lemma_action_term_mono`).
+Until then a refusal that is not marked stays under the restart row.
+
+**O12-3, the restart (open).** `restart_cert` closes the prefix the durable io covers and drops the rest. With
+O12-1 the released early tickets among the dropped ones can be appended to the certificate (`ahead_at` at
+`j = settle_count`), which turns the row into a theorem for them. Needs `sends_ok` and the rest of `restart_ok`
+restated over the extended certificate (its state is the same: the appended groups write nothing).
+
+**O12-4, "certify at the close" (wording, with O12-3).** The certified log already grows only at a close.
+What a step proves when it opens a ticket (`segment_ok` at `view_upto`) is conditional: the action holds once
+the tickets before it are closed. The evidence has to be collected at the step (it reads the code state of that
+moment); the certification happens at the close. An early ticket is the one case where a second check, against
+the certified state, is made (`lemma_ahead`).
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**

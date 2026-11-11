@@ -131,6 +131,7 @@ impl RaftState {
     /// lemmas read; a consequence of `tl_ok`, carried so that they need no lemma call).
     pub open spec fn log_ok(&self) -> bool {
         &&& tl_ok(self.gs.tl@, self.gc())
+        &&& crate::ports::openraft::coupling::ahead::ahead_ok(self.gs.tl@, self.gc())   // [O12] every send is certified or a recorded send of an open ticket; an early one's action holds from the certified state
         &&& log_inv(self.glog(), self.gc())
         &&& log_wf(self.glog())
         &&& routed(self.glog())
@@ -491,6 +492,7 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
         forall|j: int, k: int| #![trigger open_at(tl, j).sends[k]] 0 <= j < tl.opens.len() && releasable(open_at(tl, j).dep, flushed) && 0 <= k < open_at(tl, j).sends.len()
             ==> raw_recorded(r, open_at(tl, j).sends[k].1),
         tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
 {
     let r1 = crate::ports::openraft::coupling::tickets::tl_release_from(tl, c, flushed, 0);
     let n = settle_count(r1, flushed);
@@ -535,6 +537,10 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
             let i = choose|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(tl, j);
             assert(tl_owed_by(r, rel, m));
         }
+    }
+    if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) {   // [O12] across the release, then the close of the covered prefix
+        crate::ports::openraft::coupling::ahead::lemma_ahead_ok_parts(tl, c);
+        crate::ports::openraft::coupling::ahead::lemma_ahead_ok_settle(tl, r1, r, c, flushed, n);
     }
     r
 }
@@ -585,8 +591,10 @@ pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option
         crate::ports::openraft::coupling::tickets::settled_now(r, flushed), crate::ports::openraft::coupling::tickets::released_now(r, flushed),
         extend_sends(tl, r, l2, rel),
         tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
 {
     let r1 = tl_extend(tl, c, l2, dep, rel);
+    if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) { crate::ports::openraft::coupling::ahead::lemma_ahead_opened(tl, r1, c); }
     let r = settle_tickets(r1, c, flushed);
     lemma_extend_sends(tl, r1, r, l2, rel, flushed);
     // the old tickets are unchanged by the open, then kept by the settle
