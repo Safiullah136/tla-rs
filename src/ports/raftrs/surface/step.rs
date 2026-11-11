@@ -24,6 +24,9 @@
 /// pub fn propose(&mut self, ..) -> Result<()>
 ///     requires old(self).wf(), old(self).raft.index_headroom(),
 ///     ensures self.wf(), log_grows(old(self).raft.log@, self.raft.log@),
+///         grows(old(self).sent@, self.sent@), grows(old(self).recvd@, self.recvd@), // [A20-2]
+///         self.recv_base@ == old(self).recv_base@, self.raft.c == old(self).raft.c,
+///         self.raft.universe() == old(self).raft.universe(),
 /// { .. }
 /// ```
 ///
@@ -41,6 +44,12 @@ macro_rules! step_contract {
                 ensures
                     $this.wf(),
                     $crate::protocol::Raft::ghost_log::log_grows(old($this).raft.log@, $this.raft.log@),
+                    // [A20-2] the I/O records only grow; the node's identity and receive base stay
+                    $crate::protocol::ghost_log_exec::grows(old($this).sent@, $this.sent@),
+                    $crate::protocol::ghost_log_exec::grows(old($this).recvd@, $this.recvd@),
+                    $this.recv_base@ == old($this).recv_base@,
+                    $this.raft.c == old($this).raft.c,
+                    $this.raft.universe() == old($this).raft.universe(),
                     $($post)*
             { $($body)* }
         }

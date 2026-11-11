@@ -21,7 +21,8 @@
 
 use vstd::prelude::*;
 use crate::protocol::ghost_log_core::{Entry, LogProtocol, is_mark, is_opener, is_close, is_boundary, group_trigger,
-    log_grows, lemma_log_grows_trans, lemma_log_grows_refl, lemma_log_grows_keeps, lemma_boundaries_basic};
+    log_grows, lemma_log_grows_trans, lemma_log_grows_refl, lemma_log_grows_keeps, lemma_boundaries_basic,
+    boundaries, fully_closed, sends_between};
 use crate::protocol::ghost_log_local::wf;
 use crate::protocol::ghost_log_compose::{nsegs, seg_lo, seg_hi, node_cert_from, certs_ok, lemma_boundaries_adjacent,
     count, sched_ok, causal, behavior_of};
@@ -154,6 +155,63 @@ pub proof fn lemma_trig_le_first<P: crate::protocol::ghost_log_local::LocalInv>(
     }
 }
 
+/// [A20-3] The closed segment at or after `k` that holds position `t` (a search over the boundaries).
+pub proof fn lemma_seg_from<P: LogProtocol>(log: Seq<Entry<P>>, t: int, k: int) -> (k1: int)
+    requires 0 <= k < nsegs::<P>(log), seg_lo::<P>(log, k) <= t < boundaries::<P>(log).last(),
+    ensures k <= k1 < nsegs::<P>(log), seg_lo::<P>(log, k1) <= t < seg_hi::<P>(log, k1),
+    decreases nsegs::<P>(log) - k,
+{
+    lemma_boundaries_basic::<P>(log);
+    if t < seg_hi::<P>(log, k) {
+        k
+    } else {
+        assert(seg_hi::<P>(log, k) == seg_lo::<P>(log, k + 1));
+        assert(k + 1 < nsegs::<P>(log)) by {
+            if k + 1 == nsegs::<P>(log) {
+                assert(seg_hi::<P>(log, k) == boundaries::<P>(log).last());
+            }
+        }
+        lemma_seg_from::<P>(log, t, k + 1)
+    }
+}
+
+/// [A20-3] A record (not a mark) of a fully closed log lies in a closed segment.
+pub proof fn lemma_seg_containing<P: LogProtocol>(log: Seq<Entry<P>>, t: int) -> (k1: int)
+    requires fully_closed::<P>(log), 0 <= t < log.len(), !is_mark::<P>(log[t]),
+    ensures 0 <= k1 < nsegs::<P>(log), seg_lo::<P>(log, k1) <= t < seg_hi::<P>(log, k1),
+{
+    lemma_boundaries_basic::<P>(log);
+    // the positions past the last boundary are marks, and the log is closed to its end
+    assert(t < boundaries::<P>(log).last()) by {
+        if t >= boundaries::<P>(log).last() { assert(is_mark::<P>(log[t])); }
+    }
+    assert(nsegs::<P>(log) >= 1) by {
+        if nsegs::<P>(log) == 0 { assert(boundaries::<P>(log).last() == boundaries::<P>(log)[0]); }
+    }
+    assert(seg_lo::<P>(log, 0) == 0);
+    lemma_seg_from::<P>(log, t, 0)
+}
+
+/// [A20-3] A `Send` in `[lo, hi)` is among the messages sent there.
+pub proof fn lemma_send_between<P: LogProtocol>(log: Seq<Entry<P>>, lo: int, hi: int, t: int)
+    requires lo <= t < hi <= log.len(), log[t] is Send,
+    ensures sends_between::<P>(log, lo, hi).contains(log[t]->Send_1),
+    decreases hi - lo,
+{
+    let rest = sends_between::<P>(log, lo, hi - 1);
+    if t == hi - 1 {
+        assert(sends_between::<P>(log, lo, hi) == rest.push(log[t]->Send_1));
+        assert(rest.push(log[t]->Send_1)[rest.len() as int] == log[t]->Send_1);
+    } else {
+        lemma_send_between::<P>(log, lo, hi - 1, t);
+        let x = choose|x: int| 0 <= x < rest.len() && rest[x] == log[t]->Send_1;
+        match log[hi - 1] {
+            Entry::Send(_, m) => { assert(sends_between::<P>(log, lo, hi) == rest.push(m)); assert(rest.push(m)[x] == rest[x]); }
+            _ => { assert(sends_between::<P>(log, lo, hi) == rest); }
+        }
+    }
+}
+
 // ---------------------------------------------------------------
 // What a protocol supplies: its wire messages against its packets
 // ---------------------------------------------------------------
@@ -240,6 +298,44 @@ pub open spec fn finals<Q: LogProtocol, W>(runs: Seq<NodeRun<Q, W>>) -> Seq<Seq<
 /// `a` is a prefix of `b`.
 pub open spec fn grows<T>(a: Seq<T>, b: Seq<T>) -> bool {
     a.len() <= b.len() && b.take(a.len() as int) == a
+}
+
+/// [A20-2] A record that does not change grows (the automatic forms the step contracts are proved with).
+pub broadcast proof fn lemma_grows_refl<T>(a: Seq<T>)
+    ensures #[trigger] grows(a, a),
+{
+    assert(a.take(a.len() as int) =~= a);
+}
+
+pub broadcast proof fn lemma_grows_push<T>(a: Seq<T>, x: T)
+    ensures #[trigger] grows(a, a.push(x)),
+{
+    assert(a.push(x).take(a.len() as int) =~= a);
+}
+
+pub broadcast proof fn lemma_grows_concat<T>(a: Seq<T>, b: Seq<T>)
+    ensures #[trigger] grows(a, a + b),
+{
+    assert((a + b).take(a.len() as int) =~= a);
+}
+
+pub broadcast proof fn lemma_grows_trans<T>(a: Seq<T>, b: Seq<T>, c: Seq<T>)
+    requires grows(a, b), grows(b, c),
+    ensures #![trigger grows(a, b), grows(b, c)] grows(a, c),
+{
+    assert(c.take(a.len() as int) =~= a) by {
+        assert forall|x: int| 0 <= x < a.len() implies #[trigger] c.take(a.len() as int)[x] == a[x] by {
+            assert(c.take(b.len() as int)[x] == b[x]);
+            assert(b.take(a.len() as int)[x] == a[x]);
+        }
+    }
+}
+
+pub broadcast group group_grows {
+    lemma_grows_refl,
+    lemma_grows_push,
+    lemma_grows_concat,
+    lemma_grows_trans,
 }
 
 pub open spec fn shape_ok<Q: LogProtocol, W>(r: NodeRun<Q, W>) -> bool {

@@ -22,7 +22,8 @@ CASES = {
         spec=('lib::protocol::Raft',), spec_generated=r'^arrow_',
         starts=lambda by: ['lib::protocol::Raft::ghost_log_compose::theorem_compose']
             + [p for p in by if re.search(r'^lib::ports::raftrs::(surface::couple|coupling)::impl&%\d+::inv$', p)]
-            + [p for p in by if p.startswith('lib::ports::raftrs_compose_bridge') and by[p]['mode'] == 'Proof'],
+            + [p for p in by if p.startswith('lib::ports::raftrs_compose_bridge') and by[p]['mode'] == 'Proof']
+            + [p for p in by if p == 'lib::ports::raftrs_exec_bridge::theorem_exec_raftrs'],  # [A20-4] the run model's theorem
         names=[
             ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$|store_hs_core_ok'),  # store_hs_core_ok: a gate clause's body (B42)
             ('obligations', r'persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted'),
@@ -32,7 +33,8 @@ CASES = {
             ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$|same_as|^arrow_|is_perm|key_of|^id_bytes$|^tag_at$'),  # id_bytes, tag_at: [fix F9] a request id's bytes, a request's payload
         ],
         modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',
-                 'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
+                 'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated',
+                 '_exec_bridge': 'obligations'},  # [A20-4] the run model's premises: a fresh node, each call a wrapped step
         entries=[('lib::ports::raftrs::raw_node', 'src/ports/raftrs/raw_node.rs', [])],
         host_traits=['lib::ports::raftrs::storage::Storage'],
         instance_types=['protocol::Raft::ghost_log::RaftP'],
