@@ -36,4 +36,5 @@ pub mod heartbeat;   // [O10-15] IOMatch for the heartbeat workers' requests
 pub mod member;   // [O8-3]
 pub mod tickets; // [O10-13] the ticket layer: the history with open tickets, its views and operations
 pub mod ahead; // [O12] sends ahead of the certified log: the tickets the host releases while earlier ones are open
+pub mod cover; // [O12-2] coverage: a vote refusal's ticket is always one that may be marked early
 pub mod grows; // [O11] the step contract's growth, chained
