@@ -356,14 +356,34 @@ profiled. Whole crate on verus-1018, local invocation: 9,037 verified; the only 
 functions (`Assembler::add_at`, `process_payload`) that fail the same way on a clean copy of `main` with this
 invocation, so they are not this change's.
 
-**O12-2, coverage (open).** O12-1 marks a refusal only when `can_mark` holds; nothing yet proves it holds at
-`ghost_vote_req`'s refusal. The fact needed: at a refusal, every open ticket that changes the term has
-`dep ⪯ IOId::new(current vote)`. It is true because a term change is a vote change, a vote change resets the
-accepted io to the new vote's io, and the vote only grows; proving it is an invariant across every step that
-changes the vote or the accepted io (`update_vote`, `elect`, the append path's step-down), plus the spec fact
-that the term never decreases along a legal log (so a step that keeps the term opens no term-changing ticket;
-proved, `lemma_action_term_mono`).
-Until then a refusal that is not marked stays under the restart row.
+**Gate.** O12-1 at `4c3ec3e6`: six jobs green, rolling 9,039 verified / 0 errors, no trigger notes (2026-11-11;
+the two smoltcp functions pass there).
+
+**O12-2, coverage (design fixed 2026-11-11; in progress).** O12-1 marks a refusal only when `can_mark` holds;
+nothing yet proves it holds at `ghost_vote_req`'s refusal. The fact needed: at a refusal, every open ticket
+that changes the term has `dep ⪯ IOId::new(current vote)`. It is true because a term change is a vote change, a
+vote change resets the accepted io to the new vote's io, and the vote only grows. As an invariant over the
+ticket history and the current vote `v`:
+
+- (J1) every open ticket's `dep` has a vote part at most `v` (or is the io of the vote demoted at a restart,
+  `io_demoted`, F-O2's exception in `RaftState::wf`);
+- (J2) every open ticket that changes the term has `dep ⪯ IOId::new(v)` in the full order.
+
+What keeps it, and where the work is:
+
+| event | what is needed | where |
+|---|---|---|
+| a ticket that keeps the term is opened | J1: the accepted io's vote part is at most `v`. That is `RaftState::wf`'s second clause, needed at every recording (29 calls) | one wrapper on `Engine` that carries `wf` |
+| ... and that it keeps the term | the spec decides for every label outside `may_raise_term` (`lemma_label_keeps_term`, proved). For `GrantVote`, the follower's append family and `InstallSnapshot` the spec allows a raise the port never takes (it steps down first, as its own ticket), so the site shows the term is kept | about 8 sites |
+| a ticket that changes the term is opened (`StepDown` ×5, `Timeout`) | the accepted io *is* `IOId::new(v)` (each site has it), and every earlier `dep` is below it: by J1 at the old vote and the new vote being strictly greater (`lemma_io_demoted_accept` for the demoted case) | those 6 sites |
+| the vote grows | J1 and J2 are monotone in `v` | the sites where the vote changes |
+| release, close, extend, mark | `dep`s unchanged | central, `ahead.rs` |
+
+Facts checked while designing: the port writes `CurrentTerm` in three builders only (`sets_step_down`,
+`sets_grant`, the campaign's); "all open `dep`s are at most the accepted io" in the full order is not available
+(`accept_log_io` checks the vote part only), which is why J1 is stated on the vote part; the spec fact that the
+term never decreases is proved (`lemma_action_term_mono`).
+Until this is done a refusal that is not marked stays under the restart row.
 
 **O12-3, the restart (open).** `restart_cert` closes the prefix the durable io covers and drops the rest. With
 O12-1 the released early tickets among the dropped ones can be appended to the certificate (`ahead_at` at

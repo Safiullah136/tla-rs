@@ -594,4 +594,22 @@ pub proof fn lemma_action_term_mono(label: ActionLabel, s: LState, s2: LState, c
 {
 }
 
+/// [O12-2] The labels whose action the specification lets raise the term: the election timeout, the
+/// step down, and the actions that take a message at a higher term in one step (a grant, the
+/// follower's append family, a snapshot install). The port always steps down first, so of these
+/// only `Timeout` and `StepDown` tickets change the term; for the others a site shows it.
+pub open spec fn may_raise_term(label: ActionLabel) -> bool {
+    label is Timeout || label is StepDown || label is GrantVote || label is FollowerAppendEntries || label is FollowerHeartbeat
+        || label is FollowerStaleAppend || label is RejectAppendEntries || label is InstallSnapshot || label is Restart
+}
+
+/// [O12-2] Every other action of the specification leaves the term where it was.
+pub proof fn lemma_label_keeps_term(label: ActionLabel, s: LState, s2: LState, c: LConstants, sent: Seq<LRaftMessage>)
+    requires
+        crate::protocol::RaftOR::ghost_log::action_holds(label, s, s2, c, sent),
+        !may_raise_term(label),
+    ensures s2.current_term == s.current_term,
+{
+}
+
 } // verus!
