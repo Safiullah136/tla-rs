@@ -436,10 +436,37 @@ What turns the row into a theorem is the classification of the tickets that are 
 | step | statement | status |
 |---|---|---|
 | S1 | (D) every open `dep` is at most the accepted io, in the full order | **done 2026-11-12** (`deps_acc`, a clause of `cover_ok`; no site needed a new line; a new ticket's `dep` is now exactly the accepted io, `lemma_next_dep_dvl`). Provable after all: `accept_log_io`'s postcondition is "the greater of the old and the new io", so the accepted io only grows; O12-2's design note that this was unavailable read the precondition only. D gives J1 and `all_below` at once |
-| S2 | a ticket that claims durability has `dep ⪯ rel`, so it is never sent and still open after a settle | open. With D: `rel` is the accepted io at the recording (a follower's append, the echo) or the vote's io (a grant). The grant at an equal vote needs "a demoted vote is this node's own" (a request comes from another node) |
-| S3 | the campaign's `RequestVote` is held on the vote's io | open. It is recorded as sent at the step today (`hold` none) and justified by K row 28; the host does send it after `SaveVote` |
-| S4 | a ticket that is sent, still open and not early has no durability-claiming ticket open before it | open. For a follower this is S2 plus the early refusals. For a leader it needs "the candidate's vote had flushed when it became leader": true of the host (the votes it counted answer requests sent after `SaveVote`), not derivable locally (it is a causality fact). Planned as one boundary row at `establish_leader`, which replaces the global row (i) for the leader's sends |
-| S5 | `restart_ok` over `restart_cert'`; `ghost_restart` and `lemma_restart_demoted` over it; row (i) reduced to S4's boundary row and the snapshot-install reply | open |
+
+**Revised 2026-11-12 (S2–S5 below replace the first cut).** Two observations make the rest smaller.
+
+*The crash reads the disk, not the report.* `restart_cert` is taken at the durable io `io`, a parameter of
+the restart, not at the flushed io the Engine was told of. The campaign's `RequestVote` leaves after
+`SaveVote` completed (the runtime runs the two commands in order) but before the Engine hears of the flush,
+so in the ticket history the campaign's ticket is open with its sends recorded, and at a crash it is covered
+by `io`. Holding the request on the reported flush would be dishonest the other way (a message on the wire the
+model has not sent). So the row is not removed for it; it is narrowed to what K row 28 says, at the crash:
+
+> (R1) an open ticket that claims durability and whose sends are recorded is covered by `io`.
+
+*A leader's tickets sit behind a sent claiming ticket.* The last durability-claiming ticket before a leader's
+sends is its campaign, whose sends are recorded; by R1 it is covered, and so is everything before it (the
+`dep`s are monotone). No boundary row at `establish_leader` is needed, and no label of the tickets a
+multi-segment step opens: those tickets are sent at the step (`hold` none), which is all the argument uses.
+
+| step | statement | status |
+|---|---|---|
+| S2 | `claims(o)`: the label is one of `may_raise_term`'s and the ticket writes something. Spec lemma: any other action keeps a follower a follower | open |
+| S3 | (LC) the last open claiming ticket has its sends recorded, or the node is a follower. Kept centrally: a claiming ticket is recorded with `hold` none or leaves the node a follower (a grant, a follower's append); a non-claiming one keeps a follower a follower | open |
+| S4 | (PS) an open ticket that is sent at its step (`rel` none), has sends, is not claiming: every open claiming ticket before it has a claiming ticket with recorded sends between it and the ticket. From LC when it is recorded by a node that is not a follower (the leader's sends) | open |
+| S5 | `theorem_restart_sends`: under `ahead_ok`, PS and R1, every message of the raw history is in `restart_cert'`, or is the send of a released early ticket (which has `ahead_at`), or is one of the residue below | open |
+| S6 | `restart_ok`, `ghost_restart` and `lemma_restart_demoted` over `restart_cert'`: row (i) becomes R1 and the residue | open |
+
+**Residue (stays assumed, each named).** A ticket held on an io (`rel` some) that is released ahead and is not
+a vote refusal: the snapshot refusal (`snap.rs:158`). A follower's send at the step that claims nothing: the
+pre-vote's `CommitInfo` (`vote.rs`, `LShareCommit` at commit 0). Both depend on the term only and belong with
+the early tickets once `can_mark` is widened from `RejectVote`. The snapshot-install reply (`snap.rs:664`) is
+recorded at the step while the host holds it on the snapshot's cursor; its label claims durability, so R1
+covers it, which is what the host's condition says.
 
 **O12-4, "certify at the close" (wording, with O12-3).** The certified log already grows only at a close.
 What a step proves when it opens a ticket (`segment_ok` at `view_upto`) is conditional: the action holds once
