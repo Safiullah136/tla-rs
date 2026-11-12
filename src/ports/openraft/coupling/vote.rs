@@ -369,9 +369,17 @@ impl Engine {
         }
         let ghost l0 = self.state.glog();
         // the step down, when the request's term is higher
+        proof {   // [O12-2] the log invariant at the vote `update_vote` left; a strictly greater vote leaves the state raised
+            crate::ports::openraft::raft_state::RaftState::lemma_vote_moved(pre.state, self.state);
+            if down {   // a higher term is a strictly greater vote
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed);
+                assert(self.state.raised());
+            }
+        }
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(down_label), Ghost(None));
         let ghost l1 = self.state.glog();
         // the grant
+        proof { if granted { assert(replay(l1) == s1); assert(apply_sets(s1, grant_sets).current_term == s1.current_term); } }   // [O12-2] the grant keeps the term (the step down raised it)
         let ghost st_a = self.state;
         let ghost hold = Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data));
         self.state.record_segment_if(Ghost(granted), Ghost(opener), Ghost(grant_sets), Ghost(grant_sends), Ghost(grant_label), Ghost(hold));   // [O10-13] the host holds the reply until the vote's io flushes (`IOId::new(vote)`)
@@ -706,6 +714,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
+        proof { crate::ports::openraft::raft_state::RaftState::lemma_vote_moved(pre.state, self.state); }   // [O12-2] the log invariant at the vote `update_vote` left; a strictly greater vote leaves the state raised
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost st_r = self.state;   // [O11]
         let ghost s1 = self.state;   // [O10-13]
@@ -912,6 +921,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
+        proof { crate::ports::openraft::raft_state::RaftState::lemma_vote_moved(pre.state, self.state); }   // [O12-2] the log invariant at the vote `update_vote` left; a strictly greater vote leaves the state raised
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
@@ -1065,6 +1075,7 @@ impl Engine {
             assert(t > s.current_term);
             assert(segment_ok(s, c, opener, down_sets, no_sends, label));
         }
+        proof { crate::ports::openraft::raft_state::RaftState::lemma_vote_moved(pre.state, self.state); }   // [O12-2] the log invariant at the vote `update_vote` left; a strictly greater vote leaves the state raised
         self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;

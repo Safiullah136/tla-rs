@@ -359,31 +359,46 @@ invocation, so they are not this change's.
 **Gate.** O12-1 at `4c3ec3e6`: six jobs green, rolling 9,039 verified / 0 errors, no trigger notes (2026-11-11;
 the two smoltcp functions pass there).
 
-**O12-2, coverage (design fixed 2026-11-11; in progress).** O12-1 marks a refusal only when `can_mark` holds;
-nothing yet proves it holds at `ghost_vote_req`'s refusal. The fact needed: at a refusal, every open ticket
-that changes the term has `dep ⪯ IOId::new(current vote)`. It is true because a term change is a vote change, a
-vote change resets the accepted io to the new vote's io, and the vote only grows. As an invariant over the
-ticket history and the current vote `v`:
+**O12-2, coverage (done 2026-11-12; `coupling/cover.rs`).** O12-1 marked a refusal only when `can_mark` held;
+now it always holds at `ghost_vote_req`'s refusal. The fact needed: at a refusal, every open ticket that changes
+the term has `dep ⪯ IOId::new(current vote)`. It is true because a term change is a vote change, a vote change
+resets the accepted io to the new vote's io, and the vote only grows. It is kept as an invariant,
+`cover_ok(tl, vote, accepted)`, a clause of `RaftState::log_ok`:
 
-- (J1) every open ticket's `dep` has a vote part at most `v` (or is the io of the vote demoted at a restart,
-  `io_demoted`, F-O2's exception in `RaftState::wf`);
-- (J2) every open ticket that changes the term has `dep ⪯ IOId::new(v)` in the full order.
+- the accepted io's vote part is at most the vote, or it is the stored io of a vote demoted at a restart
+  (`io_demoted`, F-O2's exception; this is `RaftState::wf`'s clause restated so that a recording has it);
+- (J1) the same for every open ticket's `dep`;
+- (J2) every open ticket that changes the term has `dep ⪯ IOId::new(vote)` in the full order;
+- before any io is accepted, no open ticket has a `dep` (so `initialize`, which may set any vote of term 0 on
+  a fresh store, keeps the invariant: `lemma_cover_revote`).
 
-What keeps it, and where the work is:
+J1 is on the vote part because "every open `dep` is at most the accepted io" in the full order is not
+available: `accept_log_io` checks the vote part only. It is what a term-changing recording needs of the tickets
+before it: the vote has just grown strictly, so every earlier `dep` is below the new vote's io
+(`lemma_cover_raise`, which also gives `all_below`, carried to the recording).
 
-| event | what is needed | where |
+What keeps it:
+
+| event | how | where |
 |---|---|---|
-| a ticket that keeps the term is opened | J1: the accepted io's vote part is at most `v`. That is `RaftState::wf`'s second clause, needed at every recording (29 calls) | one wrapper on `Engine` that carries `wf` |
-| ... and that it keeps the term | the spec decides for every label outside `may_raise_term` (`lemma_label_keeps_term`, proved). For `GrantVote`, the follower's append family and `InstallSnapshot` the spec allows a raise the port never takes (it steps down first, as its own ticket), so the site shows the term is kept | about 8 sites |
-| a ticket that changes the term is opened (`StepDown` ×5, `Timeout`) | the accepted io *is* `IOId::new(v)` (each site has it), and every earlier `dep` is below it: by J1 at the old vote and the new vote being strictly greater (`lemma_io_demoted_accept` for the demoted case) | those 6 sites |
-| the vote grows | J1 and J2 are monotone in `v` | the sites where the vote changes |
-| release, close, extend, mark | `dep`s unchanged | central, `ahead.rs` |
+| a ticket is opened | the new `dep` is the accepted io or an earlier one: bounded (`lemma_next_dep_dvl`). A label outside `may_raise_term` keeps the term by the specification (`lemma_label_keeps_term`); `GrantVote`, the follower's append family and `InstallSnapshot` may raise it in the specification and never do here (the step down is its own ticket), which the site shows (`RaftState::rec_ok`) | central: `record_ticket`, `record_segment_if` |
+| a term-changing ticket is opened (`StepDown` ×5, the campaign) | the state is `raised`: the accepted io is the vote's and every open `dep` is below it | `lemma_vote_moved` before the recording, one line per site |
+| the vote grows / the accepted io moves under the same vote | monotone (`lemma_cover_raise`, `lemma_cover_acc`) | `establish_leader`, the leader's batch, the follower's append, the snapshot install |
+| a multi-segment step (`ghost_extend`) | it keeps the term (`ext_ok`), so no new ticket changes it (`lemma_term_mono`) | central; three sites |
+| release, close, settle | `dep`s unchanged | central |
+| the restart | a fresh history; its tickets are all on the stored vote's io and keep the term (`flat`, carried across the two recordings), so the invariant holds at the demoted vote (`lemma_cover_demote`) | `ghost_restart`, `lemma_restart_demoted` |
 
-Facts checked while designing: the port writes `CurrentTerm` in three builders only (`sets_step_down`,
-`sets_grant`, the campaign's); "all open `dep`s are at most the accepted io" in the full order is not available
-(`accept_log_io` checks the vote part only), which is why J1 is stated on the vote part; the spec fact that the
-term never decreases is proved (`lemma_action_term_mono`).
-Until this is done a refusal that is not marked stays under the restart row.
+**The coverage statement.** `record_ticket`: under `cover_ok`, a refusal that writes nothing and is held on the
+vote's io satisfies `can_mark` (`lemma_cover_can_mark`) and is marked early; so a recording leaves no open
+refusal unmarked that was not there before (`no_new_plain_reject`, an ensures of `record_segment_if`).
+It is *not* stated as the invariant "every open refusal is early": the tickets a multi-segment step opens are
+read back from a log, and that none of them is a refusal would be a fact about each of the three logs
+(the leader's batch, the streams' sends, the follower's components). None is; proving it is three inductions
+that buy nothing the one refusal site does not already have.
+
+**Cost.** `establish_leader` 30 to 100 (30 is not enough with the vote-raise step). Whole crate on verus-1018,
+local invocation: 9,071 verified, no trigger notes; the one failure is smoltcp's `Assembler::add_at`, which
+fails the same way on `main` with this invocation.
 
 **O12-3, the restart (open).** `restart_cert` closes the prefix the durable io covers and drops the rest. With
 O12-1 the released early tickets among the dropped ones can be appended to the certificate (`ahead_at` at

@@ -660,6 +660,7 @@ impl Engine {
             lemma_apply_snap_sets(s, c, installed, held, i, p, cc);
             crate::ports::openraft::coupling::vote::lemma_send_one((src, snap_resp(s, c, i)));
             assert(segment_ok(s, c, opener, sets, sends, label));
+            Engine::lemma_log_ok_moved(mid, *self);   // [O12-2] the install moved the state under the same vote
         }
         self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));   // [O10-13] residual early record: the reply waits for `Condition::Snapshot`, a cursor the ticket's io does not express
         let ghost s1 = self.state;   // [O10-13]

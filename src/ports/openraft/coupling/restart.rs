@@ -370,6 +370,10 @@ impl Engine {
             assert(l0 == kl);
             assert(replay(l0) == v);
             lemma_view_ok(tl0, c);
+            // [O12-2] a fresh history: nothing open; the accepted io is the stored vote's
+            old(self).state.lemma_wf_dvl();
+            crate::ports::openraft::coupling::cover::lemma_cover_no_opens(tl0, self.state.vote.data, self.state.io_state.log_progress.accepted);
+            crate::ports::openraft::coupling::cover::lemma_flat_no_opens(tl0, self.state.io_state.log_progress.accepted);
             assert(self.state.log_ok());
         }
         // [S8] `LFlush` to the stored log's length: the store may hold more than the certificate's durable prefix
@@ -532,6 +536,7 @@ impl Engine {
             post.leader is None && post.candidate is None,
             st.is_leader_spec(post.config.id),   // [fix, F-O2] a former leader: its committed vote, demoted by `startup`
             post.state.log_ok(), fully_closed(post.state.glog()),
+            crate::ports::openraft::coupling::cover::flat(post.state.gs.tl@, st.io_state.log_progress.accepted),   // [O12-2] the restart's tickets: all on the stored vote's io, none changes the term
             post.state.gs == (GhostState {
                 tl: post.state.gs.tl, log_g: Ghost(restart_view(k0, io).log.take(n)), durable_g: Ghost(n),
                 match_g: Ghost(Map::<u64, u64>::empty()), next_g: Ghost(Map::<u64, u64>::empty()),
@@ -566,6 +571,8 @@ impl Engine {
         assert(q.io_state == st.io_state);
         assert(q.vote.data.leader_id == st.vote.data.leader_id && !q.vote.data.committed);
         assert(q.demoted_io()) by { reveal(crate::ports::openraft::shims::verus_glue::io_demoted); }
+        crate::ports::openraft::coupling::cover::lemma_cover_demote(post.state.gs.tl@, st.vote.data, q.vote.data, st.io_state.log_progress.accepted);   // [O12-2] the coverage invariant at the demoted vote
+        assert(q.log_ok());
         assert(e.alpha() == replay(q.glog()));
         assert(q.acc_ok());
         Engine::lemma_out_frame_refl(e.output);

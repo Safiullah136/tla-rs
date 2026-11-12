@@ -239,6 +239,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
+        proof { crate::ports::openraft::raft_state::RaftState::lemma_vote_moved(pre.state, self.state); }   // [O12-2] the log invariant at the vote `update_vote` left; a strictly greater vote leaves the state raised
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
         proof {   // [O10-13, T7b] the receives: the step-down's, when it was recorded
             if down { lemma_recvs_of_segment(pre.state.glog(), opener, down_sets, no_sends, label); assert(recvs_of(pre.state.glog()).push(m) =~= recvs_of(pre.state.glog()) + seq![m]); }
@@ -1457,6 +1458,7 @@ impl RaftState {
         let ghost p = acc_post(c, s0, u, v, seg, sc, t0);
         let ghost reply = ae_reply_view(u, c.my_id, v, Ok(seg.seg_last()));
         proof { assert(crate::ports::openraft::coupling::gstate::recorded_from(l2, l.len() as int, reply)); }
+        proof { assert(replay(l2).current_term == s0.current_term); }   // [O12-2] the components keep the term (the step down was its own ticket)
         self.ghost_extend(Ghost(l2), Ghost(self.dep_now()));   // [O10-13] the host holds the replies until the accepted io flushes (`IOFlushed`): owed by the tickets
         proof {
             reveal(RaftState::extend_sends_bound); reveal(RaftState::tick_post);
@@ -2578,6 +2580,7 @@ impl Engine {
             }
         }
         let ghost old_self = *self;   // [O10-13]
+        proof { RaftState::lemma_acc_moved(mid.state, self.state); }   // [O12-2] the accepted io moved to the append's, under the same vote
         self.state.ghost_accept_comps(Ghost(rank(u, v.leader_id.node_id)), Ghost(u), Ghost(v), Ghost(seg), Ghost(acc_sc(st, seg)), Ghost(acc_t0(seg)));
         proof {
             let post = self.state;

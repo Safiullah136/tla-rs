@@ -600,7 +600,7 @@ pub proof fn lemma_action_term_mono(label: ActionLabel, s: LState, s2: LState, c
 /// only `Timeout` and `StepDown` tickets change the term; for the others a site shows it.
 pub open spec fn may_raise_term(label: ActionLabel) -> bool {
     label is Timeout || label is StepDown || label is GrantVote || label is FollowerAppendEntries || label is FollowerHeartbeat
-        || label is FollowerStaleAppend || label is RejectAppendEntries || label is InstallSnapshot || label is Restart
+        || label is FollowerStaleAppend || label is RejectAppendEntries || label is InstallSnapshot
 }
 
 /// [O12-2] Every other action of the specification leaves the term where it was.

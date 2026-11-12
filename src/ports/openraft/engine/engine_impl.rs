@@ -374,6 +374,7 @@ impl Engine
         // which completes after every earlier log IO, so the log it offers is durable), then LTimeout at the new vote's term
         proof { pre.lemma_campaign_guards(new_term); }
         let ghost mid = *self;
+        proof { RaftState::lemma_vote_moved(pre.state, self.state); }   // [O12-2] the campaign's vote is strictly greater: the state is raised
         self.state.ghost_flush_all();
         let ghost st_f = self.state;   // [O10-13]
         self.state.ghost_campaign(Ghost(crate::ports::openraft::coupling::rank::enc(self.state.universe(), new_term, self.config.id)));
@@ -1228,7 +1229,7 @@ impl Engine
 {
     /// Vote is granted by a quorum, leader established.
     #[verifier::spinoff_prover]
-    #[verifier::rlimit(30)]   // [fix, F-O2] the wider `wf` (the demoted vote's disjunct)
+    #[verifier::rlimit(100)]   // [fix, F-O2] the wider `wf` (the demoted vote's disjunct); [O12-2] the coverage invariant at the committed vote (30 is not enough)
     fn establish_leader(&mut self)
         requires self.inv(), self.state.has_room(), self.candidate is Some,
             self.candidate.unwrap().progress.quorum_accepted == true,   // [O4-Q] called only once the tally's quorum value is `true`
@@ -1310,6 +1311,15 @@ impl Engine
         // [O4] (ghost) the leader's blank entry: LClientRequest
         let ghost es = seq![crate::protocol::RaftOR::types::LLogEntry { term: crate::protocol::RaftOR::ghost_log::replay(self.state.glog()).current_term, value: crate::ports::openraft::coupling::leader::payload_value(<crate::ports::openraft::type_config::alias::PayloadOf as crate::ports::openraft::entry::RaftPayload>::blank_spec()), change: crate::protocol::RaftOR::types::LConfChange::NoChange }];
         let ghost pre_rec = *self;
+        proof {   // [O12-2] the vote was committed since `mid` (strictly greater), the accepted io is the leader's: the log invariant at the committed vote
+            assert(self.state.wf());
+            assert(self.state.gs == mid.state.gs);
+            assert(self.state.io_state.log_progress.accepted is Some);
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(self.state.vote.data.leader_id, self.state.vote.data.committed, mid.state.vote.data.leader_id, mid.state.vote.data.committed);
+            assert(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(self.state.vote.data.leader_id, self.state.vote.data.committed, mid.state.vote.data.leader_id, mid.state.vote.data.committed) == Some(core::cmp::Ordering::Greater));
+            self.state.lemma_wf_dvl();
+            RaftState::lemma_vote_raised(mid.state, self.state);
+        }
         self.state.record_batch(Ghost(es), Ghost(None));
         let ghost st_b = self.state;   // [O10-13]
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.state.universe(), self.config.id); }
