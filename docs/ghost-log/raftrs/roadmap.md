@@ -1981,6 +1981,15 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
 - A20-4 as built: `theorem_exec_raftrs(u, sts, ts, te)` over each node's `RawNode` states at its call boundaries
   (`rn_run_ok`: fresh, rank `i`, each call what the template ensures, P1) and `net_ok` across them; it derives the
   certificates from the last states' `inv` and calls `theorem_exec_run_ok` and A18's `theorem_run_safety`.
+- **A20-6, the relay example** (2026-11-12, `src/examples/relay.rs`; asked for in the discussion of the cyclic logs):
+  two nodes, one verified function each (`on_msg`: handed the other node's letter, send its own). Checked: the
+  function alone keeps the log certified and both halves of IOMatch (`RelayNode::inv`, no reference to the other
+  node); every run of fresh nodes under P1–P3 is a behavior of the distributed model (`theorem_relay_run`); the cyclic
+  logs A = [Recv b, Send a, Close], B = [Recv a, Send b, Close] are each certified (`lemma_cycle_certified`), yet no
+  such run ends with them (`theorem_no_cycle`: C2 puts each segment's stamp below the other's). 25 verified, 0 errors,
+  no trigger notes, also at `--rlimit 3`. Negative controls (scratch copies, not committed): (A) `on_msg` hands its
+  letter out without recording the segment: only `sends_recorded` fails; (B) a call handed nothing records the relay
+  segment and sends: only `recvs_read` fails. Gate not rerun for this example yet.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

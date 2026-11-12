@@ -607,6 +607,17 @@ schedule. What the run model does not cover yet: crashes (the restart cut of `th
 cases whose segments stay open across calls (OpenRaft, whose IOMatch binds a queued reply to an open ticket
 rather than to a recorded `Send`).
 
+The relay example (`examples/relay.rs`) checks the cyclic pair in Verus. Two nodes run one function each,
+`on_msg`: handed the other node's letter, it records the receipt, the send and the close, and hands its own letter
+out. The function is verified alone: its contract keeps the log certified and both halves of IOMatch, and mentions
+no other node. The two cyclic logs are each certified (`lemma_cycle_certified`), so no per-node check can reject
+them. Taken together they are rejected by the run model: `theorem_no_cycle` proves that no run of fresh nodes whose
+calls are `on_msg`, under P1–P3, ends with them, because C2 (now derived) would put each segment's stamp below the
+other's. Nothing reports an error about the pair; it simply cannot satisfy `net_ok`. What would produce it is a
+dishonest function, and that is where Verus fails: a variant that hands its letter out before recording the segment
+breaks only `sends_recorded`, and a variant that records the relay segment when handed nothing breaks only
+`recvs_read`.
+
 ## 6. Three examples under one spec
 
 This section uses a design example to explain the contracts’ division of work, retaining request identity, partial compaction, and storage versions. The verified `contract-example` implements a simplified instance; §8 lists the differences. Not every detail in this section is covered by that experiment’s verification.
