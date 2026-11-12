@@ -294,6 +294,7 @@ impl RaftState {
         &&& Self::raw_grows(pre, post)
         &&& pre.glog().is_prefix_of(post.glog())   // [A20-7] the sequential view grows too: the log a run without a crash reads
         &&& crate::ports::openraft::coupling::segment::recvs_in(post.glog(), pre.glog().len() as int, Set::empty())   // [A20-7] and records no receipt: the step was handed nothing
+        &&& post.gs.universe == pre.gs.universe && post.gs.c == pre.gs.c   // [A20-7] the index space and the constants stay
     }
 
     /// [A20-7] The growth of a step that was handed messages: as `log_grows`, but the view may record receipts, of
@@ -303,6 +304,7 @@ impl RaftState {
         &&& Self::raw_grows(pre, post)
         &&& pre.glog().is_prefix_of(post.glog())
         &&& crate::ports::openraft::coupling::segment::recvs_in(post.glog(), pre.glog().len() as int, allowed)
+        &&& post.gs.universe == pre.gs.universe && post.gs.c == pre.gs.c
     }
 
     /// The message is owed by an open ticket whose sends the io `rel` releases.
