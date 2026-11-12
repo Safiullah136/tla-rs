@@ -229,6 +229,8 @@ impl RaftState {
             cond ==> self.glog() == segment(old(self).glog(), opener, sets, sends, label),
             cond ==> replay(self.glog()) == apply_sets(replay(old(self).glog()), sets),
             cond ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> recorded(self.glog(), sends[k].1),
+            cond ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> crate::ports::openraft::coupling::sends::sent_to(self.glog(), sends[k].0, sends[k].1),   // [A20-7] ... to its destination
+            cond ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> self.glog()[old(self).glog().len() + 1 + sets.len() + k] == Entry::Send(sends[k].0, sends[k].1),   // [A20-7] ... at this position
             !cond ==> self.glog() == old(self).glog(),
             old(self).glog().is_prefix_of(self.glog()),
             forall|t: int| old(self).glog().len() <= t < self.glog().len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] self.glog()[t]),   // [O10-9]
@@ -269,6 +271,14 @@ impl RaftState {
         self.gs.tl = Ghost(r);
         proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); }
         proof { if cond { lemma_segment_recvs(l, opener, sets, sends, label); } }   // [A20-7]
+        proof {   // [A20-7] the sends' positions
+            if cond {
+                let g = self.glog();
+                assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies crate::ports::openraft::coupling::sends::sent_to(g, sends[k].0, sends[k].1) by {
+                    assert(g[l.len() + 1 + sets.len() + k] == Entry::Send(sends[k].0, sends[k].1));
+                }
+            }
+        }
     }
 }
 
