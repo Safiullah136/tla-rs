@@ -58,6 +58,37 @@ pub proof fn lemma_segment_recvs(l: Seq<Entry>, opener: Entry, sets: Seq<(LogFie
     }
 }
 
+/// [A20-7] `l2` extends `l` and records no receipt past it.
+pub open spec fn quiet(l: Seq<Entry>, l2: Seq<Entry>) -> bool {
+    l.is_prefix_of(l2) && recvs_in(l2, l.len() as int, Set::empty())
+}
+
+pub proof fn lemma_quiet_refl(l: Seq<Entry>)
+    ensures quiet(l, l),
+{
+    lemma_prefix_refl(l);
+}
+
+pub proof fn lemma_quiet_trans(a: Seq<Entry>, b: Seq<Entry>, c: Seq<Entry>)
+    requires quiet(a, b), quiet(b, c),
+    ensures quiet(a, c),
+{
+    lemma_prefix_trans(a, b, c);
+    assert forall|q: int| a.len() <= q < c.len() && (#[trigger] c[q]) is Recv implies false by {
+        if q < b.len() { assert(c[q] == b[q]); }
+    }
+}
+
+/// [A20-7] A segment a `Tick` opens records no receipt.
+pub proof fn lemma_quiet_tick(l: Seq<Entry>, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel)
+    ensures quiet(l, segment(l, Entry::Tick, sets, sends, label)),
+{
+    lemma_segment_recvs(l, Entry::Tick, sets, sends, label);
+    lemma_group_is_concat::<RaftOrP>(l, Entry::Tick, sets, sends, label);
+    let g = segment(l, Entry::Tick, sets, sends, label);
+    assert(g.subrange(0, l.len() as int) =~= l);
+}
+
 /// The log with the writes appended, in order.
 pub open spec fn push_sets(l: Seq<Entry>, sets: Seq<(LogField, LogValue)>) -> Seq<Entry> { gg::push_sets::<RaftOrP>(l, sets) }
 
