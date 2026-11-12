@@ -1855,7 +1855,7 @@ impl Engine {
         requires
             pre.state.log_ok(), post.wf(),
             post.state.gs == pre.state.gs, post.state.vote.data == pre.state.vote.data,
-            post.state.io_state.log_progress.accepted is None ==> pre.state.io_state.log_progress.accepted is None,
+            crate::ports::openraft::coupling::tickets::dep_le(pre.state.io_state.log_progress.accepted, post.state.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
         ensures post.state.log_ok(),
     {
         assert(post.state.wf()) by { reveal(Engine::wf); }

@@ -25,7 +25,7 @@
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay};
-use crate::ports::openraft::coupling::tickets::{TLog, open_at, view, view_upto, cert, grp, dep_le, io_le, lemma_fold_opens_same, lemma_io_le_refl, tl_ok, group_ok_at, lemma_fold_ok};
+use crate::ports::openraft::coupling::tickets::{TLog, lemma_dep_le_trans, open_at, view, view_upto, cert, grp, dep_le, io_le, lemma_fold_opens_same, lemma_io_le_refl, tl_ok, group_ok_at, lemma_fold_ok};
 use crate::ports::openraft::coupling::ahead::{term_at, can_mark, closed_front, lemma_closed_front_views, may_raise_term, lemma_label_keeps_term, lemma_action_term_mono};
 use crate::ports::openraft::coupling::segment::{segment, segment_ok, apply_sets, send_msgs, lemma_segment};
 use crate::ports::openraft::coupling::gstate::next_dep;
@@ -62,6 +62,13 @@ pub open spec fn nones(tl: TLog, acc: Option<IOId>) -> bool {
     acc is None ==> forall|i: int| 0 <= i < tl.opens.len() ==> (#[trigger] open_at(tl, i)).dep is None
 }
 
+/// (D) [O12-3, S1] Every open ticket's dependency is at most the accepted io, in the full order: a new
+/// ticket's dependency is the accepted io or an earlier ticket's, and the accepted io only grows
+/// (`accept_log_io` keeps the greater of the old and the new io).
+pub open spec fn deps_acc(tl: TLog, acc: Option<IOId>) -> bool {
+    forall|i: int| 0 <= i < tl.opens.len() ==> dep_le((#[trigger] open_at(tl, i)).dep, acc)
+}
+
 /// [O12-2] The coverage invariant (a clause of `RaftState::log_ok`, at the state's vote and accepted io).
 /// Opaque: one atom for the steps that only carry it.
 #[verifier::opaque]
@@ -70,6 +77,7 @@ pub open spec fn cover_ok(tl: TLog, v: VoteOf, acc: Option<IOId>) -> bool {
     &&& deps_below(tl, v)
     &&& raises_below(tl, v)
     &&& nones(tl, acc)
+    &&& deps_acc(tl, acc)
 }
 
 /// Every open ticket's dependency is covered by the vote's io, in the full order: what holds right
@@ -130,24 +138,32 @@ pub proof fn lemma_cover_raise(tl: TLog, v: VoteOf, acc: Option<IOId>, nv: VoteO
     requires
         cover_ok(tl, v, acc),
         ref_vote_cmp_spec(nv.leader_id, nv.committed, v.leader_id, v.committed) == Some(core::cmp::Ordering::Greater),
-        dvl(nacc, nv), nacc is Some,
+        dvl(nacc, nv), nacc is Some, dep_le(acc, nacc),
     ensures
         cover_ok(tl, nv, nacc),
         all_below(tl, nv),
 {
     reveal(cover_ok);
     reveal(all_below);
-    assert forall|i: int| 0 <= i < tl.opens.len() implies dvl((#[trigger] open_at(tl, i)).dep, nv) && dep_le(open_at(tl, i).dep, Some(IOId::of_vote_spec(nv))) by {
+    assert forall|i: int| 0 <= i < tl.opens.len() implies dvl((#[trigger] open_at(tl, i)).dep, nv) && dep_le(open_at(tl, i).dep, Some(IOId::of_vote_spec(nv)))
+        && dep_le(open_at(tl, i).dep, nacc) by {
         lemma_dvl_raise(open_at(tl, i).dep, v, nv);
+        lemma_dep_le_trans(open_at(tl, i).dep, acc, nacc);
     }
 }
 
 /// The accepted io moved under the same vote.
 pub proof fn lemma_cover_acc(tl: TLog, v: VoteOf, acc: Option<IOId>, nacc: Option<IOId>)
-    requires cover_ok(tl, v, acc), dvl(nacc, v), nacc is None ==> acc is None,
+    requires cover_ok(tl, v, acc), dvl(nacc, v), dep_le(acc, nacc),
     ensures cover_ok(tl, v, nacc),
 {
     reveal(cover_ok);
+    assert forall|i: int| 0 <= i < tl.opens.len() implies dep_le((#[trigger] open_at(tl, i)).dep, nacc) by {
+        lemma_dep_le_trans(open_at(tl, i).dep, acc, nacc);
+    }
+    if nacc is None {
+        assert forall|i: int| 0 <= i < tl.opens.len() implies (#[trigger] open_at(tl, i)).dep is None by { assert(dep_le(open_at(tl, i).dep, nacc)); }
+    }
 }
 
 /// Nothing accepted yet: the invariant holds at any vote.
@@ -211,17 +227,18 @@ pub proof fn lemma_cover_front(tl: TLog, r: TLog, v: VoteOf, acc: Option<IOId>)
         cover_ok(tl, v, acc), front_kept(tl, r),
         forall|i: int| tl.opens.len() <= i < r.opens.len() ==> dvl((#[trigger] open_at(r, i)).dep, v),
         forall|i: int| tl.opens.len() <= i < r.opens.len() && term_at(r, i) != term_at(r, i + 1) ==> dep_le((#[trigger] open_at(r, i)).dep, Some(IOId::of_vote_spec(v))),
-        acc is None ==> forall|i: int| tl.opens.len() <= i < r.opens.len() ==> (#[trigger] open_at(r, i)).dep is None,
+        forall|i: int| tl.opens.len() <= i < r.opens.len() ==> dep_le((#[trigger] open_at(r, i)).dep, acc),
     ensures cover_ok(r, v, acc),
 {
     reveal(cover_ok);
     assert forall|i: int| 0 <= i < r.opens.len() implies dvl((#[trigger] open_at(r, i)).dep, v) by {
         if i < tl.opens.len() { assert(grp(open_at(r, i)) == grp(open_at(tl, i)) && open_at(r, i).dep == open_at(tl, i).dep); assert(dvl(open_at(tl, i).dep, v)); }
     }
+    assert forall|i: int| 0 <= i < r.opens.len() implies dep_le((#[trigger] open_at(r, i)).dep, acc) by {
+        if i < tl.opens.len() { assert(open_at(r, i).dep == open_at(tl, i).dep); assert(dep_le(open_at(tl, i).dep, acc)); }
+    }
     if acc is None {
-        assert forall|i: int| 0 <= i < r.opens.len() implies (#[trigger] open_at(r, i)).dep is None by {
-            if i < tl.opens.len() { assert(open_at(r, i).dep == open_at(tl, i).dep); assert(open_at(tl, i).dep is None); }
-        }
+        assert forall|i: int| 0 <= i < r.opens.len() implies (#[trigger] open_at(r, i)).dep is None by { assert(dep_le(open_at(r, i).dep, acc)); }
     }
     assert forall|i: int| 0 <= i < r.opens.len() && term_at(r, i) != term_at(r, i + 1) implies dep_le((#[trigger] open_at(r, i)).dep, Some(IOId::of_vote_spec(v))) by {
         if i < tl.opens.len() {
@@ -246,6 +263,7 @@ pub proof fn lemma_cover_closed(tl: TLog, r: TLog, n: int, v: VoteOf, acc: Optio
     if acc is None {
         assert forall|i: int| 0 <= i < r.opens.len() implies (#[trigger] open_at(r, i)).dep is None by { assert(open_at(tl, i + n).dep is None); }
     }
+    assert forall|i: int| 0 <= i < r.opens.len() implies dep_le((#[trigger] open_at(r, i)).dep, acc) by { assert(dep_le(open_at(tl, i + n).dep, acc)); }
     assert forall|i: int| 0 <= i < r.opens.len() && term_at(r, i) != term_at(r, i + 1) implies dep_le((#[trigger] open_at(r, i)).dep, Some(IOId::of_vote_spec(v))) by {
         lemma_closed_front_views(tl, r, n, i);
         lemma_closed_front_views(tl, r, n, i + 1);
@@ -276,10 +294,10 @@ pub proof fn lemma_cover_settle(tl: TLog, r1: TLog, r: TLog, n: int, v: VoteOf, 
 /// The new ticket's dependency (the accepted io, or the last open ticket's) is bounded by the vote.
 pub proof fn lemma_next_dep_dvl(tl: TLog, v: VoteOf, acc: Option<IOId>)
     requires cover_ok(tl, v, acc),
-    ensures dvl(next_dep(tl, acc), v), acc is None ==> next_dep(tl, acc) is None,
+    ensures dvl(next_dep(tl, acc), v), next_dep(tl, acc) == acc,
 {
     reveal(cover_ok);
-    if tl.opens.len() > 0 { assert(dvl(open_at(tl, tl.opens.len() - 1).dep, v)); if acc is None { assert(open_at(tl, tl.opens.len() - 1).dep is None); } }
+    if tl.opens.len() > 0 { assert(dep_le(open_at(tl, tl.opens.len() - 1).dep, acc)); }
 }
 
 /// With every open dependency below the vote's io and the accepted io being that io, so is the
@@ -356,7 +374,7 @@ pub proof fn lemma_cover_recorded(tl: TLog, r1: TLog, c: LConstants, v: VoteOf, 
         view(r1) == segment(view(tl), opener, sets, sends, label),
         replay(view(r1)) == apply_sets(replay(view(tl)), sets),
         segment_ok(replay(view(tl)), c, opener, sets, sends, label),
-        acc is None ==> dep is None,
+        dep_le(dep, acc),
     ensures cover_ok(r1, v, acc),
 {
     let t0 = tl.opens.len() as int;
@@ -416,7 +434,7 @@ pub proof fn lemma_cover_extended(tl: TLog, r: TLog, c: LConstants, v: VoteOf, a
         forall|i: int| tl.opens.len() <= i < r.opens.len() ==> (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).rel == rel,
         dvl(dep, v),
         replay(view(r)).current_term == replay(view(tl)).current_term,
-        acc is None ==> dep is None,
+        dep_le(dep, acc),
     ensures cover_ok(r, v, acc),
 {
     let t0 = tl.opens.len() as int;
@@ -551,6 +569,7 @@ pub proof fn lemma_cover_demote(tl: TLog, v: VoteOf, nv: VoteOf, acc: Option<IOI
     reveal(cover_ok);
     reveal(flat);
     assert(acc is Some) by { reveal(io_demoted); }
+    lemma_io_le_refl(acc.unwrap());
     assert forall|i: int| 0 <= i < tl.opens.len() implies dvl((#[trigger] open_at(tl, i)).dep, nv) by { assert(open_at(tl, i).dep == acc); }
     assert forall|i: int| 0 <= i < tl.opens.len() && term_at(tl, i) != term_at(tl, i + 1) implies dep_le((#[trigger] open_at(tl, i)).dep, Some(IOId::of_vote_spec(nv))) by {
         assert(open_at(tl, i).dep == acc && term_at(tl, i) == term_at(tl, i + 1));

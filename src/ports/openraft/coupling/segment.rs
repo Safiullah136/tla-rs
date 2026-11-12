@@ -202,7 +202,7 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
         // [O12-2] the coverage invariant, at any vote and accepted io the recording respects
         forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
             crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c)
-            && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label) && (acc is None ==> dep is None)
+            && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label) && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
             ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),
         // [O12-2] coverage: under the invariant, a refusal that writes nothing and is held on the vote's io is marked
         // early; so the recording leaves no open refusal unmarked that was not there before
@@ -231,7 +231,7 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
     let r = crate::ports::openraft::coupling::gstate::settle_tickets(r1, c, flushed);
     assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
         crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c)
-        && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label) && (acc is None ==> dep is None)
+        && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label) && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
         implies crate::ports::openraft::coupling::cover::cover_ok(r, v, acc) by {   // [O12-2]
         crate::ports::openraft::coupling::tickets::lemma_view_ok(tl, c);
         lemma_segment(view(tl), opener, sets, sends, label, c);

@@ -191,6 +191,7 @@ impl RaftState {
             pre.log_ok(), post.gs == pre.gs,
             crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed) == Some(core::cmp::Ordering::Greater),
             crate::ports::openraft::coupling::cover::dvl(post.io_state.log_progress.accepted, post.vote.data), post.io_state.log_progress.accepted is Some,
+            dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
         ensures
             post.log_ok(),
             crate::ports::openraft::coupling::cover::all_below(post.gs.tl@, post.vote.data),
@@ -221,8 +222,11 @@ impl RaftState {
         if post.vote.data == pre.vote.data || o != Some(core::cmp::Ordering::Greater) {
             assert(post.vote.data == pre.vote.data);
             assert(post.io_state.log_progress.accepted == pre.io_state.log_progress.accepted);
+            assert(post.log_ok());
         } else {
             crate::ports::openraft::coupling::cover::lemma_dvl_vote(post.vote.data);
+            crate::ports::openraft::coupling::cover::lemma_cover_parts(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted);
+            crate::ports::openraft::coupling::cover::lemma_dvl_raise(pre.io_state.log_progress.accepted, pre.vote.data, post.vote.data);   // [O12-3, S1] the old accepted io is below the new vote's
             Self::lemma_vote_raised(pre, post);
         }
     }
@@ -232,7 +236,7 @@ impl RaftState {
         requires
             pre.log_ok(), post.gs == pre.gs, post.vote.data == pre.vote.data,
             crate::ports::openraft::coupling::cover::dvl(post.io_state.log_progress.accepted, post.vote.data),
-            post.io_state.log_progress.accepted is None ==> pre.io_state.log_progress.accepted is None,
+            dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
         ensures post.log_ok(),
     {
         crate::ports::openraft::coupling::cover::lemma_cover_acc(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted);
@@ -242,7 +246,7 @@ impl RaftState {
     pub proof fn lemma_log_ok_wf(pre: RaftState, post: RaftState)
         requires
             pre.log_ok(), post.gs == pre.gs, post.vote.data == pre.vote.data, post.wf(),
-            post.io_state.log_progress.accepted is None ==> pre.io_state.log_progress.accepted is None,
+            dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1]
         ensures post.log_ok(),
     {
         post.lemma_wf_dvl();
@@ -732,14 +736,14 @@ pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option
         // [O12-2] the coverage invariant, when the suffix keeps the term
         forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
             crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::cover::dvl(dep, v)
-            && replay(l2).current_term == replay(view(tl)).current_term && (acc is None ==> dep is None)
+            && replay(l2).current_term == replay(view(tl)).current_term && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
             ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),
 {
     let r1 = tl_extend(tl, c, l2, dep, rel);
     if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) { crate::ports::openraft::coupling::ahead::lemma_ahead_opened(tl, r1, c); }
     assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
         crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::cover::dvl(dep, v)
-        && replay(l2).current_term == replay(view(tl)).current_term && (acc is None ==> dep is None)
+        && replay(l2).current_term == replay(view(tl)).current_term && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
         implies crate::ports::openraft::coupling::cover::cover_ok(r1, v, acc) by {
         crate::ports::openraft::coupling::cover::lemma_cover_extended(tl, r1, c, v, acc, dep, rel);
     }
