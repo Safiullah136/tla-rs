@@ -135,6 +135,22 @@ pub open spec fn ack_post(s: LState, f: int, mi: int) -> LState {
     LState { match_index: s.match_index.insert(f as u64, mi as u64), next_index: s.next_index.insert(f as u64, u64_inc(mi as u64)), ..s }
 }
 
+/// [A20-7] What a stream's result for `target` is read as: a match is the follower's acknowledgement, anything else
+/// records no receipt.
+pub(crate) open spec fn progress_reads(st: RaftState, target: u64, repl_res: Result<crate::ports::openraft::replication::response::ReplicationResult, String>) -> Set<(int, LRaftMessage)> {
+    match repl_res {
+        Ok(p) => match p.0 { Ok(m) => ack_reads(st, target, m), Err(_) => Set::empty() },
+        Err(_) => Set::empty(),
+    }
+}
+
+/// [A20-7] What a report of follower `node_id`'s progress to `log_id` is read as: its successful `AppendResponse` at
+/// the leader's term (the host's stream received it; the report names the follower and the matching id).
+pub open spec fn ack_reads(st: RaftState, node_id: u64, log_id: Option<crate::ports::openraft::type_config::alias::LogIdOf>) -> Set<(int, LRaftMessage)> {
+    let f = crate::ports::openraft::coupling::rank::rank(st.universe(), node_id);
+    set![(f, ack_msg(replay(st.glog()), f, if log_id is Some { log_id.unwrap().index as int } else { 0 }))]
+}
+
 impl RaftState {
     /// [O4-3] A success acknowledgement from follower `f` up to `mi`, if `cond`: `LHandleAppendResponse`.
     pub fn ghost_append_resp(&mut self, Ghost(cond): Ghost<bool>, Ghost(f): Ghost<int>, Ghost(mi): Ghost<int>)
@@ -145,6 +161,7 @@ impl RaftState {
                 && 0 <= mi <= replay(old(self).glog()).log.len() && mi <= u64::MAX - 1,
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows_in(old(self), self, set![(f, ack_msg(replay(old(self).glog()), f, mi))]), // [O11] the log only grows; [A20-7] its receipt reads the message
+            !cond ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self),   // [A20-7] no recording, no receipt
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
@@ -563,6 +580,7 @@ impl RaftState {
             fully_closed(old(self).glog()),
             n <= replay(old(self).glog()).log.len(),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self),   // [A20-7] a flush records no receipt
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
