@@ -28,6 +28,11 @@ use crate::protocol::ghost_log_exec as gx;
 use crate::protocol::ghost_log_exec::ExecBridge;
 use crate::protocol::ghost_log_run::RunProtocol;
 use crate::protocol::ghost_log_compose::ComposeProtocol;
+use crate::ports::openraft::engine::Engine;
+use crate::ports::openraft::coupling::rank::rank;
+use crate::protocol::RaftOR::ghost_log_compose::{raft_cfg, certs_ok, node_cert, lemma_certs_ok, theorem_run_safety,
+    sched_ok, causal, ds_at, count, nsegs};
+use crate::protocol::RaftOR::refinement_proof::invariants::RaftSafetyInvariant;
 
 verus! {
 
@@ -198,6 +203,222 @@ impl ExecBridge<RaftOrP> for OpenraftWire {
         assert(0 <= k1 < gc::nsegs::<RaftOrP>(lj) && gc::seg_lo::<RaftOrP>(lj, k1) <= t < gc::seg_hi::<RaftOrP>(lj, k1) && t < h
             && !gk::is_mark::<RaftOrP>(lj[t]) && RaftOrP::emits(cfg, j, lj, k1, RaftOrP::consumed(cfg, i, li, k)->Some_0));
     }
+}
+
+// ---------------------------------------------------------------
+// [A20-7] openraft runs
+// ---------------------------------------------------------------
+
+/// A message with its other end: the sender of one handed in, the destination of one handed out.
+pub type Io = (int, LRaftMessage);
+
+/// Every `Recv` of `l` at or past `lo` reads one of `ins`.
+pub open spec fn recvs_in(l: Seq<GEntry>, lo: int, ins: Seq<Io>) -> bool {
+    forall|q: int| lo <= q < l.len() && (#[trigger] l[q]) is Recv ==>
+        exists|t: int| 0 <= t < ins.len() && #[trigger] ins[t] == (l[q]->Recv_0, l[q]->Recv_1)
+}
+
+/// Every one of `outs` is recorded in `l`, to its destination.
+pub open spec fn outs_recorded(l: Seq<GEntry>, outs: Seq<Io>) -> bool {
+    forall|x: int| 0 <= x < outs.len() ==> recorded_to(l, (#[trigger] outs[x]).0, outs[x].1)
+}
+
+/// One call of an Engine step, handed `ins` and handing out `outs`: the invariant after it, the view only grows,
+/// every new `Recv` reads one of `ins` (IOMatch's receive half), every one of `outs` is recorded (its send half).
+/// The pre-state is read through its view, universe, id and constants only, which the host's draining of the output
+/// queue between two calls leaves alone.
+pub(crate) open spec fn or_call(a: Engine, b: Engine, ins: Seq<Io>, outs: Seq<Io>) -> bool {
+    &&& b.inv()
+    &&& a.state.glog().is_prefix_of(b.state.glog())
+    &&& recvs_in(b.state.glog(), a.state.glog().len() as int, ins)
+    &&& outs_recorded(b.state.glog(), outs)
+    &&& b.state.universe() == a.state.universe()
+    &&& b.config.id == a.config.id
+    &&& b.state.gc() == a.state.gc()
+}
+
+/// A fresh node: the invariant, and a log without a receipt.
+pub(crate) open spec fn or_fresh(a: Engine) -> bool {
+    &&& a.inv()
+    &&& recvs_in(a.state.glog(), 0, Seq::<Io>::empty())
+}
+
+/// The first `c` calls' records, in order.
+pub open spec fn cat(xs: Seq<Seq<Io>>, c: int) -> Seq<Io>
+    decreases c,
+{
+    if c <= 0 { Seq::<Io>::empty() } else { cat(xs, c - 1) + xs[c - 1] }
+}
+
+pub open spec fn wires_in(i: int, s: Seq<Io>) -> Seq<OrWire> {
+    Seq::new(s.len(), |x: int| OrWire { src: s[x].0, dst: i, msg: s[x].1 })
+}
+
+pub open spec fn wires_out(i: int, s: Seq<Io>) -> Seq<OrWire> {
+    Seq::new(s.len(), |x: int| OrWire { src: i, dst: s[x].0, msg: s[x].1 })
+}
+
+/// Node `i`'s run as the run model sees it: its Engine at the call boundaries, what each call was handed and handed
+/// out, and the calls' times.
+pub(crate) open spec fn or_run(i: int, st: Seq<Engine>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> gx::NodeRun<RaftOrP, OrWire> {
+    gx::NodeRun {
+        logs: Seq::new(st.len(), |c: int| st[c].state.glog()),
+        sent: Seq::new(st.len(), |c: int| wires_out(i, cat(outs, c))),
+        recvd: Seq::new(st.len(), |c: int| wires_in(i, cat(ins, c))),
+        ts: ts,
+        te: te,
+    }
+}
+
+pub(crate) open spec fn or_runs(sts: Seq<Seq<Engine>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> Seq<gx::NodeRun<RaftOrP, OrWire>> {
+    Seq::new(sts.len(), |i: int| or_run(i, sts[i], ins[i], outs[i], ts[i], te[i]))
+}
+
+/// Node `i`'s run in the universe `u` with the initial configuration `cfg0`: a fresh node whose id has rank `i`,
+/// each call a step, one call at a time (P1).
+pub(crate) open spec fn or_run_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> bool {
+    &&& st.len() == ts.len() + 1
+    &&& te.len() == ts.len() && ins.len() == ts.len() && outs.len() == ts.len()
+    &&& or_fresh(st[0])
+    &&& st[0].state.universe() == u
+    &&& rank(u, st[0].config.id) == i
+    &&& st[0].state.gc().init_config == cfg0
+    &&& forall|c: int| 0 <= c < ts.len() ==> #[trigger] or_call(st[c], st[c + 1], ins[c], outs[c])
+    &&& gx::timing_ok(or_run(i, st, ins, outs, ts, te))
+}
+
+/// What a node's calls keep, and what its log holds at each boundary: every receipt reads a message handed in by
+/// then, every message handed out by then is recorded.
+pub(crate) proof fn lemma_or_kept(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c: int)
+    requires or_run_ok(u, cfg0, i, st, ins, outs, ts, te), 0 <= c < st.len(),
+    ensures
+        st[c].inv(),
+        st[c].state.universe() == u,
+        st[c].config.id == st[0].config.id,
+        st[c].state.gc() == st[0].state.gc(),
+        recvs_in(st[c].state.glog(), 0, cat(ins, c)),
+        outs_recorded(st[c].state.glog(), cat(outs, c)),
+    decreases c,
+{
+    if c > 0 {
+        lemma_or_kept(u, cfg0, i, st, ins, outs, ts, te, c - 1);
+        let c1 = c - 1;
+        assert(or_call(st[c1], st[c1 + 1], ins[c1], outs[c1]));
+        assert(c1 + 1 == c);
+        let l0 = st[c1].state.glog();
+        let l = st[c].state.glog();
+        let i0 = cat(ins, c1);
+        let o0 = cat(outs, c1);
+        assert(cat(ins, c) == i0 + ins[c1]);
+        assert(cat(outs, c) == o0 + outs[c1]);
+        assert forall|q: int| 0 <= q < l.len() && (#[trigger] l[q]) is Recv implies
+            exists|t: int| 0 <= t < cat(ins, c).len() && #[trigger] cat(ins, c)[t] == (l[q]->Recv_0, l[q]->Recv_1) by {
+            if q < l0.len() {
+                assert(l[q] == l0[q]);
+                let t = choose|t: int| 0 <= t < i0.len() && #[trigger] i0[t] == (l0[q]->Recv_0, l0[q]->Recv_1);
+                assert(cat(ins, c)[t] == i0[t]);
+            } else {
+                let t = choose|t: int| 0 <= t < ins[c1].len() && #[trigger] ins[c1][t] == (l[q]->Recv_0, l[q]->Recv_1);
+                assert(cat(ins, c)[i0.len() + t] == ins[c1][t]);
+            }
+        }
+        assert forall|x: int| 0 <= x < cat(outs, c).len() implies recorded_to(l, (#[trigger] cat(outs, c)[x]).0, cat(outs, c)[x].1) by {
+            if x < o0.len() {
+                assert(cat(outs, c)[x] == o0[x]);
+                lemma_recorded_to_grows(l0, l, o0[x].0, o0[x].1);
+            } else {
+                assert(cat(outs, c)[x] == outs[c1][x - o0.len()]);
+            }
+        }
+    } else {
+        assert(cat(outs, 0).len() == 0);
+    }
+}
+
+/// The steps and the fresh node give the run model's per-call guarantees.
+pub(crate) proof fn lemma_or_node_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>)
+    requires or_run_ok(u, cfg0, i, st, ins, outs, ts, te),
+    ensures gx::node_ok::<RaftOrP, OpenraftWire>(OpenraftWire {}, raft_cfg(u.len() as int, cfg0), i, or_run(i, st, ins, outs, ts, te)),
+{
+    let r = or_run(i, st, ins, outs, ts, te);
+    let b = OpenraftWire {};
+    let cfg = raft_cfg(u.len() as int, cfg0);
+    assert(gx::shape_ok(r));
+    assert(cat(ins, 0).len() == 0);
+    assert(r.recvd[0].len() == 0);
+    assert forall|c: int| 0 <= c < gx::ncalls(r) implies #[trigger] gx::call_ok(r, c) by {
+        assert(or_call(st[c], st[c + 1], ins[c], outs[c]));
+        let l0 = st[c].state.glog();
+        let l = st[c + 1].state.glog();
+        assert(l.take(l0.len() as int) =~= l0);
+        assert(cat(ins, c + 1) == cat(ins, c) + ins[c]);
+        assert(cat(outs, c + 1) == cat(outs, c) + outs[c]);
+        assert(r.sent[c + 1].take(r.sent[c].len() as int) =~= r.sent[c]);
+        assert(r.recvd[c + 1].take(r.recvd[c].len() as int) =~= r.recvd[c]);
+    }
+    assert forall|c: int| 0 <= c <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<RaftOrP, OpenraftWire>(b, cfg, i, r, c) by {
+        lemma_or_kept(u, cfg0, i, st, ins, outs, ts, te, c);
+        let l = st[c].state.glog();
+        assert(r.logs[c] == l);
+        assert forall|x: int| 0 <= x < r.sent[c].len() implies b.recorded(cfg, i, l, #[trigger] r.sent[c][x]) by {
+            assert(recorded_to(l, cat(outs, c)[x].0, cat(outs, c)[x].1));
+        }
+        assert forall|q: int| 0 <= q < l.len() && (#[trigger] l[q]) is Recv implies
+            exists|t: int| 0 <= t < r.recvd[c].len() && b.reads(cfg, i, l[q], #[trigger] r.recvd[c][t]) by {
+            let t = choose|t: int| 0 <= t < cat(ins, c).len() && #[trigger] cat(ins, c)[t] == (l[q]->Recv_0, l[q]->Recv_1);
+            assert(b.reads(cfg, i, l[q], r.recvd[c][t]));
+        }
+    }
+}
+
+/// [A20-7] openraft, end to end, for every run without a restart: fresh Engines of one universe and one initial
+/// configuration, each call a step (`or_call`), under P1-P3 (`timing_ok` per node, `net_ok` across them), have a
+/// schedule that runs every segment of their sequential views once, and the distributed safety invariant holds after
+/// every step of it.
+pub(crate) proof fn theorem_exec_openraft(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        0 < u.len(),
+        sts.len() == u.len(), ins.len() == u.len(), outs.len() == u.len(), ts.len() == u.len(), te.len() == u.len(),
+        forall|i: int| 0 <= i < u.len() ==> or_run_ok(u, cfg0, i, #[trigger] sts[i], ins[i], outs[i], ts[i], te[i]),
+        gx::net_ok::<RaftOrP, OpenraftWire>(OpenraftWire {}, raft_cfg(u.len() as int, cfg0), or_runs(sts, ins, outs, ts, te)),
+    ensures
+        sched_ok(gx::finals(or_runs(sts, ins, outs, ts, te)), u.len() as int, cfg0, sched),
+        causal(gx::finals(or_runs(sts, ins, outs, ts, te)), u.len() as int, cfg0, sched),
+        forall|i: int| 0 <= i < u.len() ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(gx::finals(or_runs(sts, ins, outs, ts, te))[i]),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            RaftSafetyInvariant(#[trigger] ds_at(gx::finals(or_runs(sts, ins, outs, ts, te)), u.len() as int, cfg0, sched, k)),
+{
+    let runs = or_runs(sts, ins, outs, ts, te);
+    let b = OpenraftWire {};
+    let n = u.len() as int;
+    let cfg = raft_cfg(n, cfg0);
+    let logs = gx::finals(runs);
+    // The certificates: every node's invariant at its last boundary.
+    assert forall|i: int| 0 <= i < n implies node_cert(#[trigger] logs[i], n, cfg0, i) by {
+        let st = sts[i];
+        assert(or_run_ok(u, cfg0, i, st, ins[i], outs[i], ts[i], te[i]));
+        lemma_or_kept(u, cfg0, i, st, ins[i], outs[i], ts[i], te[i], st.len() - 1);
+        let s = st[st.len() - 1];
+        s.lemma_node_cert();
+        assert(logs[i] == gx::final_log(runs[i]));
+        assert(logs[i] == s.state.glog());
+    }
+    assert(or_run_ok(u, cfg0, 0, sts[0], ins[0], outs[0], ts[0], te[0]));
+    assert(sts[0][0].universe_ok());
+    vstd::set_lib::lemma_int_range(0, n);
+    assert(certs_ok(logs, n, cfg0));
+    lemma_certs_ok(logs, n, cfg0);
+    // The run model.
+    assert forall|i: int| 0 <= i < runs.len() implies gx::node_ok::<RaftOrP, OpenraftWire>(b, cfg, i, #[trigger] runs[i]) by {
+        lemma_or_node_ok(u, cfg0, i, sts[i], ins[i], outs[i], ts[i], te[i]);
+    }
+    assert forall|i: int| 0 <= i < runs.len() implies gx::timing_ok(#[trigger] runs[i]) by {
+        assert(or_run_ok(u, cfg0, i, sts[i], ins[i], outs[i], ts[i], te[i]));
+    }
+    assert forall|i: int| 0 <= i < runs.len() implies RaftOrP::node_scope(cfg, i, #[trigger] gx::final_log(runs[i])) by {}
+    assert(gx::exec_ok::<RaftOrP, OpenraftWire>(b, cfg, runs));
+    gx::theorem_exec_run_ok::<RaftOrP, OpenraftWire>(b, cfg, runs);
+    theorem_run_safety(logs, n, cfg0, gx::exec_stamp(runs))
 }
 
 } // verus!
