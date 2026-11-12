@@ -13,6 +13,7 @@ pub broadcast proof fn lemma_log_grows_refl(s: RaftState)
     ensures #[trigger] RaftState::log_grows(&s, &s),
 {
     lemma_prefix_refl(s.gcert());
+    lemma_prefix_refl(s.glog());
 }
 
 /// [O11] Growth composes (the automatic form): what a step's contract chains its callees' growth with.
@@ -21,6 +22,7 @@ pub broadcast proof fn lemma_log_grows_trans(a: RaftState, b: RaftState, c: Raft
     ensures #![trigger RaftState::log_grows(&a, &b), RaftState::log_grows(&b, &c)] RaftState::log_grows(&a, &c),
 {
     lemma_prefix_trans(a.gcert(), b.gcert(), c.gcert());
+    lemma_prefix_trans(a.glog(), b.glog(), c.glog());
 }
 
 pub broadcast group group_log_grows {

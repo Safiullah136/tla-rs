@@ -292,6 +292,7 @@ impl RaftState {
     pub open spec fn log_grows(pre: &RaftState, post: &RaftState) -> bool {
         &&& pre.gcert().is_prefix_of(post.gcert())
         &&& Self::raw_grows(pre, post)
+        &&& pre.glog().is_prefix_of(post.glog())   // [A20-7] the sequential view grows too: the log a run without a crash reads
     }
 
     /// The message is owed by an open ticket whose sends the io `rel` releases.

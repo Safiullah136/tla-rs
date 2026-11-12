@@ -1990,6 +1990,28 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   no trigger notes, also at `--rlimit 3`. Negative controls (scratch copies, not committed): (A) `on_msg` hands its
   letter out without recording the segment: only `sends_recorded` fails; (B) a call handed nothing records the relay
   segment and sends: only `recvs_read` fails. Gate not rerun for this example yet.
+- **A20-7, openraft as an instance** (started 2026-11-12, after O12 was merged into `main` at `46beb968`; `main`
+  merged into `run-model` at `1b1423be`). The log the run model reads is the sequential view `glog` (the certified
+  log followed by the open tickets in opening order), not `gcert`: it is the log the coupling reads, it is certified
+  at every boundary (`lemma_node_cert` covers both), it holds every message of an open ticket, and the only writers
+  of the ticket history are the settle (view unchanged), the two recordings (view extended) and the restart. `gcert`
+  stays the log a restart reads (O12); a run without a crash never needs it. A message is handed out when the Engine
+  queues it (a reply held on an io leaves later, which P3 allows). Steps:
+  1. *Growth.* `RaftState::log_grows` gains `pre.glog() ⪯ post.glog()`, so every step and every function between a
+     step and a ghost operation states it.
+  2. *Send half.* Every message item of the output queue is recorded in `glog`: the vote requests by `wire_ok`, the
+     queued replies by their bindings, the streams' messages by the eager recording (`sends.rs`). One statement over
+     the Engine, from `inv`.
+  3. *Receive half* (O11-2). A ghost record of the messages handed in, `GhostState::inbox` (kind IN, the counterpart
+     of raft-rs's `recvd`); `log_ok` gains "every `Recv` of `glog` is in `inbox`"; `log_grows` gains "`inbox`
+     unchanged", and a step handed a message states `inbox' = inbox ∪ ins` for the views of its parameters. The two
+     open readings are decided as: a replication-progress notification for follower `f` at `mi` is the receipt of
+     the `AppendResponse` `ack_msg(s, f, mi)` (the host's stream received it; a boundary row), and likewise a
+     heartbeat acknowledgement is `ack_resp`.
+  4. *Instance.* `ExecBridge<RaftOrP>` over spec-level wires `(src, dst, message)`, the bridge lemma as raft-rs's
+     (the broadcast labels for `RequestVote` and `CommitInfo`), and `theorem_exec_openraft`.
+  Not covered: runs with a restart (O12-3's certificate is the ingredient; the crash variant of the run theorem is
+  on `raftrs-b45`).
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
