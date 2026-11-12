@@ -418,14 +418,28 @@ The useful distinction is which tickets *claim durability*: a vote ticket (the t
 for their io, and the host does hold their sends on it. A ticket that claims none (a leader's proposal and
 sends, a read, a commit advance, a refusal) loses nothing in a crash that `LRestart` does not already take away.
 
-**O12-3, the restart (open).** `restart_cert` closes the prefix the durable io covers and drops the rest. With
-O12-1 the released early tickets among the dropped ones can be appended to the certificate (`ahead_at` at
-`j = settle_count`), which turns the row into a theorem for them. For the leader's tickets the same move is
-wanted with a different justification (above): they claim no durability, so they may stay in the certificate
-and `LRestart` removes what the disk did not hold. What that needs is the dropped tickets' actions holding
-without the tickets dropped before them, which is `ahead_at` again; whether it holds for a leader's tickets
-behind an unflushed vote commit is the open question. Needs `sends_ok` and the rest of `restart_ok`
-restated over the extended certificate (its state is the same: the appended groups write nothing).
+**O12-3, the restart (design 2026-11-12; in progress).** `restart_cert` closes the prefix the durable io covers
+and drops the rest; the row (i) then assumes that nothing the dropped tickets sent was sent. The new
+certificate keeps more, with no reordering:
+
+> `restart_cert'` = the open tickets up to the first one that *claims durability* and is not covered by the
+> durable io, followed by the released early tickets after it.
+
+A ticket claims durability when `LRestart` keeps what it wrote: a step down, a grant, a campaign (the term and
+the vote), a follower's append and a snapshot install (`durable_len`). Everything else (a leader's proposals
+and sends, a read, a commit advance, a refusal) writes only what `LRestart` cuts or resets, so keeping it in
+the certificate is the specification's own account of the crash. The prefix is a prefix of the sequential
+view, so it is a legal log (`lemma_fold_ok`); the early tickets after it are appended with `ahead_at`.
+
+What turns the row into a theorem is the classification of the tickets that are sent and still open:
+
+| step | statement | status |
+|---|---|---|
+| S1 | (D) every open `dep` is at most the accepted io, in the full order | open. Provable after all: `accept_log_io`'s postcondition is "the greater of the old and the new io", so the accepted io only grows; O12-2's design note that this was unavailable read the precondition only. D gives J1 and `all_below` at once |
+| S2 | a ticket that claims durability has `dep ⪯ rel`, so it is never sent and still open after a settle | open. With D: `rel` is the accepted io at the recording (a follower's append, the echo) or the vote's io (a grant). The grant at an equal vote needs "a demoted vote is this node's own" (a request comes from another node) |
+| S3 | the campaign's `RequestVote` is held on the vote's io | open. It is recorded as sent at the step today (`hold` none) and justified by K row 28; the host does send it after `SaveVote` |
+| S4 | a ticket that is sent, still open and not early has no durability-claiming ticket open before it | open. For a follower this is S2 plus the early refusals. For a leader it needs "the candidate's vote had flushed when it became leader": true of the host (the votes it counted answer requests sent after `SaveVote`), not derivable locally (it is a causality fact). Planned as one boundary row at `establish_leader`, which replaces the global row (i) for the leader's sends |
+| S5 | `restart_ok` over `restart_cert'`; `ghost_restart` and `lemma_restart_demoted` over it; row (i) reduced to S4's boundary row and the snapshot-install reply | open |
 
 **O12-4, "certify at the close" (wording, with O12-3).** The certified log already grows only at a close.
 What a step proves when it opens a ticket (`segment_ok` at `view_upto`) is conditional: the action holds once
