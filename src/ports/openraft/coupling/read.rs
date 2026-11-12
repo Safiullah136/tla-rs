@@ -517,6 +517,11 @@ impl Engine {
         self.state.gs.next_ctx_g = Ghost(ctx + 1);
         self.state.gs.rkeys_g = Ghost(pre.state.gs.rkeys_g@.insert(ctx, key));
         let ghost mid = *self;
+        proof {   // [A20-7] the growth so far, stated (the recording, then ghost fields only)
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&pre.state, &s1));
+            assert(mid.state.gs.tl == s1.gs.tl);
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&pre.state, &mid.state));
+        }
         proof {
             Engine::lemma_wf_ghost_only(&pre, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -528,6 +533,7 @@ impl Engine {
         }
         self.state.ghost_send_all();   // [O4-7] the eager sends again: the new read's probes (§2.11)
         proof {
+            crate::ports::openraft::coupling::grows::lemma_log_grows_trans(pre.state, mid.state, self.state);   // [A20-7]
             Engine::lemma_wf_ghost_only(&mid, self);
             assert(self.alpha() == replay(self.state.glog()));
             lemma_prefix_trans(pre.state.glog(), mid.state.glog(), self.state.glog());

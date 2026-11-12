@@ -89,6 +89,27 @@ pub proof fn lemma_quiet_tick(l: Seq<Entry>, sets: Seq<(LogField, LogValue)>, se
     assert(g.subrange(0, l.len() as int) =~= l);
 }
 
+/// [A20-7] One more segment on a log whose receipts past `l0` read `allowed`: so do the longer log's, when the
+/// opener, if a receipt, is one of them.
+pub proof fn lemma_recvs_in_segment(l0: Seq<Entry>, l: Seq<Entry>, opener: Entry, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel, allowed: Set<(int, LRaftMessage)>)
+    requires
+        l0.is_prefix_of(l),
+        recvs_in(l, l0.len() as int, allowed),
+        opener is Recv ==> allowed.contains((opener->Recv_0, opener->Recv_1)),
+    ensures
+        l0.is_prefix_of(segment(l, opener, sets, sends, label)),
+        recvs_in(segment(l, opener, sets, sends, label), l0.len() as int, allowed),
+{
+    let g = segment(l, opener, sets, sends, label);
+    lemma_segment_recvs(l, opener, sets, sends, label);
+    lemma_group_is_concat::<RaftOrP>(l, opener, sets, sends, label);
+    assert(g.subrange(0, l.len() as int) =~= l);
+    lemma_prefix_trans(l0, l, g);
+    assert forall|q: int| l0.len() <= q < g.len() && (#[trigger] g[q]) is Recv implies allowed.contains((g[q]->Recv_0, g[q]->Recv_1)) by {
+        if q < l.len() { assert(g[q] == l[q]); }
+    }
+}
+
 /// The log with the writes appended, in order.
 pub open spec fn push_sets(l: Seq<Entry>, sets: Seq<(LogField, LogValue)>) -> Seq<Entry> { gg::push_sets::<RaftOrP>(l, sets) }
 

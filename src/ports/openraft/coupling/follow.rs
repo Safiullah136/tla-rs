@@ -171,6 +171,7 @@ impl Engine {
 
     /// [O4-4] The vote of a request adopted (`update_vote` succeeded): `LStepDown` to its term when it rises; the same
     /// ballot changes nothing in the view (the node was already following it).
+    #[verifier::rlimit(50)]   // [A20-7]
     pub(crate) fn ghost_ae_vote(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(m): Ghost<LRaftMessage>)
         requires
             pre.inv(),
@@ -256,6 +257,9 @@ impl Engine {
         self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
         self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
         proof {
+            assert(self.state.gs.tl == s1.gs.tl);   // [A20-7] the growth, stated: the recording, then ghost fields only
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&old_self.state, &s1, set![(src, m)]));
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&old_self.state, &self.state, set![(src, m)]));
             Engine::lemma_wf_ghost_only(&old_self, self);
             RaftState::lemma_tick_grows(old_self.state, s1); RaftState::lemma_moved_same(pre.state, old_self.state); RaftState::lemma_moved_same(s1, self.state);   // [O10-13] the reply binding's transport
             RaftState::lemma_moved_trans(pre.state, old_self.state, s1); RaftState::lemma_moved_trans(pre.state, s1, self.state);
@@ -421,7 +425,7 @@ impl Engine {
             out_frame(pre.output, old(self).output),
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(pre.state.universe(), v.leader_id.node_id), first_comp(pre.state.universe(), v, seg))]), // [O11] the log only grows; [A20-7] the refusal reads the request's first component
             self.inv(),
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -568,7 +572,7 @@ impl Engine {
         requires
             conflict_req(mid, v, seg, *old(self)),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(mid.state.universe(), v.leader_id.node_id), first_comp(mid.state.universe(), v, seg))]), // [O11] the log only grows; [A20-7] the refusal reads the request's first component
             self.inv(),
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -1036,6 +1040,47 @@ pub open spec fn comps_log(l: Seq<Entry>, c: LConstants, src: int, u: Set<u64>, 
     if t <= t0 { l } else { fae_seg(comps_log(l, c, src, u, v, seg, t0, t - 1), c, src, ent_comp(u, v, seg, t - 1)) }
 }
 
+/// [A20-7] What a step may read of an AppendEntries request from `src`: its first component (a refusal, the step
+/// down), its entry-less component, or one of its entries' components.
+pub open spec fn ae_reads(src: int, u: Set<u64>, v: VoteOf, seg: LogSegment) -> Set<(int, LRaftMessage)> {
+    Set::<int>::range(0, seg.entries.len() as int).map(|t: int| (src, ent_comp(u, v, seg, t)))
+        .insert((src, first_comp(u, v, seg))).insert((src, empty_comp(u, v, seg)))
+}
+
+/// [A20-7] The readings, one by one.
+pub proof fn lemma_ae_reads_has(src: int, u: Set<u64>, v: VoteOf, seg: LogSegment, t: int)
+    ensures
+        ae_reads(src, u, v, seg).contains((src, first_comp(u, v, seg))),
+        ae_reads(src, u, v, seg).contains((src, empty_comp(u, v, seg))),
+        0 <= t < seg.entries.len() ==> ae_reads(src, u, v, seg).contains((src, ent_comp(u, v, seg, t))),
+{
+    let f = |t: int| (src, ent_comp(u, v, seg, t));
+    let r = Set::<int>::range(0, seg.entries.len() as int);
+    if 0 <= t < seg.entries.len() {
+        assert(r.contains(t));
+        assert(r.map(f).contains(f(t)));
+    }
+}
+
+/// [A20-7] The components' segments read the request's components.
+pub proof fn lemma_comps_log_recvs(l: Seq<Entry>, c: LConstants, src: int, u: Set<u64>, v: VoteOf, seg: LogSegment, t0: int, t: int)
+    requires 0 <= t0, t <= seg.entries.len(),
+    ensures
+        l.is_prefix_of(comps_log(l, c, src, u, v, seg, t0, t)),
+        crate::ports::openraft::coupling::segment::recvs_in(comps_log(l, c, src, u, v, seg, t0, t), l.len() as int, ae_reads(src, u, v, seg)),
+    decreases t - t0,
+{
+    if t <= t0 {
+        lemma_prefix_refl(l);
+    } else {
+        lemma_comps_log_recvs(l, c, src, u, v, seg, t0, t - 1);
+        let lp = comps_log(l, c, src, u, v, seg, t0, t - 1);
+        let m = ent_comp(u, v, seg, t - 1);
+        lemma_ae_reads_has(src, u, v, seg, t - 1);
+        crate::ports::openraft::coupling::segment::lemma_recvs_in_segment(l, lp, Entry::Recv(src, m), fae_sets(c, replay(lp), m), seq![(src, fae_resp(c, m))], fae_label(m), ae_reads(src, u, v, seg));
+    }
+}
+
 /// [O4-4] The spec log after the components up to `t`: the base log until the conflict at `sc`, then cut there and
 /// the request's entries from `sc` on.
 pub open spec fn log_upto(base: Seq<LLogEntry>, u: Set<u64>, es: Seq<EntryT>, sc: int, t: int) -> Seq<LLogEntry> {
@@ -1415,7 +1460,7 @@ impl RaftState {
             old(self).gc().init_config != Set::<int>::empty(), old(self).gc().conf_eager,   // [O8-3d] K1, S9's use-at-once discipline
             old(self).dep_now() is Some,   // [O12-3] the append's io is accepted: the replies are held on it
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(old(self), self, ae_reads(src, u, v, seg)), // [O11] the log only grows; [A20-7] the components read the request
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
@@ -1465,6 +1510,14 @@ impl RaftState {
         proof { assert(crate::ports::openraft::coupling::gstate::recorded_from(l2, l.len() as int, reply)); }
         proof { assert(replay(l2).current_term == s0.current_term); }   // [O12-2] the components keep the term (the step down was its own ticket)
         proof { assert(replay(l2).role is Follower); }   // [O12-3] the components leave the node a follower
+        proof {   // [A20-7] the new receipts are the request's components
+            if t0 < k { lemma_comps_log_recvs(l, c, src, u, v, seg, t0, k); }
+            else {
+                lemma_ae_reads_has(src, u, v, seg, 0);
+                lemma_prefix_refl(l);
+                crate::ports::openraft::coupling::segment::lemma_recvs_in_segment(l, l, Entry::Recv(src, m), fae_sets(c, s0, m), seq![(src, fae_resp(c, m))], fae_label(m), ae_reads(src, u, v, seg));
+            }
+        }
         self.ghost_extend(Ghost(l2), Ghost(self.dep_now()));   // [O10-13] the host holds the replies until the accepted io flushes (`IOFlushed`): owed by the tickets
         proof {
             reveal(RaftState::extend_sends_bound); reveal(RaftState::tick_post);
@@ -2562,7 +2615,7 @@ impl Engine {
             old(self).state.io_state.cluster_committed == mid.state.io_state.cluster_committed,
             old(self).state.io_state.log_progress.accepted == acc_io_after(mid.state.io_state.log_progress.accepted, crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, seg.prev_log_id, seg.entries@),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, ae_reads(rank(mid.state.universe(), v.leader_id.node_id), mid.state.universe(), v, seg)), // [O11] the log only grows; [A20-7] the components read the request
             self.inv_owed(v),
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),

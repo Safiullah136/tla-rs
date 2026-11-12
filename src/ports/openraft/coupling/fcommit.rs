@@ -416,6 +416,13 @@ impl Engine {
             self.state.ghost_send_all();   // [O4-3] the eager sends at the new commit (coupling.md §2.7)
         }
         proof {
+            let ghost xs = set![learn_recv(pre, e1)];   // [A20-7] the growth: the recording, then a leader's eager sends
+            assert((rank(u, cv.node_id), m) == learn_recv(pre, e1));
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e1.state, &e2.state, xs));
+            if self.leader is Some {
+                crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(e2.state, self.state, xs);
+                crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(e1.state, e2.state, self.state, xs);
+            }
             Engine::lemma_wf_ghost_only(&e2, self);
             Engine::lemma_wire_ok_frame(e2, *self);
             if self.leader is None { RaftState::lemma_moved_same(e2.state, self.state); }   // [O10-13] else `ghost_send_all` moved the history
