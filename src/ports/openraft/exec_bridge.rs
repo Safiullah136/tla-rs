@@ -62,6 +62,26 @@ pub proof fn lemma_recorded_to_grows(l: Seq<GEntry>, l2: Seq<GEntry>, dst: int, 
     assert(l2[t] == l[t]);
 }
 
+/// [A20-7] The port's destination-aware record (`sends::sent_to`, what a recording and the reply steps ensure) is
+/// the bridge's: a send to `d` reaches `d` (a read answer its origin).
+pub proof fn lemma_sent_to_recorded(l: Seq<GEntry>, d: int, m: LRaftMessage)
+    requires crate::ports::openraft::coupling::sends::sent_to(l, d, m),
+    ensures recorded_to(l, pkt_dst(d, m), m),
+{
+    let k = choose|k: int| #![trigger l[k]] 0 <= k < l.len() && l[k] == GEntry::Send(d, m);
+    assert(l[k] is Send && l[k]->Send_1 == m && pkt_dst(l[k]->Send_0, m) == pkt_dst(d, m));
+}
+
+/// [A20-7] The port's E1 (`gstate::recorded`, what `wire_ok` keeps of every queued vote request) is the bridge's for
+/// a broadcast component, to any destination.
+pub proof fn lemma_recorded_bcast(l: Seq<GEntry>, m: LRaftMessage, dst: int)
+    requires crate::ports::openraft::coupling::gstate::recorded(l, m), bcast_kind(m),
+    ensures recorded_to(l, dst, m),
+{
+    let k = choose|k: int| #![trigger l[k]] 0 <= k < l.len() && l[k] is Send && l[k]->Send_1 == m;
+    assert(l[k] is Send && l[k]->Send_1 == m);
+}
+
 // ---------------------------------------------------------------
 // Which actions broadcast
 // ---------------------------------------------------------------

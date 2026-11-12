@@ -2023,20 +2023,37 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   recorded eagerly as "every request a stream could build" and a stream may send one of them more than once (a
   retry, a heartbeat), so for them membership is what the recording means and the injective form does not apply
   without modelling each physical send. The form reached and what remains is to be recorded here.
-  **Status 2026-11-12 (in progress; the crate does not verify at the branch head).** Done: step 1 (all 28 steps;
-  two rlimits raised); step 4 (`ports/openraft/exec_bridge.rs`: `OrWire`, `recorded_to`, `lemma_bcast_kinds`,
-  `ExecBridge<RaftOrP>`, `or_call`, `theorem_exec_openraft`; 11 verified), with the theorem conditional on `or_call`
-  at every call; step 3 through the coupling layer and the Engine: the thirteen recorders of a `Recv`
-  (`vote.rs`, `commit.rs`, `fcommit.rs` `learn_recv`, `read.rs` `ack_recv`, `snap.rs`, `follow.rs` `ae_reads`), the
-  three multi-segment recordings (the eager sends and the leader's batch record no receipt, `quiet`; the follower's
-  components read the request's), `replication_handler` (`ack_reads`, `progress_reads`) and every step of
-  `engine_impl.rs` state `log_grows_in` with the readings of their parameters, each module verified on its own.
-  Open: the carrier's `handle_append_entries_request` (stated, `ae_request_reads`; runs out of rlimit, being
-  located) and `handle_notification` (not stated yet: its readings are per notification kind); the lemma from a
-  step's `log_grows_in` to `or_call`; step 2 with destinations (`recorded_to`: today's E1 names no destination);
-  the gate. Notes: `Set::new` cannot be used on the 10.18 release (sets are built with `set!`, `range().map()`,
-  `insert`); a function of the form "record, ghost fields, eager sends" needs its growth chain asserted link by
-  link (the broadcast chain runs out once the growth states the receipts).
+  **Status 2026-11-12 (later): steps 1, 3 and 4 done; step 2 with destinations at the reply steps; the positional form
+  open.** Whole crate, local invocation on 10.18: 9,192 verified, no trigger notes; the one failure is smoltcp's
+  `Assembler::add_at`, which fails the same way on `main` with this invocation.
+  - *Step 1.* `log_grows` states the view's growth at all 28 steps.
+  - *Step 3, the receive half, all 28 steps, no new ghost field.* `log_grows` also says "no receipt past the old view"
+    and keeps the index space and the constants; a step handed a message states `log_grows_in(pre, post, allowed)`
+    with `allowed` the readings of its parameters: `vote.rs` (`vote_resp_reads`), `commit.rs` (`ack_reads`,
+    `progress_reads`), `fcommit.rs` (`learn_recv`), `read.rs` (`ack_recv`, the echo), `snap.rs`, `follow.rs`
+    (`ae_reads`: the request's first, entry-less and per-entry components), the Engine's handlers, and the carrier
+    (`CoreProtocol::ae_request_reads`, `notify_reads`: one reading per notification kind). The eager sends and the
+    leader's batch record no receipt (`quiet`).
+  - *Step 4.* `ports/openraft/exec_bridge.rs`: `OrWire`, `recorded_to`, `lemma_bcast_kinds`, `ExecBridge<RaftOrP>`;
+    `or_step` (the step contract: invariant, `log_grows_in`, the handed-out messages recorded) gives `or_call`
+    (`lemma_step_or_call`, with the receipts the step recorded as the messages handed in, each a reading of
+    `allowed`); `theorem_exec_openraft` from `or_call` at every call. 16 verified.
+  - *Step 2, the send half, as far as built.* A recording now states each send's destination and its position in the
+    view (`record_segment_if`: `sent_to`, and `glog[len + 1 + |sets| + k]`). The vote reply and the three
+    AppendEntries replies (lower vote, conflict, accept) state `sent_to(glog, the requester, the reply's view)` from
+    the recording up to the Engine's step (`handle_vote_req`, `append_entries`, `handle_append_entries`);
+    `lemma_sent_to_recorded` and `lemma_recorded_bcast` turn them, and `wire_ok`'s vote requests, into the bridge's
+    `recorded_to`. Not stated yet: the carrier's append step does not restate the reply's record; the snapshot
+    replies have no record clause (as before, outside the binding); the streams' messages rest on `sends_ok` and the
+    stream IOMatch of O10-14/15, not restated as `outs`; no uniform `outs` per step.
+  - *The positional form (the occurrences item).* Not built. What exists is the position of each recorded send at its
+    recording. What it needs: an invariant over the output queue mapping each queued message item to its own `Send`
+    position, kept by every push and by the host's draining; the streams stay membership (see above).
+  - *Two readings decided here, to be confirmed:* a replication-progress report is the receipt of
+    `ack_msg(s, f, mi)`; a learned commit is the receipt of the leader's `CommitInfo` at the follower's new commit
+    (`learn_recv`), so one AppendEntries request is read as several components.
+  - Notes: `Set::new` cannot be used on the 10.18 release (sets are built with `set!`, `range().map()`, `insert`); a
+    function of the form "record, ghost fields, eager sends" needs its growth chain asserted link by link.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
