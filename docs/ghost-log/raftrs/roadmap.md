@@ -2015,6 +2015,14 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
      (the broadcast labels for `RequestVote` and `CommitInfo`), and `theorem_exec_openraft`.
   Not covered: runs with a restart (O12-3's certificate is the ingredient; the crash variant of the run theorem is
   on `raftrs-b45`).
+  **Step 2, widened (asked 2026-11-12 through the O12 session, for the open "occurrences" item of
+  `openraft/roadmap.md` §0.5).** The send half is to be stated by position, not by membership: each message item
+  of the output queue corresponds to its own `Send` of `glog` (an injective map from queue items to log positions;
+  order-preserving per destination if affordable), so that the code cannot send one recorded message twice. Known
+  limits before starting: a held reply is recorded before it leaves (fine by position); the streams' messages are
+  recorded eagerly as "every request a stream could build" and a stream may send one of them more than once (a
+  retry, a heartbeat), so for them membership is what the recording means and the injective form does not apply
+  without modelling each physical send. The form reached and what remains is to be recorded here.
   **Status 2026-11-12 (in progress; the crate does not verify at the branch head).** Done: step 1 (all 28 steps;
   two rlimits raised); step 4 (`ports/openraft/exec_bridge.rs`: `OrWire`, `recorded_to`, `lemma_bcast_kinds`,
   `ExecBridge<RaftOrP>`, `or_call`, `theorem_exec_openraft`; 11 verified), with the theorem conditional on `or_call`
