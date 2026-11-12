@@ -212,8 +212,8 @@ impl ExecBridge<RaftOrP> for OpenraftWire {
 /// A message with its other end: the sender of one handed in, the destination of one handed out.
 pub type Io = (int, LRaftMessage);
 
-/// Every `Recv` of `l` at or past `lo` reads one of `ins`.
-pub open spec fn recvs_in(l: Seq<GEntry>, lo: int, ins: Seq<Io>) -> bool {
+/// Every `Recv` of `l` at or past `lo` reads one of the sequence `ins`.
+pub open spec fn recvs_seq(l: Seq<GEntry>, lo: int, ins: Seq<Io>) -> bool {
     forall|q: int| lo <= q < l.len() && (#[trigger] l[q]) is Recv ==>
         exists|t: int| 0 <= t < ins.len() && #[trigger] ins[t] == (l[q]->Recv_0, l[q]->Recv_1)
 }
@@ -230,17 +230,78 @@ pub open spec fn outs_recorded(l: Seq<GEntry>, outs: Seq<Io>) -> bool {
 pub(crate) open spec fn or_call(a: Engine, b: Engine, ins: Seq<Io>, outs: Seq<Io>) -> bool {
     &&& b.inv()
     &&& a.state.glog().is_prefix_of(b.state.glog())
-    &&& recvs_in(b.state.glog(), a.state.glog().len() as int, ins)
+    &&& recvs_seq(b.state.glog(), a.state.glog().len() as int, ins)
     &&& outs_recorded(b.state.glog(), outs)
     &&& b.state.universe() == a.state.universe()
-    &&& b.config.id == a.config.id
     &&& b.state.gc() == a.state.gc()
+}
+
+/// [A20-7] One call as its step contract states it (`coupling/gstate.rs`): the invariant, the growth with every new
+/// receipt among `allowed` (the readings of what the step was handed), and what it handed out recorded.
+pub(crate) open spec fn or_step(a: Engine, b: Engine, allowed: Set<Io>, outs: Seq<Io>) -> bool {
+    &&& b.inv()
+    &&& crate::ports::openraft::raft_state::RaftState::log_grows_in(&a.state, &b.state, allowed)
+    &&& outs_recorded(b.state.glog(), outs)
+}
+
+/// The receipts of `l` at or past `lo`, in order.
+pub open spec fn new_recvs(l: Seq<GEntry>, lo: int) -> Seq<Io>
+    decreases l.len(),
+{
+    if l.len() <= lo || l.len() == 0 { Seq::<Io>::empty() } else {
+        let r = new_recvs(l.drop_last(), lo);
+        match l.last() { GEntry::Recv(src, m) => r.push((src, m)), _ => r }
+    }
+}
+
+/// They are read, and each is one of `allowed` when the log's receipts past `lo` are.
+pub proof fn lemma_new_recvs(l: Seq<GEntry>, lo: int, allowed: Set<Io>)
+    requires 0 <= lo, crate::ports::openraft::coupling::segment::recvs_in(l, lo, allowed),
+    ensures
+        recvs_seq(l, lo, new_recvs(l, lo)),
+        forall|t: int| 0 <= t < new_recvs(l, lo).len() ==> allowed.contains(#[trigger] new_recvs(l, lo)[t]),
+    decreases l.len(),
+{
+    if l.len() <= lo || l.len() == 0 {
+    } else {
+        let d = l.drop_last();
+        let r = new_recvs(d, lo);
+        let n = new_recvs(l, lo);
+        assert forall|q: int| lo <= q < d.len() && (#[trigger] d[q]) is Recv implies allowed.contains((d[q]->Recv_0, d[q]->Recv_1)) by { assert(d[q] == l[q]); }
+        lemma_new_recvs(d, lo, allowed);
+        assert forall|q: int| lo <= q < l.len() && (#[trigger] l[q]) is Recv implies
+            exists|t: int| 0 <= t < n.len() && #[trigger] n[t] == (l[q]->Recv_0, l[q]->Recv_1) by {
+            if q < d.len() {
+                assert(d[q] == l[q]);
+                let t = choose|t: int| 0 <= t < r.len() && #[trigger] r[t] == (d[q]->Recv_0, d[q]->Recv_1);
+                assert(n[t] == r[t]);
+            } else {
+                assert(l[q] == l.last());
+                assert(n[r.len() as int] == (l[q]->Recv_0, l[q]->Recv_1));
+            }
+        }
+        assert forall|t: int| 0 <= t < n.len() implies allowed.contains(#[trigger] n[t]) by {
+            if t < r.len() { assert(n[t] == r[t]); } else { assert(l[l.len() - 1] == l.last()); }
+        }
+    }
+}
+
+/// [A20-7] A step's contract is the run model's call: the receipts it recorded are the messages it was handed, each
+/// a reading of `allowed`.
+pub(crate) proof fn lemma_step_or_call(a: Engine, b: Engine, allowed: Set<Io>, outs: Seq<Io>)
+    requires or_step(a, b, allowed, outs),
+    ensures
+        or_call(a, b, new_recvs(b.state.glog(), a.state.glog().len() as int), outs),
+        forall|t: int| 0 <= t < new_recvs(b.state.glog(), a.state.glog().len() as int).len() ==>
+            allowed.contains(#[trigger] new_recvs(b.state.glog(), a.state.glog().len() as int)[t]),
+{
+    lemma_new_recvs(b.state.glog(), a.state.glog().len() as int, allowed);
 }
 
 /// A fresh node: the invariant, and a log without a receipt.
 pub(crate) open spec fn or_fresh(a: Engine) -> bool {
     &&& a.inv()
-    &&& recvs_in(a.state.glog(), 0, Seq::<Io>::empty())
+    &&& recvs_seq(a.state.glog(), 0, Seq::<Io>::empty())
 }
 
 /// The first `c` calls' records, in order.
@@ -294,9 +355,8 @@ pub(crate) proof fn lemma_or_kept(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<E
     ensures
         st[c].inv(),
         st[c].state.universe() == u,
-        st[c].config.id == st[0].config.id,
         st[c].state.gc() == st[0].state.gc(),
-        recvs_in(st[c].state.glog(), 0, cat(ins, c)),
+        recvs_seq(st[c].state.glog(), 0, cat(ins, c)),
         outs_recorded(st[c].state.glog(), cat(outs, c)),
     decreases c,
 {
@@ -400,6 +460,8 @@ pub(crate) proof fn theorem_exec_openraft(u: Set<u64>, cfg0: Set<int>, sts: Seq<
         lemma_or_kept(u, cfg0, i, st, ins[i], outs[i], ts[i], te[i], st.len() - 1);
         let s = st[st.len() - 1];
         s.lemma_node_cert();
+        st[0].lemma_node_cert();
+        assert(s.state.gc().my_id == st[0].state.gc().my_id);   // the constants stay, so does the rank
         assert(logs[i] == gx::final_log(runs[i]));
         assert(logs[i] == s.state.glog());
     }

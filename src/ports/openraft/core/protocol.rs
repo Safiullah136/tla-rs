@@ -746,7 +746,7 @@ impl CoreProtocol
     pub(crate) proof fn lemma_ae_request_grows(p0: Engine, e_a: Engine, e_b: Engine, e_c: Engine, e_d: Engine, pre_c: Engine, rq: AppendEntriesRequest, x: int)
         requires
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&p0.state, &e_a.state, crate::ports::openraft::coupling::follow::ae_reads(crate::ports::openraft::coupling::rank::rank(p0.state.universe(), rq.vote.leader_id.node_id), p0.state.universe(), rq.vote, LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries })),
-            e_b.state.gs.tl == e_a.state.gs.tl,
+            e_b.state.gs == e_a.state.gs,
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)]),
             crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b) == crate::ports::openraft::coupling::fcommit::learn_recv(p0, e_d),
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &e_d.state, set![(crate::ports::openraft::coupling::rank::rank(p0.state.universe(), rq.vote.leader_id.node_id), crate::ports::openraft::coupling::read::echo_msg(p0.state.universe(), rq.vote, x))]),
@@ -818,7 +818,7 @@ impl CoreProtocol
         self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)
         proof {   // [A20-7] the growth, link by link (`lemma_ae_request_grows`)
             let u = p0.state.universe();
-            assert(e_b.state.gs.tl == e_a.state.gs.tl);
+            assert(e_b.state.gs == e_a.state.gs);
             assert(e_a.state.universe() == u);
             assert(pre_c.state.gs.universe == e_a.state.gs.universe);
             assert(e_b.state.gs.universe == e_a.state.gs.universe);
