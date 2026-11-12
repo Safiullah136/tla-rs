@@ -20,6 +20,44 @@ use crate::ports::openraft::raft_state::RaftState;
 
 verus! {
 
+/// [A20-7] Every `Recv` of `l` at or past `lo` reads one of `allowed` (a message with its sender).
+pub open spec fn recvs_in(l: Seq<Entry>, lo: int, allowed: Set<(int, LRaftMessage)>) -> bool {
+    forall|q: int| lo <= q < l.len() && (#[trigger] l[q]) is Recv ==> allowed.contains((l[q]->Recv_0, l[q]->Recv_1))
+}
+
+/// [A20-7] What a segment's opener reads: itself if it is a receipt, nothing otherwise.
+pub open spec fn opener_reads(cond: bool, opener: Entry) -> Set<(int, LRaftMessage)> {
+    if cond && opener is Recv { set![(opener->Recv_0, opener->Recv_1)] } else { Set::empty() }
+}
+
+/// [A20-7] A segment's only receipt is its opener.
+pub proof fn lemma_segment_recvs(l: Seq<Entry>, opener: Entry, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel)
+    ensures recvs_in(segment(l, opener, sets, sends, label), l.len() as int, opener_reads(true, opener)),
+{
+    use crate::protocol::ghost_log_tickets_bridge::{set_entries, send_entries, lemma_set_entries_index, lemma_send_entries_index, lemma_set_entries_len, lemma_send_entries_len};
+    let g = segment(l, opener, sets, sends, label);
+    let se = set_entries::<RaftOrP>(sets);
+    let sn = send_entries::<RaftOrP>(sends);
+    lemma_group_is_concat::<RaftOrP>(l, opener, sets, sends, label);
+    lemma_set_entries_len::<RaftOrP>(sets);
+    lemma_send_entries_len::<RaftOrP>(sends);
+    assert(g =~= l + seq![opener] + se + sn + seq![Entry::Close(label)]);
+    let n = l.len() as int;
+    assert forall|q: int| n <= q < g.len() && (#[trigger] g[q]) is Recv implies opener_reads(true, opener).contains((g[q]->Recv_0, g[q]->Recv_1)) by {
+        if q == n {
+            assert(g[q] == opener);
+        } else if q < n + 1 + se.len() {
+            lemma_set_entries_index::<RaftOrP>(sets, q - n - 1);
+            assert(g[q] == se[q - n - 1]);
+        } else if q < n + 1 + se.len() + sn.len() {
+            lemma_send_entries_index::<RaftOrP>(sends, q - n - 1 - se.len());
+            assert(g[q] == sn[q - n - 1 - se.len()]);
+        } else {
+            assert(g[q] == Entry::Close(label));
+        }
+    }
+}
+
 /// The log with the writes appended, in order.
 pub open spec fn push_sets(l: Seq<Entry>, sets: Seq<(LogField, LogValue)>) -> Seq<Entry> { gg::push_sets::<RaftOrP>(l, sets) }
 
@@ -132,7 +170,8 @@ impl RaftState {
             cond ==> old(self).rec_ok(sets, label, hold),   // [O12-2] what the recording owes the coverage invariant
             cond ==> old(self).rec_keep(sets, sends, label, hold),   // [O12-3] ... and what a restart may keep
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(old(self), self, opener_reads(cond, opener)), // [O11] the log only grows; [A20-7] its one new receipt is the opener
+            !(cond && opener is Recv) ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self),
             self.log_ok(),
             fully_closed(self.glog()),
             cond ==> self.glog() == segment(old(self).glog(), opener, sets, sends, label),
@@ -177,6 +216,7 @@ impl RaftState {
         }
         self.gs.tl = Ghost(r);
         proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); }
+        proof { if cond { lemma_segment_recvs(l, opener, sets, sends, label); } }   // [A20-7]
     }
 }
 

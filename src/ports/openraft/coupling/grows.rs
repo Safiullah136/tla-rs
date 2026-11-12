@@ -23,6 +23,46 @@ pub broadcast proof fn lemma_log_grows_trans(a: RaftState, b: RaftState, c: Raft
 {
     lemma_prefix_trans(a.gcert(), b.gcert(), c.gcert());
     lemma_prefix_trans(a.glog(), b.glog(), c.glog());
+    assert forall|q: int| a.glog().len() <= q < c.glog().len() && (#[trigger] c.glog()[q]) is Recv implies false by {
+        if q < b.glog().len() { assert(c.glog()[q] == b.glog()[q]); }
+    }
+}
+
+/// [A20-7] A step handed nothing was handed messages of any set.
+pub proof fn lemma_log_grows_is_in(a: RaftState, b: RaftState, allowed: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>)
+    requires RaftState::log_grows(&a, &b),
+    ensures RaftState::log_grows_in(&a, &b, allowed),
+{
+}
+
+/// [A20-7] The growth of steps that were handed messages composes.
+pub proof fn lemma_log_grows_in_trans(a: RaftState, b: RaftState, c: RaftState, allowed: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>)
+    requires RaftState::log_grows_in(&a, &b, allowed), RaftState::log_grows_in(&b, &c, allowed),
+    ensures RaftState::log_grows_in(&a, &c, allowed),
+{
+    lemma_prefix_trans(a.gcert(), b.gcert(), c.gcert());
+    lemma_prefix_trans(a.glog(), b.glog(), c.glog());
+    assert forall|q: int| a.glog().len() <= q < c.glog().len() && (#[trigger] c.glog()[q]) is Recv implies allowed.contains((c.glog()[q]->Recv_0, c.glog()[q]->Recv_1)) by {
+        if q < b.glog().len() { assert(c.glog()[q] == b.glog()[q]); }
+    }
+}
+
+/// [A20-7] A larger set of readings.
+pub proof fn lemma_log_grows_in_widen(a: RaftState, b: RaftState, s1: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>, s2: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>)
+    requires RaftState::log_grows_in(&a, &b, s1), s1.subset_of(s2),
+    ensures RaftState::log_grows_in(&a, &b, s2),
+{
+}
+
+/// [A20-7] A step handed messages between steps handed nothing.
+pub proof fn lemma_log_grows_mid(a: RaftState, b: RaftState, c: RaftState, d: RaftState, allowed: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>)
+    requires RaftState::log_grows(&a, &b), RaftState::log_grows_in(&b, &c, allowed), RaftState::log_grows(&c, &d),
+    ensures RaftState::log_grows_in(&a, &d, allowed),
+{
+    lemma_log_grows_is_in(a, b, allowed);
+    lemma_log_grows_is_in(c, d, allowed);
+    lemma_log_grows_in_trans(a, b, c, allowed);
+    lemma_log_grows_in_trans(a, c, d, allowed);
 }
 
 pub broadcast group group_log_grows {

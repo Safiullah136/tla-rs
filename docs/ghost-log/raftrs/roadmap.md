@@ -2002,12 +2002,15 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   2. *Send half.* Every message item of the output queue is recorded in `glog`: the vote requests by `wire_ok`, the
      queued replies by their bindings, the streams' messages by the eager recording (`sends.rs`). One statement over
      the Engine, from `inv`.
-  3. *Receive half* (O11-2). A ghost record of the messages handed in, `GhostState::inbox` (kind IN, the counterpart
-     of raft-rs's `recvd`); `log_ok` gains "every `Recv` of `glog` is in `inbox`"; `log_grows` gains "`inbox`
-     unchanged", and a step handed a message states `inbox' = inbox ∪ ins` for the views of its parameters. The two
-     open readings are decided as: a replication-progress notification for follower `f` at `mi` is the receipt of
-     the `AppendResponse` `ack_msg(s, f, mi)` (the host's stream received it; a boundary row), and likewise a
-     heartbeat acknowledgement is `ack_resp`.
+  3. *Receive half* (O11-2). Stated on the log, with no new ghost field (a record of the messages handed in was
+     tried first and dropped: changing it would have to be shown to keep `inv`, whose opaque parts read the whole
+     state). `log_grows` gains "the view records no receipt past the old length", so every step that is handed
+     nothing states it through the existing chain; `log_grows_in(pre, post, allowed)` lets the new receipts be
+     messages of `allowed`, each with its sender. The recording of one segment states it for its opener
+     (`opener_reads`), and the functions from the thirteen recordings of a `Recv` up to their entry points state it
+     for the readings of what the step was handed. The two open readings are decided as: a replication-progress
+     notification for follower `f` at `mi` is the receipt of the `AppendResponse` `ack_msg(s, f, mi)` (the host's
+     stream received it; a boundary row), and likewise a heartbeat acknowledgement is `ack_resp`.
   4. *Instance.* `ExecBridge<RaftOrP>` over spec-level wires `(src, dst, message)`, the bridge lemma as raft-rs's
      (the broadcast labels for `RequestVote` and `CommitInfo`), and `theorem_exec_openraft`.
   Not covered: runs with a restart (O12-3's certificate is the ingredient; the crash variant of the run theorem is
