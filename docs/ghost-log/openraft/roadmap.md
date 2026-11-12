@@ -399,6 +399,7 @@ that buy nothing the one refusal site does not already have.
 **Cost.** `establish_leader` 30 to 100 (30 is not enough with the vote-raise step). Whole crate on verus-1018,
 local invocation: 9,071 verified, no trigger notes; the one failure is smoltcp's `Assembler::add_at`, which
 fails the same way on `main` with this invocation.
+**Gate.** O12-2 at `5b4ef033`: six jobs green, rolling 9,072 verified / 0 errors (2026-11-12).
 
 **The other classes (analysis 2026-11-12; nothing proved yet).** After a settle, an open ticket whose sends are
 recorded has `rel` strictly before `dep` (its `rel` is covered, its `dep` is not). So the classes to look at are
