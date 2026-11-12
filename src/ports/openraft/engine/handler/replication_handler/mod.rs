@@ -785,6 +785,7 @@ impl<'x> ReplicationHandler<'x>
     ///
     /// Writing to local log store does not have to wait for a replication response from remote
     /// nodes. Thus, it can just be done in a fast-path.
+    #[verifier::rlimit(30)]   // [A20-7] the growth now states the view too
     pub(crate) fn update_local_progress(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, upto: Option<LogIdOf>)
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), upto matches Some(m) ==> old(state).lid_in(m),   // [O4-3; K row 35] a flushed io of this leader names a log id of its log
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),

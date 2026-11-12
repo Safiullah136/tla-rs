@@ -21,3 +21,5 @@ pub mod raftrs_exec_bridge; // [A20-3] raft-rs as an instance of the run model
 /// [O5] openraft port -> composition-theorem certificate (verification-only; see file).
 #[path = "openraft/compose_bridge.rs"]
 pub mod openraft_compose_bridge;
+#[path = "openraft/exec_bridge.rs"]
+pub mod openraft_exec_bridge; // [A20-7] openraft as an instance of the run model

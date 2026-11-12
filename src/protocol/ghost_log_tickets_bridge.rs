@@ -1961,6 +1961,11 @@ pub proof fn lemma_canonical_split<P: LogProtocol>(es: Seq<Entry<P>>)
     decreases es.len(),
 {
     if es.len() == 1 {
+        // [A20-7] the two unfoldings spelled out (the base case was at the solver's mercy)
+        assert(es.last() == es[0]);
+        assert(es.drop_last().len() == 0);
+        assert(sets_of::<P>(es.drop_last()) =~= Seq::<(P::Field, P::Value)>::empty());
+        assert(send_pairs_of::<P>(es.drop_last()) =~= Seq::<(int, P::Msg)>::empty());
         assert(sets_of::<P>(es) =~= Seq::<(P::Field, P::Value)>::empty());
         assert(send_pairs_of::<P>(es) =~= Seq::<(int, P::Msg)>::empty());
         assert(seg_entries::<P>(es[0], sets_of::<P>(es), send_pairs_of::<P>(es)) =~= es);
