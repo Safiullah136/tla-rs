@@ -29,7 +29,9 @@ use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel,
 use crate::ports::openraft::coupling::tickets::{TLog, Open, open_at, view, view_upto, cert, grp, tl_ok, deps_mono, releasable, lemma_releasable_below, group_ok_at, lemma_fold_ok,
     raw_recorded, lemma_send_msgs_member, lemma_send_msgs_len};
 use crate::ports::openraft::coupling::gstate::{recorded, lemma_recorded_prefix};
-use crate::ports::openraft::coupling::ahead::{sends_acc, sent_open};
+use crate::ports::openraft::coupling::ahead::{sends_acc, sent_open, early_ok, sent_ahead, ahead_at};
+use crate::protocol::RaftOR::ghost_log::{log_inv, wf as log_wf, routed, fully_closed, RaftOrP};
+use crate::protocol::ghost_log_tickets_bridge::{seq_disc, canonical};
 use crate::ports::openraft::coupling::ahead::{may_raise_term, closed_front, lemma_closed_front_views};
 use crate::ports::openraft::coupling::cover::{front_kept, lemma_front_views};
 use crate::ports::openraft::coupling::segment::{segment, segment_ok, apply_sets, send_msgs, lemma_apply_sets_empty, lemma_segment, lemma_prefix_trans, lemma_prefix_refl};
@@ -378,29 +380,94 @@ pub proof fn lemma_group_in_view(tl: TLog, c: LConstants, i: int, n: int, k: int
     lemma_recorded_prefix(view_upto(tl, i + 1), view_upto(tl, n), o.sends[k].1);
 }
 
+/// An early ticket whose sends are recorded (`ahead.rs`): its action holds from the certified
+/// state and after any prefix of the tickets before it.
+pub open spec fn early_out(o: Open) -> bool { o.early && o.sent is Some }
+
+/// `l` with the groups of the released early tickets among the open tickets `[a, b)` appended.
+pub open spec fn with_early(tl: TLog, l: Seq<Entry>, a: int, b: int) -> Seq<Entry>
+    decreases b - a,
+{
+    if b <= a { l } else {
+        let p = with_early(tl, l, a, b - 1);
+        let o = open_at(tl, b - 1);
+        if early_out(o) { segment(p, o.opener, o.sets, o.sends, o.label) } else { p }
+    }
+}
+
+/// [O12-3] The restart's certificate: the open tickets up to the first that claims durability and
+/// is not covered by the durable io, then the released early tickets after it.
+pub open spec fn keep_log(tl: TLog, io: Option<IOId>) -> Seq<Entry> {
+    with_early(tl, view_upto(tl, keep_count(tl, io)), keep_count(tl, io), tl.opens.len() as int)
+}
+
+/// The kept prefix with the early tickets appended is a legal closed log with the prefix's state
+/// (an early ticket writes nothing), and it holds every appended ticket's sends.
+pub proof fn lemma_with_early(tl: TLog, c: LConstants, n: int, b: int)
+    requires tl_ok(tl, c), early_ok(tl), sent_ahead(tl, c), 0 <= n <= b <= tl.opens.len(),
+    ensures ({
+        let l = with_early(tl, view_upto(tl, n), n, b);
+        &&& log_inv(l, c) && log_wf(l) && routed(l) && fully_closed(l)
+        &&& seq_disc::<RaftOrP>(l) && canonical::<RaftOrP>(l)
+        &&& replay(l) == replay(view_upto(tl, n))
+        &&& view_upto(tl, n).is_prefix_of(l)
+        &&& forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]] n <= i < b && early_out(open_at(tl, i)) && 0 <= k < open_at(tl, i).sends.len()
+            ==> recorded(l, open_at(tl, i).sends[k].1)
+    }),
+    decreases b - n,
+{
+    let base = view_upto(tl, n);
+    if b == n {
+        lemma_fold_ok(tl, c, n);
+        lemma_prefix_refl(base);
+    } else {
+        lemma_with_early(tl, c, n, b - 1);
+        let p = with_early(tl, base, n, b - 1);
+        let o = open_at(tl, b - 1);
+        let l = with_early(tl, base, n, b);
+        if early_out(o) {
+            assert(ahead_at(tl, c, b - 1));
+            assert(segment_ok(replay(view_upto(tl, n)), c, o.opener, o.sets, o.sends, o.label));
+            lemma_segment(p, o.opener, o.sets, o.sends, o.label, c);
+            assert(o.sets =~= Seq::<(LogField, LogValue)>::empty());
+            lemma_apply_sets_empty(replay(p));
+            lemma_prefix_trans(base, p, l);
+            assert forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]] n <= i < b && early_out(open_at(tl, i)) && 0 <= k < open_at(tl, i).sends.len()
+                implies recorded(l, open_at(tl, i).sends[k].1) by {
+                if i < b - 1 { lemma_recorded_prefix(p, l, open_at(tl, i).sends[k].1); }
+            }
+        }
+    }
+}
+
 /// The residue: an open ticket beyond what the restart keeps whose sends are recorded and that is
-/// neither claiming nor plain has its messages in the certificate. These are the tickets released
-/// ahead on an io (an early vote refusal, the snapshot refusal) and a follower's sends at the step
-/// that write nothing (an append refusal, the snapshot reply, the pre-vote's commit share).
+/// neither claiming nor plain nor early has its messages in the certificate. These are the
+/// snapshot refusal (released ahead on the vote's io) and a follower's sends at the step that
+/// write nothing (an append refusal, the snapshot reply, the pre-vote's commit share).
 pub open spec fn residue_ok(tl: TLog, io: Option<IOId>) -> bool {
     forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]]
-        keep_count(tl, io) <= i < tl.opens.len() && open_at(tl, i).sent is Some && !plain(open_at(tl, i)) && !claims(open_at(tl, i)) && 0 <= k < open_at(tl, i).sends.len()
-        ==> recorded(view_upto(tl, keep_count(tl, io)), open_at(tl, i).sends[k].1)
+        keep_count(tl, io) <= i < tl.opens.len() && open_at(tl, i).sent is Some && !plain(open_at(tl, i)) && !claims(open_at(tl, i)) && !open_at(tl, i).early
+            && 0 <= k < open_at(tl, i).sends.len()
+        ==> recorded(keep_log(tl, io), open_at(tl, i).sends[k].1)
 }
 
 /// [O12-3] Every message sent is in the restart's certificate, given R1 and the residue: a claiming
 /// ticket whose sends are out is covered (R1), so it and everything before it are kept; a plain
-/// ticket has only covered claiming tickets before it (`theorem_plain_kept`), so it is kept.
+/// ticket has only covered claiming tickets before it (`theorem_plain_kept`), so it is kept; a
+/// released early ticket is appended.
 pub proof fn theorem_restart_sends(tl: TLog, c: LConstants, io: Option<IOId>)
-    requires tl_ok(tl, c), sends_acc(tl), keep_ok(tl), out_claims_durable(tl, io), residue_ok(tl, io),
-    ensures forall|m: LRaftMessage| #[trigger] raw_recorded(tl, m) ==> recorded(view_upto(tl, keep_count(tl, io)), m),
+    requires tl_ok(tl, c), sends_acc(tl), early_ok(tl), sent_ahead(tl, c), keep_ok(tl), out_claims_durable(tl, io), residue_ok(tl, io),
+    ensures forall|m: LRaftMessage| #[trigger] raw_recorded(tl, m) ==> recorded(keep_log(tl, io), m),
 {
     let n = keep_count(tl, io);
+    let kl = keep_log(tl, io);
     lemma_keep_count(tl, io);
-    assert forall|m: LRaftMessage| #[trigger] raw_recorded(tl, m) implies recorded(view_upto(tl, n), m) by {
+    lemma_with_early(tl, c, n, tl.opens.len() as int);
+    assert forall|m: LRaftMessage| #[trigger] raw_recorded(tl, m) implies recorded(kl, m) by {
         if recorded(cert(tl), m) {
             lemma_fold_ok(tl, c, n);
             lemma_recorded_prefix(cert(tl), view_upto(tl, n), m);
+            lemma_recorded_prefix(view_upto(tl, n), kl, m);
         } else {
             assert(sent_open(tl, m));
             let i = choose|i: int| 0 <= i < tl.opens.len() && (#[trigger] open_at(tl, i)).sent is Some && send_msgs(open_at(tl, i).sends).contains(m);
@@ -410,6 +477,7 @@ pub proof fn theorem_restart_sends(tl: TLog, c: LConstants, io: Option<IOId>)
             lemma_send_msgs_member(o.sends, k);
             if i < n {
                 lemma_group_in_view(tl, c, i, n, k);
+                lemma_recorded_prefix(view_upto(tl, n), kl, m);
             } else {
                 // beyond the kept prefix: not claiming-and-out (R1 would cover the first uncovered claiming ticket), not plain
                 if claims(o) {
@@ -424,7 +492,7 @@ pub proof fn theorem_restart_sends(tl: TLog, c: LConstants, io: Option<IOId>)
                     assert(claims(open_at(tl, n)));
                     assert(false);
                 }
-                assert(recorded(view_upto(tl, n), o.sends[k].1));
+                assert(recorded(kl, o.sends[k].1));
             }
         }
     }

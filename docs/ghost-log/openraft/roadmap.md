@@ -465,6 +465,13 @@ multi-segment step opens: those tickets are sent at the step (`hold` none), whic
 assumes of the sends: R1, and the residue's four kinds. The early vote refusals are in the residue only because
 the certificate is still a prefix: appending the released early tickets after it (they have `ahead_at`) removes
 them (next). Local, whole crate: 9,088 verified, no trigger notes.
+**S7 (done 2026-11-12): the released early tickets are in the certificate.** `restart_cert` is now
+`keep_log(k0, io)`: the kept prefix with the group of every released early ticket after it appended
+(`with_early`). An early ticket writes nothing and has `ahead_at`, so the result is a legal closed log with the
+prefix's state (`lemma_with_early`), and nothing else in `restart_ok` moves. The vote refusals leave the
+residue, which is now: the snapshot refusal, a follower's sends at the step that write nothing (an append
+refusal, the snapshot reply), the pre-vote's commit share. Local, whole crate: 9,090 verified.
+
 **Gate.** S1–S5 at `187669ea`: six jobs green, rolling 9,082 verified / 0 errors (2026-11-12). S6 at `15bde16a`: six jobs green, rolling 9,089 / 0.
 
 **Residue (stays assumed, each named).** A ticket held on an io (`rel` some) that is released ahead and is not

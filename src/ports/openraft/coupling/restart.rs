@@ -169,7 +169,7 @@ pub open spec fn view_conf_ok(v: LState, c: LConstants) -> bool {
 /// io `io` the host finds durable in its store (the tickets that io released close, in order), then its
 /// certified log.
 pub open spec fn restart_cert(k0: TLog, io: Option<IOId>) -> Seq<Entry> {
-    view_upto(k0, crate::ports::openraft::coupling::keep::keep_count(k0, io))   // [O12-3] up to the first ticket that claims durability and the durable io does not cover
+    crate::ports::openraft::coupling::keep::keep_log(k0, io)   // [O12-3] up to the first ticket that claims durability and the durable io does not cover, then the released early tickets
 }
 
 pub open spec fn restart_view(k0: TLog, io: Option<IOId>) -> LState { replay(restart_cert(k0, io)) }
@@ -371,12 +371,11 @@ impl Engine {
         // [O10-13] the certificate: the crashed history settled up to the durable io, as a fresh ticket history
         let ghost mut tl0: TLog = st.gs.tl@;
         proof {
+            // [O12-3] the kept prefix with the released early tickets appended: a legal closed log, with the prefix's state
             crate::ports::openraft::coupling::keep::lemma_keep_count(k0, io);
-            let r = tl_close_upto(k0, c, crate::ports::openraft::coupling::keep::keep_count(k0, io));
+            crate::ports::openraft::coupling::ahead::lemma_ahead_ok_parts(k0, c);
+            crate::ports::openraft::coupling::keep::lemma_with_early(k0, c, crate::ports::openraft::coupling::keep::keep_count(k0, io), k0.opens.len() as int);
             old(self).lemma_restart_sends(k0, io, n);   // [O12-3] finding (i)
-            assert(cert(r) == kl);
-            lemma_cert_log_ok::<RaftOrP>(init_state(), r.hist, r.book, c);
-            lemma_cert_log_disc::<RaftOrP>(init_state(), r.hist, r.book, c);
             tl0 = Engine::tl_of_log(kl, c);
         }
         self.state.gs.tl = Ghost(tl0);
