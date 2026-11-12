@@ -741,6 +741,33 @@ impl CoreProtocol
         self.pending_read_deadline_notifier.set_deadline(deadline);
     }
 
+    /// [A20-7] The growth of the request's steps from its links: the Engine's step (the components), the commit's
+    /// update (no ghost change), the learned commit, the echo.
+    pub(crate) proof fn lemma_ae_request_grows(p0: Engine, e_a: Engine, e_b: Engine, e_c: Engine, e_d: Engine, pre_c: Engine, rq: AppendEntriesRequest, x: int)
+        requires
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&p0.state, &e_a.state, crate::ports::openraft::coupling::follow::ae_reads(crate::ports::openraft::coupling::rank::rank(p0.state.universe(), rq.vote.leader_id.node_id), p0.state.universe(), rq.vote, LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries })),
+            e_b.state.gs.tl == e_a.state.gs.tl,
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)]),
+            crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b) == crate::ports::openraft::coupling::fcommit::learn_recv(p0, e_d),
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &e_d.state, set![(crate::ports::openraft::coupling::rank::rank(p0.state.universe(), rq.vote.leader_id.node_id), crate::ports::openraft::coupling::read::echo_msg(p0.state.universe(), rq.vote, x))]),
+        ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&p0.state, &e_d.state, Self::ae_request_reads(p0, e_d, rq, x)),
+    {
+        let u = p0.state.universe();
+        let src = crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id);
+        let a = crate::ports::openraft::coupling::follow::ae_reads(src, u, rq.vote, LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries });
+        let xs = Self::ae_request_reads(p0, e_d, rq, x);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_refl(e_a.state);
+        assert(crate::ports::openraft::raft_state::RaftState::log_grows(&e_a.state, &e_b.state));
+        crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(p0.state, e_a.state, a, xs);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(e_a.state, e_b.state, xs);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_a.state, e_b.state, xs);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e_b.state, e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)], xs);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_b.state, e_c.state, xs);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e_c.state, e_d.state, set![(src, crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))], xs);
+        crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_c.state, e_d.state, xs);
+    }
+
     /// [A20-7] What the steps of an AppendEntries request read: its components, the commit share of its leader at
     /// this node's new commit (`learn_recv`: the request carries the leader's commit, the node adopts what its log
     /// holds of it), and the echo of its read context `x`.
@@ -752,7 +779,7 @@ impl CoreProtocol
             .insert((src, crate::ports::openraft::coupling::read::echo_msg(u, req.vote, x)))
     }
 
-    #[verifier::rlimit(400)]   // [A20-7] the growth now states the view too
+    #[verifier::rlimit(200)]   // [A20-7] the growth now states the view too
     pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx, Ghost(x): Ghost<int>)   // [O4-7] the request's read context (ghost, from the host: K row 36)
         requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
@@ -789,28 +816,12 @@ impl CoreProtocol
         self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)
         let ghost e_c = self.engine;   // [A20-7]
         self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)
-        proof {   // [A20-7] the growth, link by link, each link's reading among the request's
+        proof {   // [A20-7] the growth, link by link (`lemma_ae_request_grows`)
             let u = p0.state.universe();
-            let src = crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id);
-            let a = crate::ports::openraft::coupling::follow::ae_reads(src, u, rq.vote, LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries });
-            let xs = Self::ae_request_reads(p0, self.engine, rq, x);
-            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&p0.state, &e_a.state, a));
-            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)]));
-            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &self.engine.state, set![(src, crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))]));
-            assert(xs.contains(crate::ports::openraft::coupling::fcommit::learn_recv(p0, self.engine)));
-            assert(xs.contains((src, crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))));
-            assert(a.subset_of(xs));
             assert(e_b.state.gs.tl == e_a.state.gs.tl);
-            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&e_a.state, &e_b.state)) by { crate::ports::openraft::coupling::grows::lemma_log_grows_refl(e_a.state); }
-            assert(e_c.state.universe() == u && pre_c.state.universe() == u);
+            assert(pre_c.state.universe() == u && e_c.state.universe() == u);
             assert(crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b) == crate::ports::openraft::coupling::fcommit::learn_recv(p0, self.engine));
-            crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(p0.state, e_a.state, a, xs);
-            crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(e_a.state, e_b.state, xs);
-            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_a.state, e_b.state, xs);
-            crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e_b.state, e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)], xs);
-            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_b.state, e_c.state, xs);
-            crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e_c.state, self.engine.state, set![(src, crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))], xs);
-            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_c.state, self.engine.state, xs);
+            Self::lemma_ae_request_grows(p0, e_a, e_b, e_c, self.engine, pre_c, rq, x);
         }
     }
 
