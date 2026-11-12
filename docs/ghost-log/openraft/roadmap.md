@@ -472,7 +472,7 @@ prefix's state (`lemma_with_early`), and nothing else in `restart_ok` moves. The
 residue, which is now: the snapshot refusal, a follower's sends at the step that write nothing (an append
 refusal, the snapshot reply), the pre-vote's commit share. Local, whole crate: 9,090 verified.
 
-**Gate.** S1–S5 at `187669ea`: six jobs green, rolling 9,082 verified / 0 errors (2026-11-12). S6 at `15bde16a`: six jobs green, rolling 9,089 / 0.
+**Gate.** S1–S5 at `187669ea`: six jobs green, rolling 9,082 verified / 0 errors (2026-11-12). S6 at `15bde16a`: six jobs green, rolling 9,089 / 0. S7 at `9082b02d`: six jobs green, rolling 9,091 / 0.
 
 **Residue (stays assumed, each named).** A ticket held on an io (`rel` some) that is released ahead and is not
 a vote refusal: the snapshot refusal (`snap.rs:158`). A follower's send at the step that claims nothing: the
@@ -481,11 +481,32 @@ the early tickets once `can_mark` is widened from `RejectVote`. The snapshot-ins
 recorded at the step while the host holds it on the snapshot's cursor; its label claims durability, so R1
 covers it, which is what the host's condition says.
 
-**O12-4, "certify at the close" (wording, with O12-3).** The certified log already grows only at a close.
-What a step proves when it opens a ticket (`segment_ok` at `view_upto`) is conditional: the action holds once
-the tickets before it are closed. The evidence has to be collected at the step (it reads the code state of that
-moment); the certification happens at the close. An early ticket is the one case where a second check, against
-the certified state, is made (`lemma_ahead`).
+**The residue, kind by kind (2026-11-12).**
+
+| kind | what its guard reads | can it join the early tickets |
+|---|---|---|
+| snapshot refusal (`install_stale`) | the term only; no write; the reply carries the term. The same shape as a vote refusal | yes, optional: the label `InstallSnapshot` also has the installing branch, so `can_mark` would add "the snapshot's term is below the term". About ten lemmas of `ahead.rs` generalise from "the label is `RejectVote`" |
+| pre-vote's commit share | the term only | not provable: it is sent at the step and waits for nothing, and a follower may send it right after a step down whose vote is not saved yet. This is the code's behaviour, not a gap of the proof: a pre-vote message carries the new term before that term is durable. It changes no state at the receiver, so it is harmless to the protocol, but it is an exception to "a message sent belongs to an action a restart keeps" |
+| append refusal without a cut | the log (whether the previous entry matches) | no: not a function of the term |
+| snapshot-install reply | recorded at the step; the host holds it on the snapshot's cursor | a modelling residue; its label claims durability, so R1 already speaks for it |
+
+**O12-4, the wording (done 2026-11-12, this section).** Three statements the paper and the other documents
+should use, in place of "a step is verified when it is recorded" and "every message sent is certified":
+
+1. *At a step* the code reports what it wrote and what it will send, and the proof establishes the ticket's
+   invariant: the group is its labelled action from the state the certified log and the open tickets before it
+   reach (`segment_ok` at `view_upto`). *At a close* the group joins the certified log, and that the certified log
+   is a legal execution is proved there, from the invariant at index 0 (`lemma_segment`). The check is made at
+   the close against the closed log; the reasoning it uses was done at the step.
+2. *A permission is a ticket*: the messages (destination and every field) and the io whose flush releases
+   them. A send is checked against it twice: when the ticket is opened (the message is an output of the
+   action) and when the host releases the held reply (its view is the ticket's message,
+   `theorem_respond_release`).
+3. *At a restart* the certified log is the open tickets up to the first that claims durability and that the
+   disk does not cover, then the vote refusals released since. Every message sent before the crash is in it,
+   given (R1) the host sent a campaign's request after the vote was saved, and the residue above.
+   `restart_ok`'s other clauses (the disk agrees with the certificate's state) are read against this longer
+   certificate: it may hold a leader's entries the disk does not, which `LRestart` cuts.
 
 ## 0. Claims and the structure of the artifacts
 
