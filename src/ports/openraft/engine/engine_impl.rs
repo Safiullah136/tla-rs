@@ -479,7 +479,8 @@ impl Engine
 
     pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)
         requires self.inv(), self.state.has_room(), self.vote_req_ok(req),   // [K row 29] a well-formed vote request from another node
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(old(self).state.universe(), req))]),   // [A20-7] the receipts read the request
+            self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded
             // [O10-13] honest IOMatch: the host holds the reply until the vote's io flushes (`IOId::new(vote)`); by then it is raw-recorded, or it is owed by a ticket on that io now
             self.state.reply_bound(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data)), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),
     {
@@ -554,7 +555,13 @@ impl Engine
 
         // Return the updated vote, this way the candidate knows which vote is granted, in case
         // the candidate's vote is changed after sending the vote request.
+        let ghost mid = *self;   // [A20-7]
         self.ghost_vote_req(Ghost(pre), Ghost(req), res.is_ok());   // [O4] LStepDown + LGrantVote, or LRejectVote
+        proof {   // [A20-7] the growth: the vote's update, then the recordings
+            let xs = set![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(pre.state.universe(), req))];
+            crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.state, xs);
+        }
         VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())
     }
 
@@ -621,7 +628,7 @@ impl Engine
     #[verifier::spinoff_prover]
     pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
         requires self.inv(), self.state.has_room(), self.vote_resp_ok(target, resp),   // [K row 32] a well-formed vote response from another node
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, crate::ports::openraft::coupling::vote::vote_resp_reads(old(self).state.universe(), target, resp)), self.inv(),   // [A20-7] the receipts read the response
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -635,6 +642,7 @@ impl Engine
             self.state.last_log_id().display()
         );
 
+        proof { let xs = crate::ports::openraft::coupling::vote::vote_resp_reads(pre.state.universe(), target, resp); crate::ports::openraft::coupling::grows::lemma_log_grows_refl(pre.state); crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, pre.state, xs); }   // [A20-7] nothing recorded yet
         let Some(candidate) = self.candidate.as_mut() else {   // [O3, T3] the accessor named as its field (a `&mut` accessor has no contract)
             // If the voting process has finished or canceled,
             // just ignore the delayed vote_resp.
@@ -645,9 +653,18 @@ impl Engine
         if resp.vote_granted && &resp.vote == candidate.vote_ref() {
             let quorum_granted = candidate.grant_by(&target);
             self.ghost_vote_granted(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LReceiveVoteGranted
+            let ghost mid = *self;   // [A20-7]
             if quorum_granted {
                 crate::ports::openraft::shims::tracing::info!("a quorum granted my vote");
                 self.establish_leader();
+            }
+            proof {   // [A20-7] the growth: the grant's recording, then the leader's establishment
+                let xs = crate::ports::openraft::coupling::vote::vote_resp_reads(pre.state.universe(), target, resp);
+                let u = pre.state.universe();
+                let g = set![(crate::ports::openraft::coupling::rank::rank(u, target), crate::protocol::RaftOR::types::LRaftMessage::VoteResponse { term: crate::ports::openraft::coupling::rank::enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: true, voter: crate::ports::openraft::coupling::rank::rank(u, target) })];
+                crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(pre.state, mid.state, g, xs);
+                crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(mid.state, self.state, xs);
+                crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.state, xs);
             }
             return;
         }
@@ -685,7 +702,16 @@ impl Engine
 
         // Update if resp.vote is greater.
         VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();
+        let ghost mid = *self;   // [A20-7]
         self.ghost_vote_resp_reject(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LStepDown on a higher vote, else nothing
+        proof {   // [A20-7] the growth: the vote's update, then the recording
+            let xs = crate::ports::openraft::coupling::vote::vote_resp_reads(pre.state.universe(), target, resp);
+            let u = pre.state.universe();
+            let r = set![(crate::ports::openraft::coupling::rank::rank(u, target), crate::ports::openraft::coupling::view::vote_resp_view(u, resp, crate::ports::openraft::coupling::rank::rank(u, target)))];
+            crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(mid.state, self.state, r, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.state, xs);
+        }
     }
 
     /// Handle a Pre-Vote response.
@@ -703,7 +729,7 @@ impl Engine
     pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
         requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
             self.vote_resp_ok(target, resp),   // [K row 32] a well-formed reply from another node
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), self.inv(),
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), target), crate::ports::openraft::coupling::view::prevote_resp_view(old(self).state.universe(), resp))]), self.inv(),   // [A20-7] the receipt reads the reply
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -717,6 +743,7 @@ impl Engine
             self.state.last_log_id().display()
         );
 
+        proof { let xs = set![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), target), crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp))]; crate::ports::openraft::coupling::grows::lemma_log_grows_refl(pre.state); crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, pre.state, xs); }   // [A20-7] nothing recorded yet
         if self.pre_candidate.is_none() {
             // The Pre-Vote round has finished or been canceled; ignore the delayed response.
             return;
@@ -732,6 +759,7 @@ impl Engine
                 crate::ports::openraft::shims::tracing::info!("a quorum would grant the vote; starting a real election");
                 self.elect();
             }
+            proof { let xs = set![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), target), crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp))]; crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, self.state, xs); }   // [A20-7] a campaign records no receipt
             return;
         }
 
@@ -750,11 +778,19 @@ impl Engine
         // Pre-Vote round (update_vote would clear pre_candidate via become_following).
         // Without this term propagation, a lower-term cohort can never discover a higher
         // term via Pre-Vote and stays permanently deadlocked (issue #1796).
+        let ghost mid0 = *self;   // [A20-7]
+        proof { let xs = set![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), target), crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp))]; crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid0.state, xs); }
         if resp.vote.as_ref_vote() > self.state.vote_ref().as_ref_vote() {
             let vote = resp.vote.to_non_committed().into_vote();
             VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();
             proof { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(resp.vote.leader_id, resp.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed); }   // [O4] a greater reply names another node (K row 32)
+            let ghost mid = *self;   // [A20-7]
             self.ghost_adopt_vote(Ghost(pre), Ghost(target), Ghost(resp), Ghost(crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp)));   // [O4] LStepDown on a higher vote, else nothing
+            proof {   // [A20-7] the growth: the vote's update, then the recording
+                let xs = set![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), target), crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp))];
+                crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs);
+                crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.state, xs);
+            }
         }
     }
 

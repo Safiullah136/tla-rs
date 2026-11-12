@@ -1019,6 +1019,13 @@ impl Engine {
 
 /// [O4-7] The refusal a replication stream reports as `HigherVote`: the target's `AppendResponse` at its vote's term
 /// (`ghost_ae_low_vote` records it as `reject_resp`).
+/// [A20-7] What a vote response from `target` is read as: its view, which for a grant of this candidacy is the
+/// granted response at the vote's term.
+pub open spec fn vote_resp_reads(u: Set<u64>, target: u64, resp: VoteResponse) -> Set<(int, LRaftMessage)> {
+    set![(rank(u, target), vote_resp_view(u, resp, rank(u, target))),
+         (rank(u, target), LRaftMessage::VoteResponse { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: true, voter: rank(u, target) })]
+}
+
 pub open spec fn higher_msg(u: Set<u64>, target: u64, higher: crate::ports::openraft::type_config::alias::VoteOf) -> LRaftMessage {
     LRaftMessage::AppendResponse { term: enc(u, higher.leader_id.term, higher.leader_id.node_id), success: false, match_index: 0, follower: rank(u, target), read_ctx: 0 }
 }
