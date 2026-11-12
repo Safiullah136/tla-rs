@@ -144,7 +144,7 @@ impl RaftState {
             cond ==> replay(old(self).glog()).role is Leader && old(self).gc().servers.contains(f) && 0 <= f <= u64::MAX
                 && 0 <= mi <= replay(old(self).glog()).log.len() && mi <= u64::MAX - 1,
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(old(self), self, set![(f, ack_msg(replay(old(self).glog()), f, mi))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             self.log_ok(),
             fully_closed(self.glog()),
@@ -175,6 +175,7 @@ impl RaftState {
             }
         }
         self.record_segment_if(Ghost(cond), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { let ghost xs = set![(opener->Recv_0, opener->Recv_1)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(cond, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(*old(self), *self, crate::ports::openraft::coupling::segment::opener_reads(cond, opener), xs); }   // [A20-7]
         proof { reveal(RaftState::tick_post); }   // [O10-13]
         let ghost g0 = self.gs;
         self.gs.match_g = Ghost(if cond { g0.match_g@.insert(f as u64, mi as u64) } else { g0.match_g@ });

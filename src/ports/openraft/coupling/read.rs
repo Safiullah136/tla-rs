@@ -285,7 +285,7 @@ impl Engine {
         requires
             old(self).inv(),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(old(self).state.universe(), v.leader_id.node_id), echo_msg(old(self).state.universe(), v, x))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -314,6 +314,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(echo), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(self.state.dep_now()));   // [O10-13] the echo rides the append reply: held until the accepted io flushes
+        proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(echo, Entry::Recv(src, m), xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(pre.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(echo, Entry::Recv(src, m)), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.sent_g = Ghost(if echo { 0int } else { g0.sent_g@ });
@@ -619,6 +620,18 @@ pub open spec fn ack_resp(term: int, voter: int, x: int) -> LRaftMessage {
     LRaftMessage::AppendResponse { term: term, success: true, match_index: 0int, follower: voter, read_ctx: x }
 }
 
+/// [A20-7] What `ghost_read_ack` reads: the acknowledgement of the newest read the stream's instant covers.
+pub(crate) open spec fn ack_recv(pre: Engine, target: u64, t: InstantOf) -> (int, LRaftMessage) {
+    let u = pre.state.universe();
+    let s = replay(pre.state.glog());
+    let rs = pre.state.gs.reads_g@;
+    let ks = pre.state.gs.rkeys_g@;
+    let k = last_below(rs, ks, t, rs.len() as int);
+    let voter = rank(u, target);
+    let x = if k >= 0 { rs[k].ctx } else { 0int };
+    (voter, ack_resp(s.current_term, voter, x))
+}
+
 impl Engine {
     /// [O4-7] A `HeartbeatProgress(target, t)` that moved the leader's clock (§2.11; K row 49: `target` answered, at this
     /// leader's vote, the RPC this leader sent at `t`, whose read context was that of the last read queued before `t`):
@@ -641,7 +654,7 @@ impl Engine {
             pre.state.universe().contains(target),   // [K row 49] a node of the universe
             target != pre.config.id,
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![ack_recv(pre, target, t)]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -684,6 +697,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(rec), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { let ghost xs = set![(voter, ack_resp(s.current_term, voter, x))]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(rec, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e1.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(rec, opener), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         self.state.gs.reads_g = Ghost(if rec { reads2 } else { rs });
         proof {

@@ -194,7 +194,7 @@ impl Engine {
             old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(v)) } else { pre.state.io_state.log_progress.accepted }),
             old(self).state.io_state.cluster_committed == pre.state.io_state.cluster_committed,
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(pre.state.universe(), v.leader_id.node_id), m)]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             pre.state.glog().is_prefix_of(self.state.glog()),
@@ -241,6 +241,7 @@ impl Engine {
         }
         proof { crate::ports::openraft::raft_state::RaftState::lemma_vote_moved(pre.state, self.state); }   // [O12-2] the log invariant at the vote `update_vote` left; a strictly greater vote leaves the state raised
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(down, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(down, opener), xs); }   // [A20-7]
         proof {   // [O10-13, T7b] the receives: the step-down's, when it was recorded
             if down { lemma_recvs_of_segment(pre.state.glog(), opener, down_sets, no_sends, label); assert(recvs_of(pre.state.glog()).push(m) =~= recvs_of(pre.state.glog()) + seq![m]); }
             else { assert(recvs_of(pre.state.glog()) + Seq::<LRaftMessage>::empty() =~= recvs_of(pre.state.glog())); }
@@ -372,7 +373,7 @@ impl RaftState {
                 m->AppendEntries_term, m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_has_entry,
                 m->AppendEntries_read_ctx, 0, seq![reject_resp(replay(old(self).glog()), old(self).gc())]),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(old(self), self, set![(src, m)]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.log_ok(),
             fully_closed(self.glog()),
             old(self).glog().is_prefix_of(self.glog()),
@@ -399,6 +400,7 @@ impl RaftState {
         }
         let ghost l0 = old(self).glog();   // [O10-13, T7b]
         self.record_segment_if(Ghost(true), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));
+        proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, Entry::Recv(src, m), xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(*old(self), *self, crate::ports::openraft::coupling::segment::opener_reads(true, Entry::Recv(src, m)), xs); }   // [A20-7]
         proof { assert(sends[0] == (src, reject_resp(s, c))); reveal(RaftState::sends_bound); reveal(RaftState::tick_post); }   // [O10-10, O10-13]
         proof { lemma_recvs_of_segment(l0, Entry::Recv(src, m), sets, sends, label); }   // [O10-13, T7b]
         let ghost g0 = self.gs;

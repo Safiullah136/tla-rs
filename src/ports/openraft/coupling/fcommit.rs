@@ -336,6 +336,14 @@ pub proof fn lemma_commit_ok_here(st: RaftState, l: LogIdOf)
 }
 
 
+/// [A20-7] What `ghost_learn_commit` reads: the commit share of the request's leader at the new local commit.
+pub(crate) open spec fn learn_recv(pre: Engine, e1: Engine) -> (int, LRaftMessage) {
+    let u = pre.state.universe();
+    let l = e1.state.io_state.apply_progress.accepted.unwrap();
+    let cv = e1.state.io_state.cluster_committed.value.unwrap().committed_vote.leader_id;
+    (rank(u, cv.node_id), LRaftMessage::CommitInfo { term: enc(u, cv.term, cv.node_id), commit: l.index as int, commit_term: enc(u, l.leader_id.term, l.leader_id.node_id) })
+}
+
 impl Engine {
     /// [O4-4 (d)] The carrier's commit step (`update_committed` after a request): when the commit index moves,
     /// `LLearnCommit` on the share of the new commit position at the cluster commit's vote (its leader shared every
@@ -345,7 +353,7 @@ impl Engine {
     pub(crate) fn ghost_learn_commit(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(c): Ghost<Option<LogIdOf>>)
         requires Engine::learn_req(pre, *old(self), v, c),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![learn_recv(pre, *old(self))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -393,6 +401,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(moved), Ghost(Entry::Recv(rank(u, cv.node_id), m)), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { let ghost xs = set![(rank(u, cv.node_id), m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(moved, Entry::Recv(rank(u, cv.node_id), m), xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e1.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(moved, Entry::Recv(rank(u, cv.node_id), m)), xs); }   // [A20-7]
         let ghost e2 = *self;
         proof {
             if moved { assert(replay(e2.state.glog()) == (LState { commit_index: n, conf_committed: cc1, ..s })); }
