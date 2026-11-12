@@ -2015,6 +2015,20 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
      (the broadcast labels for `RequestVote` and `CommitInfo`), and `theorem_exec_openraft`.
   Not covered: runs with a restart (O12-3's certificate is the ingredient; the crash variant of the run theorem is
   on `raftrs-b45`).
+  **Status 2026-11-12 (in progress; the crate does not verify at the branch head).** Done: step 1 (all 28 steps;
+  two rlimits raised); step 4 (`ports/openraft/exec_bridge.rs`: `OrWire`, `recorded_to`, `lemma_bcast_kinds`,
+  `ExecBridge<RaftOrP>`, `or_call`, `theorem_exec_openraft`; 11 verified), with the theorem conditional on `or_call`
+  at every call; step 3 through the coupling layer and the Engine: the thirteen recorders of a `Recv`
+  (`vote.rs`, `commit.rs`, `fcommit.rs` `learn_recv`, `read.rs` `ack_recv`, `snap.rs`, `follow.rs` `ae_reads`), the
+  three multi-segment recordings (the eager sends and the leader's batch record no receipt, `quiet`; the follower's
+  components read the request's), `replication_handler` (`ack_reads`, `progress_reads`) and every step of
+  `engine_impl.rs` state `log_grows_in` with the readings of their parameters, each module verified on its own.
+  Open: the carrier's `handle_append_entries_request` (stated, `ae_request_reads`; runs out of rlimit, being
+  located) and `handle_notification` (not stated yet: its readings are per notification kind); the lemma from a
+  step's `log_grows_in` to `or_call`; step 2 with destinations (`recorded_to`: today's E1 names no destination);
+  the gate. Notes: `Set::new` cannot be used on the 10.18 release (sets are built with `set!`, `range().map()`,
+  `insert`); a function of the form "record, ghost fields, eager sends" needs its growth chain asserted link by
+  link (the broadcast chain runs out once the growth states the receipts).
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

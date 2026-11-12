@@ -741,17 +741,31 @@ impl CoreProtocol
         self.pending_read_deadline_notifier.set_deadline(deadline);
     }
 
-    #[verifier::rlimit(80)]   // [A20-7] the growth now states the view too
+    /// [A20-7] What the steps of an AppendEntries request read: its components, the commit share of its leader at
+    /// this node's new commit (`learn_recv`: the request carries the leader's commit, the node adopts what its log
+    /// holds of it), and the echo of its read context `x`.
+    pub(crate) open spec fn ae_request_reads(e0: Engine, e2: Engine, req: AppendEntriesRequest, x: int) -> Set<(int, crate::protocol::RaftOR::types::LRaftMessage)> {
+        let u = e0.state.universe();
+        let src = crate::ports::openraft::coupling::rank::rank(u, req.vote.leader_id.node_id);
+        crate::ports::openraft::coupling::follow::ae_reads(src, u, req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries })
+            .insert(crate::ports::openraft::coupling::fcommit::learn_recv(e0, e2))
+            .insert((src, crate::ports::openraft::coupling::read::echo_msg(u, req.vote, x)))
+    }
+
+    #[verifier::rlimit(400)]   // [A20-7] the growth now states the view too
     pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx, Ghost(x): Ghost<int>)   // [O4-7] the request's read context (ghost, from the host: K row 36)
         requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::ae_request_reads(old(self).engine, self.engine, req, x)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the request
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: req: {}", func_name!(), req);
 
+        let ghost p0 = self.engine;   // [A20-7]
+        let ghost rq = req;   // [A20-7]
         let segment = LogSegment::new(req.prev_log_id, req.entries);
         self.engine.handle_append_entries(&req.vote, segment, tx);
+        let ghost e_a = self.engine;   // [A20-7]
 
         // Record append entries to external metrics recorder
         if let Some(r) = &self.metrics_recorder {
@@ -771,8 +785,33 @@ impl CoreProtocol
             }
         }
         self.engine.state.update_committed(committed);
+        let ghost e_b = self.engine;   // [A20-7]
         self.engine.ghost_learn_commit(Ghost(pre_c), Ghost(req.vote), Ghost(req.leader_commit));   // [O4-4 (d)] LLearnCommit when the commit moves (coupling.md §2.9)
+        let ghost e_c = self.engine;   // [A20-7]
         self.engine.ghost_ae_echo(Ghost(req.vote), Ghost(x));   // [O4-7] the echo of the request's read context (coupling.md §2.11)
+        proof {   // [A20-7] the growth, link by link, each link's reading among the request's
+            let u = p0.state.universe();
+            let src = crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id);
+            let a = crate::ports::openraft::coupling::follow::ae_reads(src, u, rq.vote, LogSegment { prev_log_id: rq.prev_log_id, entries: rq.entries });
+            let xs = Self::ae_request_reads(p0, self.engine, rq, x);
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&p0.state, &e_a.state, a));
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_b.state, &e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)]));
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_c.state, &self.engine.state, set![(src, crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))]));
+            assert(xs.contains(crate::ports::openraft::coupling::fcommit::learn_recv(p0, self.engine)));
+            assert(xs.contains((src, crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))));
+            assert(a.subset_of(xs));
+            assert(e_b.state.gs.tl == e_a.state.gs.tl);
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&e_a.state, &e_b.state)) by { crate::ports::openraft::coupling::grows::lemma_log_grows_refl(e_a.state); }
+            assert(e_c.state.universe() == u && pre_c.state.universe() == u);
+            assert(crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b) == crate::ports::openraft::coupling::fcommit::learn_recv(p0, self.engine));
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(p0.state, e_a.state, a, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(e_a.state, e_b.state, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_a.state, e_b.state, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e_b.state, e_c.state, set![crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b)], xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_b.state, e_c.state, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e_c.state, self.engine.state, set![(src, crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))], xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(p0.state, e_c.state, self.engine.state, xs);
+        }
     }
 
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
