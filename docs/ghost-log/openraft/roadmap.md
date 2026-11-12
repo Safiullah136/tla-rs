@@ -508,6 +508,27 @@ should use, in place of "a step is verified when it is recorded" and "every mess
    `restart_ok`'s other clauses (the disk agrees with the certificate's state) are read against this longer
    certificate: it may hold a leader's entries the disk does not, which `LRestart` cuts.
 
+**The negative cases (2026-11-12; `coupling/negatives.rs`).** A reviewer's question: checking each message
+against a permission is weaker than showing that all of them fit one legal execution; six ways it could fail.
+A ticket is a recorded transition (its writes and its exact list of sends are one action from the state the
+certified log and the earlier open tickets reach, and the next ticket starts from its post-state), which
+answers most of them; four are now theorems, verified with the port:
+
+| case | answer | where |
+|---|---|---|
+| 1. two permissions for incompatible results | after a grant to `a`, no group is a grant to `b ≠ a` at that term, closed or not | `lemma_no_second_grant` |
+| 2. a permission that admits both outputs of a choice | a group that answers a vote request sends exactly one reply, granted under `GrantVote`, refused under `RejectVote` | `lemma_vote_reply_is_one` |
+| 3. a reply justified from a state that is not its place in the history | a refusal carrying another term than the state's is not a legal group | `lemma_no_stale_refusal` |
+| 4. open tickets missing from the composition | the composition theorem reads the certified logs; the sequential view is a certificate too (`lemma_node_cert`). Being changed elsewhere, not here | — |
+| 5. the check at the send | the Engine does no io: it queues commands the host runs after the handler returns, and a held reply is checked again when released (`theorem_respond_release`). Rests on that structure | — |
+| 6. a state-only step outside the specification | a group that would move the commit index beyond the log is not a legal `AdvanceCommitIndex`; an unrecorded change breaks the coupling every handler ends with | `lemma_no_commit_beyond_log` |
+
+**Open, of case 2: occurrences.** The match of the Engine's output to the log is membership (`cmd_ok`: the
+command's message is recorded in the view), not a count: the same message sent twice by the code passes. Sound
+for a network that may duplicate and reorder, which is the model here; tracking each recorded send against one
+command would restate `wire_ok` over positions and touch every command proof. Not started. The held replies
+are the exception: a ticket's sends are released once.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
