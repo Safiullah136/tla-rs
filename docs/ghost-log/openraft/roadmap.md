@@ -400,9 +400,30 @@ that buy nothing the one refusal site does not already have.
 local invocation: 9,071 verified, no trigger notes; the one failure is smoltcp's `Assembler::add_at`, which
 fails the same way on `main` with this invocation.
 
+**The other classes (analysis 2026-11-12; nothing proved yet).** After a settle, an open ticket whose sends are
+recorded has `rel` strictly before `dep` (its `rel` is covered, its `dep` is not). So the classes to look at are
+exactly the recordings with `rel ≺ dep`, or `rel` none and `dep` pending.
+
+| class | `rel` / `dep` | reading | route |
+|---|---|---|---|
+| vote refusal | vote's io / pending appends | writes nothing, depends on the term only | early (O12-1, O12-2): done |
+| vote grant | vote's io / accepted io | at a strictly greater vote the state is `raised`: `dep` *is* the vote's io and every earlier `dep` is below it. At an equal vote the vote is uncommitted, so by J1 every open `dep` has a vote part at most an uncommitted vote, and an io with that vote part is at most the vote's io in the full order (a vote io names no log position). Either way `dep ⪯ rel`: released means closable | not an early send at all; to prove: `dep ⪯ rel` at the grant, one lemma from `cover_ok` (the demoted state needs a look: the stored io is above the demoted vote's) |
+| snapshot refusal (`snap.rs:158`) | vote's io / accepted io | like the vote refusal: no writes, the reply carries the term | early, after widening `can_mark` from `RejectVote` to "writes nothing and is the same action from any state of the same term" |
+| leader's eager sends (`sends.rs`, `rel` none) and its batch | none / the leader's unflushed append | the leader sends entries its own disk does not hold yet. This is legal Raft and legal in RaftOR: `LClientRequest` leaves `durable_len` alone, `LSendAppendEntries` reads the log, and `LRestart` cuts the log to `durable_len`. The specification already models the loss; the ticket waits for the flush only because every ticket gets the accepted io as `dep` | not early marking. The restart certificate may keep these tickets: O12-3 |
+| snapshot-install reply (`snap.rs:664`, `rel` none) | none / accepted io | recorded at the step because the reply's real condition (`Condition::Snapshot`) is a cursor the ticket's io does not express. The host has not sent it yet when the model says so | a modelling residue (the model sends earlier than the host), not an exposure of the code; needs a second kind of release condition |
+
+The useful distinction is which tickets *claim durability*: a vote ticket (the term and the vote survive
+`LRestart`), a follower's append (`durable_len` is set to the new length when the reply is sent). Those must wait
+for their io, and the host does hold their sends on it. A ticket that claims none (a leader's proposal and
+sends, a read, a commit advance, a refusal) loses nothing in a crash that `LRestart` does not already take away.
+
 **O12-3, the restart (open).** `restart_cert` closes the prefix the durable io covers and drops the rest. With
 O12-1 the released early tickets among the dropped ones can be appended to the certificate (`ahead_at` at
-`j = settle_count`), which turns the row into a theorem for them. Needs `sends_ok` and the rest of `restart_ok`
+`j = settle_count`), which turns the row into a theorem for them. For the leader's tickets the same move is
+wanted with a different justification (above): they claim no durability, so they may stay in the certificate
+and `LRestart` removes what the disk did not hold. What that needs is the dropped tickets' actions holding
+without the tickets dropped before them, which is `ahead_at` again; whether it holds for a leader's tickets
+behind an unflushed vote commit is the open question. Needs `sends_ok` and the rest of `restart_ok`
 restated over the extended certificate (its state is the same: the appended groups write nothing).
 
 **O12-4, "certify at the close" (wording, with O12-3).** The certified log already grows only at a close.
