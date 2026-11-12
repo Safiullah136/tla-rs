@@ -516,6 +516,7 @@ impl CoreProtocol
             pre.lemma_batch_ok(ps, em);
         }
         let ghost mid = self.engine;
+        proof { Engine::lemma_log_ok_moved(pre, self.engine); }   // [O12-2]
         self.engine.state.record_batch(Ghost(es), Ghost(jm));
         let ghost st_b = self.engine.state;   // [O10-13]
         proof { crate::ports::openraft::coupling::rank::lemma_rank_bounds(self.engine.state.universe(), self.engine.config.id); }

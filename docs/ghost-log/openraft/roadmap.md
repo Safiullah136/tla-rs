@@ -305,6 +305,209 @@ entry's own parameter (auditable one by one, as raft-rs's were before A19), the 
 a trusted boundary row anyway, and the work is about the size of raft-rs's A19-4. Taken up again if the paper claims
 the full template for every case or a review asks.
 
+### 0.5 O12: every send belongs to a certified action (started 2026-11-11, branch `openraft`)
+
+**The requirement.** The exposure rule: a message the host has sent must belong to an action whose effects a
+restart keeps. In the ticket reading that is `raw_recorded(tl, m) ==> recorded(cert(tl), m)`. O10-13 does not
+have it as an invariant: it is the restart's explicit row (finding (i), `restart_ok`'s clause
+`raw_recorded(k0, m) ==> recorded(kl, m)`). The row fails to be a theorem for a ticket whose release io (`rel`)
+is covered while an earlier ticket's dependency (`dep`) is not:
+
+| Send released while an earlier ticket is open | `rel` | Status |
+|---|---|---|
+| vote refusal behind unflushed appends | `IOId::new(vote)` | O12-1 mechanism done; O12-2 coverage open |
+| repeated grant (the vote unchanged) behind unflushed appends | `IOId::new(vote)` | open: `LGrantVote` writes (`accepted`, `sent_len`, `pending_reads`), so it does not commute for free |
+| a leader's eager `AppendEntries` | none (sent at the step) | open, not analysed |
+| snapshot-install reply | `Condition::Snapshot` | open, not analysed (the residual early record of O10-13) |
+
+**Why the early ticket is not closed out of order.** The library could do it (a group with no write commutes
+with every pending effect; `swap_ok` generalizes from `Send` to "not a `Set`"). But `glog()` is the sequential
+view `view(tl) = cert ++ open groups`, which every Couple clause and every step lemma reads as a value, and a
+close ahead of an open ticket would move the closed group in front of the open ones: the view would no longer
+grow by extension, and `ghost_settle`'s `glog() == old(glog())` would be false. So the early ticket stays open,
+in place, and the invariant states what makes its send legal: its action holds from the certified state too.
+
+**O12-1, the mechanism (done 2026-11-11; `coupling/ahead.rs`).**
+- `Open.early`: the host may release this ticket's sends while earlier tickets are open. Set by `tl_mark_early`
+  under `can_mark`: the label is `RejectVote`, the ticket writes nothing, its sends are still owed, and every
+  earlier open ticket that changes the term has `dep ⪯` this ticket's `rel`. `record_ticket` (`segment.rs`)
+  marks a new ticket whenever `can_mark` holds, before the settle that may release it; no caller changed.
+- `early_ok` (kept by every ticket operation): the three facts above, for every early ticket.
+- `ahead_at(tl, c, i)`: the `i`-th open group is its labelled action from the certified state *and* from the
+  state after each earlier open ticket (`view_upto(tl, j)`, `j <= i`). The quantification over `j` is what a
+  restart needs: it closes a prefix of the open tickets and drops the rest.
+- `lemma_ahead`: at a settled history, a released early ticket has `ahead_at`. The argument: a still-open
+  earlier ticket is not closable (`settled_now`); if it changed the term its `dep` would be below the early
+  ticket's `rel`, which is flushed, so it would be closable (`lemma_releasable_below`); so the term is the same
+  at every `view_upto(tl, j)`, and an unguarded refusal that writes nothing is the same action from any state
+  of the same term (`lemma_reject_moves`).
+- `sends_acc`: every raw-recorded message is in the certified log or among the recorded sends of a ticket that
+  is still open. `sent_ahead`: every early ticket whose sends are recorded has `ahead_at`.
+- `ahead_ok = early_ok ∧ sends_acc ∧ sent_ahead` is a clause of `RaftState::log_ok`, kept by `settle_tickets`,
+  `extend_tickets`, `record_ticket`, the empty log and the restart's fresh history.
+- `theorem_sent_ahead`: under `ahead_ok`, every message sent is certified, or it is a recorded send of an open
+  ticket, and if that ticket is early its action holds from the certified state.
+
+**Cost on the existing proofs.** `ahead_ok` is opaque (one atom in `log_ok`); open, it pushed `ghost_vote_req` and
+`lemma_commit_guard` over their limits. With it opaque, four functions that sat at their limits needed more:
+`ghost_vote_resp_reject` and `ghost_ae_echo` (default to 30), `lemma_append_coupled` (30 to 90),
+`ghost_read_answer` (60 to 500). The last one is out of proportion (150 was not enough) and unexplained: to be
+profiled. Whole crate on verus-1018, local invocation: 9,037 verified; the only failures are two smoltcp
+functions (`Assembler::add_at`, `process_payload`) that fail the same way on a clean copy of `main` with this
+invocation, so they are not this change's.
+
+**Gate.** O12-1 at `4c3ec3e6`: six jobs green, rolling 9,039 verified / 0 errors, no trigger notes (2026-11-11;
+the two smoltcp functions pass there).
+
+**O12-2, coverage (done 2026-11-12; `coupling/cover.rs`).** O12-1 marked a refusal only when `can_mark` held;
+now it always holds at `ghost_vote_req`'s refusal. The fact needed: at a refusal, every open ticket that changes
+the term has `dep ⪯ IOId::new(current vote)`. It is true because a term change is a vote change, a vote change
+resets the accepted io to the new vote's io, and the vote only grows. It is kept as an invariant,
+`cover_ok(tl, vote, accepted)`, a clause of `RaftState::log_ok`:
+
+- the accepted io's vote part is at most the vote, or it is the stored io of a vote demoted at a restart
+  (`io_demoted`, F-O2's exception; this is `RaftState::wf`'s clause restated so that a recording has it);
+- (J1) the same for every open ticket's `dep`;
+- (J2) every open ticket that changes the term has `dep ⪯ IOId::new(vote)` in the full order;
+- before any io is accepted, no open ticket has a `dep` (so `initialize`, which may set any vote of term 0 on
+  a fresh store, keeps the invariant: `lemma_cover_revote`).
+
+J1 is on the vote part because "every open `dep` is at most the accepted io" in the full order is not
+available: `accept_log_io` checks the vote part only. It is what a term-changing recording needs of the tickets
+before it: the vote has just grown strictly, so every earlier `dep` is below the new vote's io
+(`lemma_cover_raise`, which also gives `all_below`, carried to the recording).
+
+What keeps it:
+
+| event | how | where |
+|---|---|---|
+| a ticket is opened | the new `dep` is the accepted io or an earlier one: bounded (`lemma_next_dep_dvl`). A label outside `may_raise_term` keeps the term by the specification (`lemma_label_keeps_term`); `GrantVote`, the follower's append family and `InstallSnapshot` may raise it in the specification and never do here (the step down is its own ticket), which the site shows (`RaftState::rec_ok`) | central: `record_ticket`, `record_segment_if` |
+| a term-changing ticket is opened (`StepDown` ×5, the campaign) | the state is `raised`: the accepted io is the vote's and every open `dep` is below it | `lemma_vote_moved` before the recording, one line per site |
+| the vote grows / the accepted io moves under the same vote | monotone (`lemma_cover_raise`, `lemma_cover_acc`) | `establish_leader`, the leader's batch, the follower's append, the snapshot install |
+| a multi-segment step (`ghost_extend`) | it keeps the term (`ext_ok`), so no new ticket changes it (`lemma_term_mono`) | central; three sites |
+| release, close, settle | `dep`s unchanged | central |
+| the restart | a fresh history; its tickets are all on the stored vote's io and keep the term (`flat`, carried across the two recordings), so the invariant holds at the demoted vote (`lemma_cover_demote`) | `ghost_restart`, `lemma_restart_demoted` |
+
+**The coverage statement.** `record_ticket`: under `cover_ok`, a refusal that writes nothing and is held on the
+vote's io satisfies `can_mark` (`lemma_cover_can_mark`) and is marked early; so a recording leaves no open
+refusal unmarked that was not there before (`no_new_plain_reject`, an ensures of `record_segment_if`).
+It is *not* stated as the invariant "every open refusal is early": the tickets a multi-segment step opens are
+read back from a log, and that none of them is a refusal would be a fact about each of the three logs
+(the leader's batch, the streams' sends, the follower's components). None is; proving it is three inductions
+that buy nothing the one refusal site does not already have.
+
+**Cost.** `establish_leader` 30 to 100 (30 is not enough with the vote-raise step). Whole crate on verus-1018,
+local invocation: 9,071 verified, no trigger notes; the one failure is smoltcp's `Assembler::add_at`, which
+fails the same way on `main` with this invocation.
+**Gate.** O12-2 at `5b4ef033`: six jobs green, rolling 9,072 verified / 0 errors (2026-11-12).
+
+**The other classes (analysis 2026-11-12; nothing proved yet).** After a settle, an open ticket whose sends are
+recorded has `rel` strictly before `dep` (its `rel` is covered, its `dep` is not). So the classes to look at are
+exactly the recordings with `rel ≺ dep`, or `rel` none and `dep` pending.
+
+| class | `rel` / `dep` | reading | route |
+|---|---|---|---|
+| vote refusal | vote's io / pending appends | writes nothing, depends on the term only | early (O12-1, O12-2): done |
+| vote grant | vote's io / accepted io | at a strictly greater vote the state is `raised`: `dep` *is* the vote's io and every earlier `dep` is below it. At an equal vote the vote is uncommitted, so by J1 every open `dep` has a vote part at most an uncommitted vote, and an io with that vote part is at most the vote's io in the full order (a vote io names no log position). Either way `dep ⪯ rel`: released means closable | not an early send at all; to prove: `dep ⪯ rel` at the grant, one lemma from `cover_ok` (the demoted state needs a look: the stored io is above the demoted vote's) |
+| snapshot refusal (`snap.rs:158`) | vote's io / accepted io | like the vote refusal: no writes, the reply carries the term | early, after widening `can_mark` from `RejectVote` to "writes nothing and is the same action from any state of the same term" |
+| leader's eager sends (`sends.rs`, `rel` none) and its batch | none / the leader's unflushed append | the leader sends entries its own disk does not hold yet. This is legal Raft and legal in RaftOR: `LClientRequest` leaves `durable_len` alone, `LSendAppendEntries` reads the log, and `LRestart` cuts the log to `durable_len`. The specification already models the loss; the ticket waits for the flush only because every ticket gets the accepted io as `dep` | not early marking. The restart certificate may keep these tickets: O12-3 |
+| snapshot-install reply (`snap.rs:664`, `rel` none) | none / accepted io | recorded at the step because the reply's real condition (`Condition::Snapshot`) is a cursor the ticket's io does not express. The host has not sent it yet when the model says so | a modelling residue (the model sends earlier than the host), not an exposure of the code; needs a second kind of release condition |
+
+The useful distinction is which tickets *claim durability*: a vote ticket (the term and the vote survive
+`LRestart`), a follower's append (`durable_len` is set to the new length when the reply is sent). Those must wait
+for their io, and the host does hold their sends on it. A ticket that claims none (a leader's proposal and
+sends, a read, a commit advance, a refusal) loses nothing in a crash that `LRestart` does not already take away.
+
+**O12-3, the restart (design 2026-11-12; in progress).** `restart_cert` closes the prefix the durable io covers
+and drops the rest; the row (i) then assumes that nothing the dropped tickets sent was sent. The new
+certificate keeps more, with no reordering:
+
+> `restart_cert'` = the open tickets up to the first one that *claims durability* and is not covered by the
+> durable io, followed by the released early tickets after it.
+
+A ticket claims durability when `LRestart` keeps what it wrote: a step down, a grant, a campaign (the term and
+the vote), a follower's append and a snapshot install (`durable_len`). Everything else (a leader's proposals
+and sends, a read, a commit advance, a refusal) writes only what `LRestart` cuts or resets, so keeping it in
+the certificate is the specification's own account of the crash. The prefix is a prefix of the sequential
+view, so it is a legal log (`lemma_fold_ok`); the early tickets after it are appended with `ahead_at`.
+
+What turns the row into a theorem is the classification of the tickets that are sent and still open:
+
+| step | statement | status |
+|---|---|---|
+| S1 | (D) every open `dep` is at most the accepted io, in the full order | **done 2026-11-12** (`deps_acc`, a clause of `cover_ok`; no site needed a new line; a new ticket's `dep` is now exactly the accepted io, `lemma_next_dep_dvl`). Provable after all: `accept_log_io`'s postcondition is "the greater of the old and the new io", so the accepted io only grows; O12-2's design note that this was unavailable read the precondition only. D gives J1 and `all_below` at once |
+
+**Revised 2026-11-12 (S2–S5 below replace the first cut).** Two observations make the rest smaller.
+
+*The crash reads the disk, not the report.* `restart_cert` is taken at the durable io `io`, a parameter of
+the restart, not at the flushed io the Engine was told of. The campaign's `RequestVote` leaves after
+`SaveVote` completed (the runtime runs the two commands in order) but before the Engine hears of the flush,
+so in the ticket history the campaign's ticket is open with its sends recorded, and at a crash it is covered
+by `io`. Holding the request on the reported flush would be dishonest the other way (a message on the wire the
+model has not sent). So the row is not removed for it; it is narrowed to what K row 28 says, at the crash:
+
+> (R1) an open ticket that claims durability and whose sends are recorded is covered by `io`.
+
+*A leader's tickets sit behind a sent claiming ticket.* The last durability-claiming ticket before a leader's
+sends is its campaign, whose sends are recorded; by R1 it is covered, and so is everything before it (the
+`dep`s are monotone). No boundary row at `establish_leader` is needed, and no label of the tickets a
+multi-segment step opens: those tickets are sent at the step (`hold` none), which is all the argument uses.
+
+| step | statement | status |
+|---|---|---|
+| S2 | `claims(o)`: the label is one of `may_raise_term`'s and the ticket writes something. Spec lemma: any other action keeps a follower a follower | done (`keep.rs`) |
+| S3 | (LC) the last open claiming ticket has its sends recorded, or the node is a follower. Kept centrally: a claiming ticket is recorded with `hold` none or leaves the node a follower (a grant, a follower's append); a non-claiming one keeps a follower a follower | done: `keep_ok` is a clause of `log_ok`; every site but one proved its part unaided (`ghost_accept_comps` needed "an io is accepted" as a precondition and rlimit 40) |
+| S4 | (PS) an open ticket that is sent at its step (`rel` none), has sends, is not claiming: every open claiming ticket before it has a claiming ticket with recorded sends between it and the ticket. From LC when it is recorded by a node that is not a follower (the leader's sends) | done, same clause. Plain = sent at the step, with sends, a label outside `may_raise_term` and not `ShareCommit` |
+| S5 | ticket level: `theorem_plain_kept`, under R1 no claiming ticket before a plain one is uncovered by the durable io | done. The message-level statement over `restart_cert'` goes with S6 |
+| S6 | `restart_ok`, `ghost_restart` and `lemma_restart_demoted` over `restart_cert'`: row (i) becomes R1 and the residue | **done 2026-11-12**. `restart_cert` is `view_upto(k0, keep_count(k0, io))`; `restart_ok` no longer assumes "every message sent is certified": it assumes the crashed incarnation's `ahead_ok` and `keep_ok` (invariants, proved), R1 (`out_claims_durable`) and `residue_ok`; `Engine::lemma_restart_sends` (from `keep::theorem_restart_sends`) gives the old row. Nothing else in `restart.rs` changed |
+
+**State after S6.** The leader's eager sends and its batch are out of the assumed row. What `restart_ok` still
+assumes of the sends: R1, and the residue's four kinds. The early vote refusals are in the residue only because
+the certificate is still a prefix: appending the released early tickets after it (they have `ahead_at`) removes
+them (next). Local, whole crate: 9,088 verified, no trigger notes.
+**S7 (done 2026-11-12): the released early tickets are in the certificate.** `restart_cert` is now
+`keep_log(k0, io)`: the kept prefix with the group of every released early ticket after it appended
+(`with_early`). An early ticket writes nothing and has `ahead_at`, so the result is a legal closed log with the
+prefix's state (`lemma_with_early`), and nothing else in `restart_ok` moves. The vote refusals leave the
+residue, which is now: the snapshot refusal, a follower's sends at the step that write nothing (an append
+refusal, the snapshot reply), the pre-vote's commit share. Local, whole crate: 9,090 verified.
+
+**Gate.** S1–S5 at `187669ea`: six jobs green, rolling 9,082 verified / 0 errors (2026-11-12). S6 at `15bde16a`: six jobs green, rolling 9,089 / 0. S7 at `9082b02d`: six jobs green, rolling 9,091 / 0.
+
+**Residue (stays assumed, each named).** A ticket held on an io (`rel` some) that is released ahead and is not
+a vote refusal: the snapshot refusal (`snap.rs:158`). A follower's send at the step that claims nothing: the
+pre-vote's `CommitInfo` (`vote.rs`, `LShareCommit` at commit 0). Both depend on the term only and belong with
+the early tickets once `can_mark` is widened from `RejectVote`. The snapshot-install reply (`snap.rs:664`) is
+recorded at the step while the host holds it on the snapshot's cursor; its label claims durability, so R1
+covers it, which is what the host's condition says.
+
+**The residue, kind by kind (2026-11-12).**
+
+| kind | what its guard reads | can it join the early tickets |
+|---|---|---|
+| snapshot refusal (`install_stale`) | the term only; no write; the reply carries the term. The same shape as a vote refusal | yes, optional: the label `InstallSnapshot` also has the installing branch, so `can_mark` would add "the snapshot's term is below the term". About ten lemmas of `ahead.rs` generalise from "the label is `RejectVote`" |
+| pre-vote's commit share | the term only | not provable: it is sent at the step and waits for nothing, and a follower may send it right after a step down whose vote is not saved yet. This is the code's behaviour, not a gap of the proof: a pre-vote message carries the new term before that term is durable. It changes no state at the receiver, so it is harmless to the protocol, but it is an exception to "a message sent belongs to an action a restart keeps" |
+| append refusal without a cut | the log (whether the previous entry matches) | no: not a function of the term |
+| snapshot-install reply | recorded at the step; the host holds it on the snapshot's cursor | a modelling residue; its label claims durability, so R1 already speaks for it |
+
+**O12-4, the wording (done 2026-11-12, this section).** Three statements the paper and the other documents
+should use, in place of "a step is verified when it is recorded" and "every message sent is certified":
+
+1. *At a step* the code reports what it wrote and what it will send, and the proof establishes the ticket's
+   invariant: the group is its labelled action from the state the certified log and the open tickets before it
+   reach (`segment_ok` at `view_upto`). *At a close* the group joins the certified log, and that the certified log
+   is a legal execution is proved there, from the invariant at index 0 (`lemma_segment`). The check is made at
+   the close against the closed log; the reasoning it uses was done at the step.
+2. *A permission is a ticket*: the messages (destination and every field) and the io whose flush releases
+   them. A send is checked against it twice: when the ticket is opened (the message is an output of the
+   action) and when the host releases the held reply (its view is the ticket's message,
+   `theorem_respond_release`).
+3. *At a restart* the certified log is the open tickets up to the first that claims durability and that the
+   disk does not cover, then the vote refusals released since. Every message sent before the crash is in it,
+   given (R1) the host sent a campaign's request after the vote was saved, and the residue above.
+   `restart_ok`'s other clauses (the disk agrees with the certificate's state) are read against this longer
+   certificate: it may hold a leader's entries the disk does not, which `LRestart` cuts.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**

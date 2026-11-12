@@ -129,6 +129,8 @@ impl RaftState {
             old(self).log_ok(),
             fully_closed(old(self).glog()),
             cond ==> segment_ok(replay(old(self).glog()), old(self).gc(), opener, sets, sends, label),
+            cond ==> old(self).rec_ok(sets, label, hold),   // [O12-2] what the recording owes the coverage invariant
+            cond ==> old(self).rec_keep(sets, sends, label, hold),   // [O12-3] ... and what a restart may keep
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
@@ -142,6 +144,12 @@ impl RaftState {
             Self::sends_bound(*old(self), *self, cond, hold, sends),
             Self::tick_post(*old(self), *self),
             *self == (RaftState { gs: GhostState { tl: self.gs.tl, ..old(self).gs }, ..*old(self) }),
+            cond ==> crate::ports::openraft::coupling::cover::no_new_plain_reject(old(self).gs.tl@, self.gs.tl@),   // [O12-2] coverage: a refusal is recorded early
+            old(self).raised() ==> self.raised(),   // [O12-2] carried across a recording: every open dependency below the vote's io
+            // [O12-2] ... and a flat history (a restart's), when the recording keeps the term
+            crate::ports::openraft::coupling::cover::flat(old(self).gs.tl@, old(self).dep_now())
+                && (cond ==> !crate::ports::openraft::coupling::ahead::may_raise_term(label) || apply_sets(replay(old(self).glog()), sets).current_term == replay(old(self).glog()).current_term)
+                ==> crate::ports::openraft::coupling::cover::flat(self.gs.tl@, self.dep_now()),
     {
         let ghost tl = self.gs.tl@;
         let ghost c = self.gc();
@@ -154,6 +162,13 @@ impl RaftState {
             lemma_prefix_refl(cert(tl));
             if cond {
                 crate::ports::openraft::coupling::gstate::lemma_next_dep(tl, self.dep_now());
+                // [O12-2] the new dependency is bounded by the vote; right after a strict vote raise it is below the vote's io
+                crate::ports::openraft::coupling::cover::lemma_next_dep_dvl(tl, self.vote.data, self.dep_now());
+                if self.dep_now() == Some(IOId::of_vote_spec(self.vote.data)) && crate::ports::openraft::coupling::cover::all_below(tl, self.vote.data) {
+                    crate::ports::openraft::coupling::cover::lemma_next_dep_below(tl, self.vote.data);
+                }
+                assert(crate::ports::openraft::coupling::cover::rec_cover_pre(tl, self.vote.data, dep, hold, sets, label));
+                if crate::ports::openraft::coupling::cover::flat(tl, self.dep_now()) { crate::ports::openraft::coupling::cover::lemma_next_dep_flat(tl, self.dep_now()); }
                 r = record_ticket(tl, c, dep, hold, opener, sets, sends, label, flushed);
                 lemma_segment(l, opener, sets, sends, label, c);
             } else {
@@ -184,12 +199,84 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(r, sends[k].1)
             || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == hold && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(sends[k].1)),
         crate::ports::openraft::coupling::gstate::tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
+        // [O12-2] the coverage invariant, at any vote and accepted io the recording respects
+        forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+            crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c)
+            && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label) && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
+            ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),
+        // [O12-3] what a restart may keep
+        crate::ports::openraft::coupling::keep::keep_ok(tl) && crate::ports::openraft::coupling::keep::rec_keep_pre(replay(view(tl)), hold, sets, sends, label)
+            ==> crate::ports::openraft::coupling::keep::keep_ok(r),
+        // [O12-2] coverage: under the invariant, a refusal that writes nothing and is held on the vote's io is marked
+        // early; so the recording leaves no open refusal unmarked that was not there before
+        (!(label is RejectVote) || (exists|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+            crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) && sets.len() == 0 && hold == Some(IOId::of_vote_spec(v))))
+            ==> crate::ports::openraft::coupling::cover::no_new_plain_reject(tl, r),
+        forall|v: crate::ports::openraft::type_config::alias::VoteOf| #![trigger crate::ports::openraft::coupling::cover::all_below(tl, v)]
+            crate::ports::openraft::coupling::cover::all_below(tl, v) && crate::ports::openraft::coupling::tickets::dep_le(dep, Some(IOId::of_vote_spec(v)))
+            ==> crate::ports::openraft::coupling::cover::all_below(r, v),
+        forall|d: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::flat(tl, d)]
+            crate::ports::openraft::coupling::cover::flat(tl, d) && dep == d
+            && (!crate::ports::openraft::coupling::ahead::may_raise_term(label) || apply_sets(replay(view(tl)), sets).current_term == replay(view(tl)).current_term)
+            ==> crate::ports::openraft::coupling::cover::flat(r, d),
 {
-    let r1 = tl_group_open(tl, c, dep, hold, opener, sets, sends, label);
+    let r0 = tl_group_open(tl, c, dep, hold, opener, sets, sends, label);
     let t0 = tl.opens.len() as int;
+    // [O12] a vote refusal that writes nothing, behind tickets that keep the term or whose io its release io covers,
+    // may be released ahead of them: marked early before the settle that may release it
+    if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) { crate::ports::openraft::coupling::ahead::lemma_ahead_opened(tl, r0, c); }
+    let r1 = if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) && crate::ports::openraft::coupling::ahead::can_mark(r0, t0) { crate::ports::openraft::coupling::ahead::tl_mark_early(r0, c, t0) } else { r0 };
+    assert(view(r1) == view(r0) && cert(r1) == cert(r0));
+    assert forall|m: LRaftMessage| raw_recorded(r0, m) implies raw_recorded(r1, m) by {}
+    assert forall|j: int| 0 <= j < tl.opens.len() implies #[trigger] open_at(r1, j) == open_at(tl, j) by { assert(open_at(r0, j) == open_at(tl, j)); }
     let o = open_at(r1, t0);
     assert(o.sends == sends && o.rel == hold && o.sent is None && o.dep == dep);
+    if crate::ports::openraft::coupling::keep::keep_ok(tl) && crate::ports::openraft::coupling::keep::rec_keep_pre(replay(view(tl)), hold, sets, sends, label) {   // [O12-3]
+        crate::ports::openraft::coupling::tickets::lemma_view_ok(tl, c);
+        lemma_segment(view(tl), opener, sets, sends, label, c);
+        assert forall|i: int| 0 <= i < tl.opens.len() implies #[trigger] r1.opens[i] == tl.opens[i] by { assert(r0.opens[i] == tl.opens[i]); }
+        crate::ports::openraft::coupling::keep::lemma_keep_recorded(tl, r1, c, hold, opener, sets, sends, label);
+    }
     let r = crate::ports::openraft::coupling::gstate::settle_tickets(r1, c, flushed);
+    assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+        crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c)
+        && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label) && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
+        implies crate::ports::openraft::coupling::cover::cover_ok(r, v, acc) by {   // [O12-2]
+        crate::ports::openraft::coupling::tickets::lemma_view_ok(tl, c);
+        lemma_segment(view(tl), opener, sets, sends, label, c);
+        crate::ports::openraft::coupling::cover::lemma_cover_recorded(tl, r1, c, v, acc, dep, hold, opener, sets, sends, label);
+        assert(crate::ports::openraft::coupling::cover::cover_ok(r1, v, acc));
+    }
+    assert forall|v: crate::ports::openraft::type_config::alias::VoteOf| #![trigger crate::ports::openraft::coupling::cover::all_below(tl, v)]
+        crate::ports::openraft::coupling::cover::all_below(tl, v) && crate::ports::openraft::coupling::tickets::dep_le(dep, Some(IOId::of_vote_spec(v)))
+        implies crate::ports::openraft::coupling::cover::all_below(r, v) by {
+        assert(crate::ports::openraft::coupling::cover::front_kept(tl, r1));
+        crate::ports::openraft::coupling::cover::lemma_all_below_front(tl, r1, v);
+    }
+    assert forall|d: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::flat(tl, d)]
+        crate::ports::openraft::coupling::cover::flat(tl, d) && dep == d
+        && (!crate::ports::openraft::coupling::ahead::may_raise_term(label) || apply_sets(replay(view(tl)), sets).current_term == replay(view(tl)).current_term)
+        implies crate::ports::openraft::coupling::cover::flat(r, d) by {
+        crate::ports::openraft::coupling::tickets::lemma_view_ok(tl, c);
+        lemma_segment(view(tl), opener, sets, sends, label, c);
+        crate::ports::openraft::coupling::cover::lemma_flat_recorded(tl, r1, c, d, opener, sets, sends, label);
+    }
+    if !(label is RejectVote) || (exists|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+        crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) && sets.len() == 0 && hold == Some(IOId::of_vote_spec(v))) {   // [O12-2] coverage
+        if label is RejectVote {
+            let (v, acc) = choose|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+                crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) && sets.len() == 0 && hold == Some(IOId::of_vote_spec(v));
+            crate::ports::openraft::coupling::cover::lemma_cover_can_mark(tl, r0, v, acc);
+            assert(open_at(r1, t0).early);
+        }
+        assert forall|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).label is RejectVote && !open_at(r, i).early
+            implies exists|j: int| 0 <= j < tl.opens.len() && crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(tl, j)) == crate::ports::openraft::coupling::tickets::grp(open_at(r, i)) && !open_at(tl, j).early by {
+            let j = choose|j: int| 0 <= j < r1.opens.len() && crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r1, j)) == crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r, i)) && open_at(r1, j).early == open_at(r, i).early;
+            assert(j != t0);
+            assert(open_at(r1, j) == open_at(tl, j));
+        }
+    }
     lemma_send_msgs_len(sends);
     assert forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() implies raw_recorded(r, sends[k].1)
         || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == hold && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(sends[k].1)) by {

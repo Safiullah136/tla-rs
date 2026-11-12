@@ -1839,6 +1839,7 @@ impl Engine {
         assert(post.state.eff_index() == 0 && post.state.com_index() == 0);   // [O8-3] the initialization entry
         assert(post.state.mem_ok());
         assert(post.state.term_view() == 0 && pre.state.term_view() == 0);
+        RaftState::lemma_log_ok_revote(pre.state, post.state);   // [O12-2] nothing accepted yet: the coverage invariant at the new vote
         assert(post.alpha() == pre.alpha());
         Engine::lemma_wire_ok_frame(pre, post);
         crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
@@ -1848,6 +1849,19 @@ impl Engine {
     }
 
     /// [O4-6] The server state is no part of the invariant.
+    /// [O12-2] The log invariant after the code moved the state under the same vote (an accepted io,
+    /// a log id, a commit), the ghost state as it was: the accepted io is still bounded by the vote (`wf`).
+    pub(crate) proof fn lemma_log_ok_moved(pre: Engine, post: Engine)
+        requires
+            pre.state.log_ok(), post.wf(),
+            post.state.gs == pre.state.gs, post.state.vote.data == pre.state.vote.data,
+            crate::ports::openraft::coupling::tickets::dep_le(pre.state.io_state.log_progress.accepted, post.state.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
+        ensures post.state.log_ok(),
+    {
+        assert(post.state.wf()) by { reveal(Engine::wf); }
+        RaftState::lemma_log_ok_wf(pre.state, post.state);
+    }
+
     pub(crate) proof fn lemma_inv_server_state(pre: Engine, post: Engine)
         requires
             pre.inv(),
@@ -1938,6 +1952,8 @@ impl Engine {
             crate::ports::openraft::coupling::tickets::lemma_tl_empty(c);   // [O10-13] the empty history
             crate::ports::openraft::coupling::tickets::lemma_view_ok(self.state.gs.tl@, c);
             assert(replay(Seq::<Entry>::empty()) == init_state());
+            crate::ports::openraft::coupling::keep::lemma_keep_no_opens(self.state.gs.tl@);   // [O12-3]
+            crate::ports::openraft::coupling::cover::lemma_cover_no_opens(self.state.gs.tl@, self.state.vote.data, self.state.io_state.log_progress.accepted);   // [O12-2] nothing accepted, nothing open
             assert(self.state.log_ok());
             assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
             crate::ports::openraft::coupling::segment::lemma_apply_sets_empty(init_state());

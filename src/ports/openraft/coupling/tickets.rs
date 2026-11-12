@@ -59,6 +59,9 @@ pub struct Open {
     /// where the sends were recorded, once the host released them (`None`: still owed)
     pub sent: Option<int>,
     pub label: ActionLabel,
+    /// [O12] the host may send this step's messages while earlier tickets are still open (`ahead.rs`):
+    /// the group is then its action from the certified state as well. Set by `tl_mark_early`.
+    pub early: bool,
 }
 
 /// The ghost log: the history, its ledger, the open tickets in opening order and their groups.
@@ -295,10 +298,16 @@ pub open spec fn tl_ok(tl: TLog, c: LConstants) -> bool {
 
 pub proof fn lemma_tl_empty(c: LConstants)
     ensures tl_ok(empty_tlog(), c), view(empty_tlog()) == Seq::<Entry>::empty(), cert(empty_tlog()) == Seq::<Entry>::empty(),
+        crate::ports::openraft::coupling::ahead::ahead_ok(empty_tlog(), c),   // [O12]
 {
     lemma_book_empty::<RaftOrP>();
     lemma_log_refines_empty::<RaftOrP>(init_state(), c);
     let tl = empty_tlog();
+    assert(raw_sends::<RaftOrP>(tl.hist) =~= Seq::<LRaftMessage>::empty()) by {
+        assert(effs::<RaftOrP>(tl.hist) =~= Seq::<Entry>::empty());
+    }
+    assert forall|m: LRaftMessage| !raw_recorded(tl, m) by {}
+    crate::ports::openraft::coupling::ahead::lemma_ahead_no_opens(tl, c);
     assert(cert_groups::<RaftOrP>(tl.hist) =~= Seq::<CG<RaftOrP>>::empty());
     assert forall|t: Ticket| #[trigger] tl.book.open(t) <==> tl.opens.contains(t) by {}
 }
@@ -799,7 +808,7 @@ pub proof fn tl_group_open(tl: TLog, c: LConstants, dep: Option<IOId>, rel: Opti
         tl.opens.len() > 0 ==> dep_le(open_at(tl, tl.opens.len() - 1).dep, dep),
     ensures ({
         let t = tl.book.next;
-        let o = Open { dep, rel, pos: tl.hist.len() as int, opener, sets, sends, sent: None, label };
+        let o = Open { dep, rel, pos: tl.hist.len() as int, opener, sets, sends, sent: None, label, early: false };
         &&& tl_ok(r, c)
         &&& r.opens == tl.opens.push(t) && r.open == tl.open.insert(t, o) && r.book.next == t + 1
         &&& forall|i: int| 0 <= i < tl.opens.len() ==> open_at(r, i) == #[trigger] open_at(tl, i)
@@ -815,7 +824,7 @@ pub proof fn tl_group_open(tl: TLog, c: LConstants, dep: Option<IOId>, rel: Opti
 {
     let t = tl.book.next;
     let n = tl.opens.len() as int;
-    let o = Open { dep, rel, pos: tl.hist.len() as int, opener, sets, sends, sent: None, label };
+    let o = Open { dep, rel, pos: tl.hist.len() as int, opener, sets, sends, sent: None, label, early: false };
     let (h2, b2) = ticket_open_group::<RaftOrP>(init_state(), tl.hist, tl.book, opener, sets, c);
     let r = TLog { hist: h2, book: b2, opens: tl.opens.push(t), open: tl.open.insert(t, o) };
     // the new ticket's selection: the writes
@@ -1180,6 +1189,7 @@ pub proof fn tl_close_upto(tl: TLog, c: LConstants, n: int) -> (r: TLog)
         forall|m: LRaftMessage| raw_recorded(tl, m) ==> raw_recorded(r, m),
         forall|k: int| 0 <= k < tl.hist.len() ==> #[trigger] r.hist[k] == tl.hist[k],
         tl.hist.len() <= r.hist.len(),
+        crate::ports::openraft::coupling::ahead::tl_ok2(tl) ==> crate::ports::openraft::coupling::ahead::tl_ok2(r),   // [O12]
     decreases n,
 {
     if n == 0 {
@@ -1188,6 +1198,7 @@ pub proof fn tl_close_upto(tl: TLog, c: LConstants, n: int) -> (r: TLog)
         tl
     } else {
         let r1 = tl_close_first(tl, c);
+        if crate::ports::openraft::coupling::ahead::tl_ok2(tl) { crate::ports::openraft::coupling::ahead::lemma_ok2_close_first(tl, r1, c); }
         let r = tl_close_upto(r1, c, n - 1);
         assert(r.opens =~= tl.opens.skip(n));
         assert forall|i: int| 0 <= i < r.opens.len() implies open_at(r, i) == #[trigger] open_at(tl, i + n) by {
@@ -1215,12 +1226,14 @@ pub proof fn tl_release_from(tl: TLog, c: LConstants, flushed: Option<IOId>, i: 
         view(r) == view(tl), cert(r) == cert(tl), raw_state(r) == raw_state(tl),
         forall|j: int| 0 <= j < i ==> open_at(r, j) == #[trigger] open_at(tl, j),
         forall|j: int| i <= j < tl.opens.len() ==> (#[trigger] open_at(r, j)).dep == open_at(tl, j).dep && open_at(r, j).rel == open_at(tl, j).rel
-            && grp(open_at(r, j)) == grp(open_at(tl, j)) && open_at(r, j).pos == open_at(tl, j).pos
+            && grp(open_at(r, j)) == grp(open_at(tl, j)) && open_at(r, j).pos == open_at(tl, j).pos && open_at(r, j).early == open_at(tl, j).early
             && ((open_at(tl, j).sent is Some || !releasable(open_at(tl, j).rel, flushed)) ==> open_at(r, j) == open_at(tl, j)),
         forall|j: int| i <= j < tl.opens.len() && releasable(open_at(tl, j).rel, flushed) ==> (#[trigger] open_at(r, j)).sent is Some,
         forall|m: LRaftMessage| raw_recorded(tl, m) ==> raw_recorded(r, m),
         forall|k: int| 0 <= k < tl.hist.len() ==> #[trigger] r.hist[k] == tl.hist[k],
         tl.hist.len() <= r.hist.len(),
+        crate::ports::openraft::coupling::ahead::tl_ok2(tl) ==> crate::ports::openraft::coupling::ahead::tl_ok2(r),   // [O12]
+        forall|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(r, j)).sent is Some ==> open_at(tl, j).sent is Some || releasable(open_at(tl, j).rel, flushed),   // [O12]
     decreases tl.opens.len() - i,
 {
     if i == tl.opens.len() {
@@ -1228,6 +1241,7 @@ pub proof fn tl_release_from(tl: TLog, c: LConstants, flushed: Option<IOId>, i: 
     } else {
         let o = open_at(tl, i);
         let r1 = if o.sent is None && releasable(o.rel, flushed) { tl_release(tl, c, i) } else { tl };
+        if o.sent is None && releasable(o.rel, flushed) && crate::ports::openraft::coupling::ahead::tl_ok2(tl) { crate::ports::openraft::coupling::ahead::lemma_ok2_release(tl, r1, i); }
         let r = tl_release_from(r1, c, flushed, i + 1);
         assert forall|j: int| 0 <= j < i implies open_at(r, j) == #[trigger] open_at(tl, j) by { assert(open_at(r, j) == open_at(r1, j)); }
         assert forall|k: int| 0 <= k < tl.hist.len() implies #[trigger] r.hist[k] == tl.hist[k] by { assert(r.hist[k] == r1.hist[k]); }
@@ -1334,7 +1348,7 @@ pub proof fn tl_extend(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option<IOId
         tl_ok(r, c), view(r) == l2, cert(r) == cert(tl), r.book.next >= tl.book.next,
         tl.opens.len() <= r.opens.len(),
         forall|i: int| 0 <= i < tl.opens.len() ==> #[trigger] r.opens[i] == tl.opens[i] && open_at(r, i) == open_at(tl, i),
-        forall|i: int| tl.opens.len() <= i < r.opens.len() ==> (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).rel == rel && open_at(r, i).sent is None,
+        forall|i: int| tl.opens.len() <= i < r.opens.len() ==> (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).rel == rel && open_at(r, i).sent is None && !open_at(r, i).early,
         raw_state(r) == replay(l2),
         raw_sends::<RaftOrP>(r.hist) == raw_sends::<RaftOrP>(tl.hist),
         forall|k: int| view(tl).len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==>
@@ -1353,7 +1367,7 @@ pub proof fn tl_extend(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option<IOId
         let m = 1 + sets.len() as int + sends.len() as int;
         let r1 = tl_group_open(tl, c, dep, rel, opener, sets, sends, label);
         let t = tl.book.next;
-        let o = Open { dep, rel, pos: tl.hist.len() as int, opener, sets, sends, sent: None, label };
+        let o = Open { dep, rel, pos: tl.hist.len() as int, opener, sets, sends, sent: None, label, early: false };
         assert(view(r1) == l2.take(n + m + 1));
         assert(view(r1).is_prefix_of(l2)) by { assert(l2.take(n + m + 1).take(n + m + 1) =~= l2.take(n + m + 1)); }
         assert(view(r1).len() == n + m + 1);
@@ -1367,7 +1381,7 @@ pub proof fn tl_extend(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option<IOId
         }
         assert(open_at(r1, n1) == o);
         assert(r1.opens[n1] == t);
-        assert forall|i: int| tl.opens.len() <= i < r.opens.len() implies (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).rel == rel && open_at(r, i).sent is None by {
+        assert forall|i: int| tl.opens.len() <= i < r.opens.len() implies (#[trigger] open_at(r, i)).dep == dep && open_at(r, i).rel == rel && open_at(r, i).sent is None && !open_at(r, i).early by {
             if i == n1 { assert(open_at(r, i) == open_at(r1, i)); }
         }
         assert(replay(view(r1)) == apply_sets(replay(l), sets));

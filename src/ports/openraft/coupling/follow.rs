@@ -239,6 +239,7 @@ impl Engine {
                 assert(segment_ok(s, c, opener, down_sets, no_sends, label));
             }
         }
+        proof { crate::ports::openraft::raft_state::RaftState::lemma_vote_moved(pre.state, self.state); }   // [O12-2] the log invariant at the vote `update_vote` left; a strictly greater vote leaves the state raised
         self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label), Ghost(None));
         proof {   // [O10-13, T7b] the receives: the step-down's, when it was recorded
             if down { lemma_recvs_of_segment(pre.state.glog(), opener, down_sets, no_sends, label); assert(recvs_of(pre.state.glog()).push(m) =~= recvs_of(pre.state.glog()) + seq![m]); }
@@ -1402,12 +1403,15 @@ pub open spec fn acc_post(c: LConstants, s0: LState, u: Set<u64>, v: VoteOf, seg
 impl RaftState {
     /// [O4-4] The accept's components: `LFollowerAppendEntries` for each entry from `t0` on (index 0 is outside the
     /// view), or for one entry-less component when there is none.
+    #[verifier::rlimit(40)]   // [O12-3] the wider `log_ok` and the extension's role conditions (the default was at its edge)
+    #[verifier::spinoff_prover]
     pub fn ghost_accept_comps(&mut self, Ghost(src): Ghost<int>, Ghost(u): Ghost<Set<u64>>, Ghost(v): Ghost<VoteOf>, Ghost(seg): Ghost<LogSegment>, Ghost(sc): Ghost<int>, Ghost(t0): Ghost<int>)
         requires
             old(self).log_ok(),
             fully_closed(old(self).glog()),
             comps_ok(replay(old(self).glog()), u, v, seg, sc, t0),
             old(self).gc().init_config != Set::<int>::empty(), old(self).gc().conf_eager,   // [O8-3d] K1, S9's use-at-once discipline
+            old(self).dep_now() is Some,   // [O12-3] the append's io is accepted: the replies are held on it
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
@@ -1457,6 +1461,8 @@ impl RaftState {
         let ghost p = acc_post(c, s0, u, v, seg, sc, t0);
         let ghost reply = ae_reply_view(u, c.my_id, v, Ok(seg.seg_last()));
         proof { assert(crate::ports::openraft::coupling::gstate::recorded_from(l2, l.len() as int, reply)); }
+        proof { assert(replay(l2).current_term == s0.current_term); }   // [O12-2] the components keep the term (the step down was its own ticket)
+        proof { assert(replay(l2).role is Follower); }   // [O12-3] the components leave the node a follower
         self.ghost_extend(Ghost(l2), Ghost(self.dep_now()));   // [O10-13] the host holds the replies until the accepted io flushes (`IOFlushed`): owed by the tickets
         proof {
             reveal(RaftState::extend_sends_bound); reveal(RaftState::tick_post);
@@ -2578,6 +2584,7 @@ impl Engine {
             }
         }
         let ghost old_self = *self;   // [O10-13]
+        proof { RaftState::lemma_acc_moved(mid.state, self.state); }   // [O12-2] the accepted io moved to the append's, under the same vote
         self.state.ghost_accept_comps(Ghost(rank(u, v.leader_id.node_id)), Ghost(u), Ghost(v), Ghost(seg), Ghost(acc_sc(st, seg)), Ghost(acc_t0(seg)));
         proof {
             let post = self.state;

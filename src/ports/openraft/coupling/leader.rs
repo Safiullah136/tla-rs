@@ -353,7 +353,7 @@ impl Engine {
     /// id (`leader_append_entries`), the shadow log by the batch's spec entries (`record_client_requests`), and no
     /// message was output.
     #[verifier::spinoff_prover]
-    #[verifier::rlimit(30)]   // at the default limit's edge in the merged crate (F-O2's wider `wf`)
+    #[verifier::rlimit(90)]   // at the default limit's edge in the merged crate (F-O2's wider `wf`); [O12] 30 before `log_ok` gained `ahead_ok`
     pub(crate) proof fn lemma_append_coupled(&self, post: Engine, es: Seq<LLogEntry>, jm: Option<int>)
         requires
             self.inv_g(),
