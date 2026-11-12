@@ -459,7 +459,13 @@ multi-segment step opens: those tickets are sent at the step (`hold` none), whic
 | S3 | (LC) the last open claiming ticket has its sends recorded, or the node is a follower. Kept centrally: a claiming ticket is recorded with `hold` none or leaves the node a follower (a grant, a follower's append); a non-claiming one keeps a follower a follower | done: `keep_ok` is a clause of `log_ok`; every site but one proved its part unaided (`ghost_accept_comps` needed "an io is accepted" as a precondition and rlimit 40) |
 | S4 | (PS) an open ticket that is sent at its step (`rel` none), has sends, is not claiming: every open claiming ticket before it has a claiming ticket with recorded sends between it and the ticket. From LC when it is recorded by a node that is not a follower (the leader's sends) | done, same clause. Plain = sent at the step, with sends, a label outside `may_raise_term` and not `ShareCommit` |
 | S5 | ticket level: `theorem_plain_kept`, under R1 no claiming ticket before a plain one is uncovered by the durable io | done. The message-level statement over `restart_cert'` goes with S6 |
-| S6 | `restart_ok`, `ghost_restart` and `lemma_restart_demoted` over `restart_cert'`: row (i) becomes R1 and the residue | open |
+| S6 | `restart_ok`, `ghost_restart` and `lemma_restart_demoted` over `restart_cert'`: row (i) becomes R1 and the residue | **done 2026-11-12**. `restart_cert` is `view_upto(k0, keep_count(k0, io))`; `restart_ok` no longer assumes "every message sent is certified": it assumes the crashed incarnation's `ahead_ok` and `keep_ok` (invariants, proved), R1 (`out_claims_durable`) and `residue_ok`; `Engine::lemma_restart_sends` (from `keep::theorem_restart_sends`) gives the old row. Nothing else in `restart.rs` changed |
+
+**State after S6.** The leader's eager sends and its batch are out of the assumed row. What `restart_ok` still
+assumes of the sends: R1, and the residue's four kinds. The early vote refusals are in the residue only because
+the certificate is still a prefix: appending the released early tickets after it (they have `ahead_at`) removes
+them (next). Local, whole crate: 9,088 verified, no trigger notes.
+**Gate.** S1–S5 at `187669ea`: six jobs green, rolling 9,082 verified / 0 errors (2026-11-12).
 
 **Residue (stays assumed, each named).** A ticket held on an io (`rel` some) that is released ahead and is not
 a vote refusal: the snapshot refusal (`snap.rs:158`). A follower's send at the step that claims nothing: the

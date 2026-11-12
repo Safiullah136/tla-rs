@@ -169,7 +169,7 @@ pub open spec fn view_conf_ok(v: LState, c: LConstants) -> bool {
 /// io `io` the host finds durable in its store (the tickets that io released close, in order), then its
 /// certified log.
 pub open spec fn restart_cert(k0: TLog, io: Option<IOId>) -> Seq<Entry> {
-    view_upto(k0, settle_count(k0, io))
+    view_upto(k0, crate::ports::openraft::coupling::keep::keep_count(k0, io))   // [O12-3] up to the first ticket that claims durability and the durable io does not cover
 }
 
 pub open spec fn restart_view(k0: TLog, io: Option<IOId>) -> LState { replay(restart_cert(k0, io)) }
@@ -206,7 +206,12 @@ impl Engine {
         let dv = RaftState { gs: GhostState { log_g: Ghost(v.log.take(n)), durable_g: Ghost(n), ..st.gs }, ..st };
         &&& self.universe_ok()
         &&& tl_ok(k0, c)
-        &&& forall|m: LRaftMessage| raw_recorded(k0, m) ==> recorded(kl, m)   // [O10-13, finding (i)] every message sent is certified
+        // [O12-3] finding (i), "every message sent is certified", is a theorem (`lemma_restart_sends`) of: the crashed
+        // incarnation's invariants; (R1) an open ticket that claims durability and whose sends are out is covered by the
+        // durable io (K row 28 at the crash: the campaign's request leaves after `SaveVote`); the residue (`keep.rs`)
+        &&& crate::ports::openraft::coupling::ahead::ahead_ok(k0, c) && crate::ports::openraft::coupling::keep::keep_ok(k0)
+        &&& crate::ports::openraft::coupling::keep::out_claims_durable(k0, io)
+        &&& crate::ports::openraft::coupling::keep::residue_ok(k0, io)
         &&& sends_ok(kl, c)   // the certificate carries the streams' sends (a resume needs them)
         &&& crate::protocol::RaftOR::raft::conf_loaded(v) ==> view_conf_ok(v, c)
         &&& v.durable_len <= n <= v.log.len()
@@ -223,6 +228,15 @@ impl Engine {
         &&& st.io_state.log_progress.accepted == Some(IOId::of_vote_spec(st.vote.data))
         &&& st.io_state.log_progress.flushed is None
         &&& st.io_state.cluster_committed.value is None
+    }
+
+    /// [O12-3] Finding (i), from R1 and the residue: every message the crashed incarnation sent is in the certificate.
+    pub(crate) proof fn lemma_restart_sends(&self, k0: TLog, io: Option<IOId>, n: int)
+        requires self.restart_ok(k0, io, n),
+        ensures forall|m: LRaftMessage| #[trigger] raw_recorded(k0, m) ==> recorded(restart_cert(k0, io), m),
+    {
+        crate::ports::openraft::coupling::ahead::lemma_ahead_ok_parts(k0, self.state.gc());
+        crate::ports::openraft::coupling::keep::theorem_restart_sends(k0, self.state.gc(), io);
     }
 
     /// [fix, F-O2] The Engine with its vote demoted in memory, as upstream #2236's `startup` does for a former leader:
@@ -357,8 +371,9 @@ impl Engine {
         // [O10-13] the certificate: the crashed history settled up to the durable io, as a fresh ticket history
         let ghost mut tl0: TLog = st.gs.tl@;
         proof {
-            lemma_settle_count(k0, io);
-            let r = tl_close_upto(k0, c, settle_count(k0, io));
+            crate::ports::openraft::coupling::keep::lemma_keep_count(k0, io);
+            let r = tl_close_upto(k0, c, crate::ports::openraft::coupling::keep::keep_count(k0, io));
+            old(self).lemma_restart_sends(k0, io, n);   // [O12-3] finding (i)
             assert(cert(r) == kl);
             lemma_cert_log_ok::<RaftOrP>(init_state(), r.hist, r.book, c);
             lemma_cert_log_disc::<RaftOrP>(init_state(), r.hist, r.book, c);

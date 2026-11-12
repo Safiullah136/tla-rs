@@ -26,10 +26,13 @@
 use vstd::prelude::*;
 use crate::protocol::RaftOR::types::*;
 use crate::protocol::RaftOR::ghost_log::{Entry, LogField, LogValue, ActionLabel, replay};
-use crate::ports::openraft::coupling::tickets::{TLog, Open, open_at, view, view_upto, cert, grp, tl_ok, deps_mono, releasable, lemma_releasable_below};
+use crate::ports::openraft::coupling::tickets::{TLog, Open, open_at, view, view_upto, cert, grp, tl_ok, deps_mono, releasable, lemma_releasable_below, group_ok_at, lemma_fold_ok,
+    raw_recorded, lemma_send_msgs_member, lemma_send_msgs_len};
+use crate::ports::openraft::coupling::gstate::{recorded, lemma_recorded_prefix};
+use crate::ports::openraft::coupling::ahead::{sends_acc, sent_open};
 use crate::ports::openraft::coupling::ahead::{may_raise_term, closed_front, lemma_closed_front_views};
 use crate::ports::openraft::coupling::cover::{front_kept, lemma_front_views};
-use crate::ports::openraft::coupling::segment::{segment, segment_ok, apply_sets, send_msgs, lemma_apply_sets_empty};
+use crate::ports::openraft::coupling::segment::{segment, segment_ok, apply_sets, send_msgs, lemma_apply_sets_empty, lemma_segment, lemma_prefix_trans, lemma_prefix_refl};
 use crate::ports::openraft::raft_state::IOId;
 
 verus! {
@@ -299,6 +302,131 @@ pub proof fn theorem_plain_kept(tl: TLog, c: LConstants, io: Option<IOId>, i: in
         let k = choose|k: int| j <= k < i && #[trigger] sent_claim(tl, k);
         assert(deps_mono(tl));
         if j < k { assert(crate::ports::openraft::coupling::tickets::dep_le(open_at(tl, j).dep, open_at(tl, k).dep)); lemma_releasable_below(open_at(tl, j).dep, open_at(tl, k).dep, io); }
+    }
+}
+
+// ---------------------------------------------------------------
+// The restart's certificate
+// ---------------------------------------------------------------
+
+/// The first open ticket from `i` on that claims durability and the durable io does not cover.
+pub open spec fn keep_from(tl: TLog, io: Option<IOId>, i: int) -> int
+    decreases tl.opens.len() - i,
+{
+    if i < 0 || i >= tl.opens.len() || (claims(open_at(tl, i)) && !releasable(open_at(tl, i).dep, io)) { i } else { keep_from(tl, io, i + 1) }
+}
+
+/// How many leading open tickets a restart keeps: up to the first that claims durability and is
+/// not covered by the durable io.
+pub open spec fn keep_count(tl: TLog, io: Option<IOId>) -> int { keep_from(tl, io, 0) }
+
+pub proof fn lemma_keep_from(tl: TLog, io: Option<IOId>, i: int)
+    requires 0 <= i <= tl.opens.len(),
+    ensures
+        i <= keep_from(tl, io, i) <= tl.opens.len(),
+        forall|j: int| i <= j < keep_from(tl, io, i) ==> !(claims(#[trigger] open_at(tl, j)) && !releasable(open_at(tl, j).dep, io)),
+        keep_from(tl, io, i) < tl.opens.len() ==> claims(open_at(tl, keep_from(tl, io, i))) && !releasable(open_at(tl, keep_from(tl, io, i)).dep, io),
+    decreases tl.opens.len() - i,
+{
+    if i < tl.opens.len() && !(claims(open_at(tl, i)) && !releasable(open_at(tl, i).dep, io)) { lemma_keep_from(tl, io, i + 1); }
+}
+
+pub proof fn lemma_keep_count(tl: TLog, io: Option<IOId>)
+    ensures
+        0 <= keep_count(tl, io) <= tl.opens.len(),
+        forall|j: int| 0 <= j < keep_count(tl, io) ==> !(claims(#[trigger] open_at(tl, j)) && !releasable(open_at(tl, j).dep, io)),
+        keep_count(tl, io) < tl.opens.len() ==> claims(open_at(tl, keep_count(tl, io))) && !releasable(open_at(tl, keep_count(tl, io)).dep, io),
+{
+    lemma_keep_from(tl, io, 0);
+}
+
+/// The views of the open tickets grow by prefix.
+pub proof fn lemma_view_upto_prefix(tl: TLog, c: LConstants, a: int, b: int)
+    requires tl_ok(tl, c), 0 <= a <= b <= tl.opens.len(),
+    ensures view_upto(tl, a).is_prefix_of(view_upto(tl, b)),
+    decreases b - a,
+{
+    if a == b { lemma_prefix_refl(view_upto(tl, a)); } else {
+        lemma_view_upto_prefix(tl, c, a, b - 1);
+        let o = open_at(tl, b - 1);
+        let l = view_upto(tl, b - 1);
+        assert(group_ok_at(tl, c, b - 1));
+        lemma_fold_ok(tl, c, b - 1);
+        assert(tl.opens.take(b).drop_last() =~= tl.opens.take(b - 1));
+        assert(tl.opens.take(b).last() == tl.opens[b - 1]);
+        assert(view_upto(tl, b) == segment(l, o.opener, o.sets, o.sends, o.label));
+        lemma_segment(l, o.opener, o.sets, o.sends, o.label, c);
+        lemma_prefix_trans(view_upto(tl, a), l, view_upto(tl, b));
+    }
+}
+
+/// An open ticket's sends are in the view of the tickets up to it and of any longer prefix.
+pub proof fn lemma_group_in_view(tl: TLog, c: LConstants, i: int, n: int, k: int)
+    requires tl_ok(tl, c), 0 <= i < n <= tl.opens.len(), 0 <= k < open_at(tl, i).sends.len(),
+    ensures recorded(view_upto(tl, n), open_at(tl, i).sends[k].1),
+{
+    let o = open_at(tl, i);
+    let l = view_upto(tl, i);
+    assert(group_ok_at(tl, c, i));
+    lemma_fold_ok(tl, c, i);
+    assert(tl.opens.take(i + 1).drop_last() =~= tl.opens.take(i));
+    assert(tl.opens.take(i + 1).last() == tl.opens[i]);
+    assert(view_upto(tl, i + 1) == segment(l, o.opener, o.sets, o.sends, o.label));
+    lemma_segment(l, o.opener, o.sets, o.sends, o.label, c);
+    assert(recorded(view_upto(tl, i + 1), o.sends[k].1));
+    lemma_view_upto_prefix(tl, c, i + 1, n);
+    lemma_recorded_prefix(view_upto(tl, i + 1), view_upto(tl, n), o.sends[k].1);
+}
+
+/// The residue: an open ticket beyond what the restart keeps whose sends are recorded and that is
+/// neither claiming nor plain has its messages in the certificate. These are the tickets released
+/// ahead on an io (an early vote refusal, the snapshot refusal) and a follower's sends at the step
+/// that write nothing (an append refusal, the snapshot reply, the pre-vote's commit share).
+pub open spec fn residue_ok(tl: TLog, io: Option<IOId>) -> bool {
+    forall|i: int, k: int| #![trigger open_at(tl, i).sends[k]]
+        keep_count(tl, io) <= i < tl.opens.len() && open_at(tl, i).sent is Some && !plain(open_at(tl, i)) && !claims(open_at(tl, i)) && 0 <= k < open_at(tl, i).sends.len()
+        ==> recorded(view_upto(tl, keep_count(tl, io)), open_at(tl, i).sends[k].1)
+}
+
+/// [O12-3] Every message sent is in the restart's certificate, given R1 and the residue: a claiming
+/// ticket whose sends are out is covered (R1), so it and everything before it are kept; a plain
+/// ticket has only covered claiming tickets before it (`theorem_plain_kept`), so it is kept.
+pub proof fn theorem_restart_sends(tl: TLog, c: LConstants, io: Option<IOId>)
+    requires tl_ok(tl, c), sends_acc(tl), keep_ok(tl), out_claims_durable(tl, io), residue_ok(tl, io),
+    ensures forall|m: LRaftMessage| #[trigger] raw_recorded(tl, m) ==> recorded(view_upto(tl, keep_count(tl, io)), m),
+{
+    let n = keep_count(tl, io);
+    lemma_keep_count(tl, io);
+    assert forall|m: LRaftMessage| #[trigger] raw_recorded(tl, m) implies recorded(view_upto(tl, n), m) by {
+        if recorded(cert(tl), m) {
+            lemma_fold_ok(tl, c, n);
+            lemma_recorded_prefix(cert(tl), view_upto(tl, n), m);
+        } else {
+            assert(sent_open(tl, m));
+            let i = choose|i: int| 0 <= i < tl.opens.len() && (#[trigger] open_at(tl, i)).sent is Some && send_msgs(open_at(tl, i).sends).contains(m);
+            let o = open_at(tl, i);
+            lemma_send_msgs_len(o.sends);
+            let k = choose|k: int| 0 <= k < send_msgs(o.sends).len() && send_msgs(o.sends)[k] == m;
+            lemma_send_msgs_member(o.sends, k);
+            if i < n {
+                lemma_group_in_view(tl, c, i, n, k);
+            } else {
+                // beyond the kept prefix: not claiming-and-out (R1 would cover the first uncovered claiming ticket), not plain
+                if claims(o) {
+                    assert(sent_claim(tl, i));
+                    assert(releasable(o.dep, io));
+                    assert(deps_mono(tl));
+                    if n < i { assert(crate::ports::openraft::coupling::tickets::dep_le(open_at(tl, n).dep, open_at(tl, i).dep)); lemma_releasable_below(open_at(tl, n).dep, o.dep, io); }
+                    assert(false);
+                }
+                if plain(o) {
+                    theorem_plain_kept(tl, c, io, i);
+                    assert(claims(open_at(tl, n)));
+                    assert(false);
+                }
+                assert(recorded(view_upto(tl, n), o.sends[k].1));
+            }
+        }
     }
 }
 
