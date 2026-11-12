@@ -132,6 +132,7 @@ impl RaftState {
     pub open spec fn log_ok(&self) -> bool {
         &&& tl_ok(self.gs.tl@, self.gc())
         &&& crate::ports::openraft::coupling::ahead::ahead_ok(self.gs.tl@, self.gc())   // [O12] every send is certified or a recorded send of an open ticket; an early one's action holds from the certified state
+        &&& crate::ports::openraft::coupling::keep::keep_ok(self.gs.tl@)   // [O12-3] what a restart may keep: a leader's tickets sit behind a claiming ticket whose sends are out
         &&& crate::ports::openraft::coupling::cover::cover_ok(self.gs.tl@, self.vote.data, self.io_state.log_progress.accepted)   // [O12-2] coverage: the open dependencies are bounded by the vote, so a vote refusal is always marked early
         &&& log_inv(self.glog(), self.gc())
         &&& log_wf(self.glog())
@@ -166,6 +167,13 @@ impl RaftState {
             || apply_sets(replay(self.glog()), sets).current_term == replay(self.glog()).current_term
             || self.raised())
         &&& (label is RejectVote ==> sets.len() == 0 && hold == Some(IOId::of_vote_spec(self.vote.data)))
+    }
+
+    /// [O12-3] What a recording owes `keep_ok` (`keep.rs`): a claiming ticket held on an io leaves the node a
+    /// follower; a plain ticket is recorded by a node that is not a follower. Trivial for a ticket that is
+    /// neither (no sends, or a label of the vote's or the follower's with `hold` none).
+    pub open spec fn rec_keep(&self, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel, hold: Option<IOId>) -> bool {
+        crate::ports::openraft::coupling::keep::rec_keep_pre(replay(self.glog()), hold, sets, sends, label)
     }
 
     /// [O12-2] The state right after the vote grew strictly: the accepted io is the new vote's, and every
@@ -266,6 +274,9 @@ impl RaftState {
     /// [O12-2] The same for a multi-segment step: it leaves the term where it was.
     pub open spec fn ext_ok(&self, l2: Seq<Entry>, hold: Option<IOId>) -> bool {
         &&& replay(l2).current_term == replay(self.glog()).current_term
+        // [O12-3] sent at the step by a node that is not a follower, or held by one the step leaves a follower
+        &&& (hold is None ==> !(replay(self.glog()).role is Follower))
+        &&& (hold is Some ==> replay(l2).role is Follower)
     }
 
     /// The io the host has reported flushed.
@@ -615,6 +626,7 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
         forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),   // [O12-2]
         forall|v: crate::ports::openraft::type_config::alias::VoteOf| #[trigger] crate::ports::openraft::coupling::cover::all_below(tl, v) ==> crate::ports::openraft::coupling::cover::all_below(r, v),
         forall|d: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::flat(tl, d) ==> crate::ports::openraft::coupling::cover::flat(r, d),
+        crate::ports::openraft::coupling::keep::keep_ok(tl) ==> crate::ports::openraft::coupling::keep::keep_ok(r),   // [O12-3]
         // [O12-2] every ticket still open was open, with its group and its mark
         forall|i: int| 0 <= i < r.opens.len() ==> exists|j: int| 0 <= j < tl.opens.len()
             && crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(tl, j)) == crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r, i)) && open_at(tl, j).early == open_at(r, i).early,
@@ -677,6 +689,10 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
     assert forall|d: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::flat(tl, d) implies crate::ports::openraft::coupling::cover::flat(r, d) by {
         crate::ports::openraft::coupling::cover::lemma_flat_settle(tl, r1, r, n, d);
     }
+    if crate::ports::openraft::coupling::keep::keep_ok(tl) {   // [O12-3]
+        assert forall|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).sent is Some implies open_at(r1, j).sent is Some by {}
+        crate::ports::openraft::coupling::keep::lemma_keep_settle(tl, r1, r, n);
+    }
     assert forall|i: int| 0 <= i < r.opens.len() implies exists|j: int| 0 <= j < tl.opens.len()
         && crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(tl, j)) == crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r, i)) && open_at(tl, j).early == open_at(r, i).early by {
         assert(open_at(r, i) == open_at(r1, i + n));
@@ -733,6 +749,9 @@ pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option
         extend_sends(tl, r, l2, rel),
         tl_bounds_kept(tl, r),
         crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
+        // [O12-3] what a restart may keep
+        crate::ports::openraft::coupling::keep::keep_ok(tl) && (rel is None ==> !(replay(view(tl)).role is Follower)) && (rel is Some ==> replay(l2).role is Follower)
+            ==> crate::ports::openraft::coupling::keep::keep_ok(r),
         // [O12-2] the coverage invariant, when the suffix keeps the term
         forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
             crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::cover::dvl(dep, v)
@@ -741,6 +760,14 @@ pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option
 {
     let r1 = tl_extend(tl, c, l2, dep, rel);
     if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) { crate::ports::openraft::coupling::ahead::lemma_ahead_opened(tl, r1, c); }
+    if crate::ports::openraft::coupling::keep::keep_ok(tl) && (rel is None ==> !(replay(view(tl)).role is Follower)) && (rel is Some ==> replay(l2).role is Follower) {   // [O12-3]
+        assert(crate::ports::openraft::coupling::cover::front_kept(tl, r1)) by {
+            assert forall|i: int| 0 <= i < tl.opens.len() implies crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r1, i)) == crate::ports::openraft::coupling::tickets::grp(open_at(tl, i))
+                && open_at(r1, i).dep == open_at(tl, i).dep && open_at(r1, i).rel == open_at(tl, i).rel by { assert(r1.opens[i] == tl.opens[i]); }
+        }
+        assert forall|i: int| 0 <= i < tl.opens.len() implies (#[trigger] open_at(r1, i)).sent == open_at(tl, i).sent by { assert(r1.opens[i] == tl.opens[i]); }
+        crate::ports::openraft::coupling::keep::lemma_keep_extended(tl, r1, rel);
+    }
     assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
         crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::cover::dvl(dep, v)
         && replay(l2).current_term == replay(view(tl)).current_term && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)

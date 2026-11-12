@@ -1952,6 +1952,7 @@ impl Engine {
             crate::ports::openraft::coupling::tickets::lemma_tl_empty(c);   // [O10-13] the empty history
             crate::ports::openraft::coupling::tickets::lemma_view_ok(self.state.gs.tl@, c);
             assert(replay(Seq::<Entry>::empty()) == init_state());
+            crate::ports::openraft::coupling::keep::lemma_keep_no_opens(self.state.gs.tl@);   // [O12-3]
             crate::ports::openraft::coupling::cover::lemma_cover_no_opens(self.state.gs.tl@, self.state.vote.data, self.state.io_state.log_progress.accepted);   // [O12-2] nothing accepted, nothing open
             assert(self.state.log_ok());
             assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());

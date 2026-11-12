@@ -372,6 +372,7 @@ impl Engine {
             lemma_view_ok(tl0, c);
             // [O12-2] a fresh history: nothing open; the accepted io is the stored vote's
             old(self).state.lemma_wf_dvl();
+            crate::ports::openraft::coupling::keep::lemma_keep_no_opens(tl0);   // [O12-3]
             crate::ports::openraft::coupling::cover::lemma_cover_no_opens(tl0, self.state.vote.data, self.state.io_state.log_progress.accepted);
             crate::ports::openraft::coupling::cover::lemma_flat_no_opens(tl0, self.state.io_state.log_progress.accepted);
             assert(self.state.log_ok());

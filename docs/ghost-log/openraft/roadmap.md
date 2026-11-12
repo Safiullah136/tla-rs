@@ -455,10 +455,10 @@ multi-segment step opens: those tickets are sent at the step (`hold` none), whic
 
 | step | statement | status |
 |---|---|---|
-| S2 | `claims(o)`: the label is one of `may_raise_term`'s and the ticket writes something. Spec lemma: any other action keeps a follower a follower | open |
-| S3 | (LC) the last open claiming ticket has its sends recorded, or the node is a follower. Kept centrally: a claiming ticket is recorded with `hold` none or leaves the node a follower (a grant, a follower's append); a non-claiming one keeps a follower a follower | open |
-| S4 | (PS) an open ticket that is sent at its step (`rel` none), has sends, is not claiming: every open claiming ticket before it has a claiming ticket with recorded sends between it and the ticket. From LC when it is recorded by a node that is not a follower (the leader's sends) | open |
-| S5 | `theorem_restart_sends`: under `ahead_ok`, PS and R1, every message of the raw history is in `restart_cert'`, or is the send of a released early ticket (which has `ahead_at`), or is one of the residue below | open |
+| S2 | `claims(o)`: the label is one of `may_raise_term`'s and the ticket writes something. Spec lemma: any other action keeps a follower a follower | done (`keep.rs`) |
+| S3 | (LC) the last open claiming ticket has its sends recorded, or the node is a follower. Kept centrally: a claiming ticket is recorded with `hold` none or leaves the node a follower (a grant, a follower's append); a non-claiming one keeps a follower a follower | done: `keep_ok` is a clause of `log_ok`; every site but one proved its part unaided (`ghost_accept_comps` needed "an io is accepted" as a precondition and rlimit 40) |
+| S4 | (PS) an open ticket that is sent at its step (`rel` none), has sends, is not claiming: every open claiming ticket before it has a claiming ticket with recorded sends between it and the ticket. From LC when it is recorded by a node that is not a follower (the leader's sends) | done, same clause. Plain = sent at the step, with sends, a label outside `may_raise_term` and not `ShareCommit` |
+| S5 | ticket level: `theorem_plain_kept`, under R1 no claiming ticket before a plain one is uncovered by the durable io | done. The message-level statement over `restart_cert'` goes with S6 |
 | S6 | `restart_ok`, `ghost_restart` and `lemma_restart_demoted` over `restart_cert'`: row (i) becomes R1 and the residue | open |
 
 **Residue (stays assumed, each named).** A ticket held on an io (`rel` some) that is released ahead and is not
