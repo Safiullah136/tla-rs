@@ -288,6 +288,7 @@ impl Engine {
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(old(self).state.universe(), v.leader_id.node_id), echo_msg(old(self).state.universe(), v, x))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         let ghost pre = *self;
         let ghost u = self.state.universe();

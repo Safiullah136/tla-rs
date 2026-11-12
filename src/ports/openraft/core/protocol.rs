@@ -819,17 +819,40 @@ impl CoreProtocol
         proof {   // [A20-7] the growth, link by link (`lemma_ae_request_grows`)
             let u = p0.state.universe();
             assert(e_b.state.gs.tl == e_a.state.gs.tl);
+            assert(e_a.state.universe() == u);
+            assert(pre_c.state.gs.universe == e_a.state.gs.universe);
+            assert(e_b.state.gs.universe == e_a.state.gs.universe);
+            assert(e_c.state.gs.universe == e_b.state.gs.universe);
             assert(pre_c.state.universe() == u && e_c.state.universe() == u);
+            assert(e_b.state.io_state == self.engine.state.io_state);
             assert(crate::ports::openraft::coupling::fcommit::learn_recv(pre_c, e_b) == crate::ports::openraft::coupling::fcommit::learn_recv(p0, self.engine));
             Self::lemma_ae_request_grows(p0, e_a, e_b, e_c, self.engine, pre_c, rq, x);
         }
     }
 
+    /// [A20-7] What a notification is read as: a vote or pre-vote response as its view, a stream's refusal as the
+    /// failed `AppendResponse` at the higher vote, a stream's match as the follower's acknowledgement, a heartbeat's
+    /// progress as the acknowledgement of the newest read it covers; the others (the tick, the local io, the state
+    /// machine, the read deadline, a storage error) carry no message.
+    pub(crate) open spec fn notify_reads(e0: Engine, notify: Notification) -> Set<(int, crate::protocol::RaftOR::types::LRaftMessage)> {
+        let u = e0.state.universe();
+        match notify {
+            Notification::VoteResponse { target, resp, .. } => crate::ports::openraft::coupling::vote::vote_resp_reads(u, target, resp),
+            Notification::PreVoteResponse { target, resp, .. } => set![(crate::ports::openraft::coupling::rank::rank(u, target), crate::ports::openraft::coupling::view::prevote_resp_view(u, resp))],
+            Notification::HigherVote { target, higher, .. } => set![(crate::ports::openraft::coupling::rank::rank(u, target), crate::ports::openraft::coupling::vote::higher_msg(u, target, higher))],
+            Notification::ReplicationProgress { progress, .. } => crate::ports::openraft::coupling::commit::progress_reads(e0.state, progress.target, progress.result),
+            Notification::HeartbeatProgress { target, sending_time, .. } => set![crate::ports::openraft::coupling::read::ack_recv(e0, target, sending_time)],
+            _ => Set::empty(),
+        }
+    }
+
     pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
         requires self.engine.inv(), self.engine.state.has_room(), self.engine.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).engine.state, &self.engine.state), self.engine.inv(),   // [O4-7] the carrier keeps the invariant
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::notify_reads(old(self).engine, notify)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the notification
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
+        let ghost e0 = self.engine;   // [A20-7]
+        proof { crate::ports::openraft::coupling::grows::lemma_log_grows_refl(e0.state); }   // [A20-7] nothing recorded yet
         crate::ports::openraft::shims::tracing::debug!("RAFT_event id={:<2} notify: {}", self.id, notify);
 
         self.runtime_stats.record_notification(notify.name());
@@ -901,7 +924,9 @@ impl CoreProtocol
                     proof { pre.lemma_inv_probe_ok(); }   // [contract audit, B row 15]
                     VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, &higher).ok();
                     proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+                    let ghost mid = self.engine;   // [A20-7]
                     self.engine.ghost_higher_vote(Ghost(pre), Ghost(target), Ghost(higher));   // [O4-7] LStepDown on the refusal
+                    proof { let xs = set![(crate::ports::openraft::coupling::rank::rank(pre.state.universe(), target), crate::ports::openraft::coupling::vote::higher_msg(pre.state.universe(), target, higher))]; crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.engine.state, xs); }   // [A20-7] the vote's update, then the recording
                 }
             }
 
@@ -949,7 +974,9 @@ impl CoreProtocol
                     };
                     ReplicationHandler::try_update_leader_clock(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, stream_id, target, sending_time);
                     proof { crate::ports::openraft::shims::verus_glue::boundary_row(49, pre.state.universe().contains(target) && target != pre.config.id); }   // [O4-7, K row 49] the acknowledgement: target answered, at the vote of this leader, the RPC sent at `sending_time`. [fix, F-O3] `drain_acked_queue` is verified to credit the answered request under the transport's in-order answers (`queue_ok`), but the lock-taking wrapper has no contract yet, so the row is still assumed here; upstream's crediting broke the row
+                    let ghost mid = self.engine;   // [A20-7]
                     self.engine.ghost_read_ack(Ghost(pre), Ghost(target), Ghost(sending_time));   // [O4-7] LReadRecvAck when the clock moved
+                    proof { let xs = set![crate::ports::openraft::coupling::read::ack_recv(pre, target, sending_time)]; assert(mid.state.gs == pre.state.gs); crate::ports::openraft::coupling::grows::lemma_log_grows_refl(pre.state); assert(crate::ports::openraft::raft_state::RaftState::log_grows(&pre.state, &mid.state)); crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, mid.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, self.engine.state, xs); }   // [A20-7] the clock's update, then the recording
                 }
             }
 
