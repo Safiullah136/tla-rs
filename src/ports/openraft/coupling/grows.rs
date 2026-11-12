@@ -65,6 +65,23 @@ pub proof fn lemma_log_grows_mid(a: RaftState, b: RaftState, c: RaftState, d: Ra
     lemma_log_grows_in_trans(a, c, d, allowed);
 }
 
+/// [A20-7] Two steps handed messages, under one set that holds both steps' readings.
+pub proof fn lemma_log_grows_in2(a: RaftState, b: RaftState, c: RaftState, s1: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>, s2: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>, s: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>)
+    requires RaftState::log_grows_in(&a, &b, s1), RaftState::log_grows_in(&b, &c, s2), s1.subset_of(s), s2.subset_of(s),
+    ensures RaftState::log_grows_in(&a, &c, s),
+{
+    lemma_log_grows_in_widen(a, b, s1, s);
+    lemma_log_grows_in_widen(b, c, s2, s);
+    lemma_log_grows_in_trans(a, b, c, s);
+}
+
+/// [A20-7] A recording whose opener is the receipt `(src, m)`, or no receipt, reads at most `(src, m)`.
+pub proof fn lemma_opener_reads_sub(cond: bool, opener: crate::protocol::RaftOR::ghost_log::Entry, s: Set<(int, crate::protocol::RaftOR::types::LRaftMessage)>)
+    requires opener is Recv ==> s.contains((opener->Recv_0, opener->Recv_1)),
+    ensures crate::ports::openraft::coupling::segment::opener_reads(cond, opener).subset_of(s),
+{
+}
+
 pub broadcast group group_log_grows {
     lemma_log_grows_refl,
     lemma_log_grows_trans,
