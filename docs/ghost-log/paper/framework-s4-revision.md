@@ -1,0 +1,205 @@
+# The framework as it stands, and the revisions §4 needs
+
+Date: 2026-11-13. Scope: the paper's §4 (`Reflex/Section/verification-framework-grouping.tex`, last
+change 2026-11-08), read against the library and the ten case proofs. §4.4 (concurrency) is left out
+on purpose. Companion edits to §2 and §3 are listed at the end.
+
+Two kinds of statement appear below and are kept apart:
+
+- **Model**: how the paper should describe the framework. Parts of it are a presentation choice.
+- **Code**: what the library and the cases do today, with the file that shows it.
+
+## 1. The framework in one paragraph
+
+The implementation records its effects in an append-only ghost log as it produces them. Each spec
+action that the code performs has a *ticket*. When the ticket is created, the proof writes down the
+action's *permission*: the action's name, the state changes it will make and the messages it will
+send. Every effect recorded for the ticket must be one the permission lists. The ticket is
+*certified* when the proof shows that the permission is one legal step of the spec from the state the
+already certified actions leave. Certification happens when the action closes, or earlier, before
+the first of its messages leaves the node. The ticket *closes* when everything in the permission has
+happened. At every step boundary the certified actions, in the order they were certified, form a
+legal spec execution, and the log agrees with the implementation's state and communication.
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| Effect | A spec-relevant event: `Set` (state change), `Send`, `Recv` |
+| Ticket | Identifies one execution of one spec action; effects are recorded under a ticket |
+| Permission | The ticket's declared content: action name, state changes, messages (actual and abstract) |
+| Segment | The effects recorded under one ticket |
+| Certified | The permission has been proved to be a legal spec step at its place |
+| Closed | Every effect in the permission has been recorded |
+| Certified sequence | The certified segments in certification order; this is what refines the spec |
+
+A segment is in one of three states: open and not certified, certified and still open, closed. A
+closed segment is always certified.
+
+## 3. Life of a ticket
+
+| Moment | What happens | Who guarantees it |
+|---|---|---|
+| Create | The permission is written down. Nothing is checked yet | The developer writes it |
+| Record an effect | The event must be listed in the ticket's permission | Precondition of `record` (library) |
+| Certify | `GroupValid` and `LogLegal` are shown to hold with this segment added to the certified sequence | The certification lemma, one per action |
+| Close | Every item of the permission has been recorded | Precondition of `Close` (library) |
+| Every step | `StateMatch`, `IOMatch`, `GroupValid`, `LogLegal` | The step contract |
+
+Certifying earlier than required is always allowed. OpenRaft certifies at creation.
+
+## 4. Rules
+
+**R1. When to certify.** At the latest when the segment closes. Earlier if one of its messages
+leaves the node before that: the certification then precedes the send. In the paper's running
+example the acknowledgement and the close are in the same step, so certification is at the close.
+
+**R2. Order.** The certified sequence is ordered by the moment of certification. If action B read a
+write of action A, A is certified no later than B. This is not a separate check: B is certified from
+the state of the certified sequence, which does not contain an uncertified write, so B's proof fails
+unless A is already in the sequence.
+
+**R3. What the permission must contain at certification.** The whole action, including effects that
+have not happened yet. They are computed from the current state. If they cannot be determined, the
+action cannot be certified at that point; the code or the spec has to be looked at (see §7).
+
+**R4. What may stay open.** A segment may remain open at the end of a step only if the
+implementation still owes one of its effects. An action with no pending effect, a state-only action
+in particular, is certified and closed in the step that records it.
+
+**R5. Matching against the permission.** Two links, kept apart:
+
+- every effect recorded under a ticket is listed in its permission (log against permission);
+- the implementation's state equals the replayed log, and every message the code sends has a `Send`
+  in the log (`StateMatch`, `IOMatch`; implementation against log).
+
+An abstract send sits between the two: it is in the permission and in the log, and the code does
+not send it.
+
+**R6. Multiplicity and order of messages.** These are set by the spec's network model, and
+`IOMatch` is instantiated accordingly. Where the spec's network may duplicate and reorder (Raft),
+`IOMatch` asks that every sent message has a record. Where the spec assumes ordered channels,
+`IOMatch` is stated over the sequence of sends (Timely's progress channel: the sent sequence equals
+the log's sends).
+
+## 5. The predicates
+
+| Predicate | Definition | Change from §4 today |
+|---|---|---|
+| `StateMatch(c, H)` | The implementation's view equals the replay of the whole log, uncertified effects included | None |
+| `IOMatch(io, H)` | Every message sent has a `Send`; every `Recv` was received | None; add the sentence of R6 |
+| `group(H)` | Brings each certified segment together, orders them by certification, keeps uncertified effects after them | "closed" becomes "certified"; the order is stated |
+| `GroupValid(H)` | `replay(s0, H) == replay(s0, group(H))` | Same formula over the new `group` |
+| `LogLegal(H)` | Every certified segment, from the state the segments before it leave, is its named action with its messages | "closed" becomes "certified" |
+
+Contracts:
+
+- **Step contract**: unchanged. `StepInv` before and after, the log grows.
+- **Certification contract** (today's "closing-proof contract"): requires `Legal(log)` and that
+  `next` is `log` with the ticket's `Cert` appended; ensures `Legal(next)`. The ticket's permission
+  is what the lemma reasons about, which is the fact the present closing lemma lacks.
+- **`record`** gains the precondition of R5. **`Close`** gains the precondition "every item of the
+  permission is recorded" and needs no lemma.
+
+## 6. Where the code stands
+
+| Part of the model | In the code today |
+|---|---|
+| Effects recorded in order, segments interleave | `protocol/ghost_log_tickets.rs`: the raw history |
+| Regrouping with a commutation condition | `swap_ok` in `ghost_log_tickets_bridge.rs`: a record moved past another ticket's pending record must be a `Send`. Stricter than the paper's `GroupValid` formula |
+| Legality checked when a group joins the certified log | `ticket_close_group` requires the group to be its action from the certified state |
+| Permission written at creation | OpenRaft: `Open { sets, sends, label, .. }` in `ports/openraft/coupling/tickets.rs` |
+| Certification before any send | OpenRaft: `tl_group_open` requires `segment_ok` from the state after every earlier ticket, so every ticket is certified at creation |
+| Recorded sends are the permission's | OpenRaft: `tl_release` records exactly the ticket's `sends` |
+| Order of the certified sequence | OpenRaft: opening order, which is its certification order; only the earliest ticket closes |
+| "Nothing closable stays open" (R4) | OpenRaft: `settled_now`. Other cases: the history is fully closed at every call boundary |
+| A separate `Cert` event | **Not in the code.** The library has one event, `Close(label, ..)`, which certifies. The split into `Cert` and `Close` is the paper's presentation of "certified at creation, closed at the flush" |
+| Certification in the middle (after creation, before close) | **Not implemented, no case needs it** |
+| Composition over certified-but-open segments | On `main` the composition theorem reads closed segments only. The run-model branch (A20-7) reads the view that includes open tickets; gate green there, not merged |
+
+Send boundary, by case (audited 2026-11-13; OpenRaft, Qdrant, Timely, TiKV `execute`, smoltcp
+`dispatch` and delta-rs `put_opts` read directly, the rest from the audit reports):
+
+| Case | How output leaves | Where the match is checked |
+|---|---|---|
+| OpenRaft, raft-rs, Mako, kad, quinn, smoltcp `process` | Queue, buffer or return value drained by the host | At the step boundary; nothing leaves before the step returns |
+| TiKV engine write | Direct call | Precondition of the call |
+| TiKV client reply | Direct callback | Record made under the lock before the callback; the callback has no contract |
+| smoltcp `dispatch` | Direct `emit` | Record pushed before the call by code order; match in the `ensures` |
+| Qdrant response, Timely progress, delta-rs put | Direct call | Record after the call; match in the `ensures` |
+
+For the last row no function has a loop without a termination measure between the send and its
+return. delta-rs is `async`; a future dropped after the put is not discussed in its docs.
+
+## 7. What the framework rejects or does not cover
+
+- **Content not determined at the send.** If a message must leave and the rest of the action depends
+  on later events, there is no permission to write. Verification stops at that send. The signal does
+  not say whether the code is wrong, the spec too coarse, or the proof incomplete.
+- **State changes pending at certification** (open decision D2 below).
+- **An action that must be placed before an action certified earlier.** The certified sequence only
+  grows at its end. The library's insertion rule (`close_ok`, `lemma_path_ok_insert`) exists and is
+  unused.
+- **Reordering two writes.** `swap_ok` moves only sends.
+- **Crash.** A certified segment whose message has left must survive a crash before its close.
+  OpenRaft proves this (`keep.rs`, O12-3) with invariants specific to OpenRaft. The paper's §4 does
+  not discuss crashes.
+- **Trusted hosts.** For queue-based cases the host is assumed to send only what the queue holds,
+  after the step returns.
+
+## 8. The six review points
+
+| Point | Answer under this model |
+|---|---|
+| 1. Incompatible permissions | A permission is certified from the state after every earlier certified action, pending effects included. A second grant of one resource cannot be certified |
+| 2. Combination of messages | A permission is one chosen action with a fixed sequence of messages, not a set of possible outputs. Multiplicity and order: R6 |
+| 3. Starting state against place | The state a permission is certified from is the state at its place, and the place does not move afterwards |
+| 4. Open segments in the composition | `LogLegal` covers certified segments; the composition must read them. Pending the run-model merge |
+| 5. Check at the send boundary | Queue-based cases: covered at the step boundary. Direct sends: table in §6 |
+| 6. State-only action never closed | R4. Besides, an action that reads the uncertified write cannot be certified (R2) |
+
+## 9. Edits to §4
+
+Status: **now** = independent of other work; **after merge** = wait for the run-model branch.
+
+| # | Where | Edit | Status |
+|---|---|---|---|
+| E1 | §4.1 "Segments and closing" | Introduce the ticket and its permission here: created with the first effect, lists the action's state changes and messages. Add R4 (what may stay open) | now |
+| E2 | §4.1 "Recording effects" | `record` takes the ticket and requires the event to be in its permission | now |
+| E3 | §4.1 | Add the `Cert` event and separate it from `Close`: certified = proved legal, closed = all effects recorded. State R1 | now |
+| E4 | §4.2 "Network correspondence" | Add the sentence of R6. Keep "the interfaces' contracts provide ghost records"; do not write "authorised before the send" | now |
+| E5 | §4.2 "Grouping validity" | `group(H)` orders the *certified* segments by certification and keeps uncertified effects after them | after merge |
+| E6 | §4.2 "Action legality" | `LogLegal` checks each *certified* segment | after merge |
+| E7 | §4.3 "Closing-proof contract" | Rename to certification contract and certification lemma. The lemma is invoked where `Cert` is recorded. `Close` has a library precondition and no lemma | now |
+| E8 | §4.3 "Events grouping" and "Action checking" | "closed segments" becomes "certified segments"; `A_i` is the action named by `Cert` | after merge |
+| E9 | §4.3, new paragraph | Early certification: when a message leaves before the other effects are complete, `Cert` moves before that send; the pending effects are computed and listed; later effects are checked against the permission by `record`. OpenRaft does this for every ticket | after merge |
+| E10 | Figure (a) | Comment on `LogLegal`: "each certified segment" | after merge |
+| E11 | Figure (c) | `close_contract` becomes `cert_contract`; `is_close(close)` becomes `is_cert(cert)` | now |
+| E12 | Instrumented example | Lines 28–37: `record(.., Send(ack(k)))`, then `record(.., Cert(Append))`, `lemma_cert_append(..)`, `record(.., Close)`. The permission is written where the ticket is created (line 11) | now |
+| E13 | §4.5 | `LogsRefine` reads `LogLegal` over certified segments. No change to the theorem's form | after merge |
+| E14 | §4.6 audit | Add a third audit question: is every way an effect leaves the node recorded as output. Re-measure the table (Grouping reads 3,774; the three files total 3,744 today) | now |
+
+Not changed: the four predicates and their roles, the step contract, the composition theorem's
+statement, the claim that action checking depends only on the log and the spec.
+
+## 10. Open decisions
+
+- **D1. Where the permission match lives.** Recommended: as the precondition of `record` (E2), in the
+  library, so `StateMatch` and `IOMatch` stay "implementation against log" and the audit claim of
+  §4.6 is unchanged. Alternative: strengthen `StateMatch` and `IOMatch` with the match. Same
+  guarantee; the alternative makes the match part of each implementation's definitions.
+- **D2. State changes pending at certification.** If a certified segment still owes a write, the
+  replay of `group(H)` runs ahead of the implementation and `GroupValid`'s formula fails.
+  Recommended: require that at certification the action's state changes are done and only sends are
+  owed. Every case satisfies it. Cost: code that replies first and updates state later cannot be
+  certified; state it as a limitation.
+- **D3. OpenRaft positional `IOMatch`.** Under R6 it is not required for Raft. Whether the run-model
+  session stops at destination-aware sends is undecided.
+
+## 11. Companion edits outside §4
+
+- **§2.3**, the paragraph on tailored proofs: the criticism moves from "auxiliary state needs human
+  insight" to "the mapping, and with it the statement proved, is redesigned for each optimization".
+  Our own proofs keep a permission that plays the role of the owed set.
+- **§3**: add that the two obligations are the same for every implementation and optimization, and
+  that optimization-specific reasoning stays inside their proofs.
