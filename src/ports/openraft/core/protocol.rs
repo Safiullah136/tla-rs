@@ -784,7 +784,7 @@ impl CoreProtocol
         requires self.engine.inv(), self.engine.state.has_room(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }), req.vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&req.vote.leader_id) != self.engine.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
             self.engine.ae_req_ok(req.vote, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),   // [O4-4, K row 36] a well-formed request (coupling.md §10)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).engine.state, &self.engine.state, Self::ae_request_reads(old(self).engine, self.engine, req, x)), self.engine.inv(),   // [O4-7] the carrier keeps the invariant; [A20-7] the receipts read the request
-            exists|sr: crate::ports::openraft::raft::stream_append::StreamAppendResult| #[trigger] crate::ports::openraft::coupling::sends::sent_to(self.engine.state.glog(), crate::ports::openraft::coupling::rank::rank(old(self).engine.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(old(self).engine.state.universe(), old(self).engine.state.gc().my_id, req.vote, sr)),   // [A20-7] the queued reply is recorded, to the request's leader
+            exists|sr: crate::ports::openraft::raft::stream_append::StreamAppendResult| #[trigger] crate::ports::openraft::coupling::sends::sent_from(self.engine.state.glog(), old(self).engine.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).engine.state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(old(self).engine.state.universe(), old(self).engine.state.gc().my_id, req.vote, sr)),   // [A20-7] the queued reply is recorded, to the request's leader
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: req: {}", func_name!(), req);
@@ -831,7 +831,7 @@ impl CoreProtocol
             // [A20-7] the reply's record, carried through the later links
             let n = choose|n: int| #![trigger e_a.output.commands@[n]] 0 <= n < e_a.output.commands@.len()
                 && (e_a.output.commands@[n] matches crate::ports::openraft::engine::Command::Respond { resp: crate::ports::openraft::engine::Respond::AppendEntries(vs), when }
-                    && crate::ports::openraft::coupling::sends::sent_to(e_a.state.glog(), crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(e_a.state.universe(), e_a.state.gc().my_id, rq.vote, vs.value)));
+                    && crate::ports::openraft::coupling::sends::sent_from(e_a.state.glog(), p0.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(e_a.state.universe(), e_a.state.gc().my_id, rq.vote, vs.value)));
             let sr = e_a.output.commands@[n]->Respond_resp->AppendEntries_0.value;
             let m = crate::ports::openraft::coupling::view::ae_reply_view(u, p0.state.gc().my_id, rq.vote, sr);
             assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e_a.state, &self.engine.state, Self::ae_request_reads(p0, self.engine, rq, x))) by {
@@ -843,7 +843,7 @@ impl CoreProtocol
                 crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e_c.state, self.engine.state, set![(crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id), crate::ports::openraft::coupling::read::echo_msg(u, rq.vote, x))], xs);
                 crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(e_a.state, e_c.state, self.engine.state, xs);
             }
-            crate::ports::openraft::coupling::sends::lemma_sent_to_grows(e_a.state.glog(), self.engine.state.glog(), crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id), m);
+            crate::ports::openraft::coupling::sends::lemma_sent_from_grows(e_a.state.glog(), p0.state.glog().len() as int, self.engine.state.glog(), p0.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(u, rq.vote.leader_id.node_id), m);
         }
     }
 

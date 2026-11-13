@@ -128,7 +128,7 @@ impl Engine {
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(pre.state.universe(), v.leader_id.node_id), snap_msg(pre.state.universe(), v, sn))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
-            crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), rank(pre.state.universe(), v.leader_id.node_id), snap_stale_resp(replay(pre.state.glog()), pre.state.gc())),   // [A20-7] the refusal is recorded, to the request's leader
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), v.leader_id.node_id), snap_stale_resp(replay(pre.state.glog()), pre.state.gc())),   // [A20-7] the refusal is recorded, to the request's leader
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost u = pre.state.universe();
@@ -636,7 +636,7 @@ impl Engine {
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(mid.state.universe(), v.leader_id.node_id), snap_msg(mid.state.universe(), v, sn))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
-            crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), rank(mid.state.universe(), v.leader_id.node_id), snap_resp(replay(mid.state.glog()), mid.state.gc(), snap_last(sn).index as int)),   // [A20-7] the reply is recorded, to the request's leader
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(mid.state.universe(), v.leader_id.node_id), snap_resp(replay(mid.state.glog()), mid.state.gc(), snap_last(sn).index as int)),   // [A20-7] the reply is recorded, to the request's leader
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost u = mid.state.universe();

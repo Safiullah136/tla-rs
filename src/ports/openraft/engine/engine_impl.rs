@@ -481,7 +481,7 @@ impl Engine
         requires self.inv(), self.state.has_room(), self.vote_req_ok(req),   // [K row 29] a well-formed vote request from another node
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_req_view(old(self).state.universe(), req))]),   // [A20-7] the receipts read the request
             self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded
-            crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // [A20-7] ... to the candidate
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), req.vote.leader_id.node_id), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // [A20-7] ... to the candidate
             // [O10-13] honest IOMatch: the host holds the reply until the vote's io flushes (`IOId::new(vote)`); by then it is raw-recorded, or it is owed by a ticket on that io now
             self.state.reply_bound(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data)), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),
     {
@@ -809,7 +809,7 @@ impl Engine
             exists|i: int| #![trigger self.output.commands@[i]] 0 <= i < self.output.commands@.len()
                 && (self.output.commands@[i] matches Command::Respond { resp: Respond::AppendEntries(vs), when }
                     && crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs.value))
-                    && crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs.value))   // [A20-7] ... to the request's leader
+                    && crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs.value))   // [A20-7] ... to the request's leader
                     && self.reply_bound_when(when, crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs.value))   // [O10-13] honest: raw-recorded now, or owed by a ticket on the condition's io
                     && crate::ports::openraft::coupling::follow::recvs_of(self.state.glog()) == crate::ports::openraft::coupling::follow::recvs_of(old(self).state.glog()) + crate::ports::openraft::coupling::follow::ae_recvs(old(self).state.universe(), *vote, segment, crate::protocol::RaftOR::ghost_log::replay(old(self).state.glog()), vs.value)),   // [O10-13, T7b] the batch message map by the reply's outcome
             self.config == old(self).config, self.state.gs.universe == old(self).state.gs.universe, crate::ports::openraft::shims::verus_glue::is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, true, self.state.vote.data.leader_id, self.state.vote.data.committed)),   // [O4-4 (d)]
@@ -864,7 +864,7 @@ impl Engine
             assert(self.reply_bound_when(condition, crate::ports::openraft::coupling::view::ae_reply_view(u, me, *vote, sr)));   // [O10-13]
             assert(self.output.commands@[n] matches Command::Respond { resp: Respond::AppendEntries(vs2), when }
                 && crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs2.value))
-                && crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), crate::ports::openraft::coupling::rank::rank(pre.state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs2.value))
+                && crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), pre.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(pre.state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs2.value))
                 && self.reply_bound_when(when, crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, vs2.value))
                 && crate::ports::openraft::coupling::follow::recvs_of(self.state.glog()) == crate::ports::openraft::coupling::follow::recvs_of(pre.state.glog()) + crate::ports::openraft::coupling::follow::ae_recvs(pre.state.universe(), *vote, segment, crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()), vs2.value));   // [O10-13, T7b]
             // [O10-13] the reply's binding joins the invariant
@@ -890,7 +890,7 @@ impl Engine
             // [O10-13, T7b] the batch message map: the step's receives are the request's spec components by outcome
             crate::ports::openraft::coupling::follow::recvs_of(self.state.glog()) == crate::ports::openraft::coupling::follow::recvs_of(old(self).state.glog()) + crate::ports::openraft::coupling::follow::ae_recvs(old(self).state.universe(), *vote, segment, crate::protocol::RaftOR::ghost_log::replay(old(self).state.glog()), crate::ports::openraft::coupling::view::stream_of(r)),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, crate::ports::openraft::coupling::view::stream_of(r))),   // [O10-10] IOMatch: the reply is the recorded one
-            crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, crate::ports::openraft::coupling::view::stream_of(r))),   // [A20-7] ... to the request's leader
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, crate::ports::openraft::coupling::view::stream_of(r))),   // [A20-7] ... to the request's leader
             // [O10-13] honest IOMatch: a refusal's reply leaves at the step and is in the raw history; an accept's waits for the
             // accepted io's flush and is raw-recorded or owed by a ticket on that io
             r is Err ==> crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, crate::ports::openraft::coupling::view::ae_reply_view(self.state.universe(), self.state.gc().my_id, *vote, crate::ports::openraft::coupling::view::stream_of(r))),
@@ -960,7 +960,7 @@ impl Engine
             self.snap_req_ok(vote, snapshot),   // [O4-5, K row 47] a well-formed request; its content is the sender's log prefix
         ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), crate::ports::openraft::coupling::snap::snap_msg(old(self).state.universe(), vote, snapshot))]),   // [A20-7] the receipts read the request
             self.inv(),
-            exists|m: crate::protocol::RaftOR::types::LRaftMessage| #[trigger] crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), m) && m is AppendResponse && m->AppendResponse_follower == self.state.gc().my_id,   // [A20-7] the reply (the refusal or the response) is recorded, to the request's leader crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
+            exists|m: crate::protocol::RaftOR::types::LRaftMessage| #[trigger] crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(old(self).state.universe(), vote.leader_id.node_id), m) && m is AppendResponse && m->AppendResponse_follower == self.state.gc().my_id,   // [A20-7] the reply (the refusal or the response) is recorded, to the request's leader crate::ports::openraft::coupling::view::out_frame_but_last(old(self).output, self.output),   // [O10-13] the reply (refusal or response) is the one new command
     {
         proof { self.lemma_inv_probe_ok(); }   // [contract audit, B row 15] `next_send`'s probe range, on becoming leader
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -978,6 +978,13 @@ impl Engine
             let ghost s0 = *self;   // [A20-7]
             self.ghost_snap_stale(Ghost(pre), Ghost(vote), Ghost(sn));   // [O4-5, S11] the stale refusal
             proof { let u = pre.state.universe(); let xs = set![(crate::ports::openraft::coupling::rank::rank(u, vote.leader_id.node_id), crate::ports::openraft::coupling::snap::snap_msg(u, vote, sn))]; crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(pre.state, s0.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, s0.state, self.state, xs); }   // [A20-7]
+            proof {   // [A20-7] the refusal's record lies in this step's suffix
+                let u = pre.state.universe();
+                let m = crate::ports::openraft::coupling::snap::snap_stale_resp(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()), pre.state.gc());
+                crate::ports::openraft::coupling::segment::lemma_prefix_refl(self.state.glog());
+                crate::ports::openraft::coupling::sends::lemma_sent_from_grows(self.state.glog(), s0.state.glog().len() as int, self.state.glog(), pre.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(u, vote.leader_id.node_id), m);
+                assert(m is AppendResponse && m->AppendResponse_follower == self.state.gc().my_id);
+            }
             return;
         };
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1014,6 +1021,13 @@ impl Engine
         let ghost i0 = *self;   // [A20-7]
         self.ghost_snap_install(Ghost(mid), Ghost(vote), Ghost(sn), Ghost(installed));   // [O4-5] LInstallSnapshot
         proof { let u = pre.state.universe(); let xs = set![(crate::ports::openraft::coupling::rank::rank(u, vote.leader_id.node_id), crate::ports::openraft::coupling::snap::snap_msg(u, vote, sn))]; crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(mid.state, i0.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, mid.state, i0.state, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(pre.state, i0.state, self.state, xs); }   // [A20-7]
+        proof {   // [A20-7] the reply's record lies in this step's suffix
+            let u = pre.state.universe();
+            let m = crate::ports::openraft::coupling::snap::snap_resp(crate::protocol::RaftOR::ghost_log::replay(mid.state.glog()), mid.state.gc(), crate::ports::openraft::coupling::snap::snap_last(sn).index as int);
+            crate::ports::openraft::coupling::segment::lemma_prefix_refl(self.state.glog());
+            crate::ports::openraft::coupling::sends::lemma_sent_from_grows(self.state.glog(), i0.state.glog().len() as int, self.state.glog(), pre.state.glog().len() as int, crate::ports::openraft::coupling::rank::rank(u, vote.leader_id.node_id), m);
+            assert(m is AppendResponse && m->AppendResponse_follower == self.state.gc().my_id);
+        }
     }
 
     /// Re-derive the internal server state(Leader/Following) from the vote and the membership

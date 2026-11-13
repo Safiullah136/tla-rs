@@ -72,6 +72,16 @@ pub proof fn lemma_sent_to_recorded(l: Seq<GEntry>, d: int, m: LRaftMessage)
     assert(l[k] is Send && l[k]->Send_1 == m && pkt_dst(l[k]->Send_0, m) == pkt_dst(d, m));
 }
 
+/// [A20-7] What a step states of a message it hands out (`sends::sent_from`: a send in the step's own suffix of the
+/// view) is the bridge's record.
+pub proof fn lemma_sent_from_recorded(l: Seq<GEntry>, lo: int, d: int, m: LRaftMessage)
+    requires crate::ports::openraft::coupling::sends::sent_from(l, lo, d, m), 0 <= lo,
+    ensures recorded_to(l, pkt_dst(d, m), m),
+{
+    crate::ports::openraft::coupling::sends::lemma_sent_from_to(l, lo, d, m);
+    lemma_sent_to_recorded(l, d, m);
+}
+
 /// [A20-7] The port's E1 (`gstate::recorded`, what `wire_ok` keeps of every queued vote request) is the bridge's for
 /// a broadcast component, to any destination.
 pub proof fn lemma_recorded_bcast(l: Seq<GEntry>, m: LRaftMessage, dst: int)

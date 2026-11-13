@@ -68,6 +68,29 @@ pub open spec fn sent_to(log: Seq<Entry>, d: int, m: LRaftMessage) -> bool {
     exists|k: int| #![trigger log[k]] 0 <= k < log.len() && log[k] == Entry::Send(d, m)
 }
 
+/// [A20-7] A send of `m` to `d` at or past position `lo`: what a step states of a message it hands out, with `lo`
+/// the view's length before the step. Two steps' suffixes do not overlap, so two handed-out messages have two sends.
+pub open spec fn sent_from(log: Seq<Entry>, lo: int, d: int, m: LRaftMessage) -> bool {
+    exists|k: int| #![trigger log[k]] lo <= k < log.len() && log[k] == Entry::Send(d, m)
+}
+
+pub proof fn lemma_sent_from_to(log: Seq<Entry>, lo: int, d: int, m: LRaftMessage)
+    requires sent_from(log, lo, d, m), 0 <= lo,
+    ensures sent_to(log, d, m),
+{
+    let k = choose|k: int| #![trigger log[k]] lo <= k < log.len() && log[k] == Entry::Send(d, m);
+    assert(log[k] == Entry::Send(d, m));
+}
+
+/// [A20-7] It stays so as the log grows, and from any earlier position.
+pub proof fn lemma_sent_from_grows(l: Seq<Entry>, lo: int, l2: Seq<Entry>, lo2: int, d: int, m: LRaftMessage)
+    requires sent_from(l, lo, d, m), l.is_prefix_of(l2), lo2 <= lo, 0 <= lo,
+    ensures sent_from(l2, lo2, d, m),
+{
+    let k = choose|k: int| #![trigger l[k]] lo <= k < l.len() && l[k] == Entry::Send(d, m);
+    assert(l2[k] == l[k]);
+}
+
 /// [A20-7] A send stays recorded as the log grows.
 pub proof fn lemma_sent_to_grows(l: Seq<Entry>, l2: Seq<Entry>, d: int, m: LRaftMessage)
     requires sent_to(l, d, m), l.is_prefix_of(l2),

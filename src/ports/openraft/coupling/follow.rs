@@ -384,7 +384,7 @@ impl RaftState {
             replay(self.glog()) == reject_post(old(self).gc(), replay(old(self).glog()), cut),
             recvs_of(self.glog()) == recvs_of(old(self).glog()).push(m),   // [O10-13, T7b] the one receive
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-10] the reply
-            crate::ports::openraft::coupling::sends::sent_to(self.glog(), src, reject_resp(replay(old(self).glog()), old(self).gc())),   // [A20-7] ... to the sender
+            crate::ports::openraft::coupling::sends::sent_from(self.glog(), old(self).glog().len() as int, src, reject_resp(replay(old(self).glog()), old(self).gc())),   // [A20-7] ... to the sender
             crate::ports::openraft::coupling::tickets::raw_recorded(self.gs.tl@, reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-13] the refusal leaves at the step: in the raw history
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
             *self == (RaftState { gs: GhostState {
@@ -431,7 +431,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(pre.alpha(), pre.state.gc())),   // [O10-10] the reply
-            crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), rank(pre.state.universe(), v.leader_id.node_id), reject_resp(pre.alpha(), pre.state.gc())),   // [A20-7] ... to the request's leader
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), v.leader_id.node_id), reject_resp(pre.alpha(), pre.state.gc())),   // [A20-7] ... to the request's leader
             recvs_of(self.state.glog()) == recvs_of(pre.state.glog()).push(first_comp(pre.state.universe(), v, seg)),   // [O10-13, T7b] the one receive
             crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(pre.alpha(), pre.state.gc())),   // [O10-13] in the raw history
     {
@@ -579,7 +579,7 @@ impl Engine {
             self.state.gs.universe == old(self).state.gs.universe,   // [O4-4 (d)]
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(mid.alpha(), mid.state.gc())),   // [O10-10] the reply
-            crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), rank(mid.state.universe(), v.leader_id.node_id), reject_resp(mid.alpha(), mid.state.gc())),   // [A20-7] ... to the request's leader
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(mid.state.universe(), v.leader_id.node_id), reject_resp(mid.alpha(), mid.state.gc())),   // [A20-7] ... to the request's leader
             recvs_of(self.state.glog()) == recvs_of(mid.state.glog()).push(first_comp(mid.state.universe(), v, seg)),   // [O10-13, T7b] the one receive
             crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(mid.alpha(), mid.state.gc())),   // [O10-13] in the raw history
     {
@@ -1470,7 +1470,7 @@ impl RaftState {
             replay(self.glog()) == acc_post(old(self).gc(), replay(old(self).glog()), u, v, seg, sc, t0),
             recvs_of(self.glog()) == recvs_of(old(self).glog()) + batch_map(u, v, seg, t0),   // [O10-13, T7b] one receive per component, in order
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply the code sends
-            crate::ports::openraft::coupling::sends::sent_to(self.glog(), src, ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [A20-7] ... to the sender
+            crate::ports::openraft::coupling::sends::sent_from(self.glog(), old(self).glog().len() as int, src, ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [A20-7] ... to the sender
             self.reply_bound(old(self).dep_now(), ae_reply_view(u, old(self).gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded, or owed by a ticket on the accepted io
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
             ({
@@ -2625,7 +2625,7 @@ impl Engine {
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             recvs_of(self.state.glog()) == recvs_of(mid.state.glog()) + batch_map(mid.state.universe(), v, seg, acc_t0(seg)),   // [O10-13, T7b] the batch map: one receive per component
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-10] the reply
-            crate::ports::openraft::coupling::sends::sent_to(self.state.glog(), rank(mid.state.universe(), v.leader_id.node_id), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [A20-7] ... to the request's leader
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(mid.state.universe(), v.leader_id.node_id), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [A20-7] ... to the request's leader
             self.state.reply_bound(old(self).state.dep_now(), ae_reply_view(old(self).state.universe(), old(self).state.gc().my_id, v, Ok(seg.seg_last()))),   // [O10-13] IOMatch: raw-recorded or owed by a ticket on the accepted io, the reply's condition
     {
         let ghost st = mid.state;
