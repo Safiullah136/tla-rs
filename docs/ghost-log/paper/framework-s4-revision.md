@@ -121,7 +121,7 @@ Contracts:
 | "Nothing closable stays open" (R4) | OpenRaft: `settled_now`. Other cases: the history is fully closed at every call boundary |
 | A separate `Cert` event | **Not in the code.** The library has one event, `Close(label, ..)`, which certifies. The split into `Cert` and `Close` is the paper's presentation of "certified at creation, closed at the flush" |
 | Certification in the middle (after creation, before close) | **Not implemented, no case needs it** |
-| Composition over certified-but-open segments | On `main` the composition theorem reads closed segments only. The run-model branch (A20-7) reads the view that includes open tickets; gate green there, not merged |
+| Composition over certified-but-open segments | On `main` since `be2e68e9` (2026-11-13): `theorem_exec_openraft` (`ports/openraft/exec_bridge.rs`) schedules every segment of the nodes' views, open tickets included, and the safety invariant holds after every step, for runs without a restart. The older `theorem_openraft_safety` (`compose_bridge.rs`) still reads closed tickets only |
 
 Send boundary, by case (audited 2026-11-13; OpenRaft, Qdrant, Timely, TiKV `execute`, smoltcp
 `dispatch` and delta-rs `put_opts` read directly, the rest from the audit reports):
@@ -163,13 +163,14 @@ return. delta-rs is `async`; a future dropped after the put is not discussed in 
 | 1. Incompatible permissions | A permission is certified from the state after every earlier certified action, pending effects included. A second grant of one resource cannot be certified |
 | 2. Combination of messages | A permission is one chosen action with a fixed sequence of messages, not a set of possible outputs. Multiplicity and order: R6 |
 | 3. Starting state against place | The state a permission is certified from is the state at its place, and the place does not move afterwards |
-| 4. Open segments in the composition | `LogLegal` covers certified segments; the composition must read them. Pending the run-model merge |
+| 4. Open segments in the composition | `LogLegal` covers certified segments and the run theorem reads them (`theorem_exec_openraft`, on `main`), for runs without a restart |
 | 5. Check at the send boundary | Queue-based cases: covered at the step boundary. Direct sends: table in §6 |
 | 6. State-only action never closed | R4. Besides, an action that reads the uncertified write cannot be certified (R2) |
 
 ## 9. Edits to §4
 
-Status: **now** = independent of other work; **after merge** = wait for the run-model branch.
+Status: every edit can be made now. The edits marked **run theorem** rest on `theorem_exec_openraft`,
+merged into `main` on 2026-11-13 (`be2e68e9`); it covers runs without a restart.
 
 | # | Where | Edit | Status |
 |---|---|---|---|
@@ -177,15 +178,15 @@ Status: **now** = independent of other work; **after merge** = wait for the run-
 | E2 | §4.1 "Recording effects" | `record` takes the ticket and requires the event to be in its permission | now |
 | E3 | §4.1 | Add the `Cert` event and separate it from `Close`: certified = proved legal, closed = all effects recorded. State R1 | now |
 | E4 | §4.2 "Network correspondence" | Add the sentence of R6. Keep "the interfaces' contracts provide ghost records"; do not write "authorised before the send" | now |
-| E5 | §4.2 "Grouping validity" | `group(H)` orders the *certified* segments by certification and keeps uncertified effects after them | after merge |
-| E6 | §4.2 "Action legality" | `LogLegal` checks each *certified* segment | after merge |
+| E5 | §4.2 "Grouping validity" | `group(H)` orders the *certified* segments by certification and keeps uncertified effects after them | run theorem |
+| E6 | §4.2 "Action legality" | `LogLegal` checks each *certified* segment | run theorem |
 | E7 | §4.3 "Closing-proof contract" | Rename to certification contract and certification lemma. The lemma is invoked where `Cert` is recorded. `Close` has a library precondition and no lemma | now |
-| E8 | §4.3 "Events grouping" and "Action checking" | "closed segments" becomes "certified segments"; `A_i` is the action named by `Cert` | after merge |
-| E9 | §4.3, new paragraph | Early certification: when a message leaves before the other effects are complete, `Cert` moves before that send; the pending effects are computed and listed; later effects are checked against the permission by `record`. OpenRaft does this for every ticket | after merge |
-| E10 | Figure (a) | Comment on `LogLegal`: "each certified segment" | after merge |
+| E8 | §4.3 "Events grouping" and "Action checking" | "closed segments" becomes "certified segments"; `A_i` is the action named by `Cert` | run theorem |
+| E9 | §4.3, new paragraph | Early certification: when a message leaves before the other effects are complete, `Cert` moves before that send; the pending effects are computed and listed; later effects are checked against the permission by `record`. OpenRaft does this for every ticket | run theorem |
+| E10 | Figure (a) | Comment on `LogLegal`: "each certified segment" | run theorem |
 | E11 | Figure (c) | `close_contract` becomes `cert_contract`; `is_close(close)` becomes `is_cert(cert)` | now |
 | E12 | Instrumented example | Lines 28–37: `record(.., Send(ack(k)))`, then `record(.., Cert(Append))`, `lemma_cert_append(..)`, `record(.., Close)`. The permission is written where the ticket is created (line 11) | now |
-| E13 | §4.5 | `LogsRefine` reads `LogLegal` over certified segments. No change to the theorem's form | after merge |
+| E13 | §4.5 | `LogsRefine` reads `LogLegal` over certified segments. No change to the theorem's form | run theorem |
 | E14 | §4.6 audit | Add a third audit question: is every way an effect leaves the node recorded as output. Re-measure the table (Grouping reads 3,774; the three files total 3,744 today) | now |
 
 Not changed: the four predicates and their roles, the step contract, the composition theorem's
@@ -204,8 +205,11 @@ statement, the claim that action checking depends only on the log and the spec.
   practice means it does not write a field on which a certified segment has a pending write. OpenRaft's
   invariant `raw_state(tl) == replay(view(tl))` is this formula with only sends pending; pending writes are
   not implemented anywhere.
-- **D3. OpenRaft positional `IOMatch`.** Under R6 it is not required for Raft. Whether the run-model
-  session stops at destination-aware sends is undecided.
+- **D3. OpenRaft positional `IOMatch`: form reached with A20-7** (`raftrs/roadmap.md`, "Occurrences").
+  Replies (vote, the three append replies, snapshot) are positional: one reply per step, a send in
+  that step's own suffix of the view, so the map from replies to sends is injective and keeps the
+  order. Vote requests, replication streams and heartbeat workers remain membership; a stream may
+  resend a request by design. Under R6 nothing more is required for Raft.
 
 ## 11. Companion edits outside §4
 

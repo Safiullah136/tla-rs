@@ -526,8 +526,16 @@ answers most of them; four are now theorems, verified with the port:
 **Open, of case 2: occurrences.** The match of the Engine's output to the log is membership (`cmd_ok`: the
 command's message is recorded in the view), not a count: the same message sent twice by the code passes. Sound
 for a network that may duplicate and reorder, which is the model here; tracking each recorded send against one
-command would restate `wire_ok` over positions and touch every command proof. Not started. The held replies
+command would restate `wire_ok` over positions and touch every command proof. The held replies
 are the exception: a ticket's sends are released once.
+
+*Form reached with A20-7 (2026-11-13, on `main` at `be2e68e9`; `../raftrs/roadmap.md`, A20-7, "Occurrences").*
+The replies (vote, the three append replies, snapshot) are positional: the reply a step hands out is a send
+in that step's own suffix of the view, one reply per step, so the map from handed-out replies to sends is
+injective and keeps the order. It is the conjunction of the per-step statements, not one invariant over the
+output queue. Still membership: the vote requests (`wire_ok`), the replication streams and the heartbeat
+workers; a stream may send a request it built more than once, so membership is their natural form. With the
+duplicating, reordering network of the specification nothing more is needed; the item is closed at this form.
 
 ## 0. Claims and the structure of the artifacts
 
