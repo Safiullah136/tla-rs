@@ -82,6 +82,17 @@ pub proof fn lemma_recorded_bcast(l: Seq<GEntry>, m: LRaftMessage, dst: int)
     assert(l[k] is Send && l[k]->Send_1 == m);
 }
 
+/// [A20-7] A vote request in the output queue is recorded, to every destination (`wire_ok`, a clause of the
+/// invariant; a `RequestVote` is a broadcast component).
+pub(crate) proof fn lemma_queued_vote_recorded(e: Engine, i: int, dst: int)
+    requires e.inv(), 0 <= i < e.output.commands@.len(), e.output.commands@[i] is SendVote,
+    ensures recorded_to(e.state.glog(), dst, crate::ports::openraft::coupling::view::vote_req_view(e.state.universe(), e.output.commands@[i]->SendVote_vote_req)),
+{
+    assert(e.wire_ok());
+    assert(crate::ports::openraft::coupling::view::cmd_ok(e.state.universe(), e.state.glog(), e.output.commands@[i]));
+    lemma_recorded_bcast(e.state.glog(), crate::ports::openraft::coupling::view::vote_req_view(e.state.universe(), e.output.commands@[i]->SendVote_vote_req), dst);
+}
+
 // ---------------------------------------------------------------
 // Which actions broadcast
 // ---------------------------------------------------------------

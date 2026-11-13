@@ -68,6 +68,15 @@ pub open spec fn sent_to(log: Seq<Entry>, d: int, m: LRaftMessage) -> bool {
     exists|k: int| #![trigger log[k]] 0 <= k < log.len() && log[k] == Entry::Send(d, m)
 }
 
+/// [A20-7] A send stays recorded as the log grows.
+pub proof fn lemma_sent_to_grows(l: Seq<Entry>, l2: Seq<Entry>, d: int, m: LRaftMessage)
+    requires sent_to(l, d, m), l.is_prefix_of(l2),
+    ensures sent_to(l2, d, m),
+{
+    let k = choose|k: int| #![trigger l[k]] 0 <= k < l.len() && l[k] == Entry::Send(d, m);
+    assert(l2[k] == l[k]);
+}
+
 /// The fields of the state a stream's message depends on.
 pub open spec fn same_msgs(s: LState, t: LState) -> bool {
     &&& s.current_term == t.current_term
