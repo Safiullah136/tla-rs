@@ -12,9 +12,11 @@ Two kinds of statement appear below and are kept apart:
 ## 1. The framework in one paragraph
 
 The implementation records its effects in an append-only ghost log as it produces them. Each spec
-action that the code performs has a *ticket*. When the ticket is created, the proof writes down the
-action's *permission*: the action's name, the state changes it will make and the messages it will
-send. Every effect recorded for the ticket must be one the permission lists. The ticket is
+action that the code performs has a *ticket*. The proof writes down the
+action's *permission*: the action's name, the state changes it makes and the messages it sends. The
+permission may be started when the ticket is created and extended as the action's content becomes
+known; it is complete and fixed when the ticket is certified. From then on every effect recorded for
+the ticket must be one the permission lists. The ticket is
 *certified* when the proof shows that the permission is one legal step of the spec from the state the
 already certified actions leave. Certification happens when the action closes, or earlier, before
 the first of its messages leaves the node. The ticket *closes* when everything in the permission has
@@ -40,9 +42,10 @@ closed segment is always certified.
 
 | Moment | What happens | Who guarantees it |
 |---|---|---|
-| Create | The permission is written down. Nothing is checked yet | The developer writes it |
-| Record an effect | The event must be listed in the ticket's permission | Precondition of `record` (library) |
-| Certify | `GroupValid` and `LogLegal` are shown to hold with this segment added to the certified sequence | The certification lemma, one per action |
+| Create | The permission is started with whatever is already known, possibly nothing. Nothing is checked yet | The developer writes it |
+| Record an effect, before certification | The event is recorded; the permission may be extended | No check |
+| Record an effect, after certification | The event must be listed in the ticket's permission | Precondition of `record` (library) |
+| Certify | The permission is completed and fixed: it lists every effect recorded so far and every effect still to come. `GroupValid` and `LogLegal` are shown to hold with this segment added to the certified sequence | The certification lemma, one per action |
 | Close | Every item of the permission has been recorded | Precondition of `Close` (library) |
 | Every step | `StateMatch`, `IOMatch`, `GroupValid`, `LogLegal` | The step contract |
 
@@ -59,9 +62,12 @@ write of action A, A is certified no later than B. This is not a separate check:
 the state of the certified sequence, which does not contain an uncertified write, so B's proof fails
 unless A is already in the sequence.
 
-**R3. What the permission must contain at certification.** The whole action, including effects that
-have not happened yet. They are computed from the current state. If they cannot be determined, the
-action cannot be certified at that point; the code or the spec has to be looked at (see §7).
+**R3. What the permission must contain at certification.** The whole action: every effect already
+recorded for the ticket, and every effect that has not happened yet, computed from the current
+state. Before certification the permission may be incomplete and may grow. If a message is about to
+leave and the remaining effects cannot be determined, the permission cannot be completed, the ticket
+cannot be certified, and by R1 the send does not verify; the code or the spec has to be looked at
+(see §7).
 
 **R4. What may stay open.** A segment may remain open at the end of a step only if the
 implementation has not yet produced one of its effects. An action with no pending effect, a state-only action
