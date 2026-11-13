@@ -586,7 +586,9 @@ residue row and `keep_ok`, every out position that holds a `Send` is one of `kee
 same way on `main` with this invocation and passes in the gate.
 
 **Gate green** at `57ee0e03` (2026-11-13: format, test, lint, rolling 9,238 verified / 0 errors, drift, mako; no
-trigger notes; logs `~/gate-logs/o13-57ee0e03`). Merge is the user's decision.
+trigger notes; logs `~/gate-logs/o13-57ee0e03`). With O13-6, **gate green** at `ba267f69` (2026-11-13: the six
+jobs, rolling 9,243 verified / 0 errors, no trigger notes; logs `~/gate-logs/o13-ba267f69`). Merge is the user's
+decision.
 
 **Negative controls** (scratch copies, not committed). (a) `assert(false)` after the library theorem's call in
 `theorem_exec_openraft_crash`: fails. (b) `or_restart` without the residue row: `lemma_or_reach` no longer
