@@ -537,6 +537,49 @@ output queue. Still membership: the vote requests (`wire_ok`), the replication s
 workers; a stream may send a request it built more than once, so membership is their natural form. With the
 duplicating, reordering network of the specification nothing more is needed; the item is closed at this form.
 
+### 0.6 O13: the run theorem for runs with a restart (started 2026-11-13, branch `openraft`)
+
+**The gap.** `theorem_exec_openraft` (A20-7) covers runs without a restart: a node's view grows by extension
+from call to call, and the run model (`protocol/ghost_log_exec.rs`) reads that. A restart replaces the view by
+`keep_log(k0, io)` followed by the restart's own segments (`LFlush`, `LRestart`): a subsequence of the old view's
+entries, in order (the kept prefix, then the groups of the released early tickets), not a prefix of it. O12-3
+proved what the restart keeps; this step puts it under the run theorem.
+
+**The model.** A node's run is a sequence of calls; a call is a step or a restart. Each call comes with the
+positions of the old log it keeps (`keep[c]`: every position for a step, `keep_pos(k0, io)` for a restart), so
+every entry of the final log has a birth call (`born`), traced back through the restarts. A segment's stamp is the
+start of the call that bore its first record.
+
+- C1 holds because the kept positions are increasing: births do not decrease along the log.
+- C2, receiving side, as before: a `Recv` of the final log stood in the log right after its birth call, where
+  the receive half of IOMatch reads a message handed in by then.
+- C2, sending side, is the exposure rule: the message a call handed out and the network delivered is recorded in
+  the sender's *final* log, at an entry born no later than that call. Without a restart this is the send half of
+  IOMatch. Across a restart it needs the restart to keep the position.
+
+**What is assumed at a crash** (the rows, each about the crashed incarnation's ghost log `k0`):
+
+| row | statement | status |
+|---|---|---|
+| R1 | an open ticket that claims durability and whose sends are out is covered by the durable io | as O12-3 (K row 28 at the crash) |
+| R0 | a message that left the node stands in `k0` at a position that is *out* (in the certified log, or in an open ticket whose sends are recorded) and that was recorded no later than the call that handed it out | new, explicit. It was implicit in O12-3's reading of `raw_recorded` as "sent". The host sends a held reply only after the flush report that releases its ticket (the premise of `theorem_respond_release`); that an out position stays out until the crash is a property of the ticket operations, not verified here (possible follow-up: a `raw_grows` by position) |
+| residue | no ticket beyond the kept prefix is out, has sends, and is neither claiming, plain nor early | O12-3's residue, by position instead of by message: the membership form lets a second, later record of the same message stand in for the dropped one, which C2 cannot use |
+
+**Why by position.** Membership is not enough for C2: if the ticket through which a message left were dropped
+and a later ticket recording the same message kept, the receiver's segment could be stamped before the only
+emitting segment left in the sender's log. So the restart theorem is restated per position: under R1, the
+residue row and `keep_ok`, every out position that holds a `Send` is one of `keep_pos(k0, io)`.
+
+**Steps.**
+
+| step | content | status |
+|---|---|---|
+| O13-1 | library, `protocol/ghost_log_crash.rs`: `CrashRun` (a `NodeRun` with `keep`), `kept_ok`, `born`, monotone births, the trace of an entry to its birth boundary, `theorem_crash_run_ok` (`run_ok` for the birth stamps, given the exposure of every delivered message) and `theorem_crash_run` (with A18's schedule) | |
+| O13-2 | `coupling/keep.rs`: `out_at`, `keep_pos`, `keep_log` is the old view read at `keep_pos`, `theorem_out_kept` (every out `Send` position is kept) | |
+| O13-3 | `restart.rs`: `ghost_restart` also ensures what the run reads (the view continues `restart_cert`, records no receipt past it; the universe and the constants stay) | |
+| O13-4 | `exec_bridge.rs`: a run with restarts as a `CrashRun`, the exposure from R0 and O13-2, `theorem_exec_openraft_crash` | |
+| O13-5 | documents (`contract-framework.md` §5.5, the S4 revision notes, the audit surface), gate | |
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
