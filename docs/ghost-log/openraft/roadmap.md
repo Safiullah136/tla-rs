@@ -584,6 +584,9 @@ residue row and `keep_ok`, every out position that holds a `Send` is one of `kee
 `8d5c4d01`: 9,235 verified, no trigger notes; the one failure is smoltcp's `Assembler::add_at`, which fails the
 same way on `main` with this invocation and passes in the gate.
 
+**Gate green** at `57ee0e03` (2026-11-13: format, test, lint, rolling 9,238 verified / 0 errors, drift, mako; no
+trigger notes; logs `~/gate-logs/o13-57ee0e03`). Merge is the user's decision.
+
 **Negative controls** (scratch copies, not committed). (a) `assert(false)` after the library theorem's call in
 `theorem_exec_openraft_crash`: fails. (b) `or_restart` without the residue row: `lemma_or_reach` no longer
 verifies. (c) R0 without "the position is out": `lemma_or_reach` no longer verifies. So the theorem uses both
