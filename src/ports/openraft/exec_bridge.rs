@@ -93,6 +93,29 @@ pub(crate) proof fn lemma_queued_vote_recorded(e: Engine, i: int, dst: int)
     lemma_recorded_bcast(e.state.glog(), crate::ports::openraft::coupling::view::vote_req_view(e.state.universe(), e.output.commands@[i]->SendVote_vote_req), dst);
 }
 
+/// [A20-7] A stream's request (`replication/stream_protocol.rs`, `next_request`'s IOMatch `stream_sent`): every
+/// component the follower may read it as is recorded at the leader, to the target.
+pub(crate) proof fn lemma_stream_recorded(e: Engine, v: crate::ports::openraft::type_config::alias::VoteOf, target: u64, seg: crate::ports::openraft::raft::message::LogSegment, t: int)
+    requires crate::ports::openraft::coupling::stream::stream_sent(e, v, target, seg),
+    ensures
+        recorded_to(e.state.glog(), rank(e.state.universe(), target), crate::ports::openraft::coupling::follow::first_comp(e.state.universe(), v, seg)),
+        recorded_to(e.state.glog(), rank(e.state.universe(), target), crate::ports::openraft::coupling::follow::empty_comp(e.state.universe(), v, seg)),
+        0 <= t < seg.entries.len() && seg.entries@[t].log_id.index >= 1 ==>
+            recorded_to(e.state.glog(), rank(e.state.universe(), target), crate::ports::openraft::coupling::follow::ent_comp(e.state.universe(), v, seg, t)),
+{
+    let u = e.state.universe();
+    let f = rank(u, target);
+    let l = e.state.glog();
+    lemma_sent_to_recorded(l, f, crate::ports::openraft::coupling::follow::first_comp(u, v, seg));
+    lemma_sent_to_recorded(l, f, crate::ports::openraft::coupling::follow::empty_comp(u, v, seg));
+    if 0 <= t < seg.entries.len() && seg.entries@[t].log_id.index >= 1 {
+        lemma_sent_to_recorded(l, f, crate::ports::openraft::coupling::follow::ent_comp(u, v, seg, t));
+    }
+}
+
+// A heartbeat worker's request (`coupling/heartbeat.rs`, `hb_sent`) is a `sent_to` as well: `lemma_sent_to_recorded`
+// applies to it as it stands (its event type is private to the port).
+
 // ---------------------------------------------------------------
 // Which actions broadcast
 // ---------------------------------------------------------------
