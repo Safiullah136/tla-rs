@@ -89,7 +89,7 @@ the log's sends).
 | `StateMatch(c, H)` | The implementation's view equals the replay of the whole log, uncertified effects included | None |
 | `IOMatch(io, H)` | Every message sent has a `Send`; every `Recv` was received | None; add the sentence of R6 |
 | `group(H)` | Brings each certified segment together, orders them by certification, keeps uncertified effects after them | "closed" becomes "certified"; the order is stated |
-| `GroupValid(H)` | `replay(s0, H) == replay(s0, group(H))` | Same formula over the new `group` |
+| `GroupValid(H)` | `replay(s0, H ++ owed(H)) == replay(s0, group(H ++ owed(H)))`, where `owed(H)` is the effects listed in certified permissions and not yet recorded, in certification order | The log is completed with the owed effects before it is compared. When only sends are owed, as in every case today, this is the present formula |
 | `LogLegal(H)` | Every certified segment, from the state the segments before it leave, is its named action with its messages | "closed" becomes "certified" |
 
 Contracts:
@@ -136,7 +136,10 @@ return. delta-rs is `async`; a future dropped after the put is not discussed in 
 - **Content not determined at the send.** If a message must leave and the rest of the action depends
   on later events, there is no permission to write. Verification stops at that send. The signal does
   not say whether the code is wrong, the spec too coarse, or the proof incomplete.
-- **State changes pending at certification** (open decision D2 below).
+- **A write to a field on which a certified segment still owes a write.** `GroupValid` (§5) fails for
+  such a step: the new record does not commute with the owed one. The same holds for a read of that
+  field by an action being certified (R2). No case has an owed write today, so this path is
+  unexercised.
 - **An action that must be placed before an action certified earlier.** The certified sequence only
   grows at its end. The library's insertion rule (`close_ok`, `lemma_path_ok_insert`) exists and is
   unused.
@@ -188,11 +191,13 @@ statement, the claim that action checking depends only on the log and the spec.
   library, so `StateMatch` and `IOMatch` stay "implementation against log" and the audit claim of
   §4.6 is unchanged. Alternative: strengthen `StateMatch` and `IOMatch` with the match. Same
   guarantee; the alternative makes the match part of each implementation's definitions.
-- **D2. State changes pending at certification.** If a certified segment still owes a write, the
-  replay of `group(H)` runs ahead of the implementation and `GroupValid`'s formula fails.
-  Recommended: require that at certification the action's state changes are done and only sends are
-  owed. Every case satisfies it. Cost: code that replies first and updates state later cannot be
-  certified; state it as a limitation.
+- **D2. State changes pending at certification: decided 2026-11-13, no restriction.** A certified
+  segment may still owe writes. `GroupValid` compares the log completed with the owed effects (§5);
+  `StateMatch` stays `c@ == replay(H)`, so the implementation's state is the spec state minus the
+  owed writes. What a step then owes: its new records commute with every owed write, which in
+  practice means it does not write a field a certified segment still owes a write to. OpenRaft's
+  invariant `raw_state(tl) == replay(view(tl))` is this formula with only sends owed; owed writes are
+  not implemented anywhere.
 - **D3. OpenRaft positional `IOMatch`.** Under R6 it is not required for Raft. Whether the run-model
   session stops at destination-aware sends is undecided.
 
