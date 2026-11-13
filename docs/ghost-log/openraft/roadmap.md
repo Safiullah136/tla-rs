@@ -595,6 +595,10 @@ decision.
 verifies. (c) R0 without "the position is out": `lemma_or_reach` no longer verifies. So the theorem uses both
 rows and its premises are not contradictory on their face.
 
+Rerun on the final form (after O13-6, at `32d43898`): (a) the assertion fails; (b) without the residue row
+`theorem_out_kept`'s precondition is not met in `lemma_restart_keeps`; (c) a step without `outs_stay`:
+`lemma_or_reach`'s postcondition is not proved.
+
 **What the theorem does not say.** (1) R0 is the host's sending rule; the loop that sends
 (`RaftCore::send_satisfied_responds` and the runtime's command executor) is not ported, so it stays a contract
 row. (2) The residue row excludes a crash after one of the four residue kinds left behind an uncovered claiming
