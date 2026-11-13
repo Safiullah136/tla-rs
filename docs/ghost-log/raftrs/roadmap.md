@@ -2023,8 +2023,7 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   recorded eagerly as "every request a stream could build" and a stream may send one of them more than once (a
   retry, a heartbeat), so for them membership is what the recording means and the injective form does not apply
   without modelling each physical send. The form reached and what remains is to be recorded here.
-  **Status 2026-11-12 (later): steps 1, 3 and 4 done; step 2 with destinations at the reply steps; the positional form
-  open.** Whole crate, local invocation on 10.18: 9,192 verified, no trigger notes; the one failure is smoltcp's
+  **Status 2026-11-13: steps 1 to 4 done; the occurrences item reached for the replies.** Whole crate, local invocation on 10.18: 9,192 verified, no trigger notes; the one failure is smoltcp's
   `Assembler::add_at`, which fails the same way on `main` with this invocation.
   **Gate.** At `6bae20b1`: rolling verified 9,193 / 0 errors with no trigger notes, and failed only on the
   step-contract check, which still listed openraft's receive half as a known gap. At `b84400f7` (the check updated:
@@ -2043,17 +2042,35 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
     `or_step` (the step contract: invariant, `log_grows_in`, the handed-out messages recorded) gives `or_call`
     (`lemma_step_or_call`, with the receipts the step recorded as the messages handed in, each a reading of
     `allowed`); `theorem_exec_openraft` from `or_call` at every call. 16 verified.
-  - *Step 2, the send half, as far as built.* A recording now states each send's destination and its position in the
-    view (`record_segment_if`: `sent_to`, and `glog[len + 1 + |sets| + k]`). The vote reply and the three
-    AppendEntries replies (lower vote, conflict, accept) state `sent_to(glog, the requester, the reply's view)` from
-    the recording up to the Engine's step (`handle_vote_req`, `append_entries`, `handle_append_entries`);
-    `lemma_sent_to_recorded` and `lemma_recorded_bcast` turn them, and `wire_ok`'s vote requests, into the bridge's
-    `recorded_to`. Not stated yet: the carrier's append step does not restate the reply's record; the snapshot
-    replies have no record clause (as before, outside the binding); the streams' messages rest on `sends_ok` and the
-    stream IOMatch of O10-14/15, not restated as `outs`; no uniform `outs` per step.
-  - *The positional form (the occurrences item).* Not built. What exists is the position of each recorded send at its
-    recording. What it needs: an invariant over the output queue mapping each queued message item to its own `Send`
-    position, kept by every push and by the host's draining; the streams stay membership (see above).
+  - *Step 2, the send half (2026-11-13).* A recording states each send's destination and position
+    (`record_segment_if`: `sent_from(glog, old length, d, m)` and `glog[len + 1 + |sets| + k]`). A step that hands a
+    reply out states that the reply's view is a send to the requester *in the step's own suffix of the view*
+    (`sends::sent_from(glog, the view's length before the step, d, m)`):
+
+    | what is handed out | by | statement | to the bridge by |
+    |---|---|---|---|
+    | vote reply | `handle_vote_req` (returned) | `sent_from(.., the candidate, vote_resp_view(r))` | `lemma_sent_from_recorded` |
+    | AppendEntries reply (lower vote, conflict, accept) | `append_entries`, `handle_append_entries`, the carrier's `handle_append_entries_request` (queued `Respond`) | `sent_from(.., the request's leader, ae_reply_view(..))` | the same |
+    | snapshot reply (stale refusal, install) | `handle_install_full_snapshot` (queued `Respond`) | `sent_from(.., the request's leader, an AppendResponse of this node)`; the code's `SnapshotResponse` has no view yet, as before | the same |
+    | pre-vote reply | `handle_pre_vote_req` (returned) | `recorded(glog, prevote_resp_view(r))`, a `CommitInfo`: a broadcast component | `lemma_recorded_bcast` |
+    | vote request | the campaign steps (queued `SendVote`) | `wire_ok`, a clause of `inv`: `recorded`, a `RequestVote`: a broadcast component | `lemma_queued_vote_recorded` |
+    | a stream's request | the host's stream (`next_request`) | `stream_sent(e, ..)` at a state `e` of the stream's vote (K row 57): each component `sent_to` the target | `lemma_stream_recorded` |
+    | a heartbeat worker's request | the host's worker, from the event `broadcast_heartbeat` hands it | `hb_sent`: `sent_to` the target | `lemma_sent_to_recorded` |
+
+    So every kind of message the node hands out has a record with its destination, and `or_step`'s
+    `outs_recorded` is discharged kind by kind. There is no single `outs` function per step: the replies are
+    stated at their steps, the vote requests by the invariant over the queue, the streams' and the workers'
+    requests at the host's boundary.
+  - *Occurrences (the open item of `openraft/roadmap.md` §0.5), the form reached.* For the replies the statement
+    is positional: the reply a step hands out is a send in that step's own suffix of the view, and a reply step
+    queues or returns exactly one reply (`out_frame_but_last`, or the return value). The suffixes of two steps do
+    not overlap and follow the steps' order, so two replies handed out by two steps have two sends, in the order
+    the steps ran: the map from handed-out replies to sends is injective and order-preserving. It is not stated
+    as one invariant over the output queue (the queue forgets which step pushed an item and to whom a reply
+    goes); it is the conjunction of the per-step statements. Remaining: the vote requests are still membership
+    (`wire_ok`; one `SendVote` per campaign step, its record made by that step, but the freshness is not stated);
+    the streams' and the workers' requests are membership by nature (a stream may send a request it built more
+    than once).
   - *Two readings decided here, to be confirmed:* a replication-progress report is the receipt of
     `ack_msg(s, f, mi)`; a learned commit is the receipt of the leader's `CommitInfo` at the follower's new commit
     (`learn_recv`), so one AppendEntries request is read as several components.
