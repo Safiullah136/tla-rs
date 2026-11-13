@@ -64,7 +64,7 @@ have not happened yet. They are computed from the current state. If they cannot 
 action cannot be certified at that point; the code or the spec has to be looked at (see §7).
 
 **R4. What may stay open.** A segment may remain open at the end of a step only if the
-implementation still owes one of its effects. An action with no pending effect, a state-only action
+implementation has not yet produced one of its effects. An action with no pending effect, a state-only action
 in particular, is certified and closed in the step that records it.
 
 **R5. Matching against the permission.** Two links, kept apart:
@@ -89,7 +89,7 @@ the log's sends).
 | `StateMatch(c, H)` | The implementation's view equals the replay of the whole log, uncertified effects included | None |
 | `IOMatch(io, H)` | Every message sent has a `Send`; every `Recv` was received | None; add the sentence of R6 |
 | `group(H)` | Brings each certified segment together, orders them by certification, keeps uncertified effects after them | "closed" becomes "certified"; the order is stated |
-| `GroupValid(H)` | `replay(s0, H ++ owed(H)) == replay(s0, group(H ++ owed(H)))`, where `owed(H)` is the effects listed in certified permissions and not yet recorded, in certification order | The log is completed with the owed effects before it is compared. When only sends are owed, as in every case today, this is the present formula |
+| `GroupValid(H)` | `replay(s0, H ++ pending(H)) == replay(s0, group(H ++ pending(H)))`, where `pending(H)` is the effects listed in certified permissions and not yet recorded, in certification order | The log is completed with the pending effects before it is compared. When only sends are pending, as in every case today, this is the present formula |
 | `LogLegal(H)` | Every certified segment, from the state the segments before it leave, is its named action with its messages | "closed" becomes "certified" |
 
 Contracts:
@@ -136,9 +136,9 @@ return. delta-rs is `async`; a future dropped after the put is not discussed in 
 - **Content not determined at the send.** If a message must leave and the rest of the action depends
   on later events, there is no permission to write. Verification stops at that send. The signal does
   not say whether the code is wrong, the spec too coarse, or the proof incomplete.
-- **A write to a field on which a certified segment still owes a write.** `GroupValid` (§5) fails for
-  such a step: the new record does not commute with the owed one. The same holds for a read of that
-  field by an action being certified (R2). No case has an owed write today, so this path is
+- **A write to a field on which a certified segment has a pending write.** `GroupValid` (§5) fails for
+  such a step: the new record does not commute with the pending one. The same holds for a read of that
+  field by an action being certified (R2). No case has a pending write today, so this path is
   unexercised.
 - **An action that must be placed before an action certified earlier.** The certified sequence only
   grows at its end. The library's insertion rule (`close_ok`, `lemma_path_ok_insert`) exists and is
@@ -192,11 +192,11 @@ statement, the claim that action checking depends only on the log and the spec.
   §4.6 is unchanged. Alternative: strengthen `StateMatch` and `IOMatch` with the match. Same
   guarantee; the alternative makes the match part of each implementation's definitions.
 - **D2. State changes pending at certification: decided 2026-11-13, no restriction.** A certified
-  segment may still owe writes. `GroupValid` compares the log completed with the owed effects (§5);
+  segment may still have pending writes. `GroupValid` compares the log completed with the pending effects (§5);
   `StateMatch` stays `c@ == replay(H)`, so the implementation's state is the spec state minus the
-  owed writes. What a step then owes: its new records commute with every owed write, which in
-  practice means it does not write a field a certified segment still owes a write to. OpenRaft's
-  invariant `raw_state(tl) == replay(view(tl))` is this formula with only sends owed; owed writes are
+  pending writes. What a step must then show: its new records commute with every pending write, which in
+  practice means it does not write a field on which a certified segment has a pending write. OpenRaft's
+  invariant `raw_state(tl) == replay(view(tl))` is this formula with only sends pending; pending writes are
   not implemented anywhere.
 - **D3. OpenRaft positional `IOMatch`.** Under R6 it is not required for Raft. Whether the run-model
   session stops at destination-aware sends is undecided.
