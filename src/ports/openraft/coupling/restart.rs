@@ -361,6 +361,11 @@ impl Engine {
             old(self).state.is_leader_spec(old(self).config.id) ==> self.demoted().inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
             restart_cert(k0, io).is_prefix_of(self.state.gcert()),   // [O10-13] the new incarnation's certified log continues the certificate
+            // [O13-3] what a run reads of a restart: the view continues the certificate, the restart's own records hold no
+            // receipt, and the node keeps its index space and its constants
+            restart_cert(k0, io).is_prefix_of(self.state.glog()),
+            crate::ports::openraft::coupling::segment::recvs_in(self.state.glog(), restart_cert(k0, io).len() as int, Set::empty()),
+            self.state.gs.universe == old(self).state.gs.universe && self.state.gs.c == old(self).state.gs.c,
     {
         let ghost st = self.state;
         let ghost c = st.gc();
@@ -426,6 +431,10 @@ impl Engine {
         proof {
             let lf = self.state.glog();
             lemma_prefix_trans(l0, l2, lf);
+            // [O13-3] neither the flush nor the restart's segment records a receipt
+            assert forall|q: int| l0.len() <= q < lf.len() && (#[trigger] lf[q]) is Recv implies Set::<(int, LRaftMessage)>::empty().contains((lf[q]->Recv_0, lf[q]->Recv_1)) by {
+                if q < l2.len() { assert(lf[q] == l2[q]); }
+            }
             // [O10-13] the certified log continues the certificate
             reveal(RaftState::tick_post);
             lemma_prefix_trans(kl, c1, self.state.gcert());

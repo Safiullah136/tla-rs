@@ -33,6 +33,12 @@ use crate::ports::openraft::coupling::rank::rank;
 use crate::protocol::RaftOR::ghost_log_compose::{raft_cfg, certs_ok, node_cert, lemma_certs_ok, theorem_run_safety,
     sched_ok, causal, ds_at, count, nsegs};
 use crate::protocol::RaftOR::refinement_proof::invariants::RaftSafetyInvariant;
+use crate::protocol::ghost_log_crash as gz;   // [O13-4] the run model with restarts
+use crate::ports::openraft::raft_state::IOId;
+use crate::ports::openraft::coupling::restart::restart_cert;
+use crate::ports::openraft::coupling::keep::out_claims_durable;
+use crate::ports::openraft::coupling::kept::{out_at, keep_pos, reads_at, residue_none, lemma_keep_pos, theorem_out_kept};
+use crate::ports::openraft::coupling::segment::recvs_in;
 
 verus! {
 
@@ -545,6 +551,405 @@ pub(crate) proof fn theorem_exec_openraft(u: Set<u64>, cfg0: Set<int>, sts: Seq<
     assert(gx::exec_ok::<RaftOrP, OpenraftWire>(b, cfg, runs));
     gx::theorem_exec_run_ok::<RaftOrP, OpenraftWire>(b, cfg, runs);
     theorem_run_safety(logs, n, cfg0, gx::exec_stamp(runs))
+}
+
+// ---------------------------------------------------------------
+// [O13-4] openraft runs with restarts
+// ---------------------------------------------------------------
+
+/// One call of a node's run: an Engine step, or a restart from the io the store holds flushed.
+pub enum OrKind {
+    Step,
+    Restart(Option<IOId>),
+}
+
+/// [O13-4] A restart, between the crashed Engine `a` (as its last call left it) and the restarted one `b`: what
+/// `ghost_restart` ensures (the invariant; the view continues the certificate `restart_cert(a's ghost log, io)` and
+/// records no receipt past it; the universe and the constants stay), and the rows at the crash: (R1) an open ticket
+/// that claims durability and whose sends are out is covered by `io`, and the residue row by position.
+pub(crate) open spec fn or_restart(a: Engine, b: Engine, io: Option<IOId>) -> bool {
+    let k0 = a.state.gs.tl@;
+    &&& b.inv()
+    &&& b.state.universe() == a.state.universe()
+    &&& b.state.gc() == a.state.gc()
+    &&& out_claims_durable(k0, io)
+    &&& residue_none(k0, io)
+    &&& restart_cert(k0, io).is_prefix_of(b.state.glog())
+    &&& recvs_in(b.state.glog(), restart_cert(k0, io).len() as int, Set::empty())
+}
+
+/// [O13-4] `ghost_restart`'s contract is the run's restart: the Engine `e0` rebuilt from storage with the node's
+/// universe and constants meets `restart_ok` against the crashed Engine's ghost log, and `b` is what the restart
+/// leaves (as a former leader, with its vote demoted).
+pub(crate) proof fn lemma_restart_or(a: Engine, e0: Engine, b: Engine, io: Option<IOId>, n: int)
+    requires
+        e0.restart_ok(a.state.gs.tl@, io, n),
+        residue_none(a.state.gs.tl@, io),
+        e0.state.gs.universe == a.state.gs.universe && e0.state.gs.c == a.state.gs.c,
+        b.inv(),
+        restart_cert(a.state.gs.tl@, io).is_prefix_of(b.state.glog()),
+        recvs_in(b.state.glog(), restart_cert(a.state.gs.tl@, io).len() as int, Set::empty()),
+        b.state.gs.universe == e0.state.gs.universe && b.state.gs.c == e0.state.gs.c,
+    ensures or_restart(a, b, io),
+{
+}
+
+/// One call: a step handed `ins` and handing out `outs`, or a restart, which is handed nothing and hands out nothing.
+pub(crate) open spec fn or_ccall(a: Engine, b: Engine, k: OrKind, ins: Seq<Io>, outs: Seq<Io>) -> bool {
+    match k {
+        OrKind::Step => or_call(a, b, ins, outs),
+        OrKind::Restart(io) => or_restart(a, b, io) && ins.len() == 0 && outs.len() == 0,
+    }
+}
+
+/// The positions of its view a call keeps: all of them, or the restart's certificate.
+pub(crate) open spec fn or_keep(a: Engine, k: OrKind) -> Seq<int> {
+    match k {
+        OrKind::Step => gz::all_pos(a.state.glog().len() as int),
+        OrKind::Restart(io) => keep_pos(a.state.gs.tl@, io),
+    }
+}
+
+/// Node `i`'s run with restarts as the run model sees it.
+pub(crate) open spec fn or_crun(i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> gz::CrashRun<RaftOrP, OrWire> {
+    gz::CrashRun {
+        r: or_run(i, st, ins, outs, ts, te),
+        keep: Seq::new(ts.len(), |c: int| or_keep(st[c], ks[c])),
+    }
+}
+
+pub(crate) open spec fn or_cruns(sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> Seq<gz::CrashRun<RaftOrP, OrWire>> {
+    Seq::new(sts.len(), |i: int| or_crun(i, sts[i], kss[i], ins[i], outs[i], ts[i], te[i]))
+}
+
+/// Node `i`'s run with restarts: a fresh node whose id has rank `i`, each call a step or a restart, one call at a
+/// time (P1).
+pub(crate) open spec fn or_crun_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>) -> bool {
+    &&& st.len() == ts.len() + 1
+    &&& te.len() == ts.len() && ins.len() == ts.len() && outs.len() == ts.len() && ks.len() == ts.len()
+    &&& or_fresh(st[0])
+    &&& st[0].state.universe() == u
+    &&& rank(u, st[0].config.id) == i
+    &&& st[0].state.gc().init_config == cfg0
+    &&& forall|c: int| 0 <= c < ts.len() ==> #[trigger] or_ccall(st[c], st[c + 1], ks[c], ins[c], outs[c])
+    &&& gx::timing_ok(or_run(i, st, ins, outs, ts, te))
+}
+
+/// What a node's calls keep across restarts: the invariant, the universe, the constants, and every receipt of the
+/// view reads a message handed in by then (a restart keeps receipts of the crashed view and records none).
+pub(crate) proof fn lemma_orc_kept(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c: int)
+    requires or_crun_ok(u, cfg0, i, st, ks, ins, outs, ts, te), 0 <= c < st.len(),
+    ensures
+        st[c].inv(),
+        st[c].state.universe() == u,
+        st[c].state.gc() == st[0].state.gc(),
+        recvs_seq(st[c].state.glog(), 0, cat(ins, c)),
+    decreases c,
+{
+    if c > 0 {
+        lemma_orc_kept(u, cfg0, i, st, ks, ins, outs, ts, te, c - 1);
+        let c1 = c - 1;
+        assert(or_ccall(st[c1], st[c1 + 1], ks[c1], ins[c1], outs[c1]));
+        assert(c1 + 1 == c);
+        let l0 = st[c1].state.glog();
+        let l = st[c].state.glog();
+        let i0 = cat(ins, c1);
+        assert(cat(ins, c) == i0 + ins[c1]);
+        match ks[c1] {
+            OrKind::Step => {
+                assert forall|q: int| 0 <= q < l.len() && (#[trigger] l[q]) is Recv implies
+                    exists|t: int| 0 <= t < cat(ins, c).len() && #[trigger] cat(ins, c)[t] == (l[q]->Recv_0, l[q]->Recv_1) by {
+                    if q < l0.len() {
+                        assert(l[q] == l0[q]);
+                        let t = choose|t: int| 0 <= t < i0.len() && #[trigger] i0[t] == (l0[q]->Recv_0, l0[q]->Recv_1);
+                        assert(cat(ins, c)[t] == i0[t]);
+                    } else {
+                        let t = choose|t: int| 0 <= t < ins[c1].len() && #[trigger] ins[c1][t] == (l[q]->Recv_0, l[q]->Recv_1);
+                        assert(cat(ins, c)[i0.len() + t] == ins[c1][t]);
+                    }
+                }
+            }
+            OrKind::Restart(io) => {
+                let k0 = st[c1].state.gs.tl@;
+                let kl = restart_cert(k0, io);
+                let kp = keep_pos(k0, io);
+                lemma_keep_pos(k0, io);
+                assert(reads_at(kl, kp, l0));
+                assert forall|q: int| 0 <= q < l.len() && (#[trigger] l[q]) is Recv implies
+                    exists|t: int| 0 <= t < cat(ins, c).len() && #[trigger] cat(ins, c)[t] == (l[q]->Recv_0, l[q]->Recv_1) by {
+                    if q < kl.len() {
+                        assert(l[q] == kl[q]);
+                        assert(kl[q] == l0[kp[q]]);
+                        let t = choose|t: int| 0 <= t < i0.len() && #[trigger] i0[t] == (l0[kp[q]]->Recv_0, l0[kp[q]]->Recv_1);
+                        assert(cat(ins, c)[t] == i0[t]);
+                    } else {
+                        assert(Set::<Io>::empty().contains((l[q]->Recv_0, l[q]->Recv_1)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The calls give the run model's per-call guarantees: what each call keeps, the records' growth, the receive half.
+pub(crate) proof fn lemma_orc_node_ok(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>)
+    requires or_crun_ok(u, cfg0, i, st, ks, ins, outs, ts, te),
+    ensures gz::cnode_ok::<RaftOrP, OpenraftWire>(OpenraftWire {}, raft_cfg(u.len() as int, cfg0), i, or_crun(i, st, ks, ins, outs, ts, te)),
+{
+    let x = or_crun(i, st, ks, ins, outs, ts, te);
+    let r = x.r;
+    let b = OpenraftWire {};
+    let cfg = raft_cfg(u.len() as int, cfg0);
+    assert(gx::shape_ok(r));
+    assert(cat(ins, 0).len() == 0);
+    assert(r.recvd[0].len() == 0);
+    assert forall|c: int| 0 <= c < gx::ncalls(r) implies gz::kept_ok::<RaftOrP>(r.logs[c], r.logs[c + 1], #[trigger] x.keep[c]) by {
+        assert(or_ccall(st[c], st[c + 1], ks[c], ins[c], outs[c]));
+        let l0 = st[c].state.glog();
+        let l = st[c + 1].state.glog();
+        match ks[c] {
+            OrKind::Step => { gz::lemma_kept_all::<RaftOrP>(l0, l); }
+            OrKind::Restart(io) => {
+                let k0 = st[c].state.gs.tl@;
+                let kl = restart_cert(k0, io);
+                let kp = keep_pos(k0, io);
+                lemma_keep_pos(k0, io);
+                assert(reads_at(kl, kp, l0));
+                assert forall|y: int| 0 <= y < kp.len() implies 0 <= #[trigger] kp[y] < l0.len() && l[y] == l0[kp[y]] by {
+                    assert(l[y] == kl[y]);
+                }
+            }
+        }
+    }
+    assert forall|c: int| 0 <= c < gx::ncalls(r) implies gx::grows(#[trigger] r.sent[c], r.sent[c + 1]) by {
+        assert(cat(outs, c + 1) == cat(outs, c) + outs[c]);
+        assert(r.sent[c + 1].take(r.sent[c].len() as int) =~= r.sent[c]);
+    }
+    assert forall|c: int| 0 <= c < gx::ncalls(r) implies gx::grows(#[trigger] r.recvd[c], r.recvd[c + 1]) by {
+        assert(cat(ins, c + 1) == cat(ins, c) + ins[c]);
+        assert(r.recvd[c + 1].take(r.recvd[c].len() as int) =~= r.recvd[c]);
+    }
+    assert forall|c: int| 0 <= c <= gx::ncalls(r) implies gx::recvs_read::<RaftOrP, OpenraftWire>(b, cfg, i, #[trigger] r.logs[c], r.recvd[c]) by {
+        lemma_orc_kept(u, cfg0, i, st, ks, ins, outs, ts, te, c);
+        let l = st[c].state.glog();
+        assert(r.logs[c] == l);
+        assert forall|q: int| 0 <= q < l.len() && (#[trigger] l[q]) is Recv implies
+            exists|t: int| 0 <= t < r.recvd[c].len() && b.reads(cfg, i, l[q], #[trigger] r.recvd[c][t]) by {
+            let t = choose|t: int| 0 <= t < cat(ins, c).len() && #[trigger] cat(ins, c)[t] == (l[q]->Recv_0, l[q]->Recv_1);
+            assert(b.reads(cfg, i, l[q], r.recvd[c][t]));
+        }
+    }
+}
+
+/// Position `p` of `l` holds a `Send` of the wire's message that reaches its destination.
+pub open spec fn sends_wire(l: Seq<GEntry>, p: int, w: OrWire) -> bool {
+    0 <= p < l.len() && l[p] is Send && l[p]->Send_1 == w.msg && (bcast_kind(w.msg) || pkt_dst(l[p]->Send_0, w.msg) == w.dst)
+}
+
+/// [O13-4] (R0) The wire `w`, handed out by call `c2`, left the node: at every later crash it stands in the crashed
+/// incarnation's view at a position that is out (in the certified log, or in an open ticket whose sends are
+/// recorded) and that was born no later than call `c2`. The host sends a held reply only after the flush report
+/// that released its ticket; a message that never left its node is not handed to anyone.
+pub(crate) open spec fn or_left(i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c2: int, w: OrWire) -> bool {
+    forall|d: int| c2 < d < ts.len() && (#[trigger] ks[d]) is Restart ==>
+        exists|p: int| #![trigger out_at(st[d].state.gs.tl@, p)]
+            gz::born(or_crun(i, st, ks, ins, outs, ts, te), d, p) <= c2 && out_at(st[d].state.gs.tl@, p) && sends_wire(st[d].state.glog(), p, w)
+}
+
+/// A wire recorded right after the call that handed it out, and that left the node, stands at every later
+/// boundary at a position born no later than that call: a step keeps the position, a restart keeps every out
+/// position that holds a send (`theorem_out_kept`).
+pub(crate) proof fn lemma_or_reach(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c2: int, w: OrWire, d: int) -> (p: int)
+    requires
+        or_crun_ok(u, cfg0, i, st, ks, ins, outs, ts, te),
+        0 <= c2 < d <= ts.len(),
+        recorded_to(st[c2 + 1].state.glog(), w.dst, w.msg),
+        or_left(i, st, ks, ins, outs, ts, te, c2, w),
+    ensures
+        gz::born(or_crun(i, st, ks, ins, outs, ts, te), d, p) <= c2,
+        sends_wire(st[d].state.glog(), p, w),
+    decreases d,
+{
+    let x = or_crun(i, st, ks, ins, outs, ts, te);
+    lemma_orc_node_ok(u, cfg0, i, st, ks, ins, outs, ts, te);
+    assert(gz::keeps_ok(x));
+    let l = st[d].state.glog();
+    assert(x.r.logs[d] == l);
+    if d == c2 + 1 {
+        let t = choose|t: int| #![trigger l[t]] 0 <= t < l.len() && l[t] is Send && l[t]->Send_1 == w.msg && (bcast_kind(w.msg) || pkt_dst(l[t]->Send_0, w.msg) == w.dst);
+        gz::lemma_born_bounds(x, d, t);
+        t
+    } else {
+        let d1 = d - 1;
+        let l1 = st[d1].state.glog();
+        assert(x.r.logs[d1] == l1);
+        assert(or_ccall(st[d1], st[d1 + 1], ks[d1], ins[d1], outs[d1]));
+        assert(x.keep[d1] == or_keep(st[d1], ks[d1]));
+        match ks[d1] {
+            OrKind::Step => {
+                let p = lemma_or_reach(u, cfg0, i, st, ks, ins, outs, ts, te, c2, w, d1);
+                assert(l[p] == l1[p]);
+                gz::lemma_born_step(x, d1, p);
+                p
+            }
+            OrKind::Restart(io) => {
+                let k0 = st[d1].state.gs.tl@;
+                let c = st[d1].state.gc();
+                let p1 = choose|p1: int| #![trigger out_at(st[d1].state.gs.tl@, p1)] gz::born(x, d1, p1) <= c2 && out_at(st[d1].state.gs.tl@, p1) && sends_wire(l1, p1, w);
+                lemma_orc_kept(u, cfg0, i, st, ks, ins, outs, ts, te, d1);
+                assert(st[d1].state.log_ok());
+                theorem_out_kept(k0, c, io, p1);
+                let kp = keep_pos(k0, io);
+                let kl = restart_cert(k0, io);
+                let y = choose|y: int| 0 <= y < kp.len() && kp[y] == p1;
+                lemma_keep_pos(k0, io);
+                assert(reads_at(kl, kp, l1));
+                assert(l[y] == kl[y]);
+                assert(kl[y] == l1[kp[y]]);
+                assert(gz::born(x, d, y) == gz::born(x, d1, x.keep[d1][y]));
+                y
+            }
+        }
+    }
+}
+
+/// The exposure rule for a wire that left its node: it is recorded in the node's final view among the entries
+/// born no later than the call that handed it out.
+pub(crate) proof fn lemma_or_exposed(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c2: int, x0: int)
+    requires
+        or_crun_ok(u, cfg0, i, st, ks, ins, outs, ts, te),
+        gx::handed_out(or_run(i, st, ins, outs, ts, te), c2, x0),
+        or_left(i, st, ks, ins, outs, ts, te, c2, or_run(i, st, ins, outs, ts, te).sent[c2 + 1][x0]),
+    ensures
+        gz::exposed::<RaftOrP, OpenraftWire>(OpenraftWire {}, raft_cfg(u.len() as int, cfg0), i, or_crun(i, st, ks, ins, outs, ts, te), c2,
+            or_run(i, st, ins, outs, ts, te).sent[c2 + 1][x0]),
+{
+    let x = or_crun(i, st, ks, ins, outs, ts, te);
+    let r = x.r;
+    let b = OpenraftWire {};
+    let cfg = raft_cfg(u.len() as int, cfg0);
+    let w = r.sent[c2 + 1][x0];
+    let o0 = cat(outs, c2);
+    assert(cat(outs, c2 + 1) == o0 + outs[c2]);
+    let y = x0 - o0.len();
+    assert(cat(outs, c2 + 1)[x0] == outs[c2][y]);
+    assert(w == OrWire { src: i, dst: outs[c2][y].0, msg: outs[c2][y].1 });
+    // the call that handed it out is a step: a restart hands out nothing
+    assert(or_ccall(st[c2], st[c2 + 1], ks[c2], ins[c2], outs[c2]));
+    assert(ks[c2] is Step);
+    assert(recorded_to(st[c2 + 1].state.glog(), outs[c2][y].0, outs[c2][y].1));
+    let n = ts.len() as int;
+    let p = lemma_or_reach(u, cfg0, i, st, ks, ins, outs, ts, te, c2, w, n);
+    let lf = gx::final_log(r);
+    assert(lf == st[n].state.glog());
+    let h = p + 1;
+    let lt = lf.take(h);
+    assert(lt[p] == lf[p]);
+    assert(recorded_to(lt, w.dst, w.msg));
+    assert(b.recorded(cfg, i, lt, w));
+    assert(gz::birth(x, h - 1) <= c2);
+}
+
+/// [O13-4] P2 and P3 for a run with restarts: every message handed to a call of node `i` is addressed to `i`; a
+/// call of some node had handed it out and returned before the receiving call began; and it had left that node
+/// (R0, `or_left`).
+pub(crate) open spec fn or_cnet_ok(sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
+    let xs = or_cruns(sts, kss, ins, outs, ts, te);
+    forall|i: int, c: int, t: int| 0 <= i < xs.len() && #[trigger] gx::handed_in(xs[i].r, c, t) ==>
+        xs[i].r.recvd[c + 1][t].dst == i
+        && exists|j: int, c2: int, x0: int| 0 <= j < xs.len() && #[trigger] gx::handed_out(xs[j].r, c2, x0)
+            && xs[j].r.sent[c2 + 1][x0] == xs[i].r.recvd[c + 1][t]
+            && xs[j].r.te[c2] < xs[i].r.ts[c]
+            && or_left(j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j], c2, xs[i].r.recvd[c + 1][t])
+}
+
+/// The premises of the crash theorem: the shapes, every node's run, and the network.
+pub(crate) open spec fn or_crash_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
+    &&& 0 < u.len()
+    &&& sts.len() == u.len() && kss.len() == u.len() && ins.len() == u.len() && outs.len() == u.len() && ts.len() == u.len() && te.len() == u.len()
+    &&& forall|i: int| 0 <= i < u.len() ==> or_crun_ok(u, cfg0, i, #[trigger] sts[i], kss[i], ins[i], outs[i], ts[i], te[i])
+    &&& or_cnet_ok(sts, kss, ins, outs, ts, te)
+}
+
+/// The certificates: every node's invariant at its last boundary certifies its final view.
+pub(crate) proof fn lemma_orc_certs(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>)
+    requires or_crash_ok(u, cfg0, sts, kss, ins, outs, ts, te),
+    ensures certs_ok(gz::cfinals(or_cruns(sts, kss, ins, outs, ts, te)), u.len() as int, cfg0),
+{
+    let xs = or_cruns(sts, kss, ins, outs, ts, te);
+    let n = u.len() as int;
+    let logs = gz::cfinals(xs);
+    assert forall|i: int| 0 <= i < n implies node_cert(#[trigger] logs[i], n, cfg0, i) by {
+        let st = sts[i];
+        assert(or_crun_ok(u, cfg0, i, st, kss[i], ins[i], outs[i], ts[i], te[i]));
+        lemma_orc_kept(u, cfg0, i, st, kss[i], ins[i], outs[i], ts[i], te[i], st.len() - 1);
+        let s = st[st.len() - 1];
+        s.lemma_node_cert();
+        st[0].lemma_node_cert();
+        assert(s.state.gc().my_id == st[0].state.gc().my_id);   // the constants stay, so does the rank
+        assert(logs[i] == gx::final_log(xs[i].r));
+        assert(logs[i] == s.state.glog());
+    }
+    assert(or_crun_ok(u, cfg0, 0, sts[0], kss[0], ins[0], outs[0], ts[0], te[0]));
+    assert(sts[0][0].universe_ok());
+    vstd::set_lib::lemma_int_range(0, n);
+}
+
+/// The run model's premises: each node's per-call guarantees, P1, and the network with the exposure rule.
+pub(crate) proof fn lemma_orc_exec_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>)
+    requires or_crash_ok(u, cfg0, sts, kss, ins, outs, ts, te),
+    ensures gz::cexec_ok::<RaftOrP, OpenraftWire>(OpenraftWire {}, raft_cfg(u.len() as int, cfg0), or_cruns(sts, kss, ins, outs, ts, te)),
+{
+    let xs = or_cruns(sts, kss, ins, outs, ts, te);
+    let b = OpenraftWire {};
+    let n = u.len() as int;
+    let cfg = raft_cfg(n, cfg0);
+    assert forall|i: int| 0 <= i < xs.len() implies gz::cnode_ok::<RaftOrP, OpenraftWire>(b, cfg, i, #[trigger] xs[i]) by {
+        lemma_orc_node_ok(u, cfg0, i, sts[i], kss[i], ins[i], outs[i], ts[i], te[i]);
+    }
+    assert forall|i: int| 0 <= i < xs.len() implies gx::timing_ok((#[trigger] xs[i]).r) by {
+        assert(or_crun_ok(u, cfg0, i, sts[i], kss[i], ins[i], outs[i], ts[i], te[i]));
+    }
+    assert forall|i: int| 0 <= i < xs.len() implies RaftOrP::node_scope(cfg, i, gx::final_log((#[trigger] xs[i]).r)) by {}
+    assert forall|i: int, c: int, t: int| 0 <= i < xs.len() && #[trigger] gx::handed_in(xs[i].r, c, t) implies
+        b.dst(cfg, xs[i].r.recvd[c + 1][t]) == i
+        && exists|j: int, c2: int, x0: int| 0 <= j < xs.len() && #[trigger] gx::handed_out(xs[j].r, c2, x0)
+            && xs[j].r.sent[c2 + 1][x0] == xs[i].r.recvd[c + 1][t]
+            && xs[j].r.te[c2] < xs[i].r.ts[c]
+            && gz::exposed::<RaftOrP, OpenraftWire>(b, cfg, j, xs[j], c2, xs[i].r.recvd[c + 1][t]) by {
+        let w = xs[i].r.recvd[c + 1][t];
+        let (j, c2, x0) = choose|j: int, c2: int, x0: int| 0 <= j < xs.len() && #[trigger] gx::handed_out(xs[j].r, c2, x0)
+            && xs[j].r.sent[c2 + 1][x0] == w && xs[j].r.te[c2] < xs[i].r.ts[c]
+            && or_left(j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j], c2, w);
+        assert(or_crun_ok(u, cfg0, j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j]));
+        lemma_or_exposed(u, cfg0, j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j], c2, x0);
+    }
+}
+
+/// [O13-4] openraft, end to end, for runs with restarts: fresh Engines of one universe and one initial
+/// configuration, each call a step (`or_call`) or a restart (`or_restart`), under P1-P3 and R0 (`timing_ok` per
+/// node, `or_cnet_ok` across them), have a schedule that runs every segment of their final sequential views once,
+/// and the distributed safety invariant holds after every step of it. A final view holds what the restarts kept
+/// (the certificates of the crashed incarnations), each restart's `LFlush` and `LRestart`, and the last
+/// incarnation's own segments.
+pub(crate) proof fn theorem_exec_openraft_crash(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (sched: Seq<int>)
+    requires
+        or_crash_ok(u, cfg0, sts, kss, ins, outs, ts, te),
+    ensures
+        sched_ok(gz::cfinals(or_cruns(sts, kss, ins, outs, ts, te)), u.len() as int, cfg0, sched),
+        causal(gz::cfinals(or_cruns(sts, kss, ins, outs, ts, te)), u.len() as int, cfg0, sched),
+        forall|i: int| 0 <= i < u.len() ==> #[trigger] count(sched, i, sched.len() as int) == nsegs(gz::cfinals(or_cruns(sts, kss, ins, outs, ts, te))[i]),
+        forall|k: int| 0 <= k <= sched.len() ==>
+            RaftSafetyInvariant(#[trigger] ds_at(gz::cfinals(or_cruns(sts, kss, ins, outs, ts, te)), u.len() as int, cfg0, sched, k)),
+{
+    let xs = or_cruns(sts, kss, ins, outs, ts, te);
+    let n = u.len() as int;
+    let logs = gz::cfinals(xs);
+    lemma_orc_certs(u, cfg0, sts, kss, ins, outs, ts, te);
+    lemma_certs_ok(logs, n, cfg0);
+    lemma_orc_exec_ok(u, cfg0, sts, kss, ins, outs, ts, te);
+    gz::theorem_crash_run_ok::<RaftOrP, OpenraftWire>(OpenraftWire {}, raft_cfg(n, cfg0), xs);
+    theorem_run_safety(logs, n, cfg0, gz::cexec_stamp(xs))
 }
 
 } // verus!
