@@ -756,6 +756,32 @@ pub(crate) open spec fn or_left(i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: S
             gz::born(or_crun(i, st, ks, ins, outs, ts, te), d, p) <= c2 && out_at(st[d].state.gs.tl@, p) && sends_wire(st[d].state.glog(), p, w)
 }
 
+/// A restart keeps an out position that holds a send of the wire: the restarted view holds it at the place the
+/// certificate gives it (`theorem_out_kept`, with R1 and the residue row of `or_restart`).
+pub(crate) proof fn lemma_restart_keeps(a: Engine, b: Engine, io: Option<IOId>, p1: int, w: OrWire) -> (y: int)
+    requires
+        a.inv(), or_restart(a, b, io),
+        out_at(a.state.gs.tl@, p1), sends_wire(a.state.glog(), p1, w),
+    ensures
+        0 <= y < keep_pos(a.state.gs.tl@, io).len(),
+        keep_pos(a.state.gs.tl@, io)[y] == p1,
+        sends_wire(b.state.glog(), y, w),
+{
+    let k0 = a.state.gs.tl@;
+    let l1 = a.state.glog();
+    let l = b.state.glog();
+    assert(a.state.log_ok());
+    theorem_out_kept(k0, a.state.gc(), io, p1);
+    let kp = keep_pos(k0, io);
+    let kl = restart_cert(k0, io);
+    let y = choose|y: int| 0 <= y < kp.len() && kp[y] == p1;
+    lemma_keep_pos(k0, io);
+    assert(reads_at(kl, kp, l1));
+    assert(l[y] == kl[y]);
+    assert(kl[y] == l1[kp[y]]);
+    y
+}
+
 /// A wire recorded right after the call that handed it out, and that left the node, stands at every later
 /// boundary at a position born no later than that call: a step keeps the position, a restart keeps every out
 /// position that holds a send (`theorem_out_kept`).
@@ -793,19 +819,9 @@ pub(crate) proof fn lemma_or_reach(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<
                 p
             }
             OrKind::Restart(io) => {
-                let k0 = st[d1].state.gs.tl@;
-                let c = st[d1].state.gc();
                 let p1 = choose|p1: int| #![trigger out_at(st[d1].state.gs.tl@, p1)] gz::born(x, d1, p1) <= c2 && out_at(st[d1].state.gs.tl@, p1) && sends_wire(l1, p1, w);
                 lemma_orc_kept(u, cfg0, i, st, ks, ins, outs, ts, te, d1);
-                assert(st[d1].state.log_ok());
-                theorem_out_kept(k0, c, io, p1);
-                let kp = keep_pos(k0, io);
-                let kl = restart_cert(k0, io);
-                let y = choose|y: int| 0 <= y < kp.len() && kp[y] == p1;
-                lemma_keep_pos(k0, io);
-                assert(reads_at(kl, kp, l1));
-                assert(l[y] == kl[y]);
-                assert(kl[y] == l1[kp[y]]);
+                let y = lemma_restart_keeps(st[d1], st[d], io, p1, w);
                 assert(gz::born(x, d, y) == gz::born(x, d1, x.keep[d1][y]));
                 y
             }
@@ -895,6 +911,32 @@ pub(crate) proof fn lemma_orc_certs(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<En
     vstd::set_lib::lemma_int_range(0, n);
 }
 
+/// P2, P3 and the exposure rule at one message handed in.
+pub(crate) proof fn lemma_orc_net_at(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>, i: int, c: int, t: int)
+    requires
+        or_crash_ok(u, cfg0, sts, kss, ins, outs, ts, te),
+        0 <= i < u.len(),
+        gx::handed_in(or_cruns(sts, kss, ins, outs, ts, te)[i].r, c, t),
+    ensures ({
+        let xs = or_cruns(sts, kss, ins, outs, ts, te);
+        let b = OpenraftWire {};
+        let cfg = raft_cfg(u.len() as int, cfg0);
+        &&& b.dst(cfg, xs[i].r.recvd[c + 1][t]) == i
+        &&& exists|j: int, c2: int, x0: int| 0 <= j < xs.len() && #[trigger] gx::handed_out(xs[j].r, c2, x0)
+            && xs[j].r.sent[c2 + 1][x0] == xs[i].r.recvd[c + 1][t]
+            && xs[j].r.te[c2] < xs[i].r.ts[c]
+            && gz::exposed::<RaftOrP, OpenraftWire>(b, cfg, j, xs[j], c2, xs[i].r.recvd[c + 1][t])
+    }),
+{
+    let xs = or_cruns(sts, kss, ins, outs, ts, te);
+    let w = xs[i].r.recvd[c + 1][t];
+    let (j, c2, x0) = choose|j: int, c2: int, x0: int| 0 <= j < xs.len() && #[trigger] gx::handed_out(xs[j].r, c2, x0)
+        && xs[j].r.sent[c2 + 1][x0] == w && xs[j].r.te[c2] < xs[i].r.ts[c]
+        && or_left(j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j], c2, w);
+    assert(or_crun_ok(u, cfg0, j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j]));
+    lemma_or_exposed(u, cfg0, j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j], c2, x0);
+}
+
 /// The run model's premises: each node's per-call guarantees, P1, and the network with the exposure rule.
 pub(crate) proof fn lemma_orc_exec_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>)
     requires or_crash_ok(u, cfg0, sts, kss, ins, outs, ts, te),
@@ -917,12 +959,7 @@ pub(crate) proof fn lemma_orc_exec_ok(u: Set<u64>, cfg0: Set<int>, sts: Seq<Seq<
             && xs[j].r.sent[c2 + 1][x0] == xs[i].r.recvd[c + 1][t]
             && xs[j].r.te[c2] < xs[i].r.ts[c]
             && gz::exposed::<RaftOrP, OpenraftWire>(b, cfg, j, xs[j], c2, xs[i].r.recvd[c + 1][t]) by {
-        let w = xs[i].r.recvd[c + 1][t];
-        let (j, c2, x0) = choose|j: int, c2: int, x0: int| 0 <= j < xs.len() && #[trigger] gx::handed_out(xs[j].r, c2, x0)
-            && xs[j].r.sent[c2 + 1][x0] == w && xs[j].r.te[c2] < xs[i].r.ts[c]
-            && or_left(j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j], c2, w);
-        assert(or_crun_ok(u, cfg0, j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j]));
-        lemma_or_exposed(u, cfg0, j, sts[j], kss[j], ins[j], outs[j], ts[j], te[j], c2, x0);
+        lemma_orc_net_at(u, cfg0, sts, kss, ins, outs, ts, te, i, c, t);
     }
 }
 
