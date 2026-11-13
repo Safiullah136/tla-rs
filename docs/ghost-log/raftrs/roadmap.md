@@ -2109,6 +2109,8 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   call had returned before the receiving call began). `theorem_exec_timely` has `theorem_run_timely`'s
   conclusions. `iface_t` stays a premise; the statement is at the protocol level, as A18-6's is (the port has no
   run theorem of its own).
+- **Gate (A20-8, A20-9).** At `c4e96455`, 2026-11-13: format, test, lint, rolling, drift, mako pass; rolling 9,223
+  verified, 0 errors, no trigger notes. The kad audit-surface index was regenerated (`with_config`'s contract).
 - **Not connected, and why.** TiKV: the composition has no network (`admits` is `ev_ok`, evidence about the other
   stores), so there is no packet for `net_ok` to speak of. Qdrant, delta-rs: the nodes meet through a replicated
   log or an object store. Mako: no step contracts (not pursued). quinn-proto: not on `main`.
