@@ -2030,6 +2030,8 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   it reads `recvs_in` and lists no open gap for the case; no Rust source changed, so the build was up to date and
   the verification is the earlier run's): six jobs green (2026-11-13). Logs: `~/gate-logs/run-model-a207-1`,
   `~/gate-logs/run-model-a207`.
+  With the send half, at `7783a66a`: six jobs green, rolling 9,199 verified / 0 errors, no trigger notes
+  (2026-11-13; `~/gate-logs/run-model-a207-send`).
   - *Step 1.* `log_grows` states the view's growth at all 28 steps.
   - *Step 3, the receive half, all 28 steps, no new ghost field.* `log_grows` also says "no receipt past the old view"
     and keeps the index space and the constants; a step handed a message states `log_grows_in(pre, post, allowed)`
