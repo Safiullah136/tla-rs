@@ -574,11 +574,27 @@ residue row and `keep_ok`, every out position that holds a `Send` is one of `kee
 
 | step | content | status |
 |---|---|---|
-| O13-1 | library, `protocol/ghost_log_crash.rs`: `CrashRun` (a `NodeRun` with `keep`), `kept_ok`, `born`, monotone births, the trace of an entry to its birth boundary, `theorem_crash_run_ok` (`run_ok` for the birth stamps, given the exposure of every delivered message) and `theorem_crash_run` (with A18's schedule) | |
-| O13-2 | `coupling/keep.rs`: `out_at`, `keep_pos`, `keep_log` is the old view read at `keep_pos`, `theorem_out_kept` (every out `Send` position is kept) | |
-| O13-3 | `restart.rs`: `ghost_restart` also ensures what the run reads (the view continues `restart_cert`, records no receipt past it; the universe and the constants stay) | |
-| O13-4 | `exec_bridge.rs`: a run with restarts as a `CrashRun`, the exposure from R0 and O13-2, `theorem_exec_openraft_crash` | |
-| O13-5 | documents (`contract-framework.md` §5.5, the S4 revision notes, the audit surface), gate | |
+| O13-1 | library, `protocol/ghost_log_crash.rs`: `CrashRun` (a `NodeRun` with `keep`), `kept_ok`, `born`, monotone births, the trace of an entry to its birth boundary, `theorem_crash_run_ok` (`run_ok` for the birth stamps, given the exposure of every delivered message) and `theorem_crash_run` (with A18's schedule) | **done 2026-11-13** (`144e8261`): 12 verified. The exposure rule is a premise of the library theorem (`exposed`, in `cnet_ok`); an instance proves it |
+| O13-2 | `coupling/kept.rs`: `out_at`, `keep_pos`, `keep_log` is the old view read at `keep_pos` (`reads_at`, `lemma_keep_pos`), `residue_none`, `theorem_out_kept` (every out `Send` position is kept) | **done 2026-11-13** (`213cbeeb`): 13 verified |
+| O13-3 | `restart.rs`: `ghost_restart` also ensures what the run reads (the view continues `restart_cert`, records no receipt past it; the universe and the constants stay) | **done 2026-11-13** (`8d5c4d01`) |
+| O13-4 | `exec_bridge.rs`: a run with restarts as a `CrashRun`, the exposure from R0 and O13-2, `theorem_exec_openraft_crash` | **done 2026-11-13** (`8d5c4d01`, `b3c46852`): the module 29 verified. A call is `OrKind::Step` (`or_call`, as A20-7) or `OrKind::Restart(io)` (`or_restart`: what `ghost_restart` ensures, R1 and the residue row; `lemma_restart_or` derives it from `restart_ok`); `or_left` is R0, inside the network premise `or_cnet_ok`; `lemma_or_reach` carries a wire's record from the boundary after its call to the final view (a step keeps the position, a restart keeps it by `theorem_out_kept`); the theorem's conclusion is A20-7's, over the final views |
+| O13-5 | documents (`contract-framework.md` §5.5, the S4 revision notes), gate | documents done 2026-11-13; gate below |
+
+**Local check (2026-11-13).** Whole crate with the rolling shim (0.2026.10.18) at the default rlimit, at
+`8d5c4d01`: 9,235 verified, no trigger notes; the one failure is smoltcp's `Assembler::add_at`, which fails the
+same way on `main` with this invocation and passes in the gate.
+
+**Negative controls** (scratch copies, not committed). (a) `assert(false)` after the library theorem's call in
+`theorem_exec_openraft_crash`: fails. (b) `or_restart` without the residue row: `lemma_or_reach` no longer
+verifies. (c) R0 without "the position is out": `lemma_or_reach` no longer verifies. So the theorem uses both
+rows and its premises are not contradictory on their face.
+
+**What the theorem does not say.** (1) R0's stability half (an out position stays out until the crash) is
+assumed with the row, not proved from the ticket operations. (2) The residue row excludes a crash after one of
+the four residue kinds left behind an uncovered claiming ticket (§0.5); the pre-vote's commit share among them
+is the code's behaviour, not a gap of the proof. (3) The theorem is over the final views: a segment a restart
+dropped is not an event of the run, and no message of it was delivered (R0, R1 and the residue row are what
+make that so).
 
 ## 0. Claims and the structure of the artifacts
 

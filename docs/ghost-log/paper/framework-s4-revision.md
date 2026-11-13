@@ -121,7 +121,7 @@ Contracts:
 | "Nothing closable stays open" (R4) | OpenRaft: `settled_now`. Other cases: the history is fully closed at every call boundary |
 | A separate `Cert` event | **Not in the code.** The library has one event, `Close(label, ..)`, which certifies. The split into `Cert` and `Close` is the paper's presentation of "certified at creation, closed at the flush" |
 | Certification in the middle (after creation, before close) | **Not implemented, no case needs it** |
-| Composition over certified-but-open segments | On `main` since `be2e68e9` (2026-11-13): `theorem_exec_openraft` (`ports/openraft/exec_bridge.rs`) schedules every segment of the nodes' views, open tickets included, and the safety invariant holds after every step, for runs without a restart. The older `theorem_openraft_safety` (`compose_bridge.rs`) still reads closed tickets only |
+| Composition over certified-but-open segments | On `main` since `be2e68e9` (2026-11-13): `theorem_exec_openraft` (`ports/openraft/exec_bridge.rs`) schedules every segment of the nodes' views, open tickets included, and the safety invariant holds after every step, for runs without a restart. Runs with restarts: `theorem_exec_openraft_crash` (branch `openraft`, O13, 2026-11-13), over the final views (what each restart kept, its `LFlush` and `LRestart`, the last incarnation's segments), under three rows at a crash (R0, R1, the residue; `openraft/roadmap.md` §0.6). The older `theorem_openraft_safety` (`compose_bridge.rs`) still reads closed tickets only |
 
 Send boundary, by case (audited 2026-11-13; OpenRaft, Qdrant, Timely, TiKV `execute`, smoltcp
 `dispatch` and delta-rs `put_opts` read directly, the rest from the audit reports):
@@ -163,14 +163,16 @@ return. delta-rs is `async`; a future dropped after the put is not discussed in 
 | 1. Incompatible permissions | A permission is certified from the state after every earlier certified action, pending effects included. A second grant of one resource cannot be certified |
 | 2. Combination of messages | A permission is one chosen action with a fixed sequence of messages, not a set of possible outputs. Multiplicity and order: R6 |
 | 3. Starting state against place | The state a permission is certified from is the state at its place, and the place does not move afterwards |
-| 4. Open segments in the composition | `LogLegal` covers certified segments and the run theorem reads them (`theorem_exec_openraft`, on `main`), for runs without a restart |
+| 4. Open segments in the composition | `LogLegal` covers certified segments and the run theorem reads them (`theorem_exec_openraft`, on `main`), for runs without a restart; with restarts, `theorem_exec_openraft_crash` (branch `openraft`, O13) |
 | 5. Check at the send boundary | Queue-based cases: covered at the step boundary. Direct sends: table in §6 |
 | 6. State-only action never closed | R4. Besides, an action that reads the uncertified write cannot be certified (R2) |
 
 ## 9. Edits to §4
 
 Status: every edit can be made now. The edits marked **run theorem** rest on `theorem_exec_openraft`,
-merged into `main` on 2026-11-13 (`be2e68e9`); it covers runs without a restart.
+merged into `main` on 2026-11-13 (`be2e68e9`); it covers runs without a restart. Runs with restarts are
+covered by `theorem_exec_openraft_crash` (O13, branch `openraft`), with the crash rows of
+`openraft/roadmap.md` §0.6.
 
 | # | Where | Edit | Status |
 |---|---|---|---|

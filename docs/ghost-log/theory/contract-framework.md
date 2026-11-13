@@ -603,9 +603,32 @@ commit-position reading to the vote messages that carry one); a direct send goes
 (a read answer by its origin); `RequestVote` and `CommitInfo`, whose recorded destinations are free, are sent
 only by the broadcast labels (`lemma_bcast_kinds`). `theorem_exec_raftrs` then states cluster safety for every
 run of fresh `RawNode`s whose calls are wrapped steps, under P1–P3, with no `run_ok` and no premise over a
-schedule. What the run model does not cover yet: crashes (the restart cut of `theorem_crash_run`), and the
-cases whose segments stay open across calls (OpenRaft, whose IOMatch binds a queued reply to an open ticket
-rather than to a recorded `Send`).
+schedule. OpenRaft, whose segments stay open across calls, is an instance since A20-7 (the log the model reads
+is the sequential view; `theorem_exec_openraft`). raft-rs's crash runs are still on their own branch
+(`theorem_crash_run`, `raftrs-b45`).
+
+**Runs with restarts (O13, 2026-11-13; `protocol/ghost_log_crash.rs`).** A restart does not grow the log: it
+keeps some entries of the crashed incarnation's log, in their order, and records its own after them. The model
+therefore gives every call the positions of the old log it keeps (`keep[c]`: all of them for an ordinary call,
+the restart's certificate for a restart; `kept_ok`), and every entry a birth call (`born`), traced back through
+the restarts. A segment's stamp is the start of the call that bore its first record. C1 holds because kept
+positions increase, so births do not decrease along a log. C2's receiving side is unchanged: a `Recv` stood in
+the log right after its birth call, where the receive half reads a message handed in by then. C2's sending
+side is no longer the send half at one boundary. It is the **exposure rule**, a premise of the library theorem
+(`exposed`, inside `cnet_ok`): the message a call handed out and the network delivered is recorded in the
+sender's *final* log among the entries born no later than that call. Membership is not enough here: if the
+record through which a message left were dropped and a later record of the same message kept, the receiver's
+segment could be stamped before the only emitting segment left. A protocol proves exposure from its restart's
+contract. For OpenRaft (`theorem_exec_openraft_crash`, `ports/openraft/exec_bridge.rs`): a step keeps every
+position; a restart keeps `keep_pos` (the kept prefix and the released early tickets' groups,
+`coupling/kept.rs`), and `theorem_out_kept` shows that every *out* position holding a `Send` (in the certified
+log, or in an open ticket whose sends are recorded) is one of them. What is assumed at a crash, beside P1-P3:
+(R1) an open ticket that claims durability and whose sends are out is covered by the durable io; the residue
+row by position (no ticket beyond the kept prefix is out, has sends, and is neither claiming, plain nor early);
+and (R0) a message that left the node stands in the crashed incarnation's ghost log at an out position born no
+later than the call that handed it out. R0 is the host's rule (a held reply leaves only after the flush report
+that releases its ticket) read at the crash; that an out position stays out until the crash is a property of
+the ticket operations that is not verified yet.
 
 The relay example (`examples/relay.rs`) checks the cyclic pair in Verus. Two nodes run one function each,
 `on_msg`: handed the other node's letter, it records the receipt, the send and the close, and hands its own letter
