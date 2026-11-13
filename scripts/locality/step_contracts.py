@@ -49,7 +49,7 @@ STEPS = {
                               ('lib::ports::openraft::core::protocol', 'src/ports/openraft/core/protocol.rs',
                                ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
                                 'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
-                     crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows'], send=['recorded'], recv=['recvs_of']),
+                     crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'], send=['recorded'], recv=['recvs_of', 'recvs_in']),
     # the host's apply loop and one committed entry (qdrant/host.md §3, §4): the history's invariant (StateMatch,
     # LogRefines, IOMatch) and the event log's, each kept as an implication; the responses out (`reads`, in
     # `node_inv`), the committed entries in (`entry_ops`, `spec_entry_op`)
@@ -86,12 +86,8 @@ for n in ['arrive', 'run_next', 'deadline', 'effect']:
                                        'not a postcondition')
 KNOWN_GAPS[('openraft', 'broadcast_heartbeat', 'send')] = ('accepted', 'the Engine is unchanged (`self.engine == old(self).engine`); '
                                                           'the heartbeats leave through the workers, whose requests are recorded (O10-15)')
-for n in OPENRAFT_STEPS + OPENRAFT_CARRIER:
-    if n in ('append_entries', 'handle_append_entries'):
-        continue
-    KNOWN_GAPS[('openraft', n, 'recv')] = ('open', 'the receipt of the request or response is not stated' if n in OPENRAFT_HANDLERS
-                                           else 'the receipts of the step are not stated (none for a spontaneous step; the '
-                                                'notification\'s for the dispatch)')
+# [A20-7] openraft's receive half is stated at every step: the growth says which receipts the view gained
+# (`recvs_in`: none in `log_grows`, the readings of the step's parameters in `log_grows_in`).
 
 IO_HINT = re.compile(r'sent|send|recv|receiv|reply|recorded|output|outs_|wire|inbound|delivers|told|pushed|io_|iomatch', re.I)
 LIB_PREFIXES = ('core::', 'alloc::', 'std::', 'builtin::')
