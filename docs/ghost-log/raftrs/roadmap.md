@@ -2026,8 +2026,11 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   **Status 2026-11-12 (later): steps 1, 3 and 4 done; step 2 with destinations at the reply steps; the positional form
   open.** Whole crate, local invocation on 10.18: 9,192 verified, no trigger notes; the one failure is smoltcp's
   `Assembler::add_at`, which fails the same way on `main` with this invocation.
-  **Gate** at `b84400f7`: six jobs green, rolling 9,193 verified / 0 errors, no trigger notes; the step-contract
-  check now reads openraft's receive half (`recvs_in`) and lists no open gap for the case (2026-11-13).
+  **Gate.** At `6bae20b1`: rolling verified 9,193 / 0 errors with no trigger notes, and failed only on the
+  step-contract check, which still listed openraft's receive half as a known gap. At `b84400f7` (the check updated:
+  it reads `recvs_in` and lists no open gap for the case; no Rust source changed, so the build was up to date and
+  the verification is the earlier run's): six jobs green (2026-11-13). Logs: `~/gate-logs/run-model-a207-1`,
+  `~/gate-logs/run-model-a207`.
   - *Step 1.* `log_grows` states the view's growth at all 28 steps.
   - *Step 3, the receive half, all 28 steps, no new ghost field.* `log_grows` also says "no receipt past the old view"
     and keeps the index space and the constants; a step handed a message states `log_grows_in(pre, post, allowed)`
