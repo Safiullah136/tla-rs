@@ -171,7 +171,13 @@ impl ExecBridge<RaftP> for RaftRsWire {
         rank(self.u, w.to)
     }
 
-    proof fn lemma_consumed_trig(&self, cfg: RaftCfg, i: int, log: Seq<GEntry>, k: int) {
+    open spec fn is_rcv(&self, e: GEntry) -> bool { e is Recv }
+
+    open spec fn rcv_pos(&self, cfg: RaftCfg, log: Seq<GEntry>, k: int) -> int { crate::protocol::ghost_log_exec::trig_pos::<RaftP>(log, k) }
+
+    open spec fn at_close(&self) -> bool { false }
+
+    proof fn lemma_consumed_pos(&self, cfg: RaftCfg, i: int, log: Seq<GEntry>, k: int) {
         gx::lemma_first_pos::<RaftP>(log, k);
         let hi = gc::seg_hi::<RaftP>(log, k);
         gx::lemma_opener_pos::<RaftP>(log, hi - 1);

@@ -2073,11 +2073,45 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
     (`wire_ok`; one `SendVote` per campaign step, its record made by that step, but the freshness is not stated);
     the streams' and the workers' requests are membership by nature (a stream may send a request it built more
     than once).
-  - *Two readings decided here, to be confirmed:* a replication-progress report is the receipt of
+  - *Two readings decided here (confirmed by the user, 2026-11-13):* a replication-progress report is the receipt of
     `ack_msg(s, f, mi)`; a learned commit is the receipt of the leader's `CommitInfo` at the follower's new commit
     (`learn_recv`), so one AppendEntries request is read as several components.
   - Notes: `Set::new` cannot be used on the 10.18 release (sets are built with `set!`, `range().map()`, `insert`); a
     function of the form "record, ghost fields, eager sends" needs its growth chain asserted link by link.
+
+- **A20-8, libp2p-kad and smoltcp as instances** (2026-11-13; the user asked to connect every case that can be).
+  - *Library* (`ghost_log_exec.rs`). Both cases record the consumed packet in the segment's `Close` label and
+    open their segments with a `Tick`, so `lemma_consumed_trig` (the trigger is a `Recv`) cannot hold. The bridge
+    now names the receipt record itself: `is_rcv(e)`, `rcv_pos(cfg, log, k)`, and `at_close()`.
+    `lemma_consumed_pos` gives either the trigger (as before; raft-rs, OpenRaft and the relay set
+    `rcv_pos = trig_pos`, `at_close = false`) or a record inside the segment with `at_close`. `bound_ok` asks
+    `fully_closed` at every boundary when `at_close`; `lemma_closed_cut` then shows that the call that recorded the
+    segment's first record recorded all of it, so the receipt's call is no later than the stamp's. `recvs_read`
+    ranges over `is_rcv`. `picks`, with `lemma_picks_has`, `_from`, `_grows`, reads a record off the log.
+  - *Kademlia* (`ports/kad/exec_bridge.rs`). Wire = the model's `Packet`. `kad_call` is what every entry point
+    ensures (`inv`, `log_grows`); `kad_fresh` what `with_config` ensures (it now also ensures an empty log).
+    `theorem_exec_kad`: `c.n` fresh behaviours, each call an entry point, P1 to P3 and `timely_log`, form a
+    behavior of the distributed model. The node's rank and configuration are read at the last boundary, as in
+    `theorem_port_run` (the step contracts do not state that a call keeps them; the bridge does not need it).
+  - *smoltcp* (`ports/smoltcp/exec_bridge.rs`). Wire = (sender, model segment). `tcp_call` is `coupled` and
+    `grows_by` or `app_recs`; `Socket::new` now also ensures an empty log. `theorem_exec_smoltcp`: S1 to S3 in
+    both directions at the last boundaries.
+  - *What it buys, and what it does not.* C1 is derived from P1; C2 is stated over calls (a consumed packet was
+    recorded as sent by a call that had returned before the consuming call began). Both records are read off the
+    log, because neither port records its I/O and the receiver is not handed what the sender handed out; so the
+    two IOMatch halves of `node_ok` are true by construction, and the link to the host's events stays the step
+    contracts (`sent_ok`, `recv_ok`; `consumes_seg`, `rec_sends`). The raft-rs instance is stronger: its records
+    are the host's messages.
+- **A20-9, Timely** (2026-11-13; `protocol/Timely/exec.rs`). The FIFO counterpart, over A18-6: `WRun` (a
+  worker's logs at its call boundaries and the calls' times), `wrun_ok` (prefix growth, the step contract's
+  `is_prefix_of`, and P1), an event's stamp = the start of the call that recorded it (`ev_call`, the library's
+  `reach_from`). `stamps_ok` is derived (`lemma_wstamp_mono`); `fifo_ok` follows from `net_fifo` (the sending
+  call had returned before the receiving call began). `theorem_exec_timely` has `theorem_run_timely`'s
+  conclusions. `iface_t` stays a premise; the statement is at the protocol level, as A18-6's is (the port has no
+  run theorem of its own).
+- **Not connected, and why.** TiKV: the composition has no network (`admits` is `ev_ok`, evidence about the other
+  stores), so there is no packet for `net_ok` to speak of. Qdrant, delta-rs: the nodes meet through a replicated
+  log or an object store. Mako: no step contracts (not pursued). quinn-proto: not on `main`.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

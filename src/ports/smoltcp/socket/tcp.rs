@@ -1017,6 +1017,13 @@ impl<'a> Socket<'a> {
         &&& ep_ok(self.ep())
         &&& self.rel()
     }
+
+    /// [A20-8] What the coupling certifies of the log, for the run model (`ports/smoltcp/exec_bridge.rs`).
+    pub proof fn lemma_exec_cert(&self)
+        requires self.coupled(),
+        ensures log_inv(tcp_cfg(), self.ghost_log()),
+    {
+    }
 }
 
 impl<'a> Socket<'a> {
@@ -3223,6 +3230,7 @@ impl<'a> Socket<'a> {
             forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (tx_buffer,), b)
                 ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
         ensures r.wf(), r.spec_state() == State::Closed, r.coupled(), // [N3]
+            r.ghost_log() == Seq::<Entry>::empty(), // [A20-8] a fresh socket's log is empty (the run model's first boundary)
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
         proof { rx_buffer.lemma_len_bound(); crate::protocol::Tcp::view::lemma_ep_ok_init(); lemma_empty_log(tcp_cfg()); } // [N2], [N3], [N10-2]

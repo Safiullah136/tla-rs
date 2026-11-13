@@ -212,6 +212,44 @@ pub proof fn lemma_send_between<P: LogProtocol>(log: Seq<Entry<P>>, lo: int, hi:
     }
 }
 
+/// The last boundary the Closes make is the start of the log or follows a Close.
+pub proof fn lemma_last_close<P: LogProtocol>(log: Seq<Entry<P>>)
+    ensures boundaries::<P>(log).last() == 0 || (0 < boundaries::<P>(log).last() <= log.len() && is_close::<P>(log[boundaries::<P>(log).last() - 1])),
+    decreases log.len(),
+{
+    if log.len() > 0 && !is_close::<P>(log.last()) {
+        lemma_last_close::<P>(log.drop_last());
+        let b = boundaries::<P>(log.drop_last()).last();
+        if b != 0 { assert(log.drop_last()[b - 1] == log[b - 1]); }
+    }
+}
+
+/// [A20-8] A closed prefix does not cut a segment after a record of it: if the first `h` entries of `log` are a
+/// closed log holding position `f`, which is no mark, and nothing in `[f, hi - 1)` is a Close, the prefix reaches
+/// `hi`.
+pub proof fn lemma_closed_cut<P: LogProtocol>(log: Seq<Entry<P>>, h: int, f: int, hi: int)
+    requires
+        0 <= f < h <= log.len(),
+        f < hi <= log.len(),
+        fully_closed::<P>(log.take(h)),
+        !is_mark::<P>(log[f]),
+        forall|t: int| f <= t < hi - 1 ==> !is_close::<P>(#[trigger] log[t]),
+    ensures hi <= h,
+{
+    let p = log.take(h);
+    if h < hi {
+        lemma_boundaries_basic::<P>(p);
+        lemma_last_close::<P>(p);
+        let b = boundaries::<P>(p).last();
+        if b > f {
+            assert(p[b - 1] == log[b - 1]);
+            assert(!is_close::<P>(log[b - 1]));
+        }
+        assert(is_mark::<P>(p[f]));
+        assert(p[f] == log[f]);
+    }
+}
+
 // ---------------------------------------------------------------
 // What a protocol supplies: its wire messages against its packets
 // ---------------------------------------------------------------
@@ -228,18 +266,30 @@ pub trait ExecBridge<Q: RunProtocol> {
     /// The node `w` is addressed to.
     spec fn dst(&self, cfg: Q::Cfg, w: Self::Wire) -> int;
 
-    /// A segment that consumes a packet was triggered by a `Recv`.
-    proof fn lemma_consumed_trig(&self, cfg: Q::Cfg, i: int, log: Seq<Entry<Q>>, k: int)
+    /// `e` records a receipt: a `Recv`, or, for a protocol whose segments carry the packet they consume in their
+    /// label, a `Close` that names one.
+    spec fn is_rcv(&self, e: Entry<Q>) -> bool;
+    /// The position of the record at which segment `k`'s receipt is read.
+    spec fn rcv_pos(&self, cfg: Q::Cfg, log: Seq<Entry<Q>>, k: int) -> int;
+    /// [A20-8] The receipt is read at the segment's `Close` (not at its trigger). The log is then closed at every
+    /// call boundary (`bound_ok`): a call records whole segments, so the call that recorded the `Close` is the one
+    /// that recorded the segment's first record.
+    spec fn at_close(&self) -> bool;
+
+    /// A segment that consumes a packet has a receipt record: its trigger, or (`at_close`) a record of its own.
+    proof fn lemma_consumed_pos(&self, cfg: Q::Cfg, i: int, log: Seq<Entry<Q>>, k: int)
         requires
             0 <= i < Q::n(cfg),
             node_cert_from::<Q>(Q::init_of(cfg, i), log, Q::consts(cfg, i)),
             0 <= k < nsegs::<Q>(log),
             Q::consumed(cfg, i, log, k) is Some,
         ensures
-            0 <= trig_pos::<Q>(log, k),
-            log[trig_pos::<Q>(log, k)] is Recv;
+            0 <= self.rcv_pos(cfg, log, k),
+            self.is_rcv(log[self.rcv_pos(cfg, log, k)]),
+            self.rcv_pos(cfg, log, k) == trig_pos::<Q>(log, k)
+                || (self.at_close() && seg_lo::<Q>(log, k) <= self.rcv_pos(cfg, log, k) < seg_hi::<Q>(log, k));
 
-    /// The bridge: a wire message addressed to node `i`, read by the trigger of a segment of `i` that consumes
+    /// The bridge: a wire message addressed to node `i`, read by the receipt record of a segment of `i` that consumes
     /// a packet, and recorded by node `j` within the first `h` entries of its log, has that packet emitted by
     /// a closed segment of `j` holding a record (not a mark) below `h`.
     proof fn lemma_bridge(&self, cfg: Q::Cfg, i: int, li: Seq<Entry<Q>>, k: int, j: int, lj: Seq<Entry<Q>>, h: int, w: Self::Wire)
@@ -250,8 +300,8 @@ pub trait ExecBridge<Q: RunProtocol> {
             node_cert_from::<Q>(Q::init_of(cfg, j), lj, Q::consts(cfg, j)),
             0 <= k < nsegs::<Q>(li),
             Q::consumed(cfg, i, li, k) is Some,
-            0 <= trig_pos::<Q>(li, k),
-            self.reads(cfg, i, li[trig_pos::<Q>(li, k)], w),
+            0 <= self.rcv_pos(cfg, li, k),
+            self.reads(cfg, i, li[self.rcv_pos(cfg, li, k)], w),
             self.dst(cfg, w) == i,
             0 <= h <= lj.len(),
             self.recorded(cfg, j, lj.take(h), w),
@@ -357,16 +407,17 @@ pub open spec fn sends_recorded<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::
     forall|u: int| 0 <= u < sent.len() ==> b.recorded(cfg, i, l, #[trigger] sent[u])
 }
 
-/// IOMatch's receive half at a boundary: every `Recv` of `l` reads a message handed in.
+/// IOMatch's receive half at a boundary: every receipt record of `l` reads a message handed in.
 pub open spec fn recvs_read<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg, i: int, l: Seq<Entry<Q>>, recvd: Seq<B::Wire>) -> bool {
-    forall|q: int| 0 <= q < l.len() && (#[trigger] l[q]) is Recv ==>
+    forall|q: int| 0 <= q < l.len() && b.is_rcv(#[trigger] l[q]) ==>
         exists|t: int| 0 <= t < recvd.len() && b.reads(cfg, i, l[q], #[trigger] recvd[t])
 }
 
-/// Both halves at boundary `c`.
+/// Both halves at boundary `c`; and, where receipts are read at a `Close`, no segment is open there.
 pub open spec fn bound_ok<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg, i: int, r: NodeRun<Q, B::Wire>, c: int) -> bool {
     &&& sends_recorded::<Q, B>(b, cfg, i, r.logs[c], r.sent[c])
     &&& recvs_read::<Q, B>(b, cfg, i, r.logs[c], r.recvd[c])
+    &&& b.at_close() ==> fully_closed::<Q>(r.logs[c])
 }
 
 /// What node `i`'s verified code guarantees over its run (its step contracts).
@@ -409,6 +460,74 @@ pub open spec fn exec_ok<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg, ru
     &&& forall|i: int| 0 <= i < runs.len() ==> timing_ok(#[trigger] runs[i])
     &&& forall|i: int| 0 <= i < runs.len() ==> Q::node_scope(cfg, i, #[trigger] final_log(runs[i]))
     &&& net_ok::<Q, B>(b, cfg, runs)
+}
+
+// ---------------------------------------------------------------
+// [A20-8] Records read off the log
+// ---------------------------------------------------------------
+
+/// What `f` picks of the log's entries, in order. A protocol whose hosts keep no record of the messages they hand
+/// in and out takes both records from the log: the packets its `Send`s record, the packets its receipts name.
+pub open spec fn picks<Q: LogProtocol, W>(log: Seq<Entry<Q>>, f: spec_fn(Entry<Q>) -> Option<W>) -> Seq<W>
+    decreases log.len(),
+{
+    if log.len() == 0 {
+        Seq::empty()
+    } else {
+        let r = picks(log.drop_last(), f);
+        match f(log.last()) { Option::Some(w) => r.push(w), Option::None => r }
+    }
+}
+
+/// A picked entry is in the record.
+pub proof fn lemma_picks_has<Q: LogProtocol, W>(log: Seq<Entry<Q>>, f: spec_fn(Entry<Q>) -> Option<W>, q: int)
+    requires 0 <= q < log.len(), f(log[q]) is Some,
+    ensures exists|t: int| 0 <= t < picks(log, f).len() && #[trigger] picks(log, f)[t] == f(log[q])->Some_0,
+    decreases log.len(),
+{
+    let r = picks(log.drop_last(), f);
+    if q == log.len() - 1 {
+        assert(picks(log, f)[r.len() as int] == f(log[q])->Some_0);
+    } else {
+        lemma_picks_has(log.drop_last(), f, q);
+        let t = choose|t: int| 0 <= t < r.len() && #[trigger] r[t] == f(log.drop_last()[q])->Some_0;
+        assert(picks(log, f)[t] == r[t]);
+    }
+}
+
+/// An element of the record was picked from an entry.
+pub proof fn lemma_picks_from<Q: LogProtocol, W>(log: Seq<Entry<Q>>, f: spec_fn(Entry<Q>) -> Option<W>, t: int)
+    requires 0 <= t < picks(log, f).len(),
+    ensures exists|q: int| 0 <= q < log.len() && f(#[trigger] log[q]) == Option::Some(picks(log, f)[t]),
+    decreases log.len(),
+{
+    let r = picks(log.drop_last(), f);
+    if t < r.len() {
+        lemma_picks_from(log.drop_last(), f, t);
+        let q = choose|q: int| 0 <= q < log.drop_last().len() && f(#[trigger] log.drop_last()[q]) == Option::Some(r[t]);
+        assert(log[q] == log.drop_last()[q]);
+        assert(picks(log, f)[t] == r[t]);
+    } else {
+        assert(f(log[log.len() - 1]) == Option::Some(picks(log, f)[t]));
+    }
+}
+
+/// The record grows with the log.
+pub proof fn lemma_picks_grows<Q: LogProtocol, W>(a: Seq<Entry<Q>>, b: Seq<Entry<Q>>, f: spec_fn(Entry<Q>) -> Option<W>)
+    requires log_grows::<Q>(a, b),
+    ensures grows(picks(a, f), picks(b, f)),
+    decreases b.len(),
+{
+    if a.len() == b.len() {
+        assert(b.take(a.len() as int) =~= b);
+        assert(picks(a, f).take(picks(a, f).len() as int) =~= picks(a, f));
+    } else {
+        assert(b.drop_last().take(a.len() as int) =~= b.take(a.len() as int));
+        lemma_picks_grows(a, b.drop_last(), f);
+        let m = picks(b.drop_last(), f);
+        let z = picks(b, f);
+        assert(z.take(picks(a, f).len() as int) =~= m.take(picks(a, f).len() as int));
+    }
 }
 
 // ---------------------------------------------------------------
@@ -576,8 +695,8 @@ pub proof fn lemma_consumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg,
         Q::consumed(cfg, i, final_log(runs[i]), k) is Some,
     ensures
         handed_in(runs[i], rt.0, rt.1),
-        b.reads(cfg, i, final_log(runs[i])[trig_pos::<Q>(final_log(runs[i]), k)], runs[i].recvd[rt.0 + 1][rt.1]),
-        0 <= trig_pos::<Q>(final_log(runs[i]), k),
+        b.reads(cfg, i, final_log(runs[i])[b.rcv_pos(cfg, final_log(runs[i]), k)], runs[i].recvd[rt.0 + 1][rt.1]),
+        0 <= b.rcv_pos(cfg, final_log(runs[i]), k),
         runs[i].ts[rt.0] <= seg_stamp(runs[i], k),
 {
     let r = runs[i];
@@ -586,18 +705,21 @@ pub proof fn lemma_consumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg,
     assert(node_ok::<Q, B>(b, cfg, i, r));
     assert(timing_ok(r));
     assert(node_cert_from::<Q>(Q::init_of(cfg, i), li, Q::consts(cfg, i)));
-    b.lemma_consumed_trig(cfg, i, li, k);
+    b.lemma_consumed_pos(cfg, i, li, k);
     lemma_trig_le_first::<Q>(li, k);
     lemma_first_pos::<Q>(li, k);
-    let q = trig_pos::<Q>(li, k);
+    let q = b.rcv_pos(cfg, li, k);
     let f = first_pos::<Q>(li, k);
+    assert(q < li.len()) by {
+        lemma_opener_pos::<Q>(li, seg_hi::<Q>(li, k) - 1);
+    }
     // The trigger is not in the fresh node's log: nothing had been handed in.
     assert(q >= r.logs[0].len()) by {
         if q < r.logs[0].len() {
             lemma_logs_grow::<Q, B>(b, cfg, i, r, 0, ncalls(r));
             lemma_log_grows_keeps::<Q>(r.logs[0], li, q);
             assert(bound_ok::<Q, B>(b, cfg, i, r, 0));
-            assert(r.logs[0][q] is Recv);
+            assert(b.is_rcv(r.logs[0][q]));
         }
     }
     assert(ncalls(r) >= 1) by {
@@ -608,7 +730,7 @@ pub proof fn lemma_consumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg,
     lemma_logs_grow::<Q, B>(b, cfg, i, r, cq + 1, ncalls(r));
     lemma_log_grows_keeps::<Q>(r.logs[cq + 1], li, q);
     assert(bound_ok::<Q, B>(b, cfg, i, r, cq + 1));
-    assert(r.logs[cq + 1][q] is Recv);
+    assert(b.is_rcv(r.logs[cq + 1][q]));
     let t = choose|t: int| 0 <= t < r.recvd[cq + 1].len() && b.reads(cfg, i, r.logs[cq + 1][q], #[trigger] r.recvd[cq + 1][t]);
     // The call that was handed it.
     let rl = rcv_lens(r);
@@ -626,8 +748,21 @@ pub proof fn lemma_consumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg,
     assert(r.recvd[cq + 1].take(r.recvd[rc + 1].len() as int)[t] == r.recvd[rc + 1][t]);
     assert(handed_in(r, rc, t));
     // Its call is no later than the stamp's.
-    lemma_call_of_mono::<Q, B>(b, cfg, i, r, q, f);
     lemma_call_of::<Q, B>(b, cfg, i, r, f);
+    if q <= f {
+        lemma_call_of_mono::<Q, B>(b, cfg, i, r, q, f);
+    } else {
+        // read at the segment's Close: the call that recorded the first record left the log closed, so it
+        // recorded the whole segment
+        let cf = call_of(r, f);
+        assert(bound_ok::<Q, B>(b, cfg, i, r, cf + 1));
+        lemma_logs_grow::<Q, B>(b, cfg, i, r, cf + 1, ncalls(r));
+        lemma_boundaries_adjacent::<Q>(li, k);
+        lemma_first_from::<Q>(li, seg_lo::<Q>(li, k), seg_hi::<Q>(li, k));
+        lemma_closed_cut::<Q>(li, r.logs[cf + 1].len() as int, f, seg_hi::<Q>(li, k));
+        assert(q < r.logs[cf + 1].len());
+        assert(cq <= cf);
+    }
     lemma_ts_mono(r, rc, call_of(r, f));
     (rc, t)
 }
