@@ -126,8 +126,9 @@ impl Engine {
             Engine::out_frame_resp(pre, *old(self)),   // [O10-13] the refusal queued by `accept_vote`
             !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(pre.state.universe(), v.leader_id.node_id), snap_msg(pre.state.universe(), v, sn))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), v.leader_id.node_id), snap_stale_resp(replay(pre.state.glog()), pre.state.gc())),   // [A20-7] the refusal is recorded, to the request's leader
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost u = pre.state.universe();
@@ -156,6 +157,7 @@ impl Engine {
             assert(segment_ok(s, c, opener, sets, sends, label));
         }
         self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data))));   // [O10-13] the host holds the refusal until the vote's io flushes (`accept_vote`)
+        proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), xs); }   // [A20-7]
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -632,8 +634,9 @@ impl Engine {
                 && (!p_gt(sn.meta.last_log_id, mid.state.io_state.apply_progress.accepted) || !p_gt(sn.meta.last_log_id, mid.state.snapshot_meta.last_log_id)),
             installed ==> snap_installed(mid.state, old(self).state, v, sn),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(mid.state.universe(), v.leader_id.node_id), snap_msg(mid.state.universe(), v, sn))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
+            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(mid.state.universe(), v.leader_id.node_id), snap_resp(replay(mid.state.glog()), mid.state.gc(), snap_last(sn).index as int)),   // [A20-7] the reply is recorded, to the request's leader
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost u = mid.state.universe();
@@ -663,6 +666,7 @@ impl Engine {
             Engine::lemma_log_ok_moved(mid, *self);   // [O12-2] the install moved the state under the same vote
         }
         self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(None));   // [O10-13] residual early record: the reply waits for `Condition::Snapshot`, a cursor the ticket's io does not express
+        proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         proof { RaftState::lemma_tick_grows(old_self.state, s1); }
         let ghost g0 = self.state.gs;

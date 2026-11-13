@@ -564,6 +564,60 @@ What remains trusted after the run theorem is C1, C2, each case's scope and, for
 contracts. These are statements about one call, one packet or one component boundary, not about a whole
 schedule.
 
+### 5.5 C1 and C2 from the physical world (A20, 2026-11-11)
+
+C1 and C2 mention segments, closed logs and stamps, so part of what they assume is about the verified code:
+that a segment's records come in the order of the calls, and that a packet a segment consumes was emitted by a
+closed segment that began earlier. A20 (`protocol/ghost_log_exec.rs`) proves both from what the code's step
+contracts already guarantee and three properties of the physical world, which are all that stays trusted:
+
+- **P1, one call at a time:** a node's calls do not overlap.
+- **P2, the network:** a message handed to a node was addressed to it and left its sender before it arrived.
+- **P3, the host:** a call's input arrived before the call began, and the host sends a message only after
+  the call that handed it out has returned.
+
+The model describes a node's run by its call boundaries: the ghost log, the messages handed out so far
+(`sent`) and the messages handed in so far (`recvd`), with each call's start and return time. The code
+guarantees (`node_ok`): the log and both records only grow; at every boundary every handed-out message is
+recorded in the log (IOMatch's send half) and every `Recv` reads a message handed in by then (its receive
+half); a fresh node has been handed nothing. P1 is `timing_ok`; P2 and P3 enter as one premise, `net_ok`:
+every message handed to a call of node `i` is addressed to `i`, and some node's call handed it out and
+returned before the receiving call began.
+
+A segment's stamp is the start of the call that recorded its first record that is not a mark (`first_pos`).
+Not the segment's first position: a boundary's marks may have been recorded by an earlier call (a `Ready` mark
+before the receipt that opens the next segment), and stamping there would put the consumer before its packet's
+sender. C1 follows because first records grow along the log and so do the calls that recorded them. C2: a
+consumed packet's trigger sits at or before the first record (W1 puts an opener at a boundary, after the marks
+that open the segment); the receive half says it reads a message handed in no later than that call; `net_ok`
+gives the call that handed it out, returning before; the send half puts its `Send` in the sender's log by then,
+inside a closed segment whose first record is no later. The cyclic pair of logs (A received `b` then sent `a`,
+B received `a` then sent `b`) is therefore not merely outside `run_ok`'s premise: no run under P1–P3 produces
+it, and that is now a theorem.
+
+A protocol supplies the bridge between the wire messages its hosts carry and its packets (`ExecBridge`): what a
+`Recv` reads, what recording a handed-out message means, where it goes, and that a recorded message read by a
+consuming segment is emitted by the sender's closed segment holding its `Send`. For raft-rs
+(`ports/raftrs/exec_bridge.rs`): a reading is always a recorded component of the message (A20-2 restricts the
+commit-position reading to the vote messages that carry one); a direct send goes by its recorded destination
+(a read answer by its origin); `RequestVote` and `CommitInfo`, whose recorded destinations are free, are sent
+only by the broadcast labels (`lemma_bcast_kinds`). `theorem_exec_raftrs` then states cluster safety for every
+run of fresh `RawNode`s whose calls are wrapped steps, under P1–P3, with no `run_ok` and no premise over a
+schedule. What the run model does not cover yet: crashes (the restart cut of `theorem_crash_run`), and the
+cases whose segments stay open across calls (OpenRaft, whose IOMatch binds a queued reply to an open ticket
+rather than to a recorded `Send`).
+
+The relay example (`examples/relay.rs`) checks the cyclic pair in Verus. Two nodes run one function each,
+`on_msg`: handed the other node's letter, it records the receipt, the send and the close, and hands its own letter
+out. The function is verified alone: its contract keeps the log certified and both halves of IOMatch, and mentions
+no other node. The two cyclic logs are each certified (`lemma_cycle_certified`), so no per-node check can reject
+them. Taken together they are rejected by the run model: `theorem_no_cycle` proves that no run of fresh nodes whose
+calls are `on_msg`, under P1–P3, ends with them, because C2 (now derived) would put each segment's stamp below the
+other's. Nothing reports an error about the pair; it simply cannot satisfy `net_ok`. What would produce it is a
+dishonest function, and that is where Verus fails: a variant that hands its letter out before recording the segment
+breaks only `sends_recorded`, and a variant that records the relay segment when handed nothing breaks only
+`recvs_read`.
+
 ## 6. Three examples under one spec
 
 This section uses a design example to explain the contracts’ division of work, retaining request identity, partial compaction, and storage versions. The verified `contract-example` implements a simplified instance; §8 lists the differences. Not every detail in this section is covered by that experiment’s verification.

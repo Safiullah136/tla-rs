@@ -4102,6 +4102,7 @@ impl<T: Storage> Raft<T> {
         ensures
             self.inv(),
             ghost_frame(old(self), self),
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A20-2] a fresh node's log holds no receipt
     {
         let ghost c = self.c@;
         proof {
@@ -4130,6 +4131,11 @@ impl<T: Storage> Raft<T> {
             }
         }
         self.close_seg(Ghost(ActionLabel::LoadConfig));
+        proof {
+            // [A20-2] `Tick, Set(Config), Close(LoadConfig)`
+            reveal(crate::ports::raftrs::surface::bindings::no_recvs);
+            assert(self.log@.len() == 3);
+        }
     }
 
     /// The empty ghost log replays to `init_state`, and the fresh node's view

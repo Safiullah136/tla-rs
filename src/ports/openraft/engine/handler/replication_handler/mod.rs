@@ -293,7 +293,8 @@ impl<'x> ReplicationHandler<'x>
             (node_id != old(config).id && log_id is Some) ==> crate::ports::openraft::coupling::stream::held_prev(*old(state), log_id),   // [O10-15, K row 34] in its shadow log, at its term
             (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= old(state).gs.durable_g@,   // this node's own: flushed (LFlush)
             node_id != old(config).id ==> old(state).universe().contains(node_id),   // [K row 34]
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(old(state), state, crate::ports::openraft::coupling::commit::ack_reads(*old(state), node_id, log_id)), node_id == old(config).id ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state),   // [A20-7] a follower's report is read as its acknowledgement
+            crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(), state.log_ids == old(state).log_ids,   // [O4-5] the log ids stay
             RaftState::raw_grows(old(state), state), state.io_state.log_progress == old(state).io_state.log_progress,   // [O10-13] the raw history grows; the io cursor is the host's
     {
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}, log_id: {}", func_name!(), node_id, log_id.display());
@@ -320,7 +321,9 @@ impl<'x> ReplicationHandler<'x>
         let ghost u = state.universe();
         let ghost rec = leader.progress.entries@[index as int].matching != prev_progress && node_id != config.id && (!state.gs.match_g@.contains_key(crate::ports::openraft::coupling::rank::rank(u, node_id) as u64) || (state.gs.match_g@[crate::ports::openraft::coupling::rank::rank(u, node_id) as u64] as int) < (log_id.unwrap().index as int));
         proof { if rec { crate::ports::openraft::coupling::rank::lemma_rank_bounds(u, node_id); assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); } }
+        let ghost st_r = *state;   // [A20-7]
         state.ghost_append_resp(Ghost(rec), Ghost(crate::ports::openraft::coupling::rank::rank(u, node_id)), Ghost(if log_id is Some { log_id.unwrap().index as int } else { 0 }));
+        let ghost st_r2 = *state;   // [A20-7]
         crate::ports::openraft::shims::verus_glue::debug_assert!(leader.progress.entries[index].id == node_id);
         proof { reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf); crate::ports::openraft::coupling::quorum::lemma_inv_with_update(e0.leader.unwrap().progress, leader.progress, index as int); }   // [O4-3] B row 16 follows from S row 34
         let quorum_accepted = leader.progress.update_at(index, prev_progress);
@@ -344,6 +347,18 @@ impl<'x> ReplicationHandler<'x>
         );
 
         Self::try_commit_quorum_accepted(config, leader, state, output, quorum_accepted);
+        proof {   // [A20-7] the growth: nothing before the acknowledgement's recording, the commit after it
+            let xs = crate::ports::openraft::coupling::commit::ack_reads(*old(state), node_id, log_id);
+            assert(st_r.gs.tl == old(state).gs.tl && st_r.universe() == old(state).universe());
+            crate::ports::openraft::coupling::grows::lemma_log_grows_refl(*old(state));
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(old(state), &st_r));
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&st_r, &st_r2, xs));
+            crate::ports::openraft::coupling::grows::lemma_log_grows_mid(*old(state), st_r, st_r2, *state, xs);
+            if node_id == old(config).id {
+                crate::ports::openraft::coupling::grows::lemma_log_grows_trans(*old(state), st_r, st_r2);
+                crate::ports::openraft::coupling::grows::lemma_log_grows_trans(*old(state), st_r2, *state);
+            }
+        }
     }
 
     /// Commit the log id that is granted(accepted) by a quorum of voters.
@@ -549,9 +564,10 @@ impl<'x> ReplicationHandler<'x>
         inflight_id: Option<InflightId>,
     )
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), old(state).ack_ok(old(config).id, target, repl_res),   // [O4-3; K row 34]
-        ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),   // [O4-7]
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows_in(old(state), state, crate::ports::openraft::coupling::commit::progress_reads(*old(state), target, repl_res)), crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),   // [O4-7]; [A20-7] a match is read as the follower's acknowledgement
     {
         let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-7]
+        let ghost rr = repl_res;   // [A20-7]
         crate::ports::openraft::shims::tracing::debug!(
             "{}: target: {}, stream_id: {}, result: {}, inflight_id: {}, current progresses: {}",
             func_name!(),
@@ -595,10 +611,18 @@ impl<'x> ReplicationHandler<'x>
 
         // The purge job may be postponed because a replication task is using them.
         // Thus, we just try again to purge when progress is updated.
+        let ghost st1 = *state;   // [A20-7]
         let ghost e_p = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-5]
         proof { reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf); reveal(RaftState::wf); }
         Self::try_purge_log(config, leader, state, output);
         proof { crate::ports::openraft::engine::Engine::lemma_inv_purge(e_p, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output)); }   // [O4-5] the purge is a view
+        proof {   // [A20-7] the growth: the match's acknowledgement (or nothing), then the purge
+            let xs = crate::ports::openraft::coupling::commit::progress_reads(*old(state), target, rr);
+            if !(rr matches Ok(p) && p.0 is Ok) { crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(*old(state), st1, xs); }
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(old(state), &st1, xs));
+            crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(st1, *state, xs);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(*old(state), st1, *state, xs);
+        }
     }
 
     /// Update replication streams to reflect replication progress change.
@@ -785,6 +809,7 @@ impl<'x> ReplicationHandler<'x>
     ///
     /// Writing to local log store does not have to wait for a replication response from remote
     /// nodes. Thus, it can just be done in a fast-path.
+    #[verifier::rlimit(30)]   // [A20-7] the growth now states the view too
     pub(crate) fn update_local_progress(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, upto: Option<LogIdOf>)
         requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), upto matches Some(m) ==> old(state).lid_in(m),   // [O4-3; K row 35] a flushed io of this leader names a log id of its log
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
@@ -815,9 +840,11 @@ impl<'x> ReplicationHandler<'x>
             let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-3]
             proof { assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); assert(state.log_ids_agree()); }
             state.ghost_flush_to(Ghost(upto.unwrap().index as int));   // [O4-3] LFlush: this node's log is durable up to `upto`
+            let ghost st_f = *state;   // [A20-7]
             leader.progress.entries[index].data.inflight = Inflight::probe(None, upto.clone(), inflight_id);
             proof { crate::ports::openraft::engine::Engine::lemma_after_flush(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), upto.unwrap().index as int); }   // [O4-3]
             Self::update_matching(config, leader, state, output, id, upto, Some(inflight_id));
+            proof { crate::ports::openraft::coupling::grows::lemma_log_grows_trans(*old(state), st_f, *state); }   // [A20-7] this node's own progress records no receipt
         }
     }
 

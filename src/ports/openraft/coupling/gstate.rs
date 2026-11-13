@@ -292,6 +292,19 @@ impl RaftState {
     pub open spec fn log_grows(pre: &RaftState, post: &RaftState) -> bool {
         &&& pre.gcert().is_prefix_of(post.gcert())
         &&& Self::raw_grows(pre, post)
+        &&& pre.glog().is_prefix_of(post.glog())   // [A20-7] the sequential view grows too: the log a run without a crash reads
+        &&& crate::ports::openraft::coupling::segment::recvs_in(post.glog(), pre.glog().len() as int, Set::empty())   // [A20-7] and records no receipt: the step was handed nothing
+        &&& post.gs.universe == pre.gs.universe && post.gs.c == pre.gs.c   // [A20-7] the index space and the constants stay
+    }
+
+    /// [A20-7] The growth of a step that was handed messages: as `log_grows`, but the view may record receipts, of
+    /// `allowed` only (the readings of what the step was handed, each with its sender). IOMatch's receive half.
+    pub open spec fn log_grows_in(pre: &RaftState, post: &RaftState, allowed: Set<(int, LRaftMessage)>) -> bool {
+        &&& pre.gcert().is_prefix_of(post.gcert())
+        &&& Self::raw_grows(pre, post)
+        &&& pre.glog().is_prefix_of(post.glog())
+        &&& crate::ports::openraft::coupling::segment::recvs_in(post.glog(), pre.glog().len() as int, allowed)
+        &&& post.gs.universe == pre.gs.universe && post.gs.c == pre.gs.c
     }
 
     /// The message is owed by an open ticket whose sends the io `rel` releases.
@@ -441,7 +454,10 @@ impl RaftState {
             layer_disc(l2, old(self).gc()),
             old(self).ext_ok(l2, hold),   // [O12-2]
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
+            forall|allowed: Set<(int, LRaftMessage)>| crate::ports::openraft::coupling::segment::recvs_in(l2, old(self).glog().len() as int, allowed)
+                ==> #[trigger] crate::ports::openraft::raft_state::RaftState::log_grows_in(old(self), self, allowed), // [O11] the log only grows; [A20-7] its new receipts are the suffix's
+            crate::ports::openraft::coupling::segment::recvs_in(l2, old(self).glog().len() as int, Set::empty())
+                ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self),
             self.log_ok(),
             self.glog() == l2,
             old(self).glog().is_prefix_of(self.glog()),
