@@ -13,37 +13,37 @@ The port's public entry points, with the names their `requires` clauses use: wha
 
 | Entry point | Where | Requires names | Ensures names |
 |---|---|---|---|
-| `into_key` | `src/ports/kad/behaviour.rs:10103` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:10095` | (none) | (none) |
-| `into_key` | `src/ports/kad/behaviour.rs:10145` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:10137` | (none) | (none) |
-| `into_key` | `src/ports/kad/behaviour.rs:10176` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:10169` | (none) | (none) |
-| `add_address` | `src/ports/kad/behaviour.rs:4117` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `peer_rank`, `pending_in_table` |
-| `bootstrap` | `src/ports/kad/behaviour.rs:4982` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `none_started`, `own_key`, `started` |
-| `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4528` | (none) | `closest_of`, `peer_rank`, `spec_bytes`, `walked` |
-| `get_closest_peers` | `src/ports/kad/behaviour.rs:4431` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `started`, `target_key` |
-| `get_n_closest_peers` | `src/ports/kad/behaviour.rs:4448` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `started`, `target_key` |
-| `get_providers` | `src/ports/kad/behaviour.rs:5225` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `started` |
-| `get_record` | `src/ports/kad/behaviour.rs:4551` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `started` |
-| `kbucket` | `src/ports/kad/behaviour.rs:4416` | (none) | `walked` |
-| `kbuckets` | `src/ports/kad/behaviour.rs:4403` | (none) | `walked` |
-| `on_connection_handler_event_k3` | `src/ports/kad/behaviour.rs:8462` | `event_premise`, `inv`, `view` | `inv`, `log_grows`, `log_of` |
-| `on_dial_failure` | `src/ports/kad/behaviour.rs:9505` | `dial_premise`, `inv` | `inv`, `log_grows`, `log_of` |
-| `on_swarm_event_k3` | `src/ports/kad/behaviour.rs:9080` | `inv`, `swarm_premise` | `inv`, `log_grows`, `log_of` |
-| `poll_k3` | `src/ports/kad/behaviour.rs:7051` | `inv` | `event_ok`, `gid`, `inv`, `log_grows`, `log_of`, `sent_ok` |
-| `put_record` | `src/ports/kad/behaviour.rs:4692` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `none_started`, `started_put`, `value_of` |
-| `put_record_to` | `src/ports/kad/behaviour.rs:4804` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `started_put`, `value_of` |
-| `remove_address` | `src/ports/kad/behaviour.rs:4277` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `out_of_table`, `peer_rank` |
-| `remove_peer` | `src/ports/kad/behaviour.rs:4351` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `out_of_table`, `peer_rank` |
-| `remove_record` | `src/ports/kad/behaviour.rs:4910` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `removed_or_kept` |
-| `start_providing` | `src/ports/kad/behaviour.rs:5064` | `inv` | `cfg_of`, `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `none_started`, `replay`, `started` |
-| `stop_providing` | `src/ports/kad/behaviour.rs:5183` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `replay` |
-| `with_config` | `src/ports/kad/behaviour.rs:3090` | `kg16`, `owner_rank`, `peer_rank`, `providers_view`, `records_view` | `inv`, `wf` |
-| `into_key` | `src/ports/kad/behaviour.rs:10005` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:9996` | (none) | (none) |
-| `into_key` | `src/ports/kad/behaviour.rs:10050` | (none) | (none) |
-| `key` | `src/ports/kad/behaviour.rs:10041` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:10112` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:10104` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:10154` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:10146` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:10185` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:10178` | (none) | (none) |
+| `add_address` | `src/ports/kad/behaviour.rs:4126` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `peer_rank`, `pending_in_table` |
+| `bootstrap` | `src/ports/kad/behaviour.rs:4991` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `none_started`, `own_key`, `started` |
+| `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4537` | (none) | `closest_of`, `peer_rank`, `spec_bytes`, `walked` |
+| `get_closest_peers` | `src/ports/kad/behaviour.rs:4440` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `started`, `target_key` |
+| `get_n_closest_peers` | `src/ports/kad/behaviour.rs:4457` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `started`, `target_key` |
+| `get_providers` | `src/ports/kad/behaviour.rs:5234` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `started` |
+| `get_record` | `src/ports/kad/behaviour.rs:4560` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `started` |
+| `kbucket` | `src/ports/kad/behaviour.rs:4425` | (none) | `walked` |
+| `kbuckets` | `src/ports/kad/behaviour.rs:4412` | (none) | `walked` |
+| `on_connection_handler_event_k3` | `src/ports/kad/behaviour.rs:8471` | `event_premise`, `inv`, `view` | `inv`, `log_grows`, `log_of` |
+| `on_dial_failure` | `src/ports/kad/behaviour.rs:9514` | `dial_premise`, `inv` | `inv`, `log_grows`, `log_of` |
+| `on_swarm_event_k3` | `src/ports/kad/behaviour.rs:9089` | `inv`, `swarm_premise` | `inv`, `log_grows`, `log_of` |
+| `poll_k3` | `src/ports/kad/behaviour.rs:7060` | `inv` | `event_ok`, `gid`, `inv`, `log_grows`, `log_of`, `sent_ok` |
+| `put_record` | `src/ports/kad/behaviour.rs:4701` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `none_started`, `started_put`, `value_of` |
+| `put_record_to` | `src/ports/kad/behaviour.rs:4813` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `started_put`, `value_of` |
+| `remove_address` | `src/ports/kad/behaviour.rs:4286` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `out_of_table`, `peer_rank` |
+| `remove_peer` | `src/ports/kad/behaviour.rs:4360` | `inv` | `gid`, `inv`, `log_grows`, `log_of`, `out_of_table`, `peer_rank` |
+| `remove_record` | `src/ports/kad/behaviour.rs:4919` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `removed_or_kept` |
+| `start_providing` | `src/ports/kad/behaviour.rs:5073` | `inv` | `cfg_of`, `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `none_started`, `replay`, `started` |
+| `stop_providing` | `src/ports/kad/behaviour.rs:5192` | `inv` | `gid`, `inv`, `key_view`, `log_grows`, `log_of`, `replay` |
+| `with_config` | `src/ports/kad/behaviour.rs:3098` | `kg16`, `owner_rank`, `peer_rank`, `providers_view`, `records_view` | `inv`, `log_of`, `wf` |
+| `into_key` | `src/ports/kad/behaviour.rs:10014` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:10005` | (none) | (none) |
+| `into_key` | `src/ports/kad/behaviour.rs:10059` | (none) | (none) |
+| `key` | `src/ports/kad/behaviour.rs:10050` | (none) | (none) |
 
 ## Host contracts: traits implemented outside the verified region
 
@@ -290,7 +290,7 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `gtouched` | `src/ports/kad/behaviour.rs:178` | 1 |  |
 | `inv` | `src/ports/kad/behaviour.rs:202` | 1 | [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed, it replays to the view, and the routing table's local key i... |
 | `is_contacted` | `src/ports/kad/query/peers/closest/disjoint.rs:247` | 1 |  |
-| `kg16` | `src/ports/kad/behaviour.rs:2707` | 1 | [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have `K_VALUE` entries whatever the configured factor, con... |
+| `kg16` | `src/ports/kad/behaviour.rs:2715` | 1 | [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have `K_VALUE` entries whatever the configured factor, con... |
 | `members` | `src/ports/kad/query/peers/fixed.rs:116` | 1 | [port, K3] The peers the iterator was built with. |
 | `node_view` | `src/ports/kad/behaviour.rs:196` | 1 | [port, K3] How the behaviour reads as the spec's node (coupling.md §2). [A16] The definition is generated from `surface/view_schema.json` (`surface/views_gen... |
 | `outcomes_ok` | `src/ports/kad/query/peers/closest/disjoint.rs:374` | 1 | [port, K7-2] The recorded outcomes are consistent: no path that has not finished still waits for a peer whose outcome is recorded (every path waiting took it... |
@@ -299,7 +299,7 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `requests` | `src/ports/kad/bootstrap.rs:48` | 1 | [port, K7-1] The number of bootstrap requests the status counts as running. |
 | `sched_dist` | `src/ports/kad/reply.rs:315` | 1 | [port, K3] The distance of the target's key from the node's (the `Distance` the walk's schedule follows). |
 | `sched_start` | `src/ports/kad/kbucket.rs:697` | 1 | [port, K3] The schedule's first bucket: the integer logarithm of the distance (bucket 0 at distance zero). |
-| `unread_now` | `src/ports/kad/behaviour.rs:2113` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
+| `unread_now` | `src/ports/kad/behaviour.rs:2121` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
 
 ## bindings (43 items, 293 lines)
 
@@ -362,17 +362,17 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `closest_keys` | `src/ports/kad/kbucket.rs:579` | 17 | Returns an iterator over the keys closest to `target`, ordered by increasing distance. |
 | `add_fixed` | `src/ports/kad/query.rs:237` | 14 |  |
 | `continue_fixed` | `src/ports/kad/query.rs:373` | 14 |  |
-| `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4528` | 11 | Finds the closest peers to a `key` in the context of a request by the `source` peer, such that the `source` peer is never included in the result.  Takes peer... |
-| `bootstrap_on_low_peers` | `src/ports/kad/behaviour.rs:6026` | 10 | A new peer has been inserted in the routing table but we check if the routing table is currently small (less that `K_VALUE` peers are present) and only trigg... |
-| `determine_mode_from_external_addresses` | `src/ports/kad/behaviour.rs:5436` | 10 |  |
+| `find_closest_local_peers` | `src/ports/kad/behaviour.rs:4537` | 11 | Finds the closest peers to a `key` in the context of a request by the `source` peer, such that the `source` peer is never included in the result.  Takes peer... |
+| `bootstrap_on_low_peers` | `src/ports/kad/behaviour.rs:6035` | 10 | A new peer has been inserted in the routing table but we check if the routing table is currently small (less that `K_VALUE` peers are present) and only trigg... |
+| `determine_mode_from_external_addresses` | `src/ports/kad/behaviour.rs:5445` | 10 |  |
 | `bucket` | `src/ports/kad/kbucket.rs:546` | 9 | Returns the bucket for the distance to the given key. [port, K3] moved into `verus!` with its contract  Returns `None` if the given key refers to the local key. |
 | `next` | `src/ports/kad/shims/std_specs.rs:91` | 9 | `it.next()`: the next entry in key order. |
 | `next` | `src/ports/kad/shims/std_specs.rs:129` | 9 | `it.next()`: the next entry in the map's iteration order. |
-| `applied_event_k3` | `src/ports/kad/behaviour.rs:7017` | 8 | [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the table applied, walking to its bucket (which... |
+| `applied_event_k3` | `src/ports/kad/behaviour.rs:7026` | 8 | [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the table applied, walking to its bucket (which... |
 | `btree_get_mut` | `src/ports/kad/shims/std_specs.rs:222` | 7 | `m.get_mut(k)` on a `BTreeMap`, which the pinned vstd does not specify (the rolling one does, so an `assume_specification` here would clash there); the call ... |
 | `check_ready` | `src/ports/kad/jobs.rs:127` | 7 | Returns `true` if the job is currently not running but ready to be run, `false` otherwise. |
 | `iter` | `src/ports/kad/kbucket.rs:521` | 7 | Returns an iterator over all buckets. [port, K3] moved into `verus!` with its contract  The buckets are ordered by proximity to the `local_key`, i.e. the fir... |
-| `kbucket` | `src/ports/kad/behaviour.rs:4416` | 7 | Returns the k-bucket for the distance to the given key.  Returns `None` if the given key refers to the local key. |
+| `kbucket` | `src/ports/kad/behaviour.rs:4425` | 7 | Returns the k-bucket for the distance to the given key.  Returns `None` if the given key refers to the local key. |
 | `provided_owned_k3` | `src/ports/kad/jobs.rs:577` | 7 | [port, K3-7, T9-call] `store.provided().map(\|r\| r.into_owned()).collect::<Vec<_>>()`: the node's own provider records (KG5: `provided` yields the stored prov... |
 | `btree_iter_mut` | `src/ports/kad/shims/std_specs.rs:183` | 6 | [perf, P-K2] `m.iter_mut()` (T9-call): see `BTreeIterMutK`. |
 | `get_mut` | `src/ports/kad/kbucket/bucket.rs:942` | 6 | Gets a mutable reference to the node identified by the given key.  Returns `None` if the given key does not refer to a node in the bucket. |
@@ -390,7 +390,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `ilog2` | `src/ports/kad/kbucket/key.rs:445` | 4 | Returns the integer part of the base 2 logarithm of the [`Distance`].  Returns `None` if the distance is zero. |
 | `into_peerids_iter` | `src/ports/kad/query.rs:914` | 4 |  |
 | `into_result` | `src/ports/kad/query/peers/closest.rs:1319` | 4 | Consumes the iterator, returning the closest peers. |
-| `kbuckets` | `src/ports/kad/behaviour.rs:4403` | 4 | Returns an iterator over all non-empty buckets in the routing table. |
+| `kbuckets` | `src/ports/kad/behaviour.rs:4412` | 4 | Returns an iterator over all non-empty buckets in the routing table. |
 | `new` | `src/ports/kad/record.rs:254` | 4 | Creates a new provider record for insertion into a `RecordStore`. |
 | `peerinfos_k3` | `src/ports/kad/query.rs:949` | 4 | [port, K3, T9-call] `peers.into_peerinfos_iter()` (whose `mut self` the verifier does not take): the lookup's result, each peer with its addresses. |
 | `poll_next_bootstrap` | `src/ports/kad/bootstrap.rs:152` | 4 |  |
@@ -406,11 +406,11 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `set` | `src/ports/kad/shims/smallvec.rs:57` | 3 | Writes slot `index` (the target of T3 rewrites of `*slot = value` found through `iter_mut`). |
 | `abort` | `src/ports/kad/shims/std_specs.rs:445` | 2 | A panic inside the verified region is a proof failure: every call site must be unreachable (the raft-rs port's `abort`; `-> !` as vstd's `__call_panic`). |
 | `addrs_collect_k3` | `src/ports/kad/shims/std_specs.rs:328` | 2 | [K3-5] `peer.multiaddrs.iter().cloned().collect()` into a query's address list; the call sites use this forward (T9-call). Not specified: the addresses a que... |
-| `bootstrap_targets_k3` | `src/ports/kad/behaviour.rs:6194` | 2 | [port, K7-1, T13-shell] The body of the closure `query_finished`'s bootstrap arm passes to `unwrap_or_else`: a random key in each bucket farther than the fir... |
+| `bootstrap_targets_k3` | `src/ports/kad/behaviour.rs:6203` | 2 | [port, K7-1, T13-shell] The body of the closure `query_finished`'s bootstrap arm passes to `unwrap_or_else`: a random key in each bucket farther than the fir... |
 | `checked_add_usize` | `src/ports/kad/shims/std_specs.rs:432` | 2 | [A17] `a += b` for a provider count, aborting instead of wrapping (KG17). |
 | `checked_inc_u32` | `src/ports/kad/shims/std_specs.rs:438` | 2 | [A17] A `u32` statistic's `+= 1`, aborting instead of wrapping (KG17). |
 | `checked_inc_usize` | `src/ports/kad/shims/std_specs.rs:426` | 2 | [A17] A counter's `+= 1` that aborts instead of wrapping. KG17 / KG19 / KG35 (a query's progress step, provider count and statistics, the query identifiers, ... |
-| `clone` | `src/ports/kad/behaviour.rs:2677` | 2 |  |
+| `clone` | `src/ports/kad/behaviour.rs:2685` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:71` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:153` | 2 |  |
 | `clone` | `src/ports/kad/record.rs:219` | 2 |  |
@@ -420,7 +420,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `cow_record_ref` | `src/ports/kad/shims/std_specs.rs:33` | 2 | [K3] `&*c` for a `Cow<Record>` (auto-deref at a method call): the record it stands for; the call sites use this forward (T9-call). |
 | `default` | `src/ports/kad/query/peers/closest.rs:1481` | 2 |  |
 | `distance_bit` | `src/ports/kad/kbucket/key.rs:294` | 2 | [port, K3, T9-call] `d.0.bit(i)`: the field of the opaque `Distance` is read through this forwarder. |
-| `entry_addrs_k3` | `src/ports/kad/behaviour.rs:1437` | 2 | [port, K3-5, T9-call] `e.view().map(\|e\| e.node.value.clone().into_vec())` on an entry (`provider_peers`): the addresses of a present or pending entry; the en... |
+| `entry_addrs_k3` | `src/ports/kad/behaviour.rs:1445` | 2 | [port, K3-5, T9-call] `e.view().map(\|e\| e.node.value.clone().into_vec())` on an entry (`provider_peers`): the addresses of a present or pending entry; the en... |
 | `exact_size_len` | `src/ports/kad/shims/std_specs.rs:261` | 2 | `i.len()` for an `ExactSizeIterator` (the rolling vstd declares the trait and the pinned one does not, so a trait specification here would clash there); the ... |
 | `from` | `src/ports/kad/kbucket/key.rs:157` | 2 |  |
 | `from_bytes` | `src/ports/kad/shims/libp2p_identity.rs:41` | 2 |  |
@@ -448,7 +448,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `add` | `src/ports/kad/shims/web_time.rs:104` | 1 |  |
 | `addr_bytes` | `src/ports/kad/shims/libp2p_core.rs:72` | 1 | The address's byte encoding; two addresses are equal exactly when their encodings are. |
 | `addr_of` | `src/ports/kad/surface/views.rs:20` | 1 |  |
-| `addrs_vec_k3` | `src/ports/kad/behaviour.rs:1446` | 1 | [port, K3-9, T9-call] `a.iter().cloned().collect::<Vec<_>>()` on a table entry's addresses (the transport's, D9): not specified. |
+| `addrs_vec_k3` | `src/ports/kad/behaviour.rs:1454` | 1 | [port, K3-9, T9-call] `a.iter().cloned().collect::<Vec<_>>()` on a table entry's addresses (the transport's, D9): not specified. |
 | `anon_rank` | `src/ports/kad/surface/views.rs:23` | 1 | The publisher a record without one is read as (the spec's records always name a publisher). |
 | `app_key_bytes` | `src/ports/kad/kbucket/key.rs:322` | 1 | [port, K3, KG23] The bytes an application's key stands for: the bytes it is hashed from and converted to. |
 | `asref_kb` | `src/ports/kad/kbucket/key.rs:234` | 1 | [port, K3] The key bytes a value lends (its `AsRef<KeyBytes>`); pinned for keys and key bytes. |
@@ -475,7 +475,7 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `eq` | `src/ports/kad/shims/libp2p_identity.rs:35` | 1 |  |
 | `eq` | `src/ports/kad/shims/web_time.rs:28` | 1 |  |
 | `exact_len` | `src/ports/kad/shims/std_specs.rs:256` | 1 | `ExactSizeIterator::len`: the number of items left, a function of the iterator. |
-| `extend_addrs_k3` | `src/ports/kad/behaviour.rs:1453` | 1 | [port, K3-9, T9-call] `v.extend(addrs.iter().cloned())` with a query's address book (the transport's, D9): not specified. |
+| `extend_addrs_k3` | `src/ports/kad/behaviour.rs:1461` | 1 | [port, K3-9, T9-call] `v.extend(addrs.iter().cloned())` with a query's address book (the transport's, D9): not specified. |
 | `external_addrs_k3` | `src/ports/kad/shims/libp2p_swarm.rs:245` | 1 | [K3, T9-call] `addrs.iter().cloned().collect()`: the node's external addresses, as a vector. |
 | `fin` | `src/ports/kad/shims/std_specs.rs:86` | 1 |  |
 | `fin` | `src/ports/kad/shims/std_specs.rs:124` | 1 |  |
@@ -516,15 +516,15 @@ contracts the verifier takes on faith: `external_body` bodies and axioms of the 
 | `rank_of_kb` | `src/ports/kad/kbucket/key.rs:238` | 1 | [port, K3] The peer a key's bytes belong to, as the spec's rank (trusted injective, KG1; pinned to `peer_rank` for peer keys in `view.rs`). |
 | `remaining` | `src/ports/kad/shims/std_specs.rs:83` | 1 |  |
 | `remaining` | `src/ports/kad/shims/std_specs.rs:121` | 1 |  |
-| `replace_eq_k3` | `src/ports/kad/behaviour.rs:1467` | 1 | [port, K3-4b, T9-call] `for addr in addrs.iter_mut() { if addr == old { *addr = new.clone(); } }` on a query's address book (the transport's, D9): not specif... |
+| `replace_eq_k3` | `src/ports/kad/behaviour.rs:1475` | 1 | [port, K3-4b, T9-call] `for addr in addrs.iter_mut() { if addr == old { *addr = new.clone(); } }` on a query's address book (the transport's, D9): not specif... |
 | `reply_encoded_at` | `src/ports/kad/surface/transport.rs:89` | 1 | [K3-5, KG20] The clock reading at which the handler encodes the reply the behaviour queued for the request `pkt` (`record_to_proto` reads the clock for a ser... |
-| `retain_ne_k3` | `src/ports/kad/behaviour.rs:1460` | 1 | [port, K3-4b, T9-call] `addrs.retain(\|a\| a != address)` on a query's address book (the transport's, D9): not specified. |
+| `retain_ne_k3` | `src/ports/kad/behaviour.rs:1468` | 1 | [port, K3-4b, T9-call] `addrs.retain(\|a\| a != address)` on a query's address book (the transport's, D9): not specified. |
 | `sched_dist` | `src/ports/kad/reply.rs:315` | 1 | [port, K3] The distance of the target's key from the node's (the `Distance` the walk's schedule follows). |
 | `stream_rpc` | `src/ports/kad/surface/transport.rs:261` | 1 | [outputs 2026-10-16] Trusted (KG2 (ii)): the stream an inbound request's `request_id` names, as the spec's `RpcId`. The inbound axioms deliver a request's pa... |
 | `sub` | `src/ports/kad/shims/web_time.rs:119` | 1 |  |
 | `ticks` | `src/ports/kad/shims/web_time.rs:20` | 1 | The instant as a point in time (abstract units). |
 | `ticks_per_sec` | `src/ports/kad/surface/views.rs:47` | 1 |  |
-| `unread_now` | `src/ports/kad/behaviour.rs:2113` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
+| `unread_now` | `src/ports/kad/behaviour.rs:2121` | 1 | [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof. |
 | `value_of` | `src/ports/kad/surface/views.rs:18` | 1 |  |
 | `waker_k3` | `src/ports/kad/shims/std_specs.rs:402` | 1 | [K3] `cx.waker().clone()`: the task's waker; the call sites use this forward (T9-call). |
 | `with_p2p` | `src/ports/kad/shims/libp2p_core.rs:94` | 1 | Appends `/p2p/<peer>` unless the address already ends with it. (The crate also refuses an address that ends with a different peer's `/p2p`; detecting that ne... |
@@ -545,7 +545,7 @@ well-formedness of the data structures, pulled in by the invariant; structural, 
 | `wf` | `src/ports/kad/query.rs:193` | 4 | [port, K3] The pool's invariant: every query is well formed, filed under its own identifier, and older than the next identifier. |
 | `bounded_opt` | `src/ports/kad/jobs.rs:168` | 3 | [port, K2] An optional duration that is bounded when present. |
 | `uowner` | `src/ports/kad/query/peers/closest/disjoint.rs:335` | 3 | [port, K7-2] The spec's owners: the path whose request reached each contacted peer. |
-| `wf` | `src/ports/kad/behaviour.rs:2594` | 3 | [port, K2] The configured lifetimes can be added to a clock reading. |
+| `wf` | `src/ports/kad/behaviour.rs:2602` | 3 | [port, K2] The configured lifetimes can be added to a clock reading. |
 | `wf` | `src/ports/kad/jobs.rs:174` | 3 | [port, K2] The job's interval is bounded and positive. |
 | `wf` | `src/ports/kad/jobs.rs:181` | 3 | [port, K2] The job's durations are bounded and its interval positive. |
 | `NUM_BUCKETS` | `src/ports/kad/kbucket.rs:99` | 1 |  |
