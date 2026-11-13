@@ -284,7 +284,8 @@ impl RaftState {
 
     /// Every message raw-recorded before is raw-recorded after.
     pub open spec fn raw_grows(pre: &RaftState, post: &RaftState) -> bool {
-        forall|m: LRaftMessage| raw_recorded(pre.gs.tl@, m) ==> raw_recorded(post.gs.tl@, m)
+        &&& forall|m: LRaftMessage| raw_recorded(pre.gs.tl@, m) ==> raw_recorded(post.gs.tl@, m)
+        &&& crate::ports::openraft::coupling::kept::outs_stay(pre.gs.tl@, post.gs.tl@)   // [O13-6] by position: an out position stays out
     }
 
     /// [O11] `H ⪯ H'` of the step contract (`theory/contract-framework.md` §8.2): the certified log only grows (the
@@ -638,6 +639,7 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
         forall|j: int, k: int| #![trigger open_at(tl, j).sends[k]] 0 <= j < tl.opens.len() && releasable(open_at(tl, j).dep, flushed) && 0 <= k < open_at(tl, j).sends.len()
             ==> raw_recorded(r, open_at(tl, j).sends[k].1),
         tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::kept::outs_stay(tl, r),   // [O13-6]
         crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
         forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),   // [O12-2]
         forall|v: crate::ports::openraft::type_config::alias::VoteOf| #[trigger] crate::ports::openraft::coupling::cover::all_below(tl, v) ==> crate::ports::openraft::coupling::cover::all_below(r, v),
@@ -709,6 +711,11 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
         assert forall|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).sent is Some implies open_at(r1, j).sent is Some by {}
         crate::ports::openraft::coupling::keep::lemma_keep_settle(tl, r1, r, n);
     }
+    assert(crate::ports::openraft::coupling::kept::outs_stay(tl, r)) by {   // [O13-6] the release keeps the tickets, the close certifies the leading ones
+        assert forall|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).sent is Some implies open_at(r1, j).sent is Some by {}
+        assert(crate::ports::openraft::coupling::keep::front_out(tl, r1));
+        crate::ports::openraft::coupling::kept::lemma_outs_settle(tl, r1, r, c, n);
+    }
     assert forall|i: int| 0 <= i < r.opens.len() implies exists|j: int| 0 <= j < tl.opens.len()
         && crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(tl, j)) == crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r, i)) && open_at(tl, j).early == open_at(r, i).early by {
         assert(open_at(r, i) == open_at(r1, i + n));
@@ -764,6 +771,7 @@ pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option
         crate::ports::openraft::coupling::tickets::settled_now(r, flushed), crate::ports::openraft::coupling::tickets::released_now(r, flushed),
         extend_sends(tl, r, l2, rel),
         tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::kept::outs_stay(tl, r),   // [O13-6]
         crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
         // [O12-3] what a restart may keep
         crate::ports::openraft::coupling::keep::keep_ok(tl) && (rel is None ==> !(replay(view(tl)).role is Follower)) && (rel is Some ==> replay(l2).role is Follower)
@@ -792,6 +800,12 @@ pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option
     }
     let r = settle_tickets(r1, c, flushed);
     lemma_extend_sends(tl, r1, r, l2, rel, flushed);
+    assert(crate::ports::openraft::coupling::kept::outs_stay(tl, r)) by {   // [O13-6] the open keeps the old tickets, then the settle
+        assert forall|i: int| 0 <= i < tl.opens.len() implies crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r1, i)) == crate::ports::openraft::coupling::tickets::grp(open_at(tl, i))
+            && open_at(r1, i).dep == open_at(tl, i).dep && open_at(r1, i).rel == open_at(tl, i).rel && r1.opens[i] == tl.opens[i] && open_at(r1, i).sent == open_at(tl, i).sent by { assert(r1.opens[i] == tl.opens[i]); }
+        assert(crate::ports::openraft::coupling::keep::front_out(tl, r1));
+        crate::ports::openraft::coupling::kept::lemma_outs_front(tl, r1);
+    }
     // the old tickets are unchanged by the open, then kept by the settle
     assert forall|rl: Option<IOId>, m: LRaftMessage| #[trigger] tl_owed_by(tl, rl, m) implies raw_recorded(r, m) || tl_owed_by(r, rl, m) by {
         let j = choose|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).rel == rl && open_at(tl, j).sent is None && send_msgs(open_at(tl, j).sends).contains(m);

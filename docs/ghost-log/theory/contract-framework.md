@@ -625,10 +625,11 @@ position; a restart keeps `keep_pos` (the kept prefix and the released early tic
 log, or in an open ticket whose sends are recorded) is one of them. What is assumed at a crash, beside P1-P3:
 (R1) an open ticket that claims durability and whose sends are out is covered by the durable io; the residue
 row by position (no ticket beyond the kept prefix is out, has sends, and is neither claiming, plain nor early);
-and (R0) a message that left the node stands in the crashed incarnation's ghost log at an out position born no
-later than the call that handed it out. R0 is the host's rule (a held reply leaves only after the flush report
-that releases its ticket) read at the crash; that an out position stays out until the crash is a property of
-the ticket operations that is not verified yet.
+and (R0) a message that left the node stood, at some call boundary after the call that handed it out, at an out
+position born no later than that call. R0 is the host's sending rule (a held reply leaves only after the flush
+report that releases its ticket) and mentions no crash: that an out position stays out through every later
+step is proved (`outs_stay`, a clause of the step contract's `raw_grows`), and a restart keeps it in the new
+incarnation's certified log.
 
 The relay example (`examples/relay.rs`) checks the cyclic pair in Verus. Two nodes run one function each,
 `on_msg`: handed the other node's letter, it records the receipt, the send and the close, and hands its own letter

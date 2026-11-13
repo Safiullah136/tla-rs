@@ -37,7 +37,7 @@ use crate::protocol::ghost_log_crash as gz;   // [O13-4] the run model with rest
 use crate::ports::openraft::raft_state::IOId;
 use crate::ports::openraft::coupling::restart::restart_cert;
 use crate::ports::openraft::coupling::keep::out_claims_durable;
-use crate::ports::openraft::coupling::kept::{out_at, keep_pos, reads_at, residue_none, lemma_keep_pos, theorem_out_kept};
+use crate::ports::openraft::coupling::kept::{out_at, outs_stay, lemma_out_cert, keep_pos, reads_at, residue_none, lemma_keep_pos, theorem_out_kept};
 use crate::ports::openraft::coupling::segment::recvs_in;
 
 verus! {
@@ -565,8 +565,9 @@ pub enum OrKind {
 
 /// [O13-4] A restart, between the crashed Engine `a` (as its last call left it) and the restarted one `b`: what
 /// `ghost_restart` ensures (the invariant; the view continues the certificate `restart_cert(a's ghost log, io)` and
-/// records no receipt past it; the universe and the constants stay), and the rows at the crash: (R1) an open ticket
-/// that claims durability and whose sends are out is covered by `io`, and the residue row by position.
+/// records no receipt past it; the new certified log continues it too; the universe and the constants stay), and
+/// the rows at the crash: (R1) an open ticket that claims durability and whose sends are out is covered by `io`,
+/// and the residue row by position.
 pub(crate) open spec fn or_restart(a: Engine, b: Engine, io: Option<IOId>) -> bool {
     let k0 = a.state.gs.tl@;
     &&& b.inv()
@@ -575,6 +576,7 @@ pub(crate) open spec fn or_restart(a: Engine, b: Engine, io: Option<IOId>) -> bo
     &&& out_claims_durable(k0, io)
     &&& residue_none(k0, io)
     &&& restart_cert(k0, io).is_prefix_of(b.state.glog())
+    &&& restart_cert(k0, io).is_prefix_of(b.state.gcert())
     &&& recvs_in(b.state.glog(), restart_cert(k0, io).len() as int, Set::empty())
 }
 
@@ -588,16 +590,27 @@ pub(crate) proof fn lemma_restart_or(a: Engine, e0: Engine, b: Engine, io: Optio
         e0.state.gs.universe == a.state.gs.universe && e0.state.gs.c == a.state.gs.c,
         b.inv(),
         restart_cert(a.state.gs.tl@, io).is_prefix_of(b.state.glog()),
+        restart_cert(a.state.gs.tl@, io).is_prefix_of(b.state.gcert()),
         recvs_in(b.state.glog(), restart_cert(a.state.gs.tl@, io).len() as int, Set::empty()),
         b.state.gs.universe == e0.state.gs.universe && b.state.gs.c == e0.state.gs.c,
     ensures or_restart(a, b, io),
 {
 }
 
-/// One call: a step handed `ins` and handing out `outs`, or a restart, which is handed nothing and hands out nothing.
+/// [O13-6] A step's contract gives the call of a run with restarts: `or_call`, and every out position of the view
+/// stays out (`raw_grows`, a clause of the step contract's growth).
+pub(crate) proof fn lemma_step_or_ccall(a: Engine, b: Engine, allowed: Set<Io>, outs: Seq<Io>)
+    requires or_step(a, b, allowed, outs),
+    ensures or_ccall(a, b, OrKind::Step, new_recvs(b.state.glog(), a.state.glog().len() as int), outs),
+{
+    lemma_step_or_call(a, b, allowed, outs);
+}
+
+/// One call: a step handed `ins` and handing out `outs`, which keeps every out position out; or a restart, which
+/// is handed nothing and hands out nothing.
 pub(crate) open spec fn or_ccall(a: Engine, b: Engine, k: OrKind, ins: Seq<Io>, outs: Seq<Io>) -> bool {
     match k {
-        OrKind::Step => or_call(a, b, ins, outs),
+        OrKind::Step => or_call(a, b, ins, outs) && outs_stay(a.state.gs.tl@, b.state.gs.tl@),
         OrKind::Restart(io) => or_restart(a, b, io) && ins.len() == 0 && outs.len() == 0,
     }
 }
@@ -746,18 +759,18 @@ pub open spec fn sends_wire(l: Seq<GEntry>, p: int, w: OrWire) -> bool {
     0 <= p < l.len() && l[p] is Send && l[p]->Send_1 == w.msg && (bcast_kind(w.msg) || pkt_dst(l[p]->Send_0, w.msg) == w.dst)
 }
 
-/// [O13-4] (R0) The wire `w`, handed out by call `c2`, left the node: at every later crash it stands in the crashed
-/// incarnation's view at a position that is out (in the certified log, or in an open ticket whose sends are
-/// recorded) and that was born no later than call `c2`. The host sends a held reply only after the flush report
-/// that released its ticket; a message that never left its node is not handed to anyone.
+/// [O13-4, O13-6] (R0) The wire `w`, handed out by call `c2`, left the node: at some boundary after that call (when
+/// the host sent it) it stood in the view at a position that was out (in the certified log, or in an open ticket
+/// whose sends are recorded) and born no later than call `c2`. The host sends a message a step handed out for
+/// sending at once after the step, and a held reply only after the flush report that released its ticket; a
+/// message that never left its node is not handed to anyone.
 pub(crate) open spec fn or_left(i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c2: int, w: OrWire) -> bool {
-    forall|d: int| c2 < d < ts.len() && (#[trigger] ks[d]) is Restart ==>
-        exists|p: int| #![trigger out_at(st[d].state.gs.tl@, p)]
-            gz::born(or_crun(i, st, ks, ins, outs, ts, te), d, p) <= c2 && out_at(st[d].state.gs.tl@, p) && sends_wire(st[d].state.glog(), p, w)
+    exists|c1: int, p: int| #![trigger out_at(st[c1].state.gs.tl@, p)]
+        c2 < c1 <= ts.len() && gz::born(or_crun(i, st, ks, ins, outs, ts, te), c1, p) <= c2 && out_at(st[c1].state.gs.tl@, p) && sends_wire(st[c1].state.glog(), p, w)
 }
 
 /// A restart keeps an out position that holds a send of the wire: the restarted view holds it at the place the
-/// certificate gives it (`theorem_out_kept`, with R1 and the residue row of `or_restart`).
+/// certificate gives it (`theorem_out_kept`, with R1 and the residue row of `or_restart`), in its certified log.
 pub(crate) proof fn lemma_restart_keeps(a: Engine, b: Engine, io: Option<IOId>, p1: int, w: OrWire) -> (y: int)
     requires
         a.inv(), or_restart(a, b, io),
@@ -766,6 +779,7 @@ pub(crate) proof fn lemma_restart_keeps(a: Engine, b: Engine, io: Option<IOId>, 
         0 <= y < keep_pos(a.state.gs.tl@, io).len(),
         keep_pos(a.state.gs.tl@, io)[y] == p1,
         sends_wire(b.state.glog(), y, w),
+        out_at(b.state.gs.tl@, y),   // [O13-6] what a restart keeps is certified in the new incarnation
 {
     let k0 = a.state.gs.tl@;
     let l1 = a.state.glog();
@@ -779,47 +793,44 @@ pub(crate) proof fn lemma_restart_keeps(a: Engine, b: Engine, io: Option<IOId>, 
     assert(reads_at(kl, kp, l1));
     assert(l[y] == kl[y]);
     assert(kl[y] == l1[kp[y]]);
+    lemma_out_cert(b.state.gs.tl@, y);
     y
 }
 
-/// A wire recorded right after the call that handed it out, and that left the node, stands at every later
-/// boundary at a position born no later than that call: a step keeps the position, a restart keeps every out
-/// position that holds a send (`theorem_out_kept`).
-pub(crate) proof fn lemma_or_reach(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c2: int, w: OrWire, d: int) -> (p: int)
+/// A wire that stands at an out position at boundary `c1` stands at an out position at every later boundary, born
+/// no later: a step keeps the position and keeps it out (`outs_stay`), a restart keeps every out position that
+/// holds a send (`theorem_out_kept`) in the new incarnation's certified log.
+pub(crate) proof fn lemma_or_reach(u: Set<u64>, cfg0: Set<int>, i: int, st: Seq<Engine>, ks: Seq<OrKind>, ins: Seq<Seq<Io>>, outs: Seq<Seq<Io>>, ts: Seq<int>, te: Seq<int>, c2: int, w: OrWire, c1: int, p0: int, d: int) -> (p: int)
     requires
         or_crun_ok(u, cfg0, i, st, ks, ins, outs, ts, te),
-        0 <= c2 < d <= ts.len(),
-        recorded_to(st[c2 + 1].state.glog(), w.dst, w.msg),
-        or_left(i, st, ks, ins, outs, ts, te, c2, w),
+        0 <= c1 <= d <= ts.len(),
+        gz::born(or_crun(i, st, ks, ins, outs, ts, te), c1, p0) <= c2,
+        out_at(st[c1].state.gs.tl@, p0),
+        sends_wire(st[c1].state.glog(), p0, w),
     ensures
         gz::born(or_crun(i, st, ks, ins, outs, ts, te), d, p) <= c2,
+        out_at(st[d].state.gs.tl@, p),
         sends_wire(st[d].state.glog(), p, w),
     decreases d,
 {
     let x = or_crun(i, st, ks, ins, outs, ts, te);
-    lemma_orc_node_ok(u, cfg0, i, st, ks, ins, outs, ts, te);
-    assert(gz::keeps_ok(x));
-    let l = st[d].state.glog();
-    assert(x.r.logs[d] == l);
-    if d == c2 + 1 {
-        let t = choose|t: int| #![trigger l[t]] 0 <= t < l.len() && l[t] is Send && l[t]->Send_1 == w.msg && (bcast_kind(w.msg) || pkt_dst(l[t]->Send_0, w.msg) == w.dst);
-        gz::lemma_born_bounds(x, d, t);
-        t
+    if d == c1 {
+        p0
     } else {
         let d1 = d - 1;
+        let l = st[d].state.glog();
         let l1 = st[d1].state.glog();
         assert(x.r.logs[d1] == l1);
         assert(or_ccall(st[d1], st[d1 + 1], ks[d1], ins[d1], outs[d1]));
         assert(x.keep[d1] == or_keep(st[d1], ks[d1]));
+        let p1 = lemma_or_reach(u, cfg0, i, st, ks, ins, outs, ts, te, c2, w, c1, p0, d1);
         match ks[d1] {
             OrKind::Step => {
-                let p = lemma_or_reach(u, cfg0, i, st, ks, ins, outs, ts, te, c2, w, d1);
-                assert(l[p] == l1[p]);
-                gz::lemma_born_step(x, d1, p);
-                p
+                assert(l[p1] == l1[p1]);
+                gz::lemma_born_step(x, d1, p1);
+                p1
             }
             OrKind::Restart(io) => {
-                let p1 = choose|p1: int| #![trigger out_at(st[d1].state.gs.tl@, p1)] gz::born(x, d1, p1) <= c2 && out_at(st[d1].state.gs.tl@, p1) && sends_wire(l1, p1, w);
                 lemma_orc_kept(u, cfg0, i, st, ks, ins, outs, ts, te, d1);
                 let y = lemma_restart_keeps(st[d1], st[d], io, p1, w);
                 assert(gz::born(x, d, y) == gz::born(x, d1, x.keep[d1][y]));
@@ -845,17 +856,11 @@ pub(crate) proof fn lemma_or_exposed(u: Set<u64>, cfg0: Set<int>, i: int, st: Se
     let b = OpenraftWire {};
     let cfg = raft_cfg(u.len() as int, cfg0);
     let w = r.sent[c2 + 1][x0];
-    let o0 = cat(outs, c2);
-    assert(cat(outs, c2 + 1) == o0 + outs[c2]);
-    let y = x0 - o0.len();
-    assert(cat(outs, c2 + 1)[x0] == outs[c2][y]);
-    assert(w == OrWire { src: i, dst: outs[c2][y].0, msg: outs[c2][y].1 });
-    // the call that handed it out is a step: a restart hands out nothing
-    assert(or_ccall(st[c2], st[c2 + 1], ks[c2], ins[c2], outs[c2]));
-    assert(ks[c2] is Step);
-    assert(recorded_to(st[c2 + 1].state.glog(), outs[c2][y].0, outs[c2][y].1));
+    assert(w.src == i);
     let n = ts.len() as int;
-    let p = lemma_or_reach(u, cfg0, i, st, ks, ins, outs, ts, te, c2, w, n);
+    let (c1, p0) = choose|c1: int, p0: int| #![trigger out_at(st[c1].state.gs.tl@, p0)]
+        c2 < c1 <= ts.len() && gz::born(x, c1, p0) <= c2 && out_at(st[c1].state.gs.tl@, p0) && sends_wire(st[c1].state.glog(), p0, w);
+    let p = lemma_or_reach(u, cfg0, i, st, ks, ins, outs, ts, te, c2, w, c1, p0, n);
     let lf = gx::final_log(r);
     assert(lf == st[n].state.glog());
     let h = p + 1;
@@ -868,7 +873,7 @@ pub(crate) proof fn lemma_or_exposed(u: Set<u64>, cfg0: Set<int>, i: int, st: Se
 
 /// [O13-4] P2 and P3 for a run with restarts: every message handed to a call of node `i` is addressed to `i`; a
 /// call of some node had handed it out and returned before the receiving call began; and it had left that node
-/// (R0, `or_left`).
+/// through an out position (R0, `or_left`).
 pub(crate) open spec fn or_cnet_ok(sts: Seq<Seq<Engine>>, kss: Seq<Seq<OrKind>>, ins: Seq<Seq<Seq<Io>>>, outs: Seq<Seq<Seq<Io>>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
     let xs = or_cruns(sts, kss, ins, outs, ts, te);
     forall|i: int, c: int, t: int| 0 <= i < xs.len() && #[trigger] gx::handed_in(xs[i].r, c, t) ==>

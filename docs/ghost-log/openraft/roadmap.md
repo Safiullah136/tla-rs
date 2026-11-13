@@ -562,7 +562,7 @@ start of the call that bore its first record.
 | row | statement | status |
 |---|---|---|
 | R1 | an open ticket that claims durability and whose sends are out is covered by the durable io | as O12-3 (K row 28 at the crash) |
-| R0 | a message that left the node stands in `k0` at a position that is *out* (in the certified log, or in an open ticket whose sends are recorded) and that was recorded no later than the call that handed it out | new, explicit. It was implicit in O12-3's reading of `raw_recorded` as "sent". The host sends a held reply only after the flush report that releases its ticket (the premise of `theorem_respond_release`); that an out position stays out until the crash is a property of the ticket operations, not verified here (possible follow-up: a `raw_grows` by position) |
+| R0 | a message that left the node stood, at some call boundary after the call that handed it out (when the host sent it), in the view at a position that was *out* (in the certified log, or in an open ticket whose sends are recorded) and that was recorded no later than that call | new, explicit; the host's sending rule. It was implicit in O12-3's reading of `raw_recorded` as "sent". The host sends a message a step hands out for sending at once after the step, and a held reply only after the flush report that releases its ticket (the premise of `theorem_respond_release`). That the position is still out at a later crash is proved (O13-6), not assumed |
 | residue | no ticket beyond the kept prefix is out, has sends, and is neither claiming, plain nor early | O12-3's residue, by position instead of by message: the membership form lets a second, later record of the same message stand in for the dropped one, which C2 cannot use |
 
 **Why by position.** Membership is not enough for C2: if the ticket through which a message left were dropped
@@ -579,6 +579,7 @@ residue row and `keep_ok`, every out position that holds a `Send` is one of `kee
 | O13-3 | `restart.rs`: `ghost_restart` also ensures what the run reads (the view continues `restart_cert`, records no receipt past it; the universe and the constants stay) | **done 2026-11-13** (`8d5c4d01`) |
 | O13-4 | `exec_bridge.rs`: a run with restarts as a `CrashRun`, the exposure from R0 and O13-2, `theorem_exec_openraft_crash` | **done 2026-11-13** (`8d5c4d01`, `b3c46852`): the module 29 verified. A call is `OrKind::Step` (`or_call`, as A20-7) or `OrKind::Restart(io)` (`or_restart`: what `ghost_restart` ensures, R1 and the residue row; `lemma_restart_or` derives it from `restart_ok`); `or_left` is R0, inside the network premise `or_cnet_ok`; `lemma_or_reach` carries a wire's record from the boundary after its call to the final view (a step keeps the position, a restart keeps it by `theorem_out_kept`); the theorem's conclusion is A20-7's, over the final views |
 | O13-5 | documents (`contract-framework.md` §5.5, the S4 revision notes), gate | documents done 2026-11-13; gate below |
+| O13-6 | R0 without its stability half. `kept::outs_stay(tl, r)`: every out position of `tl`'s view is out in `r`'s. It is a clause of `RaftState::raw_grows`, so every step's growth (`log_grows`, `log_grows_in`) carries it; proved once at the three ticket computations (`record_ticket`, `settle_tickets`, `extend_tickets`) from two lemmas: a recording, a release or a mark keeps the old tickets at their places with their recorded sends (`lemma_outs_front`), a close certifies the leading tickets (`lemma_outs_closed`). A restart keeps an out position that holds a send inside the new incarnation's certified log (`lemma_restart_keeps`). R0 (`or_left`) then speaks of one boundary, the one at which the message left, with no mention of a crash; `lemma_or_reach` carries the position to the final view. `out_at` is opaque: the clause costs one atom per position | **done 2026-11-13** |
 
 **Local check (2026-11-13).** Whole crate with the rolling shim (0.2026.10.18) at the default rlimit, at
 `8d5c4d01`: 9,235 verified, no trigger notes; the one failure is smoltcp's `Assembler::add_at`, which fails the
@@ -592,12 +593,12 @@ trigger notes; logs `~/gate-logs/o13-57ee0e03`). Merge is the user's decision.
 verifies. (c) R0 without "the position is out": `lemma_or_reach` no longer verifies. So the theorem uses both
 rows and its premises are not contradictory on their face.
 
-**What the theorem does not say.** (1) R0's stability half (an out position stays out until the crash) is
-assumed with the row, not proved from the ticket operations. (2) The residue row excludes a crash after one of
-the four residue kinds left behind an uncovered claiming ticket (§0.5); the pre-vote's commit share among them
-is the code's behaviour, not a gap of the proof. (3) The theorem is over the final views: a segment a restart
-dropped is not an event of the run, and no message of it was delivered (R0, R1 and the residue row are what
-make that so).
+**What the theorem does not say.** (1) R0 is the host's sending rule; the loop that sends
+(`RaftCore::send_satisfied_responds` and the runtime's command executor) is not ported, so it stays a contract
+row. (2) The residue row excludes a crash after one of the four residue kinds left behind an uncovered claiming
+ticket (§0.5); the pre-vote's commit share among them is the code's behaviour, not a gap of the proof. (3) The
+theorem is over the final views: a segment a restart dropped is not an event of the run, and no message of it
+was delivered (R0, R1 and the residue row are what make that so).
 
 ## 0. Claims and the structure of the artifacts
 

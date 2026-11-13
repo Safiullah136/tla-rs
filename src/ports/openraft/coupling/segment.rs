@@ -301,6 +301,7 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
         forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(r, sends[k].1)
             || (exists|i: int| 0 <= i < r.opens.len() && (#[trigger] open_at(r, i)).rel == hold && open_at(r, i).sent is None && send_msgs(open_at(r, i).sends).contains(sends[k].1)),
         crate::ports::openraft::coupling::gstate::tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::kept::outs_stay(tl, r),   // [O13-6]
         crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
         // [O12-2] the coverage invariant, at any vote and accepted io the recording respects
         forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
@@ -341,6 +342,11 @@ pub proof fn record_ticket(tl: TLog, c: LConstants, dep: Option<IOId>, hold: Opt
         crate::ports::openraft::coupling::keep::lemma_keep_recorded(tl, r1, c, hold, opener, sets, sends, label);
     }
     let r = crate::ports::openraft::coupling::gstate::settle_tickets(r1, c, flushed);
+    assert(crate::ports::openraft::coupling::kept::outs_stay(tl, r)) by {   // [O13-6] the recording keeps the old tickets, then the settle
+        assert forall|i: int| 0 <= i < tl.opens.len() implies #[trigger] r1.opens[i] == tl.opens[i] by { assert(r0.opens[i] == tl.opens[i]); }
+        assert(crate::ports::openraft::coupling::keep::front_out(tl, r1));
+        crate::ports::openraft::coupling::kept::lemma_outs_front(tl, r1);
+    }
     assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
         crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::ahead::ahead_ok(tl, c)
         && crate::ports::openraft::coupling::cover::rec_cover_pre(tl, v, dep, hold, sets, label) && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)

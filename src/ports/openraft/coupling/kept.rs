@@ -25,9 +25,73 @@ use crate::ports::openraft::raft_state::IOId;
 verus! {
 
 /// Position `p` of the view is out: certified, or in the group of an open ticket whose sends are recorded.
+/// Opaque: `raw_grows` carries its stability through every step as one atom per position.
+#[verifier::opaque]
 pub open spec fn out_at(tl: TLog, p: int) -> bool {
     0 <= p < cert(tl).len()
     || exists|i: int| 0 <= i < tl.opens.len() && (#[trigger] open_at(tl, i)).sent is Some && view_upto(tl, i).len() <= p < view_upto(tl, i + 1).len()
+}
+
+/// A certified position is out.
+pub proof fn lemma_out_cert(tl: TLog, p: int)
+    requires 0 <= p < cert(tl).len(),
+    ensures out_at(tl, p),
+{
+    reveal(out_at);
+}
+
+/// [O13-6] An out position stays out: what every ticket operation keeps (a clause of `RaftState::raw_grows`).
+pub open spec fn outs_stay(tl: TLog, r: TLog) -> bool {
+    forall|p: int| #[trigger] out_at(tl, p) ==> out_at(r, p)
+}
+
+/// A recording, a release or a mark: the old tickets keep their groups at their places, and the sends that were
+/// recorded stay recorded.
+pub proof fn lemma_outs_front(tl: TLog, r: TLog)
+    requires crate::ports::openraft::coupling::keep::front_out(tl, r),
+    ensures outs_stay(tl, r),
+{
+    reveal(out_at);
+    assert forall|p: int| #[trigger] out_at(tl, p) implies out_at(r, p) by {
+        if !(0 <= p < cert(tl).len()) {
+            let i = choose|i: int| 0 <= i < tl.opens.len() && (#[trigger] open_at(tl, i)).sent is Some && view_upto(tl, i).len() <= p < view_upto(tl, i + 1).len();
+            crate::ports::openraft::coupling::cover::lemma_front_views(tl, r, i);
+            crate::ports::openraft::coupling::cover::lemma_front_views(tl, r, i + 1);
+            assert(open_at(r, i).sent is Some);
+        }
+    }
+}
+
+/// The first `n` open tickets closed: their positions are certified, the others' tickets stay.
+pub proof fn lemma_outs_closed(tl: TLog, c: LConstants, r: TLog, n: int)
+    requires tl_ok(tl, c), crate::ports::openraft::coupling::ahead::closed_front(tl, r, n),
+    ensures outs_stay(tl, r),
+{
+    reveal(out_at);
+    lemma_fold_ok(tl, c, n);
+    assert forall|p: int| #[trigger] out_at(tl, p) implies out_at(r, p) by {
+        if !(0 <= p < cert(tl).len()) {
+            let i = choose|i: int| 0 <= i < tl.opens.len() && (#[trigger] open_at(tl, i)).sent is Some && view_upto(tl, i).len() <= p < view_upto(tl, i + 1).len();
+            if i < n {
+                lemma_view_upto_prefix(tl, c, i + 1, n);
+            } else {
+                crate::ports::openraft::coupling::ahead::lemma_closed_front_views(tl, r, n, i - n);
+                crate::ports::openraft::coupling::ahead::lemma_closed_front_views(tl, r, n, i - n + 1);
+                assert(open_at(r, i - n) == open_at(tl, i));
+            }
+        }
+    }
+}
+
+/// A settle: a release, then the leading tickets closed.
+pub proof fn lemma_outs_settle(tl: TLog, r1: TLog, r: TLog, c: LConstants, n: int)
+    requires
+        crate::ports::openraft::coupling::keep::front_out(tl, r1),
+        tl_ok(r1, c), crate::ports::openraft::coupling::ahead::closed_front(r1, r, n),
+    ensures outs_stay(tl, r),
+{
+    lemma_outs_front(tl, r1);
+    lemma_outs_closed(r1, c, r, n);
 }
 
 /// The positions `[lo, hi)`.
@@ -254,6 +318,7 @@ pub proof fn theorem_out_kept(tl: TLog, c: LConstants, io: Option<IOId>, p: int)
         0 <= p < view(tl).len(), out_at(tl, p), view(tl)[p] is Send,
     ensures keep_pos(tl, io).contains(p),
 {
+    reveal(out_at);
     let n = keep_count(tl, io);
     let m = tl.opens.len() as int;
     let q0 = span(0, view_upto(tl, n).len() as int);
