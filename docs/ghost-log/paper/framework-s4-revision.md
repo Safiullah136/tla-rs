@@ -134,10 +134,12 @@ Send boundary, by case (audited 2026-11-13; OpenRaft, Qdrant, Timely, TiKV `exec
 | smoltcp `dispatch` | Direct `emit` | Record pushed before the call (`log_push`, whose precondition is the endpoint step); a checked assertion at the call states that the log's last record is this packet's emission (SB-2, 2026-11-14) |
 | Qdrant response | Direct call (`notify_operation`) | The operation's segment is recorded before the call, and the call requires the response to be the one the history's last segment reads (SB-1, 2026-11-14) |
 | Timely progress | Direct call (`ProgressChannel::push`) | The `SendUpd` is recorded before the call and the call requires the batch to read as the recorded message; the record is provisional, since whether a batch goes out is decided inside `Progcaster::send`, and is taken back when none did (SB-3, 2026-11-14) |
-| delta-rs put | Direct call | Record after the call; match in the `ensures` (branch `delta-rs`, not on `main`; not changed yet) |
+| delta-rs put | Direct call (`put_opts`) | The writer's guarantee `lands(K, h.take(v), b)` is a precondition of `commit` and of `put_opts` (SB-4, 2026-11-14; branch `delta-rs-sb` off `delta-rs`, not on `main`). The store's own record of the put is the store's (`grows_except`) |
 
-For the last row no function has a loop without a termination measure between the send and its
-return. delta-rs is `async`; a future dropped after the put is not discussed in its docs.
+So no direct send is checked only at the function's return any more: each is preceded by its record, or
+carries its authorization as a precondition. Two interfaces enforce it by a contract on the send itself
+(Qdrant, Timely, delta-rs; TiKV's engine write); for smoltcp's `emit` and TiKV's reply callback the record
+precedes the call and the check stands at that program point, since the callee is the host's closure.
 
 ## 7. What the framework rejects or does not cover
 
@@ -166,7 +168,7 @@ return. delta-rs is `async`; a future dropped after the put is not discussed in 
 | 2. Combination of messages | A permission is one chosen action with a fixed sequence of messages, not a set of possible outputs. Multiplicity and order: R6 |
 | 3. Starting state against place | The state a permission is certified from is the state at its place, and the place does not move afterwards |
 | 4. Open segments in the composition | `LogLegal` covers certified segments and the run theorem reads them (`theorem_exec_openraft`, on `main`), for runs without a restart; with restarts, `theorem_exec_openraft_crash` (branch `openraft`, O13) |
-| 5. Check at the send boundary | Queue-based cases: covered at the step boundary. Direct sends: table in §6 |
+| 5. Check at the send boundary | Queue-based cases: covered at the step boundary. Direct sends: recorded or authorized before the send in every case (SB-1 to SB-4, table in §6) |
 | 6. State-only action never closed | R4. Besides, an action that reads the uncertified write cannot be certified (R2) |
 
 ## 9. Edits to §4
