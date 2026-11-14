@@ -137,7 +137,7 @@ Send boundary, by case (audited 2026-11-13; OpenRaft, Qdrant, Timely, TiKV `exec
 | delta-rs put | Direct call (`put_opts`) | The writer's guarantee `lands(K, h.take(v), b)` is a precondition of `commit` and of `put_opts` (SB-4, 2026-11-14; branch `delta-rs-sb` off `delta-rs`, not on `main`). The store's own record of the put is the store's (`grows_except`) |
 
 So no direct send is checked only at the function's return any more: each is preceded by its record, or
-carries its authorization as a precondition. Two interfaces enforce it by a contract on the send itself
+carries its authorization as a precondition. Four interfaces enforce it by a contract on the send itself
 (Qdrant, Timely, delta-rs; TiKV's engine write); for smoltcp's `emit` and TiKV's reply callback the record
 precedes the call and the check stands at that program point, since the callee is the host's closure.
 
