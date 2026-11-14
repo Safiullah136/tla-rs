@@ -2240,7 +2240,19 @@ where
             let ghost e1 = self.exact@ && self.local_pointstamp.exact();
             self.exact = Ghost(e1);
             let ghost sb = self.local_pointstamp@;
-            let pushed = self.progcaster.send(&mut self.local_pointstamp);
+            // [SB-3] The `SendUpd` is recorded before the batch is handed to the transport, and the send requires the
+            // batch to read as the recorded message. The record is provisional: whether a batch goes out is decided
+            // inside `send` (after the compaction), so the assignment below keeps it when one went out and takes it
+            // back when none did (nothing left the worker).
+            let ghost lb = self.log@;
+            let ghost auth = self.lview().temp;
+            self.log = Ghost(gl::action_seg(lb, self.me(), LAction::SendUpd { msg: auth }, LView { temp: ZMset::empty(), prop: self.lview().prop }));
+            proof {
+                // the log's send is the message the transport is asked to carry
+                assert(self.log@[self.log@.len() - 2] == gl::Entry::<TInner>::Send(self.me(), auth));
+                assert(auth == batch_msg(self.progcaster.shape(), self.local_pointstamp@));
+            }
+            let pushed = self.progcaster.send(&mut self.local_pointstamp, Ghost(auth));
             // [D3] the SendUpd step of the log: the buffer's view goes out, the buffer is empty.
             // [R8] Recorded only when a batch went to the transport: when the compacted buffer was
             // empty nothing was sent, the buffer's multiset was zero, and the view is as before.
@@ -2270,7 +2282,7 @@ where
                     }
                 }
             }
-            self.log = Ghost(if pushed@ { gl::action_seg(self.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()) } else { self.log@ });
+            self.log = Ghost(if pushed@ { gl::action_seg(lb, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()) } else { lb }); // [SB-3] the provisional record, kept (the same segment, while the view is exact) or taken back
             proof {
                 if pushed@ { gl::lemma_action_seg_closed(s0.log@, self.me(), LAction::SendUpd { msg: s0.lview().temp }, self.lview()); }
                 assert(s0.log@ =~= self.log@.subrange(0, s0.log@.len() as int));

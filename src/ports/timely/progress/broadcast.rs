@@ -56,8 +56,13 @@ impl<T: Timestamp> ProgressChannel<T> {
     pub uninterp spec fn received(&self) -> Seq<(int, int, ZMset<(int, T)>)>;
 
     /// `self.pusher.push(&mut to_push); self.pusher.done();`: what the pusher left in the slot.
+    /// [SB-3] IOMatch at the send: the caller names the message its log records (`auth`, ghost); while the batch's
+    /// reading is known (`known`: an exact buffer of a lawful key type), the batch handed to the transport must
+    /// read as that message. So an execution that pushed and did not return sent only what its log records.
     #[verifier::external_body]
-    pub fn push(&mut self, to_push: Option<ProgressMsg<T>>) -> (r: Option<ProgressMsg<T>>)
+    pub fn push(&mut self, to_push: Option<ProgressMsg<T>>, Ghost(auth): Ghost<ZMset<(int, T)>>, Ghost(known): Ghost<bool>) -> (r: Option<ProgressMsg<T>>)
+        requires
+            known && to_push is Some ==> batch_msg(old(self).shape(), to_push.unwrap().payload.2@) == auth,
         ensures
             self.shape() == old(self).shape(),
             r is Some ==> r == to_push,
@@ -220,8 +225,10 @@ impl<T:Timestamp+Send> Progcaster<T> {
     // only when it is non-empty, and the ghost log records a `SendUpd` exactly then (a `SendUpd`
     // recorded without a transmission would put a message in the model's FIFO queue that no receiver
     // ever consumes, and the composition's premise on later receives could not hold).
-    pub fn send(&mut self, changes: &mut ChangeBatch<(Location, T)>) -> (pushed: Ghost<bool>)
+    // [SB-3] `auth` (ghost) is the message the caller's log records for this send: the buffer's reading.
+    pub fn send(&mut self, changes: &mut ChangeBatch<(Location, T)>, Ghost(auth): Ghost<ZMset<(int, T)>>) -> (pushed: Ghost<bool>)
         requires old(changes).wf() && old(changes).wf_ord(),
+            old(changes).exact() && key_laws::<(Location, T)>() ==> batch_msg(old(self).shape(), old(changes)@) == auth,
         ensures changes.wf() && changes.wf_ord(), changes@.len() == 0, self.shape() == old(self).shape(),
             !pushed@ ==> self.sent() == old(self).sent(),
             self.received() == old(self).received(), // [IOMatch-in]
@@ -231,6 +238,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
             },
     {
         let ghost mut pushed = false;
+        let ghost known = old(changes).exact() && key_laws::<(Location, T)>(); // [SB-3] the batch's reading is known
         changes.compact();
         if !changes.is_empty() {
 
@@ -242,7 +250,14 @@ impl<T:Timestamp+Send> Progcaster<T> {
             core::mem::swap(changes, &mut taken);
             let payload = (self.source, self.counter, taken);
             let to_push = Some(Bincode { payload });
-            let to_push = self.channel.push(to_push);
+            proof {
+                // [SB-3] the compaction kept the multiset (while exact), so the batch pushed reads as the recorded message
+                if old(changes).exact() && key_laws::<(Location, T)>() {
+                    assert(zmset_of(compacted) == zmset_of(old(changes)@));
+                    assert(batch_msg(self.shape(), compacted) == batch_msg(self.shape(), old(changes)@));
+                }
+            }
+            let to_push = self.channel.push(to_push, Ghost(auth), Ghost(known));
             proof {
                 pushed = true;
                 // the compaction kept the multiset (while exact), so the batch pushed reads as the buffer's

@@ -413,10 +413,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 
         let result = self.apply_with_state_machine(&operation);
         let ghost applied = *self;
-        self.notify_operation(&operation, clone_result(&result)); // [port, QS9] `result.clone()`
-        // [QD5c] the operation's segment
+        // [QD5c] the operation's segment. [SB-1] Recorded before the result is handed out: `notify_operation` requires
+        // the response to be the one the history's last segment reads.
         let ghost seg = Seg { op: operation, label: reading(m0, operation, result) };
         self.log = Ghost(NodeLog { history: self.log@.history.push(seg), ..self.log@ });
+        self.notify_operation(&operation, clone_result(&result)); // [port, QS9] `result.clone()`
         // [QD5d] a completed application closes the operation's segment; after a service error it stays open (the
         // entry is applied again after a restart, and those writes belong to the same segment)
         let ghost completed = result is Ok || !(result->Err_0 is ServiceError);

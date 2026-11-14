@@ -372,7 +372,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
 
     /// [QD5b] Hand the result to the operation's waiting clients. [port, QT-H9] trusted: the notifier (a map of
     /// broadcast senders behind a lock, `on_consensus_op_apply`) stays with the host. The result it is handed is
-    /// recorded in `responses`.
+    /// recorded in `responses`. [SB-1] IOMatch at the send: the result may be handed out only if the history's last
+    /// segment is this operation's and reads this result, so a function that notified and did not return has still
+    /// sent only what its log records.
     #[verifier::external_body]
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     pub fn notify_operation( // [port, QT-H5] `pub(super)`
@@ -380,6 +382,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         operation: &ConsensusOperations,
         result: StorageResult<bool>,
     )
+        requires
+            old(self).log@.history.len() > 0,
+            old(self).log@.history.last().op == *operation,
+            crate::ports::qdrant::host::reads(old(self).log@.history.last().label, result),
         ensures
             final(self).responses@ == old(self).responses@.push((*operation, result)),
             final(self).log == old(self).log, // [QD5c]

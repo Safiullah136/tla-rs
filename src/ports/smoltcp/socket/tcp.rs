@@ -6377,6 +6377,12 @@ impl<'a> Socket<'a> {
         // [N3, A18-2b] ⇒ Emit, recorded before the packet leaves, so that no point of the run has the packet
         // out without its closed segment (the segment still borrows the transmit buffer)
         log_push(&mut self.gh, Ghost(r));
+        // [SB-2] IOMatch at the send, checked where the packet leaves: the log's last record is this packet's
+        // emission (so an execution that emitted and did not return has still sent only what its log records)
+        proof {
+            assert(self.gh.log@ == lb + rec_entries(s1.emit_rec(seg, t)));
+            assert(seg == s1.out_seg_w(wire_of(ip_repr, repr)));
+        }
         match emit(cx, packet_meta, (ip_repr, repr)) { // [port, T3] `?` spelled out: the Err arm takes the record back
             Ok(()) => {}
             Err(e) => {

@@ -130,9 +130,11 @@ Send boundary, by case (audited 2026-11-13; OpenRaft, Qdrant, Timely, TiKV `exec
 |---|---|---|
 | OpenRaft, raft-rs, Mako, kad, quinn, smoltcp `process` | Queue, buffer or return value drained by the host | At the step boundary; nothing leaves before the step returns |
 | TiKV engine write | Direct call | Precondition of the call |
-| TiKV client reply | Direct callback | Record made under the lock before the callback; the callback has no contract |
-| smoltcp `dispatch` | Direct `emit` | Record pushed before the call by code order; match in the `ensures` |
-| Qdrant response, Timely progress, delta-rs put | Direct call | Record after the call; match in the `ensures` |
+| TiKV client reply | Direct callback | The reply is recorded before the callback by `ghost_store_reply`, whose precondition is that the store's history matches it (`reply_matched`); the callback itself has no contract |
+| smoltcp `dispatch` | Direct `emit` | Record pushed before the call (`log_push`, whose precondition is the endpoint step); a checked assertion at the call states that the log's last record is this packet's emission (SB-2, 2026-11-14) |
+| Qdrant response | Direct call (`notify_operation`) | The operation's segment is recorded before the call, and the call requires the response to be the one the history's last segment reads (SB-1, 2026-11-14) |
+| Timely progress | Direct call (`ProgressChannel::push`) | The `SendUpd` is recorded before the call and the call requires the batch to read as the recorded message; the record is provisional, since whether a batch goes out is decided inside `Progcaster::send`, and is taken back when none did (SB-3, 2026-11-14) |
+| delta-rs put | Direct call | Record after the call; match in the `ensures` (branch `delta-rs`, not on `main`; not changed yet) |
 
 For the last row no function has a loop without a termination measure between the send and its
 return. delta-rs is `async`; a future dropped after the put is not discussed in its docs.
