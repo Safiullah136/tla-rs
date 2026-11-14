@@ -198,7 +198,10 @@ Negative controls (`scripts/deltars/negative_controls.py`). Each fails at exactl
   bytes `b` it puts (`lemma_lands`): if the versions below v satisfy the rely, then `b` at v is a landed commit of
   the spec transaction, with one Add per file, and with a Protocol if v = 0. The rely is now an explicit hypothesis
   on the versions below, not a store contract. A writer's version is a landed commit whatever the writer reports;
-  this matters when a put lands and the read-back fails.
+  this matters when a put lands and the read-back fails. **At the write itself (SB-4, 2026-11-14):** the guarantee is
+  a precondition of `FileSystemCommitter::commit` and of the store's `put_opts` (a ghost argument names the
+  transaction), so it is checked where the bytes leave, not only where the loop returns: an execution that put and
+  did not return, a dropped future included, wrote only a commit its transaction may land.
 - **The put record (IOMatch, the output half).** A PUT can land after the call that issued it returned (a request
   delayed in the network), so the store view records every put: the history below its version, and its bytes
   (`StoreView::puts`, kept by `grows_except`). `into_future_body` ensures `writer_ok`:

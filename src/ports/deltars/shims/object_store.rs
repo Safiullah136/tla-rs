@@ -136,10 +136,16 @@ impl DynObjectStore {
     /// have added entries, and this transaction's can appear only at this version, with these bytes.
     #[verifier::external_body]
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
-    pub async fn put_opts(&self, location: &path::Path, payload: PutPayload, opts: PutOptions, sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: Result<PutResult, Error>)
+    /// [SB-4] IOMatch at the write: the caller names its transaction (`gk`, ghost), and the put requires the guarantee
+    /// `lands` for these bytes at this version over the history the caller last read. So an execution that put and
+    /// did not return (a dropped future included) wrote only a commit its transaction may land.
+    pub async fn put_opts(&self, location: &path::Path, payload: PutPayload, opts: PutOptions, sv: &mut crate::ports::deltars::coupling::store::StoreView,
+        gk: Ghost<crate::ports::deltars::coupling::landing::TxnIn>) -> (r: Result<PutResult, Error>) // a named `Ghost`: Verus takes no `Ghost(K)` pattern in an async signature
         requires
             opts.mode is Create,
             uri_version(*location) is Some,
+            0 <= uri_version(*location)->0 <= old(sv).h@.len(),
+            crate::ports::deltars::coupling::landing::lands(gk@, old(sv).h@.take(uri_version(*location)->0), payload_bytes(payload)),
         ensures
             crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), Some((uri_version(*location)->0, payload_bytes(payload)))),
             r is Ok ==> uri_version(*location)->0 < final(sv).h@.len() && final(sv).h@[uri_version(*location)->0] == payload_bytes(payload),

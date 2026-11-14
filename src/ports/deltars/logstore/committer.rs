@@ -152,11 +152,15 @@ impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter
         version: Version,
         payload: CommitOrBytes,
         sv: &mut StoreView, // [port, diff-2]
+        gk: Ghost<crate::ports::deltars::coupling::landing::TxnIn>, // [port, diff-2, SB-4] the transaction, for the put's guarantee
     ) -> (r: Result<CommitResponse, TransactionError>) // [port, diff-2]
         requires
             self.strategy_spec() == CommitStrategy::ConditionalPut,
             payload is LogBytes,
             owner(payload->LogBytes_0) == old(sv).me@,
+            // [SB-4] the guarantee, required at the put
+            version as int <= old(sv).h@.len(),
+            crate::ports::deltars::coupling::landing::lands(gk@, old(sv).h@.take(version as int), payload->LogBytes_0),
         ensures
             grows_except(*old(sv), *final(sv), Some((version as int, payload->LogBytes_0))),
             r matches Ok(CommitResponse::Committed) ==> version < final(sv).h@.len() && final(sv).h@[version as int] == payload->LogBytes_0,
@@ -172,6 +176,7 @@ impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter
                         bytes.into(),
                         put_options().clone(),
                         sv, // [port, diff-2]
+                        gk, // [port, diff-2, SB-4]
                     )
                     .await
                 {

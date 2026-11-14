@@ -468,7 +468,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                     let ghost sv0 = *sv; // [port, diff-2]
                     let ghost b0 = commit_or_bytes->LogBytes_0; // [port, diff-2]
                     proof { lemma_lands(K, sv.h@, 0, b0); } // [port, diff-2] the guarantee, before the put
-                    match committer.commit(0, commit_or_bytes.clone(), sv).await { // [port, diff-2] `sv`
+                    match committer.commit(0, commit_or_bytes.clone(), sv, Ghost(K)).await { // [port, diff-2] `sv`
                         Ok(CommitResponse::Committed) => {
                             proof { // [port, diff-2]
                                 lemma_landed(sv0, *sv, 0, b0);
@@ -744,7 +744,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                         let ghost sv0 = *sv; // [port, diff-2]
                         let ghost attempt_bytes = updated_commit_or_bytes->LogBytes_0; // [port, diff-2]
                         proof { lemma_lands(K, sv.h@, version as int, attempt_bytes); } // [port, diff-2] the guarantee, before the put
-                        match committer.commit(version, updated_commit_or_bytes, sv).await { // [port, diff-2] `sv`
+                        match committer.commit(version, updated_commit_or_bytes, sv, Ghost(K)).await { // [port, diff-2] `sv`
                             Ok(CommitResponse::Committed) => {
                                 proof { // [port, diff-2]
                                     lemma_landed(sv0, *sv, version as int, attempt_bytes);
