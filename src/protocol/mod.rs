@@ -23,6 +23,7 @@ pub mod ghost_log_wire; // [A14 T1] the send rule: queued wire messages are copi
 pub mod ghost_log_outputs; // [A14 T1] outputs witnessed by segments
 pub mod ghost_log_local; // [A14 T1] a protocol's log-shape conditions (wf, routing) and the segment views
 pub mod ghost_log_node; // [A14 T1] the ghost operations over a node that keeps a log
+pub mod ghost_log_handle; // [A21] ghost resources behind an interface: the sequential log (GLog) and any guarded resource (Guard)
 pub mod ghost_log_segs; // [A14 T1] the segment-list encoding (libp2p-kad's), and its flattening to the entry stream
 pub mod ghost_log_compose; // [A14 T6] the composition theorem for any protocol (Raft and Kademlia are its instances)
 pub mod ghost_log_run; // [A18-1] the run theorem: a run meeting the per-packet contracts has a schedule the composition accepts
