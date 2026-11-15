@@ -2125,7 +2125,8 @@ before the push means passing the log into `RaftCore`'s senders.
 access to the log. The order is established at each call site.
 
 **Status.** `raft`, `coupling`, `raw_node`: 359 verified at the default rlimit, no trigger notes; diff-2 lint: no
-unregistered executable change.
+unregistered executable change. **Gate green** at `6c855553` (2026-11-15: format, test, lint, rolling 9,444 verified /
+0 errors, drift, mako; no trigger notes; logs `~/gate-logs/sr-6c855553`). Not merged.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
