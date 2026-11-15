@@ -157,6 +157,73 @@ pub fn close_group<P: LocalInv, N: LogNode<P>>(n: &mut N, Ghost(label): Ghost<P:
     }
 }
 
+// ---------------------------------------------------------------
+// [SR] Certified before sent (docs/ghost-log/openraft/roadmap.md §0.7, the rule; raftrs/roadmap.md)
+// ---------------------------------------------------------------
+
+/// A permission: the action an open segment is to be, the state it ends in, and the messages it sends, in order.
+#[verifier::reject_recursive_types(P)]
+pub struct Perm<P: LocalInv> {
+    pub label: P::Label,
+    pub post: P::State,
+    pub sends: Seq<P::Msg>,
+}
+
+/// The open segment of `log` is certified with `perm`: from the segment's start state, `perm` is its label's
+/// action, and the label fits the segment's trigger. It reads the log through the segment's start state and
+/// trigger only, which no record inside the segment changes: once certified, certified until the close.
+pub open spec fn certified<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts, perm: Perm<P>) -> bool {
+    &&& P::action_holds(perm.label, seg_state::<P>(log), perm.post, c, perm.sends)
+    &&& P::label_compatible(perm.label, seg_trigger::<P>(log))
+}
+
+/// `m` is the next message `perm` permits after the sends recorded so far.
+pub open spec fn next_send<P: LocalInv>(log: Seq<Entry<P>>, perm: Perm<P>, m: P::Msg) -> bool {
+    &&& seg_sends::<P>(log).len() < perm.sends.len()
+    &&& perm.sends.take(seg_sends::<P>(log).len() as int) == seg_sends::<P>(log)
+    &&& perm.sends[seg_sends::<P>(log).len() as int] == m
+}
+
+/// [SR] Records a send of a certified segment: the segment is certified with `perm`, and `m` is the next message
+/// `perm` permits. A send cannot be recorded before its action is shown legal.
+pub fn record_send_cert<P: LocalInv, N: LogNode<P>>(n: &mut N, Ghost(dst): Ghost<int>, Ghost(m): Ghost<P::Msg>, Ghost(perm): Ghost<Perm<P>>)
+    requires
+        log_ok::<P, N>(old(n)),
+        certified::<P>(old(n).log(), old(n).consts(), perm),
+        next_send::<P>(old(n).log(), perm, m),
+    ensures
+        n.log() == old(n).log().push(Entry::<P>::Send(dst, m)), n.consts() == old(n).consts(), N::frame(old(n), n),
+        log_ok::<P, N>(n), routed::<P>(old(n).log()) ==> routed::<P>(n.log()),
+        replay::<P>(n.log()) == replay::<P>(old(n).log()),
+        seg_state::<P>(n.log()) == seg_state::<P>(old(n).log()),
+        seg_sends::<P>(n.log()) == seg_sends::<P>(old(n).log()).push(m),
+        seg_trigger::<P>(n.log()) == seg_trigger::<P>(old(n).log()),
+        last_boundary::<P>(n.log()) == last_boundary::<P>(old(n).log()),
+        certified::<P>(n.log(), n.consts(), perm),
+{
+    record_send::<P, N>(n, Ghost(dst), Ghost(m));
+}
+
+/// [SR] Closes a certified segment: the state reached and the messages sent are the permission's. The close shows
+/// nothing about the action: that was the certification's. (Routing, `seg_dsts_ok`, is not part of legality.)
+pub fn close_group_cert<P: LocalInv, N: LogNode<P>>(n: &mut N, Ghost(perm): Ghost<Perm<P>>)
+    requires
+        log_ok::<P, N>(old(n)),
+        certified::<P>(old(n).log(), old(n).consts(), perm),
+        replay::<P>(old(n).log()) == perm.post,
+        seg_sends::<P>(old(n).log()) == perm.sends,
+        seg_dsts_ok::<P>(old(n).log(), perm.label),
+    ensures
+        n.log() == old(n).log().push(Entry::<P>::Close(perm.label)), n.consts() == old(n).consts(), N::frame(old(n), n),
+        log_ok::<P, N>(n), routed::<P>(old(n).log()) ==> routed::<P>(n.log()), fully_closed::<P>(n.log()),
+        replay::<P>(n.log()) == replay::<P>(old(n).log()),
+        seg_state::<P>(n.log()) == replay::<P>(n.log()),
+        seg_sends::<P>(n.log()) == Seq::<P::Msg>::empty(),
+        seg_trigger::<P>(n.log()) == seg_trigger::<P>(old(n).log()),
+{
+    close_group::<P, N>(n, Ghost(perm.label));
+}
+
 /// Rolls a dangling opener back: the group opened on `l0` turned out to be a
 /// no-op. A closed log is left as it is.
 pub fn settle<P: LocalInv, N: LogNode<P>>(n: &mut N, Ghost(l0): Ghost<Seq<Entry<P>>>)
