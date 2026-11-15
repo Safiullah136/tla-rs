@@ -1625,6 +1625,19 @@ pub open spec fn exec_frame_sans_tv<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -
 
 /// [A14 T1] The node the core's ghost operations act on: the log, the constants, the
 /// one primitive, and the frame (`exec_frame`: nothing but the log moves).
+/// [SR] A permission of the raft-rs log: an action's label, the state it ends in, the messages it sends.
+pub type RPerm = crate::protocol::ghost_log_node::Perm<crate::protocol::Raft::ghost_log::RaftP>;
+
+/// [SR] The open segment of `l` is certified with `perm` (the library's `certified`, at this protocol).
+pub open spec fn certified(l: Seq<GEntry>, c: LConstants, perm: RPerm) -> bool {
+    crate::protocol::ghost_log_node::certified::<crate::protocol::Raft::ghost_log::RaftP>(l, c, perm)
+}
+
+/// [SR] `m` is the next message `perm` permits after the sends recorded so far.
+pub open spec fn next_send(l: Seq<GEntry>, perm: RPerm, m: LRaftMessage) -> bool {
+    crate::protocol::ghost_log_node::next_send::<crate::protocol::Raft::ghost_log::RaftP>(l, perm, m)
+}
+
 impl<T: Storage> crate::protocol::ghost_log_node::LogNode<crate::protocol::Raft::ghost_log::RaftP> for Raft<T> {
     open spec fn log(&self) -> Seq<GEntry> { self.log@ }
     open spec fn consts(&self) -> LConstants { self.c@ }
@@ -2842,6 +2855,126 @@ impl<T: Storage> Raft<T> {
                 if routed(l) { lemma_routed_push_close(l, label); }
             }
         }
+    }
+
+    /// [SR] `ghost_send` under the send rule: the open segment is certified with `perm`, and `m` is the next message
+    /// `perm` permits. A send is not recorded before its action is shown legal.
+    pub fn ghost_send_cert(&mut self, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)
+        requires
+            old(self).coupled(),
+            log_inv(old(self).log@, old(self).c@),
+            log_wf(old(self).log@),
+            certified(old(self).log@, old(self).c@, perm),
+            next_send(old(self).log@, perm, m),
+        ensures
+            certified(self.log@, self.c@, perm),
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
+            self.log@ == old(self).log@.push(GEntry::Send(dst, m)),
+            log_inv(self.log@, self.c@),
+            log_wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_state(self.log@) == seg_state(old(self).log@),
+            seg_sends(self.log@) == seg_sends(old(self).log@).push(m),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.coupled(),
+            old(self).wire_ok() ==> self.wire_ok(),
+            routed(old(self).log@) ==> routed(self.log@),
+            self.log@[self.log@.len() - 1] == GEntry::Send(dst, m),
+            seg_sends(old(self).log@) == Seq::<LRaftMessage>::empty() ==> seg_sends_to(self.log@, dst),
+            seg_sends_to(old(self).log@, dst) ==> seg_sends_to(self.log@, dst),
+            ghost_frame(old(self), self),
+    {
+        self.ghost_send(Ghost(dst), Ghost(m));
+    }
+
+    /// [SR] `ghost_send_cert` under a ghost condition.
+    pub fn ghost_send_cert_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>, Ghost(perm): Ghost<RPerm>)
+        requires
+            old(self).coupled(),
+            log_inv(old(self).log@, old(self).c@),
+            log_wf(old(self).log@),
+            cond ==> certified(old(self).log@, old(self).c@, perm),
+            cond ==> next_send(old(self).log@, perm, m),
+        ensures
+            certified(old(self).log@, old(self).c@, perm) ==> certified(self.log@, self.c@, perm),
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
+            cond ==> self.log@ == old(self).log@.push(GEntry::Send(dst, m)),
+            !cond ==> self.log@ == old(self).log@,
+            log_inv(self.log@, self.c@),
+            log_wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_state(self.log@) == seg_state(old(self).log@),
+            seg_sends(self.log@) == (if cond { seg_sends(old(self).log@).push(m) } else { seg_sends(old(self).log@) }),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.coupled(),
+            old(self).wire_ok() ==> self.wire_ok(),
+            routed(old(self).log@) ==> routed(self.log@),
+            cond ==> self.log@[self.log@.len() - 1] == GEntry::Send(dst, m),
+            (cond && seg_sends(old(self).log@) == Seq::<LRaftMessage>::empty()) ==> seg_sends_to(self.log@, dst),
+            (cond && seg_sends_to(old(self).log@, dst)) ==> seg_sends_to(self.log@, dst),
+            ghost_frame(old(self), self),
+    {
+        self.ghost_send_if(Ghost(cond), Ghost(dst), Ghost(m));
+    }
+
+    /// [SR] `close_seg` under the send rule: the segment was certified with `perm`, and the state reached and the
+    /// messages sent are `perm`'s. The close shows nothing about the action.
+    pub fn close_seg_cert(&mut self, Ghost(perm): Ghost<RPerm>)
+        requires
+            old(self).coupled(),
+            log_inv(old(self).log@, old(self).c@),
+            log_wf(old(self).log@),
+            certified(old(self).log@, old(self).c@, perm),
+            replay(old(self).log@) == perm.post,
+            seg_sends(old(self).log@) == perm.sends,
+            seg_dsts_ok(old(self).log@, perm.label),
+        ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
+            self.log@ == old(self).log@.push(GEntry::Close(perm.label)),
+            log_inv(self.log@, self.c@),
+            log_wf(self.log@),
+            fully_closed(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.at_boundary(),
+            self.coupled(),
+            old(self).wire_ok() ==> self.wire_ok(),
+            routed(old(self).log@) ==> routed(self.log@),
+            ghost_frame(old(self), self),
+    {
+        self.close_seg(Ghost(perm.label));
+    }
+
+    /// [SR] `close_seg_cert` under a ghost condition.
+    pub fn close_seg_cert_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(perm): Ghost<RPerm>)
+        requires
+            old(self).coupled(),
+            log_inv(old(self).log@, old(self).c@),
+            log_wf(old(self).log@),
+            cond ==> certified(old(self).log@, old(self).c@, perm),
+            cond ==> replay(old(self).log@) == perm.post,
+            cond ==> seg_sends(old(self).log@) == perm.sends,
+            cond ==> seg_dsts_ok(old(self).log@, perm.label),
+        ensures
+            log_grows(old(self).log@, self.log@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@, self.log@), // [A19] IOMatch's receive half
+            cond ==> self.log@ == old(self).log@.push(GEntry::Close(perm.label)),
+            !cond ==> self.log@ == old(self).log@,
+            cond ==> fully_closed(self.log@),
+            cond ==> self.at_boundary(),
+            log_inv(self.log@, self.c@),
+            log_wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.coupled(),
+            old(self).wire_ok() ==> self.wire_ok(),
+            routed(old(self).log@) ==> routed(self.log@),
+            ghost_frame(old(self), self),
+    {
+        self.close_seg_if(Ghost(cond), Ghost(perm.label));
     }
 
     /// [A8] `wire_ok` after one wire push of a two-component message (a
