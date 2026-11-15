@@ -1387,6 +1387,26 @@ impl<T: Storage> RawNode<T> {
     }
     } // step_contract!
 
+    /// [port, SR] The send interface: the one place where messages leave the node. Everything the handlers queued
+    /// (`RaftCore::send` pushes into `raft.msgs`, which the host never sees) is taken out here for the `Ready`, and
+    /// joins the I/O record `sent`. It requires IOMatch of the queue (`wire_ok`): every modeled message in it is
+    /// recorded in the log, component by component. A `Send` is recorded only in a certified segment
+    /// (`ghost_send_cert`, or the leader's emission, shown legal before it is written), so what leaves is certified,
+    /// then recorded, then handed out: the leader's appends and heartbeats included.
+    fn hand_out(&mut self) -> (out: Vec<Message>)
+        requires old(self).raft.wire_ok(),
+        ensures
+            out@ == old(self).raft.msgs@,
+            self.raft.msgs@.len() == 0,
+            self.sent@ == old(self).sent@ + out@,
+            self.raft == (Raft { msgs: self.raft.msgs, ..old(self).raft }),
+            *self == (RawNode { raft: self.raft, sent: self.sent, ..*old(self) }),
+    {
+        let out = crate::ports::raftrs::shims::take_vec(&mut self.raft.msgs);
+        self.sent = Ghost(self.sent@ + out@);
+        out
+    }
+
     step_contract! {
     /// Generates a LightReady that has the committed entries and messages but no commit index.
     fn gen_light_ready(&mut self) -> (rd: LightReady)
@@ -1440,11 +1460,10 @@ impl<T: Storage> RawNode<T> {
         if !self.raft.msgs.is_empty() {
             // [A3] emission: the wire copies leave the node (`wire_ok` is trivial on an empty queue)
             let ghost pre_q = self.raft;
-            rd.messages = crate::ports::raftrs::shims::take_vec(&mut self.raft.msgs);
-            proof { assert(self.raft.inv()); }
             // [A19] the outbox joins the I/O record: each message was a recorded copy while queued (`wire_ok`)
             let ghost sent0 = self.sent@;
-            self.sent = Ghost(sent0 + rd.messages@);
+            rd.messages = self.hand_out();   // [port, SR] `take_vec(&mut self.raft.msgs)` and the I/O record's growth, as the send interface
+            proof { assert(self.raft.inv()); }
             proof {
                 let u = self.raft.universe();
                 assert forall|j: int| 0 <= j < self.sent@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@[j]).msg_type) implies
