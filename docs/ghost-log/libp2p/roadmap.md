@@ -515,3 +515,32 @@ the library's trait method declarations to the protocol instance's implementatio
 host-contract tables too. The own figure is 1,347 (views 264, scope 32, coupling 343, bindings 212, trusted
 496).
 
+
+## 13. Certified before sent (2026-11-15, branch `kad-send`)
+
+The rule (`../openraft/roadmap.md` §0.7): for every message, (1) the segment it belongs to is certified, (2) its
+`Send` is recorded, (3) it is handed out.
+
+**What the port already had.** A segment is recorded whole (`gl::full_seg`, the `log_*` functions), and only with
+`gl::lemma_full_seg`, whose premise is the specification's step (`snode::node_step`). So a record is certified when
+it is made: (1) and (2) are one step, as in OpenRaft. What was missing was the order of (2) and (3): the swarm
+queue was filled by `self.queued_events.push_back` anywhere, in three places before the segment was recorded.
+
+**The send interface.** `hand_out(q, glog, x, Ghost(id))` (`behaviour.rs`) is `push_back` for a message to the
+handler that goes on the wire (`is_message`). It requires `entry_ok(x, id, glog@)`: the node's log records a `Send`
+from this node to the peer whose body the message says (`send_need`). It takes the queue and the log as the two
+fields, not `self`, so it can be called while a query of the pool is borrowed.
+
+| Site | Before | Now |
+|---|---|---|
+| `on_connection_handler_event_k3`: the `FindNode`, `GetProviders` and `GetRecord` replies | recorded (`log_serve`), then pushed; `sent_ok` shown after the push | `sent_ok` shown before; `hand_out` |
+| `record_received`: the echo of a stored record | recorded, then pushed | `hand_out` |
+| `record_received`: the echo of a record not stored (the local node is its publisher) | pushed, then recorded | recorded, then `hand_out` |
+| `poll_k3`: a query's outbound request | pushed while the query was borrowed; `log_sent` after the branches | `log_sent` is called in each of the four branches (ghost code only; the executable statements are as they were), in the sending branch before `hand_out` |
+
+**Not through the interface.** A stream reset and a mode change are not messages (`is_message` is false). The
+events for the application (`GenerateEvent`, twenty sites) still enter the queue by `push_back`; their binding is
+`queue_ok_seq` at the step's end, as before. `pending_rpcs` (a request kept for a peer being dialed, handed to the
+handler by the unverified `preload_new_handler`) has no binding at all: KG20, unchanged.
+
+**Status.** `ports::kad::behaviour`: 221 verified at the default rlimit, no trigger notes.
