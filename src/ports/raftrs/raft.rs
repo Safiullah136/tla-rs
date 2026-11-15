@@ -3637,16 +3637,33 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // fresh election. This can be prevented with Pre-Vote phase.
                 let to_send = new_message(m.from, MessageType::MsgAppendResponse, None);
                 let ghost pre_send = *self;
-                self.r.send(to_send, &mut self.msgs);
                 // [A7] the answer to a stale leader claims nothing (index 0): the spec's
                 // refusal LRejectAppendEntries (its first guard, `ae_term < current_term`)
-                self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
                 let ghost v = msg_view(self.universe(), m);
                 let ghost lbl = ActionLabel::RejectAppendEntries {
                     ae_term: v->AppendEntries_term, ae_prev_index: v->AppendEntries_prev_index,
                     ae_prev_term: v->AppendEntries_prev_term, ae_has_entry: v->AppendEntries_has_entry,
                 };
+                // [SR] certified, then recorded, then handed out: the message the wrapper will queue is `spec_sent`'s
+                let ghost sent = self.r.spec_sent(to_send);
+                let ghost perm = RPerm { label: lbl, post: replay(self.log@), sends: seq![msg_view(self.universe(), sent)] };
                 proof {
+                    assert(perm.sends =~= seq![LRaftMessage::AppendResponse {
+                        term: self.r.term as int, success: false, match_index: 0int, follower: self.c@.my_id, read_ctx: 0int,
+                    }]);
+                    assert(replay(self.log@) == seg_state(self.log@));
+                    assert(LRejectAppendEntries(seg_state(self.log@), replay(self.log@), self.c@,
+                        v->AppendEntries_term, v->AppendEntries_prev_index, v->AppendEntries_prev_term,
+                        v->AppendEntries_has_entry, perm.sends));
+                    assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                    assert(perm.sends.take(0) =~= seg_sends(self.log@));
+                    assert(certified(self.log@, self.c@, perm));
+                    assert(next_send(self.log@, perm, msg_view(self.universe(), sent)));
+                }
+                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+                self.r.send(to_send, &mut self.msgs);
+                proof {
+                    assert(self.msgs@.last() == sent);
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                     assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
                         term: self.r.term as int, success: false, match_index: 0int, follower: self.c@.my_id, read_ctx: 0int,
@@ -3657,7 +3674,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         v->AppendEntries_has_entry, seg_sends(self.log@)));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), lbl);
                 }
-                self.close_seg(Ghost(lbl));
+                self.close_seg_cert(Ghost(perm));
             } else if m.get_msg_type() == MessageType::MsgRequestPreVote {
                 // Before pre_vote enable, there may be a receiving candidate with higher term,
                 // but less log. After update to pre_vote, the cluster may deadlock if
@@ -3681,22 +3698,26 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 to_send.reject = true;
                 let ghost pre_send = *self;
                 let ghost s0 = seg_state(self.log@);
-                self.r.send(to_send, &mut self.msgs);
                 // [A7] the refusal carries no commit position: an empty share (LShareCommit
                 // with 0/0) at this term, nothing changes
-                // [SR] the action is certified before its send is recorded
-                let ghost perm = RPerm { label: ActionLabel::ShareCommit { commit: 0int, commit_term: 0int }, post: replay(self.log@), sends: seq![msg_view(self.universe(), self.msgs@.last())] };
+                // [SR] certified, then recorded, then handed out: the message the wrapper will queue is `spec_sent`'s
+                let ghost sent = self.r.spec_sent(to_send);
+                let ghost perm = RPerm { label: ActionLabel::ShareCommit { commit: 0int, commit_term: 0int }, post: replay(self.log@), sends: seq![msg_view(self.universe(), sent)] };
                 proof {
-                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    assert(perm.sends =~= seq![LRaftMessage::CommitInfo {
+                        term: self.r.term as int, commit: 0int, commit_term: 0int,
+                    }]);
                     assert(replay(self.log@) == s0);
                     self.lemma_share_commit(s0, 0int, 0int, perm.sends);
                     assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
                     assert(perm.sends.take(0) =~= seg_sends(self.log@));
                     assert(certified(self.log@, self.c@, perm));
-                    assert(next_send(self.log@, perm, msg_view(self.universe(), self.msgs@.last())));
+                    assert(next_send(self.log@, perm, msg_view(self.universe(), sent)));
                 }
-                self.ghost_send_cert(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())), Ghost(perm));
+                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+                self.r.send(to_send, &mut self.msgs);
                 proof {
+                    assert(self.msgs@.last() == sent);
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                     assert(seg_sends(self.log@) =~= seq![LRaftMessage::CommitInfo {
                         term: self.r.term as int, commit: 0int, commit_term: 0int,
