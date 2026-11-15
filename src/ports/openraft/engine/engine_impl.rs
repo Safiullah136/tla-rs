@@ -957,6 +957,8 @@ impl Engine
     }
 
     /// Install a completely received snapshot on a follower.
+    #[verifier::spinoff_prover]
+    #[verifier::rlimit(40)]   // [O14] the refusal and the install are each recorded before their reply
     pub(crate) fn handle_install_full_snapshot(
         &mut self,
         vote: VoteOf,
