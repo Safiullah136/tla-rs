@@ -5782,7 +5782,30 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
         }
         // (ghost) the campaign's RequestVote and the LTimeout close
-        self.ghost_send_if(Ghost(camp_c), Ghost(0int), Ghost(rv));
+        // [SR] the campaign is certified before its RequestVote is recorded (the caller copies it to the peers after)
+        let ghost tperm = RPerm { label: ActionLabel::Timeout, post: replay(self.log@), sends: seq![rv] };
+        proof {
+            if campaign && pre_cand {
+                assert(s_seg.log.len() == pre.r.raft_log.spec_last_index());
+                if s_seg.log.len() > 0 {
+                    assert(s_seg.log[s_seg.log.len() - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.spec_last_index()));
+                }
+                if s_seg.commit_index > 0 {
+                    assert(s_seg.log[s_seg.commit_index - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.committed as int));
+                }
+                assert(LTimeout(s_seg, replay(self.log@), self.c@, tperm.sends));
+                assert(s_seg.config == pre.config_view());
+                assert(s_seg.outgoing == pre.outgoing_view());
+                assert(s_seg.log == pre.log_view());
+                assert(pre.all_voters().contains(pre.r.id));   // promotable (`hup`'s requires)
+                pre.lemma_timeout_ok(s_seg);
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(tperm.sends.take(0) =~= seg_sends(self.log@));
+                assert(certified(self.log@, self.c@, tperm));
+                assert(next_send(self.log@, tperm, rv));
+            }
+        }
+        self.ghost_send_cert_if(Ghost(camp_c), Ghost(0int), Ghost(rv), Ghost(tperm));
         proof {
             if campaign && pre_cand {
                 assert(seg_sends(self.log@) =~= seq![rv]);
@@ -5807,7 +5830,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         let ghost k_send = self.log@.len() - 1;
         proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
-        self.close_seg_if(Ghost(camp_c), Ghost(ActionLabel::Timeout));
+        self.close_seg_cert_if(Ghost(camp_c), Ghost(tperm));
         proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
         // (ghost) a peer's grant: LReceiveVoteGranted
         let ghost rvg = ActionLabel::ReceiveVoteGranted { vote_term: pre.r.term as int, vote_granted: vote, voter: rank(pre.universe(), from) };
