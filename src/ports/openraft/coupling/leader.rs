@@ -93,6 +93,20 @@ pub open spec fn cr_log(l: Seq<Entry>, es: Seq<LLogEntry>) -> Seq<Entry>
     }
 }
 
+/// [A20-7] The batch records no receipt: every segment is opened by a `Tick`.
+pub proof fn lemma_cr_log_quiet(l: Seq<Entry>, es: Seq<LLogEntry>)
+    ensures crate::ports::openraft::coupling::segment::quiet(l, cr_log(l, es)),
+    decreases es.len(),
+{
+    use crate::ports::openraft::coupling::segment::{lemma_quiet_refl, lemma_quiet_trans, lemma_quiet_tick};
+    if es.len() == 0 { lemma_quiet_refl(l); } else {
+        lemma_cr_log_quiet(l, es.drop_last());
+        let lp = cr_log(l, es.drop_last());
+        lemma_quiet_tick(lp, cr_sets(replay(lp), es.last()), Seq::<(int, LRaftMessage)>::empty(), cr_label(es.last()));
+        lemma_quiet_trans(l, lp, cr_log(l, es));
+    }
+}
+
 /// The state after the batch.
 pub open spec fn cr_post(s: LState, es: Seq<LLogEntry>) -> LState
     decreases es.len(),
@@ -278,7 +292,7 @@ impl RaftState {
                 ..old(self).gs }, ..*old(self) }),
     {
         let ghost l = self.glog();
-        proof { lemma_batch(l, es, self.gc(), jm); lemma_cr_closed(replay(l), es, jm); }
+        proof { lemma_batch(l, es, self.gc(), jm); lemma_cr_closed(replay(l), es, jm); lemma_cr_log_quiet(l, es); }   // [A20-7] no receipt
         self.ghost_extend(Ghost(cr_log(l, es)), Ghost(None));   // [O10-13] the batch sends nothing
         proof { reveal(RaftState::tick_post); }
         self.gs.log_g = Ghost(self.gs.log_g@ + es);
@@ -353,7 +367,7 @@ impl Engine {
     /// id (`leader_append_entries`), the shadow log by the batch's spec entries (`record_client_requests`), and no
     /// message was output.
     #[verifier::spinoff_prover]
-    #[verifier::rlimit(30)]   // at the default limit's edge in the merged crate (F-O2's wider `wf`)
+    #[verifier::rlimit(90)]   // at the default limit's edge in the merged crate (F-O2's wider `wf`); [O12] 30 before `log_ok` gained `ahead_ok`
     pub(crate) proof fn lemma_append_coupled(&self, post: Engine, es: Seq<LLogEntry>, jm: Option<int>)
         requires
             self.inv_g(),

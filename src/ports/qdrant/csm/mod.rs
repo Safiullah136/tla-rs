@@ -1,0 +1,408 @@
+//! [QD1-4, QD2-b] lib/storage/src/content_manager/consensus_state_machine/mod.rs at the pin (port-audit.md §1, §4).
+//! `NodeContext::from_storage_config` stays with the host (it reads the node's `StorageConfig`): QT11.
+#![allow(unused_imports, unused_variables)]
+use std::num::NonZeroU32;
+use vstd::prelude::*;
+
+use crate::ports::qdrant::deps::*;
+use crate::ports::qdrant::ops::*;
+use crate::ports::qdrant::support_specs::*;
+use crate::ports::qdrant::couple::*;
+use crate::protocol::Qdrant::actions as qa;
+use crate::protocol::Qdrant::safety as qs;
+use crate::ports::qdrant::replay as rp;
+use crate::ports::qdrant::agree;
+use crate::ports::qdrant::support_specs::spec_aliases_of;
+
+pub mod action;
+pub mod aliases;
+pub mod state;
+
+pub use self::action::{Action, CollectionConfigDiff, LocalShardInitMode, TransferOutcome, apply_collection_config_diffs};
+pub use self::state::ClusterState;
+
+verus! {
+
+#[derive(Clone, Debug)]
+pub struct ConsensusStateMachine {
+    state: ClusterState,
+    context: NodeContext,
+}
+
+impl ConsensusStateMachine {
+    pub fn new(state: ClusterState, context: NodeContext) -> (r: Self)
+        ensures r.spec_state() == state, r.spec_context() == context, // [QD5a]
+    {
+        Self { state, context }
+    }
+
+    pub fn state(&self) -> &ClusterState {
+        &self.state
+    }
+
+    pub fn context(&self) -> &NodeContext {
+        &self.context
+    }
+
+    /// Replace collection state after an external change
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn resync_collection(
+        &mut self,
+        collection: &CollectionId,
+        state: Option<State>,
+    )
+        ensures // [QD5d]
+            final(self).spec_state() == (ClusterState {
+                collections: final(self).spec_state().collections, ..old(self).spec_state() }),
+            final(self).spec_context() == old(self).spec_context(),
+            final(self).spec_state().collections@ == match state {
+                Some(st) => old(self).spec_state().collections@.insert(*collection, st),
+                None => old(self).spec_state().collections@.remove(*collection),
+            },
+    {
+        broadcast use crate::ports::qdrant::support_specs::group_string_keys,
+            crate::ports::qdrant::support_specs::axiom_qdrant_keys, vstd::std_specs::hash::group_hash_axioms;
+        match state {
+            Some(state) => self.state.collections.insert(collection.clone(), state),
+            None => self.state.collections.remove(collection),
+        };
+    }
+
+    /// [QD3-3] The cached cluster state (the field is private).
+    pub closed spec fn spec_state(self) -> ClusterState {
+        self.state
+    }
+
+    /// [QD3-3] This node's context (the field is private).
+    pub closed spec fn spec_context(self) -> NodeContext {
+        self.context
+    }
+
+    /// Advance the state through actions whose storage execution completed successfully
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn apply_actions(&mut self, actions: &[Action])
+        ensures
+            // [QD3-3] the cached state follows the model's actions, and stays in the first slice
+            gate(old(self).spec_state()) && in_slice(actions@) ==> gate(final(self).spec_state())
+                && view(final(self).spec_state()) == qa::apply_all(view(old(self).spec_state()), acts_view(actions@)),
+            // [QD5a] the part the host compares with storage
+            gate(old(self).spec_state()) && in_slice(actions@) ==>
+                hview(final(self).spec_state()) == hsteps(hview(old(self).spec_state()), actions@),
+            final(self).spec_context() == old(self).spec_context(),
+    {
+        // [port, QT16] `for action in actions`: by index
+        let mut i: usize = 0;
+        while i < actions.len()
+            invariant
+                0 <= i <= actions.len(),
+                self.context == old(self).context,
+                gate(old(self).state) && in_slice(actions@) ==> gate(self.state)
+                    && view(self.state) == qa::apply_all(view(old(self).state), acts_view(actions@.take(i as int))),
+                gate(old(self).state) && in_slice(actions@) ==> // [QD5a]
+                    hview(self.state) == hsteps(hview(old(self).state), actions@.take(i as int)),
+            decreases actions.len() - i,
+        {
+            proof {
+                if gate(old(self).state) && in_slice(actions@) {
+                    assert(act_view(actions@[i as int]) is Some);
+                    lemma_acts_take(view(old(self).state), actions@, i as int);
+                    lemma_hsteps_take(hview(old(self).state), actions@, i as int); // [QD5a]
+                }
+            }
+            let ghost before = self.state; // [QD5a]
+            self.state.apply_action(&actions[i]);
+            proof { // [QD5a] the compared part moves by the action
+                if gate(old(self).state) && in_slice(actions@) {
+                    assert(hview(self.state) == hstep(hview(before), actions@[i as int]));
+                }
+            }
+            i += 1;
+        }
+        proof { assert(actions@.take(actions@.len() as int) =~= actions@); }
+    }
+
+    /// Plan an operation without changing state, preserving its response even for cleanup actions
+    pub fn plan(&self, operation: &ConsensusOperations) -> (r: Result<Plan, StorageError>)
+        ensures
+            // [QD3-3] the refinement: an accepted operation of the first slice, under the premises, plans actions that
+            // lead where the model's step does
+            r is Ok && gate(self.spec_state()) && qs::inv(view(self.spec_state()))
+                && op_view(self.spec_state(), *operation) is Some
+                && premises(self.spec_state(), op_view(self.spec_state(), *operation).unwrap())
+                ==> refines(self.spec_state(), op_view(self.spec_state(), *operation).unwrap(), r.unwrap().actions@),
+            // [QD5a-2] P1 (QD4-2), at any state of the slice: when the plan accepts an operation P1 covers, and what
+            // it does
+            gate(self.spec_state()) && rp::p1_scope(self.spec_state(), self.spec_context(), *operation) ==> {
+                &&& r is Ok <==> rp::p1_accepts(self.spec_state(), self.spec_context(), *operation)
+                &&& r is Ok ==> in_slice(r.unwrap().actions@)
+                    && rp::strip(acts_view(r.unwrap().actions@)) == rp::p1_acts(self.spec_state(), *operation)
+                    && rp::p1_keeps(*operation, r.unwrap().actions@)
+            },
+            // [QD5a-3] the operations the model does not see plan only local actions
+            local_op(*operation) && r is Ok ==> all_local(r.unwrap().actions@),
+            // [QD5c-3] P3's determinism: a completed plan's effect on the compared part
+            gate(self.spec_state()) && agree::p3_scope(self.spec_state(), self.spec_context(), *operation) ==> {
+                &&& r is Ok ==> in_slice(r.unwrap().actions@) && hsteps(hview(self.spec_state()), r.unwrap().actions@)
+                    == agree::p3_next(self.spec_state(), self.spec_context(), *operation)
+                &&& r is Err ==> agree::p3_next(self.spec_state(), self.spec_context(), *operation) == hview(self.spec_state())
+            },
+    {
+        // [port, QT10] a let chain with an `else`, as a match
+        let result = match operation {
+            ConsensusOperations::CollectionMeta(operation) => match operation.as_ref() {
+                // Deleting an absent collection still emits cleanup, but returns false to the caller.
+                CollectionMetaOperations::DeleteCollection(operation) => self.state.has_collection(&operation.0),
+                _ => true,
+            },
+            _ => true,
+        };
+
+        let actions = match operation {
+            ConsensusOperations::CollectionMeta(operation) => {
+                self.plan_collection_meta(operation)?
+            }
+
+            ConsensusOperations::UpdatePeerMetadata { peer_id, metadata } => {
+                self.state.plan_update_peer_metadata(*peer_id, metadata)
+            }
+
+            ConsensusOperations::UpdateClusterMetadata { key, value } => {
+                self.state.plan_update_cluster_metadata(key, value)
+            }
+
+            ConsensusOperations::SetQuotaConfig(config) => self.state.plan_set_quota_config(config),
+
+            ConsensusOperations::AddPeer { peer_id, uri } => {
+                self.state.plan_add_peer(*peer_id, uri)?
+            }
+
+            ConsensusOperations::RemovePeer(peer_id) => {
+                self.state.plan_remove_peer(&self.context, *peer_id)?
+            }
+
+            // Internal signals belong to the consensus thread, never to the committed-entry path.
+            ConsensusOperations::RequestSnapshot | ConsensusOperations::ReportSnapshot { .. } => {
+                return Err(err_internal_signal());
+            }
+        };
+
+        proof { // [QD5c-3]
+            let st = self.state;
+            let ctx = self.context;
+            let h = hview(st);
+            let acts = actions@;
+            if gate(st) && agree::p3_scope(st, ctx, *operation) {
+                if rp::p1_scope(st, ctx, *operation) {
+                    if rp::p1_deletes(*operation) {
+                        agree::lemma_p1_effect(h, acts, rp::p1_acts(st, *operation),
+                            h.1.remove_keys(spec_aliases_of(h.1, agree::deleted(*operation))), h.3);
+                    } else {
+                        assert forall|i: int| 0 <= i < acts.len() implies
+                            !(#[trigger] acts[i] is UpdateAliases || acts[i] is SetPeerMetadata) by {
+                            assert(!(acts[i] is UpdateAliases || acts[i] is AddPeer || acts[i] is RemovePeer
+                                || acts[i] is SetPeerMetadata));
+                        }
+                        lemma_after_keeps(h.1, h.3, acts);
+                        agree::lemma_p1_effect(h, acts, rp::p1_acts(st, *operation), h.1, h.3);
+                    }
+                } else {
+                    if *operation is UpdatePeerMetadata {
+                        let peer_id = operation->UpdatePeerMetadata_peer_id;
+                        let metadata = operation->UpdatePeerMetadata_metadata;
+                        if acts.len() == 0 {
+                            assert(h.3.insert(peer_id, metadata) =~= h.3);
+                        } else {
+                            let a = acts[0];
+                            assert(acts.drop_last() =~= Seq::<Action>::empty());
+                            assert(hsteps(h, Seq::<Action>::empty()) == h);
+                            assert(acts.last() == a);
+                            assert(hsteps(h, acts) == hstep(h, a));
+                            assert(qa::apply(h.0, qa::Act::Local) == h.0);
+                        }
+                    } else if *operation is CollectionMeta && *(operation->CollectionMeta_0) is ChangeAliases {
+                        lemma_all_local(h.0, acts, acts.len() as int);
+                        assert(acts.take(acts.len() as int) =~= acts);
+                        lemma_hsteps_view(h, acts);
+                        lemma_hsteps_parts(h, acts);
+                        agree::lemma_metadata_keeps(h.3, acts);
+                    } else {
+                        agree::lemma_inert(h, acts);
+                    }
+                }
+            }
+        }
+        Ok(Plan { actions, result })
+    }
+
+    fn plan_collection_meta(
+        &self,
+        operation: &CollectionMetaOperations,
+    ) -> (r: Result<Vec<Action>, StorageError>)
+        ensures
+            // [QD3-3]
+            r is Ok && gate(self.state) && qs::inv(view(self.state)) && meta_op_view(self.state, *operation) is Some
+                && premises(self.state, meta_op_view(self.state, *operation).unwrap())
+                ==> refines(self.state, meta_op_view(self.state, *operation).unwrap(), r.unwrap()@),
+            // [QD5a-2]
+            gate(self.state) && rp::meta_p1_scope(self.state, self.context, *operation) ==> {
+                &&& r is Ok <==> rp::meta_p1_accepts(self.state, self.context, *operation)
+                &&& r is Ok ==> in_slice(r.unwrap()@) && rp::strip(acts_view(r.unwrap()@)) == rp::meta_p1_acts(self.state, *operation)
+                    && (*operation is DeleteCollection || rp::keeps_aliases_and_peers(r.unwrap()@))
+            },
+            meta_local_op(*operation) && r is Ok ==> all_local(r.unwrap()@), // [QD5a-3]
+            // [QD5c-3] a deletion's alias and metadata effects; the alias change, a function of what it reads; the
+            // other local plans touch neither the aliases nor the peers
+            r is Ok && *operation is DeleteCollection ==>
+                aliases_after(self.state.aliases.0@, r.unwrap()@)
+                    == self.state.aliases.0@.remove_keys(spec_aliases_of(self.state.aliases.0@, operation->DeleteCollection_0.0@))
+                && metadata_after(self.state.peer_metadata_by_id@, r.unwrap()@) == self.state.peer_metadata_by_id@,
+            *operation is ChangeAliases ==>
+                r == spec_plan_change_aliases(self.state.aliases.0@, self.state.collections@.dom(), operation->ChangeAliases_0)
+                && (r is Ok ==> forall|i: int| 0 <= i < r.unwrap()@.len() ==> #[trigger] r.unwrap()@[i] is UpdateAliases),
+            meta_local_op(*operation) && !(*operation is ChangeAliases) && r is Ok ==> rp::keeps_aliases_and_peers(r.unwrap()@),
+    {
+        match operation {
+            CollectionMetaOperations::Nop { .. } => Ok(Vec::new()),
+
+            CollectionMetaOperations::CreateCollection(operation) => {
+                self.state.plan_create_collection(&self.context, operation)
+            }
+
+            CollectionMetaOperations::UpdateCollection(operation) => {
+                self.state.plan_update_collection(&self.context, operation)
+            }
+
+            CollectionMetaOperations::DeleteCollection(operation) => {
+                Ok(self.state.plan_delete_collection(operation))
+            }
+
+            CollectionMetaOperations::ChangeAliases(operation) => {
+                self.state.plan_change_aliases(operation)
+            }
+
+            CollectionMetaOperations::Resharding(collection, operation) => self
+                .state
+                .plan_resharding(&self.context, collection, operation),
+
+            CollectionMetaOperations::TransferShard(collection, operation) => self
+                .state
+                .plan_transfer(&self.context, collection, operation),
+
+            CollectionMetaOperations::SetShardReplicaState(operation) => self
+                .state
+                .plan_set_shard_replica_state(&self.context, operation),
+
+            CollectionMetaOperations::CreateShardKey(operation) => {
+                self.state.plan_create_shard_key(&self.context, operation)
+            }
+            CollectionMetaOperations::DropShardKey(operation) => {
+                self.state.plan_drop_shard_key(&self.context, operation)
+            }
+
+            CollectionMetaOperations::CreateNamedVector(operation) => {
+                self.state.plan_create_named_vector(operation)
+            }
+            CollectionMetaOperations::DeleteNamedVector(operation) => {
+                self.state.plan_delete_named_vector(operation)
+            }
+
+            CollectionMetaOperations::CreatePayloadIndex(operation) => {
+                self.state.plan_create_payload_index(operation)
+            }
+            CollectionMetaOperations::DropPayloadIndex(operation) => {
+                self.state.plan_drop_payload_index(operation)
+            }
+        }
+    }
+}
+
+/// Node-local values operations read.
+///
+/// These come from this node's config, not from consensus, so two peers can read different values
+/// for the same operation. Values scraped from `StorageConfig` keep the names they have there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeContext {
+    pub peer_id: PeerId,
+    pub is_distributed: bool,
+    /// Collection defaults from this node's storage config
+    pub collection_defaults: Option<CollectionConfigDefaults>,
+    /// Transfer method this node picks when an operation does not name one
+    pub default_shard_transfer_method: Option<ShardTransferMethod>,
+    pub max_collections: Option<usize>,
+    pub wal: WalConfig,
+    pub optimizers: OptimizersConfig,
+    pub optimizers_overwrite: Option<OptimizersConfigDiff>,
+    pub hnsw_index: HnswConfig,
+    pub payload: Option<PayloadStorageParams>,
+    /// Mirrors the deprecated storage config flag of the same name, which `payload` overrides
+    pub on_disk_payload: bool,
+}
+
+impl NodeContext {
+    /// Shards a new collection starts with.
+    ///
+    /// The proposer picks them and the operation carries them. An operation proposed without a
+    /// distribution comes from a single node, which puts every shard on itself.
+    #[verifier::external_body] // [QD2-b] not yet verified
+    pub fn shard_distribution(
+        &self,
+        op: &CreateCollectionOperation,
+    ) -> (r: Vec<(ShardId, Vec<PeerId>)>)
+        ensures op.distribution is Some ==> r@ == op.distribution.unwrap().distribution@, // [QD3-3] the proposer's
+    {
+        if let Some(distribution) = op.distribution() {
+            return distribution.distribution.clone();
+        }
+
+        match op.create_collection.sharding_method.unwrap_or_default() {
+            ShardingMethod::Auto => {
+                let shard_number = op.create_collection.shard_number.or_else(|| {
+                    let defaults = self.collection_defaults.as_ref()?;
+                    Some(defaults_shard_number(defaults)) // [port, QT6] `defaults.get_shard_number(1, 1)`
+                });
+
+                (0..shard_number.unwrap_or(1))
+                    .map(|shard_id| (shard_id, vec![self.peer_id]))
+                    .collect()
+            }
+
+            // Custom sharding creates shards with the shard key, not with the collection
+            ShardingMethod::Custom => Vec::new(),
+        }
+    }
+
+    /// Resolve the config of a new collection from the operation and this node's defaults.
+    ///
+    /// `shards` is how many shards the collection starts with, which auto sharding stores as the
+    /// shard number when the operation names none.
+    // [port, QT6] configuration resolution (defaults merging over opaque configuration types): trusted
+    #[verifier::external_body]
+    pub fn collection_config(
+        &self,
+        op: &CreateCollection,
+        shards: usize,
+    ) -> (r: Result<CollectionConfigInternal, StorageError>)
+        ensures r == spec_collection_config(ctx_shared(*self), *op, shards), // [QD4-2] a function of its inputs; [QD5c-3] not of `peer_id`
+    {
+        node_collection_config(self, op, shards)
+    }
+}
+
+/// [QD4-2] What `NodeContext::collection_config` returns: a function of the node's context, the operation and the
+/// shard count (the configuration merging stays opaque).
+/// [QD5c-3] A node's context without its `peer_id`: what L5's premise says every peer shares.
+pub open spec fn ctx_shared(context: NodeContext) -> NodeContext {
+    NodeContext { peer_id: 0, ..context }
+}
+
+pub uninterp spec fn spec_collection_config(context: NodeContext, op: CreateCollection, shards: usize)
+    -> Result<CollectionConfigInternal, StorageError>;
+
+/// Ordered storage actions and the response returned after they complete
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub actions: Vec<Action>,
+    pub result: bool,
+}
+
+} // verus!

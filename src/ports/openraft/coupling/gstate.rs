@@ -131,6 +131,9 @@ impl RaftState {
     /// lemmas read; a consequence of `tl_ok`, carried so that they need no lemma call).
     pub open spec fn log_ok(&self) -> bool {
         &&& tl_ok(self.gs.tl@, self.gc())
+        &&& crate::ports::openraft::coupling::ahead::ahead_ok(self.gs.tl@, self.gc())   // [O12] every send is certified or a recorded send of an open ticket; an early one's action holds from the certified state
+        &&& crate::ports::openraft::coupling::keep::keep_ok(self.gs.tl@)   // [O12-3] what a restart may keep: a leader's tickets sit behind a claiming ticket whose sends are out
+        &&& crate::ports::openraft::coupling::cover::cover_ok(self.gs.tl@, self.vote.data, self.io_state.log_progress.accepted)   // [O12-2] coverage: the open dependencies are bounded by the vote, so a vote refusal is always marked early
         &&& log_inv(self.glog(), self.gc())
         &&& log_wf(self.glog())
         &&& routed(self.glog())
@@ -155,12 +158,134 @@ impl RaftState {
     /// The io the Engine has accepted by the step.
     pub open spec fn dep_now(&self) -> Option<IOId> { self.io_state.log_progress.accepted }
 
+    /// [O12-2] What a recording owes the coverage invariant (`cover.rs`): a label the specification lets
+    /// raise the term keeps it here, or the accepted io is the vote's and every open dependency is below
+    /// it (`lemma_cover_raise`, right after the vote grew); a refusal writes nothing and is held on the
+    /// vote's io. Trivial for every other label.
+    pub open spec fn rec_ok(&self, sets: Seq<(LogField, LogValue)>, label: ActionLabel, hold: Option<IOId>) -> bool {
+        &&& (!crate::ports::openraft::coupling::ahead::may_raise_term(label)
+            || apply_sets(replay(self.glog()), sets).current_term == replay(self.glog()).current_term
+            || self.raised())
+        &&& (label is RejectVote ==> sets.len() == 0 && hold == Some(IOId::of_vote_spec(self.vote.data)))
+    }
+
+    /// [O12-3] What a recording owes `keep_ok` (`keep.rs`): a claiming ticket held on an io leaves the node a
+    /// follower; a plain ticket is recorded by a node that is not a follower. Trivial for a ticket that is
+    /// neither (no sends, or a label of the vote's or the follower's with `hold` none).
+    pub open spec fn rec_keep(&self, sets: Seq<(LogField, LogValue)>, sends: Seq<(int, LRaftMessage)>, label: ActionLabel, hold: Option<IOId>) -> bool {
+        crate::ports::openraft::coupling::keep::rec_keep_pre(replay(self.glog()), hold, sets, sends, label)
+    }
+
+    /// [O12-2] The state right after the vote grew strictly: the accepted io is the new vote's, and every
+    /// open ticket's dependency is below it. What a term-changing recording asks (`lemma_vote_raised`).
+    pub open spec fn raised(&self) -> bool {
+        &&& self.dep_now() == Some(IOId::of_vote_spec(self.vote.data))
+        &&& crate::ports::openraft::coupling::cover::all_below(self.gs.tl@, self.vote.data)
+    }
+
+    /// [O12-2] The accepted io is bounded by the vote: `wf`'s clause, in the coverage invariant's words.
+    pub proof fn lemma_wf_dvl(&self)
+        requires self.wf(),
+        ensures crate::ports::openraft::coupling::cover::dvl(self.io_state.log_progress.accepted, self.vote.data),
+    {
+        reveal(RaftState::wf);
+    }
+
+    /// [O12-2] The vote grew strictly over a state with the log invariant, the ghost state as it was: the
+    /// log invariant holds at the new vote and accepted io, and every open dependency is below the new
+    /// vote's io.
+    pub proof fn lemma_vote_raised(pre: RaftState, post: RaftState)
+        requires
+            pre.log_ok(), post.gs == pre.gs,
+            crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed) == Some(core::cmp::Ordering::Greater),
+            crate::ports::openraft::coupling::cover::dvl(post.io_state.log_progress.accepted, post.vote.data), post.io_state.log_progress.accepted is Some,
+            dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
+        ensures
+            post.log_ok(),
+            crate::ports::openraft::coupling::cover::all_below(post.gs.tl@, post.vote.data),
+    {
+        crate::ports::openraft::coupling::cover::lemma_cover_raise(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted, post.vote.data, post.io_state.log_progress.accepted);
+    }
+
+    /// [O12-2] `update_vote`'s outcome over a state with the log invariant, the ghost state as it was: the
+    /// vote is the same with the same accepted io, or it is at least the old one and the accepted io is
+    /// the new vote's when it is strictly greater (else the old one). The log invariant holds after, and a
+    /// strictly greater vote leaves the state `raised`.
+    pub proof fn lemma_vote_moved(pre: RaftState, post: RaftState)
+        requires
+            pre.log_ok(), post.gs == pre.gs,
+            (post.vote.data == pre.vote.data && post.io_state.log_progress.accepted == pre.io_state.log_progress.accepted) || ({
+                let o = crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed);
+                &&& crate::ports::openraft::shims::verus_glue::is_ge(o)
+                &&& post.io_state.log_progress.accepted == (if o == Some(core::cmp::Ordering::Greater) { Some(IOId::of_vote_spec(post.vote.data)) } else { pre.io_state.log_progress.accepted })
+            }),
+        ensures
+            post.log_ok(),
+            crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed) == Some(core::cmp::Ordering::Greater)
+                && post.vote.data != pre.vote.data ==> post.raised(),
+    {
+        let o = crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed);
+        crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(post.vote.data.leader_id, post.vote.data.committed, pre.vote.data.leader_id, pre.vote.data.committed);
+        crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(pre.vote.data.leader_id, pre.vote.data.committed);
+        if post.vote.data == pre.vote.data || o != Some(core::cmp::Ordering::Greater) {
+            assert(post.vote.data == pre.vote.data);
+            assert(post.io_state.log_progress.accepted == pre.io_state.log_progress.accepted);
+            assert(post.log_ok());
+        } else {
+            crate::ports::openraft::coupling::cover::lemma_dvl_vote(post.vote.data);
+            crate::ports::openraft::coupling::cover::lemma_cover_parts(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted);
+            crate::ports::openraft::coupling::cover::lemma_dvl_raise(pre.io_state.log_progress.accepted, pre.vote.data, post.vote.data);   // [O12-3, S1] the old accepted io is below the new vote's
+            Self::lemma_vote_raised(pre, post);
+        }
+    }
+
+    /// [O12-2] The accepted io moved under the same vote, the ghost state as it was.
+    pub proof fn lemma_acc_moved(pre: RaftState, post: RaftState)
+        requires
+            pre.log_ok(), post.gs == pre.gs, post.vote.data == pre.vote.data,
+            crate::ports::openraft::coupling::cover::dvl(post.io_state.log_progress.accepted, post.vote.data),
+            dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
+        ensures post.log_ok(),
+    {
+        crate::ports::openraft::coupling::cover::lemma_cover_acc(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted);
+    }
+
+    /// [O12-2] The same from well-formedness: the state moved under the same vote, the ghost state as it was.
+    pub proof fn lemma_log_ok_wf(pre: RaftState, post: RaftState)
+        requires
+            pre.log_ok(), post.gs == pre.gs, post.vote.data == pre.vote.data, post.wf(),
+            dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1]
+        ensures post.log_ok(),
+    {
+        post.lemma_wf_dvl();
+        Self::lemma_acc_moved(pre, post);
+    }
+
+    /// [O12-2] Nothing accepted yet (a fresh store): the log invariant holds at any vote.
+    pub proof fn lemma_log_ok_revote(pre: RaftState, post: RaftState)
+        requires
+            pre.log_ok(), post.gs == pre.gs,
+            pre.io_state.log_progress.accepted is None, post.io_state.log_progress.accepted is None,
+        ensures post.log_ok(),
+    {
+        crate::ports::openraft::coupling::cover::lemma_cover_revote(pre.gs.tl@, pre.vote.data, post.vote.data);
+    }
+
+    /// [O12-2] The same for a multi-segment step: it leaves the term where it was.
+    pub open spec fn ext_ok(&self, l2: Seq<Entry>, hold: Option<IOId>) -> bool {
+        &&& replay(l2).current_term == replay(self.glog()).current_term
+        // [O12-3] sent at the step by a node that is not a follower, or held by one the step leaves a follower
+        &&& (hold is None ==> !(replay(self.glog()).role is Follower))
+        &&& (hold is Some ==> replay(l2).role is Follower)
+    }
+
     /// The io the host has reported flushed.
     pub open spec fn flushed_now(&self) -> Option<IOId> { self.io_state.log_progress.flushed }
 
     /// Every message raw-recorded before is raw-recorded after.
     pub open spec fn raw_grows(pre: &RaftState, post: &RaftState) -> bool {
-        forall|m: LRaftMessage| raw_recorded(pre.gs.tl@, m) ==> raw_recorded(post.gs.tl@, m)
+        &&& forall|m: LRaftMessage| raw_recorded(pre.gs.tl@, m) ==> raw_recorded(post.gs.tl@, m)
+        &&& crate::ports::openraft::coupling::kept::outs_stay(pre.gs.tl@, post.gs.tl@)   // [O13-6] by position: an out position stays out
     }
 
     /// [O11] `H ⪯ H'` of the step contract (`theory/contract-framework.md` §8.2): the certified log only grows (the
@@ -168,6 +293,19 @@ impl RaftState {
     pub open spec fn log_grows(pre: &RaftState, post: &RaftState) -> bool {
         &&& pre.gcert().is_prefix_of(post.gcert())
         &&& Self::raw_grows(pre, post)
+        &&& pre.glog().is_prefix_of(post.glog())   // [A20-7] the sequential view grows too: the log a run without a crash reads
+        &&& crate::ports::openraft::coupling::segment::recvs_in(post.glog(), pre.glog().len() as int, Set::empty())   // [A20-7] and records no receipt: the step was handed nothing
+        &&& post.gs.universe == pre.gs.universe && post.gs.c == pre.gs.c   // [A20-7] the index space and the constants stay
+    }
+
+    /// [A20-7] The growth of a step that was handed messages: as `log_grows`, but the view may record receipts, of
+    /// `allowed` only (the readings of what the step was handed, each with its sender). IOMatch's receive half.
+    pub open spec fn log_grows_in(pre: &RaftState, post: &RaftState, allowed: Set<(int, LRaftMessage)>) -> bool {
+        &&& pre.gcert().is_prefix_of(post.gcert())
+        &&& Self::raw_grows(pre, post)
+        &&& pre.glog().is_prefix_of(post.glog())
+        &&& crate::ports::openraft::coupling::segment::recvs_in(post.glog(), pre.glog().len() as int, allowed)
+        &&& post.gs.universe == pre.gs.universe && post.gs.c == pre.gs.c
     }
 
     /// The message is owed by an open ticket whose sends the io `rel` releases.
@@ -315,8 +453,12 @@ impl RaftState {
             old(self).log_ok(),
             old(self).glog().is_prefix_of(l2),
             layer_disc(l2, old(self).gc()),
+            old(self).ext_ok(l2, hold),   // [O12-2]
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
+            forall|allowed: Set<(int, LRaftMessage)>| crate::ports::openraft::coupling::segment::recvs_in(l2, old(self).glog().len() as int, allowed)
+                ==> #[trigger] crate::ports::openraft::raft_state::RaftState::log_grows_in(old(self), self, allowed), // [O11] the log only grows; [A20-7] its new receipts are the suffix's
+            crate::ports::openraft::coupling::segment::recvs_in(l2, old(self).glog().len() as int, Set::empty())
+                ==> crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self),
             self.log_ok(),
             self.glog() == l2,
             old(self).glog().is_prefix_of(self.glog()),
@@ -330,7 +472,11 @@ impl RaftState {
         let ghost dep = next_dep(tl, self.dep_now());
         let ghost flushed = self.flushed_now();
         let ghost mut r: TLog = tl;
-        proof { lemma_next_dep(tl, self.dep_now()); r = extend_tickets(tl, c, l2, dep, hold, flushed); }
+        proof {
+            lemma_next_dep(tl, self.dep_now());
+            crate::ports::openraft::coupling::cover::lemma_next_dep_dvl(tl, self.vote.data, self.dep_now());   // [O12-2]
+            r = extend_tickets(tl, c, l2, dep, hold, flushed);
+        }
         self.gs.tl = Ghost(r);
         proof { reveal(RaftState::extend_sends_bound); reveal(RaftState::tick_post); assert(extend_sends(tl, r, l2, hold)); }
     }
@@ -362,6 +508,7 @@ impl RaftState {
             replay(self.glog()) == (LState { durable_len: replay(old(self).glog()).log.len() as int, ..replay(old(self).glog()) }),
             self.gs_frame(old(self), GhostState { durable_g: Ghost(replay(old(self).glog()).log.len() as int), ..old(self).gs }),
             old(self).glog().is_prefix_of(self.glog()),
+            old(self).raised() ==> self.raised(),   // [O12-2]
     {
         let ghost s = replay(self.glog());
         let ghost c = self.gc();
@@ -395,6 +542,7 @@ impl RaftState {
             t > replay(old(self).glog()).current_term,
             replay(old(self).glog()).durable_len == replay(old(self).glog()).log.len(),
             timeout_ok(replay(old(self).glog()), old(self).gc()),
+            old(self).raised(),   // [O12-2] the campaign's vote is in place: the accepted io is its io, above every open dependency
         ensures
             crate::ports::openraft::raft_state::RaftState::log_grows(old(self), self), // [O11] the log only grows
             self.log_ok(),
@@ -491,6 +639,15 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
         forall|j: int, k: int| #![trigger open_at(tl, j).sends[k]] 0 <= j < tl.opens.len() && releasable(open_at(tl, j).dep, flushed) && 0 <= k < open_at(tl, j).sends.len()
             ==> raw_recorded(r, open_at(tl, j).sends[k].1),
         tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::kept::outs_stay(tl, r),   // [O13-6]
+        crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
+        forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),   // [O12-2]
+        forall|v: crate::ports::openraft::type_config::alias::VoteOf| #[trigger] crate::ports::openraft::coupling::cover::all_below(tl, v) ==> crate::ports::openraft::coupling::cover::all_below(r, v),
+        forall|d: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::flat(tl, d) ==> crate::ports::openraft::coupling::cover::flat(r, d),
+        crate::ports::openraft::coupling::keep::keep_ok(tl) ==> crate::ports::openraft::coupling::keep::keep_ok(r),   // [O12-3]
+        // [O12-2] every ticket still open was open, with its group and its mark
+        forall|i: int| 0 <= i < r.opens.len() ==> exists|j: int| 0 <= j < tl.opens.len()
+            && crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(tl, j)) == crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r, i)) && open_at(tl, j).early == open_at(r, i).early,
 {
     let r1 = crate::ports::openraft::coupling::tickets::tl_release_from(tl, c, flushed, 0);
     let n = settle_count(r1, flushed);
@@ -535,6 +692,35 @@ pub proof fn settle_tickets(tl: TLog, c: LConstants, flushed: Option<IOId>) -> (
             let i = choose|i: int| 0 <= i < r.opens.len() && #[trigger] open_at(r, i) == open_at(tl, j);
             assert(tl_owed_by(r, rel, m));
         }
+    }
+    if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) {   // [O12] across the release, then the close of the covered prefix
+        crate::ports::openraft::coupling::ahead::lemma_ahead_ok_parts(tl, c);
+        crate::ports::openraft::coupling::ahead::lemma_ahead_ok_settle(tl, r1, r, c, flushed, n);
+    }
+    assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)
+        implies crate::ports::openraft::coupling::cover::cover_ok(r, v, acc) by {   // [O12-2] the same two moves
+        crate::ports::openraft::coupling::cover::lemma_cover_settle(tl, r1, r, n, v, acc);
+    }
+    assert forall|v: crate::ports::openraft::type_config::alias::VoteOf| #[trigger] crate::ports::openraft::coupling::cover::all_below(tl, v) implies crate::ports::openraft::coupling::cover::all_below(r, v) by {
+        crate::ports::openraft::coupling::cover::lemma_all_below_settle(tl, r1, r, n, v);
+    }
+    assert forall|d: Option<IOId>| #[trigger] crate::ports::openraft::coupling::cover::flat(tl, d) implies crate::ports::openraft::coupling::cover::flat(r, d) by {
+        crate::ports::openraft::coupling::cover::lemma_flat_settle(tl, r1, r, n, d);
+    }
+    if crate::ports::openraft::coupling::keep::keep_ok(tl) {   // [O12-3]
+        assert forall|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).sent is Some implies open_at(r1, j).sent is Some by {}
+        crate::ports::openraft::coupling::keep::lemma_keep_settle(tl, r1, r, n);
+    }
+    assert(crate::ports::openraft::coupling::kept::outs_stay(tl, r)) by {   // [O13-6] the release keeps the tickets, the close certifies the leading ones
+        assert forall|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).sent is Some implies open_at(r1, j).sent is Some by {}
+        assert(crate::ports::openraft::coupling::keep::front_out(tl, r1));
+        crate::ports::openraft::coupling::kept::lemma_outs_settle(tl, r1, r, c, n);
+    }
+    assert forall|i: int| 0 <= i < r.opens.len() implies exists|j: int| 0 <= j < tl.opens.len()
+        && crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(tl, j)) == crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r, i)) && open_at(tl, j).early == open_at(r, i).early by {
+        assert(open_at(r, i) == open_at(r1, i + n));
+        assert(crate::ports::openraft::coupling::tickets::grp(open_at(r1, i + n)) == crate::ports::openraft::coupling::tickets::grp(open_at(tl, i + n)) && open_at(r1, i + n).early == open_at(tl, i + n).early);
+        assert(crate::ports::openraft::coupling::tickets::grp(open_at(tl, i + n)) == crate::ports::openraft::coupling::tickets::grp(open_at(r, i)));
     }
     r
 }
@@ -585,10 +771,41 @@ pub proof fn extend_tickets(tl: TLog, c: LConstants, l2: Seq<Entry>, dep: Option
         crate::ports::openraft::coupling::tickets::settled_now(r, flushed), crate::ports::openraft::coupling::tickets::released_now(r, flushed),
         extend_sends(tl, r, l2, rel),
         tl_bounds_kept(tl, r),
+        crate::ports::openraft::coupling::kept::outs_stay(tl, r),   // [O13-6]
+        crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) ==> crate::ports::openraft::coupling::ahead::ahead_ok(r, c),   // [O12]
+        // [O12-3] what a restart may keep
+        crate::ports::openraft::coupling::keep::keep_ok(tl) && (rel is None ==> !(replay(view(tl)).role is Follower)) && (rel is Some ==> replay(l2).role is Follower)
+            ==> crate::ports::openraft::coupling::keep::keep_ok(r),
+        // [O12-2] the coverage invariant, when the suffix keeps the term
+        forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+            crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::cover::dvl(dep, v)
+            && replay(l2).current_term == replay(view(tl)).current_term && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
+            ==> crate::ports::openraft::coupling::cover::cover_ok(r, v, acc),
 {
     let r1 = tl_extend(tl, c, l2, dep, rel);
+    if crate::ports::openraft::coupling::ahead::ahead_ok(tl, c) { crate::ports::openraft::coupling::ahead::lemma_ahead_opened(tl, r1, c); }
+    if crate::ports::openraft::coupling::keep::keep_ok(tl) && (rel is None ==> !(replay(view(tl)).role is Follower)) && (rel is Some ==> replay(l2).role is Follower) {   // [O12-3]
+        assert(crate::ports::openraft::coupling::cover::front_kept(tl, r1)) by {
+            assert forall|i: int| 0 <= i < tl.opens.len() implies crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r1, i)) == crate::ports::openraft::coupling::tickets::grp(open_at(tl, i))
+                && open_at(r1, i).dep == open_at(tl, i).dep && open_at(r1, i).rel == open_at(tl, i).rel by { assert(r1.opens[i] == tl.opens[i]); }
+        }
+        assert forall|i: int| 0 <= i < tl.opens.len() implies (#[trigger] open_at(r1, i)).sent == open_at(tl, i).sent by { assert(r1.opens[i] == tl.opens[i]); }
+        crate::ports::openraft::coupling::keep::lemma_keep_extended(tl, r1, rel);
+    }
+    assert forall|v: crate::ports::openraft::type_config::alias::VoteOf, acc: Option<IOId>| #![trigger crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc)]
+        crate::ports::openraft::coupling::cover::cover_ok(tl, v, acc) && crate::ports::openraft::coupling::cover::dvl(dep, v)
+        && replay(l2).current_term == replay(view(tl)).current_term && crate::ports::openraft::coupling::tickets::dep_le(dep, acc)
+        implies crate::ports::openraft::coupling::cover::cover_ok(r1, v, acc) by {
+        crate::ports::openraft::coupling::cover::lemma_cover_extended(tl, r1, c, v, acc, dep, rel);
+    }
     let r = settle_tickets(r1, c, flushed);
     lemma_extend_sends(tl, r1, r, l2, rel, flushed);
+    assert(crate::ports::openraft::coupling::kept::outs_stay(tl, r)) by {   // [O13-6] the open keeps the old tickets, then the settle
+        assert forall|i: int| 0 <= i < tl.opens.len() implies crate::ports::openraft::coupling::tickets::grp(#[trigger] open_at(r1, i)) == crate::ports::openraft::coupling::tickets::grp(open_at(tl, i))
+            && open_at(r1, i).dep == open_at(tl, i).dep && open_at(r1, i).rel == open_at(tl, i).rel && r1.opens[i] == tl.opens[i] && open_at(r1, i).sent == open_at(tl, i).sent by { assert(r1.opens[i] == tl.opens[i]); }
+        assert(crate::ports::openraft::coupling::keep::front_out(tl, r1));
+        crate::ports::openraft::coupling::kept::lemma_outs_front(tl, r1);
+    }
     // the old tickets are unchanged by the open, then kept by the settle
     assert forall|rl: Option<IOId>, m: LRaftMessage| #[trigger] tl_owed_by(tl, rl, m) implies raw_recorded(r, m) || tl_owed_by(r, rl, m) by {
         let j = choose|j: int| 0 <= j < tl.opens.len() && (#[trigger] open_at(tl, j)).rel == rl && open_at(tl, j).sent is None && send_msgs(open_at(tl, j).sends).contains(m);

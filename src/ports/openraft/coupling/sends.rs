@@ -68,6 +68,38 @@ pub open spec fn sent_to(log: Seq<Entry>, d: int, m: LRaftMessage) -> bool {
     exists|k: int| #![trigger log[k]] 0 <= k < log.len() && log[k] == Entry::Send(d, m)
 }
 
+/// [A20-7] A send of `m` to `d` at or past position `lo`: what a step states of a message it hands out, with `lo`
+/// the view's length before the step. Two steps' suffixes do not overlap, so two handed-out messages have two sends.
+pub open spec fn sent_from(log: Seq<Entry>, lo: int, d: int, m: LRaftMessage) -> bool {
+    exists|k: int| #![trigger log[k]] lo <= k < log.len() && log[k] == Entry::Send(d, m)
+}
+
+pub proof fn lemma_sent_from_to(log: Seq<Entry>, lo: int, d: int, m: LRaftMessage)
+    requires sent_from(log, lo, d, m), 0 <= lo,
+    ensures sent_to(log, d, m),
+{
+    let k = choose|k: int| #![trigger log[k]] lo <= k < log.len() && log[k] == Entry::Send(d, m);
+    assert(log[k] == Entry::Send(d, m));
+}
+
+/// [A20-7] It stays so as the log grows, and from any earlier position.
+pub proof fn lemma_sent_from_grows(l: Seq<Entry>, lo: int, l2: Seq<Entry>, lo2: int, d: int, m: LRaftMessage)
+    requires sent_from(l, lo, d, m), l.is_prefix_of(l2), lo2 <= lo, 0 <= lo,
+    ensures sent_from(l2, lo2, d, m),
+{
+    let k = choose|k: int| #![trigger l[k]] lo <= k < l.len() && l[k] == Entry::Send(d, m);
+    assert(l2[k] == l[k]);
+}
+
+/// [A20-7] A send stays recorded as the log grows.
+pub proof fn lemma_sent_to_grows(l: Seq<Entry>, l2: Seq<Entry>, d: int, m: LRaftMessage)
+    requires sent_to(l, d, m), l.is_prefix_of(l2),
+    ensures sent_to(l2, d, m),
+{
+    let k = choose|k: int| #![trigger l[k]] 0 <= k < l.len() && l[k] == Entry::Send(d, m);
+    assert(l2[k] == l[k]);
+}
+
 /// The fields of the state a stream's message depends on.
 pub open spec fn same_msgs(s: LState, t: LState) -> bool {
     &&& s.current_term == t.current_term
@@ -698,6 +730,100 @@ pub open spec fn all_log(l: Seq<Entry>, c: LConstants, nsrv: int) -> Seq<Entry> 
     slog(lc, c, followers(c, nsrv), nsrv - 1)   // [O4-5] the snapshots
 }
 
+// ---------------------------------------------------------------
+// [A20-7] The eager sends record no receipt: every segment is opened by a `Tick`
+// ---------------------------------------------------------------
+
+pub proof fn lemma_sflog_quiet(l: Seq<Entry>, c: LConstants, f: int, k: int)
+    ensures quiet(l, sflog(l, c, f, k)),
+    decreases k,
+{
+    if k <= 0 { lemma_quiet_refl(l); } else {
+        lemma_sflog_quiet(l, c, f, k - 1);
+        let lp = sflog(l, c, f, k - 1);
+        let s = replay(lp);
+        lemma_quiet_tick(lp, seq![(LogField::SentLen, LogValue::VInt(sent_after(s, k)))], seq![(f, snap_spec_msg(s, k))], ActionLabel::SendSnapshot { follower: f, snap_index: k });
+        lemma_quiet_trans(l, lp, sflog(l, c, f, k));
+    }
+}
+
+pub proof fn lemma_slog_quiet(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int)
+    ensures quiet(l, slog(l, c, fs, a)),
+    decreases a,
+{
+    if a <= 0 { lemma_quiet_refl(l); } else {
+        lemma_slog_quiet(l, c, fs, a - 1);
+        let lp = slog(l, c, fs, a - 1);
+        lemma_sflog_quiet(lp, c, fs[a - 1], replay(l).commit_index);
+        lemma_quiet_trans(l, lp, slog(l, c, fs, a));
+    }
+}
+
+pub proof fn lemma_clog_quiet(l: Seq<Entry>, c: LConstants, k: int)
+    ensures quiet(l, clog(l, c, k)),
+    decreases k,
+{
+    if k <= 0 { lemma_quiet_refl(l); } else {
+        lemma_clog_quiet(l, c, k - 1);
+        let lp = clog(l, c, k - 1);
+        let s = replay(lp);
+        lemma_quiet_tick(lp, Seq::<(LogField, LogValue)>::empty(), seq![(0int, ci_msg(s, k - 1))],
+            ActionLabel::ShareCommit { commit: k - 1, commit_term: if k - 1 == 0 { 0 } else { s.log[k - 1 - 1].term } });
+        lemma_quiet_trans(l, lp, clog(l, c, k));
+    }
+}
+
+pub proof fn lemma_flog_quiet(l: Seq<Entry>, c: LConstants, f: int, k: int, x: int)
+    ensures quiet(l, flog(l, c, f, k, x)),
+    decreases k,
+{
+    if k <= 0 { lemma_quiet_refl(l); } else {
+        lemma_flog_quiet(l, c, f, k - 1, x);
+        let lp = flog(l, c, f, k - 1, x);
+        let j = fjob(replay(l).log.len() as int, replay(l).commit_index, k - 1);
+        let s = replay(lp);
+        lemma_quiet_tick(lp, seq![(LogField::SentLen, LogValue::VInt(sent_after(s, j.0 + cnt(j.1))))], seq![(f, ae_msg(s, c, j.0, j.1, j.2, x))], ae_label(s, f, j.0, j.1, j.2, x));
+        lemma_quiet_trans(l, lp, flog(l, c, f, k, x));
+    }
+}
+
+pub proof fn lemma_alog_quiet(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int, x: int)
+    ensures quiet(l, alog(l, c, fs, a, x)),
+    decreases a,
+{
+    if a <= 0 { lemma_quiet_refl(l); } else {
+        lemma_alog_quiet(l, c, fs, a - 1, x);
+        let lp = alog(l, c, fs, a - 1, x);
+        lemma_flog_quiet(lp, c, fs[a - 1], njobs(replay(l)), x);
+        lemma_quiet_trans(l, lp, alog(l, c, fs, a, x));
+    }
+}
+
+pub proof fn lemma_xlog_quiet(l: Seq<Entry>, c: LConstants, fs: Seq<int>, xs: Seq<int>, d: int)
+    ensures quiet(l, xlog(l, c, fs, xs, d)),
+    decreases d,
+{
+    if d <= 0 { lemma_quiet_refl(l); } else {
+        lemma_xlog_quiet(l, c, fs, xs, d - 1);
+        let lp = xlog(l, c, fs, xs, d - 1);
+        lemma_alog_quiet(lp, c, fs, fs.len() as int, xs[d - 1]);
+        lemma_quiet_trans(l, lp, xlog(l, c, fs, xs, d));
+    }
+}
+
+/// [A20-7] The eager sends of one step record no receipt.
+pub proof fn lemma_all_log_quiet(l: Seq<Entry>, c: LConstants, nsrv: int)
+    ensures quiet(l, all_log(l, c, nsrv)),
+{
+    let la = xlog(l, c, followers(c, nsrv), pctxs(replay(l)), pctxs(replay(l)).len() as int);
+    let lc = clog(la, c, replay(l).commit_index + 1);
+    lemma_xlog_quiet(l, c, followers(c, nsrv), pctxs(replay(l)), pctxs(replay(l)).len() as int);
+    lemma_clog_quiet(la, c, replay(l).commit_index + 1);
+    lemma_slog_quiet(lc, c, followers(c, nsrv), nsrv - 1);
+    lemma_quiet_trans(l, la, lc);
+    lemma_quiet_trans(l, lc, all_log(l, c, nsrv));
+}
+
 /// A step that keeps the leader's term, log and commit, and adds no read context (or ends its leadership), keeps
 /// `sends_ok`.
 pub proof fn lemma_sends_frame(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)
@@ -790,7 +916,7 @@ impl RaftState {
         let ghost l = self.glog();
         let ghost c = self.gs.c@;
         let ghost nsrv = self.gs.universe@.len() as int;
-        proof { lemma_send_all(l, c, nsrv); }
+        proof { lemma_send_all(l, c, nsrv); lemma_all_log_quiet(l, c, nsrv); }   // [A20-7] no receipt
         let ghost l2 = all_log(l, c, nsrv);
         self.ghost_extend(Ghost(l2), Ghost(None));   // [O10-13] the streams send at the step: the sends are recorded now
         proof { reveal(RaftState::tick_post); }

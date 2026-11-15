@@ -72,7 +72,8 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::outputs::group_recvs, // [A19] and its receive half
     crate::ports::raftrs::outputs::lemma_recvd_ok_grow, // [A19] a step handed no message
     crate::ports::raftrs::outputs::lemma_recvd_ok_step, // [A19] `step(m)`
-    crate::ports::raftrs::outputs::lemma_recvd_ok_more; // [A19] `step(m)` that records nothing
+    crate::ports::raftrs::outputs::lemma_recvd_ok_more, // [A19] `step(m)` that records nothing
+    crate::protocol::ghost_log_exec::group_grows; // [A20-2] the I/O records only grow
 
 // [port, A2] the alias lives inside verus! (signatures below use it)
 #[cfg(feature = "protobuf-codec")]
@@ -446,6 +447,8 @@ impl<T: Storage> RawNode<T> {
         &&& crate::ports::raftrs::surface::bindings::sent_ok(self.sent@, self.raft.universe(), self.raft.log@)
         // [A19] IOMatch's receive half: every `Recv` this incarnation recorded reads a message handed to `step`
         &&& crate::ports::raftrs::surface::bindings::recvd_ok(self.recvd@, self.recv_base@, self.raft.universe(), self.raft.log@)
+        // [A20-2] and the handed-out messages name this node as their sender
+        &&& crate::ports::raftrs::surface::bindings::sent_from(self.sent@, self.raft.universe(), self.raft.c@.my_id)
         &&& self.commit_since_index < u64::MAX
         // [0b-0] the apply cursor sits between what is applied and what is committed:
         // `advance_apply` hands it to `commit_apply`, which aborts outside that range;
@@ -685,6 +688,10 @@ impl<T: Storage> RawNode<T> {
             // [A3] the base case of the ghost-log induction: LInit
             &&& n.raft.inv()
             &&& fully_closed(n.raft.log@) // [A9] the configuration load is the first closed segment
+            // [A20-2] a fresh node: nothing handed out or in, and no receipt in its log
+            &&& n.sent@.len() == 0 && n.recvd@.len() == 0
+            &&& n.recv_base@ == n.raft.log@.len()
+            &&& crate::ports::raftrs::surface::bindings::no_recvs(Seq::<crate::protocol::Raft::ghost_log::Entry>::empty(), n.raft.log@)
         },
     {
         if !Self::config_in_gate(config) {
@@ -1442,6 +1449,16 @@ impl<T: Storage> RawNode<T> {
                 let u = self.raft.universe();
                 assert forall|j: int| 0 <= j < self.sent@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@[j]).msg_type) implies
                     crate::ports::raftrs::surface::bindings::comps_recorded_in(self.raft.log@, u, self.sent@[j], crate::ports::raftrs::surface::views::msg_view_count(self.sent@[j])) by {
+                    if j >= sent0.len() {
+                        let i = j - sent0.len();
+                        assert(self.sent@[j] == pre_q.msgs@[i]);
+                        assert(pre_q.wire_msg_ok(pre_q.msgs@[i]));
+                    }
+                }
+                // [A20-2] each names this node as its sender (`wire_msg_ok`), whose rank is `my_id` (`c_bound`)
+                self.raft.lemma_node_cert();
+                assert forall|j: int| 0 <= j < self.sent@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@[j]).msg_type) implies
+                    crate::ports::raftrs::coupling::rank(u, self.sent@[j].from) == self.raft.c@.my_id by {
                     if j >= sent0.len() {
                         let i = j - sent0.len();
                         assert(self.sent@[j] == pre_q.msgs@[i]);

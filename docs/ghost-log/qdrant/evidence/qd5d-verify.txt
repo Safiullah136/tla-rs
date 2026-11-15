@@ -1,0 +1,12 @@
+# QD5d (2026-11-10): Qdrant's 26 modules, Verus 0.2026.10.18.7d82994 (verus-1018), default rlimit, default triggers mode
+# verus --crate-type=dylib src/lib.rs  --verify-module protocol::Qdrant::types --verify-module protocol::Qdrant::model --verify-module protocol::Qdrant::safety --verify-module protocol::Qdrant::actions --verify-module ports::qdrant::deps --verify-module ports::qdrant::support_specs --verify-module ports::qdrant::ops --verify-module ports::qdrant::couple --verify-module ports::qdrant::csm --verify-module ports::qdrant::csm::action --verify-module ports::qdrant::csm::aliases --verify-module ports::qdrant::csm::state --verify-module ports::qdrant::csm::state::apply --verify-module ports::qdrant::csm::state::plan --verify-module ports::qdrant::replay --verify-module protocol::Qdrant::p2 --verify-module ports::qdrant::host --verify-module ports::qdrant::host::action_applier --verify-module ports::qdrant::host::state_machine --verify-module ports::qdrant::host::validation --verify-module ports::qdrant::host::retry --verify-module ports::qdrant::host::entry --verify-module ports::qdrant::host::entry_queue --verify-module ports::qdrant::agree --verify-module ports::qdrant::host::p3 --verify-module ports::qdrant::host::events
+verification results:: 268 verified, 0 errors (partial verification with `--verify-*`)
+# trigger notes in src/: 0
+# negative controls (host/entry.rs assert(false) at the close; host/state_machine.rs env_ops(..).len() == 0 in the loop):
+#   error: assertion failed
+#       |                        ^^^^^ assertion failed
+#   error: assertion failed
+#       |                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ assertion failed
+#   verification results:: 15 verified, 2 errors (partial verification with `--verify-*`)
+# plain build (make_portcheck.sh, the host left out): cargo build exit 0
+# gate on 580bdaec (QD5d), gate-quinn-q2: six jobs pass; rolling verification results:: 9013 verified, 0 errors; trigger notes 0
