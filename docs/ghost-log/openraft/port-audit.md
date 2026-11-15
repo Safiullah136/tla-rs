@@ -1044,3 +1044,15 @@ On this branch two sites are no longer upstream's code on purpose (`fixes.md`); 
 | fix: the debug assertion `Some(upto) > self.last()` in the purge past the last index removed; the precondition that served it removed from `LogIdList::purge` and `RaftState::purge_log`, and boundary row 1's call from `LogHandler::purge_log` | `engine/log_id_list.rs`, `raft_state/mod.rs`, `engine/handler/log_handler/mod.rs` | F-O5; upstream patch `upstream/f_o5_fix.patch` |
 | fix: upstream d3e8d70e ported: `schedule_policy_based_purge` updates the target only when it lies above the scheduled one (the let chain as a nested `if`, T3); boundary row 2 removed | `engine/handler/log_handler/mod.rs` | B row 2 (an upstream bug fixed after the pin) |
 | T3: `q.iter_mut().find(\|req\| !req.answered)` as an index loop; the update in place as `remove` then `insert` (vstd has no `&mut` through `VecDeque` indexing); `while let` as `loop` + `match` | `drain_acked_queue` | Verus |
+
+## 19. O14 (2026-11-14): the send interface
+
+A message is handed to the queue only after its step's segment is certified and its `Send` is recorded
+(`roadmap.md` §0.7). The edits to ported files:
+
+| File | Edit | Kind |
+|---|---|---|
+| `engine/engine_output.rs` | `push_command` and `prepend_command` require `!net_cmd(cmd)`; new `hand_out(&mut self, state, cmd, Ghost(m))`, the same body as `push_command`, requiring `msg_cert(*state, cmd, m)` | spec; one added function with `push_command`'s body |
+| `engine/engine_impl.rs` | `do_elect`, `pre_elect`, `handle_append_entries`, `handle_install_full_snapshot`: `self.output.push_command(c)` is `self.output.hand_out(&self.state, c, Ghost(m))`. In `do_elect` and `handle_install_full_snapshot` the ghost recordings (`ghost_flush_all` + `ghost_campaign`; `ghost_snap_install`; `ghost_snap_stale`) are moved before the hand-out. No executable statement is reordered | call renamed, ghost argument; ghost code moved |
+| `engine/handler/vote_handler/mod.rs` | `accept_vote` takes `Ghost(rm)`, the refusal's message, and requires it certified when the vote is refused; its `output.push_command` is `output.hand_out(state, ..)` | ghost parameter; call renamed |
+| `engine/handler/vote_handler/accept_vote_test.rs` | the two calls pass `vstd::prelude::Ghost::assume_new()` | test call sites |

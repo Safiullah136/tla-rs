@@ -606,6 +606,48 @@ ticket (§0.5); the pre-vote's commit share among them is the code's behaviour, 
 theorem is over the final views: a segment a restart dropped is not an event of the run, and no message of it
 was delivered (R0, R1 and the residue row are what make that so).
 
+### 0.7 O14: certified before sent (2026-11-14, branch `openraft`)
+
+**The rule.** For every message: (1) the segment it belongs to is certified; (2) its `Send` is recorded in the log;
+(3) it is handed out. Each step is guarded by the next one's interface:
+
+| interface | precondition | what it keeps |
+|---|---|---|
+| the log's record | the event is in the ticket's permission; if the event is a `Send`, the ticket is certified | the log is legal |
+| the send interface | the message stands in the log as a `Send` | the I/O record matches the log (IOMatch), at the send |
+
+A state change may be recorded before the certification; an action without a message is certified before its
+close. The certification is a step of its own: the close proves nothing about the action.
+
+**In the port.** Steps (1) and (2) are one call: a group is recorded whole (`record_segment_if`, `tl_group_open`),
+and that call requires the group to be its action from its place (`segment_ok`). So the record interface already
+has both properties, and the rule is about the order of that call and the hand-out.
+
+- *The send interface* is `EngineOutput::hand_out(state, cmd, Ghost(m))`: it requires `msg_cert(*state, cmd, m)`
+  (`m` is the command's reading and is recorded in the view). `push_command` and `prepend_command` now refuse a
+  command that carries a message (`net_cmd`: `SendVote`, `SendPreVote`, `Respond`), so no message enters the
+  queue another way.
+- *What was already in order:* the follower's append reply (`append_entries` records before
+  `handle_append_entries` queues the reply) and every reply returned as a value (`handle_vote_req` records before
+  it returns). The streams' requests and the heartbeats are built from recorded sends (`stream_sent`, `hb_sent`).
+- *What was reordered* (ghost code moved before the hand-out; no executable statement moved):
+  the campaign's vote request (`do_elect`: `LFlush` and `LTimeout` recorded first; `lemma_campaign_req`), the
+  snapshot-install reply (`ghost_snap_install` first), and the stale-snapshot refusal, which `accept_vote` queues:
+  `ghost_snap_stale` is called before `accept_vote` with the refusal's condition read off the state before the
+  call (`cond`; when it is false nothing is recorded and the Engine is as it was), and `accept_vote` takes the
+  refusal's message as a ghost argument.
+- *The exception:* a Pre-Vote request (`SendPreVote`) is not a message of the specification; `msg_cert` asks
+  nothing of it. The same exception as O12's.
+- *Membership, not position.* `msg_cert` says the message is recorded in the view, not that it is recorded in the
+  current step's own segment: the interface does not know where the step began. The per-step contracts state the
+  position (`sent_from`, A20-7).
+
+**Not done here.** The queue has no lifetime I/O record (the messages handed out so far): the run theorem's
+`outs` are still tied to the queue by the step contracts, not by a record the interface maintains.
+
+**Status.** Modules `engine_impl`, `engine_output`, `vote_handler`, `coupling::{snap, view, vote}` at the default
+rlimit: 139 verified, no trigger notes.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**

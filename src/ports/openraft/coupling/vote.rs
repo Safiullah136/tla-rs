@@ -53,6 +53,32 @@ impl Engine {
         }
     }
 
+    /// [O14] The campaign's vote request reads as the `RequestVote` its segment records: what `hand_out` is given
+    /// before the request enters the queue.
+    pub(crate) proof fn lemma_campaign_req(&self, t_new: u64, req: VoteRequest)
+        requires
+            self.inv(),
+            self.leader is None,
+            t_new as int == self.state.vote.data.leader_id.term as int + 1,
+            req.vote.leader_id.term == t_new,
+            req.vote.leader_id.node_id == self.config.id,
+            req.last_log_id == self.state.log_ids.last_spec(),
+        ensures
+            vote_req_view(self.state.universe(), req) == request_vote_of(
+                LState { durable_len: replay(self.state.glog()).log.len() as int, ..replay(self.state.glog()) },
+                self.state.gc(), enc(self.state.universe(), t_new, self.config.id)),
+    {
+        let u = self.state.universe();
+        assert(self.alpha() == replay(self.state.glog()));
+        assert(self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
+        if self.state.log_ids.last_spec() is Some && self.state.log_ids.last_spec().unwrap().index > 0 { self.state.log_ids.lemma_last_leader(); }
+        let n = self.state.gs.log_g@.len();
+        if n > 0 {
+            assert(self.state.log_ids.holds_index(n as int));
+            assert(self.state.gs.log_g@[n - 1].term == enc(u, self.state.log_ids.leader_at(n as int).term, self.state.log_ids.leader_at(n as int).node_id));
+        }
+    }
+
     /// After the campaign's code and its recording, the node is coupled again.
     #[verifier::rlimit(200)]
     #[verifier::spinoff_prover]
