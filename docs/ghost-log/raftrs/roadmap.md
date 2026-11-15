@@ -2079,7 +2079,7 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   - Notes: `Set::new` cannot be used on the 10.18 release (sets are built with `set!`, `range().map()`, `insert`); a
     function of the form "record, ghost fields, eager sends" needs its growth chain asserted link by link.
 
-### A21: certified before sent (2026-11-15, branch `raftrs-send`)
+### A22: certified before sent (2026-11-15, branch `raftrs-send`)
 
 **The rule** (`openraft/roadmap.md` §0.7): for every message, (1) the segment it belongs to is certified, (2) its
 `Send` is recorded, (3) it is handed out. The record interface guards (1) before (2), the send interface (2)
