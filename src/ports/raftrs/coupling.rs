@@ -2676,7 +2676,7 @@ impl<T: Storage> Raft<T> {
 
     /// Records a semantic send. The wire copy (`msgs.push`) is the port's
     /// own statement; `wire_ok` binds it to this entry.
-    pub fn ghost_send(&mut self, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>)
+    fn ghost_send(&mut self, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>)   // [SR] private: outside this module a send is recorded by `ghost_send_cert`
         requires
             old(self).coupled(),
             log_inv(old(self).log@, old(self).c@),
@@ -2729,7 +2729,7 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Closes the open segment as one atomic action.
-    pub fn close_seg(&mut self, Ghost(label): Ghost<ActionLabel>)
+    fn close_seg(&mut self, Ghost(label): Ghost<ActionLabel>)   // [SR] private: outside this module a segment is closed by `close_seg_cert`
         requires
             old(self).coupled(),
             log_inv(old(self).log@, old(self).c@),
@@ -2801,7 +2801,7 @@ impl<T: Storage> Raft<T> {
     }
 
     /// `ghost_send` under a ghost condition.
-    pub fn ghost_send_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>)
+    fn ghost_send_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(dst): Ghost<int>, Ghost(m): Ghost<LRaftMessage>)   // [SR] private
         requires
             old(self).coupled(),
             log_inv(old(self).log@, old(self).c@),
@@ -2839,7 +2839,7 @@ impl<T: Storage> Raft<T> {
 
     /// `close_seg` under a ghost condition; when the condition is false the
     /// segment must already be at a boundary (nothing to close).
-    pub fn close_seg_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(label): Ghost<ActionLabel>)
+    fn close_seg_if(&mut self, Ghost(cond): Ghost<bool>, Ghost(label): Ghost<ActionLabel>)   // [SR] private
         requires
             old(self).coupled(),
             log_inv(old(self).log@, old(self).c@),
@@ -3646,7 +3646,7 @@ impl<T: Storage> Raft<T> {
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::TakeReadAnswer);
             }
         }
-        self.close_seg_if(Ghost(take), Ghost(ActionLabel::TakeReadAnswer));
+        self.close_seg_cert_if(Ghost(take), Ghost(RPerm { label: ActionLabel::TakeReadAnswer, post: replay(self.log@), sends: seg_sends(self.log@) }));   // [SR]
         let ghost l = self.log@;
         crate::protocol::ghost_log_node::settle(self, Ghost(l0));
         proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.c@, self.universe(), l0, l); crate::ports::raftrs::certs::lemma_marks_kept_drop_opener(l0, l);
@@ -4550,7 +4550,7 @@ impl<T: Storage> Raft<T> {
                 lemma_no_send_entries(self.log@, last_boundary(self.log@), self.log@.len() as int);
             }
         }
-        self.close_seg(Ghost(ActionLabel::LoadConfig));
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LoadConfig, post: replay(self.log@), sends: seg_sends(self.log@) }));   // [SR]
         proof {
             // [A20-2] `Tick, Set(Config), Close(LoadConfig)`
             reveal(crate::ports::raftrs::surface::bindings::no_recvs);

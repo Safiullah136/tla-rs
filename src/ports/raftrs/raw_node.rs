@@ -1106,7 +1106,7 @@ impl<T: Storage> RawNode<T> {
                 lemma_no_send_entries(r.log@, last_boundary(r.log@), r.log@.len() as int);
             }
         }
-        r.close_seg(Ghost(ActionLabel::StepAside));
+        r.close_seg_cert(Ghost(crate::ports::raftrs::coupling::RPerm { label: ActionLabel::StepAside, post: replay(r.log@), sends: seg_sends(r.log@) }));   // [SR] certified before the close
         proof {
             assert(r.log@ == Self::restart_log(prev, hs));
             assert(r.role_inv()); // [A14 H1] on the restart segment's replay: the tally and the answered contexts are reset

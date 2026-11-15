@@ -2084,7 +2084,7 @@ impl<T: Storage> Raft<T> {
                 assert(crate::ports::raftrs::certs::commit_witnessed(self.log@, s0, self.c@, mci as int));
             }
             let ghost lc = self.log@; // [B45, R2' (e)]
-            self.close_seg(Ghost(ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }));
+            self.close_seg_cert(Ghost(RPerm { label: ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }, post: replay(self.log@), sends: seg_sends(self.log@) }));
             proof { crate::ports::raftrs::certs::lemma_commits_push_close(lc, self.c@, mci as int); }
             let (self_id, committed) = (self.id, self.raft_log.committed);
             let ghost prs0 = self.prs;
@@ -2608,7 +2608,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
             assert(self.gate_role());
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(RPerm { label: label, post: replay(self.log@), sends: seg_sends(self.log@) }));
 
         // Not update self's pr.matched until on_persist_entries
         true
@@ -2990,7 +2990,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
             }
         }
-        self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+        self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
         info!(
             self.logger,
             "became pre-candidate at term {term}",
@@ -3049,7 +3049,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(LBecomeLeader(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
         }
         let ghost pre_close_log = self.log@; // [B45, R2' (P3)]
-        self.close_seg(Ghost(ActionLabel::BecomeLeader));
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::BecomeLeader, post: replay(self.log@), sends: seg_sends(self.log@) }));
         proof {
             // [B45, R2' (P3)] the leader's persisted index stands at its log at its election
             assert(self.r.raft_log.persisted == old(self).r.raft_log.persisted);
@@ -3607,7 +3607,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(LStepDown(s_entry, replay(self.log@), self.c@, m.term as int, seg_sends(self.log@)));
                     self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepDown { new_term: m.term as int });
                 }
-                self.close_seg(Ghost(ActionLabel::StepDown { new_term: m.term as int }));
+                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepDown { new_term: m.term as int }, post: replay(self.log@), sends: seg_sends(self.log@) }));
             }
         } else if m.term < self.term {
             if (self.check_quorum || self.pre_vote)
@@ -4468,10 +4468,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         resp_follower: fr, follower: fr as u64, new_next_index: nn,
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::HandleAppendReject {
+                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::HandleAppendReject {
                     resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
                     resp_follower: fr, follower: fr as u64, new_next_index: nn,
-                }));
+                }, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 proof { assert(self.inv()); }
                 self.send_append(m.from);
             } else {
@@ -4530,10 +4530,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 resp_follower: fr, follower: fr as u64, new_match_index: m.index,
             });
         }
-        self.close_seg(Ghost(ActionLabel::HandleAppendResponse {
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::HandleAppendResponse {
             resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
             resp_follower: fr, follower: fr as u64, new_match_index: m.index,
-        }));
+        }, post: replay(self.log@), sends: seg_sends(self.log@) }));
         proof {
             assert forall|idx: u64| #[trigger] self.prs.progress@.contains_key(idx) implies
                 self.prs.progress@[idx].matched <= self.r.raft_log.spec_last_index()
@@ -4713,7 +4713,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(LReadRecvAck(s0, replay(self.log@), self.c@, term, cv, voter, seg_sends(self.log@)));
             self.lemma_seg_dsts_ok_no_sends(label);
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(RPerm { label: label, post: replay(self.log@), sends: seg_sends(self.log@) }));
         // the echo may have completed a quorum: the answer is a segment of its own
         let quorum_acked = self.prs.has_quorum(&acks);
         proof {
@@ -5341,7 +5341,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         self.lemma_seg_dsts_ok_no_sends(label);
                     }
                 }
-                self.close_seg_if(Ghost(!dup), Ghost(label));
+                self.close_seg_cert_if(Ghost(!dup), Ghost(RPerm { label: label, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 proof { self.lemma_reads_view_pos(ctx@); }
                 if self.prs().is_singleton() {
                     // [port, T3] the single server's immediate answer (see above)
@@ -5418,7 +5418,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
                         self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
                     }
-                    self.close_seg(Ghost(ActionLabel::StepAside));
+                    self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 }
                 return Ok(());
             }
@@ -5694,7 +5694,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(LLearnCommit(s0, replay(self.log@), self.c@, info_term, m.commit as int, m.commit_term as int, seg_sends(self.log@)));
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int });
         }
-        self.close_seg(Ghost(ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int }));
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int }, post: replay(self.log@), sends: seg_sends(self.log@) }));
 
         let log = &self.r.raft_log; // [port, T3] `&mut` → `&`: the borrow only feeds the (no-op) log line
         info!(self.r.logger, "[commit: {}, lastindex: {}, lastterm: {}] fast-forwarded commit to vote request [index: {}, term: {}]",
@@ -5718,7 +5718,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.become_follower(term, INVALID_ID);
             // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
             proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-            self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+            self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
         } else {
             proof {
                 // [A9] the candidate's guard survives the commit: nothing waited in
@@ -5904,7 +5904,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         let ghost grant_close = !campaign && new_grant;
         proof { if grant_close { self.lemma_seg_dsts_ok_no_sends(rvg); } }
-        self.close_seg_if(Ghost(grant_close), Ghost(rvg));
+        self.close_seg_cert_if(Ghost(grant_close), Ghost(RPerm { label: rvg, post: replay(self.log@), sends: seg_sends(self.log@) }));
         proof {
             if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); }
             assert(self.at_boundary());
@@ -5970,7 +5970,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     }
                 }
                 // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
-                self.close_seg_if(Ghost(pre_cand), Ghost(ActionLabel::StepAside));
+                self.close_seg_cert_if(Ghost(pre_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
             }
             VoteResult::Pending => (),
@@ -6033,7 +6033,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.become_follower(m.term, m.from);
                 // [A7] a pre-candidate hearing its leader changes no modeled state (no segment)
                 proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 self.handle_append_entries(&m);
             }
             MessageType::MsgHeartbeat => {
@@ -6042,7 +6042,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
                 proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 self.handle_heartbeat(m);
             }
             MessageType::MsgSnapshot => {
@@ -6052,7 +6052,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
                 proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 self.handle_snapshot(m);
             }
             MessageType::MsgRequestPreVoteResponse | MessageType::MsgRequestVoteResponse => {
@@ -6271,7 +6271,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         assert(LLearnCommit(s0, replay(self.log@), self.c@, m.term as int, m.index as int, m.term as int, seg_sends(self.log@)));
                         self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int });
                     }
-                    self.close_seg(Ghost(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int }));
+                    self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int }, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 }
                 // [A13 F2] not adopted, the group stays open: `step`'s `settle` closes it
                 // as LTakeReadAnswer (a read answer's receipt is never rolled back)
@@ -7290,7 +7290,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
             }
-            self.close_seg(Ghost(ActionLabel::StepAside));
+            self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@), sends: seg_sends(self.log@) }));
             proof { assert(self.inv()); }
             return cs;
         }
@@ -7575,7 +7575,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(self.gate_role());
                     assert(self.inv_mid());
                 }
-                self.close_seg(Ghost(ActionLabel::ApplyConfChange { conf_index: i }));
+                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::ApplyConfChange { conf_index: i }, post: replay(self.log@), sends: seg_sends(self.log@) }));
                 return Err(e);
             }
         };
@@ -7780,7 +7780,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // sets it (a removed or demoted follower is still marked promotable here)
             assert(self.inv_mid_sans_promotable());
         }
-        self.close_seg(Ghost(ActionLabel::ApplyConfChange { conf_index: i }));
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::ApplyConfChange { conf_index: i }, post: replay(self.log@), sends: seg_sends(self.log@) }));
         Ok(self.post_conf_change())
     }
 
