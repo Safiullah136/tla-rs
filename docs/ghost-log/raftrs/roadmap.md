@@ -2079,6 +2079,54 @@ the bridge 277; the bridge alone 12; `raft` 138; the Qdrant host 5. **Gate green
   - Notes: `Set::new` cannot be used on the 10.18 release (sets are built with `set!`, `range().map()`, `insert`); a
     function of the form "record, ghost fields, eager sends" needs its growth chain asserted link by link.
 
+### A21: certified before sent (2026-11-15, branch `raftrs-send`)
+
+**The rule** (`openraft/roadmap.md` §0.7): for every message, (1) the segment it belongs to is certified, (2) its
+`Send` is recorded, (3) it is handed out. The record interface guards (1) before (2), the send interface (2)
+before (3). An action without a message is certified before its close, and the close shows nothing about the
+action.
+
+**Before.** raft-rs recorded event by event (`ghost_set`, `ghost_send`) and proved the action only at `close_seg`
+(`action_holds` was the close's precondition). A send could be recorded, and in most handlers was queued
+(`RaftCore::send`) one line before it was recorded, while its action was still unproved.
+
+**The library** (`protocol/ghost_log_node.rs`). A permission `Perm { label, post, sends }`: the action, the state
+it ends in, its messages in order. `certified(log, c, perm)`: from the open segment's start state, `perm` is its
+label's action, and the label fits the trigger. It reads the log through the segment's start state and trigger
+only, which no record inside the segment changes, so no ghost field is needed: once certified, certified until
+the close. `record_send_cert` requires the segment certified and the message to be the next one `perm` permits
+(`next_send`). `close_group_cert` requires the state reached to be `perm.post` and the messages sent to be
+`perm.sends`; it has no action premise.
+
+**State changes are compared at the close, not one by one.** A write is recorded without reference to the
+permission; the close requires the replayed state to equal `perm.post`. A field may be written twice inside one
+action, so an intermediate write is not "in" the end state; listing every write in the permission would make
+each of the 42 `ghost_set` sites part of it. For legality the two are the same. Messages are checked one by one.
+
+**The port.** `ghost_send_cert(_if)` and `close_seg_cert(_if)` (`coupling.rs`); the uncertified `ghost_send(_if)`
+and `close_seg(_if)` are private to `coupling.rs`, so `raft.rs` and `raw_node.rs` cannot record a send or close a
+segment without a permission.
+
+| Sites | What changed |
+|---|---|
+| 15 recorded sends: the five `InstallSnapshot` replies of `restore`, `share_commit_seg`, `handle_heartbeat`, the two refusals of `step`, the grant and the refusal of `handle_vote_request`, the stale and the ordinary reply of `handle_append_entries`, the campaign of `poll`, the answers of `answer_reads` | certified with a permission before the send is recorded; the same permission closes the segment |
+| of these, the sends that were queued before they were recorded (`step`, `handle_vote_request`, `handle_append_entries`, `answer_reads`) | recorded first, then queued: the message `RaftCore::send` will queue is `spec_sent(m)`, known before the call. Only ghost code moved |
+| the vote grant | the vote is written after the reply is queued, so the permission names the end state (`has_voted`, `voted_for` set) before the write; `lemma_grant_vote_at` is `lemma_grant_vote` with the end state given |
+| `answer_reads` | one action, several messages: certified once before the loop (the reads are popped and the state is written by then), and each answer is recorded as the permission's next message (`lemma_read_responses_take`) |
+| 22 closes of segments without a message | `close_seg_cert` with the permission built at the close: certified right before the close |
+
+**Not reordered: the leader's own sends** (`ghost_emit`, six sites: `send_append`, `bcast_append`, the heartbeats).
+They are queued inside `RaftCore`, which holds no ghost log, and recorded as whole segments after the sender
+returns. The recording certifies before it writes the log (`lemma_emit`), so (1) precedes (2); but the queue push
+precedes the record. Nothing leaves the node before the step returns, where `wire_ok` holds. Moving the record
+before the push means passing the log into `RaftCore`'s senders.
+
+**Not a wrapper precondition yet.** `RaftCore::send` does not require the message to be recorded: it has no
+access to the log. The order is established at each call site.
+
+**Status.** `raft`, `coupling`, `raw_node`: 359 verified at the default rlimit, no trigger notes; diff-2 lint: no
+unregistered executable change.
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 > Since A16 (2026-10-17) the gate itself is generated from `src/ports/raftrs/surface/gate_schema.json`;
