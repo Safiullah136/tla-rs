@@ -6440,9 +6440,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         to_send.set_commit(self.raft_log.committed);
         let ghost pre_send = *self;
-        self.r.send(to_send, &mut self.msgs);
         let ghost dec = accepted && decomposed;
-        self.ghost_send_if(Ghost(!dec), Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
         let ghost mv = msg_view(self.universe(), *m);
         // [A7] an accepted entry-less append at prev 0 answers with index 0: no match
         // claim, so the answer reads (msg_view) and closes as the refusal at 0
@@ -6460,6 +6458,31 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 ae_prev_term: m.log_term as int, ae_has_entry: m.entries@.len() > 0,
             }
         };
+        // [SR] certified, then recorded, then handed out (a decomposed append's answer is its last component's,
+        // recorded and closed with it: nothing to certify here)
+        let ghost sent = self.r.spec_sent(to_send);
+        let ghost aperm = RPerm { label, post: replay(self.log@), sends: seq![msg_view(self.universe(), sent)] };
+        proof {
+            if !dec {
+                assert(aperm.sends =~= seq![LRaftMessage::AppendResponse {
+                    term: m.term as int, success: claims,
+                    match_index: if accepted { m.index + m.entries@.len() } else { 0int },
+                    follower: self.c@.my_id,
+                    read_ctx: 0int,
+                }]);
+                // [A8] a follower's read state is empty (role_inv)
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
+                assert(s0.served_ctxs =~= Set::<int>::empty());
+                self.lemma_follower_append_action(s0, rl0, *m, accepted, label, aperm.sends);
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(aperm.sends.take(0) =~= seg_sends(self.log@));
+                assert(certified(self.log@, self.c@, aperm));
+                assert(next_send(self.log@, aperm, msg_view(self.universe(), sent)));
+            }
+        }
+        self.ghost_send_cert_if(Ghost(!dec), Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(aperm));
+        self.r.send(to_send, &mut self.msgs);
+        proof { assert(self.msgs@.last() == sent); }
         proof {
             if dec {
                 // [A7-5 BR2] the wire response is the last component's, already recorded
@@ -6490,7 +6513,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), label);
             }
         }
-        self.close_seg_if(Ghost(!dec), Ghost(label));
+        self.close_seg_cert_if(Ghost(!dec), Ghost(aperm));
     }
 
     // TODO: revoke pub when there is a better way to test.
