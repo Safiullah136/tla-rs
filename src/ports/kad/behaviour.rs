@@ -7162,31 +7162,74 @@ where
                                 crate::ports::kad::jobs::provides_k3(&self.store, self.kbuckets.local_key().preimage(), key),
                             _ => true,
                         };
+                        // [SR] The step is logged (`log_sent`, ghost) in each branch, so that in the branch that hands the
+                        // request to the handler the record comes first. The executable statements are as they were.
                         if !sends {
+                            let ghost q2 = *query; // [port, K3, I]
+                            proof {
+                                QueryPool::lemma_views_frame(q2, q1);
+                                qv.lemma_cands_lookup(); q1.lemma_cands_lookup(); q2.lemma_cands_lookup(); // [port, K7-2]
+                                assert(q2.same_paths(&qv));
+                                assert forall|id: QueryId| #[trigger] self.queries.pool().contains_key(id) implies self.queries.pool()[id].wf()
+                                    && self.queries.pool()[id].spec_id() == id && id.idx() < self.queries.spec_next_id() by {
+                                    assert(b0.queries.pool().contains_key(id));
+                                }
+                                self.queries.lemma_wf_of();
+                            }
+                            self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
                         } else if self.connected_peers.contains(&peer_id) {
-                            self.queued_events.push_back(ToSwarm::NotifyHandler {
+                            let ghost q2 = *query; // [port, K3, I]
+                            proof {
+                                QueryPool::lemma_views_frame(q2, q1);
+                                qv.lemma_cands_lookup(); q1.lemma_cands_lookup(); q2.lemma_cands_lookup(); // [port, K7-2]
+                                assert(q2.same_paths(&qv));
+                                assert forall|id: QueryId| #[trigger] self.queries.pool().contains_key(id) implies self.queries.pool()[id].wf()
+                                    && self.queries.pool()[id].spec_id() == id && id.idx() < self.queries.spec_next_id() by {
+                                    assert(b0.queries.pool().contains_key(id));
+                                }
+                                self.queries.lemma_wf_of();
+                            }
+                            self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
+                            // [SR] the request is recorded (its step certified); now it is handed out
+                            let ghost gid0 = self.gid();
+                            let ghost qe0 = self.queued_events@;
+                            hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                                 peer_id,
                                 event,
                                 handler: NotifyHandler::Any,
-                            });
+                            }, Ghost(gid0));
+                            proof { lemma_queue_extend(qe0, self.queued_events@, self.gid(), self.glog@, self.glog@); } // [outputs]
                         } else if &peer_id != self.kbuckets.local_key().preimage() {
                             query.pending_rpcs.push((peer_id, event));
                             self.queued_events.push_back(ToSwarm::Dial {
                                 opts: DialOpts::peer_id(peer_id).build(),
                             });
-                        }
-                        let ghost q2 = *query; // [port, K3, I]
-                        proof {
-                            QueryPool::lemma_views_frame(q2, q1);
-                            qv.lemma_cands_lookup(); q1.lemma_cands_lookup(); q2.lemma_cands_lookup(); // [port, K7-2]
-                            assert(q2.same_paths(&qv));
-                            assert forall|id: QueryId| #[trigger] self.queries.pool().contains_key(id) implies self.queries.pool()[id].wf()
-                                && self.queries.pool()[id].spec_id() == id && id.idx() < self.queries.spec_next_id() by {
-                                assert(b0.queries.pool().contains_key(id));
+                            let ghost q2 = *query; // [port, K3, I]
+                            proof {
+                                QueryPool::lemma_views_frame(q2, q1);
+                                qv.lemma_cands_lookup(); q1.lemma_cands_lookup(); q2.lemma_cands_lookup(); // [port, K7-2]
+                                assert(q2.same_paths(&qv));
+                                assert forall|id: QueryId| #[trigger] self.queries.pool().contains_key(id) implies self.queries.pool()[id].wf()
+                                    && self.queries.pool()[id].spec_id() == id && id.idx() < self.queries.spec_next_id() by {
+                                    assert(b0.queries.pool().contains_key(id));
+                                }
+                                self.queries.lemma_wf_of();
                             }
-                            self.queries.lemma_wf_of();
+                            self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
+                        } else {
+                            let ghost q2 = *query; // [port, K3, I]
+                            proof {
+                                QueryPool::lemma_views_frame(q2, q1);
+                                qv.lemma_cands_lookup(); q1.lemma_cands_lookup(); q2.lemma_cands_lookup(); // [port, K7-2]
+                                assert(q2.same_paths(&qv));
+                                assert forall|id: QueryId| #[trigger] self.queries.pool().contains_key(id) implies self.queries.pool()[id].wf()
+                                    && self.queries.pool()[id].spec_id() == id && id.idx() < self.queries.spec_next_id() by {
+                                    assert(b0.queries.pool().contains_key(id));
+                                }
+                                self.queries.lemma_wf_of();
+                            }
+                            self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
                         }
-                        self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now), Ghost(sends)); // [port, K3, I]
                     }
                     QueryPoolState::Waiting(None) | QueryPoolState::Idle => {
                         self.log_advanced(Ghost(b0)); // [port, K3, I]
