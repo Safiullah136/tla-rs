@@ -3941,8 +3941,45 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
             let ghost pre_send = *self;
             let ghost k_share = self.log@.len() - 2;
+            // [SR] certified, then recorded, then handed out: a vote's refusal is LRejectVote, a pre-vote's refusal the
+            // share of this node's commit position
+            let ghost sent = self.r.spec_sent(to_send);
+            let ghost is_rv = m.msg_type == MessageType::MsgRequestVote;
+            let ghost rperm = RPerm {
+                label: if is_rv {
+                    ActionLabel::RejectVote {
+                        candidate_term: m.term as int,
+                        candidate_last_log_term: m.log_term as int,
+                        candidate_last_log_index: m.index as int,
+                        candidate_id: rank(self.universe(), m.from),
+                    }
+                } else {
+                    ActionLabel::ShareCommit { commit: commit as int, commit_term: commit_term as int }
+                },
+                post: replay(self.log@),
+                sends: seq![msg_view(self.universe(), sent)],
+            };
+            proof {
+                if is_rv {
+                    assert(rperm.sends =~= seq![LRaftMessage::VoteResponse {
+                        term: self.r.term as int, granted: false, voter: self.c@.my_id,
+                    }]);
+                    self.lemma_reject_vote(s_mid, m, rperm.sends);
+                } else {
+                    assert(rperm.sends =~= seq![LRaftMessage::CommitInfo {
+                        term: self.r.term as int, commit: commit as int, commit_term: commit_term as int,
+                    }]);
+                    assert(replay(self.log@) == s_mid);
+                    self.lemma_share_commit(s_mid, commit as int, commit_term as int, rperm.sends);
+                }
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(rperm.sends.take(0) =~= seg_sends(self.log@));
+                assert(certified(self.log@, self.c@, rperm));
+                assert(next_send(self.log@, rperm, msg_view(self.universe(), sent)));
+            }
+            self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(rperm));
             self.r.send(to_send, &mut self.msgs);
-            self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+            proof { assert(self.msgs@.last() == sent); }
             if m.get_msg_type() == MessageType::MsgRequestVote {
                 proof {
                     let x = self.msgs@.last();
@@ -3967,12 +4004,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         candidate_id: rank(self.universe(), m.from),
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::RejectVote {
-                    candidate_term: m.term as int,
-                    candidate_last_log_term: m.log_term as int,
-                    candidate_last_log_index: m.index as int,
-                    candidate_id: rank(self.universe(), m.from),
-                }));
+                self.close_seg_cert(Ghost(rperm));
             } else {
                 // [A7] the pre-vote refusal is the share of this node's commit position
                 proof {
@@ -3986,7 +4018,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         commit: commit as int, commit_term: commit_term as int,
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::ShareCommit { commit: commit as int, commit_term: commit_term as int }));
+                self.close_seg_cert(Ghost(rperm));
             }
             proof { self.lemma_closed_at_boundary(); }
             self.maybe_commit_by_vote(&m);
