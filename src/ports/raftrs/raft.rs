@@ -65,6 +65,7 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
+use crate::ports::raftrs::coupling::{RPerm, certified, next_send}; // [SR] the send rule
 use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, recv_modeled, ci_view, ghost_frame, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
 use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, gated_conf_payload, gated_shape, simple_shape, leave_shape, enter_shape, gated_singles, adds_of, removes_of, learners_of, last_change, payload_cc, lemma_change_view, lemma_gated_shapes_exclusive, lemma_adds_removes_disjoint, lemma_ids_of_in, lemma_last_change_in, axiom_spec_cc_v2_empty, ents_view};
 use crate::ports::raftrs::eraftpb::{parse_conf_change_v1, parse_conf_change_v2, conf_change_into_v2, ConfChangeTransition};
@@ -6568,13 +6569,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         if snap.get_metadata().index < self.raft_log.committed {
             // outcome (i): declined, nothing changes
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@), sends: seq![self.install_reply_view()] };
+            proof {
+                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@));
+                assert(next_send(self.log@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
                 assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg(Ghost(label));
+            self.close_seg_cert(Ghost(perm));
             proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -6604,13 +6614,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         {
             warn!(self.logger, "attempted to restore snapshot but it is not in the ConfState"; "conf_state" => ?cs);
             // outcome (i): declined (the spec lets a follower decline any snapshot)
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@), sends: seq![self.install_reply_view()] };
+            proof {
+                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@));
+                assert(next_send(self.log@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
                 assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg(Ghost(label));
+            self.close_seg_cert(Ghost(perm));
             proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -6644,7 +6663,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(self.log_view() =~= lv0);
                 assert(self.state_view() == replay(self.log@));
             }
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@), sends: seq![self.install_reply_view()] };
+            proof {
+                assert(s0.log[index - 1].term == snap_term);
+                assert(replay(self.log@) == (LState { commit_index: index, ..s0 }));
+                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@));
+                assert(next_send(self.log@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
                 assert(s0.log[index - 1].term == snap_term);
@@ -6654,7 +6684,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(self.gate_base());
                 assert(self.inv_mid());
             }
-            self.close_seg(Ghost(label));
+            self.close_seg_cert(Ghost(perm));
             proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -6669,13 +6699,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 "snapshot_index" => snap_index,
             );
             // outcome (i): declined
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@), sends: seq![self.install_reply_view()] };
+            proof {
+                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@));
+                assert(next_send(self.log@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
             proof {
                 assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
                 assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg(Ghost(label));
+            self.close_seg_cert(Ghost(perm));
             proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
@@ -6734,7 +6773,20 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.wf_sans_promotable());
             assert(self.inv_mid_sans_promotable());
         }
-        self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+        // [SR] the action is certified before its send is recorded
+        let ghost perm = RPerm { label, post: replay(self.log@), sends: seq![self.install_reply_view()] };
+        proof {
+            assert(replay(self.log@) == (LState {
+                log: pv, commit_index: index,
+                config: prefix_config(self.c@, pv).0, outgoing: prefix_config(self.c@, pv).1,
+                conf_index: last_conf_index(pv), ..s0 }));
+            assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+            assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+            assert(certified(self.log@, self.c@, perm));
+            assert(perm.sends.take(0) =~= seg_sends(self.log@));
+            assert(next_send(self.log@, perm, self.install_reply_view()));
+        }
+        self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
         proof {
             assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
             assert(replay(self.log@) == (LState {
@@ -6744,7 +6796,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
             self.lemma_seg_dsts_ok_to(src, label);
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(perm));
         let ghost k_send = self.log@.len() - 2;
         proof { assert(self.log@[k_send] == GEntry::Send(src, self.install_reply_view())); assert(self.inv_sans_promotable()); }
         let new_cs = self.post_conf_change();
