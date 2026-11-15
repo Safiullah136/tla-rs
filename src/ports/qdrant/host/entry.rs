@@ -417,6 +417,25 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         // the response to be the one the history's last segment reads.
         let ghost seg = Seg { op: operation, label: reading(m0, operation, result) };
         self.log = Ghost(NodeLog { history: self.log@.history.push(seg), ..self.log@ });
+        proof {
+            // [SR] certified before the response is handed out: with the segment just recorded, the history still
+            // refines (every step it reads, after a known prefix, is a step the model takes there)
+            if m0.node_inv() {
+                let h0 = m0.log@.history;
+                let h1 = self.log@.history;
+                let v0 = m0.log@.view0;
+                assert(h1.drop_last() =~= h0);
+                assert(h1.take(h0.len() as int) =~= h0);
+                assert forall|i: int| 0 <= i < h1.len() && known(h1.take(i)) && (#[trigger] h1[i]).label is Step
+                    implies qm::step(run(v0, h1.take(i)), h1[i].label->Step_0) is Some by {
+                    if i < h0.len() {
+                        assert(h1.take(i) =~= h0.take(i));
+                        assert(h1[i] == h0[i]);
+                    }
+                }
+                assert(log_refines(v0, h1));
+            }
+        }
         self.notify_operation(&operation, clone_result(&result)); // [port, QS9] `result.clone()`
         // [QD5d] a completed application closes the operation's segment; after a service error it stays open (the
         // entry is applied again after a restart, and those writes belong to the same segment)

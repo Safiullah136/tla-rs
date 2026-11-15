@@ -141,6 +141,43 @@ carries its authorization as a precondition. Four interfaces enforce it by a con
 (Qdrant, Timely, delta-rs; TiKV's engine write); for smoltcp's `emit` and TiKV's reply callback the record
 precedes the call and the check stands at that program point, since the callee is the host's closure.
 
+### 6.1 The three rules, by case (2026-11-15)
+
+The rule agreed on 2026-11-14 replaces "certification at the close, or at the first send that is not in the
+closing step": certification always comes first.
+
+1. **Certified before recorded.** A `Send` is recorded only in a segment already shown to be a step of the
+   specification. (A state change may be recorded before; an action without a message is certified before its
+   close.)
+2. **Recorded before handed out.** A message is handed to the queue, the buffer or the network only after its
+   `Send` stands in the log.
+3. **The close shows nothing about the action.** It checks that what the permission lists was recorded.
+
+Two interfaces carry them: the log's record (rule 1) and the send interface (rule 2). A ticket table with
+several open segments exists only in OpenRaft; in every other case one action is opened and closed inside one
+call, the table has one entry, and the permission is a value given once.
+
+| Case | Rule 1 | Rule 2 | Rule 3 |
+|---|---|---|---|
+| OpenRaft | a group is recorded whole, and only as its action from its place (`tl_group_open` requires `segment_ok`) | `EngineOutput::hand_out` requires the message recorded in the view; `push_command` refuses a command that carries a message (O14) | a close moves a ticket into the certified log; its premise is the library's (`swap_ok`, the io flushed) |
+| raft-rs | `ghost_send_cert` requires the open segment certified with a permission and the message to be the permission's next (A22) | the reply paths record first, then call `RaftCore::send` (the message is `spec_sent`'s); **not** the leader's appends and heartbeats, queued inside `RaftCore` and recorded as whole segments when the sender returns | `close_seg_cert`: the state and the messages are the permission's |
+| kad | a segment is recorded whole, with `gl::lemma_full_seg`, whose premise is `node_step` | `hand_out` requires `entry_ok` at the node's log (six wire sites) | no separate close |
+| smoltcp | `log_push` requires `endpoint_step` | `process`: recorded before the reply is returned; `dispatch`: recorded before `emit`, with a checked assertion at the call (`emit` is the caller's closure) | no separate close |
+| Timely (progress) | the `SendUpd` segment is shown to be `local_step` before the transport call (for a lawful type, inside the gate, while exact: the case's standing hypotheses) | `ProgressChannel::push` requires the batch to read as the recorded message; the record is provisional and taken back when no batch went out | no separate close |
+| Qdrant | the operation's segment is recorded, and the history shown to refine, before the response is handed out | `notify_operation` requires the response to be the one the history's last segment reads | the event log's `Close` is recorded after; it carries the grouping proof (QD5d), not the response's |
+| TiKV | the engine write takes the new history as a ghost argument and requires it to extend the old one legally | the write and its record are one call; a client reply is recorded by `ghost_store_reply` (requires `reply_matched`) before the callback | no separate close |
+| Mako | not changed (left out by decision) | | |
+| delta-rs, quinn | not on `main`; delta-rs done on `delta-rs-sb`, quinn not started | | |
+
+**Where a rule is kept by the order of the code, not by an interface.** kad's and Timely's records are ghost
+assignments preceded by the lemma that certifies them (no function stands between); smoltcp's `emit` and TiKV's
+reply callback are the host's closures and take no ghost argument. In these places the check stands at the
+program point, verified, but a second call written elsewhere would not be stopped by a precondition.
+
+**Not under the rules.** raft-rs's leader sends (above). Messages the specification does not have: OpenRaft's and
+raft-rs's Pre-Vote traffic, Timely's data messages, quinn's two `BLOCKED` frames. kad's `pending_rpcs` path
+(KG20). Effects that are not messages (Qdrant's storage write is recorded after its call).
+
 ## 7. What the framework rejects or does not cover
 
 - **Content not determined at the send.** If a message must leave and the rest of the action depends

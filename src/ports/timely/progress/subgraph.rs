@@ -2248,6 +2248,22 @@ where
             let ghost auth = self.lview().temp;
             self.log = Ghost(gl::action_seg(lb, self.me(), LAction::SendUpd { msg: auth }, LView { temp: ZMset::empty(), prop: self.lview().prop }));
             proof {
+                // [SR] certified before the batch is handed out: sending the whole buffer is the model's `SendUpd` from
+                // this view, so the log with the record still refines (for a lawful type, inside the gate, while exact)
+                if s0.logs() && lh && self.gate() && self.view_exact() {
+                    assert(s0.view_exact());
+                    reveal(laws_hold);
+                    lemma_key_laws_location();
+                    lemma_key_laws_pair::<Location, TInner>();
+                    let v0 = s0.lview();
+                    let vp = LView { temp: ZMset::<(int, TInner)>::empty(), prop: v0.prop };
+                    assert(self.lview() == v0);
+                    assert(local_step(self.dataflow(), self.ext(), v0, LAction::SendUpd { msg: v0.temp }, vp));
+                    gl::lemma_action_seg(self.consts(), self.init_lview(), lb, self.me(), LAction::SendUpd { msg: v0.temp }, vp);
+                    assert(gl::log_inv(self.consts(), self.init_lview(), self.log@));
+                }
+            }
+            proof {
                 // the log's send is the message the transport is asked to carry
                 assert(self.log@[self.log@.len() - 2] == gl::Entry::<TInner>::Send(self.me(), auth));
                 assert(auth == batch_msg(self.progcaster.shape(), self.local_pointstamp@));
