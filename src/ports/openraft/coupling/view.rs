@@ -696,6 +696,30 @@ pub open spec fn is_msg_cmd(c: Command) -> bool {
     c is SendVote
 }
 
+/// [O14] The commands that carry a network message: a vote request, a Pre-Vote request, a reply. They enter the
+/// queue through `EngineOutput::hand_out` only.
+pub open spec fn net_cmd(c: Command) -> bool {
+    c is SendVote || c is SendPreVote || c is Respond
+}
+
+/// [O14] The send rule: the command's message `m` is certified. It stands in the view, where every record belongs to
+/// a certified group (a ticket is its action from its place when it is opened, `tl_group_open`), and it is the
+/// command's reading. A snapshot reply's reading is not defined by the port: `m` is then the message its step
+/// records. A Pre-Vote request is not a message of the specification (it changes no state at its receiver): the
+/// one exception, as in O12.
+pub open spec fn msg_cert(st: RaftState, c: Command, m: LRaftMessage) -> bool {
+    match c {
+        Command::SendVote { vote_req } => m == vote_req_view(st.universe(), vote_req) && recorded(st.glog(), m),
+        Command::Respond { when, resp } => recorded(st.glog(), m) && (match resp {
+            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] m == ae_reply_view(st.universe(), st.gc().my_id, v, vs.value),
+            Respond::Vote(vs) => m == vote_resp_view(st.universe(), vs.value, st.gc().my_id),
+            _ => true,
+        }),
+        Command::SendPreVote { .. } => true,
+        _ => false,
+    }
+}
+
 /// A command's messages are recorded in the ghost log.
 pub open spec fn cmd_ok(u: Set<u64>, log: Seq<Entry>, c: Command) -> bool {
     match c {
@@ -1674,6 +1698,24 @@ impl Engine {
         crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
         Engine::lemma_same_tl_grows(pre, post);
         Engine::lemma_resp_ok_kept(pre, post);
+    }
+
+    /// [O14] A step that hands out one bound reply, last, and changes nothing else keeps the invariant: what a
+    /// reply's hand-out leaves once its segment was recorded first.
+    pub(crate) proof fn lemma_inv_out_resp(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: post.output, ..pre }),
+            out_frame_but_last(pre.output, post.output),
+            post.last_resp_bound(),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_wire_ok_out(pre, post);
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_push(pre, post);
     }
 
     /// [O4-7] The io progress beyond the accepted ids (what was submitted and flushed, the snapshot's) is no part of

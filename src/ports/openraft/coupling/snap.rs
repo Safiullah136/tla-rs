@@ -118,17 +118,20 @@ impl Engine {
     }
 
     /// [O4-5, S11] A snapshot below this node's vote (`accept_vote` refused it): the stale refusal. Nothing changes.
-    pub(crate) fn ghost_snap_stale(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(sn): Ghost<SmSnapshotOf>)
+    // [O14] Called before `accept_vote`, which hands the refusal out: `cond` is the refusal's condition, read off
+    // the state before the call; when it is false nothing is recorded and the Engine is as it was.
+    pub(crate) fn ghost_snap_stale(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(sn): Ghost<SmSnapshotOf>, Ghost(cond): Ghost<bool>)
         requires
             pre.inv(),
             pre.snap_req_ok(v, sn),
             *old(self) == (Engine { output: old(self).output, ..pre }),
-            Engine::out_frame_resp(pre, *old(self)),   // [O10-13] the refusal queued by `accept_vote`
-            !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
+            Engine::out_frame_resp(pre, *old(self)),   // [O10-13] the output so far
+            cond == !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(v.leader_id, v.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed)),
         ensures
+            !cond ==> *self == *old(self),
             crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(pre.state.universe(), v.leader_id.node_id), snap_msg(pre.state.universe(), v, sn))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
-            crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), v.leader_id.node_id), snap_stale_resp(replay(pre.state.glog()), pre.state.gc())),   // [A20-7] the refusal is recorded, to the request's leader
+            cond ==> crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), v.leader_id.node_id), snap_stale_resp(replay(pre.state.glog()), pre.state.gc())),   // [A20-7] the refusal is recorded, to the request's leader
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
         let ghost u = pre.state.universe();
@@ -144,6 +147,10 @@ impl Engine {
         let ghost label = snap_label(u, v, sn);
         let ghost old_self = *self;
         proof {
+            // [O14] the output so far keeps the invariant: nothing new, or one bound reply
+            if out_frame(pre.output, old_self.output) { Engine::lemma_inv_out(pre, old_self); } else { Engine::lemma_inv_out_resp(pre, old_self); }
+        }
+        proof { if cond {
             reveal(Engine::wf);
             broadcast use vstd::laws_cmp::group_laws_cmp;
             crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(r, v.committed, w, pre.state.vote.data.committed);
@@ -155,10 +162,12 @@ impl Engine {
             crate::ports::openraft::coupling::vote::lemma_send_one((src, snap_stale_resp(s, c)));
             assert(install_stale(s, s, c, enc(u, r.term, r.node_id), seq![snap_stale_resp(s, c)]));
             assert(segment_ok(s, c, opener, sets, sends, label));
-        }
-        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data))));   // [O10-13] the host holds the refusal until the vote's io flushes (`accept_vote`)
-        proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), xs); }   // [A20-7]
-        proof {
+        } }
+        self.state.record_segment_if(Ghost(cond), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data))));   // [O10-13] the host holds the refusal until the vote's io flushes (`accept_vote`)
+        // [O14] without a refusal the ticket history is left as it was (the recording's settle included)
+        self.state.gs.tl = Ghost(if cond { self.state.gs.tl@ } else { old_self.state.gs.tl@ });
+        proof { if cond {
+            let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), xs);   // [A20-7]
             Engine::lemma_wf_ghost_only(&old_self, self);
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_out(pre, *self);
@@ -166,7 +175,10 @@ impl Engine {
             RaftState::lemma_tick_grows(old_self.state, self.state);   // [O10-13]
             Engine::lemma_resp_ok_step(pre, old_self, *self);
             assert(self.state.snap_in() == pre.state.snap_in());   // the snapshot and purge targets are not ghost state
-        }
+        } else {
+            assert(*self == old_self);
+            crate::ports::openraft::coupling::grows::lemma_log_grows_refl(self.state);
+        } }
     }
 }
 
