@@ -646,7 +646,8 @@ has both properties, and the rule is about the order of that call and the hand-o
 `outs` are still tied to the queue by the step contracts, not by a record the interface maintains.
 
 **Status.** Modules `engine_impl`, `engine_output`, `vote_handler`, `coupling::{snap, view, vote}` at the default
-rlimit: 139 verified, no trigger notes.
+rlimit: 139 verified, no trigger notes. **Gate green** at `5ed96aac` (2026-11-15: format, test, lint, rolling 9,246
+verified / 0 errors, drift, mako; no trigger notes; logs `~/gate-logs/o14-5ed96aac`). Not merged.
 
 ## 0. Claims and the structure of the artifacts
 
