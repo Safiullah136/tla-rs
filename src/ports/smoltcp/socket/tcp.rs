@@ -6049,6 +6049,34 @@ impl<'a> Socket<'a> {
         Ok(tuple) // [port, NT7]
     }
 
+    /// [port, SR] The send interface of `dispatch`: the one call of the interface's `emit`. The packet is handed
+    /// out only when the socket's log ends with the record of its emission (`r`, after `lb`), whose send is the
+    /// packet as this socket reads it. `log_push` recorded it, and `log_push` requires the endpoint's step: the
+    /// packet is certified, then recorded, then handed out. The body is the call, nothing else.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn emit_recorded<F, E>(&self, emit: F, cx: &mut Context, meta: PacketMeta, pkt: (IpRepr, TcpRepr),
+        Ghost(lb): Ghost<Seq<crate::protocol::Tcp::ghost_log::Entry>>, Ghost(r): Ghost<Rec>) -> (x: Result<(), E>)
+    where
+        F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
+        requires
+            // IOMatch at the send: the log ends with this packet's record
+            self.gh.log@ == lb + rec_entries(r),
+            r.sent == Some(self.out_seg_w(wire_of(pkt.0, pkt.1))),
+            // the interface's `emit`, as `dispatch` requires it
+            ctx_ok(old(cx)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
+                #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
+                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
+        ensures
+            ctx_ok(final(cx)),
+            x is Ok ==> final(cx).wire@ == old(cx).wire@.push(wire_of(pkt.0, pkt.1)),
+            x is Err ==> final(cx).wire@ == old(cx).wire@,
+    {
+        emit(cx, meta, pkt)
+    }
+
     /// [port, NT7] `dispatch`, part 2: the segment, its emission, and what a sent segment updates.
     #[verifier::deprecated_postcondition_mut_ref_style(false)]
     // [N3] was rlimit(120), passing at 60. [fix TCP-05 to TCP-12] In its own solver it passes at 500 and not at 300
@@ -6382,8 +6410,9 @@ impl<'a> Socket<'a> {
         proof {
             assert(self.gh.log@ == lb + rec_entries(s1.emit_rec(seg, t)));
             assert(seg == s1.out_seg_w(wire_of(ip_repr, repr)));
+            self.lemma_wire_view(s1, seg, t, wire_of(ip_repr, repr));   // the socket reads the packet as the recorded segment
         }
-        match emit(cx, packet_meta, (ip_repr, repr)) { // [port, T3] `?` spelled out: the Err arm takes the record back
+        match self.emit_recorded(emit, cx, packet_meta, (ip_repr, repr), Ghost(lb), Ghost(r)) { // [port, SR] `emit(cx, packet_meta, (ip_repr, repr))`; [port, T3] `?` spelled out: the Err arm takes the record back
             Ok(()) => {}
             Err(e) => {
                 self.gh.log = Ghost(lb); // [A18-2b] nothing left the socket
