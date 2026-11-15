@@ -3684,7 +3684,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.r.send(to_send, &mut self.msgs);
                 // [A7] the refusal carries no commit position: an empty share (LShareCommit
                 // with 0/0) at this term, nothing changes
-                self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+                // [SR] the action is certified before its send is recorded
+                let ghost perm = RPerm { label: ActionLabel::ShareCommit { commit: 0int, commit_term: 0int }, post: replay(self.log@), sends: seq![msg_view(self.universe(), self.msgs@.last())] };
+                proof {
+                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    assert(replay(self.log@) == s0);
+                    self.lemma_share_commit(s0, 0int, 0int, perm.sends);
+                    assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                    assert(perm.sends.take(0) =~= seg_sends(self.log@));
+                    assert(certified(self.log@, self.c@, perm));
+                    assert(next_send(self.log@, perm, msg_view(self.universe(), self.msgs@.last())));
+                }
+                self.ghost_send_cert(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())), Ghost(perm));
                 proof {
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                     assert(seg_sends(self.log@) =~= seq![LRaftMessage::CommitInfo {
@@ -3694,7 +3705,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     self.lemma_share_commit(s0, 0int, 0int, seg_sends(self.log@));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::ShareCommit { commit: 0int, commit_term: 0int });
                 }
-                self.close_seg(Ghost(ActionLabel::ShareCommit { commit: 0int, commit_term: 0int }));
+                self.close_seg_cert(Ghost(perm));
             } else {
                 // ignore other cases
                 info!(
@@ -4115,14 +4126,24 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost commit_term = if full && committed > 0 { self.r.raft_log.spec_term_at(committed) } else { 0int };
         let ghost ci = LRaftMessage::CommitInfo { term: self.r.term as int, commit, commit_term };
         let ghost lbl = ActionLabel::ShareCommit { commit, commit_term };
-        self.ghost_send(Ghost(dst), Ghost(ci));
+        // [SR] the action is certified before its send is recorded
+        let ghost perm = RPerm { label: lbl, post: replay(self.log@), sends: seq![ci] };
+        proof {
+            assert(replay(self.log@) == s0);
+            self.lemma_share_commit(s0, commit, commit_term, perm.sends);
+            assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+            assert(perm.sends.take(0) =~= seg_sends(self.log@));
+            assert(certified(self.log@, self.c@, perm));
+            assert(next_send(self.log@, perm, ci));
+        }
+        self.ghost_send_cert(Ghost(dst), Ghost(ci), Ghost(perm));
         proof {
             assert(seg_sends(self.log@) =~= seq![ci]);
             assert(replay(self.log@) == s0);
             self.lemma_share_commit(s0, commit, commit_term, seg_sends(self.log@));
             self.lemma_seg_dsts_ok_to(dst, lbl);
         }
-        self.close_seg(Ghost(lbl));
+        self.close_seg_cert(Ghost(perm));
     }
 
     fn log_vote_approve(&self, m: &Message) {
@@ -6192,8 +6213,21 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             to_send.index = self.raft_log.committed;
             to_send.commit = self.raft_log.committed;
             let ghost pre_send = *self;
+            // [SR] certified, then recorded, then handed out: the message the wrapper will queue is `spec_sent`'s
+            let ghost sent = self.r.spec_sent(to_send);
+            let ghost perm = RPerm { label: ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int }, post: replay(self.log@), sends: seq![msg_view(self.universe(), sent)] };
+            proof {
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
+                assert(s0.served_ctxs == Set::<int>::empty());
+                assert(LFollowerStaleAppend(s0, replay(self.log@), self.c@, m.term as int, m.index as int, perm.sends));
+                assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                assert(perm.sends.take(0) =~= seg_sends(self.log@));
+                assert(certified(self.log@, self.c@, perm));
+                assert(next_send(self.log@, perm, msg_view(self.universe(), sent)));
+            }
+            self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
             self.r.send(to_send, &mut self.msgs);
-            self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+            proof { assert(self.msgs@.last() == sent); }
             proof {
                 self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                 assert(seg_sends(self.log@) =~= seq![msg_view(self.universe(), pre_send.r.spec_sent(to_send))]);
@@ -6202,7 +6236,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(LFollowerStaleAppend(s0, replay(self.log@), self.c@, m.term as int, m.index as int, seg_sends(self.log@)));
                 self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int });
             }
-            self.close_seg(Ghost(ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int }));
+            self.close_seg_cert(Ghost(perm));
             return;
         }
 
@@ -6419,7 +6453,19 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost sent_msg = self.r.spec_sent(to_send);
         let ghost src = rank(voters, m.from);
         let ghost label = ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int, ae_read_ctx: rc };
-        self.ghost_send(Ghost(src), Ghost(msg_view(voters, sent_msg)));
+        // [SR] the action is certified before its send is recorded
+        let ghost perm = RPerm { label: label, post: replay(self.log@), sends: seq![msg_view(voters, sent_msg)] };
+        proof {
+            assert(sent_msg.context@ == ctx0);
+            assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
+            assert(s0.served_ctxs == Set::<int>::empty());
+            assert(LFollowerHeartbeat(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, rc, perm.sends));
+            assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+            assert(perm.sends.take(0) =~= seg_sends(self.log@));
+            assert(certified(self.log@, self.c@, perm));
+            assert(next_send(self.log@, perm, msg_view(voters, sent_msg)));
+        }
+        self.ghost_send_cert(Ghost(src), Ghost(msg_view(voters, sent_msg)), Ghost(perm));
         proof {
             assert(sent_msg.context@ == ctx0);
             assert(seg_sends(self.log@) =~= seq![msg_view(voters, sent_msg)]);
@@ -6428,7 +6474,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(LFollowerHeartbeat(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, rc, seg_sends(self.log@)));
             self.lemma_seg_dsts_ok_to(src, label);
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(perm));
         let ghost pre_send = *self;
         self.r.send(to_send, &mut self.msgs);
         proof {
