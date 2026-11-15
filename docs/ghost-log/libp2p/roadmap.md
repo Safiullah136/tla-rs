@@ -543,4 +543,6 @@ events for the application (`GenerateEvent`, twenty sites) still enter the queue
 `queue_ok_seq` at the step's end, as before. `pending_rpcs` (a request kept for a peer being dialed, handed to the
 handler by the unverified `preload_new_handler`) has no binding at all: KG20, unchanged.
 
-**Status.** `ports::kad::behaviour`: 221 verified at the default rlimit, no trigger notes.
+**Status.** `ports::kad::behaviour`: 221 verified at the default rlimit, no trigger notes. **Gate green** at `929720ba`
+(2026-11-15: format, test, lint, rolling 9,448 verified / 0 errors, drift, mako; no trigger notes; a fresh
+checkout; logs `~/gate-logs/kad-send-929720ba`). Not merged.
