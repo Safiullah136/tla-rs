@@ -3828,9 +3828,40 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
             let ghost pre_send = *self;
             let ghost k_share = self.log@.len() - 2;
-            self.r.send(to_send, &mut self.msgs);
+            // [SR] The grant is certified before its reply is recorded, and the reply is recorded before it is handed
+            // out. The vote is written after the hand-out, so the permission names the state the action ends in.
+            let ghost sent = self.r.spec_sent(to_send);
+            let ghost gperm = RPerm {
+                label: ActionLabel::GrantVote {
+                    candidate_term: m.term as int,
+                    candidate_last_log_term: m.log_term as int,
+                    candidate_last_log_index: m.index as int,
+                    candidate_id: rank(self.universe(), m.from),
+                },
+                post: LState { has_voted: true, voted_for: rank(self.universe(), m.from), ..replay(self.log@) },
+                sends: seq![msg_view(self.universe(), sent)],
+            };
             if m.get_msg_type() == MessageType::MsgRequestVote {
-                self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+                proof {
+                    assert(role_view(self.r.state) == LServerRole::Follower);
+                    assert(self.state_view() == replay(self.log@));
+                    assert(gperm.sends =~= seq![LRaftMessage::VoteResponse {
+                        term: m.term as int, granted: true, voter: self.c@.my_id,
+                    }]);
+                    assert(self.r.state != StateRole::Leader);
+                    assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g());
+                    assert(s_mid.pending_reads =~= Seq::<LReadReq>::empty());
+                    self.lemma_grant_vote_at(s_mid, gperm.post, m, self.r.vote, gperm.sends);
+                    assert(seg_sends(self.log@) =~= Seq::<LRaftMessage>::empty());
+                    assert(gperm.sends.take(0) =~= seg_sends(self.log@));
+                    assert(certified(self.log@, self.c@, gperm));
+                    assert(next_send(self.log@, gperm, msg_view(self.universe(), sent)));
+                }
+                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(gperm));
+            }
+            self.r.send(to_send, &mut self.msgs);
+            proof { assert(self.msgs@.last() == sent); }
+            if m.get_msg_type() == MessageType::MsgRequestVote {
                 proof {
                     let x = self.msgs@.last();
                     assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
@@ -3881,12 +3912,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         candidate_id: rank(self.universe(), m.from),
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::GrantVote {
-                    candidate_term: m.term as int,
-                    candidate_last_log_term: m.log_term as int,
-                    candidate_last_log_index: m.index as int,
-                    candidate_id: rank(self.universe(), m.from),
-                }));
+                self.close_seg_cert(Ghost(gperm));   // [SR] the vote written and the reply recorded are the permission's
             }
             // [A7] a pre-vote grant changes nothing and records nothing: the
             // request's group is dropped by `settle` below

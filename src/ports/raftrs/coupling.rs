@@ -4170,6 +4170,47 @@ impl<T: Storage> Raft<T> {
             m.index as int, rank(self.universe(), m.from), sent));
     }
 
+    /// [SR] `lemma_grant_vote` with the action's end state given (`s2`): what certifies the grant before its
+    /// reply is recorded, while the vote is still to be written.
+    pub proof fn lemma_grant_vote_at(&self, s_mid: LState, s2: LState, m: Message, pre_vote: u64, sent: Seq<LRaftMessage>)
+        requires
+            self.r.raft_log.wf(), // [A14 H3] (the view lemmas need it)
+            self.r.raft_log.spec_last_index() >= 0,
+            self.c@.my_id == rank(self.universe(), self.r.id),
+            s_mid.log == self.log_view(),
+            s_mid.current_term == m.term as int,
+            s_mid.has_voted == (pre_vote != 0),
+            s_mid.voted_for == (if pre_vote == 0 { 0int } else { rank(self.universe(), pre_vote) }),
+            s_mid.pending_reads == Seq::<LReadReq>::empty(), s_mid.served_ctxs == Set::<int>::empty(), // [A8] a non-leader's
+            pre_vote == m.from || pre_vote == 0,
+            m.from != 0,
+            ({
+                let last = self.r.raft_log.spec_last_index();
+                let my_last_term: int = if last == 0 { 0int } else { self.r.raft_log.spec_term_at(last) };
+                m.log_term as int > my_last_term || (m.log_term as int == my_last_term && m.index as int >= last)
+            }),
+            s2 == (LState {
+                role: LServerRole::Follower, has_voted: true, voted_for: rank(self.universe(), m.from), ..s_mid
+            }),
+            sent == seq![LRaftMessage::VoteResponse { term: m.term as int, granted: true, voter: self.c@.my_id }],
+        ensures
+            action_holds(ActionLabel::GrantVote {
+                candidate_term: m.term as int, candidate_last_log_term: m.log_term as int,
+                candidate_last_log_index: m.index as int, candidate_id: rank(self.universe(), m.from),
+            }, s_mid, s2, self.c@, sent),
+    {
+        let last = self.r.raft_log.spec_last_index();
+        assert(s_mid.log.len() == last);
+        if last > 0 {
+            self.r.raft_log.lemma_match_exact_from_commit(last); // [A14 H3] the last position's term is known
+            self.r.raft_log.lemma_view_term(self.base(), last);
+            assert(s_mid.log[last - 1].term == self.r.raft_log.spec_term_at(last));
+        }
+        assert(candidate_log_ok(s_mid, m.log_term as int, m.index as int));
+        assert(LGrantVote(s_mid, s2, self.c@, m.term as int, m.log_term as int,
+            m.index as int, rank(self.universe(), m.from), sent));
+    }
+
     /// The vote refusal, on α: unguarded (the commit position raft-rs attaches
     /// to it is a share of its own, `lemma_share_commit`).
     pub proof fn lemma_reject_vote(&self, s_mid: LState, m: Message, sent: Seq<LRaftMessage>)
