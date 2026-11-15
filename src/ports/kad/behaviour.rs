@@ -2058,6 +2058,21 @@ pub(crate) open spec fn response_output(o: spec::Output, qid: QueryId, body: spe
 }
 
 /// A queue extended by messages the (grown) log records stays certified.
+/// [SR] The send interface (`docs/ghost-log/openraft/roadmap.md` §0.7, the rule): a message for the wire enters the
+/// swarm queue here. The node's log (`glog`, the field itself) must already record it: `entry_ok`, for a message a
+/// `Send` from this node to the peer whose body the message says. A segment is recorded whole and only as a step of
+/// the specification (`gl::lemma_full_seg`), so a recorded message is certified. A free function: it is also called
+/// while a query of the pool is borrowed.
+pub(crate) fn hand_out(q: &mut VecDeque<ToSwarm<Event, HandlerIn>>, glog: &Ghost<Seq<gl::Entry>>, x: ToSwarm<Event, HandlerIn>,
+                       Ghost(id): Ghost<spec::PeerId>)
+    requires
+        x matches ToSwarm::NotifyHandler { event, .. } && crate::ports::kad::surface::transport::is_message(event),
+        entry_ok(x, id, glog@),
+    ensures q@ == old(q)@.push(x),
+{
+    q.push_back(x)
+}
+
 pub(crate) proof fn lemma_queue_extend(q0: Seq<ToSwarm<Event, HandlerIn>>, q1: Seq<ToSwarm<Event, HandlerIn>>, id: spec::PeerId,
                                        l0: Seq<gl::Entry>, l1: Seq<gl::Entry>)
     requires
@@ -7222,16 +7237,8 @@ where
             // the original publisher should never change as a result of replication
             // and the publisher is always assumed to have the "right" value.
             let ghost ev = HandlerIn::PutRecordRes { key: record.key, value: record.value, request_id }; // [outputs]
-            self.queued_events.push_back(ToSwarm::NotifyHandler {
-                peer_id: source,
-                handler: NotifyHandler::One(connection),
-                event: HandlerIn::PutRecordRes {
-                    key: record.key,
-                    value: record.value,
-                    request_id,
-                },
-            });
-            // [port, K3, I] one segment: RecvPut, not stored, echoed
+            // [port, K3, I] one segment: RecvPut, not stored, echoed. [SR] Recorded (and so certified) before the echo is
+            // handed out.
             let ghost ps = seq![snode::reply(v0, pkt, spec::Body::PutValueResp { key: w.key, value: w.value }, self.gnow@)];
             let ghost step = snode::Step::RecvPut { stored: false, expires: None };
             proof {
@@ -7241,8 +7248,18 @@ where
                 gl::lemma_full_seg_recorded(log0, self.gnow@, Some(pkt), Seq::empty(), ps, step);
             }
             self.glog = Ghost(gl::full_seg(log0, self.gnow@, Some(pkt), Seq::empty(), ps, step));
+            proof { crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@, ps[0], source, ev); }
+            let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
+            hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
+                peer_id: source,
+                handler: NotifyHandler::One(connection),
+                event: HandlerIn::PutRecordRes {
+                    key: record.key,
+                    value: record.value,
+                    request_id,
+                },
+            }, Ghost(gid0));
             proof { // [outputs] the echo queued is the segment's send
-                crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@, ps[0], source, ev);
                 lemma_queue_extend(old(self).queued_events@, self.queued_events@, self.gid(), log0, self.glog@);
             }
             return;
@@ -7393,7 +7410,12 @@ where
         }
         self.gnow = Ghost(tnow);
         let ghost ev = HandlerIn::PutRecordRes { key: record.key, value: record.value, request_id }; // [outputs]
-        self.queued_events.push_back(ToSwarm::NotifyHandler {
+        proof { // [SR] the echo is recorded (its segment certified) before it is handed out
+            gl::lemma_full_seg_recorded(log0, tnow, Some(pkt), fs, ps, step);
+            crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@, ps[0], source, ev);
+        }
+        let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
+        hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
             peer_id: source,
             handler: NotifyHandler::One(connection),
             event: HandlerIn::PutRecordRes {
@@ -7401,7 +7423,7 @@ where
                 value: record.value,
                 request_id,
             },
-        });
+        }, Ghost(gid0));
         proof { // [outputs] the echo queued is the segment's send
             gl::lemma_full_seg_recorded(log0, tnow, Some(pkt), fs, ps, step);
             crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@, ps[0], source, ev);
@@ -8559,14 +8581,19 @@ where
                     }));
 
                 let ghost ev = HandlerIn::FindNodeRes { closer_peers, request_id }; // [outputs]
-                self.queued_events.push_back(ToSwarm::NotifyHandler {
+                proof { // [SR] the reply is recorded (its segment certified) before it is handed out
+                    crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@,
+                        snode::reply(vs, pkt, spec::Body::FindNodeResp { closer }, self.gnow@), source, ev);
+                }
+                let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
+                hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                     peer_id: source,
                     handler: NotifyHandler::One(connection),
                     event: HandlerIn::FindNodeRes {
                         closer_peers,
                         request_id,
                     },
-                });
+                }, Ghost(gid0));
                 proof { // [outputs] the reply queued is the segment's send
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@,
                         snode::reply(vs, pkt, spec::Body::FindNodeResp { closer }, self.gnow@), source, ev);
@@ -8654,7 +8681,12 @@ where
                     }));
 
                 let ghost ev = HandlerIn::GetProvidersRes { closer_peers, provider_peers, request_id }; // [outputs]
-                self.queued_events.push_back(ToSwarm::NotifyHandler {
+                proof { // [SR] the reply is recorded (its segment certified) before it is handed out
+                    crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@,
+                        snode::reply(vs, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t), source, ev);
+                }
+                let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
+                hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                     peer_id: source,
                     handler: NotifyHandler::One(connection),
                     event: HandlerIn::GetProvidersRes {
@@ -8662,7 +8694,7 @@ where
                         provider_peers,
                         request_id,
                     },
-                });
+                }, Ghost(gid0));
                 proof { // [outputs] the reply queued is the segment's send
                     crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@,
                         snode::reply(vs, pkt, spec::Body::GetProvidersResp { providers: provs, closer }, t), source, ev);
@@ -8869,7 +8901,18 @@ where
 
                 let ghost ev = HandlerIn::GetRecordRes { record, closer_peers, request_id }; // [outputs]
                 let ghost rec0 = record;
-                self.queued_events.push_back(ToSwarm::NotifyHandler {
+                proof { // [SR] the reply is recorded (its segment certified) before it is handed out; a served record is
+                        // the store's, so its wire copy has its key and value
+                    if let Some(r) = rec0 {
+                        assert(r == self.store.records_view()[kv]);
+                        assert(vs.store[kv] == record_view(self.store.records_view()[kv], gvs[kv]));
+                        assert(ttl == crate::ports::kad::surface::transport::proto_ttl(r.expires, crate::ports::kad::surface::transport::reply_encoded_at(pkt)));
+                    }
+                    crate::ports::kad::surface::transport::lemma_sent_ok_of_recorded(self.gid(), self.glog@,
+                        snode::reply(vs, pkt, spec::Body::GetValueResp { record: wrec, closer }, tnow), source, ev);
+                }
+                let ghost gid0 = self.gid();   // [SR] read before the queue is borrowed
+                hand_out(&mut self.queued_events, &self.glog, ToSwarm::NotifyHandler {   // [port, SR] `self.queued_events.push_back`
                     peer_id: source,
                     handler: NotifyHandler::One(connection),
                     event: HandlerIn::GetRecordRes {
@@ -8877,7 +8920,7 @@ where
                         closer_peers,
                         request_id,
                     },
-                });
+                }, Ghost(gid0));
                 proof { // [outputs] the reply queued is the segment's send; a served record is the store's, so its wire
                         // copy has its key and value
                     if let Some(r) = rec0 {
