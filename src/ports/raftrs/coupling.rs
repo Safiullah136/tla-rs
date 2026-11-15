@@ -1625,6 +1625,25 @@ pub open spec fn exec_frame_sans_tv<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -
 
 /// [A14 T1] The node the core's ghost operations act on: the log, the constants, the
 /// one primitive, and the frame (`exec_frame`: nothing but the log moves).
+/// [SR] The answers to a prefix of the popped reads are a prefix of the answers to all of them: what makes each
+/// answer of a `ReadAnswer` the next message its permission permits.
+pub proof fn lemma_read_responses_take(term: int, p: Seq<LReadReq>, i: int)
+    requires 0 <= i <= p.len(),
+    ensures
+        crate::protocol::Raft::read_index::read_responses(term, p.take(i)).len() <= crate::protocol::Raft::read_index::read_responses(term, p).len(),
+        crate::protocol::Raft::read_index::read_responses(term, p).take(crate::protocol::Raft::read_index::read_responses(term, p.take(i)).len() as int)
+            =~= crate::protocol::Raft::read_index::read_responses(term, p.take(i)),
+    decreases p.len(),
+{
+    if i == p.len() {
+        assert(p.take(i) =~= p);
+    } else {
+        let d = p.drop_last();
+        assert(d.take(i) =~= p.take(i));
+        lemma_read_responses_take(term, d, i);
+    }
+}
+
 /// [SR] A permission of the raft-rs log: an action's label, the state it ends in, the messages it sends.
 pub type RPerm = crate::protocol::ghost_log_node::Perm<crate::protocol::Raft::ghost_log::RaftP>;
 

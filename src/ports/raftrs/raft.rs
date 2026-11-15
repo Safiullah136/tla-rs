@@ -4792,11 +4792,41 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(pre_adv.coupled());
             assert(pre_adv.served_g() == s0.served_ctxs);
         }
+        // [SR] The read answer is certified before its first answer is recorded: the reads to answer are popped and
+        // the state is written, so the action's end state and its answers, in order, are known here.
+        let ghost rperm = RPerm { label, post: replay(self.log@), sends: read_responses(term, popped) };
+        proof {
+            assert(s0.role is Leader);
+            assert(term == s0.current_term);
+            assert(s0.pending_reads == reads0);
+            assert(read_ctxs(reads0).contains(cv));
+            assert(read_quorum_reached(reads0, cv, s0.config, s0.outgoing));
+            assert(read_pos(reads0, cv) == k);
+            assert forall|x: int| 0 <= x <= k && (#[trigger] reads0[x]).has_origin implies self.c@.servers.contains(reads0[x].origin) by {
+                assert(reads0[x] == pre_adv.read_req_view(x));
+                let st = pre_adv.r.read_only.status_at(x);
+                assert(st.req.from != INVALID_ID);
+                assert(u.contains(st.req.from)); // a node of the universe (the gate)
+                lemma_rank_bounds(u, st.req.from);
+            }
+            assert(replay(self.log@).pending_reads == reads0.skip(k + 1));
+            assert(replay(self.log@).served_ctxs == s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))));
+            assert(replay(self.log@) == (LState {
+                pending_reads: reads0.skip(k + 1),
+                served_ctxs: s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))),
+                ..s0
+            }));
+            assert(rperm.sends == read_responses(s0.current_term, reads0.take(k + 1)));
+            assert(read_answer_ok(s0, replay(self.log@), self.c@, cv, rperm.sends));
+            assert(LReadAnswer(s0, replay(self.log@), self.c@, cv, rperm.sends));
+            assert(certified(self.log@, self.c@, rperm));
+        }
         // [port, T3] `for rs in <Vec>` as a loop that moves each status out in queue order
         let n = rss.len();
         let mut j: usize = 0;
         while j < n
             invariant
+                certified(self.log@, self.c@, rperm), rperm.sends == read_responses(term, popped), // [SR]
                 // [A13 F2] the outputs pushed here are witnessed only once the segment closes
                 self.inv_mid_no_outs(), self.r.state == StateRole::Leader,
                 self.r.read_states@.len() >= n0, self.r.read_states@.take(n0 as int) == pre_loop.r.read_states@,
@@ -4848,9 +4878,40 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             let ghost req0 = rs.req;
             if let Some(msg) = self.handle_ready_read_index(rs.req, rs.index) {
                 let ghost pre_send = *self;
-                self.r.send(msg, &mut self.msgs);
-                self.ghost_send(Ghost(rank(u, self.msgs@.last().to)), Ghost(msg_view(u, self.msgs@.last())));
+                // [SR] recorded as the permission's next answer, then handed out
+                let ghost sent = self.r.spec_sent(msg);
                 proof {
+                    assert(sent.msg_type == MessageType::MsgReadIndexResp);
+                    assert(sent.term as int == term);
+                    assert(sent.entries == rs.req.entries);
+                    assert(sent.entries@.len() > 0);
+                    assert(ctx_view(sent.entries@[0].data@) == rv.tag);   // [fix F9] the answer returns the tag
+                    assert(sent.index as int == rv.read_index);
+                    assert(sent.to == rs.req.from);
+                    assert(pre_adv.voters() == voters && pre_adv.universe() == self.universe());
+                    assert(rank(u, sent.to) == rv.origin);
+                    assert(msg_view(u, sent) == (LRaftMessage::ReadIndexResp {
+                        term: term, ctx: rv.tag, index: rv.read_index, origin: rv.origin }));
+                    assert(rv.has_origin);
+                    let pt = popped.take(j as int + 1);
+                    assert(pt.len() == j + 1);
+                    assert(pt.drop_last() == popped.take(j as int));
+                    assert(pt.last() == rv);
+                    assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)).push(msg_view(u, sent)));
+                    crate::ports::raftrs::coupling::lemma_read_responses_take(term, popped, j as int + 1);
+                    let q = seg_sends(self.log@);
+                    assert(q == read_responses(term, popped.take(j as int)));
+                    assert(rperm.sends.take(q.len() as int + 1) =~= q.push(msg_view(u, sent)));
+                    assert(rperm.sends.take(q.len() as int) =~= q) by {
+                        assert(rperm.sends.take(q.len() as int + 1).take(q.len() as int) =~= rperm.sends.take(q.len() as int));
+                    }
+                    assert(rperm.sends[q.len() as int] == rperm.sends.take(q.len() as int + 1)[q.len() as int]);
+                    assert(next_send(self.log@, rperm, msg_view(u, sent)));
+                }
+                self.ghost_send_cert(Ghost(rank(u, sent.to)), Ghost(msg_view(u, sent)), Ghost(rperm));
+                self.r.send(msg, &mut self.msgs);
+                proof {
+                    assert(self.msgs@.last() == sent);
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                     // [A13 F2] the log grew by the send's record
                     lemma_log_grows_push(pre_send.log@, self.log@.last());
@@ -4936,7 +4997,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.lemma_seg_dsts_ok_free(label);
         }
         let ghost pre_close = *self;
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(rperm));   // [SR] the state and the answers are the permission's
         // [A13 F2] the segment just closed witnesses every local read answered here; the
         // earlier outputs' witnesses survive the log's growth
         proof {
