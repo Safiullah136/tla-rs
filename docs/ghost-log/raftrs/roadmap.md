@@ -2115,14 +2115,13 @@ segment without a permission.
 | `answer_reads` | one action, several messages: certified once before the loop (the reads are popped and the state is written by then), and each answer is recorded as the permission's next message (`lemma_read_responses_take`) |
 | 22 closes of segments without a message | `close_seg_cert` with the permission built at the close: certified right before the close |
 
-**Not reordered: the leader's own sends** (`ghost_emit`, six sites: `send_append`, `bcast_append`, the heartbeats).
-They are queued inside `RaftCore`, which holds no ghost log, and recorded as whole segments after the sender
-returns. The recording certifies before it writes the log (`lemma_emit`), so (1) precedes (2); but the queue push
-precedes the record. Nothing leaves the node before the step returns, where `wire_ok` holds. Moving the record
-before the push means passing the log into `RaftCore`'s senders.
-
-**Not a wrapper precondition yet.** `RaftCore::send` does not require the message to be recorded: it has no
-access to the log. The order is established at each call site.
+**The send interface** (W-2, 2026-11-15). `RaftCore::send` is not where a message leaves: it fills `raft.msgs`,
+which the host never sees. Messages leave at one place, when `gen_light_ready` takes the queue for the `Ready`;
+that is now `RawNode::hand_out`, which requires `wire_ok` (every queued modeled message is recorded, component by
+component) and appends what it takes to the I/O record `sent`. So rule 2 holds for every message, the leader's
+appends and heartbeats included: `ghost_emit` records them, after certifying (`lemma_emit`), when their sender
+returns, and no `Ready` is built in between. The order of a push into the internal queue and its record inside
+one handler does not matter for the rule (the reply paths record first all the same).
 
 **Status.** `raft`, `coupling`, `raw_node`: 359 verified at the default rlimit, no trigger notes; diff-2 lint: no
 unregistered executable change. **Gate green** at `6c855553` (2026-11-15: format, test, lint, rolling 9,444 verified /

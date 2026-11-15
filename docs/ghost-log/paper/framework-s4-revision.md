@@ -160,21 +160,27 @@ call, the table has one entry, and the permission is a value given once.
 | Case | Rule 1 | Rule 2 | Rule 3 |
 |---|---|---|---|
 | OpenRaft | a group is recorded whole, and only as its action from its place (`tl_group_open` requires `segment_ok`) | `EngineOutput::hand_out` requires the message recorded in the view; `push_command` refuses a command that carries a message (O14) | a close moves a ticket into the certified log; its premise is the library's (`swap_ok`, the io flushed) |
-| raft-rs | `ghost_send_cert` requires the open segment certified with a permission and the message to be the permission's next (A22) | the reply paths record first, then call `RaftCore::send` (the message is `spec_sent`'s); **not** the leader's appends and heartbeats, queued inside `RaftCore` and recorded as whole segments when the sender returns | `close_seg_cert`: the state and the messages are the permission's |
+| raft-rs | `ghost_send_cert` requires the open segment certified with a permission and the message to be the permission's next (A22) | `RawNode::hand_out` is the one place where messages leave the node (the queue is taken for the `Ready` and joins the I/O record `sent`); it requires `wire_ok`: every queued message recorded. `RaftCore::send` only fills the internal queue, which the host never sees; the leader's appends and heartbeats are recorded when their sender returns, before any `Ready` | `close_seg_cert`: the state and the messages are the permission's |
 | kad | a segment is recorded whole, with `gl::lemma_full_seg`, whose premise is `node_step` | `hand_out` requires `entry_ok` at the node's log (six wire sites) | no separate close |
-| smoltcp | `log_push` requires `endpoint_step` | `process`: recorded before the reply is returned; `dispatch`: recorded before `emit`, with a checked assertion at the call (`emit` is the caller's closure) | no separate close |
+| smoltcp | `log_push` requires `endpoint_step` | `process`: recorded before the reply is returned; `dispatch`: `emit_recorded` is the one call of the host's `emit`, and requires the log to end with the packet's record | no separate close |
 | Timely (progress) | the `SendUpd` segment is shown to be `local_step` before the transport call (for a lawful type, inside the gate, while exact: the case's standing hypotheses) | `ProgressChannel::push` requires the batch to read as the recorded message; the record is provisional and taken back when no batch went out | no separate close |
 | Qdrant | the operation's segment is recorded, and the history shown to refine, before the response is handed out | `notify_operation` requires the response to be the one the history's last segment reads | the event log's `Close` is recorded after; it carries the grouping proof (QD5d), not the response's |
-| TiKV | the engine write takes the new history as a ghost argument and requires it to extend the old one legally | the write and its record are one call; a client reply is recorded by `ghost_store_reply` (requires `reply_matched`) before the callback | no separate close |
+| TiKV | the engine write takes the new history as a ghost argument and requires it to extend the old one legally | the write and its record are one call; a client reply is recorded by `ghost_store_reply` (requires `reply_matched`), and every reply leaves through `SchedulerTaskCallback::execute_recorded`, which requires the result handed to the client to be what the recorded reply says (`reply_says`) | no separate close |
 | Mako | not changed (left out by decision) | | |
 | delta-rs, quinn | not on `main`; delta-rs done on `delta-rs-sb`, quinn not started | | |
 
 **Where a rule is kept by the order of the code, not by an interface.** kad's and Timely's records are ghost
-assignments preceded by the lemma that certifies them (no function stands between); smoltcp's `emit` and TiKV's
-reply callback are the host's closures and take no ghost argument. In these places the check stands at the
-program point, verified, but a second call written elsewhere would not be stopped by a precondition.
+assignments preceded by the lemma that certifies them (no function stands between). The send side now has an
+interface with a precondition in every case on `main` but Mako (W-1 to W-3, 2026-11-15: smoltcp
+`emit_recorded`, raft-rs `RawNode::hand_out`, TiKV `execute_recorded`).
 
-**Not under the rules.** raft-rs's leader sends (above). Messages the specification does not have: OpenRaft's and
+**What TiKV's reply interface does and does not say.** The reply the step recorded reaches the interface as a
+ghost value handed down by the caller; the interface checks that the result is what that reply says, not that
+the value is the one in the host's record (the concurrent host has given the record back under its lock by
+then). Only a commit's status at its transaction's primary has a recorded reply; an error, a prewrite's answer
+and a status check's answer are handed out with no reply (`None`), as before.
+
+**Not under the rules.** Messages the specification does not have: OpenRaft's and
 raft-rs's Pre-Vote traffic, Timely's data messages, quinn's two `BLOCKED` frames. kad's `pending_rpcs` path
 (KG20). Effects that are not messages (Qdrant's storage write is recorded after its call).
 
