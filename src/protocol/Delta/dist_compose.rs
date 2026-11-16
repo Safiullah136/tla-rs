@@ -92,6 +92,7 @@ pub proof fn lemma_land(cfg: DCfg, ds: DState, from: int, v: int, d: DCommit)
     let j = choose|j: int| #[trigger] put_is(cfg, ds, from, j, v, d);
     let p = ds.nodes[from].puts[j];
     assert(put_ok(cfg, ds, from, j));
+    assert(p.hv.is_prefix_of(s));
     lemma_prefix_eq(p.hv, s);
     let id = idw(cfg, from);
     let t = p.t;
@@ -112,10 +113,15 @@ pub proof fn lemma_land(cfg: DCfg, ds: DState, from: int, v: int, d: DCommit)
             let p2 = ds.nodes[from].puts[j2];
             assert(p2.hv.len() == k);
             if j2 < j {
-                assert(absent_s(p.hv, id));
+                // the later request's writer knew version k, and saw it another's
+                assert(k < p.known.len());
+                assert(p.known[k] == s[k]);
+                assert(absent_s(p.known, id));
             } else if j < j2 {
+                // the later request's writer knew this request's version taken: the log is longer than it
                 assert(put_ok(cfg, ds, from, j2));
-                assert(ds.nodes[from].puts[j].hv.len() < p2.hv.len());
+                assert(ds.nodes[from].puts[j].hv.len() < p2.known.len());
+                assert(p2.known.len() <= s.len());
             }
         }
     }
@@ -326,20 +332,20 @@ pub proof fn lemma_writer_quiet(cfg: DCfg, ds: DState, i: int, post: DNode)
 }
 
 /// A writer sends a request it certified.
-pub proof fn lemma_attempt(cfg: DCfg, ds: DState, i: int, t: Txn, wf: bool)
+pub proof fn lemma_attempt(cfg: DCfg, ds: DState, i: int, v: int, t: Txn, wf: bool)
     requires
         dcfg_ok(cfg), dinv_s(cfg, ds), 1 <= i < nn(cfg),
-        node_step(consts_of(cfg, i), ds.nodes[i], DNode { puts: ds.nodes[i].puts.push(PutRec { hv: ds.nodes[i].hist, t, wf }), ..ds.nodes[i] },
-            DLabel::Attempt { t, wf }, seq![DMsg::Put { from: i, v: ds.nodes[i].hist.len() as int, d: put_commit(idw(cfg, i), t, wf) }]),
+        node_step(consts_of(cfg, i), ds.nodes[i], DNode { puts: ds.nodes[i].puts.push(PutRec { hv: ds.nodes[i].hist.take(v), known: ds.nodes[i].hist, t, wf }), ..ds.nodes[i] },
+            DLabel::Attempt { v, t, wf }, seq![DMsg::Put { from: i, v, d: put_commit(idw(cfg, i), t, wf) }]),
     ensures
-        dinv_s(cfg, dstep_s(cfg, ds, i, DNode { puts: ds.nodes[i].puts.push(PutRec { hv: ds.nodes[i].hist, t, wf }), ..ds.nodes[i] },
-            seq![DMsg::Put { from: i, v: ds.nodes[i].hist.len() as int, d: put_commit(idw(cfg, i), t, wf) }])),
+        dinv_s(cfg, dstep_s(cfg, ds, i, DNode { puts: ds.nodes[i].puts.push(PutRec { hv: ds.nodes[i].hist.take(v), known: ds.nodes[i].hist, t, wf }), ..ds.nodes[i] },
+            seq![DMsg::Put { from: i, v, d: put_commit(idw(cfg, i), t, wf) }])),
 {
     let s = store_log(ds);
     let n0 = ds.nodes[i];
-    let pr = PutRec { hv: n0.hist, t, wf };
+    let pr = PutRec { hv: n0.hist.take(v), known: n0.hist, t, wf };
     let post = DNode { puts: n0.puts.push(pr), ..n0 };
-    let msg = DMsg::Put { from: i, v: n0.hist.len() as int, d: put_commit(idw(cfg, i), t, wf) };
+    let msg = DMsg::Put { from: i, v, d: put_commit(idw(cfg, i), t, wf) };
     let ds2 = dstep_s(cfg, ds, i, post, seq![msg]);
     lemma_one_send(ds.net, msg);
     let jn = n0.puts.len() as int;
@@ -362,7 +368,7 @@ pub proof fn lemma_attempt(cfg: DCfg, ds: DState, i: int, t: Txn, wf: bool)
             assert(m == msg);
             assert(ds2.nodes[i] == post);
             assert(post.puts[jn] == pr);
-            let v0 = n0.hist.len() as int;
+            let v0 = v;
             let d0 = put_commit(idw(cfg, i), t, wf);
             assert(ds2.nodes[i].puts[jn] == pr);
             assert(put_is(cfg, ds2, i, jn, v0, d0));
@@ -377,13 +383,13 @@ pub proof fn lemma_attempt(cfg: DCfg, ds: DState, i: int, t: Txn, wf: bool)
             if j2 < jn {
                 assert(put_ok(cfg, ds, i, j2));
                 assert(post.puts[j2] == n0.puts[j2]);
-                assert forall|j3: int| 0 <= j3 < j2 implies (#[trigger] ds2.nodes[i].puts[j3]).hv.len() < post.puts[j2].hv.len() by {
+                assert forall|j3: int| 0 <= j3 < j2 implies (#[trigger] ds2.nodes[i].puts[j3]).hv.len() < post.puts[j2].known.len() by {
                     assert(post.puts[j3] == n0.puts[j3]);
                 }
             } else {
                 assert(post.puts[jn] == pr);
                 assert(n0.hist.is_prefix_of(s));
-                assert forall|j3: int| 0 <= j3 < j2 implies (#[trigger] ds2.nodes[i].puts[j3]).hv.len() < pr.hv.len() by {
+                assert forall|j3: int| 0 <= j3 < j2 implies (#[trigger] ds2.nodes[i].puts[j3]).hv.len() < pr.known.len() by {
                     assert(post.puts[j3] == n0.puts[j3]);
                 }
             }
@@ -432,7 +438,7 @@ pub proof fn lemma_dstep(cfg: DCfg, ds: DState, i: int, post: DNode, label: DLab
             assert(msg_ok(cfg, ds, DMsg::Hist { to, h }));
             lemma_writer_quiet(cfg, ds, i, post);
         },
-        DLabel::Attempt { t, wf } => { lemma_attempt(cfg, ds, i, t, wf); },
+        DLabel::Attempt { v, t, wf } => { lemma_attempt(cfg, ds, i, v, t, wf); },
         DLabel::Tell { o } => {
             assert(ds.nodes[i].hist.is_prefix_of(store_log(ds)));
             lemma_writer_quiet(cfg, ds, i, post);

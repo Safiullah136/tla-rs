@@ -38,10 +38,12 @@ pub struct DCommit {
     pub wf: bool,
 }
 
-/// A PUT request a writer issued: the history it knew (the request's version is its length), its transaction as
-/// it stood against that history, and its encoding's well-formedness.
+/// A PUT request a writer issued: the history below its version (the request's version is its length), the whole
+/// history the writer knew then (`hv` is a prefix of it: a writer may ask for a version it already knows taken, and
+/// loses), its transaction as it stood against `hv`, and its encoding's well-formedness.
 pub struct PutRec {
     pub hv: Seq<DCommit>,
+    pub known: Seq<DCommit>,
     pub t: Txn,
     pub wf: bool,
 }
@@ -69,8 +71,8 @@ pub enum DLabel {
     Serve { to: int, n: int },
     /// A writer learns a history.
     Learn { to: int, h: Seq<DCommit> },
-    /// A writer sends a request for the version after its view.
-    Attempt { t: Txn, wf: bool },
+    /// A writer sends a request for version `v`, at most the one after its view.
+    Attempt { v: int, t: Txn, wf: bool },
     /// A writer tells its application.
     Tell { o: Outcome },
 }
@@ -173,16 +175,17 @@ pub open spec fn node_step(c: DConsts, s: DNode, s_: DNode, label: DLabel, sent:
             &&& s_ == (DNode { hist: h, ..s })
             &&& sent == Seq::<DMsg>::empty()
         },
-        DLabel::Attempt { t, wf } => {
+        DLabel::Attempt { v, t, wf } => {
             &&& !c.store
+            &&& 0 <= v <= s.hist.len()
             &&& s.told is None
             // D1's fix: no request while the transaction may be in the history (its view shows it nowhere, and
             // every earlier request lost)
             &&& absent_s(s.hist, c.id)
             &&& forall|j: int| 0 <= j < s.puts.len() ==> (#[trigger] s.puts[j]).hv.len() < s.hist.len()
-            &&& guar(c, s.hist, t, wf)
-            &&& s_ == (DNode { puts: s.puts.push(PutRec { hv: s.hist, t, wf }), ..s })
-            &&& sent == seq![DMsg::Put { from: c.me, v: s.hist.len() as int, d: put_commit(c.id, t, wf) }]
+            &&& guar(c, s.hist.take(v), t, wf)
+            &&& s_ == (DNode { puts: s.puts.push(PutRec { hv: s.hist.take(v), known: s.hist, t, wf }), ..s })
+            &&& sent == seq![DMsg::Put { from: c.me, v, d: put_commit(c.id, t, wf) }]
         },
         DLabel::Tell { o } => {
             &&& !c.store
@@ -296,14 +299,15 @@ pub open spec fn msg_ok(cfg: DCfg, ds: DState, m: DMsg) -> bool {
     }
 }
 
-/// Request `j` of writer `i`: certified against a prefix of the store's log that showed the writer nowhere, after
-/// every earlier request of its.
+/// Request `j` of writer `i`: certified against a prefix of what the writer knew, itself a prefix of the store's
+/// log that showed the writer nowhere and every earlier request of its lost.
 pub open spec fn put_ok(cfg: DCfg, ds: DState, i: int, j: int) -> bool {
     let p = ds.nodes[i].puts[j];
-    &&& p.hv.is_prefix_of(store_log(ds))
+    &&& p.known.is_prefix_of(store_log(ds))
+    &&& p.hv.is_prefix_of(p.known)
     &&& guar(consts_of(cfg, i), p.hv, p.t, p.wf)
-    &&& absent_s(p.hv, idw(cfg, i))
-    &&& forall|j2: int| 0 <= j2 < j ==> (#[trigger] ds.nodes[i].puts[j2]).hv.len() < p.hv.len()
+    &&& absent_s(p.known, idw(cfg, i))
+    &&& forall|j2: int| 0 <= j2 < j ==> (#[trigger] ds.nodes[i].puts[j2]).hv.len() < p.known.len()
 }
 
 /// Version `k` of the store's log is request `j` of writer `i`.
