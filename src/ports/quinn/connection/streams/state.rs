@@ -1786,6 +1786,7 @@ impl StreamsState {
         })
     }
 
+    #[verifier::spinoff_prover] #[verifier::rlimit(40)] // [Q8-1, Q8-3] the log is read through its handle, and each frame goes through its send interface
     pub(in crate::ports::quinn::connection) fn write_control_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -1852,14 +1853,12 @@ impl StreamsState {
                 .get_or_create()
                 .reset_stream
                 .push((id, error_code));
-            let ghost bb = buf@; // [port, Q3, ghost]
-            frame::ResetStream {
+            // [port, Q8-3] the frame, built where it was; `send_reset` writes it once its segment is recorded
+            let rs = frame::ResetStream {
                 id,
                 error_code,
                 final_offset: VarInt::try_from(stream.offset()).expect("impossibly large offset"),
-            }
-            .encode(buf);
-            stats.reset_stream += 1;
+            };
             // [port, Q3, ghost] the spec's `Emit(ResetStream)`, the bytes written as the final size
             let ghost f = qt::Frame::ResetStream { id: couple::sid(id),
                 final_size: s1.send@[id]->0.pending.spec_offset() as nat };
@@ -1879,13 +1878,18 @@ impl StreamsState {
                     assert(self.send@ == s1.send@);
                     couple::lemma_rel_views(s1, *self, s1.g@, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
+                    lemma_sent_last(s1.glog@@, f, s1.g@);
                 }
             }
+            let ghost bb = buf@; // [port, Q3, ghost]
+            send_reset(buf, rs, Ghost(live), Ghost(self.glog@@), Ghost(f)); // [port, Q8-3, SR] `.encode(buf)`
+            stats.reset_stream += 1;
             proof {
                 if live {
                     let w = buf@.subrange(bb.len() as int, buf@.len() as int);
                     assert(buf@.subrange(0, bb.len() as int) =~= bb);
                     // the frame built: the stream's id, the bytes written as the final size
+                    assert(crate::ports::quinn::support_specs::reset_enc(rs) == w);
                     assert(couple::wire_of(f, w));
                     couple::lemma_ws_step(old(buf)@, ws, bb, buf@, f);
                     ws = ws.push((f, w));
@@ -1917,12 +1921,8 @@ impl StreamsState {
             // peer, but we discard that information as soon as the application consumes it, so it
             // can't be relied upon regardless.
             trace!(stream = %frame.id, "STOP_SENDING");
-            let ghost bb = buf@; // [port, Q3, ghost]
             let ghost fr = frame;
-            frame.encode(buf);
-            retransmits.get_or_create().stop_sending.push(frame);
-            stats.stop_sending += 1;
-            // [port, Q3, ghost] the spec's `Emit(StopSending)`
+            // [port, Q3, ghost] the spec's `Emit(StopSending)`; [Q8-5] recorded before the frame is written
             let ghost s1 = *self;
             let ghost f = qt::Frame::StopSending { id: couple::sid(fid) };
             let ghost r = couple::emit_rec(f, s1.g@);
@@ -1941,8 +1941,13 @@ impl StreamsState {
                     erecs = erecs.push(r);
                     couple::lemma_rel_code(s1, *self, s1.g@, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
+                    lemma_sent_last(s1.glog@@, f, s1.g@);
                 }
             }
+            let ghost bb = buf@; // [port, Q3, ghost]
+            send_stop(buf, &frame, Ghost(live), Ghost(self.glog@@), Ghost(f)); // [port, Q8-3, SR] `frame.encode(buf);`
+            retransmits.get_or_create().stop_sending.push(frame);
+            stats.stop_sending += 1;
             proof {
                 if live {
                     let w = buf@.subrange(bb.len() as int, buf@.len() as int);
@@ -1974,11 +1979,7 @@ impl StreamsState {
             }
 
             retransmits.get_or_create().max_data = true;
-            let ghost bb = buf@; // [port, Q3, ghost]
-            buf.write(frame::FrameType::MAX_DATA);
-            buf.write(max);
-            stats.max_data += 1;
-            // [port, Q3, ghost] the spec's `Emit(MaxData)`
+            // [port, Q3, ghost] the spec's `Emit(MaxData)`; [Q8-5] recorded before the frame is written
             let ghost m = vi(max) as nat;
             let ghost f = qt::Frame::MaxData { max: m };
             let ghost post = qe::Endpoint { max_data: qe::max_nat(s1.g@.max_data, m), ..s1.g@ };
@@ -2002,8 +2003,12 @@ impl StreamsState {
                     erecs = erecs.push(r);
                     couple::lemma_rel_code(s2, *self, post, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
+                    lemma_sent_last(s1.glog@@, f, post);
                 }
             }
+            let ghost bb = buf@; // [port, Q3, ghost]
+            send_max_data(buf, max, Ghost(live), Ghost(self.glog@@), Ghost(f)); // [port, Q8-3, SR] `buf.write(frame::FrameType::MAX_DATA); buf.write(max);`
+            stats.max_data += 1;
             proof {
                 if live {
                     let w = buf@.subrange(bb.len() as int, buf@.len() as int);
@@ -2061,12 +2066,7 @@ impl StreamsState {
             proof { Self::lemma_held_id_value(s1, id); }
 
             trace!(stream = %id, max = max, "MAX_STREAM_DATA");
-            let ghost bb = buf@; // [port, Q3, ghost]
-            buf.write(frame::FrameType::MAX_STREAM_DATA);
-            buf.write(id);
-            buf.write_var(max);
-            stats.max_stream_data += 1;
-            // [port, Q3, ghost] the spec's `Emit(MaxStreamData)`
+            // [port, Q3, ghost] the spec's `Emit(MaxStreamData)`; [Q8-5] recorded before the frame is written
             let ghost x = couple::sid(id);
             let ghost r0 = qe::rx_of(s1.g@, x);
             let ghost r1 = qe::Rx { credit: qe::max_nat(r0.credit, max as nat), ..r0 };
@@ -2093,8 +2093,12 @@ impl StreamsState {
                     erecs = erecs.push(r);
                     couple::lemma_rel_code(s2, *self, post, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
+                    lemma_sent_last(s1.glog@@, f, post);
                 }
             }
+            let ghost bb = buf@; // [port, Q3, ghost]
+            send_max_stream_data(buf, id, max, Ghost(live), Ghost(self.glog@@), Ghost(f)); // [port, Q8-3, SR] `buf.write(frame::FrameType::MAX_STREAM_DATA); buf.write(id); buf.write_var(max);`
+            stats.max_stream_data += 1;
             proof {
                 if live {
                     let w = buf@.subrange(bb.len() as int, buf@.len() as int);
@@ -2132,18 +2136,8 @@ impl StreamsState {
                 value = self.max_remote[dir as usize],
                 "MAX_STREAMS ({:?})", dir
             );
-            let ghost bb = buf@; // [port, Q3, ghost]
-            buf.write(match dir {
-                Dir::Uni => frame::FrameType::MAX_STREAMS_UNI,
-                Dir::Bi => frame::FrameType::MAX_STREAMS_BIDI,
-            });
             proof { lemma_count_le(self.ids(), peer_of(self.side), dir, self.next_remote[dir as int] as nat); }
-            buf.write_var(self.max_remote[dir as usize]);
-            match dir {
-                Dir::Uni => stats.max_streams_uni += 1,
-                Dir::Bi => stats.max_streams_bidi += 1,
-            }
-            // [port, Q3, ghost] the spec's `Emit(MaxStreams)`
+            // [port, Q3, ghost] the spec's `Emit(MaxStreams)`; [Q8-5] recorded before the frame is written
             let ghost d = couple::dir_v(dir);
             let ghost m = s1.max_remote[dir as int] as nat;
             let ghost f = qt::Frame::MaxStreams { dir: d, max: m };
@@ -2168,7 +2162,16 @@ impl StreamsState {
                     erecs = erecs.push(r);
                     couple::lemma_rel_code(s2, *self, post, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
+                    lemma_sent_last(s1.glog@@, f, post);
                 }
+            }
+            let ghost bb = buf@; // [port, Q3, ghost]
+            // [port, Q8-3, SR] `buf.write(match dir { Dir::Uni => frame::FrameType::MAX_STREAMS_UNI, Dir::Bi => frame::FrameType::MAX_STREAMS_BIDI });
+            // buf.write_var(self.max_remote[dir as usize]);`
+            send_max_streams(buf, dir, self.max_remote[dir as usize], Ghost(live), Ghost(self.glog@@), Ghost(f));
+            match dir {
+                Dir::Uni => stats.max_streams_uni += 1,
+                Dir::Bi => stats.max_streams_bidi += 1,
             }
             proof {
                 if live {
@@ -2299,7 +2302,7 @@ impl StreamsState {
     // [port, Q2] the scheduling loop's termination is not proved: it ends when the buffer fills or the (opaque)
     // pending queue empties; every other loop here is proved to terminate
     #[verifier::exec_allows_no_decreases_clause]
-    #[verifier::rlimit(30)] // [port, Q3] the coupling's proof
+    #[verifier::spinoff_prover] #[verifier::rlimit(60)] // [port, Q3] the coupling's proof; [Q8-1] was 30: the log is read through its handle
     pub(crate) fn write_stream_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -3331,6 +3334,84 @@ pub(super) fn get_or_insert_recv(opt: &mut Option<StreamRecv>, initial_max_data:
         .unwrap()
 }
 
+
+// ---- [port, Q8-3] the send interfaces (docs/ghost-log/quinn/roadmap.md §9): a frame is written into the packet
+// buffer through one of these. Each requires, while the coupling is live, that the frame stands in the log as the
+// last segment's send (the send rule: certified, recorded, then handed out), and holds the statements that wrote the
+// frame in the original.
+
+/// [Q8-3] `f` stands in the log as the last segment's send.
+pub(super) open spec fn sent_last(log: Seq<ql::Entry>, f: qt::Frame) -> bool {
+    &&& log.len() >= 2
+    &&& log[log.len() - 2] == ql::Entry::Send(ql::peer_dst(), f)
+    &&& log.last() is Close
+}
+
+/// [Q8-3] A log that ends with the emission of `f` has it as its last segment's send.
+pub(super) proof fn lemma_sent_last(l0: Seq<ql::Entry>, f: qt::Frame, post: qe::Endpoint)
+    ensures sent_last(l0 + ql::rec_entries(couple::emit_rec(f, post)), f),
+{
+    let es = ql::rec_entries(couple::emit_rec(f, post));
+    let l = l0 + es;
+    assert(es.len() == 4);
+    assert(l[l.len() - 2] == es[2]);
+    assert(l.last() == es[3]);
+}
+
+/// [port, Q8-3, SR] The send interface for MAX_DATA.
+fn send_max_data(buf: &mut Vec<u8>, max: VarInt, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+    requires live ==> sent_last(log, f) && f == (qt::Frame::MaxData { max: vi(max) as nat }),
+    ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::var_enc(0x10) + crate::ports::quinn::support_specs::var_enc(vi(max)),
+{
+    buf.write(frame::FrameType::MAX_DATA);
+    buf.write(max);
+}
+
+/// [port, Q8-3, SR] The send interface for RESET_STREAM.
+fn send_reset(buf: &mut Vec<u8>, rs: frame::ResetStream, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+    requires
+        rs.spec_id().spec_value() < varint_bound(),
+        live ==> sent_last(log, f) && f == (qt::Frame::ResetStream { id: couple::sid(rs.spec_id()), final_size: vi(rs.spec_final_offset()) as nat }),
+    ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::reset_enc(rs),
+{
+    rs.encode(buf);
+}
+
+/// [port, Q8-3, SR] The send interface for STOP_SENDING.
+fn send_stop(buf: &mut Vec<u8>, frame: &frame::StopSending, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+    requires
+        crate::ports::quinn::support_specs::stop_id(*frame).spec_value() < varint_bound(),
+        live ==> sent_last(log, f) && f == (qt::Frame::StopSending { id: couple::sid(crate::ports::quinn::support_specs::stop_id(*frame)) }),
+    ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::stop_enc(*frame),
+{
+    frame.encode(buf);
+}
+
+/// [port, Q8-3, SR] The send interface for MAX_STREAM_DATA.
+fn send_max_stream_data(buf: &mut Vec<u8>, id: StreamId, max: u64, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+    requires
+        id.spec_value() < varint_bound(), max < varint_bound(),
+        live ==> sent_last(log, f) && f == (qt::Frame::MaxStreamData { id: couple::sid(id), max: max as nat }),
+    ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::var_enc(0x11) + crate::ports::quinn::support_specs::var_enc(id.spec_value()) + crate::ports::quinn::support_specs::var_enc(max),
+{
+    buf.write(frame::FrameType::MAX_STREAM_DATA);
+    buf.write(id);
+    buf.write_var(max);
+}
+
+/// [port, Q8-3, SR] The send interface for MAX_STREAMS.
+fn send_max_streams(buf: &mut Vec<u8>, dir: Dir, max: u64, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+    requires
+        max < varint_bound(),
+        live ==> sent_last(log, f) && f == (qt::Frame::MaxStreams { dir: couple::dir_v(dir), max: max as nat }),
+    ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::var_enc(if dir == Dir::Bi { 0x12u64 } else { 0x13u64 }) + crate::ports::quinn::support_specs::var_enc(max),
+{
+    buf.write(match dir {
+        Dir::Uni => frame::FrameType::MAX_STREAMS_UNI,
+        Dir::Bi => frame::FrameType::MAX_STREAMS_BIDI,
+    });
+    buf.write_var(max);
+}
 
 // ---- [port, Q4c] the port's run theorem (docs/ghost-log/quinn/roadmap.md Q4c), as smoltcp's `theorem_port_run`
 
