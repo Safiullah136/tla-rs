@@ -8,7 +8,7 @@ set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
 [ -z "$(git status --porcelain src/protocol/mod.rs)" ] || { echo "src/protocol/mod.rs has changes: commit them first" >&2; exit 2; }
-head='use vstd::prelude::*; use crate::protocol::ghost_log_handle::GLog; use crate::ports::openraft::coupling::tlh::{TlHandle, TlPoint}; use crate::ports::openraft::coupling::tickets::TLog; use crate::protocol::RaftOR::types::LConstants; use crate::protocol::ghost_log_core::Entry; use crate::protocol::ghost_log_local::LocalInv; use crate::protocol::ghost_log_core::LogProtocol; verus! {'
+head='use vstd::prelude::*; use crate::protocol::ghost_log_handle::{GLog, GHist, HistPoint}; use crate::ports::openraft::coupling::tlh::{TlHandle, TlPoint}; use crate::ports::openraft::coupling::tickets::TLog; use crate::protocol::RaftOR::types::LConstants; use crate::protocol::ghost_log_core::Entry; use crate::protocol::ghost_log_local::LocalInv; use crate::protocol::ghost_log_core::LogProtocol; verus! {'
 rc=0
 group() {   # name, expected message, expected number of rejections, body (several functions: one phase of the checker)
     printf '%s\n%s\n}\n' "$head" "$4" > src/protocol/zz_neg.rs
@@ -20,9 +20,10 @@ group() {   # name, expected message, expected number of rejections, body (sever
 }
 
 # --- around the interface (one group per phase of the checker: an earlier phase's error hides a later one's) ---
-group "write a private field (GLog, TlHandle)" "private" 2 '
+group "write a private field (GLog, TlHandle, GHist)" "private" 3 '
     proof fn bad1<P: LocalInv>(tracked g: &mut GLog<P>) { g.log = Seq::empty(); }
-    proof fn bad2(tracked g: &mut TlHandle, v: TLog) { g.v = v; }'
+    proof fn bad2(tracked g: &mut TlHandle, v: TLog) { g.v = v; }
+    proof fn bad3<A>(tracked g: &mut GHist<A>, l: Seq<A>) { g.h = l; }'
 group "build a handle with chosen contents (GLog, TlHandle)" "private\|opaque datatype" 2 '
     proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog { s0: P::init(), log: l, c: c, perm: None } }
     proof fn bad2(v: TLog) -> (tracked g: TlHandle) { TlHandle { v: v } }'
@@ -34,7 +35,7 @@ group "keep a copy of a handle and put it back" "use of moved value" 2 '
     proof fn bad2(tracked g: TlHandle) -> (tracked r: (TlHandle, TlHandle)) { let tracked a = g; let tracked b = g; (a, b) }'
 
 # --- against the rule ---
-group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history / a log value not shown legal / a certification that drops recorded sends / taking back a record that is no dangling opener / a restarted log not shown legal" "precondition not satisfied" 12 '
+group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history / a log value not shown legal / a certification that drops recorded sends / taking back a record that is no dangling opener / a restarted log not shown legal / a history rewritten instead of extended / a history rolled back to a point that is no prefix" "precondition not satisfied" 14 '
     proof fn bad1<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is None { g.send(0, m); }
     proof fn bad2<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is Some { g.send(0, m); }
     proof fn bad3<P: LocalInv>(tracked g: &mut GLog<P>) requires old(g).perm() is None { g.close(); }
@@ -44,6 +45,8 @@ group "a send in an uncertified segment / one the permission does not name / a c
     proof fn bad10<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires crate::protocol::ghost_log_node::certified::<P>(old(g)@, old(g).consts(), p) { g.certify(p); }
     proof fn bad11<P: LocalInv>(tracked g: &mut GLog<P>, l0: Seq<Entry<P>>) requires old(g)@.len() > 0, old(g)@ == l0.push(old(g)@.last()) { g.retract_opener(l0); }
     proof fn bad12<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::from_log(l, c) }
+    proof fn bad13<A>(tracked g: &mut GHist<A>, l: Seq<A>) { g.extend_to(l); }
+    proof fn bad14<A>(tracked g: &mut GHist<A>, tracked c: HistPoint<A>) { g.rollback(c); }
     proof fn bad6(tracked g: &mut TlHandle, v: TLog, env: LConstants) { g.update(v, env); }
     proof fn bad7(tracked g: &mut TlHandle, tracked c: TlPoint) { g.rollback(c); }
     proof fn bad8(tracked g: &mut TlHandle, v: TLog) { g.reset(v); }'

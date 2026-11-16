@@ -2137,7 +2137,8 @@ one) that the code assigns: kad 31 assignments, raft-rs 15, Timely 11, smoltcp 4
 only grows, and that a send is recorded only after its certification (A22, the send rule), is what each step's
 contract and each recording function's precondition say; nothing stops a step from assigning the field around them.
 
-**The mechanism** (`src/protocol/ghost_log_handle.rs`, the common library). Two handles. Both are `tracked`
+**The mechanism** (`src/protocol/ghost_log_handle.rs`, the common library). Two handles (a third, `GHist`, a
+sequence that only grows, came with Timely: A21-5). Both are `tracked`
 structures with private fields: outside the module the value is read through `view` and changed only by the
 handle's operations, and it cannot be copied and put back (a `Ghost` value can). `GLog` also carries a Verus
 type invariant, so what its operations keep is a property of every value of the type, not of each step's contract.
@@ -2241,6 +2242,23 @@ one, satisfies the node's log invariant and is closed). Two things were new:
 
 The send wrapper `hand_out` reads the same handle. No logic changed; no executable line changed.
 
+**A21-5, Timely (2026-11-16, branch `timely-handle`).** `Subgraph::log` is a `Tracked<GHist<Entry>>`, the
+library's third handle: a history, a sequence that only grows. Timely's log does not fit `GLog`, whose invariant
+is unconditional legality from a fixed start state:
+
+- its legality is conditional (`logs_core`: the log refines for a lawful timestamp type, inside the gate, while
+  every buffer the view read was exact; the exactness flag is sticky and can drop);
+- its start view reads `records`, which `inject_initial` sets after the log already holds the marks of the
+  initial capabilities;
+- its constructor is outside verification (the handle starts as `Tracked::assume_new()`, as the ghost field did).
+
+So what the type keeps for Timely is the history property: the 12 writes are `extend_to` (nine segments computed
+as a value, each shown to extend the log), `push` (the `Told` mark), and one `checkpoint` + `rollback`: the
+provisional `SendUpd` record of SB-3 is taken back after the send and recorded again, with the view after the
+send, when a batch went out. The child's `extract_progress` still takes the records as a value and returns the
+extended value; the caller extends the handle to it. Legality and the send rule stay where they were, in the step
+contracts (`logs`, and the proof before the transport is handed the batch). No logic changed.
+
 **Status.** smoltcp and OpenRaft: merged into main `bbdb8f12` (gate green at `d5218975`, 2026-11-16: 9,471
 verified / 0 errors, no trigger notes; logs `~/gate-logs/log-handle-d5218975`). raft-rs: **gate green** at `6d075e8d`
 (2026-11-16: format, test, lint, rolling 9,464 verified / 0 errors, drift, mako; no trigger notes; the raft-rs audit
@@ -2248,8 +2266,7 @@ index regenerated; logs `~/gate-logs/raftrs-handle-6d075e8d`), merged into main 
 (2026-11-16: 9,468 verified / 0 errors, no trigger notes; the raft-rs and kad audit indexes regenerated; logs
 `~/gate-logs/kad-handle-c3e90d81`), merged into main the same day.
 
-**Next (not started).** Timely (private field already); Qdrant's `NodeLog` (a `guarded_resource!` with its own
-rule).
+**Next (not started).** Qdrant's `NodeLog` (a `guarded_resource!` with its own rule).
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

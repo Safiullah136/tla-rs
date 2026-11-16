@@ -1,7 +1,7 @@
 //! [A21] Ghost resources behind an interface (docs/ghost-log/raftrs/roadmap.md §3 A21).
 //!
 //! A ghost log kept as a plain `Ghost<..>` field is legal only because every step's contract says so: inside a
-//! step the code may assign any value to it. This module makes it a property of the type. Two handles:
+//! step the code may assign any value to it. This module makes it a property of the type. Three handles:
 //!
 //! - `GLog<P>`, the sequential log (one open segment at a time). Its records are a private field, the value is
 //!   `tracked` (linear: no copy can be kept and put back), and its type invariant is the log-side invariant plus
@@ -11,6 +11,8 @@
 //!   permission; `send` needs the permission to name the message next; `close` needs the segment to be what the
 //!   permission says, and proves nothing about the action; `extend_closed` appends whole closed segments shown
 //!   legal together, and `extend_to` is its general form.
+//! - `GHist<A>`, a history: a sequence that only grows. For a log whose legality the type cannot carry
+//!   (Timely's: it holds under hypotheses about the run).
 //! - `guarded_resource!`, for any other ghost resource with its own rule (what a value must be, which changes
 //!   are allowed, which points a rollback may return to): it defines a handle for it. OpenRaft's ticket history
 //!   is one (`ports/openraft/coupling/tlh.rs`).
@@ -298,6 +300,85 @@ impl<P: LocalInv> GLog<P> {
     {
         use_type_invariant(&c);
         *self = GLog { s0: c.at.s0, log: c.at.log, c: c.at.c, perm: c.at.perm };
+    }
+}
+
+// ---------------------------------------------------------------
+// A history
+// ---------------------------------------------------------------
+
+/// A ghost history: a sequence that only grows. For a log whose legality the type cannot carry (it holds under
+/// hypotheses about the run, or from a start state fixed only later: Timely's): what the type keeps is that
+/// records are appended, never rewritten, and taken back only by `rollback` to a checkpoint. Legality stays in
+/// the step contracts.
+#[verifier::reject_recursive_types(A)]
+pub tracked struct GHist<A> {
+    ghost h: Seq<A>,
+}
+
+/// A point of a history to which it may be rolled back.
+#[verifier::reject_recursive_types(A)]
+pub tracked struct HistPoint<A> {
+    ghost at: Seq<A>,
+}
+
+impl<A> HistPoint<A> {
+    pub closed spec fn view(&self) -> Seq<A> { self.at }
+}
+
+impl<A> GHist<A> {
+    /// The history's records.
+    pub closed spec fn view(&self) -> Seq<A> { self.h }
+
+    /// The handle with records `l` (specifications only).
+    pub closed spec fn spec_of(l: Seq<A>) -> Self { GHist { h: l } }
+
+    pub broadcast proof fn lemma_spec_of(l: Seq<A>)
+        ensures (#[trigger] Self::spec_of(l))@ == l,
+    {
+    }
+
+    /// A handle is its records.
+    pub broadcast proof fn lemma_of_view(a: Self)
+        ensures #[trigger] Self::spec_of(a@) == a,
+    {
+    }
+
+    /// A fresh history. (Its callers are listed in `scripts/glog_negative_controls.sh`.)
+    pub proof fn new(l: Seq<A>) -> (tracked r: Self)
+        ensures r == Self::spec_of(l),
+    {
+        GHist { h: l }
+    }
+
+    /// Appends one record.
+    pub proof fn push(tracked &mut self, a: A)
+        ensures *self == Self::spec_of(old(self)@.push(a)),
+    {
+        self.h = self.h.push(a);
+    }
+
+    /// Extends the history to `l2`.
+    pub proof fn extend_to(tracked &mut self, l2: Seq<A>)
+        requires old(self)@.is_prefix_of(l2),
+        ensures *self == Self::spec_of(l2),
+    {
+        self.h = l2;
+    }
+
+    /// Marks the current point.
+    pub proof fn checkpoint(tracked &self) -> (tracked c: HistPoint<A>)
+        ensures c@ == self@,
+    {
+        HistPoint { at: self.h }
+    }
+
+    /// Takes back the records made since `c`. The checkpoint is consumed.
+    pub proof fn rollback(tracked &mut self, tracked c: HistPoint<A>)
+        requires c@.is_prefix_of(old(self)@),
+        ensures *self == Self::spec_of(c@),
+    {
+        self.h = c.at;
     }
 }
 
