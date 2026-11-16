@@ -34,6 +34,7 @@ pub mod read;
 pub mod stream;
 pub mod heartbeat;   // [O10-15] IOMatch for the heartbeat workers' requests
 pub mod member;   // [O8-3]
+pub mod tlh; // [A21-2] the ticket history's handle: changed only by an allowed change, a rollback or a restart
 pub mod tickets; // [O10-13] the ticket layer: the history with open tickets, its views and operations
 pub mod ahead; // [O12] sends ahead of the certified log: the tickets the host releases while earlier ones are open
 pub mod negatives; // [O12] what a ticket cannot be: the negative cases of the permission construction

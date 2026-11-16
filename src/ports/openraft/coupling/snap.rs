@@ -163,9 +163,17 @@ impl Engine {
             assert(install_stale(s, s, c, enc(u, r.term, r.node_id), seq![snap_stale_resp(s, c)]));
             assert(segment_ok(s, c, opener, sets, sends, label));
         } }
+        let tracked cp = self.state.gs.tl.borrow().checkpoint(); // [A21] the point a call with no refusal returns to
+        let ghost st_cp = self.state;
+        proof { assert(cp@ == old_self.state.gs.tl@@); }
         self.state.record_segment_if(Ghost(cond), Ghost(opener), Ghost(sets), Ghost(sends), Ghost(label), Ghost(Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(self.state.vote.data))));   // [O10-13] the host holds the refusal until the vote's io flushes (`accept_vote`)
         // [O14] without a refusal the ticket history is left as it was (the recording's settle included)
-        self.state.gs.tl = Ghost(if cond { self.state.gs.tl@ } else { old_self.state.gs.tl@ });
+        proof { if !cond {   // [A21] back to the checkpoint: the same view, the settle undone
+            RaftState::lemma_tick_grows(st_cp, self.state);
+            self.state.gs.tl.borrow_mut().rollback(cp);
+            crate::ports::openraft::coupling::tlh::TlHandle::lemma_of_view(old_self.state.gs.tl@);
+            assert(self.state.gs.tl@ == old_self.state.gs.tl@);
+        } }
         proof { if cond {
             let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(true, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(old_self.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(true, opener), xs);   // [A20-7]
             Engine::lemma_wf_ghost_only(&old_self, self);

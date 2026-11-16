@@ -2127,6 +2127,85 @@ one handler does not matter for the rule (the reply paths record first all the s
 unregistered executable change. **Gate green** at `6c855553` (2026-11-15: format, test, lint, rolling 9,444 verified /
 0 errors, drift, mako; no trigger notes; logs `~/gate-logs/sr-6c855553`). Not merged.
 
+### A21: ghost resources behind an interface (2026-11-14 on branch `log-iface`; redone on main's send rule 2026-11-15, branch `log-handle`)
+
+**Question (the user, 2026-11-14 and 2026-11-15).** Can the log, the tickets and the ticket map be protected:
+changed only through an exposed interface, never assigned directly?
+
+**State before.** In every case the log is a plain ghost field (`Ghost<Seq<Entry>>`, or a ghost structure holding
+one) that the code assigns: kad 31 assignments, raft-rs 15, Timely 11, smoltcp 4, OpenRaft 5, Qdrant 1. That the log
+only grows, and that a send is recorded only after its certification (A22, the send rule), is what each step's
+contract and each recording function's precondition say; nothing stops a step from assigning the field around them.
+
+**The mechanism** (`src/protocol/ghost_log_handle.rs`, the common library). Two handles. Both are `tracked`
+structures with private fields: outside the module the value is read through `view` and changed only by the
+handle's operations, and it cannot be copied and put back (a `Ghost` value can). `GLog` also carries a Verus
+type invariant, so what its operations keep is a property of every value of the type, not of each step's contract.
+
+- `GLog<P>`, the sequential log (one open segment at a time). Its invariant is the log-side invariant plus the
+  send rule: the closed prefix refines and is well-formed, and **the open segment has recorded a `Send` only under a
+  certification whose permission names it** (`handle_ok`). The operations: `open`, `set`, `mark` record freely (a
+  write needs no certification); `certify(perm)` fixes the open segment's permission, once; `send` needs the
+  permission to name the message next; `close` needs the state reached and the messages sent to be the
+  permission's, and proves nothing about the action; `extend_closed` appends whole closed segments shown legal
+  together (a step that computes its segments as a value). The permission, `certified` and `next_send` are A22's
+  (`ghost_log_node.rs`); the handle makes them unavoidable instead of one recording function's precondition.
+- `guarded_resource!`, for any other ghost resource with its own rule. Given the value's type and three spec
+  functions (`ok`: what a value must be; `step`: the changes allowed, in an environment the caller supplies, such
+  as the constants; `before`: the points a rollback may return to), it defines a handle whose operations are
+  `update`, `checkpoint`/`rollback`, `reset` (a restart) and `new`. It is a macro, not a structure generic over a
+  rule trait, and it has no type invariant: either makes the datatype depend on the rule's functions, and a
+  datatype of a node's state then closes a dependency cycle through whatever the rule reads. (Measured on
+  OpenRaft: with `Guard<R: Guarded>` in the ghost state, `IOId`'s own `PartialOrd` proof failed, since the rule
+  reads the order of `IOId` and Verus no longer unfolded it inside the cycle; with the rule's bodies emptied it
+  passed.) The rule is therefore relative: `step` itself says the invariant held before and holds after.
+
+Records are taken back only by `rollback`, to a checkpoint (tracked, private, consumed by its use) of an earlier
+point. `spec_of` names the handle a value would have, in specifications only, so contracts can still state the
+whole structure after a step.
+
+**A21-1, smoltcp.** `SocketGhost::log` is a `Tracked<GLog<TcpP>>`. The three appends are `extend_closed` (smoltcp
+records one closed segment at a time, shown legal by `endpoint_step`); `dispatch`'s Err arm is `checkpoint` before
+the record and `rollback` after the failed `emit`; the reads gained one `@`; the contracts that build the
+structure use `spec_of`; `hlog_inv` adds "the handle is bound to the TCP configuration" to the log invariant.
+`process_payload` needed `rlimit(30)` (the log is read through the handle). No logic changed.
+
+**A21-2, OpenRaft's ticket history.** `GhostState::tl` is a `Tracked<TlHandle>` (`coupling/tlh.rs`, a module
+holding the rule and the macro's invocation and nothing else). The rule: every value is a well-formed ticket history for some constants (`tl_ok`: the ledger, the open tickets and
+their groups, positions and dependencies); an allowed change keeps `tl_ok` for the node's constants and only grows
+what the history holds: the sequential view and the certified log are extended, a recorded message stays recorded,
+an owed message stays owed or is recorded (`tl_bounds_kept`), an out position stays out (`outs_stay`, O13-6). The
+three writers (`record_segment_if`, `ghost_settle`, `ghost_extend`) are `update`; the snapshot refusal's
+"no refusal, leave the history as it was" is `checkpoint` + `rollback` (the rule lets a rollback undo settling
+only: the same view, no more certified than now); the restart is `reset` to the kept log's history. The ghost
+state is no longer `Copy`: a linear handle cannot be, and a copy of the ghost state was a way to keep an old
+history. `RaftState`'s derived `Clone` (unverified callers only) gets erased ghost fields.
+
+**Negative controls** (`scripts/glog_negative_controls.sh`), each rejected by Verus. Around the interface: writing
+a private field or building a handle with chosen contents (GLog, OpenRaft's TlHandle); using `spec_of` as a value; keeping a copy
+of a handle and putting it back. Against the rule: a send in an uncertified segment; a send the permission does
+not name; a close without certification; a certification of an action that does not hold; closed segments not shown
+legal; a change outside a resource's rule; a rollback to a point the rule does not allow; a restart
+from a value that is no ticket history. The script also checks
+that the places installing a fresh or restarted handle are the three listed (the two constructors, OpenRaft's
+restart).
+
+**What it gives, and what it does not.**
+- Gives: "the log refines, and no send is recorded before its certification" and "the ticket history only grows,
+  legally" are properties of the types. A reviewer reads the operations and their preconditions, the rule
+  (`handle_ok`, `tl_rule_step`), and the uses of `checkpoint`/`rollback`/`reset` (smoltcp one, OpenRaft two); not every
+  assignment. Writes inside a step are constrained too, not only the step's two ends.
+- Does not give: when a rollback is justified (nothing the records describe has left the node); that is the step's
+  proof. A handle can be replaced by a fresh one (`new`), which the type cannot prevent: the step contract
+  (`log_grows`) rejects it unless the old log was empty, and the script lists the callers. The step contracts
+  therefore stay. The other ghost fields of a case (OpenRaft's shadow log, vote record, durable prefix; smoltcp's
+  sequence-number origins) are still plain ghost fields tied to the log by the coupling invariant.
+
+**Next (not started).** raft-rs and kad through `LogNode` (their writes are already two primitives, `push` and
+`set_log`: `push` becomes the handle's operation for the record's kind, `set_log` a `rollback`, and A22's
+`ghost_send_cert` / `close_seg_cert` the handle's `send` / `close`); Timely (private field already); Qdrant's
+`NodeLog` (a `guarded_resource!` with its own rule).
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 > Since A16 (2026-10-17) the gate itself is generated from `src/ports/raftrs/surface/gate_schema.json`;

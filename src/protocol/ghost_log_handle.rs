@@ -11,8 +11,9 @@
 //!   permission; `send` needs the permission to name the message next; `close` needs the segment to be what the
 //!   permission says, and proves nothing about the action; `extend_closed` appends whole closed segments shown
 //!   legal together.
-//! - `Guard<R>`, for any other ghost resource with its own rule (`R: Guarded`: the resource's invariant and the
-//!   changes allowed on it). OpenRaft's ticket history is one (`ports/openraft/coupling/tickets.rs`).
+//! - `guarded_resource!`, for any other ghost resource with its own rule (what a value must be, which changes
+//!   are allowed, which points a rollback may return to): it defines a handle for it. OpenRaft's ticket history
+//!   is one (`ports/openraft/coupling/tlh.rs`).
 //!
 //! Records are taken back only by `rollback`, to a `Checkpoint` of the same handle taken earlier; a checkpoint
 //! is consumed by its use. When a rollback is justified (nothing of what it takes back left the node, no other
@@ -245,114 +246,104 @@ impl<P: LocalInv> GLog<P> {
     }
 }
 
+} // verus!
+
 // ---------------------------------------------------------------
 // Any other guarded resource
 // ---------------------------------------------------------------
 
-/// A ghost resource with a rule: what every value of it satisfies, and which changes are allowed.
-pub trait Guarded: Sized {
-    /// The resource's value.
-    type V;
-    /// What the environment the rule reads is (constants, what is durable, ...): supplied by the caller at each
-    /// change, never stored.
-    type Env;
+/// A handle for a ghost resource with its own rule: `guarded_resource!(Name, PointName, V, Env, ok, step, before)`
+/// defines, in the invoking module, the tracked structure `Name` holding a private `V` and the checkpoint
+/// `PointName`. The value is read through `view` and changes only by
+/// - `update(post, env)`, which needs `step(old, post, env)`: a change the rule allows, in an environment the
+///   caller supplies (constants, what is durable; never stored);
+/// - `rollback(c)`, to a checkpoint with `before(c@, old)`; the checkpoint is consumed;
+/// - `reset(v)`, a restart, and `new(v)`, a fresh resource: any value with `ok(v)`.
+/// `ok`, `step` and `before` are paths to spec functions: the rule. Invoke it in a module of its own, so that
+/// the private field is private to the handle.
+///
+/// It is a macro and not a structure generic over a rule trait, and it has no type invariant, for one reason:
+/// either makes the datatype depend on the rule's functions, and a datatype of a node's state then closes a
+/// dependency cycle through whatever the rule reads (OpenRaft: the rule reads the order of `IOId`, whose own
+/// `PartialOrd` proof Verus then no longer unfolds). The rule is therefore relative: `step` should itself say
+/// that the invariant held before and holds after.
+macro_rules! guarded_resource {
+    ($name:ident, $point:ident, $V:ty, $Env:ty, $ok:path, $step:path, $before:path) => {
+        ::vstd::prelude::verus! {
 
-    /// The resource's invariant.
-    spec fn ok(v: Self::V) -> bool;
-    /// A change the rule allows, in environment `env`.
-    spec fn step(pre: Self::V, post: Self::V, env: Self::Env) -> bool;
-    /// A value a rollback may return to from `cur`.
-    spec fn before(at: Self::V, cur: Self::V) -> bool;
+        /// A guarded resource (`guarded_resource!`, protocol/ghost_log_handle.rs).
+        pub tracked struct $name {
+            ghost v: $V,
+        }
 
-    /// An allowed change keeps the invariant.
-    proof fn lemma_step_ok(pre: Self::V, post: Self::V, env: Self::Env)
-        requires Self::ok(pre), Self::step(pre, post, env),
-        ensures Self::ok(post);
+        /// A point of the resource to which it may be rolled back.
+        pub tracked struct $point {
+            ghost at: $V,
+        }
+
+        impl $point {
+            pub closed spec fn view(&self) -> $V { self.at }
+        }
+
+        impl $name {
+            /// The resource's value.
+            pub closed spec fn view(&self) -> $V { self.v }
+
+            /// The handle with value `v` (specifications only).
+            pub closed spec fn spec_of(v: $V) -> Self { $name { v: v } }
+
+            pub broadcast proof fn lemma_spec_of(v: $V)
+                ensures (#[trigger] Self::spec_of(v))@ == v,
+            {
+            }
+
+            /// A handle is its value.
+            pub broadcast proof fn lemma_of_view(a: Self)
+                ensures #[trigger] Self::spec_of(a@) == a,
+            {
+            }
+
+            /// A fresh resource: any value the rule accepts on its own.
+            pub proof fn new(v: $V) -> (tracked r: Self)
+                requires $ok(v),
+                ensures r@ == v, r == Self::spec_of(v),
+            {
+                $name { v: v }
+            }
+
+            /// An allowed change.
+            pub proof fn update(tracked &mut self, post: $V, env: $Env)
+                requires $step(old(self)@, post, env),
+                ensures self@ == post, *self == Self::spec_of(post),
+            {
+                self.v = post;
+            }
+
+            /// A restart: the resource starts again from a value the rule accepts on its own.
+            pub proof fn reset(tracked &mut self, v: $V)
+                requires $ok(v),
+                ensures self@ == v, *self == Self::spec_of(v),
+            {
+                self.v = v;
+            }
+
+            /// Marks the current point.
+            pub proof fn checkpoint(tracked &self) -> (tracked c: $point)
+                ensures c@ == self@,
+            {
+                $point { at: self.v }
+            }
+
+            /// Returns to `c`, a checkpoint the rule allows returning to. The checkpoint is consumed.
+            pub proof fn rollback(tracked &mut self, tracked c: $point)
+                requires $before(c@, old(self)@),
+                ensures self@ == c@, *self == Self::spec_of(c@),
+            {
+                self.v = c.at;
+            }
+        }
+
+        } // verus!
+    };
 }
-
-/// A guarded resource: its value changes only by `update` (an allowed change), `rollback` (to a checkpoint) and
-/// `reset` (a restart: to a value the rule accepts on its own).
-#[verifier::reject_recursive_types(R)]
-pub tracked struct Guard<R: Guarded> {
-    ghost v: R::V,
-}
-
-/// A point of a guarded resource to which it may be rolled back.
-#[verifier::reject_recursive_types(R)]
-pub tracked struct GuardPoint<R: Guarded> {
-    ghost at: R::V,
-}
-
-impl<R: Guarded> GuardPoint<R> {
-    pub closed spec fn view(&self) -> R::V { self.at }
-
-    #[verifier::type_invariant]
-    spec fn inv(self) -> bool { R::ok(self.at) }
-}
-
-impl<R: Guarded> Guard<R> {
-    /// The resource's value.
-    pub closed spec fn view(&self) -> R::V { self.v }
-
-    #[verifier::type_invariant]
-    spec fn inv(self) -> bool { R::ok(self.v) }
-
-    /// The handle with value `v` (specifications only).
-    pub closed spec fn spec_of(v: R::V) -> Self { Guard { v: v } }
-
-    pub broadcast proof fn lemma_spec_of(v: R::V)
-        ensures (#[trigger] Self::spec_of(v))@ == v,
-    {
-    }
-
-    /// A handle is its value.
-    pub broadcast proof fn lemma_of_view(a: Self)
-        ensures #[trigger] Self::spec_of(a@) == a,
-    {
-    }
-
-    /// What the type guarantees, for a caller to use.
-    pub proof fn lemma_ok(tracked &self)
-        ensures R::ok(self@),
-    {
-        use_type_invariant(self);
-    }
-
-    /// A fresh resource, or a restarted one: any value the rule accepts on its own. (Its callers are listed in
-    /// `scripts/glog_negative_controls.sh`.)
-    pub proof fn new(v: R::V) -> (tracked r: Self)
-        requires R::ok(v),
-        ensures r@ == v, r == Self::spec_of(v),
-    {
-        Guard { v: v }
-    }
-
-    /// An allowed change.
-    pub proof fn update(tracked &mut self, post: R::V, env: R::Env)
-        requires R::step(old(self)@, post, env),
-        ensures self@ == post, *self == Self::spec_of(post),
-    {
-        use_type_invariant(&*self);
-        R::lemma_step_ok(self.v, post, env);
-        *self = Guard { v: post };
-    }
-
-    /// Marks the current point.
-    pub proof fn checkpoint(tracked &self) -> (tracked c: GuardPoint<R>)
-        ensures c@ == self@,
-    {
-        use_type_invariant(self);
-        GuardPoint { at: self.v }
-    }
-
-    /// Returns to `c`, a checkpoint the rule allows returning to. The checkpoint is consumed.
-    pub proof fn rollback(tracked &mut self, tracked c: GuardPoint<R>)
-        requires R::before(c@, old(self)@),
-        ensures self@ == c@, *self == Self::spec_of(c@),
-    {
-        use_type_invariant(&c);
-        *self = Guard { v: c.at };
-    }
-}
-
-} // verus!
+pub(crate) use guarded_resource;

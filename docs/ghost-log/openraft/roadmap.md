@@ -649,6 +649,18 @@ has both properties, and the rule is about the order of that call and the hand-o
 rlimit: 139 verified, no trigger notes. **Gate green** at `5ed96aac` (2026-11-15: format, test, lint, rolling 9,246
 verified / 0 errors, drift, mako; no trigger notes; logs `~/gate-logs/o14-5ed96aac`). Not merged.
 
+### 0.8 A21-2: the ticket history behind an interface (2026-11-15, branch `log-handle`)
+
+`GhostState::tl` is a `Tracked<TlHandle>` (`coupling/tlh.rs`: the rule, and the handle the common
+`guarded_resource!` of `src/protocol/ghost_log_handle.rs` defines for it; the account is in
+`docs/ghost-log/raftrs/roadmap.md` §3 A21). The code no longer assigns the ticket
+history: it changes by `update` (the three writers; the rule is "`tl_ok` kept, and the view, the certified log,
+the recorded and owed messages and the out positions only grow"), by `rollback` (the snapshot refusal that did not
+happen) and by `reset` (the restart). What the user's four classes of ticket-map invariants ask (ticket and
+segment correspond; recorded events within the permission; certification status; pending events and the close) is
+`tl_ok` and was already kept by every step; every change of the history now has to show it (`tl_rule_step`), so no step
+can leave it, also not between its two ends.
+
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**

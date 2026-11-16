@@ -385,7 +385,7 @@ impl RaftState {
             recvs_of(self.glog()) == recvs_of(old(self).glog()).push(m),   // [O10-13, T7b] the one receive
             crate::ports::openraft::coupling::gstate::recorded(self.glog(), reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-10] the reply
             crate::ports::openraft::coupling::sends::sent_from(self.glog(), old(self).glog().len() as int, src, reject_resp(replay(old(self).glog()), old(self).gc())),   // [A20-7] ... to the sender
-            crate::ports::openraft::coupling::tickets::raw_recorded(self.gs.tl@, reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-13] the refusal leaves at the step: in the raw history
+            crate::ports::openraft::coupling::tickets::raw_recorded(self.gs.tl@@, reject_resp(replay(old(self).glog()), old(self).gc())),   // [O10-13] the refusal leaves at the step: in the raw history
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
@@ -433,7 +433,7 @@ impl Engine {
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(pre.alpha(), pre.state.gc())),   // [O10-10] the reply
             crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(pre.state.universe(), v.leader_id.node_id), reject_resp(pre.alpha(), pre.state.gc())),   // [A20-7] ... to the request's leader
             recvs_of(self.state.glog()) == recvs_of(pre.state.glog()).push(first_comp(pre.state.universe(), v, seg)),   // [O10-13, T7b] the one receive
-            crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(pre.alpha(), pre.state.gc())),   // [O10-13] in the raw history
+            crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, reject_resp(pre.alpha(), pre.state.gc())),   // [O10-13] in the raw history
     {
         let ghost u = pre.state.universe();
         let ghost c = pre.state.gc();
@@ -581,7 +581,7 @@ impl Engine {
             crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), reject_resp(mid.alpha(), mid.state.gc())),   // [O10-10] the reply
             crate::ports::openraft::coupling::sends::sent_from(self.state.glog(), old(self).state.glog().len() as int, rank(mid.state.universe(), v.leader_id.node_id), reject_resp(mid.alpha(), mid.state.gc())),   // [A20-7] ... to the request's leader
             recvs_of(self.state.glog()) == recvs_of(mid.state.glog()).push(first_comp(mid.state.universe(), v, seg)),   // [O10-13, T7b] the one receive
-            crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, reject_resp(mid.alpha(), mid.state.gc())),   // [O10-13] in the raw history
+            crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, reject_resp(mid.alpha(), mid.state.gc())),   // [O10-13] in the raw history
     {
         let ghost u = mid.state.universe();
         let ghost c = mid.state.gc();

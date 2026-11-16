@@ -28,13 +28,17 @@ use crate::protocol::RaftOR::raft::{LFlush, LTimeout};
 use crate::protocol::RaftOR::membership::timeout_ok;
 use crate::protocol::RaftOR::ghost_log::{lemma_no_send_entries};
 
+use crate::ports::openraft::coupling::tlh::TlHandle; // [A21]
+
 verus! {
+
+broadcast use {crate::ports::openraft::coupling::tlh::TlHandle::lemma_spec_of, crate::ports::openraft::coupling::tlh::TlHandle::lemma_of_view}; // [A21] a handle is its value
 
 
 /// The ghost fields (coupling.md §1).
 pub struct GhostState {
     /// [O10-13] the ghost log: a history with open tickets (`tickets.rs`)
-    pub tl: Ghost<TLog>,
+    pub tl: Tracked<TlHandle>, // [A21] changed only by an allowed change, a rollback or a restart
     /// the spec constants: `my_id = rank(id)`, the servers and the initial voters as ranks
     pub c: Ghost<LConstants>,
     /// the static node set (K1); `rank` over it is the index space
@@ -69,8 +73,10 @@ impl GhostState {
     pub fn new() -> (r: Self)
         ensures r.fresh(),
     {
+        let tracked tl0;
+        proof { lemma_tl_empty(arbitrary()); assert(tl_ok(empty_tlog(), arbitrary())); assert(crate::ports::openraft::coupling::tlh::tl_rule_ok(empty_tlog())); tl0 = TlHandle::new(empty_tlog()); } // [A21]
         GhostState {
-            tl: Ghost(empty_tlog()),
+            tl: Tracked(tl0),
             c: Ghost(arbitrary()),
             universe: Ghost(arbitrary()),
             log_g: Ghost(Seq::empty()),
@@ -90,7 +96,7 @@ impl GhostState {
     }
 
     pub open spec fn fresh(&self) -> bool {
-        &&& self.tl@ == empty_tlog()
+        &&& self.tl@@ == empty_tlog()
         &&& self.log_g@ == Seq::<LLogEntry>::empty()
         &&& self.voted_g@ == false
         &&& self.voted_for_g@ == 0
@@ -106,23 +112,14 @@ impl GhostState {
     }
 }
 
-impl Clone for GhostState {
-    fn clone(&self) -> (r: Self)
-        ensures r == *self,
-    {
-        *self
-    }
-}
-
-impl Copy for GhostState {}
 
 impl RaftState {
     /// [O10-13] The sequential view of the ghost log: the certified log, then every open ticket's group
     /// as if closed at once (`tickets.rs`). It replays to the raw state; the step lemmas compute it.
-    pub open spec fn glog(&self) -> Seq<Entry> { view(self.gs.tl@) }
+    pub open spec fn glog(&self) -> Seq<Entry> { view(self.gs.tl@@) }
 
     /// [O10-13] The certified log: what the refinement, the composition and a restart read.
-    pub open spec fn gcert(&self) -> Seq<Entry> { cert(self.gs.tl@) }
+    pub open spec fn gcert(&self) -> Seq<Entry> { cert(self.gs.tl@@) }
 
     pub open spec fn gc(&self) -> LConstants { self.gs.c@ }
 
@@ -130,10 +127,10 @@ impl RaftState {
     /// (`tl_ok`), and the sequential view is a closed, refining, well-formed, routed log (what the step
     /// lemmas read; a consequence of `tl_ok`, carried so that they need no lemma call).
     pub open spec fn log_ok(&self) -> bool {
-        &&& tl_ok(self.gs.tl@, self.gc())
-        &&& crate::ports::openraft::coupling::ahead::ahead_ok(self.gs.tl@, self.gc())   // [O12] every send is certified or a recorded send of an open ticket; an early one's action holds from the certified state
-        &&& crate::ports::openraft::coupling::keep::keep_ok(self.gs.tl@)   // [O12-3] what a restart may keep: a leader's tickets sit behind a claiming ticket whose sends are out
-        &&& crate::ports::openraft::coupling::cover::cover_ok(self.gs.tl@, self.vote.data, self.io_state.log_progress.accepted)   // [O12-2] coverage: the open dependencies are bounded by the vote, so a vote refusal is always marked early
+        &&& tl_ok(self.gs.tl@@, self.gc())
+        &&& crate::ports::openraft::coupling::ahead::ahead_ok(self.gs.tl@@, self.gc())   // [O12] every send is certified or a recorded send of an open ticket; an early one's action holds from the certified state
+        &&& crate::ports::openraft::coupling::keep::keep_ok(self.gs.tl@@)   // [O12-3] what a restart may keep: a leader's tickets sit behind a claiming ticket whose sends are out
+        &&& crate::ports::openraft::coupling::cover::cover_ok(self.gs.tl@@, self.vote.data, self.io_state.log_progress.accepted)   // [O12-2] coverage: the open dependencies are bounded by the vote, so a vote refusal is always marked early
         &&& log_inv(self.glog(), self.gc())
         &&& log_wf(self.glog())
         &&& routed(self.glog())
@@ -180,7 +177,7 @@ impl RaftState {
     /// open ticket's dependency is below it. What a term-changing recording asks (`lemma_vote_raised`).
     pub open spec fn raised(&self) -> bool {
         &&& self.dep_now() == Some(IOId::of_vote_spec(self.vote.data))
-        &&& crate::ports::openraft::coupling::cover::all_below(self.gs.tl@, self.vote.data)
+        &&& crate::ports::openraft::coupling::cover::all_below(self.gs.tl@@, self.vote.data)
     }
 
     /// [O12-2] The accepted io is bounded by the vote: `wf`'s clause, in the coverage invariant's words.
@@ -202,9 +199,9 @@ impl RaftState {
             dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
         ensures
             post.log_ok(),
-            crate::ports::openraft::coupling::cover::all_below(post.gs.tl@, post.vote.data),
+            crate::ports::openraft::coupling::cover::all_below(post.gs.tl@@, post.vote.data),
     {
-        crate::ports::openraft::coupling::cover::lemma_cover_raise(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted, post.vote.data, post.io_state.log_progress.accepted);
+        crate::ports::openraft::coupling::cover::lemma_cover_raise(pre.gs.tl@@, pre.vote.data, pre.io_state.log_progress.accepted, post.vote.data, post.io_state.log_progress.accepted);
     }
 
     /// [O12-2] `update_vote`'s outcome over a state with the log invariant, the ghost state as it was: the
@@ -233,7 +230,7 @@ impl RaftState {
             assert(post.log_ok());
         } else {
             crate::ports::openraft::coupling::cover::lemma_dvl_vote(post.vote.data);
-            crate::ports::openraft::coupling::cover::lemma_cover_parts(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted);
+            crate::ports::openraft::coupling::cover::lemma_cover_parts(pre.gs.tl@@, pre.vote.data, pre.io_state.log_progress.accepted);
             crate::ports::openraft::coupling::cover::lemma_dvl_raise(pre.io_state.log_progress.accepted, pre.vote.data, post.vote.data);   // [O12-3, S1] the old accepted io is below the new vote's
             Self::lemma_vote_raised(pre, post);
         }
@@ -247,7 +244,7 @@ impl RaftState {
             dep_le(pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
         ensures post.log_ok(),
     {
-        crate::ports::openraft::coupling::cover::lemma_cover_acc(pre.gs.tl@, pre.vote.data, pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted);
+        crate::ports::openraft::coupling::cover::lemma_cover_acc(pre.gs.tl@@, pre.vote.data, pre.io_state.log_progress.accepted, post.io_state.log_progress.accepted);
     }
 
     /// [O12-2] The same from well-formedness: the state moved under the same vote, the ghost state as it was.
@@ -268,7 +265,7 @@ impl RaftState {
             pre.io_state.log_progress.accepted is None, post.io_state.log_progress.accepted is None,
         ensures post.log_ok(),
     {
-        crate::ports::openraft::coupling::cover::lemma_cover_revote(pre.gs.tl@, pre.vote.data, post.vote.data);
+        crate::ports::openraft::coupling::cover::lemma_cover_revote(pre.gs.tl@@, pre.vote.data, post.vote.data);
     }
 
     /// [O12-2] The same for a multi-segment step: it leaves the term where it was.
@@ -284,8 +281,8 @@ impl RaftState {
 
     /// Every message raw-recorded before is raw-recorded after.
     pub open spec fn raw_grows(pre: &RaftState, post: &RaftState) -> bool {
-        &&& forall|m: LRaftMessage| raw_recorded(pre.gs.tl@, m) ==> raw_recorded(post.gs.tl@, m)
-        &&& crate::ports::openraft::coupling::kept::outs_stay(pre.gs.tl@, post.gs.tl@)   // [O13-6] by position: an out position stays out
+        &&& forall|m: LRaftMessage| raw_recorded(pre.gs.tl@@, m) ==> raw_recorded(post.gs.tl@@, m)
+        &&& crate::ports::openraft::coupling::kept::outs_stay(pre.gs.tl@@, post.gs.tl@@)   // [O13-6] by position: an out position stays out
     }
 
     /// [O11] `H ⪯ H'` of the step contract (`theory/contract-framework.md` §8.2): the certified log only grows (the
@@ -309,28 +306,28 @@ impl RaftState {
     }
 
     /// The message is owed by an open ticket whose sends the io `rel` releases.
-    pub open spec fn owed_by(&self, rel: Option<IOId>, m: LRaftMessage) -> bool { tl_owed_by(self.gs.tl@, rel, m) }
+    pub open spec fn owed_by(&self, rel: Option<IOId>, m: LRaftMessage) -> bool { tl_owed_by(self.gs.tl@@, rel, m) }
 
     /// [O10-13] A ticket operation keeps every bound: what was owed on `rel` is raw-recorded or still owed on `rel`.
-    pub open spec fn bounds_kept(pre: &RaftState, post: &RaftState) -> bool { tl_bounds_kept(pre.gs.tl@, post.gs.tl@) }
+    pub open spec fn bounds_kept(pre: &RaftState, post: &RaftState) -> bool { tl_bounds_kept(pre.gs.tl@@, post.gs.tl@@) }
 
     /// [O10-13] IOMatch for a reply the host sends once io `rel` has flushed: it is in the raw history (the
     /// io had flushed by the step) or owed by a ticket on `rel` (recorded at the flush report that covers it).
     pub open spec fn reply_bound(&self, rel: Option<IOId>, m: LRaftMessage) -> bool {
-        raw_recorded(self.gs.tl@, m) || self.owed_by(rel, m)
+        raw_recorded(self.gs.tl@@, m) || self.owed_by(rel, m)
     }
 
     /// [O10-13] What a settle released: the sends of every ticket whose release io the flushed io covers are
     /// in the raw history.
     pub open spec fn released(pre: &RaftState, post: &RaftState) -> bool {
-        forall|i: int, k: int| #![trigger open_at(pre.gs.tl@, i).sends[k]]
-            0 <= i < pre.gs.tl@.opens.len() && releasable(open_at(pre.gs.tl@, i).rel, post.flushed_now()) && 0 <= k < open_at(pre.gs.tl@, i).sends.len()
-            ==> raw_recorded(post.gs.tl@, open_at(pre.gs.tl@, i).sends[k].1)
+        forall|i: int, k: int| #![trigger open_at(pre.gs.tl@@, i).sends[k]]
+            0 <= i < pre.gs.tl@@.opens.len() && releasable(open_at(pre.gs.tl@@, i).rel, post.flushed_now()) && 0 <= k < open_at(pre.gs.tl@@, i).sends.len()
+            ==> raw_recorded(post.gs.tl@@, open_at(pre.gs.tl@@, i).sends[k].1)
     }
 
     /// [O10-13] Nothing closable is open: every open ticket's io is beyond the flushed io.
     pub open spec fn settled(&self) -> bool {
-        forall|i: int| 0 <= i < self.gs.tl@.opens.len() ==> !releasable((#[trigger] open_at(self.gs.tl@, i)).dep, self.flushed_now())
+        forall|i: int| 0 <= i < self.gs.tl@@.opens.len() ==> !releasable((#[trigger] open_at(self.gs.tl@@, i)).dep, self.flushed_now())
     }
 
     /// [O10-13] Quiet: what a settle leaves and every ticket operation re-establishes -- nothing closable is open,
@@ -338,8 +335,8 @@ impl RaftState {
     /// `handle_local_io`, which settles, and the ghost log only through the operations, so it holds at every
     /// step's end; it is carried by the operations' postconditions (`tick_post`), not yet by `inv`.
     pub open spec fn quiet(&self) -> bool {
-        &&& crate::ports::openraft::coupling::tickets::settled_now(self.gs.tl@, self.flushed_now())
-        &&& crate::ports::openraft::coupling::tickets::released_now(self.gs.tl@, self.flushed_now())
+        &&& crate::ports::openraft::coupling::tickets::settled_now(self.gs.tl@@, self.flushed_now())
+        &&& crate::ports::openraft::coupling::tickets::released_now(self.gs.tl@@, self.flushed_now())
     }
 
     /// [O10-13] What a segment's recording says of its sends (opaque: a caller that needs it reveals it, the others
@@ -347,8 +344,8 @@ impl RaftState {
     /// owed by a ticket on the host's io.
     #[verifier::opaque]
     pub open spec fn sends_bound(pre: RaftState, post: RaftState, cond: bool, hold: Option<IOId>, sends: Seq<(int, LRaftMessage)>) -> bool {
-        &&& cond && hold is None ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@, sends[k].1)
-        &&& cond ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@, sends[k].1) || post.owed_by(hold, sends[k].1)
+        &&& cond && hold is None ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@@, sends[k].1)
+        &&& cond ==> forall|k: int| #![trigger sends[k]] 0 <= k < sends.len() ==> raw_recorded(post.gs.tl@@, sends[k].1) || post.owed_by(hold, sends[k].1)
     }
 
     /// [O10-13] What every ticket operation says beyond the view (opaque: one atom in a caller's context; a caller
@@ -374,12 +371,12 @@ impl RaftState {
     /// host's "send once `IOFlushed`" rule needs of the ghost (`log_ok`'s `released_now`).
     pub proof fn lemma_bound_released(st: RaftState, rel: Option<IOId>, m: LRaftMessage)
         requires st.quiet(), st.reply_bound(rel, m), releasable(rel, st.flushed_now()),
-        ensures raw_recorded(st.gs.tl@, m),
+        ensures raw_recorded(st.gs.tl@@, m),
     {
-        if !raw_recorded(st.gs.tl@, m) {
-            let i = choose|i: int| 0 <= i < st.gs.tl@.opens.len() && (#[trigger] open_at(st.gs.tl@, i)).rel == rel && open_at(st.gs.tl@, i).sent is None
-                && send_msgs(open_at(st.gs.tl@, i).sends).contains(m);
-            assert(open_at(st.gs.tl@, i).sent is Some);
+        if !raw_recorded(st.gs.tl@@, m) {
+            let i = choose|i: int| 0 <= i < st.gs.tl@@.opens.len() && (#[trigger] open_at(st.gs.tl@@, i)).rel == rel && open_at(st.gs.tl@@, i).sent is None
+                && send_msgs(open_at(st.gs.tl@@, i).sends).contains(m);
+            assert(open_at(st.gs.tl@@, i).sent is Some);
         }
     }
 
@@ -412,16 +409,16 @@ impl RaftState {
         requires Self::raw_grows(&a, &b), Self::bounds_kept(&a, &b), Self::raw_grows(&b, &c), Self::bounds_kept(&b, &c),
         ensures Self::raw_grows(&a, &c), Self::bounds_kept(&a, &c),
     {
-        assert forall|rel: Option<IOId>, m: LRaftMessage| #[trigger] tl_owed_by(a.gs.tl@, rel, m) implies raw_recorded(c.gs.tl@, m) || tl_owed_by(c.gs.tl@, rel, m) by {
-            assert(raw_recorded(b.gs.tl@, m) || tl_owed_by(b.gs.tl@, rel, m));
+        assert forall|rel: Option<IOId>, m: LRaftMessage| #[trigger] tl_owed_by(a.gs.tl@@, rel, m) implies raw_recorded(c.gs.tl@@, m) || tl_owed_by(c.gs.tl@@, rel, m) by {
+            assert(raw_recorded(b.gs.tl@@, m) || tl_owed_by(b.gs.tl@@, rel, m));
         }
     }
 
     /// [O10-13] The same for a suffix recorded as a value: every send of the new segments.
     #[verifier::opaque]
     pub open spec fn extend_sends_bound(pre: RaftState, post: RaftState, l2: Seq<Entry>, hold: Option<IOId>) -> bool {
-        &&& hold is None ==> forall|k: int| pre.glog().len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==> raw_recorded(post.gs.tl@, l2[k]->Send_1)
-        &&& forall|k: int| pre.glog().len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==> raw_recorded(post.gs.tl@, l2[k]->Send_1) || post.owed_by(hold, l2[k]->Send_1)
+        &&& hold is None ==> forall|k: int| pre.glog().len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==> raw_recorded(post.gs.tl@@, l2[k]->Send_1)
+        &&& forall|k: int| pre.glog().len() <= k < l2.len() && (#[trigger] l2[k]) is Send ==> raw_recorded(post.gs.tl@@, l2[k]->Send_1) || post.owed_by(hold, l2[k]->Send_1)
     }
 
     /// Settle: record the sends the flushed io releases, close the tickets it covers. The view is unchanged.
@@ -437,12 +434,12 @@ impl RaftState {
             self.quiet(),
             self.log_frame(old(self)),
     {
-        let ghost tl = self.gs.tl@;
+        let ghost tl = self.gs.tl@@;
         let ghost c = self.gc();
         let ghost flushed = self.flushed_now();
         let ghost mut r: TLog = tl;
         proof { r = settle_tickets(tl, c, flushed); }
-        self.gs.tl = Ghost(r);
+        proof { self.gs.tl.borrow_mut().update(r, c); } // [A21]
     }
 
     /// A closed sequential suffix computed as a value (`l2` extends the view): every segment of it
@@ -467,7 +464,7 @@ impl RaftState {
             Self::extend_sends_bound(*old(self), *self, l2, hold),
             self.log_frame(old(self)),
     {
-        let ghost tl = self.gs.tl@;
+        let ghost tl = self.gs.tl@@;
         let ghost c = self.gc();
         let ghost dep = next_dep(tl, self.dep_now());
         let ghost flushed = self.flushed_now();
@@ -477,7 +474,7 @@ impl RaftState {
             crate::ports::openraft::coupling::cover::lemma_next_dep_dvl(tl, self.vote.data, self.dep_now());   // [O12-2]
             r = extend_tickets(tl, c, l2, dep, hold, flushed);
         }
-        self.gs.tl = Ghost(r);
+        proof { self.gs.tl.borrow_mut().update(r, c); } // [A21]
         proof { reveal(RaftState::extend_sends_bound); reveal(RaftState::tick_post); assert(extend_sends(tl, r, l2, hold)); }
     }
 
@@ -555,7 +552,7 @@ impl RaftState {
             }),
             old(self).glog().is_prefix_of(self.glog()),
             recorded(self.glog(), request_vote_of(replay(old(self).glog()), old(self).gc(), t)),
-            raw_recorded(self.gs.tl@, request_vote_of(replay(old(self).glog()), old(self).gc(), t)),   // [O10-13] the request leaves at the step: recorded in the raw history
+            raw_recorded(self.gs.tl@@, request_vote_of(replay(old(self).glog()), old(self).gc(), t)),   // [O10-13] the request leaves at the step: recorded in the raw history
             Self::raw_grows(old(self), self), Self::bounds_kept(old(self), self),
     {
         let ghost s = replay(self.glog());
@@ -1037,6 +1034,19 @@ pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
 impl std::fmt::Debug for GhostState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("GhostState")
+    }
+}
+
+// [A21] The ticket history's handle is linear, so the ghost state is not `Copy`; `RaftState`'s derived `Clone`
+// (unverified code: tests, metrics) gets erased fields.
+impl Clone for GhostState {
+    fn clone(&self) -> Self {
+        GhostState {
+            tl: Tracked::assume_new(), c: Ghost::assume_new(), universe: Ghost::assume_new(), log_g: Ghost::assume_new(),
+            voted_g: Ghost::assume_new(), voted_for_g: Ghost::assume_new(), votes_g: Ghost::assume_new(), match_g: Ghost::assume_new(),
+            next_g: Ghost::assume_new(), durable_g: Ghost::assume_new(), sent_g: Ghost::assume_new(), accepted_g: Ghost::assume_new(),
+            reads_g: Ghost::assume_new(), served_g: Ghost::assume_new(), next_ctx_g: Ghost::assume_new(), rkeys_g: Ghost::assume_new(),
+        }
     }
 }
 

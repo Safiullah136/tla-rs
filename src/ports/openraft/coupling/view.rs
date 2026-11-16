@@ -1113,7 +1113,7 @@ impl Engine {
     /// vote reply is the recorded or owed `VoteResponse` of its value. Snapshot and initialize replies are outside
     /// the binding (their messages have no recorded clause yet).
     pub(crate) open spec fn resp_bound(&self, when: Option<Condition>, resp: Respond) -> bool {
-        Engine::resp_bound_at(self.state.gs.tl@, self.state.universe(), self.state.gc(), when, resp)
+        Engine::resp_bound_at(self.state.gs.tl@@, self.state.universe(), self.state.gc(), when, resp)
     }
 
     /// [O10-13] The binding over its arguments (the ticket history, the universe, the constants): a step that keeps
@@ -1143,7 +1143,7 @@ impl Engine {
     }
 
     pub(crate) open spec fn resp_ok(&self) -> bool {
-        Engine::resp_ok_at(self.state.gs.tl@, self.state.universe(), self.state.gc(), self.output.commands@, self.output.pending_responds.on_log_io@)
+        Engine::resp_ok_at(self.state.gs.tl@@, self.state.universe(), self.state.gc(), self.output.commands@, self.output.pending_responds.on_log_io@)
     }
 
     /// [O10-13] The last queued command is a reply, bound at this state.
@@ -1385,8 +1385,8 @@ impl Engine {
             self.output.pending_responds.on_log_io@.contains(p),
             crate::ports::openraft::coupling::tickets::releasable(Some(p.wait_for), self.state.flushed_now()),
         ensures match p.respond {
-            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value)),
-            Respond::Vote(vs) => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, vote_resp_view(self.state.universe(), vs.value, self.state.gc().my_id)),
+            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value)),
+            Respond::Vote(vs) => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, vote_resp_view(self.state.universe(), vs.value, self.state.gc().my_id)),
             _ => true,
         },
     {
@@ -1724,7 +1724,7 @@ impl Engine {
     /// history; one it holds for an io's flush is in the raw history or owed by a ticket on that io (recorded at
     /// the flush report, where the host sends it); one held for another cursor (a snapshot) is recorded early.
     pub(crate) open spec fn reply_bound_when(&self, when: Option<Condition>, m: LRaftMessage) -> bool {
-        Engine::reply_bound_when_at(self.state.gs.tl@, when, m)
+        Engine::reply_bound_when_at(self.state.gs.tl@@, when, m)
     }
 
     /// [O10-13] A ghost-only change that keeps the view (a settle: tickets closed, nothing in the view moved)
@@ -1992,10 +1992,10 @@ impl Engine {
             lemma_empty_log_refines(c);
             lemma_routed_empty();
             crate::ports::openraft::coupling::tickets::lemma_tl_empty(c);   // [O10-13] the empty history
-            crate::ports::openraft::coupling::tickets::lemma_view_ok(self.state.gs.tl@, c);
+            crate::ports::openraft::coupling::tickets::lemma_view_ok(self.state.gs.tl@@, c);
             assert(replay(Seq::<Entry>::empty()) == init_state());
-            crate::ports::openraft::coupling::keep::lemma_keep_no_opens(self.state.gs.tl@);   // [O12-3]
-            crate::ports::openraft::coupling::cover::lemma_cover_no_opens(self.state.gs.tl@, self.state.vote.data, self.state.io_state.log_progress.accepted);   // [O12-2] nothing accepted, nothing open
+            crate::ports::openraft::coupling::keep::lemma_keep_no_opens(self.state.gs.tl@@);   // [O12-3]
+            crate::ports::openraft::coupling::cover::lemma_cover_no_opens(self.state.gs.tl@@, self.state.vote.data, self.state.io_state.log_progress.accepted);   // [O12-2] nothing accepted, nothing open
             assert(self.state.log_ok());
             assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
             crate::ports::openraft::coupling::segment::lemma_apply_sets_empty(init_state());

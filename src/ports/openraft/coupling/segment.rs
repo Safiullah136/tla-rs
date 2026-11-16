@@ -237,14 +237,14 @@ impl RaftState {
             Self::sends_bound(*old(self), *self, cond, hold, sends),
             Self::tick_post(*old(self), *self),
             *self == (RaftState { gs: GhostState { tl: self.gs.tl, ..old(self).gs }, ..*old(self) }),
-            cond ==> crate::ports::openraft::coupling::cover::no_new_plain_reject(old(self).gs.tl@, self.gs.tl@),   // [O12-2] coverage: a refusal is recorded early
+            cond ==> crate::ports::openraft::coupling::cover::no_new_plain_reject(old(self).gs.tl@@, self.gs.tl@@),   // [O12-2] coverage: a refusal is recorded early
             old(self).raised() ==> self.raised(),   // [O12-2] carried across a recording: every open dependency below the vote's io
             // [O12-2] ... and a flat history (a restart's), when the recording keeps the term
-            crate::ports::openraft::coupling::cover::flat(old(self).gs.tl@, old(self).dep_now())
+            crate::ports::openraft::coupling::cover::flat(old(self).gs.tl@@, old(self).dep_now())
                 && (cond ==> !crate::ports::openraft::coupling::ahead::may_raise_term(label) || apply_sets(replay(old(self).glog()), sets).current_term == replay(old(self).glog()).current_term)
-                ==> crate::ports::openraft::coupling::cover::flat(self.gs.tl@, self.dep_now()),
+                ==> crate::ports::openraft::coupling::cover::flat(self.gs.tl@@, self.dep_now()),
     {
-        let ghost tl = self.gs.tl@;
+        let ghost tl = self.gs.tl@@;
         let ghost c = self.gc();
         let ghost dep = crate::ports::openraft::coupling::gstate::next_dep(tl, self.dep_now());
         let ghost flushed = self.flushed_now();
@@ -268,7 +268,7 @@ impl RaftState {
                 r = crate::ports::openraft::coupling::gstate::settle_tickets(tl, c, flushed);
             }
         }
-        self.gs.tl = Ghost(r);
+        proof { self.gs.tl.borrow_mut().update(r, c); } // [A21]
         proof { reveal(RaftState::sends_bound); reveal(RaftState::tick_post); }
         proof { if cond { lemma_segment_recvs(l, opener, sets, sends, label); } }   // [A20-7]
         proof {   // [A20-7] the sends' positions

@@ -587,7 +587,7 @@ impl RaftState {
             forall|t: int| old(self).glog().len() <= t < self.glog().len() ==> !crate::protocol::ghost_log_core::is_mark(#[trigger] self.glog()[t]),   // [O10-9]
             RaftState::raw_grows(old(self), self), RaftState::bounds_kept(old(self), self),   // [O10-13]
             old(self).gcert().is_prefix_of(self.gcert()),
-            crate::ports::openraft::coupling::cover::flat(old(self).gs.tl@, old(self).dep_now()) ==> crate::ports::openraft::coupling::cover::flat(self.gs.tl@, self.dep_now()),   // [O12-2] a flush keeps the term
+            crate::ports::openraft::coupling::cover::flat(old(self).gs.tl@@, old(self).dep_now()) ==> crate::ports::openraft::coupling::cover::flat(self.gs.tl@@, self.dep_now()),   // [O12-2] a flush keeps the term
             replay(self.glog()) == if n > replay(old(self).glog()).durable_len { LState { durable_len: n, ..replay(old(self).glog()) } } else { replay(old(self).glog()) },
             *self == (RaftState { gs: GhostState {
                 tl: self.gs.tl,
