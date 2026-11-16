@@ -169,3 +169,41 @@ measured after the port.
 | 2026-11-04 | DL6 (in part): audit size 212 SLOC (IOMatch 184, LogRefines 11, the theorem's statement 17; `scripts/locality/audit_deltars.py`) and the channel completeness of the port's 81 public functions (one gap: `PostCommit`'s snapshot and metrics are not tied to the spec); performance in the numbers (§9). Left: the gate, the table row | this commit | `docs/ghost-log/paper/numbers/delta-rs.md` §5, §9 |
 | 2026-11-04 | DL5 on AWS (c6id.4xlarge, 16:43–17:44 UTC, terminated): ordinary operations cost nothing (delta-rs's own `write`/`merge`, fork/fix geometric means 0.980/0.993); commits that check thousands of files cost 3–5% (D3 1.032, M4 1.050, M5 1.040), the checker alone 4–32% (K1–K3); cause the T4 read-set `Vec` with cloned paths, a one-loop move recovers most in an experiment (not in the port). S3 not measured (the IAM user has no S3 permissions). Patch 0003 gained #4943's test update (29/0 checker tests on the fix) | this commit | `perf.md` §5, numbers §9 |
 | 2026-11-04 | P1 (port): the read-vs-remove loop drains the read files and moves the paths (`port-audit.md` §2); 274 verified stand-alone, negative controls as before; gate green on `2b28ad46` (6/6; rolling 8,912 verified, 0 errors, no trigger notes). Rerun on AWS (terminated): fork/fix lag 0.955–0.997, contention 0.991–1.028 (within spread), checker alone 1.03–1.17; S3 replaced by request counts (fork = fix) and an S3-like throttled store (fork/fix 0.992–1.000; the fixes +9% wall under 8-writer contention there, D1's read-back) | this commit | `perf.md` §6, numbers §9 |
+
+## 9. DL7: the case on the current framework (planned 2026-11-16; the user's six points)
+
+The user asked (2026-11-16) to bring delta-rs and quinn to the framework as it stands on main: (1) ghost state
+behind an interface, (2) IOMatch complete, (3) a network wrapper, (4) tickets with permissions where there are
+tickets, (5) the segment certified as an action before its message is sent, the close showing only that what was
+permitted was recorded, (6) the composition theorem to a refinement of the distributed spec.
+
+**Where the case stands.** The proof of DL2 goes from the store's history and each writer's evidence at its return
+(`WriterRun`: its put record, its view, its report) to a run of the abstract model (`theorem_store`), under a
+closed-world premise (`world_ok`: every version is some writer's put). It is a composition of its own: the writer
+keeps no log, has no segments, and what it certifies before a PUT is one predicate (`lands`). Points 4 to 6 ask for
+the framework's shape instead:
+
+- **DL7-1, the distributed spec** (`protocol/Delta/dist.rs`). Nodes: the writers and the store. Messages: a PUT
+  request (version, commit bytes), its response, and the history the store hands a reader. The store's actions:
+  land a request at the next version, refuse one below it, serve its history. A writer's actions: learn a history
+  (its view grows by prefix), attempt (send a PUT request at the version after its view; the guard is today's
+  `lands`, the writer's certification, and "not already in the history", D1's fix), report. Safety: the store's
+  history is a run of the abstract model (`model::is_run`, `safety::inv`), by the argument of `theorem_store`
+  restated as the distributed invariant (a request lands only when the store's history is the view it was
+  certified against).
+- **DL7-2, the writer's log.** The commit loop keeps a `GLog` (A21): the attempt's segment is opened, certified
+  with its permission (label, post state, the one PUT request), the request is recorded (`send`), handed to the
+  store through the send interface, and the segment closed; what comes back (the response, the history read) is
+  recorded as receipts. `lands` becomes the certification's action.
+- **DL7-3, the store.** Not our code: its log is a host contract (class 2), one certified node of the composition.
+  It replaces `world_ok`.
+- **DL7-4, the I/O records and the ghost state.** `StoreView`'s `h` and `puts` become handles (`GHist`): the
+  requests sent, the responses and histories received. The send interface (`put_opts`, `commit`) writes the first,
+  the read interfaces the second.
+- **DL7-5, composition.** `DeltaDist` as a `ComposeProtocol` (and the run model's bridge): the library's
+  `theorem_compose` and run theorem give a behavior of the distributed spec from the writers' certified logs and
+  the store's; DL7-1's safety gives the abstract model's properties and the reports.
+
+Order: DL7-0 main merged into the branch (done 2026-11-16, 2 conflicts, both "both sides"; 9,718 verified), then
+DL7-1, DL7-5 (the spec side, before the port is touched), DL7-2 to DL7-4 (the port), the negative controls and the
+gate. quinn (Q8) is done first: it already has the framework's shape.
