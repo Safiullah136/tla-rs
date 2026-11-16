@@ -2403,9 +2403,28 @@ impl StreamsState {
 
             let meta = frame::StreamMeta { id, offsets, fin };
             trace!(id = %meta.id, off = meta.offsets.start, len = meta.offsets.end - meta.offsets.start, fin = meta.fin, "STREAM");
+            // [port, Q3, ghost] the spec's `Emit(Stream)`, [Q8-5] recorded before the frame's header is written: `poll_transmit` moved `unsent` to the larger of itself and
+            // the range's end (what is queued for retransmission lies below it)
+            let ghost x = couple::sid(id);
+            let ghost t2 = couple::sent_tx(qe::tx_of(s1.g@, x), end);
+            let ghost f = couple::stream_frame(s1.g@, id, start, end, fin);
+            let ghost post = qe::with_tx(s1.g@, x, t2);
+            let ghost r = couple::emit_rec(f, post);
+            proof {
+                if live {
+                    Self::lemma_coupled_parts(s1);
+                    couple::lemma_rel_tx_held(s1, s1.g@, s1.glog@.consts(), id);
+                    couple::lemma_emit_stream(s1, s1.g@, s1.glog@.consts(), id, start, end, fin);
+                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
+                }
+            }
+            // [Q8-5] the segment is recorded here (the log only; the stream is still borrowed for the copy below, so
+            // the coupling of the code to the spec endpoint is restored after it)
+            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); lemma_sent_last(s1.glog@@, f, post); } } // [Q8-1] // [port, Q3, ghost]
             let ghost bb = buf@; // [port, Q3, ghost]
             let ghost gm = meta;
-            meta.encode(encode_length, buf);
+            send_stream_meta(buf, &meta, encode_length, Ghost(live), Ghost(self.glog@@), Ghost(f)); // [port, Q8-3, SR] `meta.encode(encode_length, buf);`
             let ghost bm = buf@;
 
             // The range might not be retrievable in a single `get` if it is
@@ -2445,26 +2464,11 @@ impl StreamsState {
             }
             stream_frames.push(meta);
             proof { lemma_map_sum_insert(s1.send@, buffered_fn(), id, self.send@[id]); }
-            // [port, Q3, ghost] the spec's `Emit(Stream)`: `poll_transmit` moved `unsent` to the larger of itself and
-            // the range's end (what is queued for retransmission lies below it)
-            let ghost x = couple::sid(id);
-            let ghost t2 = couple::sent_tx(qe::tx_of(s1.g@, x), end);
-            let ghost f = couple::stream_frame(s1.g@, id, start, end, fin);
-            let ghost post = qe::with_tx(s1.g@, x, t2);
-            let ghost r = couple::emit_rec(f, post);
-            let ghost s2 = *self;
-            proof {
-                if live {
-                    Self::lemma_coupled_parts(s1);
-                    couple::lemma_rel_tx_held(s1, s1.g@, s1.glog@.consts(), id);
-                    couple::lemma_emit_stream(s1, s1.g@, s1.glog@.consts(), id, start, end, fin);
-                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, post);
-                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
-                    couple::lemma_rel_tx_update(s1, s2, id, s1.g@, s1.glog@.consts(), t2);
-                }
-            }
+            // [port, Q3, ghost] the code's state after the transmission, with the log as before the segment (what `s2`
+            // was when the segment was recorded here)
+            let ghost s2 = StreamsState { glog: s1.glog, ..*self };
+            proof { if live { couple::lemma_rel_tx_update(s1, s2, id, s1.g@, s1.glog@.consts(), t2); } }
             self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
-            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); } } // [Q8-1] // [port, Q3, ghost]
             proof {
                 if live {
                     erecs = erecs.push(r);
@@ -3411,6 +3415,19 @@ fn send_max_streams(buf: &mut Vec<u8>, dir: Dir, max: u64, Ghost(live): Ghost<bo
         Dir::Bi => frame::FrameType::MAX_STREAMS_BIDI,
     });
     buf.write_var(max);
+}
+
+/// [port, Q8-3, SR] The send interface for STREAM: the frame's header (its data follows from the send buffer).
+fn send_stream_meta(buf: &mut Vec<u8>, meta: &frame::StreamMeta, length: bool, Ghost(live): Ghost<bool>, Ghost(log): Ghost<Seq<ql::Entry>>, Ghost(f): Ghost<qt::Frame>)
+    requires
+        crate::ports::quinn::support_specs::meta_id(*meta).spec_value() < varint_bound(), crate::ports::quinn::support_specs::meta_start(*meta) <= crate::ports::quinn::support_specs::meta_end(*meta),
+        crate::ports::quinn::support_specs::meta_end(*meta) < varint_bound(),
+        live ==> sent_last(log, f) && (f matches qt::Frame::Stream { id, off, data, fin }
+            && id == couple::sid(crate::ports::quinn::support_specs::meta_id(*meta)) && off == crate::ports::quinn::support_specs::meta_start(*meta) as nat
+            && off + data.len() == crate::ports::quinn::support_specs::meta_end(*meta) as nat && fin == crate::ports::quinn::support_specs::meta_fin(*meta)),
+    ensures buf@ == old(buf)@ + crate::ports::quinn::support_specs::meta_enc(*meta, length),
+{
+    meta.encode(length, buf);
 }
 
 // ---- [port, Q4c] the port's run theorem (docs/ghost-log/quinn/roadmap.md Q4c), as smoltcp's `theorem_port_run`
