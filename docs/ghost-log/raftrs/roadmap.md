@@ -2277,7 +2277,9 @@ index regenerated; logs `~/gate-logs/raftrs-handle-6d075e8d`), merged into main 
 (2026-11-16: 9,468 verified / 0 errors, no trigger notes; the raft-rs and kad audit indexes regenerated; logs
 `~/gate-logs/kad-handle-c3e90d81`), merged into main the same day. Timely: **gate green** at `f613c1e3` (2026-11-16: 9,475 verified /
 0 errors, no trigger notes; the Timely audit index regenerated; negative controls all rejected; logs
-`~/gate-logs/timely-handle-f613c1e3`); branch `timely-handle`, not merged.
+`~/gate-logs/timely-handle-f613c1e3`). Qdrant: **gate green** at `aef3a73a` (2026-11-16: 9,489 verified / 0 errors, no
+trigger notes; negative controls all rejected; logs `~/gate-logs/timely-handle-aef3a73a`). Both merged into main
+the same day.
 
 **Not done.** The ghost fields that are not logs: the I/O records (`sent`, `recvd`, Qdrant's `responses`, written
 by the send and receive interfaces), OpenRaft's mirrors (shadow log, vote record, durable prefix), smoltcp's
