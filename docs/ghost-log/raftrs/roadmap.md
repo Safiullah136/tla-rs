@@ -2226,7 +2226,9 @@ records entry by entry, so it uses the handle's fine-grained operations, and A22
   (120 to 240, own solver); smoltcp's `lemma_data_sync` (30). No logic changed; no executable line changed.
 
 **Status.** smoltcp and OpenRaft: merged into main `bbdb8f12` (gate green at `d5218975`, 2026-11-16: 9,471
-verified / 0 errors, no trigger notes; logs `~/gate-logs/log-handle-d5218975`). raft-rs: branch `raftrs-handle`.
+verified / 0 errors, no trigger notes; logs `~/gate-logs/log-handle-d5218975`). raft-rs: **gate green** at `6d075e8d`
+(2026-11-16: format, test, lint, rolling 9,464 verified / 0 errors, drift, mako; no trigger notes; the raft-rs audit
+index regenerated; logs `~/gate-logs/raftrs-handle-6d075e8d`), merged into main the same day.
 
 **Next (not started).** kad (31 assignments; its log is a list of segments, `ghost_log_segs`); Timely (private
 field already); Qdrant's `NodeLog` (a `guarded_resource!` with its own rule).
