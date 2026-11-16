@@ -29,6 +29,7 @@ Fidelity is shown by this ledger, by quinn's own tests on a fork, and by benchma
 | QT5 | an `impl Iterator` return type Verus cannot see through (`Dir::iter`: an array's `iter().cloned()`) replaced by the port's own iterator over the same items in the same order, with vstd's iterator specification; every call site is unchanged | this line (Q2) | equal (two items, no allocation either way) |
 | NT6 | `Structural` added to a derive, so that `==` in exec code is structural equality for Verus | this line (Q2) | none (a marker) |
 | QT6 | a `for` loop over a `VecDeque` (by `&`, `&mut` or by value) written as the same traversal: by index (`for i in 0..d.len() { let x = &d[i]; .. }`), or by `pop_front` (`while let Some(x) = d.pop_front() { .. }`, which is what `VecDeque`'s `IntoIter::next` does). Verus has no specification of `VecDeque`'s `IntoIterator` impls. The body is unchanged | this line (Q2, the assembler) | equal (by value: the same calls; by index: an index computation per element instead of the iterator's slice walk, to be confirmed by the Q6 benchmarks) |
+| QT7 | the statements that write one frame into the packet buffer are the body of a send interface (`send_reset`, `send_stop`, `send_max_data`, `send_max_stream_data`, `send_max_streams`, `send_stream_meta`), called where they stood; the frame's segment is recorded before the call, so the ghost block that followed the write now precedes it. For RESET_STREAM the frame value is bound to a name before it is written (`let rs = frame::ResetStream { .. }`), and for MAX_STREAMS the limit is passed as an argument: both are evaluated where they were | this line (Q8) | equal (the same statements in the same order; a call that inlines) |
 | T9-call | an expression Verus cannot see (a closure over an iterator chain, `mem::take`) moved verbatim into a trusted one-line forward with a stated specification; the call site calls the forward | libp2p-kad | equal (inlined) |
 
 ## 3. What is ported and what is the port's own
@@ -593,3 +594,27 @@ The coupling (`coupling.md`) adds ghost fields, ghost code and contracts, each t
 - **rlimit:** per-function `#[verifier::rlimit(N)]` on the coupling's heaviest proofs: `received_max_stream_data`
   (30), `received` (60), `received_reset` (120), `received_stop_sending` (30), `RecvStream::stop` (30),
   `SendStream::write_source` (30), `write_stream_frames` (30). The gate otherwise runs at the default.
+
+### 4.19 Q8 (2026-11-16): the case on the current framework
+
+`roadmap.md` §9. What changed in the port, beyond ghost code and contracts:
+
+- **QT7, the send interfaces** (`streams/state.rs`, after the impl): six functions, each holding the statements
+  that wrote one frame in the original, each requiring (while the coupling is live) that the frame stand in the log
+  as the last segment's send, and each adding the frame to the send record.
+
+  | Frame | Original statements | Interface |
+  |---|---|---|
+  | RESET_STREAM | `frame::ResetStream { .. }.encode(buf);` | `send_reset(buf, rs, ..)` |
+  | STOP_SENDING | `frame.encode(buf);` | `send_stop(buf, &frame, ..)` |
+  | MAX_DATA | `buf.write(frame::FrameType::MAX_DATA); buf.write(max);` | `send_max_data(buf, max, ..)` |
+  | MAX_STREAM_DATA | `buf.write(frame::FrameType::MAX_STREAM_DATA); buf.write(id); buf.write_var(max);` | `send_max_stream_data(buf, id, max, ..)` |
+  | MAX_STREAMS | `buf.write(match dir { .. }); buf.write_var(self.max_remote[dir as usize]);` | `send_max_streams(buf, dir, self.max_remote[dir as usize], ..)` |
+  | STREAM | `meta.encode(encode_length, buf);` (the data follows from the send buffer, as before) | `send_stream_meta(buf, &meta, encode_length, ..)` |
+
+  The order of the executable statements is the original's, with two local moves that cross no other effect on the
+  same object: at STOP_SENDING the write still precedes `retransmits..push(frame)`; at every site the statistics
+  counter is still incremented after the write.
+- **Ghost fields:** `glog` is a `Tracked<GLog<QuicP>>` (its start endpoint and constants replace the fields `g0`
+  and `gc`); `gsent` and `grecvd` are `Tracked<GHist<Frame>>`. `g` and `gon` stay plain ghost fields.
+- **rlimit:** `write_control_frames` (40, own solver), `write_stream_frames` (30 to 60, own solver).

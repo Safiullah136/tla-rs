@@ -316,3 +316,29 @@ and what each step does:
 
 Order: Q8-0 main merged into the branch (done 2026-11-16, 4 conflicts, all "both sides"), Q8-1, Q8-5 with Q8-3,
 Q8-2, Q8-6, then the gate, the audit of the six points, and the merge into main when the user says so.
+
+**Record (2026-11-16).**
+
+- **Q8-1** (`ffdb0735`). `glog` is a `Tracked<GLog<QuicP>>`; the 25 appends go through one helper (`couple::glog_rec`,
+  since Q8-2) under the ghost condition `live`; `set_params` installs the handle from the fresh endpoint and the
+  constants, which are no longer fields. Each append site reveals `coupled_ghost` (the handle asks for the log with
+  the segment to refine, which the opaque predicate held).
+- **Q8-3, Q8-5** (`02ad2a82`, `64e26daa`). The six emission sites are in the send rule's order. For STREAM only the
+  log's extension precedes the header: the stream is mutably borrowed until its data is copied, so the coupling of
+  the code to the spec endpoint (`rel`) is restored after the copy, as it was. A send interface requires
+  `sent_last(log, f)`: the frame is the send of the log's last segment. While the coupling is not live (before
+  `set_params`, or after the spec closed the connection) nothing is recorded and the interface asks nothing, as the
+  coupling itself does.
+- **Q8-2** (`6e9c9f92`). `gsent` and `grecvd`; `couple::io_rec` (the send record is the log's sends, the receive
+  record the frames its segments consumed, both read with the library's `picks`) is a clause of `coupled`. The
+  receive record grows with the log in `glog_rec`; the send record in the send interface, so at an emission site
+  `coupled` is re-established after the send.
+- **Q8-6** (`ca3c2335`). `streams/exec_bridge.rs`: `QuicWire`, `q_call`, `q_run`, `theorem_exec_quinn`. The two
+  halves of IOMatch at a boundary are derived from `io_rec`, not read off the log.
+- **Point 4** (tickets): none; every segment is recorded whole and closed, and the handle's `extend_closed` is the
+  certification (the log with the segment refines).
+- **Left as it was:** `g` (the spec endpoint the code is coupled to; `coupled` says it is the log's replay) and
+  `gon` are plain ghost fields. The three BLOCKED frames (`STREAMS_BLOCKED`, `DATA_BLOCKED`, `STREAM_DATA_BLOCKED`)
+  are outside the spec and are written as before, with no segment and no interface.
+- **Gate.** Green at `64e26daa` (Q8-0, Q8-1, Q8-3, Q8-5): 9,980 verified / 0 errors, no trigger notes; logs
+  `~/gate-logs/quinn-64e26daa`.
