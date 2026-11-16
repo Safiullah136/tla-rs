@@ -729,7 +729,7 @@ impl<'a> Chunks<'a> {
                 }
             }
             self.streams.g = Ghost(if live { post } else { self.streams.g@ }); // [port, Q3, ghost]
-            proof { if live { reveal(couple::coupled_ghost); self.streams.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(step, post))); } } // [Q8-1] // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.streams.glog.borrow_mut(), self.streams.grecvd.borrow_mut(), couple::app_rec(step, post)); } } // [Q8-1] // [port, Q3, ghost]
             proof { if live { couple::lemma_rel_v_code(s, *self.streams, rv1, l0 + n, post, c); } }
             return Ok(Some(chunk));
         }
@@ -763,8 +763,8 @@ impl<'a> Chunks<'a> {
                 let ghost s2 = *self.streams;
                 proof { if live { lemma_free_logged(id, s, s2, b1, r, l0); } } // [port, Q3]
                 self.streams.g = Ghost(if live { postf } else { self.streams.g@ }); // [port, Q3, ghost]
-                proof { if live { reveal(couple::coupled_ghost); self.streams.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
-                    qe::Step::Free { id: x }, postf))); } } // [Q8-1] // [port, Q3, ghost]
+                proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.streams.glog.borrow_mut(), self.streams.grecvd.borrow_mut(), couple::app_rec(
+                    qe::Step::Free { id: x }, postf)); } } // [Q8-1] // [port, Q3, ghost]
                 proof { if live { couple::lemma_rel_v_code(s2, *self.streams, s2.recv@, l0, postf, c); } }
                 Err(ReadError::Reset(error_code))
             }
@@ -780,8 +780,8 @@ impl<'a> Chunks<'a> {
                     let ghost s2 = *self.streams;
                     proof { if live { lemma_free_logged(id, s, s2, b1, r, l0); } } // [port, Q3]
                     self.streams.g = Ghost(if live { postf } else { self.streams.g@ }); // [port, Q3, ghost]
-                    proof { if live { reveal(couple::coupled_ghost); self.streams.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
-                        qe::Step::Free { id: x }, postf))); } } // [Q8-1] // [port, Q3, ghost]
+                    proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.streams.glog.borrow_mut(), self.streams.grecvd.borrow_mut(), couple::app_rec(
+                        qe::Step::Free { id: x }, postf)); } } // [Q8-1] // [port, Q3, ghost]
                     proof { if live { couple::lemma_rel_v_code(s2, *self.streams, s2.recv@, l0, postf, c); } }
                     Ok(None)
                 } else {

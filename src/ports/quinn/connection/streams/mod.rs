@@ -73,7 +73,7 @@ impl<'a> Streams<'a> {
 
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         &&& self.state.g == o.state.g && self.state.glog == o.state.glog
-        &&& self.state.gon == o.state.gon
+        &&& self.state.gon == o.state.gon && self.state.gsent == o.state.gsent && self.state.grecvd == o.state.grecvd
     }
 
     pub closed spec fn spec_g(&self) -> qe::Endpoint {
@@ -136,8 +136,8 @@ impl<'a> Streams<'a> {
             }
         }
         self.state.g = Ghost(if live { gpost } else { self.state.g@ }); // [port, Q3, ghost]
-        proof { if live { reveal(couple::coupled_ghost); self.state.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
-            qe::Step::Open { dir: couple::dir_v(dir) }, gpost))); } } // [Q8-1] // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.state.glog.borrow_mut(), self.state.grecvd.borrow_mut(), couple::app_rec(
+            qe::Step::Open { dir: couple::dir_v(dir) }, gpost)); } } // [Q8-1] // [port, Q3, ghost]
         proof {
             if live {
                 couple::lemma_rel_code(s2, *self.state, gpost, s0.glog@.consts());
@@ -225,7 +225,7 @@ impl RecvStream<'_> {
 
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         &&& self.state.g == o.state.g && self.state.glog == o.state.glog
-        &&& self.state.gon == o.state.gon
+        &&& self.state.gon == o.state.gon && self.state.gsent == o.state.gsent && self.state.grecvd == o.state.grecvd
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
@@ -369,8 +369,8 @@ impl RecvStream<'_> {
         self.state.g = Ghost(if live { gend } else { self.state.g@ }); // [port, Q3, ghost]
         proof { if live {   // [port, Q3, ghost] [Q8-1] the `Stop` segment, then the `Free` segment when the stream was freed
             reveal(couple::coupled_ghost);
-            self.state.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(qe::Step::Stop { id: x }, g1)));
-            if freed { self.state.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, gend))); }
+            couple::glog_rec(self.state.glog.borrow_mut(), self.state.grecvd.borrow_mut(), couple::app_rec(qe::Step::Stop { id: x }, g1));
+            if freed { couple::glog_rec(self.state.glog.borrow_mut(), self.state.grecvd.borrow_mut(), couple::app_rec(qe::Step::Free { id: x }, gend)); }
         } }
         proof {
             if live {
@@ -445,8 +445,8 @@ impl RecvStream<'_> {
             }
         }
         self.state.g = Ghost(if live { gend } else { self.state.g@ }); // [port, Q3, ghost]
-        proof { if live { reveal(couple::coupled_ghost); self.state.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
-            gend))); } } // [Q8-1] // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.state.glog.borrow_mut(), self.state.grecvd.borrow_mut(), couple::app_rec(qe::Step::Free { id: x },
+            gend)); } } // [Q8-1] // [port, Q3, ghost]
         proof {
             if live {
                 couple::lemma_rel_code(s2, *self.state, gend, s0.glog@.consts());
@@ -508,7 +508,7 @@ impl<'a> SendStream<'a> {
 
     pub closed spec fn gsame(&self, o: &Self) -> bool {
         &&& self.state.g == o.state.g && self.state.glog == o.state.glog
-        &&& self.state.gon == o.state.gon
+        &&& self.state.gon == o.state.gon && self.state.gsent == o.state.gsent && self.state.grecvd == o.state.grecvd
     }
 
     pub closed spec fn spec_id(&self) -> StreamId {
@@ -693,8 +693,8 @@ impl<'a> SendStream<'a> {
             }
         }
         self.state.g = Ghost(if live { post } else { self.state.g@ }); // [port, Q3, ghost]
-        proof { if live { reveal(couple::coupled_ghost); self.state.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
-            qe::Step::Write { id: x, bytes }, post))); } } // [Q8-1] // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.state.glog.borrow_mut(), self.state.grecvd.borrow_mut(), couple::app_rec(
+            qe::Step::Write { id: x, bytes }, post)); } } // [Q8-1] // [port, Q3, ghost]
         proof {
             if live {
                 couple::lemma_rel_code(s2, *self.state, post, s1.glog@.consts());
@@ -777,8 +777,8 @@ impl<'a> SendStream<'a> {
             }
         }
         self.state.g = Ghost(if live { post } else { self.state.g@ }); // [port, Q3, ghost]
-        proof { if live { reveal(couple::coupled_ghost); self.state.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
-            qe::Step::Finish { id: x }, post))); } } // [Q8-1] // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.state.glog.borrow_mut(), self.state.grecvd.borrow_mut(), couple::app_rec(
+            qe::Step::Finish { id: x }, post)); } } // [Q8-1] // [port, Q3, ghost]
         proof {
             if live {
                 couple::lemma_rel_code(s2, *self.state, post, s1.glog@.consts());
@@ -860,8 +860,8 @@ impl<'a> SendStream<'a> {
             }
         }
         self.state.g = Ghost(if live { post } else { self.state.g@ }); // [port, Q3, ghost]
-        proof { if live { reveal(couple::coupled_ghost); self.state.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
-            qe::Step::Reset { id: x, final_size: fs }, post))); } } // [Q8-1] // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); couple::glog_rec(self.state.glog.borrow_mut(), self.state.grecvd.borrow_mut(), couple::app_rec(
+            qe::Step::Reset { id: x, final_size: fs }, post)); } } // [Q8-1] // [port, Q3, ghost]
         proof {
             if live {
                 couple::lemma_rel_code(s2, *self.state, post, s1.glog@.consts());

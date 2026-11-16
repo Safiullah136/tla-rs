@@ -67,6 +67,100 @@ pub open spec fn coupled_ghost(on: bool, g0: qe::Endpoint, c: qe::Config, log: S
     &&& g == crate::protocol::Quic::ghost_log::replay(g0, log)
 }
 
+// ---- [Q8-2] the I/O records (docs/ghost-log/quinn/roadmap.md §9): the frames handed to the receive entry points
+// and the frames written through the send interfaces, as the log reads them
+
+/// The frame an entry sends.
+pub open spec fn sent_of() -> spec_fn(crate::protocol::Quic::ghost_log::Entry) -> Option<qt::Frame> {
+    |e: crate::protocol::Quic::ghost_log::Entry| match e {
+        crate::protocol::ghost_log_core::Entry::Send(_, f) => Option::Some(f),
+        _ => Option::None,
+    }
+}
+
+/// The frame an entry consumes: the one its segment's `Close` names.
+pub open spec fn recv_of() -> spec_fn(crate::protocol::Quic::ghost_log::Entry) -> Option<qt::Frame> {
+    |e: crate::protocol::Quic::ghost_log::Entry| match e {
+        crate::protocol::ghost_log_core::Entry::Close(l) => l.recv,
+        _ => Option::None,
+    }
+}
+
+/// The frame a record consumes, as a sequence of at most one.
+pub open spec fn recv_seq(r: crate::protocol::Quic::ghost_log::Rec) -> Seq<qt::Frame> {
+    match r.recv { Some(f) => seq![f], None => Seq::<qt::Frame>::empty() }
+}
+
+/// IOMatch as an invariant: the send record is the log's sends, the receive record the frames its segments consumed.
+pub open spec fn io_rec(log: Seq<crate::protocol::Quic::ghost_log::Entry>, sent: Seq<qt::Frame>, recvd: Seq<qt::Frame>) -> bool {
+    &&& sent == crate::protocol::ghost_log_exec::picks(log, sent_of())
+    &&& recvd == crate::protocol::ghost_log_exec::picks(log, recv_of())
+}
+
+/// One more entry: the record gains what the entry carries.
+pub proof fn lemma_picks_push<W>(l: Seq<crate::protocol::Quic::ghost_log::Entry>, e: crate::protocol::Quic::ghost_log::Entry,
+    f: spec_fn(crate::protocol::Quic::ghost_log::Entry) -> Option<W>)
+    ensures crate::protocol::ghost_log_exec::picks(l.push(e), f) == (match f(e) { Option::Some(w) => crate::protocol::ghost_log_exec::picks(l, f).push(w), Option::None => crate::protocol::ghost_log_exec::picks(l, f) }),
+{
+    assert(l.push(e).drop_last() =~= l);
+}
+
+/// One more segment: the send record gains its frame, the receive record the frame it consumed.
+pub proof fn lemma_io_append(l: Seq<crate::protocol::Quic::ghost_log::Entry>, r: crate::protocol::Quic::ghost_log::Rec)
+    ensures
+        crate::protocol::ghost_log_exec::picks(l + crate::protocol::Quic::ghost_log::rec_entries(r), sent_of()) == crate::protocol::ghost_log_exec::picks(l, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r),
+        crate::protocol::ghost_log_exec::picks(l + crate::protocol::Quic::ghost_log::rec_entries(r), recv_of()) == crate::protocol::ghost_log_exec::picks(l, recv_of()) + recv_seq(r),
+{
+    let es = crate::protocol::Quic::ghost_log::rec_entries(r);
+    let l1 = l.push(es[0]);
+    let l2 = l1.push(es[1]);
+    lemma_picks_push(l, es[0], sent_of()); lemma_picks_push(l, es[0], recv_of());
+    lemma_picks_push(l1, es[1], sent_of()); lemma_picks_push(l1, es[1], recv_of());
+    if r.sent is Some {
+        let l3 = l2.push(es[2]);
+        lemma_picks_push(l2, es[2], sent_of()); lemma_picks_push(l2, es[2], recv_of());
+        lemma_picks_push(l3, es[3], sent_of()); lemma_picks_push(l3, es[3], recv_of());
+        assert(l + es =~= l3.push(es[3]));
+        assert(crate::protocol::ghost_log_exec::picks(l, sent_of()).push(r.sent->Some_0) =~= crate::protocol::ghost_log_exec::picks(l, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r));
+    } else {
+        lemma_picks_push(l2, es[2], sent_of()); lemma_picks_push(l2, es[2], recv_of());
+        assert(l + es =~= l2.push(es[2]));
+        assert(crate::protocol::ghost_log_exec::picks(l, sent_of()) =~= crate::protocol::ghost_log_exec::picks(l, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r));
+    }
+    if r.recv is Some {
+        assert(crate::protocol::ghost_log_exec::picks(l, recv_of()).push(r.recv->Some_0) =~= crate::protocol::ghost_log_exec::picks(l, recv_of()) + recv_seq(r));
+    } else {
+        assert(crate::protocol::ghost_log_exec::picks(l, recv_of()) =~= crate::protocol::ghost_log_exec::picks(l, recv_of()) + recv_seq(r));
+    }
+}
+
+/// [Q8-1, Q8-2] One closed segment is recorded, and with it the frame it consumed (the receive record): the one
+/// way the port's code extends the log. The log with the segment refines (the handle's requirement).
+pub proof fn glog_rec(tracked glog: &mut crate::protocol::ghost_log_handle::GLog<crate::protocol::Quic::ghost_log::QuicP>, tracked recvd: &mut crate::protocol::ghost_log_handle::GHist<qt::Frame>,
+    r: crate::protocol::Quic::ghost_log::Rec)
+    requires
+        crate::protocol::Quic::ghost_log::log_inv(old(glog).consts(), old(glog).start(), old(glog)@),
+        crate::protocol::Quic::ghost_log::log_inv(old(glog).consts(), old(glog).start(), old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r)),
+    ensures
+        *glog == crate::protocol::ghost_log_handle::GLog::<crate::protocol::Quic::ghost_log::QuicP>::spec_of_from(old(glog).start(), old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), old(glog).consts()),
+        recvd@ == old(recvd)@ + recv_seq(r),
+        crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), sent_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r),
+        crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), recv_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, recv_of()) + recv_seq(r),
+        r.sent is None ==> crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), sent_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, sent_of()),
+        r.sent matches Some(f) ==> crate::protocol::ghost_log_exec::picks(old(glog)@ + crate::protocol::Quic::ghost_log::rec_entries(r), sent_of()) == crate::protocol::ghost_log_exec::picks(old(glog)@, sent_of()).push(f),
+{
+    lemma_io_append(glog@, r);
+    if r.sent is None { assert(crate::protocol::ghost_log_exec::picks(glog@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r) =~= crate::protocol::ghost_log_exec::picks(glog@, sent_of())); }
+    else { assert(crate::protocol::ghost_log_exec::picks(glog@, sent_of()) + crate::protocol::Quic::ghost_log::sent_seq(r) =~= crate::protocol::ghost_log_exec::picks(glog@, sent_of()).push(r.sent->Some_0)); }
+    glog.extend_closed(crate::protocol::Quic::ghost_log::rec_entries(r));
+    if r.recv is Some {
+        recvd.push(r.recv->Some_0);
+        assert(old(recvd)@.push(r.recv->Some_0) =~= old(recvd)@ + recv_seq(r));
+    } else {
+        assert(old(recvd)@ =~= old(recvd)@ + recv_seq(r));
+    }
+}
+
 /// One application step of the log (no frame consumed or emitted).
 pub open spec fn app_rec(step: qe::Step, post: qe::Endpoint) -> crate::protocol::Quic::ghost_log::Rec {
     crate::protocol::Quic::ghost_log::Rec { step, recv: None, sent: None, post }
@@ -287,7 +381,7 @@ pub(super) proof fn lemma_fresh_recv(rs: Recv, w: u64)
 pub(super) proof fn lemma_rel_open_remote(w: StreamsState, s0: StreamsState, s1: StreamsState, id: StreamId,
     g: qe::Endpoint, c: qe::Config)
     requires
-        w.wf(), s0 == (StreamsState { g: s0.g, glog: s0.glog, gon: s0.gon, ..w }),
+        w.wf(), s0 == (StreamsState { g: s0.g, glog: s0.glog, gon: s0.gon, gsent: s0.gsent, grecvd: s0.grecvd, ..w }),
         rel(s0, g, c), s0.remote_opened_by(s1, id), id.spec_value() < varint_bound(),
         id.spec_initiator() == s0.side || id.spec_index() < s0.max_remote[id.spec_dir() as int],
     ensures rel(s1, qe::open_remote(c, g, sid(id)), c),
@@ -485,7 +579,7 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
 
 /// `rel` reads the code's fields only (not the ghost ones).
 pub(super) proof fn lemma_rel_code(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config)
-    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, ..s0 }),
+    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
     ensures rel(s1, g, c) == rel(s0, g, c),
 {
     reveal(rel_v);
@@ -617,7 +711,7 @@ pub(super) proof fn lemma_recv_post_msd(s: StreamsState, g: qe::Endpoint, c: qe:
 pub(super) proof fn lemma_max_data(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config, n: u64)
     requires
         rel(s0, g, c), g.closed is None, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
-        s1 == (StreamsState { max_data: s1.max_data, send: s1.send, recv: s1.recv, g: s1.g, glog: s1.glog, ..s0 }),
+        s1 == (StreamsState { max_data: s1.max_data, send: s1.send, recv: s1.recv, g: s1.g, glog: s1.glog, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
         s1.max_data == (if s0.max_data >= n { s0.max_data } else { n }),
     ensures ({
         let g1 = recv_post(c, g, qt::Frame::MaxData { max: n as nat });
@@ -644,7 +738,7 @@ pub(super) proof fn lemma_max_streams(s0: StreamsState, s1: StreamsState, g: qe:
     requires
         rel(s0, g, c), g.closed is None, s1.send@ == s0.send@, s1.recv@ == s0.recv@,
         s1 == (StreamsState { max: s1.max, send: s1.send, recv: s1.recv, streams_blocked: s1.streams_blocked,
-            events: s1.events, g: s1.g, glog: s1.glog, ..s0 }),
+            events: s1.events, g: s1.g, glog: s1.glog, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
         count <= 0x1000_0000_0000_0000 ==> s1.max[dir as int] == (if count > s0.max[dir as int] { count } else {
             s0.max[dir as int] }) && s1.max[1 - dir as int] == s0.max[1 - dir as int],
     ensures ({
@@ -830,7 +924,7 @@ pub(super) proof fn lemma_rel_v_rx_update(s0: StreamsState, rv0: Map<StreamId, O
 /// `rel_v` does not read the ghost fields.
 pub(super) proof fn lemma_rel_v_code(s0: StreamsState, s1: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l: nat,
     g: qe::Endpoint, c: qe::Config)
-    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, ..s0 }),
+    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, gsent: s1.gsent, grecvd: s1.grecvd, ..s0 }),
     ensures rel_v(s1, rv, l, g, c) == rel_v(s0, rv, l, g, c),
 {
     reveal(rel_v);
