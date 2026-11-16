@@ -2201,6 +2201,10 @@ restart).
   therefore stay. The other ghost fields of a case (OpenRaft's shadow log, vote record, durable prefix; smoltcp's
   sequence-number origins) are still plain ghost fields tied to the log by the coupling invariant.
 
+**Status.** Branch `log-handle` (on main `c91b1efb`; the earlier `log-iface` is superseded). **Gate green** at
+`d5218975` (2026-11-16: format, test, lint, rolling 9,471 verified / 0 errors, drift, mako; no trigger notes; logs
+`~/gate-logs/log-handle-d5218975`). Negative controls: all rejected. Not merged.
+
 **Next (not started).** raft-rs and kad through `LogNode` (their writes are already two primitives, `push` and
 `set_log`: `push` becomes the handle's operation for the record's kind, `set_log` a `rollback`, and A22's
 `ghost_send_cert` / `close_seg_cert` the handle's `send` / `close`); Timely (private field already); Qdrant's
