@@ -287,7 +287,7 @@ pub(super) proof fn lemma_fresh_recv(rs: Recv, w: u64)
 pub(super) proof fn lemma_rel_open_remote(w: StreamsState, s0: StreamsState, s1: StreamsState, id: StreamId,
     g: qe::Endpoint, c: qe::Config)
     requires
-        w.wf(), s0 == (StreamsState { g: s0.g, g0: s0.g0, glog: s0.glog, gc: s0.gc, gon: s0.gon, ..w }),
+        w.wf(), s0 == (StreamsState { g: s0.g, glog: s0.glog, gon: s0.gon, ..w }),
         rel(s0, g, c), s0.remote_opened_by(s1, id), id.spec_value() < varint_bound(),
         id.spec_initiator() == s0.side || id.spec_index() < s0.max_remote[id.spec_dir() as int],
     ensures rel(s1, qe::open_remote(c, g, sid(id)), c),
@@ -485,7 +485,7 @@ pub(super) proof fn lemma_rel_tx_update(s0: StreamsState, s1: StreamsState, id: 
 
 /// `rel` reads the code's fields only (not the ghost ones).
 pub(super) proof fn lemma_rel_code(s0: StreamsState, s1: StreamsState, g: qe::Endpoint, c: qe::Config)
-    requires s1 == (StreamsState { g: s1.g, g0: s1.g0, glog: s1.glog, gc: s1.gc, gon: s1.gon, ..s0 }),
+    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, ..s0 }),
     ensures rel(s1, g, c) == rel(s0, g, c),
 {
     reveal(rel_v);
@@ -830,7 +830,7 @@ pub(super) proof fn lemma_rel_v_rx_update(s0: StreamsState, rv0: Map<StreamId, O
 /// `rel_v` does not read the ghost fields.
 pub(super) proof fn lemma_rel_v_code(s0: StreamsState, s1: StreamsState, rv: Map<StreamId, Option<StreamRecv>>, l: nat,
     g: qe::Endpoint, c: qe::Config)
-    requires s1 == (StreamsState { g: s1.g, g0: s1.g0, glog: s1.glog, gc: s1.gc, gon: s1.gon, ..s0 }),
+    requires s1 == (StreamsState { g: s1.g, glog: s1.glog, gon: s1.gon, ..s0 }),
     ensures rel_v(s1, rv, l, g, c) == rel_v(s0, rv, l, g, c),
 {
     reveal(rel_v);

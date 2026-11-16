@@ -38,7 +38,8 @@ use vstd::prelude::*;
 
 verus! {
 
-broadcast use axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, lemma_asm_read_le_end,
+
+broadcast use crate::protocol::ghost_log_handle::GLog::lemma_spec_of_from, axiom_varint_bound, axiom_stream_id_key_model, axiom_key_of, lemma_asm_read_le_end,
     crate::ports::quinn::frame::lemma_reset_stream_id, crate::ports::quinn::frame::lemma_reset_stream_final,
     vstd::std_specs::hash::group_hash_axioms,
     crate::ports::quinn::support_specs::lemma_insert_existing_dom, crate::ports::quinn::support_specs::lemma_insert_same,
@@ -193,9 +194,7 @@ pub struct StreamsState {
     // [port, Q3, ghost] the coupling (docs/ghost-log/quinn/coupling.md §1): the spec endpoint, the one the log replays
     // from, the log, the spec constants, and whether the coupling has started (at `set_params`); erased
     pub(super) g: Ghost<qe::Endpoint>,
-    pub(super) g0: Ghost<qe::Endpoint>,
-    pub(super) glog: Ghost<Seq<ql::Entry>>,
-    pub(super) gc: Ghost<qe::Config>,
+    pub(super) glog: Tracked<crate::protocol::ghost_log_handle::GLog<ql::QuicP>>, // [Q8-1] the log behind its handle; its start state and constants are the coupling's `g0` and `c`
     pub(super) gon: Ghost<bool>,
 }
 
@@ -347,8 +346,8 @@ impl StreamsState {
     }
 
     pub(super) open spec fn coupled_open(&self) -> bool {
-        &&& couple::coupled_ghost(self.gon@, self.g0@, self.gc@, self.glog@, self.g@)
-        &&& self.g@.closed is None ==> couple::rel(*self, self.g@, self.gc@)
+        &&& couple::coupled_ghost(self.gon@, self.glog@.start(), self.glog@.consts(), self.glog@@, self.g@)
+        &&& self.g@.closed is None ==> couple::rel(*self, self.g@, self.glog@.consts())
     }
 
     /// [port, Q3] Coupled, and the connection open (no stream-layer error yet).
@@ -364,7 +363,7 @@ impl StreamsState {
     /// [port, Q3] IOMatch for a frame handed in: the log is `o`'s with one more reception step, consuming `f`, to the
     /// spec endpoint now held.
     pub closed spec fn logged_recv(&self, o: &Self, f: qt::Frame) -> bool {
-        self.glog@ == o.glog@ + ql::rec_entries(couple::recv_rec(f, self.g@))
+        self.glog@@ == o.glog@@ + ql::rec_entries(couple::recv_rec(f, self.g@))
     }
 
     /// [port, Q3] Premise D10 (coupling.md §6): a peer stream a frame names lies below the MAX_STREAMS we advertised
@@ -383,7 +382,7 @@ impl StreamsState {
     /// [port, Q3] Premise D1 (coupling.md §6): data or a final size reaching `end` on stream `x` stays within the
     /// MAX_DATA we advertised (the code checks the internal limit `local_max_data`, which runs ahead of it).
     pub closed spec fn peer_credit_ok(&self, x: qt::Sid, end: nat) -> bool {
-        let s1 = qe::open_remote(self.gc@, self.g@, x);
+        let s1 = qe::open_remote(self.glog@.consts(), self.g@, x);
         let r = qe::rx_of(s1, x);
         let grow = if end > r.hw { (end - r.hw) as nat } else { 0nat };
         qe::recv_total(s1) + grow <= s1.max_data
@@ -393,7 +392,7 @@ impl StreamsState {
     /// that the spec rejects (data past the final size, a changed final size, or past the credit); the code drops
     /// such frames unchecked.
     pub closed spec fn d5_masked(&self, x: qt::Sid, end: nat, fin: bool) -> bool {
-        let gm = qe::open_remote(self.gc@, self.g@, x);
+        let gm = qe::open_remote(self.glog@.consts(), self.g@, x);
         let r = qe::rx_of(gm, x);
         r.reset && !r.freed && qe::data_error(gm, x, end, fin) is Some
     }
@@ -401,15 +400,15 @@ impl StreamsState {
     /// [port, Q3] IOMatch for a frame handed in after which the code freed the stream's receive state: the reception
     /// step, then the spec's `Free`.
     pub closed spec fn logged_recv_free(&self, o: &Self, f: qt::Frame, x: qt::Sid) -> bool {
-        let g1 = couple::recv_post(o.gc@, o.g@, f);
-        self.glog@ == o.glog@ + ql::rec_entries(couple::recv_rec(f, g1))
+        let g1 = couple::recv_post(o.glog@.consts(), o.g@, f);
+        self.glog@@ == o.glog@@ + ql::rec_entries(couple::recv_rec(f, g1))
             + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x }, self.g@))
     }
 
     /// [port, Q3] The log is a run of spec steps that ends with the connection open, so the spec's `Close` (the
     /// endpoint closing on its own account, INTERNAL_ERROR) may follow (`lemma_close_ok`).
     pub closed spec fn close_ok(&self) -> bool {
-        couple::coupled_ghost(self.gon@, self.g0@, self.gc@, self.glog@, self.g@) && self.g@.closed is None
+        couple::coupled_ghost(self.gon@, self.glog@.start(), self.glog@.consts(), self.glog@@, self.g@) && self.g@.closed is None
     }
 
     /// [port, Q3] What `close_ok` gives: the log with the `Close` step appended is a run of spec steps.
@@ -417,11 +416,11 @@ impl StreamsState {
         requires s.close_ok(),
         ensures ({
             let post = qe::close(s.g@, qt::Error::Internal);
-            couple::coupled_ghost(true, s.g0@, s.gc@, s.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Close, post)), post)
+            couple::coupled_ghost(true, s.glog@.start(), s.glog@.consts(), s.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Close, post)), post)
         }),
     {
         reveal(couple::coupled_ghost);
-        couple::lemma_log_app(s.g0@, s.gc@, s.glog@, s.g@, qe::Step::Close, qe::close(s.g@, qt::Error::Internal));
+        couple::lemma_log_app(s.glog@.start(), s.glog@.consts(), s.glog@@, s.g@, qe::Step::Close, qe::close(s.g@, qt::Error::Internal));
     }
 
     /// [port, Q3] IOMatch for an application call: the log is `o`'s with one more application step, to the spec
@@ -430,7 +429,7 @@ impl StreamsState {
     /// with what its stream (as the frame opens it) already received.
     pub closed spec fn peer_bytes_ok(&self, frame: frame::Stream) -> bool {
         let x = couple::sid(frame.id);
-        bytes_agree(frame.offset as nat, frame.data@, qe::rx_of(qe::open_remote(self.gc@, self.g@, x), x).data)
+        bytes_agree(frame.offset as nat, frame.data@, qe::rx_of(qe::open_remote(self.glog@.consts(), self.g@, x), x).data)
     }
 
     /// [port, Q3, premise D20 on the host] The host's emission queues hold only frames the core queued or wrote.
@@ -448,21 +447,21 @@ impl StreamsState {
     /// buffer (`b0` to `b1`) begin with the encodings of the frames they send, in order (`couple::wire_of`).
     pub closed spec fn logged_emits_io(&self, o: &Self, b0: Seq<u8>, b1: Seq<u8>) -> bool {
         exists|rs: Seq<ql::Rec>, ws: Seq<(qt::Frame, Seq<u8>)>|
-            #![trigger ql::grows_by(o.glog@, self.glog@, rs), couple::wframes(ws)]
-            ql::grows_by(o.glog@, self.glog@, rs) && ql::no_recv(rs)
+            #![trigger ql::grows_by(o.glog@@, self.glog@@, rs), couple::wframes(ws)]
+            ql::grows_by(o.glog@@, self.glog@@, rs) && ql::no_recv(rs)
             && ql::rec_sends(rs) == couple::wframes(ws) && couple::wires_ok(ws)
             && (b0 + couple::wcat(ws)).is_prefix_of(b1)
     }
 
     pub closed spec fn logged_app(&self, o: &Self, step: qe::Step) -> bool {
-        self.glog@ == o.glog@ + ql::rec_entries(couple::app_rec(step, self.g@))
+        self.glog@@ == o.glog@@ + ql::rec_entries(couple::app_rec(step, self.g@))
     }
 
     /// [port, Q3] `coupled_live`'s parts, for the handles (`streams/mod.rs`).
     pub(super) proof fn lemma_coupled_parts(s: StreamsState)
         requires s.coupled_live(),
         ensures
-            couple::rel(s, s.g@, s.gc@), couple::coupled_ghost(true, s.g0@, s.gc@, s.glog@, s.g@), s.gon@,
+            couple::rel(s, s.g@, s.glog@.consts()), couple::coupled_ghost(true, s.glog@.start(), s.glog@.consts(), s.glog@@, s.g@), s.gon@,
             s.g@.closed is None,
     {
         reveal(couple::coupled_ghost);
@@ -470,7 +469,7 @@ impl StreamsState {
 
     /// [port, Q3] The ghost fields are `o`'s (open, for the forall lemmas below).
     pub(super) open spec fn ghost_eq(&self, o: StreamsState) -> bool {
-        self.g == o.g && self.g0 == o.g0 && self.glog == o.glog && self.gc == o.gc && self.gon == o.gon
+        self.g == o.g && self.glog == o.glog && self.gon == o.gon
     }
 
     /// [port, Q3] Before a `?` that changes no view: every such state is coupled (the `?` exit's state is one).
@@ -480,7 +479,7 @@ impl StreamsState {
             && s2.recv@ == s0.recv@ && s2.send@ == s0.send@ ==> #[trigger] s2.coupled_live(),
     {
         Self::lemma_coupled_parts(s0);
-        couple::lemma_rel_same_forall(s0, s0.g@, s0.gc@);
+        couple::lemma_rel_same_forall(s0, s0.g@, s0.glog@.consts());
         reveal(couple::coupled_ghost);
     }
 
@@ -495,9 +494,9 @@ impl StreamsState {
         Self::lemma_coupled_parts(s0);
         let g = s0.g@;
         let x = couple::sid(id);
-        couple::lemma_rel_tx_held(s0, g, s0.gc@, id);
+        couple::lemma_rel_tx_held(s0, g, s0.glog@.consts(), id);
         couple::lemma_with_tx_same(g, x);
-        couple::lemma_rel_tx_forall(s0, id, g, s0.gc@, v, qe::tx_of(g, x));
+        couple::lemma_rel_tx_forall(s0, id, g, s0.glog@.consts(), v, qe::tx_of(g, x));
         reveal(couple::coupled_ghost);
     }
 
@@ -510,7 +509,7 @@ impl StreamsState {
             ==> #[trigger] s2.coupled_live(),
     {
         Self::lemma_coupled_parts(s0);
-        couple::lemma_rel_tx_view_forall(s0, id, s0.g@, s0.gc@);
+        couple::lemma_rel_tx_view_forall(s0, id, s0.g@, s0.glog@.consts());
         reveal(couple::coupled_ghost);
     }
 
@@ -524,21 +523,21 @@ impl StreamsState {
             ==> #[trigger] s2.coupled_live(),
     {
         Self::lemma_coupled_parts(s0);
-        couple::lemma_rel_rx_forall(s0, id, s0.g@, s0.gc@);
+        couple::lemma_rel_rx_forall(s0, id, s0.g@, s0.glog@.consts());
         reveal(couple::coupled_ghost);
     }
 
     /// [port, Q3] `coupled` from its parts, for the handles.
     pub(super) proof fn lemma_coupled_intro(s: StreamsState)
-        requires couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@),
-            s.g@.closed is None ==> couple::rel(s, s.g@, s.gc@),
+        requires couple::coupled_ghost(s.gon@, s.glog@.start(), s.glog@.consts(), s.glog@@, s.g@),
+            s.g@.closed is None ==> couple::rel(s, s.g@, s.glog@.consts()),
         ensures s.coupled(), s.g@.closed is None ==> s.coupled_live(),
     {
     }
 
     /// [port, Q3] The ghost fields are `o`'s (a helper that closes no step).
     pub closed spec fn gsame(&self, o: &Self) -> bool {
-        self.g == o.g && self.g0 == o.g0 && self.glog == o.glog && self.gc == o.gc && self.gon == o.gon
+        self.g == o.g && self.glog == o.glog && self.gon == o.gon
     }
 
     /// [port, Q3] `insert_remote(id)`'s effect, from `self` to `s`: nothing, unless `id` is a peer stream at or above
@@ -577,18 +576,18 @@ impl StreamsState {
     pub(super) proof fn lemma_log_recv(s: StreamsState, f: qt::Frame)
         requires s.coupled_open(), s.g@.closed is None,
         ensures ({
-            let g1 = couple::recv_post(s.gc@, s.g@, f);
-            let l1 = s.glog@ + ql::rec_entries(couple::recv_rec(f, g1));
-            &&& couple::coupled_ghost(true, s.g0@, s.gc@, l1, g1)
-            &&& qe::endpoint_step(s.gc@, s.g@, g1, Some(f), None, qe::Step::Recv)
-            &&& s.gon@ && couple::rel(s, s.g@, s.gc@)
+            let g1 = couple::recv_post(s.glog@.consts(), s.g@, f);
+            let l1 = s.glog@@ + ql::rec_entries(couple::recv_rec(f, g1));
+            &&& couple::coupled_ghost(true, s.glog@.start(), s.glog@.consts(), l1, g1)
+            &&& qe::endpoint_step(s.glog@.consts(), s.g@, g1, Some(f), None, qe::Step::Recv)
+            &&& s.gon@ && couple::rel(s, s.g@, s.glog@.consts())
         }),
     {
         reveal(couple::coupled_ghost);
         reveal(couple::recv_post);
-        let g1 = couple::recv_post(s.gc@, s.g@, f);
-        assert(qe::endpoint_step(s.gc@, s.g@, g1, Some(f), None, qe::Step::Recv));
-        ql::lemma_push(s.gc@, s.g0@, s.glog@, couple::recv_rec(f, g1));
+        let g1 = couple::recv_post(s.glog@.consts(), s.g@, f);
+        assert(qe::endpoint_step(s.glog@.consts(), s.g@, g1, Some(f), None, qe::Step::Recv));
+        ql::lemma_push(s.glog@.consts(), s.glog@.start(), s.glog@@, couple::recv_rec(f, g1));
     }
 
     /// [port, Q3] The state `new` leaves, before the coupling starts.
@@ -598,16 +597,16 @@ impl StreamsState {
 
     /// [port, Q3] The ghost log and the spec endpoint, for the host's contracts.
     pub closed spec fn spec_glog(&self) -> Seq<ql::Entry> {
-        self.glog@
+        self.glog@@
     }
 
     /// [port, Q4c] The coupling's starting endpoint and constants (for the run theorem).
     pub closed spec fn spec_g0(&self) -> qe::Endpoint {
-        self.g0@
+        self.glog@.start()
     }
 
     pub closed spec fn spec_gc(&self) -> qe::Config {
-        self.gc@
+        self.glog@.consts()
     }
 
     pub closed spec fn spec_g(&self) -> qe::Endpoint {
@@ -1082,9 +1081,7 @@ impl StreamsState {
             data_blocked_limit: None,
             // [port, Q3, ghost] the coupling starts at `set_params`
             g: Ghost(vstd::pervasive::arbitrary()),
-            g0: Ghost(vstd::pervasive::arbitrary()),
-            glog: Ghost(Seq::empty()),
-            gc: Ghost(vstd::pervasive::arbitrary()),
+            glog: Tracked(crate::protocol::ghost_log_handle::GLog::new_from(vstd::pervasive::arbitrary(), vstd::pervasive::arbitrary())), // [Q8-1] replaced at `set_params`
             gon: Ghost(false),
         }
     }
@@ -1153,10 +1150,8 @@ impl StreamsState {
             tx_init_local_uni: vi(self.initial_max_stream_data_uni) as nat,
             tx_init_remote_bi: vi(self.initial_max_stream_data_bidi_local) as nat,
         };
-        self.g0 = Ghost(g0); // [port, Q3, ghost]
         self.g = Ghost(g0); // [port, Q3, ghost]
-        self.glog = Ghost(Seq::empty()); // [port, Q3, ghost]
-        self.gc = Ghost(c); // [port, Q3, ghost]
+        self.glog = Tracked(crate::protocol::ghost_log_handle::GLog::new_from(g0, c)); // [port, Q3, ghost] [Q8-1] the log's handle: it starts from `g0`, bound to `c`
         self.gon = Ghost(start); // [port, Q3, ghost]
         proof {
             reveal(couple::coupled_ghost);
@@ -1364,7 +1359,7 @@ impl StreamsState {
         let ghost ok = live && old(self).peer_id_ok(id) && old(self).peer_credit_ok(x, end)
             && !old(self).d5_masked(x, end, fin) && end < varint_bound() && old(self).peer_bytes_ok(frame);
         let ghost g0 = self.g@;
-        let ghost c = self.gc@;
+        let ghost c = self.glog@.consts();
         let ghost g1 = couple::recv_post(c, g0, f);
         let ghost s_in = *self;
         let ghost gm = qe::open_remote(c, g0, x);
@@ -1381,7 +1376,7 @@ impl StreamsState {
             }
         }
         self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
-        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::recv_rec(f, g1))); } } // [Q8-1] // [port, Q3, ghost]
         self.validate_receive_id(id).inspect_err(|_| {
             debug!("received illegal STREAM frame");
         })?;
@@ -1450,12 +1445,12 @@ impl StreamsState {
                 if ok {
                     couple::lemma_with_rx_twice(gm, x, r2, rf);
                     assert(qe::endpoint_step(c, g1, qe::with_rx(gm, x, rf), None, None, qe::Step::Free { id: x }));
-                    couple::lemma_log_app(self.g0@, c, self.glog@, g1, qe::Step::Free { id: x }, qe::with_rx(gm, x, rf));
+                    couple::lemma_log_app(self.glog@.start(), c, self.glog@@, g1, qe::Step::Free { id: x }, qe::with_rx(gm, x, rf));
                 }
             }
             self.g = Ghost(if ok { qe::with_rx(gm, x, rf) } else { self.g@ }); // [port, Q3, ghost]
-            self.glog = Ghost(if ok { self.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
-                qe::with_rx(gm, x, rf))) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if ok { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
+                qe::with_rx(gm, x, rf)))); } } // [Q8-1] // [port, Q3, ghost]
         }
 
         // We don't buffer data on stopped streams, so issue flow control credit immediately
@@ -1509,7 +1504,7 @@ impl StreamsState {
         let ghost f = qt::Frame::ResetStream { id: x, final_size: fs };
         let ghost ok = live && old(self).peer_id_ok(id) && old(self).peer_credit_ok(x, fs);
         let ghost g0 = self.g@;
-        let ghost c = self.gc@;
+        let ghost c = self.glog@.consts();
         let ghost g1 = couple::recv_post(c, g0, f);
         let ghost s_in = *self;
         let ghost gm = qe::open_remote(c, g0, x);
@@ -1526,7 +1521,7 @@ impl StreamsState {
             }
         }
         self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
-        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::recv_rec(f, g1))); } } // [Q8-1] // [port, Q3, ghost]
         self.validate_receive_id(id).inspect_err(|_| {
             debug!("received illegal RESET_STREAM frame");
         })?;
@@ -1600,12 +1595,12 @@ impl StreamsState {
                 if ok {
                     couple::lemma_with_rx_twice(gm, x, r1, rf);
                     assert(qe::endpoint_step(c, g1, qe::with_rx(gm, x, rf), None, None, qe::Step::Free { id: x }));
-                    couple::lemma_log_app(self.g0@, c, self.glog@, g1, qe::Step::Free { id: x }, qe::with_rx(gm, x, rf));
+                    couple::lemma_log_app(self.glog@.start(), c, self.glog@@, g1, qe::Step::Free { id: x }, qe::with_rx(gm, x, rf));
                 }
             }
             self.g = Ghost(if ok { qe::with_rx(gm, x, rf) } else { self.g@ }); // [port, Q3, ghost]
-            self.glog = Ghost(if ok { self.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
-                qe::with_rx(gm, x, rf))) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if ok { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
+                qe::with_rx(gm, x, rf)))); } } // [Q8-1] // [port, Q3, ghost]
         } else {
             self.events.push_back(StreamEvent::Readable { id });
         }
@@ -1651,14 +1646,14 @@ impl StreamsState {
         let ghost ok = live && old(self).stop_sending_checked(id) && old(self).peer_id_ok(id);
         let ghost f = qt::Frame::StopSending { id: couple::sid(id) };
         let ghost g0 = self.g@;
-        let ghost c = self.gc@;
+        let ghost c = self.glog@.consts();
         let ghost g1 = couple::recv_post(c, g0, f);
         let ghost s_in = *self;
         let ghost gm = qe::open_remote(c, g0, couple::sid(id));
         let ghost t2 = qe::Tx { stop_rcvd: true, ..qe::tx_of(gm, couple::sid(id)) };
         proof { if live { Self::lemma_log_recv(*self, f); couple::lemma_recv_post_stop(*self, g0, c, id); } }
         self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
-        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::recv_rec(f, g1))); } } // [Q8-1] // [port, Q3, ghost]
         let ghost s_pre = *self;
         proof { couple::lemma_rel_code(s_in, s_pre, g0, c); }
         self.insert_remote(id);
@@ -1731,10 +1726,10 @@ impl StreamsState {
                         if live {
                             let g = s0.g@;
                             Self::lemma_coupled_parts(s0);
-                            couple::lemma_rel_tx_held(s0, g, s0.gc@, id);
+                            couple::lemma_rel_tx_held(s0, g, s0.glog@.consts(), id);
                             couple::lemma_with_tx_same(g, couple::sid(id));
                             assert(self.send@ =~= s0.send@.remove(id));
-                            couple::lemma_rel_tx_update(s0, *self, id, g, s0.gc@, qe::tx_of(g, couple::sid(id)));
+                            couple::lemma_rel_tx_update(s0, *self, id, g, s0.glog@.consts(), qe::tx_of(g, couple::sid(id)));
                             Self::lemma_coupled_intro(*self);
                         }
                     }
@@ -1810,7 +1805,7 @@ impl StreamsState {
         let ghost mut erecs: Seq<ql::Rec> = Seq::empty(); // [port, Q3, ghost] the records written so far
         let ghost mut ws: Seq<(qt::Frame, Seq<u8>)> = Seq::empty(); // [port, Q3, ghost] the frames and their bytes
         proof {
-            ql::lemma_grows_nil(self.glog@);
+            ql::lemma_grows_nil(self.glog@@);
             couple::lemma_ws_empty();
             assert(old(buf)@ + couple::wcat(ws) =~= buf@);
         }
@@ -1821,7 +1816,7 @@ impl StreamsState {
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live() && couple::queued_ok(self.g@, pending),
-                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::grows_by(old(self).glog@@, self.glog@@, erecs) && ql::no_recv(erecs),
                 live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
                     && buf@ == old(buf)@ + couple::wcat(ws),
                 // [port, Q3] the section only reads the send parts (the map's view, as its own clause)
@@ -1872,17 +1867,17 @@ impl StreamsState {
             proof {
                 if live {
                     Self::lemma_coupled_parts(s1);
-                    couple::lemma_emit_reset(s1, s1.g@, s1.gc@, id);
-                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, s1.g@);
-                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                    couple::lemma_emit_reset(s1, s1.g@, s1.glog@.consts(), id);
+                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, s1.g@);
+                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
                 }
             }
-            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); } } // [Q8-1] // [port, Q3, ghost]
             proof {
                 if live {
                     erecs = erecs.push(r);
                     assert(self.send@ == s1.send@);
-                    couple::lemma_rel_views(s1, *self, s1.g@, s1.gc@);
+                    couple::lemma_rel_views(s1, *self, s1.g@, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
                 }
             }
@@ -1906,7 +1901,7 @@ impl StreamsState {
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live() && couple::queued_ok(self.g@, pending),
-                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::grows_by(old(self).glog@@, self.glog@@, erecs) && ql::no_recv(erecs),
             decreases pending.stop_sending@.len(),
         {
             let ghost q0 = pending.stop_sending@;
@@ -1935,16 +1930,16 @@ impl StreamsState {
                 if live {
                     assert(couple::stop_queued(s1.g@, q0[q0.len() - 1].id));
                     Self::lemma_coupled_parts(s1);
-                    assert(qe::endpoint_step(s1.gc@, s1.g@, s1.g@, None, Some(f), qe::Step::Emit));
-                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, s1.g@);
-                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                    assert(qe::endpoint_step(s1.glog@.consts(), s1.g@, s1.g@, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, s1.g@);
+                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
                 }
             }
-            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); } } // [Q8-1] // [port, Q3, ghost]
             proof {
                 if live {
                     erecs = erecs.push(r);
-                    couple::lemma_rel_code(s1, *self, s1.g@, s1.gc@);
+                    couple::lemma_rel_code(s1, *self, s1.g@, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
                 }
             }
@@ -1992,20 +1987,20 @@ impl StreamsState {
             proof {
                 if live {
                     Self::lemma_coupled_parts(s1);
-                    couple::lemma_rel_counters(s1, s1.g@, s1.gc@);
+                    couple::lemma_rel_counters(s1, s1.g@, s1.glog@.consts());
                     // [D8, QW] the spec's policy: no credit past the window beyond what was consumed
-                    assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, Some(f), qe::Step::Emit));
-                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
-                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
-                    couple::lemma_rel_max_data_sent(s1, s2, s1.g@, s1.gc@, m);
+                    assert(qe::endpoint_step(s1.glog@.consts(), s1.g@, post, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
+                    couple::lemma_rel_max_data_sent(s1, s2, s1.g@, s1.glog@.consts(), m);
                 }
             }
             self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
-            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); } } // [Q8-1] // [port, Q3, ghost]
             proof {
                 if live {
                     erecs = erecs.push(r);
-                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    couple::lemma_rel_code(s2, *self, post, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
                 }
             }
@@ -2030,7 +2025,7 @@ impl StreamsState {
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live(),
-                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::grows_by(old(self).glog@@, self.glog@@, erecs) && ql::no_recv(erecs),
             decreases pending.max_stream_data@.len(),
         {
             let Some(&id) = pending.max_stream_data.iter().next() else {
@@ -2082,21 +2077,21 @@ impl StreamsState {
             proof {
                 if live {
                     Self::lemma_coupled_parts(s1);
-                    couple::lemma_rel_rx_held(s1, s1.g@, s1.gc@, id);
-                    couple::lemma_rel_counters(s1, s1.g@, s1.gc@);
-                    assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, Some(f), qe::Step::Emit));
-                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
-                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
+                    couple::lemma_rel_rx_held(s1, s1.g@, s1.glog@.consts(), id);
+                    couple::lemma_rel_counters(s1, s1.g@, s1.glog@.consts());
+                    assert(qe::endpoint_step(s1.glog@.consts(), s1.g@, post, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
                     couple::lemma_rx_totals(s1.g@, x, r1);
-                    couple::lemma_rel_rx_update(s1, s2, id, s1.g@, s1.gc@, r1);
+                    couple::lemma_rel_rx_update(s1, s2, id, s1.g@, s1.glog@.consts(), r1);
                 }
             }
             self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
-            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); } } // [Q8-1] // [port, Q3, ghost]
             proof {
                 if live {
                     erecs = erecs.push(r);
-                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    couple::lemma_rel_code(s2, *self, post, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
                 }
             }
@@ -2124,7 +2119,7 @@ impl StreamsState {
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live(),
-                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::grows_by(old(self).glog@@, self.glog@@, erecs) && ql::no_recv(erecs),
         {
             // [port, T3] `if c { continue; } rest` -> `if !c { rest }` (Verus's `for` loops have no `continue`)
             if !(!pending.max_stream_id[dir as usize] || buf.len() + 9 >= max_size) {
@@ -2160,18 +2155,18 @@ impl StreamsState {
                 if live {
                     Self::lemma_coupled_parts(s1);
                     // [D21] the count is at most 2^60
-                    assert(qe::endpoint_step(s1.gc@, s1.g@, post, None, Some(f), qe::Step::Emit));
-                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
-                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
-                    couple::lemma_rel_max_streams_sent(s1, s2, s1.g@, s1.gc@, dir);
+                    assert(qe::endpoint_step(s1.glog@.consts(), s1.g@, post, None, Some(f), qe::Step::Emit));
+                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
+                    couple::lemma_rel_max_streams_sent(s1, s2, s1.g@, s1.glog@.consts(), dir);
                 }
             }
             self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
-            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); } } // [Q8-1] // [port, Q3, ghost]
             proof {
                 if live {
                     erecs = erecs.push(r);
-                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    couple::lemma_rel_code(s2, *self, post, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
                 }
             }
@@ -2202,7 +2197,7 @@ impl StreamsState {
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live(),
-                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::grows_by(old(self).glog@@, self.glog@@, erecs) && ql::no_recv(erecs),
         {
             proof { if live { Self::lemma_live_same_forall(*self); } } // [port, Q3] the flags are not in the view
             if self.streams_blocked[dir as usize] {
@@ -2265,7 +2260,7 @@ impl StreamsState {
                 live == (old(self).coupled_live() && old(self).queues_ok(old(pending)) && old(self).stream_counts_ok()),
                 self.max_remote == old(self).max_remote,
                 live ==> self.coupled_live(),
-                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::grows_by(old(self).glog@@, self.glog@@, erecs) && ql::no_recv(erecs),
             decreases pending.stream_data_blocked@.len(),
         {
             let Some(&id) = pending.stream_data_blocked.iter().next() else {
@@ -2295,7 +2290,7 @@ impl StreamsState {
         }
         proof {
             if live {
-                assert(ql::grows_by(old(self).glog@, self.glog@, erecs));
+                assert(ql::grows_by(old(self).glog@@, self.glog@@, erecs));
                 assert(couple::wframes(ws) == ql::rec_sends(erecs));
             }
         }
@@ -2321,7 +2316,7 @@ impl StreamsState {
         let ghost mut erecs: Seq<ql::Rec> = Seq::empty(); // [port, Q3, ghost] the records written so far
         let ghost mut ws: Seq<(qt::Frame, Seq<u8>)> = Seq::empty(); // [port, Q3, ghost] the frames and their bytes
         proof {
-            ql::lemma_grows_nil(self.glog@);
+            ql::lemma_grows_nil(self.glog@@);
             couple::lemma_ws_empty();
             assert(old(buf)@ + couple::wcat(ws) =~= buf@);
         }
@@ -2331,7 +2326,7 @@ impl StreamsState {
             invariant self.wf(), frame::Stream::SIZE_BOUND == 25,
                 live == old(self).coupled_live(),
                 live ==> self.coupled_live(),
-                live ==> ql::grows_by(old(self).glog@, self.glog@, erecs) && ql::no_recv(erecs),
+                live ==> ql::grows_by(old(self).glog@@, self.glog@@, erecs) && ql::no_recv(erecs),
                 live ==> ql::rec_sends(erecs) == couple::wframes(ws) && couple::wires_ok(ws)
                     && buf@ == old(buf)@ + couple::wcat(ws),
         {
@@ -2378,7 +2373,7 @@ impl StreamsState {
             proof {
                 if live {
                     Self::lemma_coupled_parts(s1);
-                    couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, id);
+                    couple::lemma_rel_tx_held(s1, s1.g@, s1.glog@.consts(), id);
                     b0.pending.lemma_wf_bounds();
                 }
             }
@@ -2458,19 +2453,19 @@ impl StreamsState {
             proof {
                 if live {
                     Self::lemma_coupled_parts(s1);
-                    couple::lemma_rel_tx_held(s1, s1.g@, s1.gc@, id);
-                    couple::lemma_emit_stream(s1, s1.g@, s1.gc@, id, start, end, fin);
-                    couple::lemma_log_emit(s1.g0@, s1.gc@, s1.glog@, s1.g@, f, post);
-                    ql::lemma_grows_push(old(self).glog@, s1.glog@, erecs, r);
-                    couple::lemma_rel_tx_update(s1, s2, id, s1.g@, s1.gc@, t2);
+                    couple::lemma_rel_tx_held(s1, s1.g@, s1.glog@.consts(), id);
+                    couple::lemma_emit_stream(s1, s1.g@, s1.glog@.consts(), id, start, end, fin);
+                    couple::lemma_log_emit(s1.glog@.start(), s1.glog@.consts(), s1.glog@@, s1.g@, f, post);
+                    ql::lemma_grows_push(old(self).glog@@, s1.glog@@, erecs, r);
+                    couple::lemma_rel_tx_update(s1, s2, id, s1.g@, s1.glog@.consts(), t2);
                 }
             }
             self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
-            self.glog = Ghost(if live { self.glog@ + ql::rec_entries(r) } else { self.glog@ }); // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(r)); } } // [Q8-1] // [port, Q3, ghost]
             proof {
                 if live {
                     erecs = erecs.push(r);
-                    couple::lemma_rel_code(s2, *self, post, s1.gc@);
+                    couple::lemma_rel_code(s2, *self, post, s1.glog@.consts());
                     Self::lemma_coupled_intro(*self);
                 }
             }
@@ -2489,7 +2484,7 @@ impl StreamsState {
         }
         proof {
             if live {
-                assert(ql::grows_by(old(self).glog@, self.glog@, erecs));
+                assert(ql::grows_by(old(self).glog@@, self.glog@@, erecs));
                 assert(couple::wframes(ws) == ql::rec_sends(erecs));
                 assert((old(buf)@ + couple::wcat(ws)).is_prefix_of(buf@)) by {
                     assert(buf@.subrange(0, buf@.len() as int) =~= buf@);
@@ -2514,7 +2509,7 @@ impl StreamsState {
                 Self::lemma_live_same_forall(s0);
                 if s0.send@.contains_key(frame.id) {
                     Self::lemma_coupled_parts(s0);
-                    couple::lemma_rel_tx_held(s0, s0.g@, s0.gc@, frame.id);
+                    couple::lemma_rel_tx_held(s0, s0.g@, s0.glog@.consts(), frame.id);
                     Self::lemma_live_tx_view_forall(s0, frame.id);
                 }
             }
@@ -2561,7 +2556,7 @@ impl StreamsState {
                 couple::lemma_with_tx_same(g, couple::sid(id));
                 couple::lemma_send_part_le(*s0.send@[id]->0, qe::tx_of(g, couple::sid(id)));
                 assert(self.send@ =~= s0.send@.remove(id));
-                couple::lemma_rel_tx_update(s0, *self, id, g, s0.gc@, qe::tx_of(g, couple::sid(id)));
+                couple::lemma_rel_tx_update(s0, *self, id, g, s0.glog@.consts(), qe::tx_of(g, couple::sid(id)));
                 Self::lemma_coupled_intro(*self);
             }
         }
@@ -2580,7 +2575,7 @@ impl StreamsState {
                 Self::lemma_live_same_forall(s0);
                 if s0.send@.contains_key(frame.id) {
                     Self::lemma_coupled_parts(s0);
-                    couple::lemma_rel_tx_held(s0, s0.g@, s0.gc@, frame.id);
+                    couple::lemma_rel_tx_held(s0, s0.g@, s0.glog@.consts(), frame.id);
                     Self::lemma_live_tx_view_forall(s0, frame.id);
                 }
             }
@@ -2655,12 +2650,12 @@ impl StreamsState {
         // [port, Q3, ghost] the step, logged first (coupling.md §4)
         let ghost live = old(self).coupled_live();
         let ghost f = qt::Frame::MaxStreams { dir: couple::dir_v(dir), max: count as nat };
-        let ghost g1 = couple::recv_post(self.gc@, self.g@, f);
+        let ghost g1 = couple::recv_post(self.glog@.consts(), self.g@, f);
         let ghost s0 = *self;
         proof { if live { Self::lemma_log_recv(*self, f); } }
         self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
-        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
-        proof { if live { couple::lemma_recv_post_max_streams(s0.gc@, s0.g@, dir, count); } }
+        proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::recv_rec(f, g1))); } } // [Q8-1] // [port, Q3, ghost]
+        proof { if live { couple::lemma_recv_post_max_streams(s0.glog@.consts(), s0.g@, dir, count); } }
         if count > MAX_STREAM_COUNT {
             return Err(TransportError::FRAME_ENCODING_ERROR(
                 "unrepresentable stream limit",
@@ -2674,7 +2669,7 @@ impl StreamsState {
             self.events.push_back(StreamEvent::Available { dir });
         }
 
-        proof { if live { couple::lemma_max_streams(s0, *self, s0.g@, s0.gc@, dir, count); } }
+        proof { if live { couple::lemma_max_streams(s0, *self, s0.g@, s0.glog@.consts(), dir, count); } }
         Ok(())
     }
 
@@ -2691,13 +2686,13 @@ impl StreamsState {
         // [port, Q3, ghost] the step, logged first (coupling.md §4)
         let ghost live = old(self).coupled_live();
         let ghost f = qt::Frame::MaxData { max: vi(n) as nat };
-        let ghost g1 = couple::recv_post(self.gc@, self.g@, f);
+        let ghost g1 = couple::recv_post(self.glog@.consts(), self.g@, f);
         let ghost s0 = *self;
         proof { if live { Self::lemma_log_recv(*self, f); } }
         self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
-        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::recv_rec(f, g1))); } } // [Q8-1] // [port, Q3, ghost]
         self.max_data = self.max_data.max(n.into());
-        proof { if live { couple::lemma_max_data(s0, *self, s0.g@, s0.gc@, vi(n)); } }
+        proof { if live { couple::lemma_max_data(s0, *self, s0.g@, s0.glog@.consts(), vi(n)); } }
     }
 
     #[verifier::rlimit(30)] // [port, Q3] the coupling's proof at five exits (passes at 15, not at the default 10)
@@ -2724,7 +2719,7 @@ impl StreamsState {
         let ghost f = qt::Frame::MaxStreamData { id: couple::sid(id), max: offset as nat };
         let ghost premise = old(self).peer_id_ok(id);
         let ghost g0 = self.g@;
-        let ghost c = self.gc@;
+        let ghost c = self.glog@.consts();
         let ghost g1 = couple::recv_post(c, g0, f);
         let ghost s_in = *self;
         let ghost gm = qe::open_remote(c, g0, couple::sid(id));
@@ -2732,7 +2727,7 @@ impl StreamsState {
             ..qe::tx_of(gm, couple::sid(id)) };
         proof { if live { Self::lemma_log_recv(*self, f); couple::lemma_recv_post_msd(*self, g0, c, id, offset); } }
         self.g = Ghost(if live { g1 } else { self.g@ }); // [port, Q3, ghost]
-        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::recv_rec(f, g1)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::recv_rec(f, g1))); } } // [Q8-1] // [port, Q3, ghost]
         if id.initiator() != self.side && id.dir() == Dir::Uni {
             debug!("got MAX_STREAM_DATA on recv-only {}", id);
             return Err(TransportError::STREAM_STATE_ERROR(
@@ -2862,7 +2857,7 @@ impl StreamsState {
                         Self::lemma_live_same_forall(pre);
                         if s1.send@.contains_key(id) {
                             Self::lemma_coupled_parts(pre);
-                            couple::lemma_rel_tx_held(pre, pre.g@, pre.gc@, id);
+                            couple::lemma_rel_tx_held(pre, pre.g@, pre.glog@.consts(), id);
                             Self::lemma_live_tx_view_forall(pre, id);
                         }
                     }
@@ -3027,17 +3022,17 @@ impl StreamsState {
         proof {
             if live {
                 Self::lemma_coupled_parts(s0);
-                couple::lemma_rel_counters(s0, s0.g@, s0.gc@);
-                couple::lemma_rel_window(s0, s2, s0.g@, s0.gc@);
-                assert(qe::endpoint_step(s0.gc@, s0.g@, post, None, None, step));
-                couple::lemma_log_app(s0.g0@, s0.gc@, s0.glog@, s0.g@, step, post);
+                couple::lemma_rel_counters(s0, s0.g@, s0.glog@.consts());
+                couple::lemma_rel_window(s0, s2, s0.g@, s0.glog@.consts());
+                assert(qe::endpoint_step(s0.glog@.consts(), s0.g@, post, None, None, step));
+                couple::lemma_log_app(s0.glog@.start(), s0.glog@.consts(), s0.glog@@, s0.g@, step, post);
             }
         }
         self.g = Ghost(if live { post } else { self.g@ }); // [port, Q3, ghost]
-        self.glog = Ghost(if live { self.glog@ + ql::rec_entries(couple::app_rec(step, post)) } else { self.glog@ }); // [port, Q3, ghost]
+        proof { if live { reveal(couple::coupled_ghost); self.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(step, post))); } } // [Q8-1] // [port, Q3, ghost]
         proof {
             if live {
-                couple::lemma_rel_code(s2, *self, post, s0.gc@);
+                couple::lemma_rel_code(s2, *self, post, s0.glog@.consts());
                 Self::lemma_coupled_intro(*self);
             }
         }
@@ -3373,11 +3368,11 @@ pub proof fn theorem_port_run(a: StreamsState, b: StreamsState, stamp: Seq<Seq<i
     let q = port_cfg(a, b);
     let logs = port_logs(a, b);
     reveal(couple::coupled_ghost);
-    assert(couple::coupled_ghost(a.gon@, a.g0@, a.gc@, a.glog@, a.g@));
-    assert(couple::coupled_ghost(b.gon@, b.g0@, b.gc@, b.glog@, b.g@));
-    qcomp::lemma_fresh_side(a.g0@, qt::Side::Client);
-    qcomp::lemma_fresh_side(b.g0@, qt::Side::Server);
-    assert(logs[0] == a.glog@ && logs[1] == b.glog@);
+    assert(couple::coupled_ghost(a.gon@, a.glog@.start(), a.glog@.consts(), a.glog@@, a.g@));
+    assert(couple::coupled_ghost(b.gon@, b.glog@.start(), b.glog@.consts(), b.glog@@, b.g@));
+    qcomp::lemma_fresh_side(a.glog@.start(), qt::Side::Client);
+    qcomp::lemma_fresh_side(b.glog@.start(), qt::Side::Server);
+    assert(logs[0] == a.glog@@ && logs[1] == b.glog@@);
     assert(qcomp::certs_ok(q, logs));
     qcomp::theorem_run_safety(q, logs, stamp)
 }

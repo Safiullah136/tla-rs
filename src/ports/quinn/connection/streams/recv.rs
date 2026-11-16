@@ -22,7 +22,8 @@ use vstd::prelude::*;
 
 verus! {
 
-broadcast use axiom_varint_bound, lemma_asm_read_le_end,
+
+broadcast use crate::protocol::ghost_log_handle::GLog::lemma_spec_of_from, axiom_varint_bound, lemma_asm_read_le_end,
     crate::ports::quinn::support_specs::axiom_stream_id_key_model, crate::ports::raftrs::shims::axiom_key_of,
     crate::ports::quinn::support_specs::lemma_insert_existing_dom, crate::ports::quinn::support_specs::lemma_insert_same,
     crate::ports::quinn::support_specs::lemma_remove_absent, vstd::std_specs::hash::group_hash_axioms;
@@ -462,10 +463,10 @@ proof fn lemma_free_logged(id: StreamId, s: StreamsState, s2: StreamsState, b: B
     requires
         ({
             let x = couple::sid(id);
-            &&& couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@) && s.g@.closed is None
+            &&& couple::coupled_ghost(s.gon@, s.glog@.start(), s.glog@.consts(), s.glog@@, s.g@) && s.g@.closed is None
             &&& id.spec_value() < varint_bound() && qe::can_recv(s.g@.me, x) && qe::opened(s.g@, x)
             &&& r == qe::rx_of(s.g@, x)
-            &&& couple::rel_v(s, s.recv@.insert(id, Some(StreamRecv::Open(b))), l0, s.g@, s.gc@)
+            &&& couple::rel_v(s, s.recv@.insert(id, Some(StreamRecv::Open(b))), l0, s.g@, s.glog@.consts())
         }),
         couple::recv_ok(*b, r), b.wf(), !b.stopped,
         b.state is ResetRecvd || (b.state == RecvState::Recv { size: Some(b.end) } && asm_read(&b.assembler) == b.end),
@@ -475,15 +476,15 @@ proof fn lemma_free_logged(id: StreamId, s: StreamsState, s2: StreamsState, b: B
     ensures ({
         let x = couple::sid(id);
         let postf = qe::with_rx(s.g@, x, qe::Rx { freed: true, ..r });
-        &&& couple::coupled_ghost(true, s.g0@, s.gc@, s.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
+        &&& couple::coupled_ghost(true, s.glog@.start(), s.glog@.consts(), s.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: x },
             postf)), postf)
-        &&& couple::rel_v(s2, s2.recv@, l0, postf, s.gc@)
+        &&& couple::rel_v(s2, s2.recv@, l0, postf, s.glog@.consts())
         &&& postf.closed is None && qe::can_recv(postf.me, x) && qe::opened(postf, x)
     }),
 {
     let x = couple::sid(id);
     let g = s.g@;
-    let c = s.gc@;
+    let c = s.glog@.consts();
     let rv0 = s.recv@.insert(id, Some(StreamRecv::Open(b)));
     let rf = qe::Rx { freed: true, ..r };
     let postf = qe::with_rx(g, x, rf);
@@ -493,7 +494,7 @@ proof fn lemma_free_logged(id: StreamId, s: StreamsState, s2: StreamsState, b: B
     couple::lemma_rx_totals(g, x, rf);
     assert(qe::endpoint_step(c, g, postf, None, None, qe::Step::Free { id: x }));
     reveal(couple::coupled_ghost);
-    couple::lemma_log_app(s.g0@, c, s.glog@, g, qe::Step::Free { id: x }, postf);
+    couple::lemma_log_app(s.glog@.start(), c, s.glog@@, g, qe::Step::Free { id: x }, postf);
     assert(s2.recv@ =~= rv0.remove(id));
     couple::lemma_rel_v_rx_update(s, rv0, l0, s2, s2.recv@, l0, id, g, c, rf);
 }
@@ -527,14 +528,14 @@ impl<'a> Chunks<'a> {
     pub closed spec fn coupled_live(&self) -> bool {
         let s = *self.streams;
         let x = couple::sid(self.id);
-        &&& couple::coupled_ghost(s.gon@, s.g0@, s.gc@, s.glog@, s.g@) && s.g@.closed is None
+        &&& couple::coupled_ghost(s.gon@, s.glog@.start(), s.glog@.consts(), s.glog@@, s.g@) && s.g@.closed is None
         &&& self.id.spec_value() < varint_bound() && qe::can_recv(s.g@.me, x) && qe::opened(s.g@, x)
         &&& match self.state {
             ChunksState::Readable(rs) => couple::rel_v(s, s.recv@.insert(self.id, Some(StreamRecv::Open(rs))),
-                (s.local_max_data + self.read) as nat, s.g@, s.gc@),
+                (s.local_max_data + self.read) as nat, s.g@, s.glog@.consts()),
             ChunksState::Reset(_) | ChunksState::Finished => couple::rel_v(s, s.recv@,
-                (s.local_max_data + self.read) as nat, s.g@, s.gc@),
-            ChunksState::Finalized => couple::rel(s, s.g@, s.gc@),
+                (s.local_max_data + self.read) as nat, s.g@, s.glog@.consts()),
+            ChunksState::Finalized => couple::rel(s, s.g@, s.glog@.consts()),
         }
     }
 
@@ -562,7 +563,7 @@ impl<'a> Chunks<'a> {
         let x = couple::sid(o.id);
         let step = if o.ordered { qe::Step::Read { id: x, n: c.bytes@.len() } } else {
             qe::Step::ReadAny { id: x, off: c.offset as nat, n: c.bytes@.len() } };
-        self.streams.glog@ == o.streams.glog@ + ql::rec_entries(couple::app_rec(step, self.streams.g@))
+        self.streams.glog@@ == o.streams.glog@@ + ql::rec_entries(couple::app_rec(step, self.streams.g@))
     }
 
     /// [port, Q3] IOMatch for a read: the chunk's bytes are the bytes the spec received at its offsets.
@@ -573,7 +574,7 @@ impl<'a> Chunks<'a> {
 
     /// [port, Q3] The spec's `Free` (the code disposed of the stream's state: read to its end, or reset).
     pub closed spec fn logged_free(&self, o: &Self) -> bool {
-        self.streams.glog@ == o.streams.glog@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: couple::sid(o.id) },
+        self.streams.glog@@ == o.streams.glog@@ + ql::rec_entries(couple::app_rec(qe::Step::Free { id: couple::sid(o.id) },
             self.streams.g@))
     }
 
@@ -612,7 +613,7 @@ impl<'a> Chunks<'a> {
             if live {
                 // the part handed out reads as the spec's (a new one is fresh); the exits below keep its view
                 StreamsState::lemma_coupled_parts(s0);
-                couple::lemma_rel_rx_held(s0, g, s0.gc@, id);
+                couple::lemma_rel_rx_held(s0, g, s0.glog@.consts(), id);
                 if s0.recv@[id] is None { couple::lemma_fresh_recv(rs0, s0.stream_receive_window); }
                 assert(couple::recv_ok(rs0, r));
                 StreamsState::lemma_live_rx_forall(s0, id);
@@ -636,9 +637,9 @@ impl<'a> Chunks<'a> {
                 assert(couple::idx_ok(s0));
                 couple::lemma_rx_totals(g, x, r);
                 couple::lemma_with_rx_same(g, x);
-                couple::lemma_rel_counters(s0, g, s0.gc@);
+                couple::lemma_rel_counters(s0, g, s0.glog@.consts());
                 couple::lemma_rel_v_rx_update(s0, s0.recv@, s0.local_max_data as nat, s1, rv1,
-                    s0.local_max_data as nat, id, g, s0.gc@, r);
+                    s0.local_max_data as nat, id, g, s0.glog@.consts(), r);
             }
         }
         Ok(Self {
@@ -671,7 +672,7 @@ impl<'a> Chunks<'a> {
         let ghost id = self.id;
         let ghost x = couple::sid(id);
         let ghost g = s.g@;
-        let ghost c = s.gc@;
+        let ghost c = s.glog@.consts();
         let ghost r = qe::rx_of(g, x);
         let ghost read0 = self.read;
         let ghost l0 = (s.local_max_data + read0) as nat;
@@ -719,7 +720,7 @@ impl<'a> Chunks<'a> {
                         assert(!r.delivered.contains(k));
                     }
                     assert(qe::endpoint_step(c, g, post, None, None, step));
-                    couple::lemma_log_app(s.g0@, c, s.glog@, g, step, post);
+                    couple::lemma_log_app(s.glog@.start(), c, s.glog@@, g, step, post);
                     couple::lemma_rx_totals(g, x, r1);
                     couple::lemma_with_rx_twice(g, x, r1, r1);
                     assert(rv1 =~= rv0.insert(id, rv1[id]));
@@ -728,8 +729,7 @@ impl<'a> Chunks<'a> {
                 }
             }
             self.streams.g = Ghost(if live { post } else { self.streams.g@ }); // [port, Q3, ghost]
-            self.streams.glog = Ghost(if live { self.streams.glog@ + ql::rec_entries(couple::app_rec(step, post)) }
-                else { self.streams.glog@ }); // [port, Q3, ghost]
+            proof { if live { reveal(couple::coupled_ghost); self.streams.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(step, post))); } } // [Q8-1] // [port, Q3, ghost]
             proof { if live { couple::lemma_rel_v_code(s, *self.streams, rv1, l0 + n, post, c); } }
             return Ok(Some(chunk));
         }
@@ -763,8 +763,8 @@ impl<'a> Chunks<'a> {
                 let ghost s2 = *self.streams;
                 proof { if live { lemma_free_logged(id, s, s2, b1, r, l0); } } // [port, Q3]
                 self.streams.g = Ghost(if live { postf } else { self.streams.g@ }); // [port, Q3, ghost]
-                self.streams.glog = Ghost(if live { self.streams.glog@ + ql::rec_entries(couple::app_rec(
-                    qe::Step::Free { id: x }, postf)) } else { self.streams.glog@ }); // [port, Q3, ghost]
+                proof { if live { reveal(couple::coupled_ghost); self.streams.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
+                    qe::Step::Free { id: x }, postf))); } } // [Q8-1] // [port, Q3, ghost]
                 proof { if live { couple::lemma_rel_v_code(s2, *self.streams, s2.recv@, l0, postf, c); } }
                 Err(ReadError::Reset(error_code))
             }
@@ -780,8 +780,8 @@ impl<'a> Chunks<'a> {
                     let ghost s2 = *self.streams;
                     proof { if live { lemma_free_logged(id, s, s2, b1, r, l0); } } // [port, Q3]
                     self.streams.g = Ghost(if live { postf } else { self.streams.g@ }); // [port, Q3, ghost]
-                    self.streams.glog = Ghost(if live { self.streams.glog@ + ql::rec_entries(couple::app_rec(
-                        qe::Step::Free { id: x }, postf)) } else { self.streams.glog@ }); // [port, Q3, ghost]
+                    proof { if live { reveal(couple::coupled_ghost); self.streams.glog.borrow_mut().extend_closed(ql::rec_entries(couple::app_rec(
+                        qe::Step::Free { id: x }, postf))); } } // [Q8-1] // [port, Q3, ghost]
                     proof { if live { couple::lemma_rel_v_code(s2, *self.streams, s2.recv@, l0, postf, c); } }
                     Ok(None)
                 } else {
@@ -829,7 +829,7 @@ impl<'a> Chunks<'a> {
         };
         proof {
             if live && !(self.state is Finalized) {
-                couple::lemma_rel_v_rx_slot(s, rv, l0, s.g@, s.gc@, self.id);
+                couple::lemma_rel_v_rx_slot(s, rv, l0, s.g@, s.glog@.consts(), self.id);
             }
         }
         let state = mem::replace(&mut self.state, ChunksState::Finalized);
@@ -865,7 +865,7 @@ impl<'a> Chunks<'a> {
             if live {
                 let s3 = *self.streams;
                 assert(s3.recv@ =~= rv);
-                couple::lemma_rel_v_credit(s, rv, l0, s3, s3.local_max_data as nat, s.g@, s.gc@);
+                couple::lemma_rel_v_credit(s, rv, l0, s3, s3.local_max_data as nat, s.g@, s.glog@.consts());
             }
         }
         self.pending.max_data |= max_data.0;
