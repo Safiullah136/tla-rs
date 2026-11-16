@@ -8,7 +8,7 @@ set -uo pipefail
 verus=$1
 cd "$(dirname "$0")/.."
 [ -z "$(git status --porcelain src/protocol/mod.rs)" ] || { echo "src/protocol/mod.rs has changes: commit them first" >&2; exit 2; }
-head='use vstd::prelude::*; use crate::protocol::ghost_log_handle::GLog; use crate::ports::openraft::coupling::tlh::{TlHandle, TlPoint}; use crate::ports::openraft::coupling::tickets::TLog; use crate::protocol::RaftOR::types::LConstants; use crate::protocol::ghost_log_core::Entry; use crate::protocol::ghost_log_local::LocalInv; verus! {'
+head='use vstd::prelude::*; use crate::protocol::ghost_log_handle::GLog; use crate::ports::openraft::coupling::tlh::{TlHandle, TlPoint}; use crate::ports::openraft::coupling::tickets::TLog; use crate::protocol::RaftOR::types::LConstants; use crate::protocol::ghost_log_core::Entry; use crate::protocol::ghost_log_local::LocalInv; use crate::protocol::ghost_log_core::LogProtocol; verus! {'
 rc=0
 group() {   # name, expected message, expected number of rejections, body (several functions: one phase of the checker)
     printf '%s\n%s\n}\n' "$head" "$4" > src/protocol/zz_neg.rs
@@ -24,7 +24,7 @@ group "write a private field (GLog, TlHandle)" "private" 2 '
     proof fn bad1<P: LocalInv>(tracked g: &mut GLog<P>) { g.log = Seq::empty(); }
     proof fn bad2(tracked g: &mut TlHandle, v: TLog) { g.v = v; }'
 group "build a handle with chosen contents (GLog, TlHandle)" "private\|opaque datatype" 2 '
-    proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog { log: l, c: c, perm: None } }
+    proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog { s0: P::init(), log: l, c: c, perm: None } }
     proof fn bad2(v: TLog) -> (tracked g: TlHandle) { TlHandle { v: v } }'
 group "use spec_of as a value" "expected mode proof\|mode spec" 2 '
     proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::spec_of(l, c) }
