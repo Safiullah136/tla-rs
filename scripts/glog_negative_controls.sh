@@ -20,10 +20,12 @@ group() {   # name, expected message, expected number of rejections, body (sever
 }
 
 # --- around the interface (one group per phase of the checker: an earlier phase's error hides a later one's) ---
-group "write a private field / build a handle with chosen records (GLog, TlHandle)" "private" 3 '
+group "write a private field (GLog, TlHandle)" "private" 2 '
     proof fn bad1<P: LocalInv>(tracked g: &mut GLog<P>) { g.log = Seq::empty(); }
-    proof fn bad2<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog { log: l, c: c, perm: None } }
-    proof fn bad3(tracked g: &mut TlHandle, v: TLog) { g.v = v; }'
+    proof fn bad2(tracked g: &mut TlHandle, v: TLog) { g.v = v; }'
+group "build a handle with chosen contents (GLog, TlHandle)" "private\|opaque datatype" 2 '
+    proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog { log: l, c: c, perm: None } }
+    proof fn bad2(v: TLog) -> (tracked g: TlHandle) { TlHandle { v: v } }'
 group "use spec_of as a value" "expected mode proof\|mode spec" 2 '
     proof fn bad1<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::spec_of(l, c) }
     proof fn bad2(v: TLog) -> (tracked g: TlHandle) { TlHandle::spec_of(v) }'
