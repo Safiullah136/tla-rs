@@ -1,0 +1,417 @@
+# Qdrant CSM: port boundary and audit
+
+The port boundary (QD1-2, 2026-11-08), read at the pin `0dc965af`. The T ledger (transformations the port makes,
+as in the earlier cases) starts in §4 with QD1-4.
+
+## 1. The core: `lib/storage/src/content_manager/consensus_state_machine/`
+
+| File | Lines | What | Port |
+|---|---|---|---|
+| `mod.rs` | 420 | `ConsensusStateMachine { state, context }`: `new`, `state`, `context`, `resync_collection`, `apply_actions`, `plan`, `plan_collection_meta`; `NodeContext` (node-local config, `shard_distribution`, `collection_config`); `Plan { actions, result }` | core |
+| `action.rs` | 422 | `Action` (33 variants, plus 5 behind `staging`), `CollectionConfigDiff`, `apply_collection_config_diffs`, `LocalShardInitMode`, `TransferOutcome` | core |
+| `state/mod.rs` | 70 | `ClusterState { collections, aliases, peer_address_by_id, peer_metadata_by_id, cluster_metadata, quota_config }` and its lookups (`collection`, `has_collection`, `resolve_collection`) | core |
+| `state/apply.rs` | 362 | `ClusterState::apply_action`: total, map updates only | core, first (QD1-4) |
+| `state/plan.rs` | 2,085 | 18 `plan_*` entry functions and their helpers (abort transfer, abort resharding, replica changes, remove peer) | core |
+| `tests/` | 5,577 | proptests (`replay.rs`, `prop.rs`) and per-operation tests | not ported; run against the original, and their properties restated as theorems |
+
+**The operations** (`ConsensusOperations`, `content_manager/mod.rs`): `CollectionMeta` (16 kinds:
+`CreateCollection`, `UpdateCollection`, `DeleteCollection`, `ChangeAliases`, `Resharding`, `TransferShard`,
+`SetShardReplicaState`, `CreateShardKey`, `DropShardKey`, `CreateNamedVector`, `DeleteNamedVector`,
+`CreatePayloadIndex`, `DropPayloadIndex`, `Nop`, and two `staging` tests), `AddPeer`, `RemovePeer`,
+`UpdatePeerMetadata`, `UpdateClusterMetadata`, `SetQuotaConfig`. `RequestSnapshot` and `ReportSnapshot` are
+consensus-thread signals: `plan` refuses them.
+
+## 2. Types the core reads from other crates
+
+| Type | Crate | Shape | Treatment (R2, R4) |
+|---|---|---|---|
+| `collection_state::State` | collection | `config`, `shards: AHashMap<ShardId, ShardInfo { replicas: HashMap<PeerId, ReplicaState> }>`, `resharding: Option<ReshardState>`, `transfers: HashSet<ShardTransfer>`, `shards_key_mapping`, `payload_index_schema` | ported as a data type, maps specified |
+| `ReplicaState` | collection | 11 variants | ported |
+| `ShardTransfer`, `ShardTransferKey`, `ShardTransferMethod`, `ShardTransferRestart` | collection | ids, peers, `sync`, `method`, `filter` | ported; `filter` opaque |
+| `ReshardState`, `ReshardKey`, `ReshardingStage`, `ReshardingDirection` | collection | small | ported |
+| `CollectionConfigInternal` and its diffs | collection | large nested parameter structs | abstracted: the fields plans read (shard number, replication factor, sharding method, named vectors), the rest opaque; diffs as trusted functions with a contract (`DiffConfig`) |
+| `ShardKey`, `PayloadFieldSchema`, `PayloadKeyType` | segment | keys and schemas | opaque, with equality |
+| `PeerMetadata` (peer versions) | collection | `semver::Version` | opaque, with the version order `all_peers_at_version` reads |
+| `AliasMapping`, `PeerAddressById`, `PeerMetadataById`, `QuotaConfig` | storage | maps | ported |
+| `serde_json::Value` (cluster metadata) | serde_json | values | opaque, with `is_null` |
+| `Uri` | tonic | addresses | opaque |
+
+## 3. The host and its contracts
+
+| Entry point | File | Role | Contract |
+|---|---|---|---|
+| `apply_entries` / `apply_entries_impl` | `consensus_manager.rs:378-490` | the committed-entry loop: reads the next unapplied index from `persistent`, the entry from the WAL, applies it, then `entry_applied()` | L3: in log order; a crash between the apply and `entry_applied` re-applies the entry (P1) |
+| `apply_normal_entry` | `:603-618` | decode, refuse peer changes outside configuration entries, `apply_with_state_machine`, `notify_operation` | P4 |
+| `apply_with_state_machine` and the cache | `consensus_manager/state_machine.rs` | `prepare_state_machine` (resync dirty collections), plan, execute each action (`apply_action` → `TableOfContent::apply_action_sync`), `finish_state_machine`; on an action error: invalidate and return the error | C1 (the executor matches `ClusterState::apply_action`); the cache coupling (roadmap §4) |
+| service errors | `:438-442` | an action's service error stops consensus; the entry stays unapplied and is retried after a restart | C1 |
+| user errors | `:444-451` | a rejected plan counts as applied | P1 |
+| `apply_conf_change_entry` | `:494-` | peer add and remove through configuration entries, with the CSM's `AddPeer` / `RemovePeer` plans | R1 |
+| `Storage` for `ConsensusManager` | `consensus_manager.rs` | raft-rs's `initial_state`, `entries`, `term`, `first_index`, `last_index`, `snapshot` | C2; lead L1 at `snapshot` |
+| the Ready loop | `src/consensus.rs` (`on_ready`: `:1016`) | persist, send, apply, advance | C2 (B45: send after persist) |
+| WAL, persistent state | `consensus/consensus_wal.rs`, `consensus/persistent.rs` | files | C3 (category 1b: Qdrant's own WAL and state-file code, unverified; 1a until 2026-11-10) |
+
+## 4. T ledger
+
+The first cut (QD1-4, 2026-11-08): `src/ports/qdrant/{deps, support_specs}.rs`, `csm/{action, state/mod, state/apply}.rs`.
+`verus-1018`: 33 verified, 0 errors, 0 trigger notes. Of `apply.rs`'s 278 code lines, 227 are kept verbatim (81.7%).
+The loops that moved into wrappers keep their original expressions verbatim (QT8).
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT1 | serde, schemars, `Anonymize` and thiserror derives dropped | every copied type | the crate has no external dependencies |
+| QT2 | `Structural` added to the derives of the enums and keys the core compares | `ReplicaState`, `ShardTransfer`, `ShardTransferKey`, `ShardTransferMethod`, resharding enums, `TransferOutcome`, `LocalShardInitMode` | `==` as structural equality for Verus (quinn's NT6) |
+| QT3 | `ShardKeyMapping`'s `Deref`/`DerefMut` to its map made explicit: `.shard_key_to_shard_ids` | apply.rs `RemoveShardKey`, `RemoveShardFromKeyMapping`; the field is public in the copy | Verus does not apply user `Deref` |
+| QT4 | (withdrawn in QD2: the `&str` signatures are back, as Qdrant has them; the `String`-by-`str` lookups get a key-model axiom when their callers are verified) | — | — |
+| QT5 | the five `staging` actions (`#[cfg(feature = "staging")]`) left out | `Action`, `apply_action` | not in the default build |
+| QT6 | library code the core calls, as trusted stand-ins | `CollectionConfigDiff::apply` (configuration merging), `vector_name_schema::{add,remove}_vector_to/from_config`, `Value::is_null` | their inputs are opaque (QS2); the fork calls the real code |
+| QT7 | `debug_assert!` and `log::error!` as trusted no-op calls | apply.rs (two config-failure arms), `collection_mut` | formatting macros; release semantics |
+| QT8 | iterator chains, closures and `for` over std collections moved into trusted one-line wrappers whose bodies are the original expressions; the `for` over a `Vec` loops by index in place | `CreateAndRegisterShards` (`replicas_with_state`, `extend_key_mapping`), `RemoveShardKey` (`remove_shards`), `SetTransferMethod` (`find_transfer`), `UnregisterTransfer` (`retain_other_transfers`), `UpdateAliases` (`update_aliases`) | vstd has no specs for `retain`, `find`, `extend`, `or_default`, or `for` over `HashSet`/`BTreeMap` |
+| QT9 | (withdrawn in QD2: the opaque shims are `Copy`, so the original copies stay) | — | — |
+| QS1 | ahash's `AHashMap` as std's `HashMap` | `deps.rs` | the same map with another hasher |
+| QS2 | 28 types the core stores but never looks into, opaque (`deps.rs` `opaque!`, `support_specs.rs` `Ex*`), with `Clone` returning an equal value | configuration parts, `Uri`, `serde_json::Value`, `Version`, `ShardKey`, payload schema types, `Filter` | the model does not read them; their crates are not ours |
+| QS3 | `StorageError::RateLimitExceeded`'s `Duration` as milliseconds | `deps.rs` | no `std::time` in the crate |
+
+**Trusted base so far** (`support_specs.rs`). The key model for `String`, `ShardTransfer`, `ShardKey` and `JsonPath`
+(their derived `Hash` and `Eq` agree with equality) is one admitted axiom. There are six QT8 wrappers, four QT6
+stand-ins, and three QT7 macros. The wrappers carry no contracts yet; QD3 gives them their view-level contracts.
+
+**Not in the first cut (done in QD2):** `ConsensusStateMachine`, `NodeContext`, `Plan` (mod.rs), `plan.rs`,
+`apply_collection_config_diffs` and `Action::collection` (action.rs), and `resolve_collection` and
+`all_peers_at_version` (state/mod.rs). All of them are QD2.
+
+**QD2 (2026-11-08): the whole CSM compiles.** This adds `ops.rs` (the operations), `csm/mod.rs` (`ConsensusStateMachine`,
+`NodeContext`, `Plan`), `csm/aliases.rs` (`apply_alias_actions`), and `plan.rs` and `apply_collection_config_diffs`
+verbatim. Every function of `plan.rs`, the machine's `plan`, `apply_actions` and `resync_collection`, and
+`shard_distribution` start as `external_body`: compiled, trusted, and verified one at a time (QD2-c). `verus-1018` on
+all port modules: 48 verified, 0 errors, 0 trigger notes.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT10 | let chains as nested `if let`s; one with an `else` as a `match` | 14 sites in `plan.rs` (scripted, no `else` after any), `ConsensusStateMachine::plan` | Rust 2021 (quinn's T3) |
+| QT11 | host-side constructors and validation left with the host | `NodeContext::from_storage_config`, `CreateCollectionOperation::new`, `UpdateCollectionOperation::new`, the `From` conversions of `collection_meta_ops.rs` | they read the node's `StorageConfig` or validate API input |
+| QT12 | `CreateCollectionOperation::distribution` public (read through `distribution()` as before) | `ops.rs` | the struct is constructed in tests and by the host |
+| QT13 | collection's `LazyLock<Version>` statics as plain statics | `ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`, `CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE` | no `LazyLock` of an opaque `Version` |
+| QT14 | the pattern parameter `&config: &QuotaConfig` as `config` plus `let config = *config;` | `plan_set_quota_config` | Verus requires identifier parameters |
+| QT15 | module paths to the port's copies (`collection::…`, `crate::types::…`, `serde_json::Value`, `vector_name_schema::…`) | `plan.rs` | the copies live in `deps.rs` and `support_specs.rs` |
+
+**QS2, refined.** The opaque shims derive `Copy` and an order (`Version`'s order stands in for semver's on release
+versions), so the original copies and comparisons compile unchanged. `OptimizersConfig` keeps the one field plans
+read (`prevent_unoptimized`, in `resolve_transfer_method`), and the rest of it is opaque. `ShardingMethod` is a real
+enum, because plans match on it. The methods of the copied types (`ReshardState::{new, matches, key}`,
+`ShardKeyMapping`'s `Deref`, `AliasMapping::{iter, rename}`, `ShardTransfer::{is_source_or_target,
+is_related_to_resharding}`, `ReplicaState::{is_partial_or_recovery, is_resharding}`) are verbatim, outside `verus!`
+until their callers are verified. The `log` macros are no-ops (`ports::qdrant::log`), so `log::debug!` and the rest
+keep their call sites.
+
+**QD2-c, batch 1 (2026-11-08): verified, no longer trusted.** `transfer_by_key`, `transfer_sort_key`, `apply_actions`,
+`is_last_source_of_truth` and `initial_replica_state_for_transfer`. The error constructors (`StorageError::bad_request`
+and the rest) moved into `verus!`, trusted, with the variant as their contract. `verus-1018` on deps, support_specs and
+plan: 33 verified, 0 errors.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT16 | a `for` over a slice by index; an `Option` closure chain (`as_ref().map(..).ok_or_else(..)?`) as a `match` | `apply_actions`, `initial_replica_state_for_transfer` | no closures or slice `for` in verified code |
+| QT17 | a function that builds an error message with `format!` stays trusted, its variant its contract | `missing_transfer`; the inline `Err(StorageError::x(format!(..)))` sites move into such functions as their callers are verified | `format!` is not supported in verified code |
+
+QT8 gained `transfer_set_find` (`transfer_by_key`) and `active_replica_peers` (`is_last_source_of_truth`).
+
+**QD2-c, batch 2 (2026-11-08).**
+- **Verified, no longer trusted:** `plan_abort_transfer`, `plan_abort_transfer_scoped` and `plan_abort_transfer_record`
+  (the transfer abort K1 runs through), and `resolve_collection`. `ClusterState::{collection, has_collection}` gained
+  their contracts. `ShardTransfer::is_resharding`, `ShardTransferMethod::is_resharding`, `ReshardState::key` and
+  `AliasMapping::get` moved into `verus!`.
+- **Each `expect("collection exists")`** in the three abort functions is now a precondition
+  (`self.collections@.contains_key(collection)`), and `resolve_collection` ensures it for its callers.
+- **Status.** `verus-1018` on all port modules: 68 verified, 0 errors, 0 trigger notes. 43 functions are still trusted:
+  36 in `plan.rs`, 5 in the machine, 1 in `aliases.rs`, 1 in `action.rs`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT4′ | `HashMap<String, V>` looked up by `&str`: key-model axioms that the key is the `String` with the `str`'s characters (`str_key`; `support_specs.rs`, `group_string_keys`) | every `collection(..)`, `has_collection(..)`, `aliases.get(..)` | vstd specifies borrowed lookups only for the key type itself. This replaces QT4 with Qdrant's own signatures. Trusted, category 1a |
+| QT16 (more) | `Default::default()` and `..Default::default()` of the plan's scope structs written out; `actions.extend(vec)` as `extend_vec` (verified, through `Vec::append`); `actions.extend([a, b])` as two pushes | the abort functions | no spec for derived `Default` or `Vec::extend` |
+| QT17 (more) | `resolve_collection`'s missing-collection error | `err_collection_missing` | `format!` |
+
+**QD2-c, batch 3 (2026-11-08).**
+- **Verified, no longer trusted:** `plan_set_shard_replica_state` (K1's variant (b) runs through it).
+- **`apply_action`** now ensures the frame plans rely on: only `CreateCollection` and `DropCollection` change which
+  collections exist. `collection_mut` carries the map update and leaves the other fields alone.
+- **`apply_actions`** keeps the collections when its actions satisfy `keeps_collections`. The abort plans ensure that
+  of what they return. So each `expect("collection exists")` after an `apply_actions` on the planned copy is
+  discharged.
+- **Status.** `verus-1018` on all port modules: 71 verified, 0 errors, 0 trigger notes. 35 functions of `plan.rs` are
+  still trusted.
+
+**A port error found and fixed.** `ReplicaState::is_partial_or_recovery` had been written into `deps.rs` from memory
+during QD2-a, not copied. The paraphrase lacked three of the seven states Qdrant counts: `Resharding`,
+`ReshardingScaleDown` and `ActiveRead`. `ShardTransferMethod::is_resharding` was also paraphrased (`matches!` for the
+original `match`, the same result). Both are now verbatim. A scripted comparison of every method
+`deps.rs` copies against the pinned sources finds the rest verbatim, except the two recorded changes:
+`ShardTransfer::is_resharding` (QT16) and `iter_shard_ids`'s `+ '_` (QT10, Rust 2021). Only trusted code
+(`validate_transfer`, still `external_body`) had called the wrong predicate.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT13 (revised) | the two `LazyLock<Version>` statics as trusted functions returning the version | `abort_transfers_on_shard_drop_fix_from_version()`, `create_custom_shards_in_initializing_state()` | a static of an opaque type cannot be built in `verus!` |
+| QT18 | the derived `Clone` of `ClusterState` and `State`, written out with the same field-wise body, trusted to return an equal value | `csm/state/mod.rs`, `deps.rs` | Verus knows nothing of a derived `Clone`'s result (probed); plans clone the state to plan on a copy |
+| QT19 | a trusted function may carry the `ensures` its verified callers need, checked when its body is verified | `plan_abort_resharding` (`keeps_collections`) | resharding is not in the first slice; its callers are |
+| QT8 (more) | `transfers_of_replica`, `sort_transfer_keys` | `plan_set_shard_replica_state` | iterator chain with a closure; `sort_by_key` |
+| QT17 (more) | `err_shard_missing`, `err_replica_unknown`, `err_replica_from_state`, `err_last_active` | `plan_set_shard_replica_state` | `format!` |
+
+**QD2-c, batch 4 (2026-11-08).**
+- **Verified, no longer trusted:** `plan_update_collection` and `plan_replica_changes` (K1's main path),
+  `plan_create_collection` and `plan_delete_collection`.
+- **Status.** `verus-1018` on all port modules: 81 verified, 0 errors, 0 trigger notes. 31 functions of `plan.rs` are
+  still trusted.
+- **Remaining for the first slice:** the transfer group, that is `plan_transfer`, `plan_start_transfer`,
+  `plan_finish_transfer`, `plan_restart_transfer`, `plan_recovery_to_partial`, `validate_transfer` and
+  `resolve_transfer_method`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `transfers_of_removed_replica` (its pre-fix branch matches the peer in any shard, unlike `transfers_of_replica`), `initializing_shards`, `aliases_of` | `plan_replica_changes`, `plan_create_collection`, `plan_delete_collection` | iterator chains with closures |
+| QT14 (more) | `let &Change::Remove(..) = change` as `let Change::Remove(..) = changes[c]`; `collection.into()` (a `&str` into a `String`) as `collection.to_owned()` | `plan_replica_changes` | a reference pattern; no spec for `Into<String> for &str` |
+| QT16 (more) | `position(..).unwrap_or(len)`, the `config_action` closure and its two `map(..).collect()`s as loops | `plan_update_collection` | closures |
+| QT17 (more) | `err_shard_of_collection_missing`, `err_no_replica`, `err_must_keep_active`, `err_collection_exists`, `err_max_collections`, `err_alias_exists` | the four plans | `format!` |
+
+**QD2-c, batch 5 (2026-11-08): the first slice is verified.**
+- **Verified, no longer trusted:**
+  - the transfer group: `plan_transfer`, `plan_start_transfer`, `plan_finish_transfer`, `plan_restart_transfer`,
+    `plan_recovery_to_partial`, `validate_transfer`, `resolve_transfer_method`;
+  - the machine: `ConsensusStateMachine::{plan, plan_collection_meta, apply_actions, resync_collection}`.
+- **Status.** `verus-1018` on all port modules: 93 verified, 0 errors, 0 trigger notes.
+- **Still trusted (27 functions), all outside the first slice:**
+  - resharding (`plan_resharding` and its nine helpers);
+  - shard keys (`plan_create_shard_key`, `plan_drop_shard_key`, `shard_ids_for_key`, `shard_belongs_to_key`);
+  - named vectors and payload indexes (four plans);
+  - aliases (`plan_change_aliases`, `apply_alias_actions`);
+  - peers (`plan_add_peer`, `plan_remove_peer`, `plan_remove_peer_from_collection`);
+  - metadata and quota (three plans);
+  - `apply_collection_config_diffs` and `shard_distribution`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT7 (more) | `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` as `debug_check(cond, msg)` | `plan_restart_transfer`, `plan_recovery_to_partial` | formatting macros |
+| QT8 (more) | `conflicting_transfer`, `shard_key_of` | `validate_transfer` | iterator chains with closures |
+| QT16 (more) | `Option` closure chains (`map`, `and_then`, `copied`, `ok_or_else`) as `match`es | `validate_transfer`, `plan_finish_transfer`, `plan_recovery_to_partial` | closures |
+| QT17 (more) | 14 error functions for the transfer group, plus `err_internal_signal`. Its message leaves out the formatted operation, because the operations carry opaque fields | the transfer group, the machine's `plan` | `format!` |
+| QS4 | std's `Box::as_ref` specified | `support_specs.rs` | the machine reads the boxed operation through it |
+
+**QD3-2 (2026-11-09): `apply_action` refines the model.** For every action of the first slice (`act_view` is
+`Some`), and from any state inside the slice (`gate`), `view(after) == actions::apply(view(before), act_view(action))`
+and the state stays inside the slice. The lemmas are in `couple.rs`: the view commutes with updating or removing a
+replica, a shard or a collection, with registering a transfer, and with unregistering one by name.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT18 (more) | `ShardTransfer`'s derived `Clone` written out the same way | `deps.rs` | `RegisterTransfer` stores a clone |
+| QT8 (more) | `retain_other_transfers` states std `retain`'s effect (a filter by `spec_key`) | `support_specs.rs` | `UnregisterTransfer`'s refinement needs it |
+
+**QD3-3 (2026-11-09): the plans refine the model.** No ported line changed. The plans gained contracts and proof
+blocks (ghost code, erased when compiled), and the trusted wrappers gained the `ensures` their bodies have:
+- **Verified contracts.** `ClusterState::apply_actions` (the planner's) and `ConsensusStateMachine::apply_actions`: a
+  sequence of slice actions refines the model's `apply_all` and keeps the `gate`. The plans of the slice's seven
+  operations state their model step (`roadmap.md` QD3), and so do `plan_collection_meta` and `plan`.
+  `validate_transfer`, `resolve_transfer_method`, `initial_replica_state_for_transfer`, `transfer_by_key`,
+  `resolve_collection` (the alias resolution, `couple.rs` `resolve`), `AliasMapping::get` and the `ReplicaState` and
+  `ShardTransfer` predicates (`is_active`, `is_partial_or_recovery`, `is_resharding`) state their result.
+  `extend_vec` also states the appended part.
+- **Proof blocks inside the code's control flow.** In `plan_transfer`, the `Abort` arm's expression is wrapped in a
+  block that starts with a proof block. In `plan_replica_changes`, the `transfer.is_none()` branch holds one. Both
+  are erased when compiled.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `ensures` stating the iterator chains' results: `transfer_set_find` (std `find`), `transfers_of_replica` and `transfers_of_removed_replica` (the keys of exactly the matching transfers), `sort_transfer_keys` (a permutation: same length, same keys), `conflicting_transfer` (`None`: no conflicting transfer), `initializing_shards` (the distribution as a map, a later entry for a shard replacing an earlier one) | `support_specs.rs` | the refinement reads what these return |
+| QT13 (revised) | `abort_transfers_on_shard_drop_fix_from_version()` verified (it returns `Version::new(1, 16, 0)`) | `support_specs.rs` | the premise on the fix names the version |
+| QT19 (more) | `NodeContext::shard_distribution` (trusted) states that it returns the operation's distribution when there is one | `csm/mod.rs` | `CreateCollection`'s refinement |
+| QS5 | `Version::new` returns `spec_version(major, minor, patch)`, an uninterpreted function; `all_peers_at_version` (trusted) returns `spec_all_peers_at_version(state, version)`, also uninterpreted | `support_specs.rs`, `csm/state/mod.rs` | both are functions of their arguments; the semver order stays opaque |
+
+**QD4-2a (2026-11-09): P1 for a start.** No ported line changed.
+- **Verified contracts.** `apply_action` states its frame for replays: only `UpdateAliases` changes the aliases, only
+  the peer actions change the peers. `resolve_collection` states its rejection (the resolved name is missing).
+  `validate_transfer` states exactly when it accepts an ordinary transfer (`replay.rs`, `validate_ok`).
+  `plan_start_transfer` and `plan_transfer` state, at any state of the slice, when a start is accepted
+  (`start_accepts`) and what it does (`start_acts`, after dropping the `Local` actions).
+- **Port-owned code.** `src/ports/qdrant/replay.rs` holds the authors' test `replay_after_crash_converges`
+  (`consensus_state_machine/tests/replay.rs`) as a verified function, `replay_start` (QD4-2b: `replay_transfer`,
+  for start, finish and abort), and `apply_prefix`, the
+  loop the test writes inline. Nothing calls them; they exist to be verified.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `conflicting_transfer` also states its `Some` result (a registered transfer that conflicts) | `support_specs.rs` | `validate_transfer`'s acceptance, both directions |
+
+**QD4-2b (2026-11-09): P1 for a finish and an abort.** No ported line changed. `plan_finish_transfer`,
+`plan_abort_transfer` and `plan_abort_transfer_scoped` state exactly when they accept (the name is registered) and
+their state-changing actions (`replay.rs`, `finish_acts`, `abort_acts`); `plan_abort_transfer_record` states its
+actions. `couple.rs`'s `lemma_pushed`, called after every push in the plans, now also tracks the state-changing
+actions and that no action touches the aliases or the peers.
+
+**QD4-2c (2026-11-09): P1 for create and delete.** No ported line changed. `plan_create_collection` states exactly
+when it accepts (`replay.rs`, `create_accepts`, a function of the state, the context and the operation) and its one
+action; `plan_delete_collection` states its one state-changing action. The test functions `replay_create` and
+`replay_delete` join `replay_transfer`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QS6 | `NodeContext::collection_config` (trusted) returns `spec_collection_config(context, op, shards)`, an uninterpreted function | `csm/mod.rs` | a replay plans the creation again; its acceptance must not change between two calls |
+
+**QD4-2d (2026-11-09): P1 for the replica-state change and the removal.** No ported line changed.
+`is_last_source_of_truth` states its result (`replay.rs`, `last_source_code`). `plan_set_shard_replica_state`,
+`plan_replica_changes` and `plan_update_collection` state, at any state of the slice, exactly when they accept
+(`set_accepts`, `remove_accepts`) and their state-changing actions (`set_acts`, `remove_acts`). The abort loops abort
+at most one transfer: names are unique in a state that satisfies P2 (`couple.rs`, `lemma_code_keys_unique`,
+`lemma_list_short`). The test functions `replay_set_state` and `replay_update` join the others.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT8 (more) | `active_replica_peers` states its result (each active replica's peer, once); `transfers_of_replica` states that no key repeats when no two registered transfers share a name | `support_specs.rs` | the last-source check, and the abort loop's length |
+| QT19 (more) | `apply_collection_config_diffs` (trusted) states that an update naming no configuration field yields no diff and leaves the configuration as it was | `csm/action.rs` | P1 for a removal without a configuration change |
+| QS5 (revised) | `spec_all_peers_at_version` takes the two peer maps it reads, not the whole state | `csm/state/mod.rs` | a crash leaves the peers as they were, so the cancellation fix still holds on replay |
+
+**QD7 (2026-11-09): a port error found by Qdrant's own tests on the fork.** The two `LazyLock<Version>` statics
+(QT13) had been written from memory as `Version::new(1, 15, 0)` and `Version::new(1, 16, 0)`. Qdrant's values are
+`1.14.2-dev` (`CREATE_CUSTOM_SHARDS_IN_INITIALIZING_STATE`) and `1.16.3-dev`
+(`ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION`). On the fork, `create_shard_key_default_initial_state` failed for a
+peer at 1.14.2. Both functions are now `external_body` with Qdrant's text, `Version::parse(..)`. The fix version is
+an uninterpreted constant to the proofs (`spec_abort_fix_version`), and the premise `cancellation_fixed` names it.
+The port's opaque `Version` gained a `parse` stand-in (QS2). The fork uses semver's. This is the second constant or
+predicate written from memory (after `is_partial_or_recovery`, batch 3). The scripted comparison of copied methods
+did not cover constants; it now has to.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT13 (corrected) | the two statics as trusted functions with Qdrant's text, `Version::parse("1.14.2-dev")` and `Version::parse("1.16.3-dev")` | `support_specs.rs` | a static of an opaque type cannot be built in `verus!`; the values were wrong |
+| QS2 (more) | `Version::parse` on the opaque shim: release versions as before, a pre-release just below its release | `deps.rs` | the verbatim text of the statics |
+
+**QD5a-1 (2026-11-09): the host's driver of the CSM.** `src/ports/qdrant/host/`. `state_machine.rs` is
+`lib/storage/src/content_manager/consensus_manager/state_machine.rs` at the pin: `apply_with_state_machine`,
+`plan_operation`, `prepare_state_machine`, `finish_state_machine`, `invalidate_state_machine`,
+`should_check_state_machine`, `CachedStateMachine`, `read_cluster_state` and `resync_collections`. Of these functions'
+130 non-blank lines, 91 are kept verbatim (70.0%). The other 39 are the lock guards written as the fields they guard
+(QT-H1, 17 lines), signatures (`&self`, `pub(super)`, named results), the three `for` loops (QT16), `rand` (QT-H6), and
+`read_cluster_state`'s body (trusted, QT-H3). `action_applier.rs` holds the executor's contract C1, `validation.rs` the
+debug-build check, and `mod.rs` the manager's fields that the driver reads, the `CollectionContainer` methods it
+calls, and the theorem (`applied_one`). Not ported: the configuration-change path (`plan_operations`,
+`apply_conf_change_*`, `apply_raft_conf_change`; R1), `notify_operation` (P4), and the tests module.
+
+The CSM gained ensures that the driver needs; no ported line of the CSM changed. `ClusterState::apply_action`
+states what `UpdateAliases` and `SetPeerMetadata` leave (`couple.rs`, `alias_step`, `metadata_step`).
+`ConsensusStateMachine::apply_actions` states the compared part (`hview`) after the actions. `ConsensusStateMachine::new`
+states its fields.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H1 | the locks as the consensus thread's exclusive access: `RwLock<Persistent>`, `Mutex<CachedStateMachine>` and `Arc<C>` as plain fields; the driver's `&self` methods take `&mut self`; the guards `persistent` and `cached` written as the fields they guard; `prepare_state_machine` returns `&CachedStateMachine` (a `MutexGuard`) | `host/` | Verus has no model of these locks. The cache's only other user is discovery, which only sets `needs_reload`, and the invariant allows a reload at any point (host.md §2) |
+| QT-H2 | the manager keeps the three fields the driver reads; `CollectionContainer` declares the three methods the driver calls | `host/mod.rs` | the rest belongs to the host |
+| QT-H3 | `Persistent` opaque; the bodies of `read_cluster_state` and `apply_action` (`apply_action_impl`) stay with the host, trusted, under contract C1 | `host/` | they read and write the ToC and the persistent files |
+| QT-H4 | `take_dirty_collections` returns a `Vec` (upstream a `BTreeSet`), and `resync_collections` iterates it by index | `host/` | verified code cannot iterate a `BTreeSet` |
+| QT-H5 | visibility: the `pub(super)` items, and the private fields of the manager and the cache, public | `host/` | the theorem in `host/mod.rs` names them |
+| QT-H6 | `validation::compare` trusted, its result unconstrained; `should_check_state_machine` trusted, without `\|\| rand::random_ratio(1, 100)` | `host/` | the crate has no `rand`; on a report the driver only marks the cache for reloading |
+| QT16 (more) | the driver's three `for` loops by index | `state_machine.rs` | no slice or iterator `for` in verified code |
+| QT17 (more) | the debug-build `panic!` as `diverged_panic`; its message gives the operations by count | `state_machine.rs` | `format!`; the port's operation types derive no `Debug` |
+| QT18 (more) | the derived `Clone` of `Action` (33 variants, trusted) and of `PeerMetadata` (verified) written out | `csm/action.rs`, `deps.rs` | the executor gets `action.clone()`; `SetPeerMetadata` stores a clone |
+| QS7 | `update_aliases` (trusted) returns `spec_update_aliases(aliases, remove, set)`, an uninterpreted function | `support_specs.rs` | the cache and storage apply the same alias action to the same aliases |
+| QS8 | std's `slice::from_ref`, already specified in the Timely shims, is used here | `src/ports/timely/shims.rs` | `finish_state_machine` takes one-element slices |
+
+Contracts the driver takes (gate-condition taxonomy):
+
+| Contract | Category | Where |
+|---|---|---|
+| C1: storage executes an action of the first slice as `ClusterState::apply_action` executes it; a failed action took effect whole or not at all; `read_cluster_state` returns storage | 1b (the collection and persistent-state code) | `action_applier.rs`, `read_cluster_state` |
+| the node's context does not change, and `node_context` returns it | 1b | `CollectionContainer::node_context` |
+| D1: no collection is dirty (only a partial snapshot recovery marks one) | 3a | `CollectionContainer::take_dirty_collections` |
+
+**QD5a-2 (2026-11-09): the retry.** No ported line changed. The replay lemmas (`replay.rs`) also state the replay's
+shape; `ConsensusStateMachine::plan` and `plan_collection_meta` state P1's accepted-iff condition and state-changing
+actions for the seven operations; `plan_create_collection` states that its plan touches neither the aliases nor the
+peers; `plan_operation` and `apply_with_state_machine` carry the contract to storage (`retried_one`). New port-owned
+code: `host/retry.rs`, the verified retry loop. No new trusted code and no new contract.
+
+**QD5a-3 (2026-11-09): the operations the model does not see.** Seven plan functions that were trusted are now
+verified: `plan_set_quota_config`, `plan_update_peer_metadata`, `plan_update_cluster_metadata`,
+`plan_create_payload_index`, `plan_drop_payload_index`, `plan_create_named_vector`, `plan_delete_named_vector`. Each
+states that its plan is local (`couple.rs`, `all_local`). `plan_update_collection` states the same for an update with
+no replica change, and `ConsensusStateMachine::plan` states it for every `local_op`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT6 (more) | `value.is_null()` as `json_is_null(value)` | `plan_update_cluster_metadata` | the opaque `JsonValue`'s method is outside `verus!` |
+| QT14 (more) | `key.into()` (a `&str` into a `String`) as `key.to_owned()` | `plan_update_cluster_metadata` | no spec for `Into<String> for &str` |
+| QT19 (more) | `plan_change_aliases` (trusted) states that its plan is local, none or one `UpdateAliases` | `plan.rs` | its iterator chains collect into a `BTreeMap` and a `BTreeSet`, which verified code cannot build |
+
+**QD5b (2026-11-09): the responses.** `host/entry.rs` holds `apply_normal_entry` from `consensus_manager.rs`. Every
+line is kept except `entry.try_into()?` (QT-H8). `notify_operation` (`state_machine.rs`) is trusted (QT-H9).
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H1 (more) | `apply_normal_entry` and `notify_operation` take `&mut self` | `host/` | as the rest of the driver |
+| QT-H7 | `ConsensusManager::responses`, a port-owned ghost field: the results handed to the notifier | `host/mod.rs` | IOMatch's output record (P4) |
+| QT-H8 | `entry.try_into()?` (`TryFrom<&RaftEntry>`, `serde_cbor::from_slice`, its error converted into a service error) as the trusted `operation_of_entry(entry)?`; `RaftEntry` is the raft-rs port's `Entry` | `host/entry.rs` | no spec for the blanket `TryInto` or for serde_cbor |
+| QT-H9 | `notify_operation` trusted: the notifier (`on_consensus_op_apply`, broadcast senders behind a lock) stays with the host; its contract records the result in `responses` | `host/state_machine.rs` | the channels and the lock are external |
+| QT18 (more) | `StorageError`'s derived `Clone` written out (16 variants, trusted) | `deps.rs` | the driver hands the notifier a clone of the result |
+| QS9 | `result.clone()` as the trusted `clone_result(&result)` (std's `Result::clone` for `StorageResult<bool>`: an equal value) | `host/entry.rs`, `support_specs.rs` | the driver hands the notifier a clone of the result. A crate-wide specification of `Result::clone` (the first form, at 00e2f47b) pushed smoltcp's `process_payload` past its rlimit in the gate |
+
+C1 gains one clause: the applier reports every failure as a service error (`action_applier.rs` wraps the others).
+`make_portcheck.sh` leaves out `host/entry.rs`, which names the raft-rs port's `Entry`; the host is not mounted in the
+fork.
+
+**QD5c-1 (2026-11-09/10): the node's history and the apply loop.** `ConsensusManager` gains the history
+(`log`, port-owned ghost: one segment per applied committed operation, and the starting view) and the WAL.
+`apply_normal_entry` appends the segments. `host/entry.rs` ports `apply_entries` and `apply_entries_impl`: 61 of 87
+non-blank lines are kept verbatim (70.1%). `host/entry_queue.rs` ports `EntryApplyProgressQueue` (`new`, `current`,
+`applied`).
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H1 (more) | `Mutex<ConsensusOpWal>` as a plain field; `persistent.read()` / `.write()` as the field | `host/` | as before |
+| QT-H2 (more) | the diagnostics dropped: `Instant::now()`, `applied_log.record(..)` | `apply_entries_impl` | they change nothing the theorem reads |
+| QT-H3 (more) | `Persistent` exposes `apply_progress_queue` (the rest stays opaque); `save` and `save_if_dirty` trusted (C3); `ConsensusOpWal` opaque, `entry` trusted (C3); the applied cluster state reads the persistent state's other fields | `host/mod.rs` | file I/O |
+| QT-H7 (more) | `ConsensusManager::log`, a port-owned ghost field: the history and its starting view | `host/mod.rs` | the framework's log |
+| QT-H10 | `anyhow::Result<bool>` as `StorageResult<bool>`: `.context(..)` dropped, `anyhow!(..)` as a service error (`err_unexpected_entry_type`, QT17) | `apply_entries`, `apply_entries_impl` | no anyhow in verified code; every such error stops consensus, as a service error does |
+| QT-H11 | the queue's serde derives dropped | `host/entry_queue.rs` | not in the crate |
+| QT-H12 | `if let Some((current_index, _)) = &mut self.0 { *current_index += 1; }` as a match that rebuilds the pair | `EntryApplyProgressQueue::applied` | no mutable borrow into a tuple |
+| QT-H13 | `apply_conf_change_entry` trusted, its contract keeps the node's context, the WAL, the history and the queue | `host/entry.rs` | configuration changes are not in QD5 (R1) |
+
+`make_portcheck.sh` now leaves the whole host out (it names the raft-rs port's `Entry`, `EntryType`, `RawNode` and
+`Storage`); the host is not mounted in the fork, and Verus's run type-checks it.
+
+**QD5c-3 (2026-11-10): P3's determinism.** No ported line changed except the derive below. New port-owned files:
+`agree.rs`, `host/p3.rs`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT2 (more) | `PeerMetadata` derives `Structural` | `deps.rs` | the metadata plan's `==` must mean equality |
+| QT8 (more) | `aliases_of` (trusted) states its result: the aliases naming the collection | `support_specs.rs` | a deletion's alias effect |
+| QT19 (more) | `plan_change_aliases` (trusted) returns `spec_plan_change_aliases(aliases, collection names, op)`, an uninterpreted function, and only `UpdateAliases` actions | `plan.rs`, `couple.rs` | P3: two peers compute the same alias change |
+| QS6 (revised) | `NodeContext::collection_config` (trusted) returns `spec_collection_config(ctx_shared(context), op, shards)`: not a function of `peer_id` | `csm/mod.rs` | L5: it reads the defaults, the WAL, optimizer, HNSW and payload settings |
+| QS7 (revised) | `update_aliases` (trusted) is stated: the aliases in `remove` removed, then those in `set` set (`spec_update_aliases`, now open) | `support_specs.rs` | a deletion's alias effect |
+
+Contracts P3 adds (gate-condition taxonomy):
+
+| Contract | Category | Where |
+|---|---|---|
+| R-Agree: two peers' WALs hold the same entry at every index both queued for application (raft-rs's state machine safety, through Qdrant's `on_ready` order) | 2: a correct Raft and Ready loop meet it; the raft-rs port's output contract on a Ready's committed entries, which would discharge it, is open (3a until 2026-11-10) | `host/p3.rs`, `theorem_p3` |
+| L5: every peer has the same `NodeContext` except `peer_id` | 2 (the operator's configuration) | `theorem_p3` |
+| B45, B30: the host persists before it sends, batching off | 3b (D2): they mask raft-rs's findings, counted in raft-rs's row; Qdrant's host sends first and batches (3a until 2026-11-10) | host.md §3 |
+| a fixed peer set, no configuration change in range (R1) | 3a | `no_conf_changes` |
+| no restart, no snapshot install | 3a | host.md §3 |
+
+**QD5d (2026-11-10): the partial snapshot recovery, grouped (paper §4).** No ported line changed. New port-owned file:
+`host/events.rs`.
+
+| Id | Transformation | Where | Why |
+|---|---|---|---|
+| QT-H7 (more) | `ConsensusManager::events`, a port-owned ghost field: the node's event log (writes, the environment's writes, closes) and its starting compared part | `host/mod.rs` | the paper's log, at write granularity |
+| QT-H2 (more) | `CollectionContainer::collection_state` and `spec_collections`: the ToC's collections are part of the applied state (`applied` now open, `applied_rest` uninterpreted) | `host/mod.rs` | the resynchronization of dirty collections |
+
+Contracts:
+
+| Contract | Category | Where |
+|---|---|---|
+| C4: the partial snapshot recoveries that ran while the consensus thread was in an executor call (`env_ops`), observed at that call's lock boundary; each writes only what the compared part does not keep (C1's contract already allows those writes) | 2 (the environment; checked against the upstream code, host.md §4) | `host/mod.rs`, the driver |
+| C1 (more): `collection_state` returns the collection's applied state | 1b | `CollectionContainer` |
+| D1 (removed): dirty collections are now in scope | — | `take_dirty_collections` has no contract |
+
+A Verus note: `axiom_str_key_of_string` did not fire through its broadcast group in `resync_collections` and is
+instantiated by hand there.

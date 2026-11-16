@@ -75,3 +75,5 @@ scripts/bench/tikv/out/
 
 # quinn witnesses and builds (trees, cargo home, targets)
 scripts/bench/quinn/out/
+# Qdrant reference checkout (pinned by third_party/qdrant.lock; fetch with scripts/fetch_qdrant.sh)
+third_party/qdrant/

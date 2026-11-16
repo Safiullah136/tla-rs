@@ -296,3 +296,23 @@ code's ghost logs.
   - `7f2f353a` (main merged, compose): green, 9,202 verified, 0 errors, no new step-contract gap.
   - `6ad39daa` (with `theorem_port_run`): green, 9,205 verified, 0 errors, no new step-contract gap, all six jobs.
 - **Left:** the author's confirmation of the classification, and the merge into main (the user's decision).
+
+## 9. Q8: the case on the current framework (planned 2026-11-16; the user's six points)
+
+The user asked (2026-11-16) to bring quinn and delta-rs to the framework as it stands on main: (1) ghost state
+behind an interface, (2) IOMatch complete, (3) a network wrapper, (4) tickets with permissions where there are
+tickets, (5) the segment certified as an action before its message is sent, the close showing only that what was
+permitted was recorded, (6) the composition theorem to a refinement of the distributed spec. Where quinn stands
+and what each step does:
+
+| Point | Before | Step |
+|---|---|---|
+| 1 | `glog`, `g0`, `gc`, `g`, `gon` are plain ghost fields of `StreamsState`; 16 assignments to `glog`, 14 to `g` | **Q8-1.** `glog` becomes a `Tracked<GLog<QuicP>>` (A21): its start state is `g0` and its constants `gc`, so those two fields go (they are the handle's `start()` and `consts()`). The appends are `extend_closed` under the ghost condition `live`; `set_params` installs the handle (the log is empty there). `g`, the spec endpoint the code is coupled to, equals the replay of the log by the coupling; it stays a field in Q8-1 and is derived from the log if the proofs allow (Q8-1b). |
+| 2 | Frames in and frames out are tied to the log by contracts (`logged_recv`, `logged_emits_io`); there is no record of what was handed in and out, so the run model's two halves hold by construction (as for smoltcp before A21-7) | **Q8-2.** Two I/O records, `recvd` and `sent` (`GHist`): the frames the host handed to the receive entry points and the frames written for it. IOMatch is then the library's `recvs_read` and `sends_recorded`, and quinn is an instance of the run model (`theorem_exec_quinn`), not only of the run theorem over stamps. |
+| 3 | A frame is encoded into the caller's buffer by the frame type's own `encode` | **Q8-3.** One send interface per frame kind the stream layer emits (reset, stop, the four limits, stream): it requires the frame to stand in the log as the last segment's `Send`, appends it to `sent`, and encodes it. |
+| 4 | No tickets: every segment is recorded whole and closed | nothing to do; stated in the doc |
+| 5 | At several emission sites the frame is encoded first and the segment recorded after | **Q8-5.** Each site in the order of the send rule: the step is shown to be the spec's (`lemma_emit_*`), the closed segment is recorded (`extend_closed`: the handle requires the log with it to refine), then the frame is handed to the send interface. |
+| 6 | `theorem_port_run`: the library's composition and run theorem over two endpoint logs | **Q8-6.** kept; the run-model instance of Q8-2 is added beside it (`ports/quinn/exec_bridge.rs`). |
+
+Order: Q8-0 main merged into the branch (done 2026-11-16, 4 conflicts, all "both sides"), Q8-1, Q8-5 with Q8-3,
+Q8-2, Q8-6, then the gate, the audit of the six points, and the merge into main when the user says so.

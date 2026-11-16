@@ -189,6 +189,56 @@ pub proof fn lemma_emit_log_no_marks<P: LogProtocol, W: WireView<P>>(w: W, log: 
     }
 }
 
+/// [B45, T1] Every send an emission records goes to the destination of one of the emitted messages.
+pub proof fn lemma_emit_msg_dsts<P: LogProtocol, W: WireView<P>>(w: W, log: Seq<Entry<P>>, m: W::Wire, i: int)
+    requires i >= 0,
+    ensures ({
+        let e = emit_msg::<P, W>(w, log, m, i);
+        forall|t: int| log.len() <= t < e.len() && (#[trigger] e[t]) is Send ==> e[t]->Send_0 == w.dst(m)
+    }),
+    decreases i,
+{
+    if i > 0 {
+        lemma_emit_msg_dsts::<P, W>(w, log, m, i - 1);
+        lemma_emit_msg_no_marks::<P, W>(w, log, m, i - 1);
+        let g = emit_msg::<P, W>(w, log, m, i - 1);
+        let e = emit_msg::<P, W>(w, log, m, i);
+        assert forall|t: int| log.len() <= t < e.len() && (#[trigger] e[t]) is Send implies e[t]->Send_0 == w.dst(m) by {
+            if t < g.len() { assert(e[t] == g[t]); }
+        }
+    }
+}
+
+pub proof fn lemma_emit_log_dsts<P: LogProtocol, W: WireView<P>>(w: W, log: Seq<Entry<P>>, msgs: Seq<W::Wire>, lo: int, hi: int)
+    requires 0 <= lo <= hi <= msgs.len(),
+    ensures ({
+        let e = emit_log::<P, W>(w, log, msgs, lo, hi);
+        forall|t: int| log.len() <= t < e.len() && (#[trigger] e[t]) is Send ==>
+            exists|j: int| lo <= j < hi && e[t]->Send_0 == w.dst(#[trigger] msgs[j])
+    }),
+    decreases hi - lo,
+{
+    if lo < hi {
+        lemma_emit_log_dsts::<P, W>(w, log, msgs, lo, hi - 1);
+        lemma_emit_log_no_marks::<P, W>(w, log, msgs, lo, hi - 1);
+        let g = emit_log::<P, W>(w, log, msgs, lo, hi - 1);
+        w.lemma_count_nonneg(msgs[hi - 1]);
+        lemma_emit_msg_no_marks::<P, W>(w, g, msgs[hi - 1], w.count(msgs[hi - 1]));
+        lemma_emit_msg_dsts::<P, W>(w, g, msgs[hi - 1], w.count(msgs[hi - 1]));
+        let e = emit_log::<P, W>(w, log, msgs, lo, hi);
+        assert forall|t: int| 0 <= t < g.len() implies e[t] == g[t] by { assert(e.take(g.len() as int)[t] == g[t]); }
+        assert forall|t: int| log.len() <= t < e.len() && (#[trigger] e[t]) is Send implies
+            exists|j: int| lo <= j < hi && e[t]->Send_0 == w.dst(#[trigger] msgs[j]) by {
+            if t < g.len() {
+                assert(e[t] == g[t]);
+                let j = choose|j: int| lo <= j < hi - 1 && g[t]->Send_0 == w.dst(#[trigger] msgs[j]);
+            } else {
+                assert(e[t]->Send_0 == w.dst(msgs[hi - 1]));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------
 // The send rule on a node's queue
 // ---------------------------------------------------------------

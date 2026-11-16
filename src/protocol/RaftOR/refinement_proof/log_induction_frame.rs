@@ -171,8 +171,8 @@ verus! {
             // [S8] a flush moves the durable prefix only
             StepKind::Flush { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             // [S8-2] a resume
-            StepKind::Restart { resume, new_commit } => {
-                assert(LRestart(s, s_, c, resume, new_commit, st.sent));
+            StepKind::Restart { resume, new_commit, new_applied } => {
+                assert(LRestart(s, s_, c, resume, new_commit, new_applied, st.sent));
                 assert(resume && s.role is Leader);
             },
         }

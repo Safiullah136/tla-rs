@@ -299,7 +299,7 @@ verus! {
             // [S8] a flush: spontaneous, no message
             ||| (received_from is None && target is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets)))
             // [S8-2] a restart: spontaneous, no message
-            ||| (received_from is None && target is None && (exists |r: bool, nc: int| LRestart(s, s_, c, r, nc, sent_packets)))
+            ||| (received_from is None && target is None && (exists |r: bool, nc: int, na: int| LRestart(s, s_, c, r, nc, na, sent_packets)))
             // [A9] membership: load at construction, one proposed change, one applied change
             ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
@@ -338,7 +338,7 @@ verus! {
             ||| (received_from is None && (exists |ctx: int, rt: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, rt, ri, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             ||| (received_from is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets))) // [S8]
-            ||| (received_from is None && (exists |r: bool, nc: int| LRestart(s, s_, c, r, nc, sent_packets))) // [S8-2]
+            ||| (received_from is None && (exists |r: bool, nc: int, na: int| LRestart(s, s_, c, r, nc, na, sent_packets))) // [S8-2]
             ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
             ||| (received_from is None && (exists |follower: int, si: int| LSendSnapshot(s, s_, c, follower, si, sent_packets))) // [A10]
             ||| (received_from is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))

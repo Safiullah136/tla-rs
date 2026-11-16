@@ -1,0 +1,304 @@
+# Qdrant CSM: the host (QD5)
+
+The host is Qdrant's consensus thread and what it calls: the Raft loop (`src/consensus.rs`), the raft-rs `Storage`
+(`consensus_manager.rs`), and the driver of the consensus state machine (`consensus_manager/state_machine.rs`). QD5
+proves that the cluster metadata Qdrant keeps on disk follows the model's run of the committed operations.
+
+## 1. The split (2026-11-09)
+
+- **The raft side** waits: the Ready loop against raft-rs's host contracts (C2), the snapshot clause (L1), and P3
+  through the raft-rs theorem. The raft-rs B45 line (branch `raftrs-b45`, at M4) lifts the gate Qdrant's leader
+  breaks: it sends before it persists. R1 lifts the static universe. Both change the shared raft-rs port.
+- **QD5a, the driver of the state machine,** comes first. It needs from the raft side only that committed entries
+  arrive in log order. That is the raft-rs theorem's output, taken here as the interface.
+
+## 2. QD5a: the driver
+
+`apply_with_state_machine(op)` is one committed operation:
+1. Plan on the cached state (`prepare_state_machine`: reload the cache if it was invalidated; resynchronise the
+   collections marked dirty).
+2. Execute the plan's actions in storage, one by one (`apply_action`, the collection and persistent-state code).
+3. On an action's failure, invalidate the cache and return the error. The entry is not applied: consensus stops on a
+   service error, and the entry is applied again after a restart (L6).
+4. Otherwise advance the cache by the actions (`finish_state_machine`) and return the plan's result.
+
+**What is modelled.** Storage is a ghost `ClusterState`, the state `read_cluster_state` would return. The executor
+contract C1 (category 1b, the collection and persistent-state code):
+- an action that succeeds changes storage as `ClusterState::apply_action` does;
+- an action that fails leaves storage where the actions before it left it (actions are atomic in storage:
+  `Collection::new` saves the configuration last, `port-audit.md` §1);
+- `read_cluster_state` returns storage.
+
+The dirty collections are D1's (a partial snapshot recovery); the working assumption leaves them out of scope, so
+`take_dirty_collections` returns none. The debug-build comparison (`validation::compare`) reads storage and changes
+nothing the theorem needs.
+
+**The theorem.**
+- *Success.* With the cache equal to storage, in the first slice, under the premises: an operation applied with
+  success advances storage and the cache by the model's step (QD3-3), and keeps them equal.
+- *Failure and retry.* An action's failure leaves storage at a point of the plan's trajectory and the cache
+  invalidated. The next attempt reloads the cache from storage and plans again. P1 (QD4-2) makes it reach the state
+  the uncrashed plan reaches, or reject only there.
+- *Repeated failures.* A retry can fail too. For this, P1 is restated on the trajectory: every prefix of a replay's
+  plan lands on a point of the original plan's trajectory. The replay lemmas already have this shape: a prefix that
+  changes nothing at the crash point, then the rest of the original plan.
+
+**The lock.** The cache sits behind a mutex because discovery, in async code, can invalidate it. The consensus thread
+is its only other user, and an invalidation only forces a reload from storage, which the theorem allows at any point.
+The port models the lock as the consensus thread's exclusive access, with invalidations as an environment step that
+sets `needs_reload` (a T-ledger entry).
+
+**QD5a-1 (2026-11-09): done.** `src/ports/qdrant/host/` (port-audit.md, QD5a-1). What changed from the design above:
+
+- *What is compared.* The cache's actions are proved against the model only through the view, so the cache and
+  storage are compared on the part the theorem needs (`couple.rs`, `hview`). That part is the model's view, the
+  aliases (an operation names its collection through them) and the peers with their metadata (the premise on the
+  cancellation fix reads them). On that part, one action of the first slice is a function (`hstep`). Storage in C1 and
+  the cache in `ClusterState::apply_action` both follow it, so the two agree after the same actions.
+- *The failed action.* C1 says it took effect whole or not at all. Upstream's comment says an action "may have
+  persisted only part of its work"; on what `read_cluster_state` returns, the contract claims that the part is the
+  whole action or none of it. This is the trust C1 adds over `ClusterState::apply_action`.
+- *The theorem* is the driver's postcondition, `applied_one` (`host/mod.rs`). Take an operation of the first slice, a
+  state where the driver's invariant holds (`host_inv`: storage is in the slice; a cache not marked for reloading
+  agrees with it and carries the node's context), storage satisfying P2's invariant, and the premises holding. Then
+  the invariant holds again, and:
+  - on success, storage took the model's step;
+  - on failure, either the plan was rejected and storage is unchanged, or an action failed: the cache is marked for
+    reloading, and storage stopped after some prefix of a plan that refines the step (`crashed`).
+- *Contracts* (category): C1 (1b); the node's context is fixed (1b); D1, no dirty collection (3a).
+
+Verified with the CSM and the replay test (Qdrant's 20 modules): Verus 0.2026.10.18, default rlimit, 197 verified
+(184 before), 0 errors, 0 trigger notes. The port still builds as a plain crate (`make_portcheck.sh`).
+
+**QD5a-2 (2026-11-09): the retry, done.** Any number of attempts that crash, then one that succeeds or whose plan is
+rejected, leave storage where one successful attempt from the first state leaves it. Four steps:
+
+1. *P1 on the trajectory* (`replay.rs`). Each replay lemma of QD4-2 now also states the replay's shape
+   (`replay_shaped`): a prefix that changes nothing at the crash state, then the rest of the first plan. A crash
+   during such a replay therefore leaves a state an earlier crash could have left: a point of the first plan's
+   trajectory (`lemma_shaped_prefix`). That makes the argument an induction over attempts. A retry from any trajectory
+   point is still in scope, and it is either accepted, reaching the goal, or rejected, with the goal already reached
+   (`lemma_p1_retry`, one case per operation).
+2. *P1 at the machine's `plan`* (`csm/mod.rs`). The seven operations' accepted-iff conditions and state-changing
+   actions, stated on the slice's plan functions in QD4-2, are now stated on `ConsensusStateMachine::plan`
+   (`p1_scope`, `p1_accepts`, `p1_acts`), with the aliases and peers kept (`p1_keeps`; a deletion may drop aliases,
+   and P1 for it reads none).
+3. *One attempt at the driver* (`retried_one`, a second postcondition of `apply_with_state_machine`). It holds from
+   any state where the driver's invariant holds, so it covers a retry, where QD3's premises, which `applied_one` takes,
+   need not hold. Success: storage took the plan's state-changing actions. Rejection: storage unchanged, cache not
+   marked. Crash: cache marked, storage on the trajectory of the plan's state-changing actions, aliases and peers
+   kept. `plan_operation` carries P1 from the cache to storage. The two agree on everything P1 reads
+   (`lemma_p1_same_hview`; a creation's limit on the number of collections reads the names, equal when the views
+   are, `lemma_view_names`).
+4. *The retry* (`host/retry.rs`, `apply_until_done`, verified). Starting from the driver's invariant, with the
+   operation in scope and P1's premises at the first state (P2's invariant, L9, E1b, E1c, E1), the function attempts
+   the operation up to n times. If an attempt succeeds or its plan is rejected, storage's view is the goal. If every
+   attempt crashed, storage is on the first plan's trajectory.
+
+A negative control: `assert(false)` on the success-after-a-crash path and on the crash-after-a-crash path both fail,
+so both paths are reachable under the preconditions.
+
+Gate on 00606c1f (QD5a-1 and QD5a-2): green, rolling 8,955 verified, 0 errors, 0 trigger notes.
+
+**QD5a-3 (2026-11-09): the operations the model does not see.** A run of committed operations also contains
+operations outside the first slice whose plans are all local (`couple.rs`, `local_op`): the peers' metadata (each peer
+reports its version), the cluster's metadata, the quota, aliases, payload indexes, named vectors, a collection's
+configuration (an update with no replica change), and `Nop`. A third postcondition of `apply_with_state_machine`,
+`stuttered_one`, covers them. From any state where the driver's invariant holds, whatever the outcome, the invariant
+holds again and storage's view is unchanged. The cache stays coupled with storage through them, aliases and peer
+metadata included (`hstep` tracks `UpdateAliases` and `SetPeerMetadata`).
+
+The plans of these operations were trusted (`external_body`, "not yet verified"). Seven are now verified with no
+ported line changed except `value.is_null()` (QT6) and `key.into()` (QT14): `plan_set_quota_config`,
+`plan_update_peer_metadata`, `plan_update_cluster_metadata`, `plan_create_payload_index`, `plan_drop_payload_index`,
+`plan_create_named_vector` and `plan_delete_named_vector`. `plan_update_collection` (verified already) states that a
+configuration change alone plans only local actions. `plan_change_aliases` stays trusted. Its iterator chains build a
+`BTreeMap` and a `BTreeSet`, which verified code cannot construct. It carries the clause that its plan is local: none
+or one `UpdateAliases` (QT19).
+
+Together, `applied_one`, `retried_one` and `stuttered_one` cover every committed operation except those that leave the
+slice: shard keys, resharding, peers joining or leaving (R1), and a transfer the slice does not cover (resharding,
+custom shard ids).
+
+Verified: Qdrant's 21 modules, 219 verified (210 before), 0 errors, 0 trigger notes; the port builds as a plain crate. Gate on 8eda2fc8: green, rolling 8,964 verified, 0 errors, 0 trigger notes.
+
+**QD5b (2026-11-09): P4, the responses (IOMatch, output).** `host/entry.rs` ports `apply_normal_entry`
+(`consensus_manager.rs`): decode the committed entry, refuse a peer change outside a configuration entry, apply the
+operation through the driver, and hand the result to the operation's waiting clients (`notify_operation`). The
+notifier, a map of broadcast senders behind a lock, stays with the host. The results it is handed form the I/O record
+`responses`, a port-owned ghost field: it is the side P4 compares with storage, so it is not computed from storage.
+The theorem is `responded_one`, the postcondition of `apply_normal_entry`:
+- an entry that does not decode, or that carries a peer change, answers no client and changes nothing in storage
+  (consensus stops on the service error);
+- otherwise the operation and its result are appended to `responses`, and:
+  - a success means storage took the operation (`applied_one`, `retried_one`, `stuttered_one`), the result being the
+    plan's;
+  - an error that is not a service error means the plan rejected the operation and storage is unchanged. This needs
+    one more clause of C1: the applier reports every failure as a service error (it wraps them, `action_applier.rs`);
+  - a service error claims nothing: the entry is applied again after a restart. This is lead L6, by design: Qdrant's
+    own test `state_machine_service_error_notifies_and_reloads_for_replay` expects it (`findings.md` L6).
+
+A negative control: `assert(false)` after the notification, on the success path and on the rejection path, both fail.
+Verified: Qdrant's 22 modules, 219 verified, 0 errors, 0 trigger notes (`apply_normal_entry` adds one; `StorageError`'s
+derived `Clone`, which Verus counted, is now written out and trusted).
+
+The run-level IOMatch, the i-th response against the i-th applied committed entry, needs the order in which entries
+are applied. That comes from the raft side (`apply_entries`, the WAL, the raft-rs theorem), with LogRefines.
+
+**Not in QD5a.** Configuration changes (`apply_conf_change_with_state_machine`, R1), the responses to clients
+(`notify_operation`, P4 and L6), and the snapshot (L1, `apply_snapshot`).
+
+## 3. QD5c: the raft side, on main's raft-rs (2026-11-09)
+
+The user expects the B45 line not to reach main, and asked to build on main's raft-rs. That needs no B45: on main,
+B45 and B30 are host-contract rows of the raft-rs gate (`raftrs/coupling.md` §5.3), and Qdrant's host is outside both
+(its leader sends `Ready.messages` before persisting; `batch_append` is on). By D2 they become P3's premises: P3 holds
+for a Qdrant whose host persists before it sends, with batching off. P1, P2, QD5a and QD5b do not depend on them.
+
+**Scope** (each a row of the case's gate table):
+- B45 and B30, as above (3b since 2026-11-10: they mask raft-rs's findings, counted in raft-rs's row; 3a before);
+- a fixed peer set: R1 is not lifted. Main's raft-rs takes the initial configuration to be the universe, while
+  Qdrant starts from one peer and adds the others by configuration changes (3a);
+- no restart: main's raft-rs does not model one (its gated constructor checks a zero hard state). A service error
+  ends the run there; the retry of QD5a-2 holds per node and is not composed (3a);
+- no snapshot install (L1) and no configuration-change entry after the start (R1) (3a);
+- L5: every peer has the same `NodeContext` except `peer_id` (an operator's configuration, 2).
+
+**Steps.**
+1. *QD5c-1, the node.* Port `apply_entries_impl` (`consensus_manager.rs`): the loop over the unapplied range, the WAL
+   read trusted (C3: it returns the entry the store appended at that index), normal entries through
+   `apply_normal_entry`. Each application of a committed operation that completes (a success, or a rejection by the
+   plan) appends one segment to a ghost history, `applied`: the roadmap's §4 log. The node's theorem: StateMatch,
+   storage's view is the model's run of the history; LogRefines, each segment is a model step (first slice, under
+   its premises) or a stutter (rejection, local operation); IOMatch, the responses of QD5b match the segments.
+   **QD5c-1a (2026-11-09): the history.** `ConsensusManager::log` holds the history and its starting view;
+   `apply_normal_entry` appends one segment per decoded, non-peer entry, read by `reading` (a step for an operation of
+   the first slice applied with success under its premises; a stutter for an operation the model does not see, or a
+   rejection by the plan; unknown otherwise). It keeps `node_inv`: StateMatch while every segment has a reading (the
+   driver's invariant, and storage's view is the model's `run` of the history), LogRefines (`log_refines`: each step
+   after a known prefix is one the model takes), and IOMatch (responses and segments agree, operation and outcome,
+   `reads`).
+
+   **QD5c-1b (2026-11-10): the loop.** `host/entry.rs` ports `apply_entries` and `apply_entries_impl`
+   (`consensus_manager.rs`); 61 of their 87 non-blank lines are kept verbatim (70.1%). The rest are locks (QT-H1),
+   anyhow's `.context(..)` (QT-H10), and the diagnostics (`Instant`, `applied_log`, QT-H2). The apply queue
+   (`consensus/entry_queue.rs`) is ported and verified (`host/entry_queue.rs`). The persistent state now exposes it,
+   with the state file's writes trusted (C3). The WAL is opaque and read through a trusted `entry` (C3). The applied
+   cluster state reads the persistent state's other fields only, so moving the queue's cursor changes no storage.
+   `apply_entries`'s postcondition:
+   - the WAL and the history's starting view are unchanged, and the history only grows (the step contract's growth);
+   - with no configuration change in the queued range (R1), `node_inv` is kept;
+   - if it returns `Ok(false)` (every queued entry applied), the history gained the queued entries' operations, in
+     index order (`entry_ops`: a non-empty normal entry that decodes to an operation other than a peer change).
+
+   Configuration changes stay trusted (`apply_conf_change_entry`, R1). Verified: Qdrant's 23 modules, 230 verified,
+   0 errors, 0 trigger notes.
+2. *QD5c-2, the bridge to raft-rs* (decided 2026-11-10: the premise route, first). On main, raft-rs's
+   `Ready::take_committed_entries` / `LightReady::take_committed_entries` carry no contract tying the entries to the
+   node's Raft log: the raft-rs port's apply-output IOMatch is open. The user chose to take the agreement as a premise
+   first. **R-Agree** (category 2 since 2026-11-10, 3a before: a correct Raft and Ready loop meet it; the open output contract would discharge it): two peers' WALs hold the same entry at
+   every raft index both queued for application. It rests on raft-rs's state machine safety, which the raft-rs model
+   proves (`theorem_compose_safety`), and on Qdrant's `on_ready` order: a Ready's entries go to the WAL before its
+   committed entries are queued (`handle_committed_entries`). Closing the gap is a later option: an output contract
+   on the Ready's committed entries in the raft-rs port, composed through `theorem_compose_safety`.
+   Original plan for this step: The entries `apply_entries` reads are the node's committed entries, in log order:
+   `on_ready` appends each Ready's entries to the WAL before it hands the committed ones over
+   (`handle_committed_entries` sets the unapplied range from them). Stated as the raft-rs gate's host-contract rows,
+   each checked against Qdrant's `on_ready` in a table; B45 and B30 are the rows it breaks.
+3. *QD5c-3, P3.* Work items (2026-11-10): local "function of its inputs" specifications for the trusted alias
+   computations (`aliases_of`, `plan_change_aliases`, the empty map `plan_delete_collection` builds), never
+   crate-wide (the QD5b gate failure); the next compared part as a function of the compared part, the context and the
+   operation (`hnext`), proved for each completed application of an operation in P3's scope (P1's seven, the local
+   ones); its run over `entry_ops`; the two-peer theorem from R-Agree and L5.
+
+   **QD5c-3 (2026-11-10): done.** `agree.rs`, `host/p3.rs`.
+   - *Determinism of a plan.* `p3_next(s, ctx, o)` is the compared part after a completed application of an
+     operation in P3's scope (`p3_scope`: P1's seven in P1's scope, and the local operations). For P1's operations it
+     comes from P1's contract, plus a deletion's alias effect. For the local ones it is metadata set, aliases changed
+     by `plan_change_aliases`'s result, or nothing. `ConsensusStateMachine::plan` states that a completed plan has
+     this effect (`hsteps`). `lemma_p3_same_hview` shows that `p3_next` depends on the compared part only.
+     `lemma_p3_ctx` shows that it does not depend on `peer_id` (L5; `NodeContext::collection_config` reads the
+     defaults, WAL, optimizer, HNSW and payload settings, not `peer_id`, now stated through `ctx_shared`).
+   - *The alias computations* got local specifications, none crate-wide:
+     - `update_aliases` is stated (remove, then set);
+     - `aliases_of` is stated (the aliases that name the collection);
+     - `plan_change_aliases` is a function of the aliases, the collections' names and the operation (QT19);
+     - the deletion's empty map uses vstd's `BTreeMap::default`;
+     - `PeerMetadata` is `Structural`, so the metadata plan's comparison means equality.
+   - *The driver and the loop.* `p3_one` is a fourth postcondition of `apply_with_state_machine`, carried by
+     `apply_normal_entry`. `apply_entries` gains a clause: with no configuration change in range, every queued entry
+     applied (`Ok(false)`), and every operation in scope where it is applied (`p3_scoped`), the node's storage ends at
+     `p3_run` of the queued entries' operations from where it started.
+   - *The theorem.* `theorem_p3` covers two peers that applied the same queued range from the same compared part,
+     with contexts that differ in `peer_id` only (L5), and whose WALs agree on the range (R-Agree). Their runs are the
+     same run: the same operations, the same scope, and the same compared part after them. With `apply_entries`'s
+     clause, the two peers' storage agrees on the model's view, the aliases, and the peers with their metadata.
+   - A negative control: `assert(false)` at the end of a scoped full pass, and after a scoped step, both fail.
+   - Verified: Qdrant's 25 modules, 247 verified, 0 errors, 0 trigger notes.
+
+   Original plan: By raft-rs's state machine safety (`theorem_compose_safety`), two peers' committed logs agree on
+   their common prefix. Two peers that applied the same committed prefix, from the same initial state, with the same
+   context except `peer_id`, agree on the compared part (`hview`). This rests on the plans' determinism:
+   - for the operations P1 covers, acceptance and the state-changing actions are functions of `hview` and the
+     context (QD5a-2);
+   - local operations leave the view unchanged. Their alias and metadata updates are functions of `hview` and the
+     operation (`plan_change_aliases` would carry this as a QT19 clause);
+   - `peer_id` selects only actions outside the view (L5's lemma).
+
+## 4. QD5d: the partial snapshot recovery, with grouping (2026-11-10, the user)
+
+**Why there is interleaving.** A committed operation is one spec action. The driver executes its plan as several
+storage writes, one `apply_action` per action, each a short critical section (`consensus_state_machine/mod.rs`:
+"Applying the first N actions reproduces state left by a crash after N writes"). A partial snapshot recovery (B) runs
+on an API thread, outside consensus, in a critical section of its own. It can land between two of A's writes, both
+on the steady path (`finish_state_machine`'s comment: "Partial snapshot recovery may have changed collection state
+during execution") and while consensus is stopped after a failed write. So A's segment is open across B's.
+
+**What B writes** (read 2026-11-10, distributed mode): the shard's data, the collection's `payload_index_schema`, the
+partial-snapshot metadata, and, on a failed restore, the local "locally disabled" mark. None of these is in the
+model, so B is a stutter there; the collection is marked dirty. Its follow-up, `activate_shard`, is a consensus
+proposal: a separate committed operation.
+
+**Plan** (S4: ghost log, grouping, three obligations).
+1. `host/events.rs`. Events: `Act(action)` (a storage write of the consensus thread), `Env(PartialRecovery(c))`
+   (B, a one-event closed segment), and `Close(seg)` (an operation completed). `group` moves the `Env` events ahead of
+   the open consensus segment. Lemmas: grouping only reorders (multiset equality), GroupValid (replay unchanged),
+   and LogLegal on the grouped log (each closed segment, from the state the preceding segments leave, satisfies its
+   action).
+2. The driver. The executor's contract gains the environment: B may have run at each lock boundary (C4, the
+   environment's writes, recorded at the boundary where the consensus thread observes them). The driver records `Env`
+   and `Act` events, and `apply_normal_entry` records `Close`. StateMatch holds after every write (open segments
+   included). LogLegal is proved at each `Close`.
+3. D1 lifted. The dirty set may be non-empty; `collection_state` and `resync_collections` get contracts, and the
+   cache stays coupled.
+
+**QD5d (2026-11-10): done.** `host/events.rs`, the driver, `apply_normal_entry`, `apply_entries`.
+- *The log.* `ConsensusManager::events` (port-owned ghost) holds the node's events and the compared part where they
+  start. After each executor call the driver records the environment's writes observed at that lock boundary (`Env`,
+  from C4 `env_ops`) and the write if it took effect (`Act`). `apply_normal_entry` records `Close` when the operation
+  completes (a success, or the plan's rejection). After a service error the segment stays open: the entry is applied
+  again after a restart, and those writes belong to the same segment.
+- *Grouping and its obligations* (`events.rs`).
+  - `group` moves the environment's segments ahead of the open consensus segment.
+  - It only reorders: `lemma_group_perm`, multiset equality.
+  - The replay is unchanged: `lemma_group_valid`, GroupValid.
+  - `log_legal` checks each closed segment of the grouped log, from the state the closed segments before it leave,
+    against its action: a step of the model, or a stutter.
+  - At a close, `lemma_segment_bounds` places the open segment's start at the state before the operation (the
+    environment's writes, moved ahead, change nothing the model keeps) and its end at the state after it.
+  - The operation's theorems (`applied_one`, `stuttered_one`, the rejection clause) then make the segment legal.
+- *The node's invariant over the log* (`events_inv`) holds while the log reads as the model (`ev_ok`: every write in
+  the slice, every closed operation with a reading). It is the driver's invariant plus the following:
+  - StateMatch: storage's compared part is the log's replay, open segments included;
+  - no open segment between entries;
+  - LogLegal.
+
+  `apply_normal_entry` keeps it for a completed application. `apply_entries` keeps it for a full pass with no
+  configuration change in range.
+- *D1 lifted.* The ToC's collections are part of the applied state (`applied`: `spec_collections`), and
+  `collection_state` returns a collection's applied state (C1). `resync_collections` keeps a cache synchronized with the
+  ToC's collections (`synced_with`). `prepare_state_machine` and `finish_state_machine` keep the cache coupled after
+  resynchronizing the dirty collections, so `take_dirty_collections` may return any names.
+- *Negative controls.* An `assert(false)` on the close path fails, and `env_ops(..).len() == 0` in the driver's loop
+  fails too: both paths are reachable, and environment events can fall inside an open segment.
+- Verified: Qdrant's 26 modules, 268 verified, 0 errors, 0 trigger notes.

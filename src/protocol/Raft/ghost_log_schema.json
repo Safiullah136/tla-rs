@@ -52,18 +52,19 @@
     ],
     "impl_generics": "<T: Storage>",
     "self_type": "Raft<T>",
-    "log": "self.log@",
-    "log_field": "log@",
+    "log": "self.log@@",
+    "log_field": "log@@",
     "consts": "c@",
+    "log_inv_pre": "old(self).hlog_inv()",
     "ghost_set_ensures": [
-      "log_inv(self.log@, self.c@)",
-      "log_wf(self.log@)",
-      "seg_state(self.log@) == seg_state(old(self).log@)",
-      "seg_sends(self.log@) == seg_sends(old(self).log@)",
-      "seg_trigger(self.log@) == seg_trigger(old(self).log@)",
+      "self.hlog_inv()",
+      "log_wf(self.log@@)",
+      "seg_state(self.log@@) == seg_state(old(self).log@@)",
+      "seg_sends(self.log@@) == seg_sends(old(self).log@@)",
+      "seg_trigger(self.log@@) == seg_trigger(old(self).log@@)",
       "old(self).wire_ok() ==> self.wire_ok()",
-      "routed(old(self).log@) ==> routed(self.log@)",
-      "forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d)",
+      "routed(old(self).log@@) ==> routed(self.log@@)",
+      "forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d)",
       "ghost_frame(old(self), self)"
     ]
   }

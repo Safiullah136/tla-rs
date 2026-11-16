@@ -696,6 +696,30 @@ pub open spec fn is_msg_cmd(c: Command) -> bool {
     c is SendVote
 }
 
+/// [O14] The commands that carry a network message: a vote request, a Pre-Vote request, a reply. They enter the
+/// queue through `EngineOutput::hand_out` only.
+pub open spec fn net_cmd(c: Command) -> bool {
+    c is SendVote || c is SendPreVote || c is Respond
+}
+
+/// [O14] The send rule: the command's message `m` is certified. It stands in the view, where every record belongs to
+/// a certified group (a ticket is its action from its place when it is opened, `tl_group_open`), and it is the
+/// command's reading. A snapshot reply's reading is not defined by the port: `m` is then the message its step
+/// records. A Pre-Vote request is not a message of the specification (it changes no state at its receiver): the
+/// one exception, as in O12.
+pub open spec fn msg_cert(st: RaftState, c: Command, m: LRaftMessage) -> bool {
+    match c {
+        Command::SendVote { vote_req } => m == vote_req_view(st.universe(), vote_req) && recorded(st.glog(), m),
+        Command::Respond { when, resp } => recorded(st.glog(), m) && (match resp {
+            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] m == ae_reply_view(st.universe(), st.gc().my_id, v, vs.value),
+            Respond::Vote(vs) => m == vote_resp_view(st.universe(), vs.value, st.gc().my_id),
+            _ => true,
+        }),
+        Command::SendPreVote { .. } => true,
+        _ => false,
+    }
+}
+
 /// A command's messages are recorded in the ghost log.
 pub open spec fn cmd_ok(u: Set<u64>, log: Seq<Entry>, c: Command) -> bool {
     match c {
@@ -1089,7 +1113,7 @@ impl Engine {
     /// vote reply is the recorded or owed `VoteResponse` of its value. Snapshot and initialize replies are outside
     /// the binding (their messages have no recorded clause yet).
     pub(crate) open spec fn resp_bound(&self, when: Option<Condition>, resp: Respond) -> bool {
-        Engine::resp_bound_at(self.state.gs.tl@, self.state.universe(), self.state.gc(), when, resp)
+        Engine::resp_bound_at(self.state.gs.tl@@, self.state.universe(), self.state.gc(), when, resp)
     }
 
     /// [O10-13] The binding over its arguments (the ticket history, the universe, the constants): a step that keeps
@@ -1119,7 +1143,7 @@ impl Engine {
     }
 
     pub(crate) open spec fn resp_ok(&self) -> bool {
-        Engine::resp_ok_at(self.state.gs.tl@, self.state.universe(), self.state.gc(), self.output.commands@, self.output.pending_responds.on_log_io@)
+        Engine::resp_ok_at(self.state.gs.tl@@, self.state.universe(), self.state.gc(), self.output.commands@, self.output.pending_responds.on_log_io@)
     }
 
     /// [O10-13] The last queued command is a reply, bound at this state.
@@ -1361,8 +1385,8 @@ impl Engine {
             self.output.pending_responds.on_log_io@.contains(p),
             crate::ports::openraft::coupling::tickets::releasable(Some(p.wait_for), self.state.flushed_now()),
         ensures match p.respond {
-            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value)),
-            Respond::Vote(vs) => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@, vote_resp_view(self.state.universe(), vs.value, self.state.gc().my_id)),
+            Respond::AppendEntries(vs) => exists|v: VoteOf| #![auto] crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, ae_reply_view(self.state.universe(), self.state.gc().my_id, v, vs.value)),
+            Respond::Vote(vs) => crate::ports::openraft::coupling::tickets::raw_recorded(self.state.gs.tl@@, vote_resp_view(self.state.universe(), vs.value, self.state.gc().my_id)),
             _ => true,
         },
     {
@@ -1676,13 +1700,31 @@ impl Engine {
         Engine::lemma_resp_ok_kept(pre, post);
     }
 
+    /// [O14] A step that hands out one bound reply, last, and changes nothing else keeps the invariant: what a
+    /// reply's hand-out leaves once its segment was recorded first.
+    pub(crate) proof fn lemma_inv_out_resp(pre: Engine, post: Engine)
+        requires
+            pre.inv(),
+            post == (Engine { output: post.output, ..pre }),
+            out_frame_but_last(pre.output, post.output),
+            post.last_resp_bound(),
+        ensures
+            post.inv(),
+    {
+        reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf);
+        crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
+        Engine::lemma_wire_ok_out(pre, post);
+        Engine::lemma_same_tl_grows(pre, post);
+        Engine::lemma_resp_ok_push(pre, post);
+    }
+
     /// [O4-7] The io progress beyond the accepted ids (what was submitted and flushed, the snapshot's) is no part of
     /// the invariant.
     /// [O10-13] IOMatch for a queued reply under its condition: a reply the host sends at once is in the raw
     /// history; one it holds for an io's flush is in the raw history or owed by a ticket on that io (recorded at
     /// the flush report, where the host sends it); one held for another cursor (a snapshot) is recorded early.
     pub(crate) open spec fn reply_bound_when(&self, when: Option<Condition>, m: LRaftMessage) -> bool {
-        Engine::reply_bound_when_at(self.state.gs.tl@, when, m)
+        Engine::reply_bound_when_at(self.state.gs.tl@@, when, m)
     }
 
     /// [O10-13] A ghost-only change that keeps the view (a settle: tickets closed, nothing in the view moved)
@@ -1839,6 +1881,7 @@ impl Engine {
         assert(post.state.eff_index() == 0 && post.state.com_index() == 0);   // [O8-3] the initialization entry
         assert(post.state.mem_ok());
         assert(post.state.term_view() == 0 && pre.state.term_view() == 0);
+        RaftState::lemma_log_ok_revote(pre.state, post.state);   // [O12-2] nothing accepted yet: the coverage invariant at the new vote
         assert(post.alpha() == pre.alpha());
         Engine::lemma_wire_ok_frame(pre, post);
         crate::ports::openraft::coupling::segment::lemma_prefix_refl(pre.state.glog());
@@ -1848,6 +1891,19 @@ impl Engine {
     }
 
     /// [O4-6] The server state is no part of the invariant.
+    /// [O12-2] The log invariant after the code moved the state under the same vote (an accepted io,
+    /// a log id, a commit), the ghost state as it was: the accepted io is still bounded by the vote (`wf`).
+    pub(crate) proof fn lemma_log_ok_moved(pre: Engine, post: Engine)
+        requires
+            pre.state.log_ok(), post.wf(),
+            post.state.gs == pre.state.gs, post.state.vote.data == pre.state.vote.data,
+            crate::ports::openraft::coupling::tickets::dep_le(pre.state.io_state.log_progress.accepted, post.state.io_state.log_progress.accepted),   // [O12-3, S1] the accepted io only grows
+        ensures post.state.log_ok(),
+    {
+        assert(post.state.wf()) by { reveal(Engine::wf); }
+        RaftState::lemma_log_ok_wf(pre.state, post.state);
+    }
+
     pub(crate) proof fn lemma_inv_server_state(pre: Engine, post: Engine)
         requires
             pre.inv(),
@@ -1936,8 +1992,10 @@ impl Engine {
             lemma_empty_log_refines(c);
             lemma_routed_empty();
             crate::ports::openraft::coupling::tickets::lemma_tl_empty(c);   // [O10-13] the empty history
-            crate::ports::openraft::coupling::tickets::lemma_view_ok(self.state.gs.tl@, c);
+            crate::ports::openraft::coupling::tickets::lemma_view_ok(self.state.gs.tl@@, c);
             assert(replay(Seq::<Entry>::empty()) == init_state());
+            crate::ports::openraft::coupling::keep::lemma_keep_no_opens(self.state.gs.tl@@);   // [O12-3]
+            crate::ports::openraft::coupling::cover::lemma_cover_no_opens(self.state.gs.tl@@, self.state.vote.data, self.state.io_state.log_progress.accepted);   // [O12-2] nothing accepted, nothing open
             assert(self.state.log_ok());
             assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
             crate::ports::openraft::coupling::segment::lemma_apply_sets_empty(init_state());

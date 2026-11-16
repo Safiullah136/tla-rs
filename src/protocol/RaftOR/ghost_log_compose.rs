@@ -577,7 +577,7 @@ pub proof fn lemma_seg_action(
             assert(seg_target(log, k) == Option::Some(follower));
         },
         ActionLabel::Flush { new_len } => { assert(LFlush(s, s_, c, new_len, sent)); }, // [S8]
-        ActionLabel::Restart { resume, new_commit } => { assert(LRestart(s, s_, c, resume, new_commit, sent)); }, // [S8-2]
+        ActionLabel::Restart { resume, new_commit, new_applied } => { assert(LRestart(s, s_, c, resume, new_commit, new_applied, sent)); }, // [S8-2]
         _ => {
             // message-triggered: the label's compatibility pins the trigger
             // to a Recv whose payload carries the label's parameters

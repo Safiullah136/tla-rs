@@ -280,13 +280,15 @@ impl Engine {
     /// request's heartbeat component, `LFollowerHeartbeat`, which echoes `x` (openraft acknowledges the leader's read
     /// clock on any reply at the leader's vote, a success or a conflict). Nothing is recorded for `x == 0` or when this
     /// node stands at another vote (a higher one: the reply is a refusal).
+    #[verifier::rlimit(30)]   // [O12] at the default's edge: `log_ok` gained an opaque clause (`ahead_ok`)
     pub(crate) fn ghost_ae_echo(&mut self, Ghost(v): Ghost<VoteOf>, Ghost(x): Ghost<int>)
         requires
             old(self).inv(),
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![(rank(old(self).state.universe(), v.leader_id.node_id), echo_msg(old(self).state.universe(), v, x))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         let ghost pre = *self;
         let ghost u = self.state.universe();
@@ -313,6 +315,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(echo), Ghost(Entry::Recv(src, m)), Ghost(sets), Ghost(sends), Ghost(label), Ghost(self.state.dep_now()));   // [O10-13] the echo rides the append reply: held until the accepted io flushes
+        proof { let ghost xs = set![(src, m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(echo, Entry::Recv(src, m), xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(pre.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(echo, Entry::Recv(src, m)), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         let ghost g0 = self.state.gs;
         self.state.gs.sent_g = Ghost(if echo { 0int } else { g0.sent_g@ });
@@ -483,6 +486,7 @@ impl Engine {
             self.state.gs.reads_g@.len() == old(self).state.gs.reads_g@.len() + 1,
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
+        hide(crate::protocol::RaftOR::raft::LRestart); // [B45, M1b/M1c] the widened restart is not read here and tipped this over its limit
         let ghost pre = *self;
         let ghost s = replay(self.state.glog());
         let ghost c = self.state.gc();
@@ -515,6 +519,11 @@ impl Engine {
         self.state.gs.next_ctx_g = Ghost(ctx + 1);
         self.state.gs.rkeys_g = Ghost(pre.state.gs.rkeys_g@.insert(ctx, key));
         let ghost mid = *self;
+        proof {   // [A20-7] the growth so far, stated (the recording, then ghost fields only)
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&pre.state, &s1));
+            assert(mid.state.gs.tl == s1.gs.tl);
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows(&pre.state, &mid.state));
+        }
         proof {
             Engine::lemma_wf_ghost_only(&pre, self);
             assert(self.alpha() == replay(self.state.glog()));
@@ -526,6 +535,7 @@ impl Engine {
         }
         self.state.ghost_send_all();   // [O4-7] the eager sends again: the new read's probes (§2.11)
         proof {
+            crate::ports::openraft::coupling::grows::lemma_log_grows_trans(pre.state, mid.state, self.state);   // [A20-7]
             Engine::lemma_wf_ghost_only(&mid, self);
             assert(self.alpha() == replay(self.state.glog()));
             lemma_prefix_trans(pre.state.glog(), mid.state.glog(), self.state.glog());
@@ -618,6 +628,18 @@ pub open spec fn ack_resp(term: int, voter: int, x: int) -> LRaftMessage {
     LRaftMessage::AppendResponse { term: term, success: true, match_index: 0int, follower: voter, read_ctx: x }
 }
 
+/// [A20-7] What `ghost_read_ack` reads: the acknowledgement of the newest read the stream's instant covers.
+pub(crate) open spec fn ack_recv(pre: Engine, target: u64, t: InstantOf) -> (int, LRaftMessage) {
+    let u = pre.state.universe();
+    let s = replay(pre.state.glog());
+    let rs = pre.state.gs.reads_g@;
+    let ks = pre.state.gs.rkeys_g@;
+    let k = last_below(rs, ks, t, rs.len() as int);
+    let voter = rank(u, target);
+    let x = if k >= 0 { rs[k].ctx } else { 0int };
+    (voter, ack_resp(s.current_term, voter, x))
+}
+
 impl Engine {
     /// [O4-7] A `HeartbeatProgress(target, t)` that moved the leader's clock (§2.11; K row 49: `target` answered, at this
     /// leader's vote, the RPC this leader sent at `t`, whose read context was that of the last read queued before `t`):
@@ -640,7 +662,7 @@ impl Engine {
             pre.state.universe().contains(target),   // [K row 49] a node of the universe
             target != pre.config.id,
         ensures
-            crate::ports::openraft::raft_state::RaftState::log_grows(&old(self).state, &self.state), // [O11] the log only grows
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![ack_recv(pre, target, t)]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
     {
@@ -683,6 +705,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(rec), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { let ghost xs = set![(voter, ack_resp(s.current_term, voter, x))]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(rec, opener, xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e1.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(rec, opener), xs); }   // [A20-7]
         let ghost s1 = self.state;   // [O10-13]
         self.state.gs.reads_g = Ghost(if rec { reads2 } else { rs });
         proof {
@@ -819,7 +842,7 @@ impl Engine {
 
     /// [O4-7] The reads up to `k` answered (`drain_satisfied`, or a single voter's read at once): `LReadAnswer`. They
     /// are local, so nothing is sent; their contexts retire.
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(500)]   // [O12] 60 before `log_ok` gained `ahead_ok`
     #[verifier::spinoff_prover]
     pub(crate) fn ghost_read_answer(&mut self, Ghost(k): Ghost<int>)
         requires

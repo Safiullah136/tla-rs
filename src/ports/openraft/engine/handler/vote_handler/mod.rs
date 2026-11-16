@@ -85,12 +85,17 @@ impl VoteHandler<'_>
         vote: &VoteOf,
         tx: OneshotSenderOf<T>,
         f: F,
+        Ghost(rm): Ghost<crate::protocol::RaftOR::types::LRaftMessage>,   // [port, O14] the refusal's message, recorded by the caller before the call
     ) -> (r: Option<OneshotSenderOf<T>>)   // [O3] the result named for the contract
     where
         T: Debug + Eq + OptionalSend + crate::ports::openraft::engine::command::RespondOf,   // [O10-13] the reply's variant, for its binding
         Respond: From<ValueSender<T>>,
         F: Fn(&RaftState, RejectVote) -> T,
-        requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),   // [O3 contract]
+        requires
+            // [O14] a refusal is handed out here: its message is certified at the caller's state (recorded before the call)
+            !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed))
+                ==> forall|vs: ValueSender<T>| crate::ports::openraft::coupling::view::msg_cert(*old(state), Command::Respond { when: Some(Condition::IOFlushed { io_id: crate::ports::openraft::raft_state::IOId::of_vote_spec(old(state).vote.data) }), resp: #[trigger] T::respond_of(vs) }, rm),
+            forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),   // [O3 contract]
             state.probe_ok(),   // [contract audit, B row 15] (`initiate_replication`, on becoming leader)
         ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::member::mem_frame(old(state).membership_state, state.membership_state), state.membership_state == old(state).membership_state, *config == *old(config),
             // [O10-13] the output: unchanged but for the refusal, queued last on the vote's io
@@ -116,10 +121,10 @@ impl VoteHandler<'_>
 
             let ghost out0 = *output;   // [O10-13]
             let resp = Respond::new(res, tx);
-            output.push_command(Command::Respond {
+            output.hand_out(state, Command::Respond {   // [port, O14] `push_command`
                 when: condition,
                 resp,
-            });
+            }, Ghost(rm));
             proof { crate::ports::openraft::engine::Engine::lemma_out_frame_push_last(out0, *output); }   // [O10-13]
 
             return None;

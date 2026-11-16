@@ -1363,6 +1363,10 @@ pub fn run_effect<E: Engine, L: LockManager>(e: &E, cmd: Command, snap: E::Snap,
             && crate::protocol::TiKV::ghost_log::primary_home(cfg, cmd->Commit_0.lock_ts.0 as int) == e.id() ==>
             replay(r.unwrap().1@).commits.dom().contains(cmd->Commit_0.lock_ts.0 as int)
             && replay(r.unwrap().1@).commits[cmd->Commit_0.lock_ts.0 as int] == cmd->Commit_0.commit_ts.0 as int,
+        // [SR] a commit's result is the status "committed at the request's timestamp" (`effect_cert`): what the reply
+        // interface compares with the recorded reply
+        r is Ok && cmd is Commit ==>
+            r.unwrap().0.pr == (ProcessResult::TxnStatus { txn_status: TxnStatus::Committed { commit_ts: cmd->Commit_0.commit_ts } }),
 {
     let ghost si = e.id(); // [MS-2] the engine's store index
     let ghost si = e.id();

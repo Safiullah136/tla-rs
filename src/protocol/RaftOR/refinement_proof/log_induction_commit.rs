@@ -1093,7 +1093,7 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
         let cl = ds.commit_log;
-        assert(LRestart(s, s_, c, st.kind->Restart_resume, st.kind->Restart_new_commit, st.sent));
+        assert(LRestart(s, s_, c, st.kind->Restart_resume, st.kind->Restart_new_commit, st.kind->Restart_new_applied, st.sent));
         assert(ds_.commit_log == cl);
         let nc = s_.commit_index;
         assert(0 <= nc <= s.commit_index && nc <= s.durable_len);

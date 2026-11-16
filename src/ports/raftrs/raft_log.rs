@@ -1407,9 +1407,15 @@ impl<T: Storage> RaftLog<T> {
         requires old(self).wf(),
         ensures self.wf(), r ==> index < u64::MAX && self.persisted == index,
             *self == (RaftLog { persisted: self.persisted, ..*old(self) }),
+            r ==> index > old(self).persisted, !r ==> self.persisted == old(self).persisted, // [B45] the persisted index only grows
             // [port, A3] only positions below the unstable window persist, so inside the log
             r ==> index <= self.spec_last_index(),
             old(self).persisted < old(self).unstable.offset ==> self.persisted < self.unstable.offset, // [A10]
+            // [B45, R2' (P3)] a raise checked the term: with no snapshot pending, the entry the view reads there
+            // carries it; with one pending, the position sits below it, so at or below the commit index
+            r && old(self).unstable.snapshot is None ==>
+                forall|base: Seq<LLogEntry>| #[trigger] self.entry_view_at(base, index as int).term == term as int,
+            r && old(self).unstable.snapshot is Some ==> index <= old(self).committed,
     {
         // It's possible that the term check can be passed but index is greater
         // than or equal to the first_update_index in some corner cases.
@@ -1435,6 +1441,22 @@ impl<T: Storage> RaftLog<T> {
         if index > self.persisted && index < first_update_index {
             let stored_term_matches = match self.store.term(index) { Ok(t) => t == term, Err(_) => false };
             if stored_term_matches {
+                proof {
+                    // [B45, R2' (P3)] the store answered: inside its range, or at its snapshot's position
+                    if self.unstable.snapshot is None {
+                        assert(index >= 1);
+                        assert(index <= self.store.spec_last_index());
+                        assert(index >= self.store.spec_first_index() || index == self.store.spec_snapshot_index());
+                        assert(self.store.spec_entry_term(index as int) == term as int);
+                        assert forall|base: Seq<LLogEntry>| #[trigger] self.entry_view_at(base, index as int).term == term as int by {
+                            if index as int <= self.compacted_floor() {
+                                assert(index == self.store.spec_snapshot_index());
+                            } else {
+                                assert(self.spec_term_at(index as int) == self.store.spec_entry_term(index as int));
+                            }
+                        }
+                    }
+                }
                 debug!(self.unstable.logger, "persisted index {}", index);
                 self.persisted = index;
                 return true;

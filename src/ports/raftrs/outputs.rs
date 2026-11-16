@@ -301,7 +301,7 @@ pub broadcast proof fn lemma_recvd_ok_grow(recvd: Seq<crate::ports::raftrs::eraf
 {
     reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
     assert forall|k: int| base <= k < l2.len() && (#[trigger] l2[k]) is Recv implies
-        exists|j: int| 0 <= j < recvd.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l2[k], recvd[j]) by {
+        exists|j: int| 0 <= j < recvd.len() && crate::ports::raftrs::surface::bindings::recv_modeled(recvd[j]) && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l2[k], recvd[j]) by {
         if k < l.len() { crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(l, l2, k); }
     }
 }
@@ -317,10 +317,10 @@ pub broadcast proof fn lemma_recvd_ok_step(recvd: Seq<crate::ports::raftrs::eraf
     reveal(crate::ports::raftrs::surface::bindings::recvs_of); reveal(crate::ports::raftrs::surface::bindings::no_recvs);
     let r2 = recvd.push(m);
     assert forall|k: int| base <= k < l2.len() && (#[trigger] l2[k]) is Recv implies
-        exists|j: int| 0 <= j < r2.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l2[k], r2[j]) by {
+        exists|j: int| 0 <= j < r2.len() && crate::ports::raftrs::surface::bindings::recv_modeled(r2[j]) && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l2[k], r2[j]) by {
         if k < l.len() {
             crate::protocol::Raft::ghost_log::lemma_log_grows_keeps(l, l2, k);
-            let j = choose|j: int| 0 <= j < recvd.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], recvd[j]);
+            let j = choose|j: int| 0 <= j < recvd.len() && crate::ports::raftrs::surface::bindings::recv_modeled(recvd[j]) && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], recvd[j]);
             assert(r2[j] == recvd[j]);
         } else {
             assert(r2[recvd.len() as int] == m);
@@ -335,8 +335,8 @@ pub broadcast proof fn lemma_recvd_ok_more(recvd: Seq<crate::ports::raftrs::eraf
 {
     let r2 = recvd.push(m);
     assert forall|k: int| base <= k < l.len() && (#[trigger] l[k]) is Recv implies
-        exists|j: int| 0 <= j < r2.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], r2[j]) by {
-        let j = choose|j: int| 0 <= j < recvd.len() && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], recvd[j]);
+        exists|j: int| 0 <= j < r2.len() && crate::ports::raftrs::surface::bindings::recv_modeled(r2[j]) && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], r2[j]) by {
+        let j = choose|j: int| 0 <= j < recvd.len() && crate::ports::raftrs::surface::bindings::recv_modeled(recvd[j]) && #[trigger] crate::ports::raftrs::surface::bindings::recv_reads(u, l[k], recvd[j]);
         assert(r2[j] == recvd[j]);
     }
 }

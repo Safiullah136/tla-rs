@@ -39,7 +39,7 @@ impl Engine {
             node_cert(self.state.glog(), self.state.universe().len() as int, self.state.gc().init_config, rank(self.state.universe(), self.config.id)),
     {
         crate::protocol::ghost_log_tickets_bridge::lemma_cert_log_ok::<crate::protocol::RaftOR::ghost_log::RaftOrP>(
-            crate::protocol::RaftOR::ghost_log::init_state(), self.state.gs.tl@.hist, self.state.gs.tl@.book, self.state.gc());
+            crate::protocol::RaftOR::ghost_log::init_state(), self.state.gs.tl@@.hist, self.state.gs.tl@@.book, self.state.gc());
     }
 }
 

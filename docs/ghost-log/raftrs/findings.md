@@ -578,6 +578,62 @@ finding, not a reason to close it. A flag closed as a caller or host contract mu
 tracker (etcd/raft: has the same mechanism been reported?). The caller-contract rows B23, B34, B37, B41,
 B42, B45, B46, B47 and B49 are to be re-examined under this rule.
 
+## Finding 10: a single-voter leader's early send outlives a crash that loses its new term
+
+**Status (2026-11-09):** found while designing the proof that lifts B45 (leader early send) into the gate;
+witnessed on upstream; fixed and checked on upstream (patch f10). Not flagged by the verifier yet: the proof
+that would flag it is not built. Not reported upstream. A Raft safety violation (state machine safety at a
+learner), the second after Finding 9.
+
+**What happens.** raft-rs lets a leader send its Ready's `messages()` before persisting the Ready
+(`raw_node.rs`, `rd.is_persisted_msg = raft.state != StateRole::Leader`). This follows the Raft thesis
+§10.2.1: the leader writes its log in parallel with replication, and counts itself in a commit quorum only
+after its own write. The crate's docs list `messages()` as step 1 of handling a Ready, before persisting. Their
+asynchronous-write rules require only that `persisted_messages()` wait for the writes.
+
+A single voter wins its election inside `campaign()`, so the Ready that carries its first appends also carries
+the new term's hard state (term, vote), not yet persisted. The scenario:
+1. The leader sends those appends to a learner, and the learner keeps the entries under the new term.
+2. The node crashes before its fsync and restarts at the old term.
+3. It campaigns into the same term again and appends different entries at the same indices.
+4. The learner's log-matching check sees equal (index, term) pairs and keeps the first incarnation's entries.
+5. Both nodes commit and apply different entries at one index.
+
+In a cluster with more than one voter, this cannot happen. A candidate's vote requests are persisted messages,
+so its term is durable before it can win.
+
+**Witness** (`scripts/bench/raftrs/upstream_issue/leader_early_send_single_voter.rs`, run by `run.sh`).
+- Setup: voter 1, learner 2, MemStorage.
+- Host: raft-rs's documented asynchronous-write loop:
+  1. send `messages()` at once;
+  2. write the Ready into the storage's cache;
+  3. call `advance_append_async`;
+  4. keep stepping messages.
+- Trace:
+  1. Campaign, propose X. The probe append (the no-op) leaves early.
+  2. The learner acknowledges; the append of X leaves early.
+  3. The node crashes before the first fsync and restarts from the durable state, which holds nothing of term 1.
+  4. It campaigns into term 1 again and proposes Y.
+- Result on `ad13f3d9`: the leader applies Y at (2, 1), the learner applies X at (2, 1)
+  (`evidence/finding10-witness-ad13f3d9.txt`).
+
+**Fix f10** (`scripts/bench/raftrs/upstream_issue/patches/f10-leader-messages-wait-for-a-new-term.patch`).
+A Ready that changes the term or the vote hands out its messages as persisted messages, even on a leader. It
+reuses the condition that already sets `must_sync`.
+- Leader early send stays for every other Ready.
+- This is the rule etcd's documentation states for hosts: no message before the latest HardState is persisted;
+  entries of the same batch may still be in flight.
+- Check (`run_fix.sh`): raft-rs's suite passes (271 passed, 0 failed), and two regression tests pass
+  (`upstream_issue/fixed/leader_early_send_single_voter.rs`): the new-term Ready sends nothing before its fsync,
+  and a crash after the term is durable lets the restarted node start a new term that overwrites the lost entry
+  (`evidence/finding10-fix-f10.txt`).
+
+**For the B45 proof.** It fixes the contract the lifted proof can state (B45′): a leader's messages may leave
+before their Ready is persisted, unless that Ready changes the term or the vote. Equivalently, the restart cut
+always has the leader's current term. The open question is whether TiKV's asynchronous io sends a single-voter
+leader's first messages before the hard state's fsync. That matters for regions with one voter and TiFlash
+learners; it is not checked.
+
 ## Re-audit of the caller- and host-contract rows (2026-10-04)
 
 Done under the triage rule above, for the nine rows the port closes as a contract rather than deciding in
@@ -592,7 +648,7 @@ whether etcd/raft's tracker has the same mechanism. No new finding; one correcti
 | B37 | `auto_leave` at a leader needs index headroom (`last + 2` fits in `u64`) | abort by wraparound | trivially true | — | stays |
 | B41 | The storage's snapshot carries the configuration at its position | **spec safety** (the receiver's membership is wrong) | Satisfied by construction: the apply worker builds the snapshot at the applied index with the region's peer list at that index (`peer_storage.rs` `snapshot`, `validate_snap`); the risk is only in `MemStorage`, which snapshots at the persisted commit with the stored `ConfState` and assumes the host applied up to it | #370 (bootstrap snapshot with only a `ConfState`): not a bug | stays host contract; satisfied by the main user |
 | B42 | The persisted hard state is one this node handed out, in Ready order; `commit ≤ last stored entry`; compaction only up to the applied index; the commit's entry is stored | abort (`MemStorage::snapshot`, found by the storage conformance test) and certificate soundness | Satisfied: `entry_storage.rs` `validate_states` rejects `commit > last_index` at restart; log compaction is an admin command at the applied index | #197 (follower panics after disk loss): the lost-state case, manual recovery per maintainers | stays |
-| B45 | Messages go out after the Ready that carried them is persisted; the LightReady's commit is stored before its messages are sent | certificate soundness (a crash could leave a sent message no certificate holds) | **Not satisfied for the leader's `Ready.messages`**: TiKV sends them before the write (`handle_raft_ready_append`, `assert!(self.is_leader())`), which raft-rs's `is_persisted_msg` design sanctions. The commit half is satisfied: the LightReady commit goes into the store before its messages are sent, and the apply state records `commit_index`, which `validate_states` restores at restart | PR #300 (2025-05, ahrtr): `MustSync` must be true when `HardState.Commit` changes, else `applied > commit` after a restart; pav-kv: or set `Commit = max(Commit, Applied)` on restart; resolved in the etcd server (etcd-io/etcd#20055) | **split**: the commit half is a host duty etcd's maintainers also hold, and our earlier wording "stricter than raft-rs" (f64fac95) should read "stricter than raft-rs's documentation, as etcd's maintainers require"; the leader-early-send half is our proof's limitation, to be lifted (roadmap candidate), not a bug |
+| B45 | Messages go out after the Ready that carried them is persisted; the LightReady's commit is stored before its messages are sent | certificate soundness (a crash could leave a sent message no certificate holds) | **Not satisfied for the leader's `Ready.messages`**: TiKV sends them before the write (`handle_raft_ready_append`, `assert!(self.is_leader())`), which raft-rs's `is_persisted_msg` design sanctions. The commit half is satisfied: the LightReady commit goes into the store before its messages are sent, and the apply state records `commit_index`, which `validate_states` restores at restart | PR #300 (2025-05, ahrtr): `MustSync` must be true when `HardState.Commit` changes, else `applied > commit` after a restart; pav-kv: or set `Commit = max(Commit, Applied)` on restart; resolved in the etcd server (etcd-io/etcd#20055) | **split**: the commit half is a host duty etcd's maintainers also hold, and our earlier wording "stricter than raft-rs" (f64fac95) should read "stricter than raft-rs's documentation, as etcd's maintainers require"; the leader-early-send half is our proof's limitation, to be lifted (roadmap candidate), not a bug. **Lifted 2026-11-10** (`b45.md`): leader early sends are inside the gate as B45′, with fix F10 (Finding 10) |
 | B46 | A restart resumes from a store this node persisted (term, commit inside the log, applied given when compacted) | undefined behaviour / abort | Satisfied: raft state in the raft engine, apply state and region in the kv engine, written by the apply worker; `validate_states` errors on inconsistency ("may lose data") | #197 | stays, half decided in exec |
 | B47 | The stored `ConfState` and applied index agree with the certificate's `conf_index` | **spec safety** (membership) | Satisfied: region (peer list) and apply state are written together per applied batch | nothing | stays host contract; satisfied by the main user |
 | B49 | At restart `applied ≤ commit` | abort at the first `advance` (Finding 1) | Satisfied in the normal case: the apply state records the commit index seen when applying, and `validate_states` raises the hard state's commit to it; a remaining `applied > commit` is only logged | PR #300 and etcd-io/etcd#20055 are the same hazard; raft-rs #320, #392 (host side) | stays; the hazard is known to both lineages, raft-rs's `MemStorage`-based hosts hit Finding 1 |
@@ -851,6 +907,7 @@ upstream status of each finding, checked on 2026-10-07:
 | 7 | nothing | Yes. A one-line fix: check `promotable` in `hup`, as etcd does |
 | 8 | nothing. etcd fixed the pending-snapshot half (etcd-io/etcd#12163); the persisted-but-unapplied half remains in raft-rs | Yes. TiKV avoids it with a tick guard whose comment misreads the consequence; other hosts that apply snapshots asynchronously would hit it |
 | 9 | nothing | **Yes, first.** One issue in tikv/raft-rs: port etcd-io/raft#397, citing etcd-io/raft#392 and the TiKV witness. One in tikv/tikv: `retry_pending_reads` reuses the `Uuid`, and a fresh `Uuid` per retry avoids the bug on the host side. Say plainly that the trigger needs scripted message delays |
+| 10 | nothing found (issues searched 2026-11-09; PR #433 introduced the leader-message split without the term case) | Likely yes, with the f10 patch; the author decides. etcd's host contract avoids it; raft-rs's docs do not |
 
 Filing early also matters for priority: Finding 2 is already public under someone else's name, while
 Findings 7, 8 and 9 still have no public record.

@@ -1,0 +1,53 @@
+# QD6 upstream issue drafts' tests (2026-11-09): scripts/bench/qdrant/upstream_issue/run_all.sh on qdrant dev 2cf6695c5
+
+== dev (qdrant 2cf6695c5)
+deactivating_transfer_destination_is_replay_safe: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+removing_transfer_source_keeps_an_active_replica: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+deactivating_transfer_source_keeps_an_active_replica: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+aborting_transfer_keeps_an_active_replica: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+second_start_under_registered_name_is_one_record: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.01s
+deactivating_transfer_source_is_replay_safe: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+start_to_destination_in_transfer_state_is_replay_safe: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+== dev + fixes/e1c.patch (qdrant 2cf6695c5)
+deactivating_transfer_destination_is_replay_safe: test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+removing_transfer_source_keeps_an_active_replica: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+deactivating_transfer_source_keeps_an_active_replica: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+aborting_transfer_keeps_an_active_replica: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+second_start_under_registered_name_is_one_record: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+deactivating_transfer_source_is_replay_safe: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+start_to_destination_in_transfer_state_is_replay_safe: test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 230 filtered out; finished in 0.00s
+content_manager::consensus_state_machine::tests::ops::transfer::aborting_transfer_keeps_an_active_replica --- FAILED
+content_manager::consensus_state_machine::tests::ops::transfer::deactivating_transfer_source_keeps_an_active_replica --- FAILED
+content_manager::consensus_state_machine::tests::ops::transfer::start_to_destination_in_transfer_state_is_replay_safe --- FAILED
+content_manager::consensus_state_machine::tests::ops::transfer::deactivating_transfer_source_is_replay_safe --- FAILED
+content_manager::consensus_state_machine::tests::ops::transfer::removing_transfer_source_keeps_an_active_replica --- FAILED
+content_manager::consensus_state_machine::tests::ops::transfer::second_start_under_registered_name_is_one_record --- FAILED
+test result: FAILED. 123 passed; 6 failed; 0 ignored; 0 measured; 102 filtered out; finished in 0.23s
+
+== outputs on dev, without the patch
+== deactivating_transfer_destination_is_replay_safe
+sync=true: replay after 0 of 5 actions: ok=true, reached_goal=false
+sync=true: replay after 1 of 5 actions: ok=true, reached_goal=false
+sync=true: replay after 2 of 5 actions: ok=false, reached_goal=false
+thread 'content_manager::consensus_state_machine::tests::ops::transfer::deactivating_transfer_destination_is_replay_safe' (1249143) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/transfer.rs:525:13:
+== removing_transfer_source_keeps_an_active_replica
+sync=true: removal accepted=true, replicas={43: Dead}
+thread 'content_manager::consensus_state_machine::tests::ops::transfer::removing_transfer_source_keeps_an_active_replica' (1249211) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/transfer.rs:560:9:
+== deactivating_transfer_source_keeps_an_active_replica
+deactivation accepted=true
+thread 'content_manager::consensus_state_machine::tests::ops::transfer::deactivating_transfer_source_keeps_an_active_replica' (1249222) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/transfer.rs:571:5:
+== aborting_transfer_keeps_an_active_replica
+abort accepted=true
+thread 'content_manager::consensus_state_machine::tests::ops::transfer::aborting_transfer_keeps_an_active_replica' (1249327) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/transfer.rs:588:5:
+== second_start_under_registered_name_is_one_record
+records under the name: 2; destination after the abort on 64 rebuilt copies: {"None", "Some(Dead)"}
+thread 'content_manager::consensus_state_machine::tests::ops::transfer::second_start_under_registered_name_is_one_record' (1249351) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/transfer.rs:619:5:
+== deactivating_transfer_source_is_replay_safe
+replay after 0 of 5 actions: ok=true, reached_goal=false
+replay after 1 of 5 actions: ok=true, reached_goal=false
+replay after 2 of 5 actions: ok=false, reached_goal=false
+thread 'content_manager::consensus_state_machine::tests::ops::transfer::deactivating_transfer_source_is_replay_safe' (1249370) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/transfer.rs:652:9:
+== start_to_destination_in_transfer_state_is_replay_safe
+ManualRecovery/StreamRecords: replay after 0 of 3: ok=true, reached_goal=false
+ManualRecovery/StreamRecords: replay after 1 of 3: ok=false, reached_goal=false
+thread 'content_manager::consensus_state_machine::tests::ops::transfer::start_to_destination_in_transfer_state_is_replay_safe' (1249383) panicked at lib/storage/src/content_manager/consensus_state_machine/tests/ops/transfer.rs:687:13:

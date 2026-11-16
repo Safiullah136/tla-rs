@@ -371,6 +371,7 @@ verus! {
     {
         hide(accepted_after_step_aside);   // [O9] the step-aside rule is not read here; its unfolding tips the rolling release over its limit
         hide(restart_conf_committed);   // [S9 §4f] nor the restart's known-committed entry (widened 2026-10-31)
+        hide(restart_accepted_ok);   // [B45, M1b] nor the restart's accepted prefix
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let sid = st.server_id;

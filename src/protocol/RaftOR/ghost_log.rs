@@ -131,7 +131,7 @@ pub enum ActionLabel {
     Flush { new_len: int },
     /// [S8-2, RaftOR] a crash and a restart with the saved committed index; a
     /// leader may resume its term
-    Restart { resume: bool, new_commit: int },
+    Restart { resume: bool, new_commit: int, new_applied: int },
     /// The leader answers the reads up to `ctx` (a quorum of its current
     /// configuration acknowledged it): spontaneous, right after the count, the
     /// request (a single server) or the configuration change that made it so.
@@ -324,7 +324,7 @@ pub open spec fn action_holds(
         ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent),
         ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
         ActionLabel::Flush { new_len } => LFlush(s, s_, c, new_len, sent),   // [S8]
-        ActionLabel::Restart { resume, new_commit } => LRestart(s, s_, c, resume, new_commit, sent),   // [S8-2]
+        ActionLabel::Restart { resume, new_commit, new_applied } => LRestart(s, s_, c, resume, new_commit, new_applied, sent),   // [S8-2]
         ActionLabel::TakeReadAnswer => LTakeReadAnswer(s, s_, c, sent),
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
         ActionLabel::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
@@ -714,7 +714,7 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::ReadAnswer { ctx } => { assert(LReadAnswer(s, s_, c, ctx, sent)); },
         ActionLabel::Flush { new_len } => { assert(LFlush(s, s_, c, new_len, sent)); },
-        ActionLabel::Restart { resume, new_commit } => { assert(LRestart(s, s_, c, resume, new_commit, sent)); },
+        ActionLabel::Restart { resume, new_commit, new_applied } => { assert(LRestart(s, s_, c, resume, new_commit, new_applied, sent)); },
         ActionLabel::TakeReadAnswer => { assert(LTakeReadAnswer(s, s_, c, sent)); },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },

@@ -1,0 +1,37 @@
+# QD3-3 diagnostics (2026-11-09): which premise the refinement of ConsensusStateMachine::plan uses where
+#
+# verus-1018 (0.2026.10.18.7d82994), default rlimit, the 14 Qdrant modules (protocol::Qdrant::*, ports::qdrant::*).
+# full: the branch as committed. diag-k1: op_premises without k1_free. diag-l8: op_premises without l8_free.
+# Each diagnostic edits only couple.rs's op_premises, in a copy of src/ under /dev/shm/zihao-qdrant/diag-*.
+
+== full (as committed)
+verification results:: 132 verified, 0 errors (partial verification with `--verify-*`)
+trigger notes (default mode): 0
+
+== diag-k1: K1 premise dropped
+error: postcondition not satisfied
+   --> src/ports/qdrant/csm/state/plan.rs:275:13
+error: precondition not satisfied
+    --> src/ports/qdrant/csm/state/plan.rs:1307:25
+error: precondition not satisfied
+    --> src/ports/qdrant/csm/state/plan.rs:2159:17
+error: aborting due to 3 previous errors; 346 warnings emitted
+
+verification results:: 129 verified, 3 errors (partial verification with `--verify-*`)
+
+== diag-l8: L8 premise dropped
+error: precondition not satisfied
+    --> src/ports/qdrant/csm/state/plan.rs:1404:17
+error: aborting due to 1 previous error; 346 warnings emitted
+
+verification results:: 131 verified, 1 errors (partial verification with `--verify-*`)
+
+== reading (plan.rs line -> function, operation)
+diag-k1:
+  275  plan_replica_changes' postcondition                          UpdateCollection, one replica removal (K1 main, W1)
+  1307 plan_transfer, Abort arm: lemma_abort_refines needs k1_free  AbortTransfer (K1 variant c)
+  2159 plan_set_shard_replica_state: the model step is rejected      SetShardReplicaState (K1 variant b)
+  Nothing else fails: Create, Delete, Start, Finish keep verifying without K1.
+diag-l8:
+  1404 plan_start_transfer: lemma_not_involved needs the name unregistered   StartTransfer (L8)
+  Nothing else fails.
