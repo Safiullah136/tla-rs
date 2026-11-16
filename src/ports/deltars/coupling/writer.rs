@@ -141,6 +141,22 @@ pub open spec fn wl_coupled(wl: WLog, K: TxnIn, sv: StoreView) -> bool {
     &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@[j].0)
 }
 
+/// THE SEND INTERFACE'S CONDITION (`shims/object_store.rs::put_opts`, `FileSystemCommitter::commit`): the request
+/// for version `v` with the bytes `b` stands in the writer's log as the last segment's send.
+pub open spec fn put_recorded(wl: WLog, v: int, b: Bytes) -> bool {
+    sent_last(wl.log@@, DMsg::Put { from: widx(wl), v, d: dc(b) })
+}
+
+/// A fresh writer's log is coupled with a view that shows no put.
+pub proof fn lemma_wl_fresh(wl: WLog, K: TxnIn, sv: StoreView)
+    requires
+        wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K)), wnode(wl.log@) == init_node(),
+        wl.hk@ == Seq::<Bytes>::empty(), sv.puts@.len() == 0,
+    ensures wl_coupled(wl, K, sv),
+{
+    assert(dh(wl.hk@) =~= init_node().hist);
+}
+
 /// The store's view grew by others' versions: the coupling holds.
 pub proof fn lemma_wl_grow(wl: WLog, K: TxnIn, a: StoreView, n: StoreView)
     requires wl_coupled(wl, K, a), grows_except(a, n, None),
@@ -192,7 +208,7 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         wl.log@.consts() == old(wl).log@.consts(), wl.log@.start() == old(wl).log@.start(),
         wlog_ok(wl.log@, old(wl).log@.consts()),
         old(wl).log@@.is_prefix_of(wl.log@@),
-        sent_last(wl.log@@, DMsg::Put { from: widx(*old(wl)), v, d: dc(b) }),
+        put_recorded(*wl, v, b),
         wl.hk@ == sv.h@,
         wnode(wl.log@).told is None,
         wnode(wl.log@).hist == dh(sv.h@),

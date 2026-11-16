@@ -20,6 +20,7 @@ use crate::ports::deltars::kernel::snapshot::snapshot_version; // [port, diff-2]
 use crate::ports::deltars::coupling::store::{StoreView, owner, absent, mine_at, lemma_landed, lemma_not_landed, lemma_grows_absent, lemma_grows_trans}; // [port, diff-2]
 use crate::ports::deltars::coupling::history::{abs_log, decode, table_props, table_proto, views_eq}; // [port, diff-2]
 use crate::ports::deltars::coupling::landing::*; // [port, diff-2]
+use crate::ports::deltars::coupling::writer::{WLog, wl_coupled, wl_done, wl_put, wl_finish, lemma_wl_push, lemma_wl_grow}; // [port, DL7-2]
 use crate::ports::deltars::kernel::snapshot::{snap_h, crs_h}; // [port, diff-2]
 use crate::ports::deltars::table::config::tp_iso; // [port, diff-2]
 use crate::protocol::Delta::model; // [port, diff-2]
@@ -383,8 +384,9 @@ impl<'a> PreparedCommit<'a> { // [port, diff-2] the configuration gate
 
 impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host glue after `verus!`
     #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, diff-2]
-    pub async fn into_future_body(self, sv: &mut StoreView) -> (r: DeltaResult<PostCommit>) // [port, DT2] `fn into_future(self) -> Self::IntoFuture {`; [port, diff-2] `sv`
+    pub async fn into_future_body(self, sv: &mut StoreView, wl: &mut WLog) -> (r: DeltaResult<PostCommit>) // [port, DT2] `fn into_future(self) -> Self::IntoFuture {`; [port, diff-2] `sv`; [port, DL7-2] `wl`
         requires
+            wl_coupled(*old(wl), self.txn_in(old(sv).h@), *old(sv)), // [port, DL7-2] the writer's log, bound to this transaction
             self.gate_ok(), // [port, diff-2] gate (port-audit.md §5)
             self.txn_owner() == old(sv).me@,
             absent(old(sv).h@, old(sv).me@),
@@ -405,8 +407,13 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
             r matches Ok(pc) ==> final(sv).puts@.len() > 0 && final(sv).puts@.last().0.len() == pc.version_spec(),
             // the same, as the composition reads it (coupling/compose.rs)
             writer_ok(WriterRun { me: old(sv).me@, k: self.txn_in(old(sv).h@), sv: *final(sv), report: report_of(r) }),
+            // [port, DL7-2] the writer's log: every put certified and recorded before it was handed to the store; it
+            // told what the loop reports
+            wl_done(*final(wl), self.txn_in(old(sv).h@), *final(sv), report_of(r)),
+            final(wl).log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(final(wl).log@@),
     {
         let this = self;
+        let ghost K = this.txn_in(old(sv).h@); // [port, DL7-2]
 
         { // [port, DT2] `Box::pin(async move {`
             let commit_or_bytes = this.commit_or_bytes;
@@ -433,8 +440,10 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                 read_files: Option<Arc<[Add]>>,
                 attempted_version: &mut Version,
                 sv: &mut StoreView, // [port, diff-2]
+                wl: &mut WLog, // [port, DL7-2] the writer's ghost log
             ) -> (r: DeltaResult<PostCommit>)
                 requires
+                    wl_coupled(*old(wl), txn_in_of(table_data, &data, &read_files, old(sv).h@), *old(sv)), // [port, DL7-2]
                     max_retries < usize::MAX - 1, // [port, diff-2]
                     committer.strategy_spec() == CommitStrategy::ConditionalPut,
                     commit_or_bytes is LogBytes,
@@ -455,6 +464,9 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                     forall|i: int| #![trigger final(sv).puts@[i]] 0 <= i < final(sv).puts@.len() - 1 ==> put_lost(*final(sv), i),
                     r matches Err(e) ==> (definitive(e) ==> puts_lost(*final(sv))),
                     r matches Ok(pc) ==> final(sv).puts@.len() > 0 && final(sv).puts@.last().0.len() == pc.version_spec(),
+                    // [port, DL7-2] the writer's log follows the loop
+                    wl_coupled(*final(wl), txn_in_of(table_data, &data, &read_files, old(sv).h@), *final(sv)),
+                    final(wl).log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(final(wl).log@@),
             {
                 let mut attempt_number: usize = 1;
                 // [port, diff-2] the loop's fixed inputs (step 3b)
@@ -468,12 +480,14 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                     let ghost sv0 = *sv; // [port, diff-2]
                     let ghost b0 = commit_or_bytes->LogBytes_0; // [port, diff-2]
                     proof { lemma_lands(K, sv.h@, 0, b0); } // [port, diff-2] the guarantee, before the put
-                    match committer.commit(0, commit_or_bytes.clone(), sv, Ghost(K)).await { // [port, diff-2] `sv`
+                    let ghost wl0 = *wl; // [port, DL7-2]
+                    wl_put(wl, Ghost(K), Ghost(*sv), Ghost(0), Ghost(b0)); // [port, DL7-2] certified and recorded, before the put
+                    match committer.commit(0, commit_or_bytes.clone(), sv, &*wl).await { // [port, diff-2] `sv`
                         Ok(CommitResponse::Committed) => {
                             proof { // [port, diff-2]
                                 lemma_landed(sv0, *sv, 0, b0);
                                 lemma_mine_lands(K, sv0, *sv, 0, b0);
-                                lemma_puts_push(K, sv0, *sv, 0, b0);
+                                lemma_puts_push(K, sv0, *sv, 0, b0); lemma_wl_push(*wl, wl0, K, sv0, *sv, 0, b0);
                                 lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
                             }
                             return Ok(PostCommit {
@@ -491,13 +505,13 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             // [fix D1] Version 0 may be this transaction's own: a create-only PUT that landed
                             // and was retried by the object store's client.
                             let ghost sv1 = *sv; // [port, diff-2]
-                            proof { lemma_mine_lands(K, sv0, sv1, 0, b0); lemma_puts_push(K, sv0, sv1, 0, b0); } // [port, diff-2]
+                            proof { lemma_mine_lands(K, sv0, sv1, 0, b0); lemma_puts_push(K, sv0, sv1, 0, b0); lemma_wl_push(*wl, wl0, K, sv0, sv1, 0, b0); } // [port, diff-2]
                             let entry = match log_store.read_commit_entry(0, sv).await {
                                 Ok(entry) => entry,
                                 Err(e) => {
                                     proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                         lemma_mine_lands_grow(K, sv1, *sv);
-                                        lemma_puts_grow(K, sv1, *sv);
+                                        lemma_puts_grow(K, sv1, *sv); lemma_wl_grow(*wl, K, sv1, *sv);
                                         lemma_prefix_trans(old(sv).h@, sv1.h@, sv.h@);
                                         lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
                                     }
@@ -507,7 +521,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             proof { // [port, diff-2]
                                 lemma_grows_trans(sv0, sv1, *sv, Some((0, b0)));
                                 lemma_mine_lands_grow(K, sv1, *sv);
-                                lemma_puts_grow(K, sv1, *sv);
+                                lemma_puts_grow(K, sv1, *sv); lemma_wl_grow(*wl, K, sv1, *sv);
                                 lemma_prefix_trans(old(sv).h@, sv1.h@, sv.h@);
                                 lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
                             }
@@ -537,7 +551,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                         Err(e) => {
                             proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                 lemma_mine_lands(K, sv0, *sv, 0, b0);
-                                lemma_puts_push(K, sv0, *sv, 0, b0);
+                                lemma_puts_push(K, sv0, *sv, 0, b0); lemma_wl_push(*wl, wl0, K, sv0, *sv, 0, b0);
                                 lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
                             }
                             return Err(e.into())
@@ -578,6 +592,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             K.r0 >= 0,
                             views_eq(decode(commit_or_bytes->LogBytes_0), data.actions@),
                             puts_ok(K, *sv),
+                            wl_coupled(*wl, K, *sv), wl.log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(wl.log@@), // [port, DL7-2]
                             puts_lost(*sv),
                             old(sv).h@.is_prefix_of(sv.h@),
                             prepared_ok(K, sv.h@),
@@ -632,6 +647,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     K.r0 >= 0,
                                     views_eq(decode(commit_or_bytes->LogBytes_0), data.actions@),
                                     puts_ok(K, *sv),
+                                    wl_coupled(*wl, K, *sv), wl.log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(wl.log@@), // [port, DL7-2]
+                            wl_coupled(*wl, K, *sv), wl.log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(wl.log@@), // [port, DL7-2]
                                     puts_lost(*sv),
                                     old(sv).h@.is_prefix_of(sv.h@),
                                     prepared_ok(K, sv.h@),
@@ -655,7 +672,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 .await?;
                                 proof { // [port, diff-2]
                                     lemma_grows_absent(sv_pre, *sv);
-                                    lemma_puts_grow(K, sv_pre, *sv);
+                                    lemma_puts_grow(K, sv_pre, *sv); lemma_wl_grow(*wl, K, sv_pre, *sv);
                                     lemma_grow(K, sv_pre.h@, sv.h@, k);
                                     lemma_take_prefix(sv_pre.h@, sv.h@, s + 1);
                                     lemma_prefix_trans(old(sv).h@, sv_pre.h@, sv.h@);
@@ -712,7 +729,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 .await?;
                             proof { // [port, diff-2]
                                 lemma_grows_absent(sv_pre, *sv);
-                                lemma_puts_grow(K, sv_pre, *sv);
+                                lemma_puts_grow(K, sv_pre, *sv); lemma_wl_grow(*wl, K, sv_pre, *sv);
                                 lemma_grow(K, sv_pre.h@, sv.h@, latest_version as int + 1);
                                 lemma_prefix_trans(old(sv).h@, sv_pre.h@, sv.h@);
                             }
@@ -744,12 +761,14 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                         let ghost sv0 = *sv; // [port, diff-2]
                         let ghost attempt_bytes = updated_commit_or_bytes->LogBytes_0; // [port, diff-2]
                         proof { lemma_lands(K, sv.h@, version as int, attempt_bytes); } // [port, diff-2] the guarantee, before the put
-                        match committer.commit(version, updated_commit_or_bytes, sv, Ghost(K)).await { // [port, diff-2] `sv`
+                        let ghost wl0 = *wl; // [port, DL7-2]
+                        wl_put(wl, Ghost(K), Ghost(*sv), Ghost(version as int), Ghost(attempt_bytes)); // [port, DL7-2] certified and recorded, before the put
+                        match committer.commit(version, updated_commit_or_bytes, sv, &*wl).await { // [port, diff-2] `sv`
                             Ok(CommitResponse::Committed) => {
                                 proof { // [port, diff-2]
                                     lemma_landed(sv0, *sv, version as int, attempt_bytes);
                                     lemma_mine_lands(K, sv0, *sv, version as int, attempt_bytes);
-                                    lemma_puts_push(K, sv0, *sv, version as int, attempt_bytes);
+                                    lemma_puts_push(K, sv0, *sv, version as int, attempt_bytes); lemma_wl_push(*wl, wl0, K, sv0, *sv, version as int, attempt_bytes);
                                     lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
                                     lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
                                 }
@@ -783,14 +802,14 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 let ghost sv1 = *sv; // [port, diff-2]
                                 proof { // [port, diff-2]
                                     lemma_mine_lands(K, sv0, sv1, version as int, attempt_bytes);
-                                    lemma_puts_push(K, sv0, sv1, version as int, attempt_bytes);
+                                    lemma_puts_push(K, sv0, sv1, version as int, attempt_bytes); lemma_wl_push(*wl, wl0, K, sv0, sv1, version as int, attempt_bytes);
                                 }
                                 let entry = match log_store.read_commit_entry(version, sv).await {
                                     Ok(entry) => entry,
                                     Err(e) => {
                                         proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                             lemma_mine_lands_grow(K, sv1, *sv);
-                                            lemma_puts_grow(K, sv1, *sv);
+                                            lemma_puts_grow(K, sv1, *sv); lemma_wl_grow(*wl, K, sv1, *sv);
                                             lemma_prefix_trans(old(sv).h@, sv0.h@, sv1.h@);
                                             lemma_prefix_trans(old(sv).h@, sv1.h@, sv.h@);
                                             lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
@@ -801,7 +820,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 proof { // [port, diff-2]
                                     lemma_grows_trans(sv0, sv1, *sv, Some((version as int, attempt_bytes)));
                                     lemma_mine_lands_grow(K, sv1, *sv);
-                                    lemma_puts_grow(K, sv1, *sv);
+                                    lemma_puts_grow(K, sv1, *sv); lemma_wl_grow(*wl, K, sv1, *sv);
                                 }
                                 if let (Some(entry), CommitOrBytes::LogBytes(own)) = (&entry, commit_or_bytes) {
                                     if own_entry(entry, own) {
@@ -853,7 +872,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 );
                                 proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                     lemma_mine_lands(K, sv0, *sv, version as int, attempt_bytes);
-                                    lemma_puts_push(K, sv0, *sv, version as int, attempt_bytes);
+                                    lemma_puts_push(K, sv0, *sv, version as int, attempt_bytes); lemma_wl_push(*wl, wl0, K, sv0, *sv, version as int, attempt_bytes);
                                     lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
                                     lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
                                 }
@@ -880,8 +899,10 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                 read_files,
                 &mut attempted_version,
                 sv, // [port, diff-2]
+                wl, // [port, DL7-2]
             )
             .await;
+            wl_finish(wl, Ghost(K), Ghost(*sv), Ghost(report_of(result))); // [port, DL7-2] the writer learns the history it ends with, and tells
 
             match result {
                 Ok(post_commit) => Ok(post_commit),
@@ -921,7 +942,7 @@ impl<'a> IntoFuture for PreparedCommit<'a> {
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.into_future_body(&mut StoreView::new()).await })
+        Box::pin(async move { self.into_future_body(&mut StoreView::new(), &mut WLog::new(Ghost::assume_new())).await })
     }
 }
 
