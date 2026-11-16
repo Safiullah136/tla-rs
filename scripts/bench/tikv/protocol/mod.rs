@@ -8,3 +8,7 @@ pub mod ghost_log_core;
 pub mod ghost_log_local;
 #[path = "../../../../src/protocol/ghost_log_compose.rs"]
 pub mod ghost_log_compose;
+#[path = "../../../../src/protocol/ghost_log_node.rs"]
+pub mod ghost_log_node; // [A21] the permission, read by the handle
+#[path = "../../../../src/protocol/ghost_log_handle.rs"]
+pub mod ghost_log_handle; // [A21] the ghost resources' handles (the port's log and I/O record)
