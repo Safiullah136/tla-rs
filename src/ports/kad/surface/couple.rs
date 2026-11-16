@@ -340,14 +340,20 @@ pub(crate) open spec fn touched_ok(touched: Set<nat>, kb: KBucketsTable<kbucket:
 /// `pub closed` wrapper because the port's public entry points name it in their contracts and a public
 /// contract may not mention a `pub(crate)` function), with `jobs_ok`.
 impl<TStore: crate::ports::kad::record::store::RecordStore> crate::ports::kad::behaviour::Behaviour<TStore> {
+    /// [A21] The log's handle is this node's: bound to its configuration, starting from its own initial state.
+    pub(crate) open spec fn glog_bound(&self) -> bool {
+        self.glog@.consts() == self.gcfg@ && self.glog@.start() == snode::init_node(self.gid())
+    }
+
     /// [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed,
     /// it replays to the view, and the routing table's local key is the node's.
     #[verifier::prophetic] // [port, K3] the pool's invariant reads its fixed iterators' backlogs
     pub(crate) open spec fn inv_body(&self) -> bool {
         &&& self.wf()
-        &&& gl::log_inv(self.gcfg@, self.gid(), self.glog@)
-        &&& gl::fully_closed(self.glog@)
-        &&& gl::replay(self.gid(), self.glog@) == self.node_view()
+        &&& self.glog_bound() // [A21] the log's handle is this node's
+        &&& gl::log_inv(self.gcfg@, self.gid(), self.glog@@)
+        &&& gl::fully_closed(self.glog@@)
+        &&& gl::replay(self.gid(), self.glog@@) == self.node_view()
         &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
         &&& kbucket::honest_key(self.kbuckets.spec_local_key()) // [K7-1] the local key is the node's hash (bootstrap's target)
         &&& self.store.owner_rank() == self.gid()
@@ -366,9 +372,9 @@ impl<TStore: crate::ports::kad::record::store::RecordStore> crate::ports::kad::b
         &&& waits_ok(self.queries, self.gpending()) // [K3-4b] a lookup waits for a candidate only with a request pending
         // [outputs] every message queued for the handler is a `Send` the log records; [K3-10] every event queued for
         // the application is an output it records
-        &&& queue_ok_seq(self.queued_events@, self.gid(), self.glog@)
+        &&& queue_ok_seq(self.queued_events@, self.gid(), self.glog@@)
         // [IOMatch-in] every packet the log has a segment consume, an event the host handed in reads as
-        &&& crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.ginputs@.hist(), self.glog@)
+        &&& crate::ports::kad::surface::inputs::recv_ok(self.gid(), self.ginputs@.hist(), self.glog@@)
     }
 
     /// [port, K3-7] The periodic jobs are well formed, and a provider job's snapshot holds copies of the node's own

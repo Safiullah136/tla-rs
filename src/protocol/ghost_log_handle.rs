@@ -25,10 +25,10 @@
 //! from it), so that contracts can still say what the whole structure is after a step.
 
 use vstd::prelude::*;
-use crate::protocol::ghost_log_core::{Entry, replay, log_inv, fully_closed, is_opener, last_boundary, lemma_empty_log_refines};
-use crate::protocol::ghost_log_local::{LocalInv, wf, seg_state, seg_sends, seg_trigger, lemma_seg_open, lemma_seg_set, lemma_seg_send,
-    lemma_seg_close, lemma_push_mark, lemma_fully_closed_props};
-use crate::protocol::ghost_log_node::{Perm, certified, next_send};
+use crate::protocol::ghost_log_core::{Entry, LogProtocol, replay_from, log_inv, log_inv_from, fully_closed, is_opener, last_boundary, lemma_empty_log_refines_from};
+use crate::protocol::ghost_log_local::{LocalInv, wf, seg_sends, lemma_seg_open_from, lemma_seg_set_from, lemma_seg_send_from,
+    lemma_seg_close_from, lemma_push_mark_from, lemma_fully_closed_props};
+use crate::protocol::ghost_log_node::{Perm, certified_from, next_send};
 
 verus! {
 
@@ -36,14 +36,14 @@ verus! {
 // The sequential log
 // ---------------------------------------------------------------
 
-/// What every `GLog` satisfies: the closed prefix refines and is well-formed, and the sends of the open segment
+/// What every `GLog` satisfies, from its start state `s0`: the closed prefix refines and is well-formed, and the sends of the open segment
 /// are the first sends of a permission the segment is certified with (none recorded when there is none).
-pub open spec fn handle_ok<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts, perm: Option<Perm<P>>) -> bool {
-    &&& log_inv::<P>(log, c)
+pub open spec fn handle_ok<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, c: P::Consts, perm: Option<Perm<P>>) -> bool {
+    &&& log_inv_from::<P>(s0, log, c)
     &&& wf::<P>(log)
     &&& match perm {
         Some(p) => {
-            &&& certified::<P>(log, c, p)
+            &&& certified_from::<P>(s0, log, c, p)
             &&& seg_sends::<P>(log).len() <= p.sends.len()
             &&& p.sends.take(seg_sends::<P>(log).len() as int) == seg_sends::<P>(log)
         },
@@ -54,6 +54,7 @@ pub open spec fn handle_ok<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts, perm: 
 /// A ghost log that changes only through the operations below.
 #[verifier::reject_recursive_types(P)]
 pub tracked struct GLog<P: LocalInv> {
+    ghost s0: P::State,
     ghost log: Seq<Entry<P>>,
     ghost c: P::Consts,
     ghost perm: Option<Perm<P>>,
@@ -72,12 +73,16 @@ impl<P: LocalInv> Checkpoint<P> {
     pub open spec fn view(&self) -> Seq<Entry<P>> { self.handle()@ }
 
     #[verifier::type_invariant]
-    spec fn inv(self) -> bool { handle_ok::<P>(self.at.log, self.at.c, self.at.perm) }
+    spec fn inv(self) -> bool { handle_ok::<P>(self.at.s0, self.at.log, self.at.c, self.at.perm) }
 }
 
 impl<P: LocalInv> GLog<P> {
     /// The log's records.
     pub closed spec fn view(&self) -> Seq<Entry<P>> { self.log }
+
+    /// The state the log starts from (the protocol's initial state, or a node's own: `new_from`); no operation
+    /// changes it.
+    pub closed spec fn start(&self) -> P::State { self.s0 }
 
     /// The constants the log is bound to; no operation changes them.
     pub closed spec fn consts(&self) -> P::Consts { self.c }
@@ -86,46 +91,72 @@ impl<P: LocalInv> GLog<P> {
     pub closed spec fn perm(&self) -> Option<Perm<P>> { self.perm }
 
     #[verifier::type_invariant]
-    spec fn inv(self) -> bool { handle_ok::<P>(self.log, self.c, self.perm) }
+    spec fn inv(self) -> bool { handle_ok::<P>(self.s0, self.log, self.c, self.perm) }
 
-    /// The handle with records `l`, constants `c` and no certification (specifications only).
-    pub closed spec fn spec_of(l: Seq<Entry<P>>, c: P::Consts) -> Self { GLog { log: l, c: c, perm: None } }
+    /// The handle from the start state `s0` with records `l`, constants `c` and no certification (specifications
+    /// only).
+    pub closed spec fn spec_of_from(s0: P::State, l: Seq<Entry<P>>, c: P::Consts) -> Self { GLog { s0: s0, log: l, c: c, perm: None } }
 
-    pub broadcast proof fn lemma_spec_of(l: Seq<Entry<P>>, c: P::Consts)
-        ensures (#[trigger] Self::spec_of(l, c))@ == l, Self::spec_of(l, c).consts() == c, Self::spec_of(l, c).perm() is None,
+    /// The same from the protocol's initial state.
+    pub open spec fn spec_of(l: Seq<Entry<P>>, c: P::Consts) -> Self { Self::spec_of_from(P::init(), l, c) }
+
+    pub broadcast proof fn lemma_spec_of_from(s0: P::State, l: Seq<Entry<P>>, c: P::Consts)
+        ensures (#[trigger] Self::spec_of_from(s0, l, c))@ == l, Self::spec_of_from(s0, l, c).consts() == c,
+            Self::spec_of_from(s0, l, c).perm() is None, Self::spec_of_from(s0, l, c).start() == s0,
     {
     }
 
-    /// A handle with no certification is its records and constants.
-    pub broadcast proof fn lemma_of_view(a: Self)
+    pub broadcast proof fn lemma_spec_of(l: Seq<Entry<P>>, c: P::Consts)
+        ensures (#[trigger] Self::spec_of(l, c))@ == l, Self::spec_of(l, c).consts() == c, Self::spec_of(l, c).perm() is None,
+            Self::spec_of(l, c).start() == P::init(),
+    {
+    }
+
+    /// A handle with no certification is its start state, records and constants.
+    pub broadcast proof fn lemma_of_view_from(a: Self)
         requires a.perm() is None,
+        ensures #[trigger] Self::spec_of_from(a.start(), a@, a.consts()) == a,
+    {
+    }
+
+    pub broadcast proof fn lemma_of_view(a: Self)
+        requires a.perm() is None, a.start() == P::init(),
         ensures #[trigger] Self::spec_of(a@, a.consts()) == a,
     {
     }
 
-    /// Two handles with the same records, constants and permission are the same.
+    /// Two handles with the same start state, records, constants and permission are the same.
     pub proof fn lemma_ext(a: Self, b: Self)
-        requires a@ == b@, a.consts() == b.consts(), a.perm() == b.perm(),
+        requires a.start() == b.start(), a@ == b@, a.consts() == b.consts(), a.perm() == b.perm(),
         ensures a == b,
     {
     }
 
     /// What the type guarantees, for a caller to use.
     pub proof fn lemma_ok(tracked &self)
-        ensures handle_ok::<P>(self@, self.consts(), self.perm()),
+        ensures handle_ok::<P>(self.start(), self@, self.consts(), self.perm()),
     {
         use_type_invariant(self);
     }
 
-    /// The empty log of a fresh node. (Its callers are listed in `scripts/glog_negative_controls.sh`.)
+    /// The empty log of a fresh node, from the protocol's initial state. (Its callers are listed in
+    /// `scripts/glog_negative_controls.sh`.)
     pub proof fn new(c: P::Consts) -> (tracked r: Self)
         ensures r == Self::spec_of(Seq::<Entry<P>>::empty(), c),
     {
-        lemma_empty_log_refines::<P>(c);
+        Self::new_from(P::init(), c)
+    }
+
+    /// The empty log of a fresh node whose start state is its own (a protocol whose nodes start from different
+    /// states, such as one that starts from its identifier).
+    pub proof fn new_from(s0: P::State, c: P::Consts) -> (tracked r: Self)
+        ensures r == Self::spec_of_from(s0, Seq::<Entry<P>>::empty(), c),
+    {
+        lemma_empty_log_refines_from::<P>(s0, c);
         let l = Seq::<Entry<P>>::empty();
         assert(last_boundary::<P>(l) == 0);
         lemma_fully_closed_props::<P>(l);
-        GLog { log: l, c: c, perm: None }
+        GLog { s0: s0, log: l, c: c, perm: None }
     }
 
     /// A restarted node's log: the records kept across the crash, a legal log with no send in an open segment.
@@ -134,37 +165,37 @@ impl<P: LocalInv> GLog<P> {
         requires log_inv::<P>(l, c), wf::<P>(l), seg_sends::<P>(l) == Seq::<P::Msg>::empty(),
         ensures r == Self::spec_of(l, c),
     {
-        GLog { log: l, c: c, perm: None }
+        GLog { s0: P::init(), log: l, c: c, perm: None }
     }
 
     /// Opens a segment with the opener `e` (a receipt or a tick).
     pub proof fn open(tracked &mut self, e: Entry<P>)
         requires fully_closed::<P>(old(self)@), is_opener::<P>(e),
-        ensures self@ == old(self)@.push(e), self.consts() == old(self).consts(), self.perm() is None,
+        ensures self@ == old(self)@.push(e), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() is None,
     {
         use_type_invariant(&*self);
-        lemma_seg_open::<P>(self.log, e, self.c);
-        *self = GLog { log: self.log.push(e), c: self.c, perm: None };
+        lemma_seg_open_from::<P>(self.s0, self.log, e, self.c);
+        *self = GLog { s0: self.s0, log: self.log.push(e), c: self.c, perm: None };
     }
 
     /// Records one write to protocol state. A write needs no certification: what it must be is settled at the close.
     pub proof fn set(tracked &mut self, f: P::Field, v: P::Value)
-        ensures self@ == old(self)@.push(Entry::<P>::Set(f, v)), self.consts() == old(self).consts(), self.perm() == old(self).perm(),
+        ensures self@ == old(self)@.push(Entry::<P>::Set(f, v)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() == old(self).perm(),
     {
         use_type_invariant(&*self);
-        lemma_seg_set::<P>(self.log, f, v, self.c);
-        *self = GLog { log: self.log.push(Entry::<P>::Set(f, v)), c: self.c, perm: self.perm };
+        lemma_seg_set_from::<P>(self.s0, self.log, f, v, self.c);
+        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Set(f, v)), c: self.c, perm: self.perm };
     }
 
     /// Records a host-boundary mark on a closed log.
     pub proof fn mark(tracked &mut self, m: P::Mark)
         requires fully_closed::<P>(old(self)@),
-        ensures self@ == old(self)@.push(Entry::<P>::Mark(m)), self.consts() == old(self).consts(), self.perm() is None,
+        ensures self@ == old(self)@.push(Entry::<P>::Mark(m)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() is None,
     {
         use_type_invariant(&*self);
-        lemma_push_mark::<P>(self.log, m, self.c);
+        lemma_push_mark_from::<P>(self.s0, self.log, m, self.c);
         lemma_fully_closed_props::<P>(self.log.push(Entry::<P>::Mark(m)));
-        *self = GLog { log: self.log.push(Entry::<P>::Mark(m)), c: self.c, perm: None };
+        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Mark(m)), c: self.c, perm: None };
     }
 
     /// Certifies the open segment: from its start state, `perm` is its label's action and the label fits its
@@ -173,13 +204,13 @@ impl<P: LocalInv> GLog<P> {
     /// is ever left without a certification that names it.
     pub proof fn certify(tracked &mut self, perm: Perm<P>)
         requires
-            certified::<P>(old(self)@, old(self).consts(), perm),
+            certified_from::<P>(old(self).start(), old(self)@, old(self).consts(), perm),
             seg_sends::<P>(old(self)@).len() <= perm.sends.len(),
             perm.sends.take(seg_sends::<P>(old(self)@).len() as int) == seg_sends::<P>(old(self)@),
-        ensures self@ == old(self)@, self.consts() == old(self).consts(), self.perm() == Some(perm),
+        ensures self@ == old(self)@, self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() == Some(perm),
     {
         use_type_invariant(&*self);
-        *self = GLog { log: self.log, c: self.c, perm: Some(perm) };
+        *self = GLog { s0: self.s0, log: self.log, c: self.c, perm: Some(perm) };
     }
 
     /// Records a send: the segment is certified, and `m` is the next message its permission names.
@@ -187,14 +218,14 @@ impl<P: LocalInv> GLog<P> {
         requires
             old(self).perm() is Some,
             next_send::<P>(old(self)@, old(self).perm().unwrap(), m),
-        ensures self@ == old(self)@.push(Entry::<P>::Send(dst, m)), self.consts() == old(self).consts(), self.perm() == old(self).perm(),
+        ensures self@ == old(self)@.push(Entry::<P>::Send(dst, m)), self.consts() == old(self).consts(), self.start() == old(self).start(), self.perm() == old(self).perm(),
     {
         use_type_invariant(&*self);
         let p = self.perm.unwrap();
         let n = seg_sends::<P>(self.log).len() as int;
-        lemma_seg_send::<P>(self.log, dst, m, self.c);
+        lemma_seg_send_from::<P>(self.s0, self.log, dst, m, self.c);
         assert(p.sends.take(n + 1) =~= p.sends.take(n).push(p.sends[n]));
-        *self = GLog { log: self.log.push(Entry::<P>::Send(dst, m)), c: self.c, perm: self.perm };
+        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Send(dst, m)), c: self.c, perm: self.perm };
     }
 
     /// Closes the certified segment: the state reached and the messages sent are the permission's. The close
@@ -202,17 +233,17 @@ impl<P: LocalInv> GLog<P> {
     pub proof fn close(tracked &mut self)
         requires
             old(self).perm() is Some,
-            replay::<P>(old(self)@) == old(self).perm().unwrap().post,
+            replay_from::<P>(old(self).start(), old(self)@) == old(self).perm().unwrap().post,
             seg_sends::<P>(old(self)@) == old(self).perm().unwrap().sends,
         ensures
-            self@ == old(self)@.push(Entry::<P>::Close(old(self).perm().unwrap().label)), self.consts() == old(self).consts(),
+            self@ == old(self)@.push(Entry::<P>::Close(old(self).perm().unwrap().label)), self.consts() == old(self).consts(), self.start() == old(self).start(),
             self.perm() is None, fully_closed::<P>(self@),
     {
         use_type_invariant(&*self);
         let p = self.perm.unwrap();
-        lemma_seg_close::<P>(self.log, p.label, self.c);
+        lemma_seg_close_from::<P>(self.s0, self.log, p.label, self.c);
         lemma_fully_closed_props::<P>(self.log.push(Entry::<P>::Close(p.label)));
-        *self = GLog { log: self.log.push(Entry::<P>::Close(p.label)), c: self.c, perm: None };
+        *self = GLog { s0: self.s0, log: self.log.push(Entry::<P>::Close(p.label)), c: self.c, perm: None };
     }
 
     /// Appends whole closed segments shown legal together (a step that computes its segments as a value): the
@@ -220,11 +251,11 @@ impl<P: LocalInv> GLog<P> {
     pub proof fn extend_closed(tracked &mut self, es: Seq<Entry<P>>)
         requires
             fully_closed::<P>(old(self)@),
-            log_inv::<P>(old(self)@ + es, old(self).consts()), wf::<P>(old(self)@ + es), fully_closed::<P>(old(self)@ + es),
-        ensures *self == Self::spec_of(old(self)@ + es, old(self).consts()),
+            log_inv_from::<P>(old(self).start(), old(self)@ + es, old(self).consts()), wf::<P>(old(self)@ + es), fully_closed::<P>(old(self)@ + es),
+        ensures *self == Self::spec_of_from(old(self).start(), old(self)@ + es, old(self).consts()),
     {
         lemma_fully_closed_props::<P>(self.log + es);
-        *self = GLog { log: self.log + es, c: self.c, perm: None };
+        *self = GLog { s0: self.s0, log: self.log + es, c: self.c, perm: None };
     }
 
     /// Extends the log to `l2`, records shown legal together (a step that computes its log as a value), the
@@ -233,11 +264,11 @@ impl<P: LocalInv> GLog<P> {
     pub proof fn extend_to(tracked &mut self, l2: Seq<Entry<P>>)
         requires
             old(self)@.is_prefix_of(l2),
-            log_inv::<P>(l2, old(self).consts()), wf::<P>(l2),
+            log_inv_from::<P>(old(self).start(), l2, old(self).consts()), wf::<P>(l2),
             seg_sends::<P>(l2) == Seq::<P::Msg>::empty(),
-        ensures *self == Self::spec_of(l2, old(self).consts()),
+        ensures *self == Self::spec_of_from(old(self).start(), l2, old(self).consts()),
     {
-        *self = GLog { log: l2, c: self.c, perm: None };
+        *self = GLog { s0: self.s0, log: l2, c: self.c, perm: None };
     }
 
     /// Takes back an opener that nothing followed: the group it opened turned out to be no action. `l0`, the
@@ -245,11 +276,11 @@ impl<P: LocalInv> GLog<P> {
     pub proof fn retract_opener(tracked &mut self, l0: Seq<Entry<P>>)
         requires
             old(self)@.len() > 0, old(self)@ == l0.push(old(self)@.last()), is_opener::<P>(old(self)@.last()),
-            log_inv::<P>(l0, old(self).consts()), wf::<P>(l0), fully_closed::<P>(l0),
-        ensures *self == Self::spec_of(l0, old(self).consts()),
+            log_inv_from::<P>(old(self).start(), l0, old(self).consts()), wf::<P>(l0), fully_closed::<P>(l0),
+        ensures *self == Self::spec_of_from(old(self).start(), l0, old(self).consts()),
     {
         lemma_fully_closed_props::<P>(l0);
-        *self = GLog { log: l0, c: self.c, perm: None };
+        *self = GLog { s0: self.s0, log: l0, c: self.c, perm: None };
     }
 
     /// Marks the current point.
@@ -262,11 +293,11 @@ impl<P: LocalInv> GLog<P> {
 
     /// Takes back the records made since `c`, a checkpoint of this log. The checkpoint is consumed.
     pub proof fn rollback(tracked &mut self, tracked c: Checkpoint<P>)
-        requires c@.is_prefix_of(old(self)@), c.handle().consts() == old(self).consts(),
+        requires c@.is_prefix_of(old(self)@), c.handle().consts() == old(self).consts(), c.handle().start() == old(self).start(),
         ensures *self == c.handle(),
     {
         use_type_invariant(&c);
-        *self = GLog { log: c.at.log, c: c.at.c, perm: c.at.perm };
+        *self = GLog { s0: c.at.s0, log: c.at.log, c: c.at.c, perm: c.at.perm };
     }
 }
 

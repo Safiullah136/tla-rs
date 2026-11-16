@@ -51,11 +51,12 @@ group "a send in an uncertified segment / one the permission does not name / a c
 # --- who may install a fresh or restarted handle ---
 # (the type cannot stop a handle being replaced by a new one; these are the only places that do)
 allowed='src/ports/smoltcp/socket/tcp.rs:GLog::new
+src/ports/kad/behaviour.rs:GLog::new_from
 src/ports/raftrs/raft.rs:GLog::new
 src/ports/raftrs/raw_node.rs:GLog::new
 src/ports/raftrs/raw_node.rs:GLog::from_log
 src/ports/openraft/coupling/gstate.rs:TlHandle::new
 src/ports/openraft/coupling/restart.rs:borrow_mut().reset'
-found=$(grep -rnoE 'GLog::(<[A-Za-z]+>::)?(new|from_log)|TlHandle::new|borrow_mut\(\)\.reset' src --include=*.rs | grep -v '^src/protocol/ghost_log_handle.rs' | sed -E 's/^([^:]+):[0-9]+:/\1:/' | sort -u)
+found=$(grep -rnoE 'GLog::(<[A-Za-z]+>::)?(new_from|new|from_log)|TlHandle::new|borrow_mut\(\)\.reset' src --include=*.rs | grep -v '^src/protocol/ghost_log_handle.rs' | sed -E 's/^([^:]+):[0-9]+:/\1:/' | sort -u)
 if [ "$found" == "$(echo "$allowed" | sort -u)" ]; then echo "fresh/restart sites: as listed ($(echo "$found" | wc -l))"; else echo "fresh/restart sites differ from the list:"; echo "$found"; rc=1; fi
 exit $rc

@@ -2225,13 +2225,29 @@ records entry by entry, so it uses the handle's fine-grained operations, and A22
   `RawNode::new_from_store` (40), `append_entry` (80, own solver), `become_leader` (60 to 120), `restore`
   (120 to 240, own solver); smoltcp's `lemma_data_sync` (30). No logic changed; no executable line changed.
 
+**A21-4, kad (2026-11-16, branch `kad-handle`).** `Behaviour::glog` is a `Tracked<GLog<KadNodeP>>`. kad computes
+each step's log as a value (closed segments appended to the log at entry), so its 33 writes (31 assignments and
+two view-assignments inside proof blocks) are one helper, `glog_to` (`GLog::extend_to`: the new log extends the old
+one, satisfies the node's log invariant and is closed). Two things were new:
+
+- a kad node's log replays from **its own** initial state, `init_node(id)`, not from one state of the protocol.
+  The handle therefore carries its start state (`start()`, fixed like the constants; `new_from`,
+  `spec_of_from`), its invariant and its operations read the log from it (`log_inv_from`, `certified_from`), and
+  the forms without a start state are the ones from `P::init()`. raft-rs and smoltcp state in their `hlog_inv`
+  that their handle starts there.
+- the invariant gained `glog_bound` ("the handle is bound to the node's configuration and starts from its
+  initial state"), and the four ghost functions that take the log's invariant piecewise (`log_entry`,
+  `log_closest`, `log_new_query`, `log_continue`) require it.
+
+The send wrapper `hand_out` reads the same handle. No logic changed; no executable line changed.
+
 **Status.** smoltcp and OpenRaft: merged into main `bbdb8f12` (gate green at `d5218975`, 2026-11-16: 9,471
 verified / 0 errors, no trigger notes; logs `~/gate-logs/log-handle-d5218975`). raft-rs: **gate green** at `6d075e8d`
 (2026-11-16: format, test, lint, rolling 9,464 verified / 0 errors, drift, mako; no trigger notes; the raft-rs audit
 index regenerated; logs `~/gate-logs/raftrs-handle-6d075e8d`), merged into main the same day.
 
-**Next (not started).** kad (31 assignments; its log is a list of segments, `ghost_log_segs`); Timely (private
-field already); Qdrant's `NodeLog` (a `guarded_resource!` with its own rule).
+**Next (not started).** Timely (private field already); Qdrant's `NodeLog` (a `guarded_resource!` with its own
+rule).
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

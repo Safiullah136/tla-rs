@@ -6,7 +6,8 @@
 
 use vstd::prelude::*;
 use crate::protocol::ghost_log_core::Entry;
-use crate::protocol::ghost_log_local::{LocalInv, seg_state, seg_sends, seg_trigger};
+use crate::protocol::ghost_log_core::LogProtocol;
+use crate::protocol::ghost_log_local::{LocalInv, seg_state_from, seg_sends, seg_trigger};
 
 verus! {
 
@@ -18,12 +19,18 @@ pub struct Perm<P: LocalInv> {
     pub sends: Seq<P::Msg>,
 }
 
-/// The open segment of `log` is certified with `perm`: from the segment's start state, `perm` is its label's
-/// action, and the label fits the segment's trigger. It reads the log through the segment's start state and
-/// trigger only, which no record inside the segment changes: once certified, certified until the close.
-pub open spec fn certified<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts, perm: Perm<P>) -> bool {
-    &&& P::action_holds(perm.label, seg_state::<P>(log), perm.post, c, perm.sends)
+/// The open segment of `log`, a log that starts from `s0`, is certified with `perm`: from the segment's start
+/// state, `perm` is its label's action, and the label fits the segment's trigger. It reads the log through the
+/// segment's start state and trigger only, which no record inside the segment changes: once certified, certified
+/// until the close.
+pub open spec fn certified_from<P: LocalInv>(s0: P::State, log: Seq<Entry<P>>, c: P::Consts, perm: Perm<P>) -> bool {
+    &&& P::action_holds(perm.label, seg_state_from::<P>(s0, log), perm.post, c, perm.sends)
     &&& P::label_compatible(perm.label, seg_trigger::<P>(log))
+}
+
+/// The same for a log that starts from the protocol's initial state.
+pub open spec fn certified<P: LocalInv>(log: Seq<Entry<P>>, c: P::Consts, perm: Perm<P>) -> bool {
+    certified_from::<P>(P::init(), log, c, perm)
 }
 
 /// `m` is the next message `perm` permits after the sends recorded so far.

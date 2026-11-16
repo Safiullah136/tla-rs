@@ -50,7 +50,7 @@ verus! {
 
 use crate::protocol::ghost_log_handle::GLog; // [A21]
 use crate::protocol::Tcp::ghost_log::TcpP; // [A21]
-broadcast use {crate::ports::smoltcp::storage::RingBuffer::lemma_content_len, crate::protocol::ghost_log_handle::GLog::lemma_spec_of, crate::protocol::ghost_log_handle::GLog::lemma_of_view}; // [N3]; [A21] a handle is its records
+broadcast use {crate::ports::smoltcp::storage::RingBuffer::lemma_content_len, crate::protocol::ghost_log_handle::GLog::lemma_spec_of, crate::protocol::ghost_log_handle::GLog::lemma_spec_of_from, crate::protocol::ghost_log_handle::GLog::lemma_of_view}; // [N3]; [A21] a handle is its records
 
 /// Error returned by [`Socket::listen`]
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
@@ -790,6 +790,7 @@ pub struct Socket<'a> {
 pub open spec fn hlog_inv(g: GLog<TcpP>) -> bool {
     &&& g.consts() == tcp_cfg()
     &&& g.perm() is None
+    &&& g.start() == crate::protocol::Tcp::endpoint::init_endpoint()
     &&& log_inv(tcp_cfg(), g@)
 }
 

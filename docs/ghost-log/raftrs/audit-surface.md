@@ -102,15 +102,15 @@ Method declarations whose contracts every implementation the host supplies is as
 | scope | 13 | 75 | which executions the theorem covers (the gate, the laws and flags it assumes) |
 | scope-generated | 4 | 94 | the gate generated from `surface/gate_schema.json`: read as the table `gate.md` (one row per clause), not as code |
 | obligations | 40 | 352 | what the host must establish at the public entry points (the names in their `requires`) and the facts the proof keeps for them (certificates, persistence, restart): the host's side of the contract |
-| coupling | 43 | 180 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
+| coupling | 43 | 181 | the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates |
 | bindings | 23 | 111 | what the code emits or consumes against what the log records (the framework's obligations 2 and 3) |
 | trusted | 69 | 171 | contracts the verifier takes on faith: `external_body` bodies and axioms of the port (shims, storage, host) |
 | structural | 16 | 147 | well-formedness of the data structures, pulled in by the invariant; structural, not meaning |
 | instance | 51 | 516 | the protocol-side log instance (labels, `action_holds`, the composition step) |
-| library | 87 | 406 | the common library's visible definitions (shared by the four cases, read once) |
+| library | 88 | 407 | the common library's visible definitions (shared by the four cases, read once) |
 | spec | 185 | 2149 | the protocol specification (hand-written) |
 | spec-generated | 20 | 740 | generated accessors of the specification (from the schema) |
-| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1255** | |
+| **the case's own (views + scope + obligations + coupling + bindings + trusted + other)** | | **1256** | |
 
 ## views (90 items, 366 lines)
 
@@ -160,7 +160,7 @@ how the code's values read as the spec's (the meaning of every comparison the th
 | `match_ids` | `src/ports/raftrs/surface/views.rs:390` | 3 | The raft ids the match view records. |
 | `outgoing_view` | `src/ports/raftrs/quorum/joint.rs:34` | 3 |  |
 | `outgoing_view` | `src/ports/raftrs/surface/views.rs:348` | 3 | [A9-2] The outgoing half of a joint configuration, as server indices (empty in a stable configuration). |
-| `propose_in_universe` | `src/ports/raftrs/coupling.rs:4479` | 3 | [A9] A configuration proposal names a node of the universe (the universe is ghost, so this is the caller's contract, not the boundary validator's: gate row B... |
+| `propose_in_universe` | `src/ports/raftrs/coupling.rs:4480` | 3 | [A9] A configuration proposal names a node of the universe (the universe is ghost, so this is the caller's contract, not the boundary validator's: gate row B... |
 | `rank` | `src/ports/raftrs/surface/views.rs:36` | 3 | The spec's server index of a raft id: its rank in the (static) voter set. The distributed model (refinement_proof/) indexes servers 0..N-1 with `my_id == ind... |
 | `rank_key` | `src/ports/raftrs/surface/views.rs:226` | 3 | The forward / reverse maps between raft ids and index-space keys. |
 | `reads_view` | `src/ports/raftrs/surface/views.rs:369` | 3 | [A8] V4: the leader's read queue, in order. A function of the three fields it reads (not a closure over `self`), so that two states that agree on them have e... |
@@ -261,7 +261,7 @@ what the host must establish at the public entry points (the names in their `req
 | `persist_storage_ok` | `src/ports/raftrs/raw_node.rs:545` | 13 | The storage half: what the host persisted reads back as the entries it was given. Not decidable here (it is a property of the storage implementation); the on... |
 | `restart_store_ok` | `src/ports/raftrs/raw_node.rs:823` | 11 | [A11 B46] What the restart constructor decides in exec of the store: the hard state's term fits; a persisted commit index lies inside the stored log, at or a... |
 | `restart_log` | `src/ports/raftrs/certs.rs:719` | 10 | A restart's log (`RawNode::new_from_store`): the persisted certificate's log `prev`, a covered `Ready(0)` mark with the stored hard state, and a step-aside s... |
-| `apply_pre` | `src/ports/raftrs/coupling.rs:4459` | 9 | [A9] What `apply_conf_change` asks of the host (raft-rs's contract, "the app must call this when it applies a configuration change", made explicit): the chan... |
+| `apply_pre` | `src/ports/raftrs/coupling.rs:4460` | 9 | [A9] What `apply_conf_change` asks of the host (raft-rs's contract, "the app must call this when it applies a configuration change", made explicit): the chan... |
 | `rn_call` | `src/ports/raftrs/exec_bridge.rs:248` | 9 | One call of a `RawNode`: what the step template (`surface/step.rs`) ensures of every wrapped method. |
 | `rn_run` | `src/ports/raftrs/exec_bridge.rs:267` | 9 | A node's run as the run model sees it: its states at the call boundaries, and the calls' times. |
 | `rn_run_ok` | `src/ports/raftrs/exec_bridge.rs:283` | 9 | Node `i`'s run in the universe `u`: a fresh node whose id has rank `i`, each call a wrapped step, one call at a time (P1). |
@@ -279,10 +279,10 @@ what the host must establish at the public entry points (the names in their `req
 | `headroom` | `src/ports/raftrs/raft.rs:568` | 4 | [port, A2] Room for one more election: `become_candidate` bumps the term, `become_leader` appends one entry. raft-rs would wrap here (latent overflow, audit ... |
 | `persist_contract` | `src/ports/raftrs/raw_node.rs:559` | 4 |  |
 | `persisted_witness` | `src/ports/raftrs/certs.rs:792` | 4 | A covered `Ready` mark whose certificate's log reaches `p`, with term `term` there: a persisted index the host reported (`on_persist_entries` raises it to a ... |
-| `apply_ok` | `src/ports/raftrs/coupling.rs:4472` | 3 | [A9] What advancing the applied cursor asks of the host: every configuration entry up to `applied` has been applied (in order, through `apply_conf_change`). |
-| `has_ready` | `src/ports/raftrs/coupling.rs:2050` | 3 |  |
+| `apply_ok` | `src/ports/raftrs/coupling.rs:4473` | 3 | [A9] What advancing the applied cursor asks of the host: every configuration entry up to `applied` has been applied (in order, through `apply_conf_change`). |
+| `has_ready` | `src/ports/raftrs/coupling.rs:2051` | 3 |  |
 | `index_headroom` | `src/ports/raftrs/raft.rs:560` | 3 | [port, A2] Room for one more appended entry (`become_leader` appends an empty entry; a proposal appends `entries.len()`). |
-| `last_cert` | `src/ports/raftrs/coupling.rs:2046` | 3 | The last certificate handed out (the last `Ready` mark's). |
+| `last_cert` | `src/ports/raftrs/coupling.rs:2047` | 3 | The last certificate handed out (the last `Ready` mark's). |
 | `log_persisted` | `src/ports/raftrs/raft.rs:593` | 3 | [0b-0 B23] The log is persisted: nothing sits in the unstable window past what the host has acknowledged (raft-rs's `become_leader` asserts it). |
 | `persisted_mark_of` | `src/ports/raftrs/certs.rs:82` | 3 |  |
 | `persisted_ok_log` | `src/ports/raftrs/certs.rs:801` | 3 | What a leader's persisted index `p` rests on, read off its log: its log at its election (term `t`), or a covered certificate that agrees with the current log... |
@@ -296,7 +296,7 @@ what the host must establish at the public entry points (the names in their `req
 | `has_ready` | `src/ports/raftrs/certs.rs:95` | 1 |  |
 | `last_cert` | `src/ports/raftrs/certs.rs:97` | 1 | The last certificate handed out. |
 
-## coupling (43 items, 180 lines)
+## coupling (43 items, 181 lines)
 
 the invariant tying the code to the log and the log to the spec (`Couple`), with its certificates.
 
@@ -315,13 +315,13 @@ the invariant tying the code to the log and the log to the spec (`Couple`), with
 | `snapshot_ok_wire` | `src/ports/raftrs/surface/couple.rs:52` | 6 | [A10 B40] What the wire says of a snapshot: a real position with a real term (a leader's entries have terms from 1), room for `+ 1`, and a configuration. |
 | `tv_early_ok` | `src/ports/raftrs/certs.rs:258` | 6 | What an early send relies on: the last Ready's term and vote are the durable certificate's and every Ready's from the durable one on. |
 | `conf_applied_floor` | `src/ports/raftrs/surface/couple.rs:114` | 5 | [A10] The position up to which every configuration entry is applied: the applied cursor, or the snapshot the log was last restored from when the host has not... |
+| `hlog_inv` | `src/ports/raftrs/coupling.rs:1664` | 5 | [A21] The log handle is bound to the node's constants, and its records satisfy the log-side invariant. (The second is the handle's type invariant once the fi... |
 | `record_marked` | `src/ports/raftrs/certs.rs:738` | 5 | The log holds the `Ready` mark numbered `number` whose certificate's log ends at entry `idx`, of term `term`: what a Ready record with entries `(idx, term)` ... |
 | `self_send` | `src/ports/raftrs/certs.rs:549` | 5 | A send of an append or a snapshot to `me`. |
-| `served_ids_ok` | `src/ports/raftrs/coupling.rs:1989` | 5 | [fix F9] Every context this leader answered at its term names a request id below the next one (B31, the caller's fresh context, deleted: the leader names its... |
+| `served_ids_ok` | `src/ports/raftrs/coupling.rs:1990` | 5 | [fix F9] Every context this leader answered at its term names a request id below the next one (B31, the caller's fresh context, deleted: the leader names its... |
 | `b45_log_ok` | `src/ports/raftrs/certs.rs:564` | 4 | [B45] The log facts the restart cut needs, as one opaque clause of `certs_ok` (one broadcast lemma keeps it). The position of the pending Ready is read off t... |
 | `commits_ok` | `src/ports/raftrs/certs.rs:945` | 4 | Every `AdvanceCommitIndex` segment of the log is witnessed where it closed. |
 | `dummy_term_known` | `src/ports/raftrs/raft_log.rs:283` | 4 | [A10] The dummy position `first_index - 1`: raft-rs's `term` answers there only when the position is the snapshot the log was last restored from (a pending o... |
-| `hlog_inv` | `src/ports/raftrs/coupling.rs:1664` | 4 | [A21] The log handle is bound to the node's constants, and its records satisfy the log-side invariant. (The second is the handle's type invariant once the fi... |
 | `inv` | `src/ports/raftrs/surface/couple.rs:157` | 4 | The handler-boundary invariant. Deliberately broken mid-action (an open segment); re-established at every `close_seg`. |
 | `inv_mid` | `src/ports/raftrs/surface/couple.rs:134` | 4 | The mid-action invariant: everything `inv` says except that the log is fully closed. What the port's inner mutators (reset, become_*) require and preserve wh... |
 | `lead_witness` | `src/ports/raftrs/certs.rs:784` | 4 | The log closes a `BecomeLeader` segment at term `t` whose log has at least `p` entries: a leader's `persisted` stands at most at its log at its election (raf... |
@@ -533,7 +533,7 @@ the protocol-side log instance (labels, `action_holds`, the composition step).
 | `seg_trig` | `src/protocol/Raft/ghost_log_compose.rs:113` | 1 |  |
 | `wf` | `src/protocol/Raft/ghost_log.rs:589` | 1 | Contract ① as a log predicate: W1 -- openers appear only at segment boundaries (a trigger cannot fire in the middle of an action); W2 -- every Close is justi... |
 
-## library (87 items, 406 lines)
+## library (88 items, 407 lines)
 
 the common library's visible definitions (shared by the four cases, read once).
 
@@ -611,7 +611,7 @@ the common library's visible definitions (shared by the four cases, read once).
 | `timing_ok` | `src/protocol/ghost_log_exec.rs:381` | 3 | P1: node's calls do not overlap. |
 | `admits` | `src/protocol/ghost_log_compose.rs:245` | 1 | What the environment guarantees before node `i` runs segment `k` from `ds`: the packet the segment consumes is in the network (in time, if the model is timed). |
 | `apply` | `src/protocol/ghost_log_core.rs:51` | 1 | The effect of one field write on the state. |
-| `consts` | `src/protocol/ghost_log_handle.rs:83` | 1 | The constants the log is bound to; no operation changes them. |
+| `consts` | `src/protocol/ghost_log_handle.rs:88` | 1 | The constants the log is bound to; no operation changes them. |
 | `consumed` | `src/protocol/ghost_log_run.rs:43` | 1 | The packet segment `k` of node `i`'s log consumes, if any. |
 | `dinit` | `src/protocol/ghost_log_compose.rs:235` | 1 | The distributed model's initial state. |
 | `dst` | `src/protocol/ghost_log_exec.rs:229` | 1 | The node `w` is addressed to. |
@@ -625,7 +625,8 @@ the common library's visible definitions (shared by the four cases, read once).
 | `node_scope` | `src/protocol/ghost_log_run.rs:49` | 1 | What `admits` needs of node `i`'s own log besides the packet: the case's scope. |
 | `persisted_mark` | `src/protocol/ghost_log_certs.rs:33` | 1 | A `Persisted` mark: the number the host reports persisted. |
 | `ready_mark` | `src/protocol/ghost_log_certs.rs:31` | 1 | A `Ready` mark: its number and its durable summary. |
-| `view` | `src/protocol/ghost_log_handle.rs:80` | 1 | The log's records. |
+| `start` | `src/protocol/ghost_log_handle.rs:85` | 1 | The state the log starts from (the protocol's initial state, or a node's own: `new_from`); no operation changes it. |
+| `view` | `src/protocol/ghost_log_handle.rs:81` | 1 | The log's records. |
 
 ## spec (185 items, 2149 lines)
 

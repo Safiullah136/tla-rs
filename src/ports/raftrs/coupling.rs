@@ -43,7 +43,7 @@ verus! {
 
 
 broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 H3] the view over a view is the view
-    crate::protocol::ghost_log_handle::GLog::lemma_spec_of, // [A21] a handle is its records
+    crate::protocol::ghost_log_handle::GLog::lemma_spec_of_from, // [A21] a handle is its start state, records and constants
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
     crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
@@ -1663,6 +1663,7 @@ impl<T: Storage> Raft<T> {
     /// (The second is the handle's type invariant once the first holds: `GLog::lemma_ok`.)
     pub open spec fn hlog_inv(&self) -> bool {
         &&& self.log@.consts() == self.c@
+        &&& self.log@.start() == init_state()   // the protocol's initial state (a handle may start elsewhere: `new_from`)
         &&& log_inv(self.log@@, self.c@)
     }
 }
@@ -4504,7 +4505,7 @@ impl<T: Storage> Raft<T> {
     /// on the empty log, after which the node is coupled.
     pub fn load_config(&mut self)
         requires
-            old(self).log@.consts() == old(self).c@, // [A21] the handle was bound to the node's constants
+            old(self).log@.consts() == old(self).c@ && old(self).log@.start() == init_state(), // [A21] the handle was bound to the node's constants
             old(self).log@@ == Seq::<GEntry>::empty(),
             old(self).r.term == 0,
             old(self).r.vote == 0,
@@ -4567,7 +4568,7 @@ impl<T: Storage> Raft<T> {
     /// is `init_state` with its configuration.
     pub proof fn lemma_init_replay(&self)
         requires
-            self.log@.consts() == self.c@, // [A21]
+            self.log@.consts() == self.c@ && self.log@.start() == init_state(), // [A21]
             self.log@@ == Seq::<GEntry>::empty(),
             self.r.term == 0,
             self.r.vote == 0,
