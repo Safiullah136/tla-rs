@@ -138,8 +138,9 @@ TABLE = {
     ('deltars', 'coupling/store.rs', 'StoreView.puts'): ('IO', 'the PUTs this writer issued (IOMatch, output half)'),
     # quinn-proto (branch quinn): `coupled_ghost` has g == replay(g0, glog)
     ('quinn', 'connection/streams/state.rs', 'StreamsState.glog'): ('H', 'the ghost log'),
-    ('quinn', 'connection/streams/state.rs', 'StreamsState.g0'): ('K', 'the fresh endpoint the replay starts from'),
-    ('quinn', 'connection/streams/state.rs', 'StreamsState.gc'): ('K', 'the spec constants'),
+    # [Q8] the start endpoint and the constants are the log handle's (`GLog::start`, `GLog::consts`), no longer fields
+    ('quinn', 'connection/streams/state.rs', 'StreamsState.gsent'): ('IO', 'the frames written through the send interfaces'),
+    ('quinn', 'connection/streams/state.rs', 'StreamsState.grecvd'): ('IO', 'the frames handed to the receive entry points'),
     ('quinn', 'connection/streams/state.rs', 'StreamsState.g'): ('MIRROR', 'the spec endpoint: replay(g0, glog)'),
     ('quinn', 'connection/streams/state.rs', 'StreamsState.gon'): ('PREMISE', 'the coupling has started (set_params)'),
     ('quinn', 'range_set/btree_range_set.rs', 'Replace.m0'): ('LOCAL', 'the set the replace started from'),
