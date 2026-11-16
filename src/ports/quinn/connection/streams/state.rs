@@ -465,7 +465,17 @@ impl StreamsState {
     /// [Q8-2] The I/O records: the frames written for the host, and the frames it handed in.
     pub closed spec fn sent_rec(&self) -> Seq<qt::Frame> { self.gsent@@ }
     pub closed spec fn recvd_rec(&self) -> Seq<qt::Frame> { self.grecvd@@ }
-    pub closed spec fn log_of(&self) -> Seq<ql::Entry> { self.glog@@ }
+
+    /// [Q8-6] What the coupling certifies, for the run model (`exec_bridge.rs`): the log refines from the fresh
+    /// endpoint it started at, and the two I/O records are the log's sends and receipts.
+    pub(super) proof fn lemma_exec_cert(&self)
+        requires self.coupled(),
+        ensures
+            ql::log_inv(self.spec_gc(), self.spec_g0(), self.spec_glog()), ql::fresh_endpoint(self.spec_g0()),
+            couple::io_rec(self.spec_glog(), self.sent_rec(), self.recvd_rec()),
+    {
+        reveal(couple::coupled_ghost);
+    }
 
     /// [port, Q3] `coupled_live`'s parts, for the handles (`streams/mod.rs`).
     pub(super) proof fn lemma_coupled_parts(s: StreamsState)

@@ -36,6 +36,7 @@ pub use state::StreamsState;
 
 // [port, own, Q3] the coupling with the spec (docs/ghost-log/quinn/coupling.md)
 pub(crate) mod couple;
+pub(crate) mod exec_bridge; // [Q8-6] quinn as an instance of the run model (docs/ghost-log/quinn/roadmap.md §9)
 
 verus! {
 
