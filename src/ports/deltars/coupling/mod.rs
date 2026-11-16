@@ -6,3 +6,4 @@ pub mod store;
 pub mod history;
 pub mod landing;
 pub mod compose;
+pub mod writer; // [DL7-2] the writer's ghost log beside the store's view: the abstraction, lands => guar, the two record points
