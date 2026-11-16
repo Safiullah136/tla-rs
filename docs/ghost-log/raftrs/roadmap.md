@@ -2336,7 +2336,9 @@ index regenerated; logs `~/gate-logs/raftrs-handle-6d075e8d`), merged into main 
 0 errors, no trigger notes; the Timely audit index regenerated; negative controls all rejected; logs
 `~/gate-logs/timely-handle-f613c1e3`). Qdrant: **gate green** at `aef3a73a` (2026-11-16: 9,489 verified / 0 errors, no
 trigger notes; negative controls all rejected; logs `~/gate-logs/timely-handle-aef3a73a`). Both merged into main
-the same day.
+the same day. The I/O records (A21-7) and the merge of `run-model` (A20-8, A20-9): **gate green** at `9c556a3d`
+(2026-11-16: 9,513 verified / 0 errors, no trigger notes; negative controls all rejected at `14ce76d5`, the same
+sources but for the TiKV harness crate's module list; logs `~/gate-logs/io-record-9c556a3d`); branch `io-record`.
 
 **Not done.** The ghost fields that are neither logs nor I/O records: OpenRaft's mirrors (shadow log, vote record, durable prefix), smoltcp's
 sequence-number origins; TiKV, delta-rs, quinn and Mako were not part of this line.
