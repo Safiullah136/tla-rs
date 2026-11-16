@@ -346,14 +346,14 @@ impl<A> GHist<A> {
 
     /// A fresh history. (Its callers are listed in `scripts/glog_negative_controls.sh`.)
     pub proof fn new(l: Seq<A>) -> (tracked r: Self)
-        ensures r == Self::spec_of(l),
+        ensures r@ == l, r == Self::spec_of(l),
     {
         GHist { h: l }
     }
 
     /// Appends one record.
     pub proof fn push(tracked &mut self, a: A)
-        ensures *self == Self::spec_of(old(self)@.push(a)),
+        ensures self@ == old(self)@.push(a), *self == Self::spec_of(old(self)@.push(a)),
     {
         self.h = self.h.push(a);
     }
@@ -361,7 +361,7 @@ impl<A> GHist<A> {
     /// Extends the history to `l2`.
     pub proof fn extend_to(tracked &mut self, l2: Seq<A>)
         requires old(self)@.is_prefix_of(l2),
-        ensures *self == Self::spec_of(l2),
+        ensures self@ == l2, *self == Self::spec_of(l2),
     {
         self.h = l2;
     }
@@ -376,7 +376,7 @@ impl<A> GHist<A> {
     /// Takes back the records made since `c`. The checkpoint is consumed.
     pub proof fn rollback(tracked &mut self, tracked c: HistPoint<A>)
         requires c@.is_prefix_of(old(self)@),
-        ensures *self == Self::spec_of(c@),
+        ensures self@ == c@, *self == Self::spec_of(c@),
     {
         self.h = c.at;
     }

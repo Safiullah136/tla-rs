@@ -387,7 +387,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             old(self).log@@.history.last().op == *operation,
             crate::ports::qdrant::host::reads(old(self).log@@.history.last().label, result),
         ensures
-            final(self).responses@ == old(self).responses@.push((*operation, result)),
+            final(self).responses@@ == old(self).responses@@.push((*operation, result)),
             final(self).log == old(self).log, // [QD5c]
             final(self).events == old(self).events, // [QD5d]
             final(self).wal == old(self).wal,

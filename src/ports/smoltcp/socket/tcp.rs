@@ -3835,7 +3835,7 @@ impl<'a> Socket<'a> {
             call_requires(T::into, (remote_endpoint,)), call_requires(U::into, (local_endpoint,)),
         ensures self.wf(), ctx_ok(cx), self.coupled(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
-            cx.wire@ == old(cx).wire@, // [N10-3] nothing on the wire (the SYN leaves in `dispatch`)
+            cx.wire@@ == old(cx).wire@@, // [N10-3] nothing on the wire (the SYN leaves in `dispatch`)
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
@@ -3899,7 +3899,7 @@ impl<'a> Socket<'a> {
     #[cfg(not(test))]
     fn random_seq_no(cx: &mut Context) -> TcpSeqNumber
         requires ctx_ok(old(cx)), // [N2]
-        ensures ctx_ok(cx), cx.wire@ == old(cx).wire@, // [N10-3]
+        ensures ctx_ok(cx), cx.wire@@ == old(cx).wire@@, // [N10-3]
     {
         TcpSeqNumber(cx.rand().rand_u32() as i32)
     }
@@ -5894,22 +5894,22 @@ impl<'a> Socket<'a> {
                 #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
             // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
-                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
+                (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
         ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
             // [N10-3] IOMatch: the log grows by this call's records, which consume nothing; what `emit` put on
             // the wire, if anything, is the segment they add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), final(self).ghost_log(), rs) && no_recv(rs)
-                && final(self).wire_ok(old(cx).wire@, final(cx).wire@, rec_sends(rs)),
+                && final(self).wire_ok(old(cx).wire@@, final(cx).wire@@, rec_sends(rs)),
     {
         let ghost l0 = self.gh.log@@; // [N10-3]
-        let ghost w0 = cx.wire@; // [N10-3]
+        let ghost w0 = cx.wire@@; // [N10-3]
         let tuple = match self.dispatch_decide(cx) { // [port, NT7]
             Ok(tuple) => tuple,
             Err(r) => {
                 proof { // [N10-3] timer actions only; the wire is untouched
                     let rs1 = choose|rs: Seq<Rec>| #[trigger] grows_by(l0, self.gh.log@@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty();
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs1) && no_recv(rs1));
-                    assert(self.wire_ok(w0, cx.wire@, rec_sends(rs1)));
+                    assert(self.wire_ok(w0, cx.wire@@, rec_sends(rs1)));
                 }
                 return r;
             },
@@ -5919,11 +5919,11 @@ impl<'a> Socket<'a> {
         let r = self.dispatch_send(cx, emit, tuple); // [port, NT7] [N10-3, T3] the result named, so that the proof can follow the call
         proof {
             let rs2 = choose|rs: Seq<Rec>| #[trigger] grows_by(l1, self.gh.log@@, rs) && no_recv(rs)
-                && self.wire_ok(w0, cx.wire@, rec_sends(rs));
+                && self.wire_ok(w0, cx.wire@@, rec_sends(rs));
             lemma_grows_concat(l0, l1, self.gh.log@@, rs1, rs2);
             assert(rec_sends(rs1) + rec_sends(rs2) =~= rec_sends(rs2));
             assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs1 + rs2) && no_recv(rs1 + rs2));
-            assert(self.wire_ok(w0, cx.wire@, rec_sends(rs1 + rs2)));
+            assert(self.wire_ok(w0, cx.wire@@, rec_sends(rs1 + rs2)));
         }
         r
     }
@@ -6081,11 +6081,11 @@ impl<'a> Socket<'a> {
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
                 #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
-                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
+                (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
         ensures
             ctx_ok(final(cx)),
-            x is Ok ==> final(cx).wire@ == old(cx).wire@.push(wire_of(pkt.0, pkt.1)),
-            x is Err ==> final(cx).wire@ == old(cx).wire@,
+            x is Ok ==> final(cx).wire@@ == old(cx).wire@@.push(wire_of(pkt.0, pkt.1)),
+            x is Err ==> final(cx).wire@@ == old(cx).wire@@,
     {
         emit(cx, meta, pkt)
     }
@@ -6108,11 +6108,11 @@ impl<'a> Socket<'a> {
                 #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
             // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
-                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
+                (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
         ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
             // [N10-3] IOMatch: what `emit` put on the wire, if anything, is what the records add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, final(self).gh.log@@, rs) && no_recv(rs)
-                && final(self).wire_ok(old(cx).wire@, final(cx).wire@, rec_sends(rs)),
+                && final(self).wire_ok(old(cx).wire@@, final(cx).wire@@, rec_sends(rs)),
     {
         hide(Socket::coupled); // [N3] the coupling goes through the lemmas
         hide(wrap32); // [N3]

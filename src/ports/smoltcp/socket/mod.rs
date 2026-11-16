@@ -77,14 +77,14 @@ pub struct Context {
     pub max_transmission_unit: usize,
     pub rand: Rand,
     pub ip_addrs: Vec<IpAddress>,
-    pub wire: Ghost<Seq<WireSeg>>,
+    pub wire: Tracked<crate::protocol::ghost_log_handle::GHist<WireSeg>>, // [A21-7] a history: written by the interface's `emit` only
 }
 
 impl Context {
     pub fn new(now: Instant, ip_mtu: usize, seed: u64, ip_addrs: Vec<IpAddress>) -> (r: Context)
-        ensures r.now == now, r.ip_mtu == ip_mtu, r.max_transmission_unit == ip_mtu, r.wire@ == Seq::<WireSeg>::empty(), // [N10-3]
+        ensures r.now == now, r.ip_mtu == ip_mtu, r.max_transmission_unit == ip_mtu, r.wire@@ == Seq::<WireSeg>::empty(), // [N10-3]
     {
-        Context { now, ip_mtu, max_transmission_unit: ip_mtu, rand: Rand::new(seed), ip_addrs, wire: Ghost(Seq::empty()) }
+        Context { now, ip_mtu, max_transmission_unit: ip_mtu, rand: Rand::new(seed), ip_addrs, wire: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())) }
     }
 
     pub(crate) fn now(&self) -> (r: Instant)

@@ -2922,7 +2922,7 @@ pub struct Host<E: Engine, L: LockManager> {
     pub sched: TxnScheduler<E, L>,
     pub inflight: InFlights,
     pub snaps: Vec<E::Snap>,
-    pub outs: Ghost<Seq<crate::ports::tikv::surface::store::Reply>>, // [CS-3] the replies sent that the spec observes
+    pub outs: Tracked<crate::protocol::ghost_log_handle::GHist<crate::ports::tikv::surface::store::Reply>>, // [A21-7] a history // [CS-3] the replies sent that the spec observes
 }
 
 impl<E: Engine, L: LockManager> Host<E, L> {
@@ -2969,7 +2969,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         &&& forall|c1: u64, c2: u64| c1 != c2 && (#[trigger] self.live(c1)) is Some && (#[trigger] self.live(c2)) is Some ==>
             txns_disjoint(self.live(c1).unwrap(), self.live(c2).unwrap())
         // [CS-3] IOMatch's output half: every reply sent has its record in the history
-        &&& crate::ports::tikv::surface::store::io_out(self.e.log(), self.outs@)
+        &&& crate::ports::tikv::surface::store::io_out(self.e.log(), self.outs@@)
     }
 
     /// The host over a store with the invariant: the latches hold the store's fresh token map; nothing is live.
@@ -2982,7 +2982,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
         let toks = e1.fresh_tokens();
         let latches = Latches::new(latch_size, toks);
         let sched = TxnScheduler::<E, L>::new_for_port(latches, lock_mgr, concurrency_manager, txn_status_cache);
-        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Ghost(Seq::empty()) };
+        let h = Host { e: e1, sched, inflight: InFlights { entries: Vec::new() }, snaps: Vec::new(), outs: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())) };
         proof {
             h.sched.lemma_new_inv();
             assert forall|c: u64| !(#[trigger] h.sched.inner.pooled(c)) by {}
@@ -3362,7 +3362,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                 }
                 let WriteResult { to_be_write: batch, pr, lock_guards, new_acquired_locks, known_txn_status, ctx: wctx, .. } = wr;
                 let _receipt = self.sched.effect_hook(&mut self.e, cid, batch, Ghost(log1), Ghost(sch1));
-                proof { crate::ports::tikv::surface::store::lemma_io_out_extends(h, log1, self.outs@); }
+                proof { crate::ports::tikv::surface::store::lemma_io_out_extends(h, log1, self.outs@@); }
                 // [CS-3] the commit's status reply, before the reply leaves (`on_write_finished`): at the transaction's
                 // primary's store the `ObserveStatus` record joins the history and the reply the replies sent, matched;
                 // the other live commands stay ready (the authority only grows, `lemma_ready_observe`)
@@ -3371,7 +3371,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                     let ghost t = tu as int;
                     let ghost cg = cmdg->Commit_0;
                     let ghost v1 = self.e.view();
-                    let ghost outs1 = self.outs@;
+                    let ghost outs1 = self.outs@@;
                     proof {
                         assert(crate::ports::tikv::surface::ready::commit_static(cfg, si, cg));
                         assert(crate::ports::tikv::surface::drivers::commit_evidence(cfg, si, h, env0, oth, cg));
@@ -3391,7 +3391,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
                             }
                         }
                     }
-                    self.outs = Ghost(if primary_here { outs1.push(r) } else { outs1 });
+                    proof { if primary_here { self.outs.borrow_mut().push(r); } } // [A21-7]
                     proof { if primary_here { rep_g = Some(r); } } // [SR]
                 }
                 let ghost s1 = self.sched.inner;
@@ -3425,7 +3425,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             TxnSchedulerInner::exec_kept(h0.sched.inner, h1.sched.inner, cid),
             forall|c2: u64| c2 != cid && (#[trigger] h0.live(c2)) is Some ==> cmd_ready(h1.e.cfg(), h1.e.id(), h1.e.log(), h1.e.env(), h1.e.others(), h0.live(c2).unwrap())
                 && cmd_ticketed(h1.e.env(), h0.live(c2).unwrap()), // [T3b-4 step 2b]
-            crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@), // [CS-3]
+            crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@@), // [CS-3]
         ensures h1.host_inv(),
     {
         lemma_slots_num();
@@ -3486,7 +3486,7 @@ impl<E: Engine, L: LockManager> Host<E, L> {
             assert(c1 != cid && c2 != cid);
             assert(h1.live(c1) == h0.live(c1) && h1.live(c2) == h0.live(c2));
         }
-        assert(crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@)); // [CS-3]
+        assert(crate::ports::tikv::surface::store::io_out(h1.e.log(), h1.outs@@)); // [CS-3]
     }
 
     /// The deadline event of a command fires: its callback is taken and answered (if not owned already).

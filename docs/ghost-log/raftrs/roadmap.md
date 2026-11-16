@@ -2270,6 +2270,22 @@ event log groups stay the node's invariants: they read storage, which the handle
 (`responses`) is left a plain ghost field: the send interface (`notify_operation`) is what writes it. No logic
 changed.
 
+**A21-7, the I/O records (2026-11-16, branch `io-record`).** The I/O record of a case is what its send and
+receive interfaces write (the send rule's third step: the wrapper maintains the record IOMatch reads). Where it
+was a plain ghost field it is now a `Tracked<GHist<..>>`, so that the interface is the only writer by type, not
+by convention:
+
+| Case | Record | Written by |
+|---|---|---|
+| raft-rs | `RawNode::sent`, `RawNode::recvd` | `hand_out` (`extend_to`), `step` (`push`) |
+| smoltcp | `Context::wire` | the interface's `emit` (its contract; no verified code writes it) |
+| Qdrant | `ConsensusManager::responses` | `notify_operation` (its contract; no verified code writes it) |
+| TiKV (sequential host) | `Host::outs` | the commit arm of the reply (`push`) |
+
+Already not assignable: kad's input record (`InputLog`, tracked, since IOMatch-in), TiKV's concurrent host
+(`GhostVarAuth`), Timely's channel records (uninterpreted functions of the transport), OpenRaft (its output is
+the real command queue). `GHist`'s operations now state the records directly (`self@ == ..`). No logic changed.
+
 **Status.** smoltcp and OpenRaft: merged into main `bbdb8f12` (gate green at `d5218975`, 2026-11-16: 9,471
 verified / 0 errors, no trigger notes; logs `~/gate-logs/log-handle-d5218975`). raft-rs: **gate green** at `6d075e8d`
 (2026-11-16: format, test, lint, rolling 9,464 verified / 0 errors, drift, mako; no trigger notes; the raft-rs audit
@@ -2281,8 +2297,7 @@ index regenerated; logs `~/gate-logs/raftrs-handle-6d075e8d`), merged into main 
 trigger notes; negative controls all rejected; logs `~/gate-logs/timely-handle-aef3a73a`). Both merged into main
 the same day.
 
-**Not done.** The ghost fields that are not logs: the I/O records (`sent`, `recvd`, Qdrant's `responses`, written
-by the send and receive interfaces), OpenRaft's mirrors (shadow log, vote record, durable prefix), smoltcp's
+**Not done.** The ghost fields that are neither logs nor I/O records: OpenRaft's mirrors (shadow log, vote record, durable prefix), smoltcp's
 sequence-number origins; TiKV, delta-rs, quinn and Mako were not part of this line.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)

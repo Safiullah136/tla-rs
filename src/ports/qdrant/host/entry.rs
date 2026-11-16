@@ -487,8 +487,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                         assert(h1[i] == h0[i]);
                     }
                 }
-                assert forall|i: int| 0 <= i < h1.len() implies self.responses@[i].0 == (#[trigger] h1[i]).op
-                    && reads(h1[i].label, self.responses@[i].1) by {
+                assert forall|i: int| 0 <= i < h1.len() implies self.responses@@[i].0 == (#[trigger] h1[i]).op
+                    && reads(h1[i].label, self.responses@@[i].1) by {
                     if i < h0.len() { assert(h1[i] == h0[i]); }
                 }
                 if known(h1) {

@@ -248,8 +248,8 @@ impl ExecBridge<RaftP> for RaftRsWire {
 pub open spec fn rn_call<T: Storage>(a: RawNode<T>, b: RawNode<T>) -> bool {
     &&& b.wf()
     &&& crate::protocol::Raft::ghost_log::log_grows(a.raft.log@@, b.raft.log@@)
-    &&& gx::grows(a.sent@, b.sent@)
-    &&& gx::grows(a.recvd@, b.recvd@)
+    &&& gx::grows(a.sent@@, b.sent@@)
+    &&& gx::grows(a.recvd@@, b.recvd@@)
     &&& b.recv_base@ == a.recv_base@
     &&& b.raft.c == a.raft.c
     &&& b.raft.universe() == a.raft.universe()
@@ -258,7 +258,7 @@ pub open spec fn rn_call<T: Storage>(a: RawNode<T>, b: RawNode<T>) -> bool {
 /// A fresh node: what `RawNode::new_gated` ensures.
 pub open spec fn rn_fresh<T: Storage>(a: RawNode<T>) -> bool {
     &&& a.wf()
-    &&& a.sent@.len() == 0 && a.recvd@.len() == 0
+    &&& a.sent@@.len() == 0 && a.recvd@@.len() == 0
     &&& a.recv_base@ == a.raft.log@@.len()
     &&& no_recvs(Seq::<GEntry>::empty(), a.raft.log@@)
 }
@@ -267,8 +267,8 @@ pub open spec fn rn_fresh<T: Storage>(a: RawNode<T>) -> bool {
 pub open spec fn rn_run<T: Storage>(st: Seq<RawNode<T>>, ts: Seq<int>, te: Seq<int>) -> gx::NodeRun<RaftP, Message> {
     gx::NodeRun {
         logs: Seq::new(st.len(), |c: int| st[c].raft.log@@),
-        sent: Seq::new(st.len(), |c: int| st[c].sent@),
-        recvd: Seq::new(st.len(), |c: int| st[c].recvd@),
+        sent: Seq::new(st.len(), |c: int| st[c].sent@@),
+        recvd: Seq::new(st.len(), |c: int| st[c].recvd@@),
         ts: ts,
         te: te,
     }
@@ -332,23 +332,23 @@ pub proof fn lemma_rn_node_ok<T: Storage>(u: Set<u64>, i: int, st: Seq<RawNode<T
     assert forall|c: int| 0 <= c <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<RaftP, RaftRsWire>(b, cfg, i, r, c) by {
         lemma_rn_kept(u, i, st, ts, te, c);
         let s = st[c];
-        assert(r.logs[c] == s.raft.log@@ && r.sent[c] == s.sent@ && r.recvd[c] == s.recvd@);
+        assert(r.logs[c] == s.raft.log@@ && r.sent[c] == s.sent@@ && r.recvd[c] == s.recvd@@);
         // the node's rank is `i` (its constants, which every call keeps)
         st[0].raft.lemma_node_cert();
         assert(s.raft.c@.my_id == i);
-        assert(sent_ok(s.sent@, u, s.raft.log@@) && sent_from(s.sent@, u, i));
-        assert forall|x: int| 0 <= x < s.sent@.len() implies b.recorded(cfg, i, s.raft.log@@, #[trigger] s.sent@[x]) by {}
-        assert(recvd_ok(s.recvd@, s.recv_base@, u, s.raft.log@@));
+        assert(sent_ok(s.sent@@, u, s.raft.log@@) && sent_from(s.sent@@, u, i));
+        assert forall|x: int| 0 <= x < s.sent@@.len() implies b.recorded(cfg, i, s.raft.log@@, #[trigger] s.sent@@[x]) by {}
+        assert(recvd_ok(s.recvd@@, s.recv_base@, u, s.raft.log@@));
         assert forall|q: int| 0 <= q < s.raft.log@@.len() && (#[trigger] s.raft.log@@[q]) is Recv implies
-            exists|t: int| 0 <= t < s.recvd@.len() && b.reads(cfg, i, s.raft.log@@[q], #[trigger] s.recvd@[t]) by {
+            exists|t: int| 0 <= t < s.recvd@@.len() && b.reads(cfg, i, s.raft.log@@[q], #[trigger] s.recvd@@[t]) by {
             if q < st[0].recv_base@ {
                 // the fresh node's log holds no receipt
                 gk::lemma_log_grows_keeps::<RaftP>(st[0].raft.log@@, s.raft.log@@, q);
                 reveal(no_recvs);
                 assert(!(st[0].raft.log@@[q] is Recv));
             } else {
-                let t = choose|t: int| 0 <= t < s.recvd@.len() && recv_modeled(s.recvd@[t]) && #[trigger] recv_reads(u, s.raft.log@@[q], s.recvd@[t]);
-                assert(b.reads(cfg, i, s.raft.log@@[q], s.recvd@[t]));
+                let t = choose|t: int| 0 <= t < s.recvd@@.len() && recv_modeled(s.recvd@@[t]) && #[trigger] recv_reads(u, s.raft.log@@[q], s.recvd@@[t]);
+                assert(b.reads(cfg, i, s.raft.log@@[q], s.recvd@@[t]));
             }
         }
     }

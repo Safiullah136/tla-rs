@@ -428,10 +428,10 @@ pub struct RawNode<T: Storage> {
     // Index which the given committed entries should start from.
     pub commit_since_index: u64, // [port, T9] fields `pub` (they appear in the contracts below)
     /// [A19] IOMatch's I/O record, the send half: every message handed to the host (`gen_light_ready`).
-    pub sent: Ghost<Seq<Message>>,
+    pub sent: Tracked<crate::protocol::ghost_log_handle::GHist<Message>>, // [A21-7] a history: written by `hand_out` only
     /// [A19] and the receive half: every message handed to `step`, and where this incarnation's log began
     /// (a restarted node's log carries the receipts of its earlier life).
-    pub recvd: Ghost<Seq<Message>>,
+    pub recvd: Tracked<crate::protocol::ghost_log_handle::GHist<Message>>, // [A21-7] a history: written by `step` only
     pub recv_base: Ghost<nat>,
 }
 
@@ -444,11 +444,11 @@ impl<T: Storage> RawNode<T> {
     pub open spec fn wf(&self) -> bool {
         &&& self.raft.inv()
         // [A19] IOMatch's send half: what was handed out stays recorded (`Raft::inv`'s `wire_ok` covers the queue)
-        &&& crate::ports::raftrs::surface::bindings::sent_ok(self.sent@, self.raft.universe(), self.raft.log@@)
+        &&& crate::ports::raftrs::surface::bindings::sent_ok(self.sent@@, self.raft.universe(), self.raft.log@@)
         // [A19] IOMatch's receive half: every `Recv` this incarnation recorded reads a message handed to `step`
-        &&& crate::ports::raftrs::surface::bindings::recvd_ok(self.recvd@, self.recv_base@, self.raft.universe(), self.raft.log@@)
+        &&& crate::ports::raftrs::surface::bindings::recvd_ok(self.recvd@@, self.recv_base@, self.raft.universe(), self.raft.log@@)
         // [A20-2] and the handed-out messages name this node as their sender
-        &&& crate::ports::raftrs::surface::bindings::sent_from(self.sent@, self.raft.universe(), self.raft.c@.my_id)
+        &&& crate::ports::raftrs::surface::bindings::sent_from(self.sent@@, self.raft.universe(), self.raft.c@.my_id)
         &&& self.commit_since_index < u64::MAX
         // [0b-0] the apply cursor sits between what is applied and what is committed:
         // `advance_apply` hands it to `commit_apply`, which aborts outside that range;
@@ -630,8 +630,8 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
-            sent: Ghost(Seq::empty()), // [A19]
-            recvd: Ghost(Seq::empty()), // [A19]
+            sent: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
+            recvd: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
             recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
@@ -689,7 +689,7 @@ impl<T: Storage> RawNode<T> {
             &&& n.raft.inv()
             &&& fully_closed(n.raft.log@@) // [A9] the configuration load is the first closed segment
             // [A20-2] a fresh node: nothing handed out or in, and no receipt in its log
-            &&& n.sent@.len() == 0 && n.recvd@.len() == 0
+            &&& n.sent@@.len() == 0 && n.recvd@@.len() == 0
             &&& n.recv_base@ == n.raft.log@@.len()
             &&& crate::ports::raftrs::surface::bindings::no_recvs(Seq::<crate::protocol::Raft::ghost_log::Entry>::empty(), n.raft.log@@)
         },
@@ -765,8 +765,8 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
-            sent: Ghost(Seq::empty()), // [A19]
-            recvd: Ghost(Seq::empty()), // [A19]
+            sent: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
+            recvd: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
             recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
@@ -1132,8 +1132,8 @@ impl<T: Storage> RawNode<T> {
             max_number: 0,
             records: VecDeque::new(),
             commit_since_index: config.applied,
-            sent: Ghost(Seq::empty()), // [A19]
-            recvd: Ghost(Seq::empty()), // [A19]
+            sent: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
+            recvd: Tracked(crate::protocol::ghost_log_handle::GHist::new(Seq::empty())), // [A19]
             recv_base: Ghost(recv_base0), // [A19]
         };
         rn.prev_hs = rn.raft.hard_state();
@@ -1338,9 +1338,9 @@ impl<T: Storage> RawNode<T> {
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).raft.step_pre(m),
             old(self).raft.propose_in_universe(m), // [A9 B34]
-        ensures self.recvd@ == old(self).recvd@.push(m), // [A19] the message joins the I/O record
+        ensures self.recvd@@ == old(self).recvd@@.push(m), // [A19] the message joins the I/O record
     {
-        self.recvd = Ghost(self.recvd@.push(m)); // [A19]
+        proof { self.recvd.borrow_mut().push(m); } // [A19, A21-7]
         // Ignore unexpected local messages receiving over network
         if is_local_msg(m.get_msg_type()) {
             return Err(Error::StepLocalMsg);
@@ -1403,12 +1403,12 @@ impl<T: Storage> RawNode<T> {
         ensures
             out@ == old(self).raft.msgs@,
             self.raft.msgs@.len() == 0,
-            self.sent@ == old(self).sent@ + out@,
+            self.sent@@ == old(self).sent@@ + out@,
             self.raft == (Raft { msgs: self.raft.msgs, ..old(self).raft }),
             *self == (RawNode { raft: self.raft, sent: self.sent, ..*old(self) }),
     {
         let out = crate::ports::raftrs::shims::take_vec(&mut self.raft.msgs);
-        self.sent = Ghost(self.sent@ + out@);
+        proof { let s2 = self.sent@@ + out@; assert(self.sent@@.is_prefix_of(s2)) by { assert(self.sent@@ =~= s2.subrange(0, self.sent@@.len() as int)); } self.sent.borrow_mut().extend_to(s2); } // [A21-7]
         out
     }
 
@@ -1466,26 +1466,26 @@ impl<T: Storage> RawNode<T> {
             // [A3] emission: the wire copies leave the node (`wire_ok` is trivial on an empty queue)
             let ghost pre_q = self.raft;
             // [A19] the outbox joins the I/O record: each message was a recorded copy while queued (`wire_ok`)
-            let ghost sent0 = self.sent@;
+            let ghost sent0 = self.sent@@;
             rd.messages = self.hand_out();   // [port, SR] `take_vec(&mut self.raft.msgs)` and the I/O record's growth, as the send interface
             proof { assert(self.raft.inv()); }
             proof {
                 let u = self.raft.universe();
-                assert forall|j: int| 0 <= j < self.sent@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@[j]).msg_type) implies
-                    crate::ports::raftrs::surface::bindings::comps_recorded_in(self.raft.log@@, u, self.sent@[j], crate::ports::raftrs::surface::views::msg_view_count(self.sent@[j])) by {
+                assert forall|j: int| 0 <= j < self.sent@@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@@[j]).msg_type) implies
+                    crate::ports::raftrs::surface::bindings::comps_recorded_in(self.raft.log@@, u, self.sent@@[j], crate::ports::raftrs::surface::views::msg_view_count(self.sent@@[j])) by {
                     if j >= sent0.len() {
                         let i = j - sent0.len();
-                        assert(self.sent@[j] == pre_q.msgs@[i]);
+                        assert(self.sent@@[j] == pre_q.msgs@[i]);
                         assert(pre_q.wire_msg_ok(pre_q.msgs@[i]));
                     }
                 }
                 // [A20-2] each names this node as its sender (`wire_msg_ok`), whose rank is `my_id` (`c_bound`)
                 self.raft.lemma_node_cert();
-                assert forall|j: int| 0 <= j < self.sent@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@[j]).msg_type) implies
-                    crate::ports::raftrs::coupling::rank(u, self.sent@[j].from) == self.raft.c@.my_id by {
+                assert forall|j: int| 0 <= j < self.sent@@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@@[j]).msg_type) implies
+                    crate::ports::raftrs::coupling::rank(u, self.sent@@[j].from) == self.raft.c@.my_id by {
                     if j >= sent0.len() {
                         let i = j - sent0.len();
-                        assert(self.sent@[j] == pre_q.msgs@[i]);
+                        assert(self.sent@@[j] == pre_q.msgs@[i]);
                         assert(pre_q.wire_msg_ok(pre_q.msgs@[i]));
                     }
                 }

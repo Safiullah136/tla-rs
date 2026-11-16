@@ -134,7 +134,7 @@ pub struct ConsensusManager<C: CollectionContainer> {
     pub wal: ConsensusOpWal, // [QD5c] [port, QT-H1] `Mutex<ConsensusOpWal>`; [port, QT-H5] public
     /// [QD5b, port-owned] IOMatch's output record: the results the driver handed the notifier, with their operations
     /// (`notify_operation`). It is the side P4 compares with what storage did, so it is not computed from storage.
-    pub responses: Ghost<Seq<(ConsensusOperations, StorageResult<bool>)>>,
+    pub responses: Tracked<crate::protocol::ghost_log_handle::GHist<(ConsensusOperations, StorageResult<bool>)>>, // [A21-7] a history: written by `notify_operation` only
     /// [QD5c, port-owned] the node's history: one segment per committed operation applied (the roadmap's §4 log),
     /// and the view of storage where it starts (a constant).
     pub log: Tracked<self::handles::NodeLogH>, // [A21] changed only by an extension of its history
@@ -289,7 +289,7 @@ pub open spec fn responded_one<C: CollectionContainer>(
             r is Err && r->Err_0 is ServiceError && m1.responses == m0.responses && m1.log == m0.log
                 && m1.storage() == m0.storage()
         } else {
-            &&& m1.responses@ == m0.responses@.push((o, r))
+            &&& m1.responses@@ == m0.responses@@.push((o, r))
             // [QD5c] the history gains the operation's segment
             &&& m1.log@@ == NodeLog { history: m0.log@@.history.push(Seg { op: o, label: reading(m0, o, r) }), ..m0.log@@ }
             &&& r is Err && !(r->Err_0 is ServiceError) ==> m1.storage() == m0.storage()
@@ -367,9 +367,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     pub open spec fn node_inv(self) -> bool {
         &&& known(self.log@@.history) ==> self.host_inv() && view(self.storage()) == run(self.log@@.view0, self.log@@.history)
         &&& log_refines(self.log@@.view0, self.log@@.history)
-        &&& self.responses@.len() == self.log@@.history.len()
-        &&& forall|i: int| 0 <= i < self.log@@.history.len() ==> self.responses@[i].0 == (#[trigger] self.log@@.history[i]).op
-            && reads(self.log@@.history[i].label, self.responses@[i].1)
+        &&& self.responses@@.len() == self.log@@.history.len()
+        &&& forall|i: int| 0 <= i < self.log@@.history.len() ==> self.responses@@[i].0 == (#[trigger] self.log@@.history[i]).op
+            && reads(self.log@@.history[i].label, self.responses@@[i].1)
     }
 }
 
