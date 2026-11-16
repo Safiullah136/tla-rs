@@ -1,0 +1,35 @@
+# P-K3 (branch kad-perf, 2026-11-02): ClosestPeersIter::next copied the walked entry's key at every step
+# found by K1 (perf.md): MODE=micro WORKLOAD=queries N=100 Q=2000 DISJOINT=1 was 1.30x upstream on c7i.8xlarge
+# (Sapphire Rapids; 1.02x on the shared AMD EPYC 7702P box), 1.27x at N=1000; the other query configurations 0.93-1.01x
+# machine: c7i.8xlarge, Ubuntu 24.04, kernel 7.0.0-1014-aws; one core (taskset -c 2), the box otherwise idle
+
+## the gap grows with the number of queries (medians of 3, ms; N=100, one core)
+Q=500  disjoint=0 upstream 29.4  fork 26.1  ratio 0.886
+Q=500  disjoint=1 upstream 44.6  fork 43.3  ratio 0.972
+Q=1000 disjoint=0 upstream 71.8  fork 69.9  ratio 0.973
+Q=1000 disjoint=1 upstream 139.9 fork 148.5 ratio 1.061
+Q=2000 disjoint=0 upstream 207.5 fork 211.7 ratio 1.020
+Q=2000 disjoint=1 upstream 642.7 fork 832.0 ratio 1.295
+Q=4000 disjoint=0 upstream 843.3 fork 982.7 ratio 1.165
+Q=4000 disjoint=1 upstream 3556.4 fork 4310.4 ratio 1.212
+
+## perf stat, Q=2000 DISJOINT=1: the same instructions, more cycles and L1 misses
+upstream:  2,391,108,668 cycles  4,505,619,779 instructions  110,039,209 L1-dcache-load-misses  41.5M dTLB misses
+fork:      3,104,777,227 cycles  4,594,394,048 instructions  138,904,672 L1-dcache-load-misses  42.9M dTLB misses
+
+## perf record (symbols): ClosestPeersIter::next is 71% of upstream's samples, 77% of the fork's
+## perf annotate of the fork's next: loads at 0x580/0x588/0x598(node, 32*idx), the node's key array (11 x 128-byte
+## values first, then 11 x 32-byte keys): `let k = *kr;` at every step of the walk; 9.5% of next's samples on them
+## (upstream walks `values_mut()` and reads no key)
+
+## the change: `let ghost k = *kr;` and `contacted = Some(*kr);` (the key is read for a contact only)
+## A/B on the instance (one core, the box running the KAD-10 grid on others), ms:
+upstream 639 643 661 642 667   fork 855 829 894 834 853   fork with the change 699 712 672 672 679
+## perf stat, same conditions: upstream 2.71G cycles, 4.54G instructions, 107.6M L1 misses (735.6 ms);
+##   fork with the change 2.54G cycles, 4.39G instructions, 112.7M L1 misses (692.9 ms)
+
+## Verus 0.2026.10.18 (verus-1018), default rlimit:
+## --verify-module ports::kad::query::peers::closest -> verification results:: 82 verified, 0 errors
+## upstream kad suite on the regenerated fork (make_fork.sh; the only difference in the fork tree is this file):
+test result: ok. 90 passed; 0 failed
+test result: ok. 4 passed; 0 failed (tests/client_mode.rs)

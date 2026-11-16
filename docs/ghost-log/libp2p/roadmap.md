@@ -336,6 +336,7 @@ maintenance jobs, record filtering as a nondeterministic application choice.
 | KG30 | code violates (K3-4b), **fixed on branch `libp2p-kad-fixes` (2026-10-08)** | a dial failure or the last connection's close fails the peer in every query (`on_failure`) while its request may still be in flight on another connection or parked in `pending_rpcs`; the reply was then reported (`FoundRecord`, `FoundProviders`) although the query counts the peer as failed (KAD-18, failure-log #31) | the fix reports a reply's record or providers only if the query took the reply; `transport::axiom_late_reply_gate` is deleted (`fixes.md` §4) |
 | KG29 | code violates (K3-5), **fixed on branch `libp2p-kad-fixes` (2026-10-08)** | `GetProvidersRes` learnt a reply's providers as lookup candidates; the spec's lookup learns the closer peers (KAD-16, failure-log #29) | the fix makes only the closer peers candidates (the providers' addresses still filed); KG29's half of the axiom is deleted (`fixes.md` §4) |
 | KG10 | trusted (was: code violates (K2); **fixed on branch `libp2p-kad-fixes`, 2026-10-09**) | `Config::new`'s defaults meet `Config::wf` (`new` stays outside `verus!`). Before the fix: `Behaviour::with_config` needed bounded TTLs, positive bounded job intervals, a bounded bucket pending timeout and a bounded periodic bootstrap interval, and `Config`'s setters accepted any `Duration` (KAD-11, KAD-12, KAD-13) | by inspection of `new`'s defaults; the setters keep `wf`, now `Config`'s type invariant, and `with_config` has no precondition on the configuration (`fixes.md` §4) |
+| KG39 | trusted boundary (IOMatch-in, 2026-11-01) | the trait shell `on_connection_handler_event` hands the dispatcher the token of the event it forwards: the dispatcher's premise `tok.view() == (source, event)` (`surface/inputs.rs`; the shell's `Tracked::assume_new()`, outside `verus!`) | the shell is one line that mints one token and passes it with the event; no other code can mint a token or extend the input record, so every recorded input is an event handed in (`coupling.md` §19) |
 
 Rows for code that violates the spec are added in K3 as they appear, one per finding, so that the rest of
 the proof can proceed without fixing the code first.
@@ -514,3 +515,34 @@ the library's trait method declarations to the protocol instance's implementatio
 host-contract tables too. The own figure is 1,347 (views 264, scope 32, coupling 343, bindings 212, trusted
 496).
 
+
+## 13. Certified before sent (2026-11-15, branch `kad-send`)
+
+The rule (`../openraft/roadmap.md` §0.7): for every message, (1) the segment it belongs to is certified, (2) its
+`Send` is recorded, (3) it is handed out.
+
+**What the port already had.** A segment is recorded whole (`gl::full_seg`, the `log_*` functions), and only with
+`gl::lemma_full_seg`, whose premise is the specification's step (`snode::node_step`). So a record is certified when
+it is made: (1) and (2) are one step, as in OpenRaft. What was missing was the order of (2) and (3): the swarm
+queue was filled by `self.queued_events.push_back` anywhere, in three places before the segment was recorded.
+
+**The send interface.** `hand_out(q, glog, x, Ghost(id))` (`behaviour.rs`) is `push_back` for a message to the
+handler that goes on the wire (`is_message`). It requires `entry_ok(x, id, glog@)`: the node's log records a `Send`
+from this node to the peer whose body the message says (`send_need`). It takes the queue and the log as the two
+fields, not `self`, so it can be called while a query of the pool is borrowed.
+
+| Site | Before | Now |
+|---|---|---|
+| `on_connection_handler_event_k3`: the `FindNode`, `GetProviders` and `GetRecord` replies | recorded (`log_serve`), then pushed; `sent_ok` shown after the push | `sent_ok` shown before; `hand_out` |
+| `record_received`: the echo of a stored record | recorded, then pushed | `hand_out` |
+| `record_received`: the echo of a record not stored (the local node is its publisher) | pushed, then recorded | recorded, then `hand_out` |
+| `poll_k3`: a query's outbound request | pushed while the query was borrowed; `log_sent` after the branches | `log_sent` is called in each of the four branches (ghost code only; the executable statements are as they were), in the sending branch before `hand_out` |
+
+**Not through the interface.** A stream reset and a mode change are not messages (`is_message` is false). The
+events for the application (`GenerateEvent`, twenty sites) still enter the queue by `push_back`; their binding is
+`queue_ok_seq` at the step's end, as before. `pending_rpcs` (a request kept for a peer being dialed, handed to the
+handler by the unverified `preload_new_handler`) has no binding at all: KG20, unchanged.
+
+**Status.** `ports::kad::behaviour`: 221 verified at the default rlimit, no trigger notes. **Gate green** at `929720ba`
+(2026-11-15: format, test, lint, rolling 9,448 verified / 0 errors, drift, mako; no trigger notes; a fresh
+checkout; logs `~/gate-logs/kad-send-929720ba`). Not merged.

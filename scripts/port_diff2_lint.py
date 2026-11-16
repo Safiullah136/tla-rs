@@ -43,7 +43,10 @@ OPENRAFT = {
 # the composition theorem, the shims, the module wiring, and ([A13]) the read outputs' witnesses.
 # Not subject to the only-add-proof rule.
 PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs", "outputs.rs", "certs.rs",
-            "views.rs", "scope.rs", "couple.rs", "bindings.rs", "scope_gen.rs", "views_gen.rs"}  # [A16] surface/
+            "views.rs", "scope.rs", "couple.rs", "bindings.rs", "scope_gen.rs", "views_gen.rs",  # [A16] surface/
+            "step.rs",  # [A19] surface/step.rs, the step template
+            "crash_run.rs", "crash_fold.rs", "crash_induct.rs",  # [B45, M5] the crash composition (verification only)
+            "exec_bridge.rs"}  # [A20-3] the run model's bridge
 # Hand-written replacement modules (diff-1 ledger §4: the proto shell is T2, the error shell is
 # T8/T9): edits there are diff-1 work, registered as a whole.
 WHOLE_FILE_T = {"eraftpb.rs": "T2", "errors.rs": "T8"}
@@ -52,7 +55,8 @@ GHOST_CALL = re.compile(
     r"^\s*(self\.|self\.state\.|self\.engine\.state\.|self\.engine\.|state\.)?(ghost_[a-z_]+|record_[a-z_]+|ghost_set|ghost_send|ghost_emit|ghost_set_if|ghost_send_if|ghost_accept_append|"
     r"open_recv|open_recv_if|open_tick|close_seg|close_seg_if|settle|reopen_recv_if|"
     r"lemma_[a-z0-9_]+|Self::lemma_[a-z0-9_]+|[A-Za-z_:]*::lemma_[a-z0-9_]+)\s*\(")
-GHOST_START = re.compile(r"^\s*(proof\s*\{|assert\s*\(|assert\s+forall|assert_seqs_equal|reveal|broadcast use)")
+# [A19] and a continuation line of a `broadcast use` list (a lemma, a group or an axiom by path)
+GHOST_START = re.compile(r"^\s*(proof\s*\{|assert\s*\(|assert\s+forall|assert_seqs_equal|reveal|broadcast use|[\w:]+::(lemma_|group_|axiom_)\w+\s*[,;])")
 GHOST_LINE = re.compile(
     r"^\s*(let\s+ghost\b|let\s+tracked\b|#\[verifier|#!\[verifier|requires\b|ensures\b|invariant\b|decreases\b|"
     r"(pub(\(\w+\))?\s+)?(open\s+|closed\s+|uninterp\s+)?(spec|proof)\s+fn\b|ghost\s+)")
@@ -61,7 +65,9 @@ SPEC_SYNTAX = re.compile(r"(==>|&&&|\|\|\||forall\||exists\||\bold\(|@\b|@\.|@\[
 REGISTER = re.compile(r"\[(port,\s*T\d|port,\s*A\d|0b-\d|A[2-7](-\d)?[ \]]|A7 B\d|fix,?\s*F\d)")
 GHOST_TAG = re.compile(r"\[(A[0-9]|0b-|A7|A3|A4|A5)")
 COMMENT = re.compile(r"^\s*(//|/\*|\*)")
-STRUCT_OK = re.compile(r"^\s*(use\s|pub use\s|verus!\s*\{|\}\s*//\s*verus!|[\{\}\)\];,]+\s*(//.*)?$|where\b|#\[(derive|allow|inline|cfg|doc)|pub\s+(struct|enum)\s|impl\b)")
+# [A19] `step_contract! {` / `} // step_contract!` wrap a method in the step template (surface/step.rs), which adds
+# contract clauses only: structure, like `verus! {`.
+STRUCT_OK = re.compile(r"^\s*(use\s|pub use\s|verus!\s*\{|\}\s*//\s*verus!|step_contract!\s*\{\s*$|\}\s*//\s*step_contract!|[\{\}\)\];,]+\s*(//.*)?$|where\b|#\[(derive|allow|inline|cfg|doc)|pub\s+(struct|enum)\s|impl\b)")
 ATTR_REMOVAL_OK = re.compile(r"^\s*#\[verifier::external_body\]")
 
 

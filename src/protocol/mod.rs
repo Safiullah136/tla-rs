@@ -17,15 +17,19 @@ pub mod TwoPhase;
 pub mod VerticalPaxos;
 pub mod common;
 pub mod Tcp; // [N0] Abstract RFC 9293 endpoint spec (docs/ghost-log/smoltcp/roadmap.md §3).
+pub mod Qdrant; // [QD1-3] Qdrant's cluster-metadata model (docs/ghost-log/qdrant/roadmap.md §3)
 pub mod ghost_log_core; // [A14 T1] the protocol-independent ghost-log core (prototype)
 pub mod ghost_log_certs; // [A14 T1] certificates as positions in the log, generic over the marks
 pub mod ghost_log_wire; // [A14 T1] the send rule: queued wire messages are copies of recorded sends
 pub mod ghost_log_outputs; // [A14 T1] outputs witnessed by segments
 pub mod ghost_log_local; // [A14 T1] a protocol's log-shape conditions (wf, routing) and the segment views
-pub mod ghost_log_node; // [A14 T1] the ghost operations over a node that keeps a log
+pub mod ghost_log_node; // [A22] an open segment's permission and its certification (the operations are GLog's, ghost_log_handle)
+pub mod ghost_log_handle; // [A21] ghost resources behind an interface: the sequential log (GLog) and any guarded resource (guarded_resource!)
 pub mod ghost_log_segs; // [A14 T1] the segment-list encoding (libp2p-kad's), and its flattening to the entry stream
 pub mod ghost_log_compose; // [A14 T6] the composition theorem for any protocol (Raft and Kademlia are its instances)
 pub mod ghost_log_run; // [A18-1] the run theorem: a run meeting the per-packet contracts has a schedule the composition accepts
+pub mod ghost_log_exec; // [A20-1] the run model: run_ok derived from per-call facts and P1-P3 (one call at a time, the network, the host)
+pub mod ghost_log_crash; // [O13-1] the run model with restarts: what each call keeps, birth stamps, the exposure rule
 pub mod ghost_log_bind; // [B] the output binding: an emitted output is witnessed by a record of the log (kad's queue, Timely's sends projection)
 pub mod ghost_log_defer; // [X] deferred segments: an effect logged after the segments it preceded, when it commutes with them (kad's table maintenance)
 pub mod ghost_log_tickets; // [T] tickets: one action per Close over interleaved records (the single-action-close experiment, generic)

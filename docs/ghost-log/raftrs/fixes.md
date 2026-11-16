@@ -17,6 +17,8 @@
 | 3 (a term-0 node that refuses a pre-vote aborts; tikv/raft-rs#511) | gate row B25: a term-0 node is not asked a pre-vote it would refuse (`prevote_refused_at_term0`) | **proved without it**: B25 deleted (2026-11-02) |
 | 1 (the first `advance()` after a restart with the applied index above the stored commit index aborts; and, found while fixing it, `ready()` aborts on a snapshot below the applied index) | gate row B49: a restart's applied index is at most the stored commit index (`restart_store_ok`) | **proved without it** when the store holds the applied entries: B49 deleted, replaced by B50 (a correct leader's append overwrites nothing at or below the applied index) and the unnumbered "the store holds the applied entries" (2026-11-02) |
 
+| 10 (a single voter's early send outlives a crash that loses its new term; `b45.md`) | gate row B45: a Ready's messages leave only after it is persisted | **in progress** (B45 M4): the port takes f10′ and `ready()` states what an early send relies on; B45 becomes B45′ in M5 |
+
 Finding 4 (B26) is not a defect (decided 2026-11-02): B26 stays as the spec's scope. The TiKV side of Finding 9 is
 outside the verified code.
 
@@ -182,6 +184,27 @@ it (`append_keeps_applied`).
 Verified (Verus 0.2026.10.18, default rlimit), F1 to F3 with F5 to F9: every `ports::raftrs` module plus
 `ports::raftrs_compose_bridge` and `protocol::Raft::ghost_log_compose`: 888 verified, 0 errors, no auto-chosen trigger notes.
 
+### Finding 10: a leader's messages wait while a Ready that changed the term or the vote is unreported (f10′)
+
+**Code** (`src/ports/raftrs/{raft.rs, coupling.rs, raw_node.rs}`, `[fix F10]`; upstream patch for the
+narrower f10: `scripts/bench/raftrs/upstream_issue/patches/f10-leader-messages-wait-for-a-new-term.patch`). The
+port's `Raft` keeps `tv: TvTrack`: the term and vote of the last Ready handed out, and the number of the last Ready
+that changed them until the host reports it persisted. `ghost_mark_ready` updates it with each Ready (and each
+LightReady), `ghost_mark_persisted` clears the pending number once covered, and `ready()` sets
+`is_persisted_msg = state != Leader || tv.pending.is_some()`. f10 alone holds only the changing Ready's own messages;
+f10′ also holds the next Readies' leader messages until the change is persisted (`b45.md` §4a: a heartbeat sent
+early would carry a term the store may lose). Neither `prev_hs` (stale between `ready()` and `advance`) nor the Ready
+records (drained when a node becomes leader, the very path of Finding 10) can carry this, hence the field.
+
+**Proof.** `certs::tv_log_ok` (opaque) is part of `certs_ok`: the tracked term and vote are the last Ready mark's, and
+with nothing pending every Ready mark from the durable certificate on, that certificate included, carries them. It is
+kept by every push that is no Ready mark (a broadcast lemma, as for the certificates), by the rollback of a dangling
+opener, by the multi-entry rewrites, and by the two mark operations (`lemma_tv_push_ready`,
+`lemma_tv_push_persisted`); a restart starts it from the stored hard state (`lemma_tv_restart`). `ready()` now
+ensures `rd.spec_messages().len() > 0 ==> tv_early_ok(log)`. Six large functions of `raft.rs` needed
+`spinoff_prover` (the extra clause tipped them over their limit). `ports::raftrs::{raft, coupling, raw_node,
+certs}`: 138 + 373 verified, 0 errors. B45 itself stays until the run theorem uses this (M5).
+
 ## 3. Upstream checks
 
 On `ad13f3d` with each patch (`run_fix.sh`, 2026-11-01, after review): raft-rs's `cargo test --all` passes (271
@@ -204,6 +227,15 @@ On unpatched `ad13f3d` the tests of the faulty behaviour fail (seven for F5 to F
 `raft.rs:2905`; F3's at `raft.rs:643`, "term should be set"; three of F1's, two at `raft_log.rs:329` and one
 restoring the snapshot below the applied index); F9's control, its two tests of preserved behaviour and F1's
 restored snapshot pass there too, as they should. F2, F3 and F1 were run on 2026-11-02.
+
+**Inside TiKV (2026-11-04, `../tikv/perf.md` §4.1).** With the port as TiKV v8.5.8's `raft` crate, six of TiKV's
+integration tests fail on every run and pass on stock TiKV, all of `test_unsafe_recovery`: `force_leader_for_learner`,
+`auto_promote_learner` and `already_in_joint_state`, on raftstore and raftstore-v2. Switching F7 off in that build
+makes the first four pass; switching F5/F6 off as well makes the last two pass. TiKV's unsafe recovery relies on the
+behaviour these fixes remove: force leader makes a learner campaign (F7), and completes a joint change through a
+leader that has just demoted itself, while TiKV forces the commit index itself (F5/F6). An upstream report of F7, or
+the comment on #584 for F5/F6, should say so; a fix in raft-rs would have to keep that path working, or TiKV's force
+leader would have to change with it.
 
 ## 4. Gate
 

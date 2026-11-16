@@ -84,7 +84,7 @@ segment validity alone does not prove distributed safety or liveness.
 | Responsibility | Source |
 |---|---|
 | Protocol interface, replay, boundaries, closure, and the local refinement theorem | [ghost_log_core.rs](../../src/protocol/ghost_log_core.rs) |
-| Segment shape, labels, routing, and executable recording operations | [ghost_log_local.rs](../../src/protocol/ghost_log_local.rs), [ghost_log_node.rs](../../src/protocol/ghost_log_node.rs) |
+| Segment shape, labels, routing, and executable recording operations | [ghost_log_local.rs](../../src/protocol/ghost_log_local.rs), [ghost_log_handle.rs](../../src/protocol/ghost_log_handle.rs) (the log's handle), [ghost_log_node.rs](../../src/protocol/ghost_log_node.rs) (permissions) |
 | Constructing a complete group of records | [ghost_log_group.rs](../../src/protocol/ghost_log_group.rs) |
 | Binding actual outputs and wire messages to records | [ghost_log_bind.rs](../../src/protocol/ghost_log_bind.rs), [ghost_log_wire.rs](../../src/protocol/ghost_log_wire.rs), [ghost_log_outputs.rs](../../src/protocol/ghost_log_outputs.rs) |
 | Persistence certificates | [ghost_log_certs.rs](../../src/protocol/ghost_log_certs.rs) |

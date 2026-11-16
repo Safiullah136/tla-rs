@@ -1,0 +1,215 @@
+//! [QD1-3] The operations of the first slice and what each does to the cluster (spec.md §2). One spec step is one
+//! committed operation: accepted (`step` is `Some`), or rejected, which changes nothing. The effects are the cluster
+//! metadata protocol's, stated on the abstract state: an aborted transfer discards its destination's copy (`Dead`
+//! for a replication, removed for a move); deactivating or removing a replica aborts the transfers it takes part in.
+//!
+//! **Guards.** Each operation has the preconditions its meaning needs. The operations that can take a replica away
+//! (abort, deactivate, remove) also require that no shard loses its last source of truth (`keeps_sources`), the
+//! rule Qdrant states in its errors ("must have at least one active replica after removing"). Qdrant checks it on
+//! the state before the operation; the model states it of the state after.
+use vstd::prelude::*;
+use super::types::*;
+
+verus! {
+
+pub enum Op {
+    CreateCollection { c: CId, shards: Map<ShardId, Set<PeerId>> },
+    DeleteCollection { c: CId },
+    StartTransfer { c: CId, t: Transfer },
+    /// [S3] Qdrant's `Finish` carries the transfer it finishes; its `sync` decides whether the source goes.
+    FinishTransfer { c: CId, t: Transfer },
+    AbortTransfer { c: CId, k: TKey },
+    SetReplicaState { c: CId, shard: ShardId, peer: PeerId, state: RState, from: Option<RState> },
+    RemoveReplica { c: CId, shard: ShardId, peer: PeerId },
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pieces of the effects
+// ---------------------------------------------------------------------------------------------
+
+/// `coll` with replica `peer` of `shard` set to `st` (the shard exists).
+pub open spec fn set_replica(coll: Coll, shard: ShardId, peer: PeerId, st: RState) -> Coll {
+    Coll { shards: coll.shards.insert(shard, coll.shards[shard].insert(peer, st)), ..coll }
+}
+
+/// `coll` without replica `peer` of `shard` (the shard exists).
+pub open spec fn drop_replica(coll: Coll, shard: ShardId, peer: PeerId) -> Coll {
+    Coll { shards: coll.shards.insert(shard, coll.shards[shard].remove(peer)), ..coll }
+}
+
+/// The registered transfer named `k` (one per name, `safety.rs`'s `transfers_ok`).
+pub open spec fn transfer_of(coll: Coll, k: TKey) -> Transfer {
+    choose|t: Transfer| #![trigger coll.transfers.contains(t)] coll.transfers.contains(t) && t.key() == k
+}
+
+/// The destination's copy of `t` discarded: `Dead` for a replication, removed for a move. A replica `skip` (the
+/// one the caller removes anyway) is left alone, as is a destination without a replica.
+pub open spec fn discard_dest(coll: Coll, t: Transfer, skip: Option<(ShardId, PeerId)>) -> Coll {
+    if coll.shards.contains_key(t.shard) && coll.shards[t.shard].contains_key(t.to) && skip != Some((t.shard, t.to)) {
+        if t.sync { set_replica(coll, t.shard, t.to, RState::Dead) } else { drop_replica(coll, t.shard, t.to) }
+    } else {
+        coll
+    }
+}
+
+/// The transfer named `k` aborted: its destination's copy discarded, its record removed.
+pub open spec fn abort(coll: Coll, k: TKey, skip: Option<(ShardId, PeerId)>) -> Coll {
+    let c1 = discard_dest(coll, transfer_of(coll, k), skip);
+    Coll { transfers: c1.transfers.filter(|x: Transfer| x.key() != k), ..c1 }
+}
+
+/// Some registered transfer takes `(shard, peer)` part (as source or destination).
+pub open spec fn involved(coll: Coll, shard: ShardId, peer: PeerId) -> bool {
+    exists|t: Transfer| #![trigger coll.transfers.contains(t)] coll.transfers.contains(t) && t.involves(shard, peer)
+}
+
+/// The transfer that `(shard, peer)` takes part in: there is at most one (`safety.rs`'s `transfers_ok`: the
+/// transfers of a shard have pairwise disjoint peers, as Qdrant's start check enforces).
+pub open spec fn involving(coll: Coll, shard: ShardId, peer: PeerId) -> Transfer {
+    choose|t: Transfer| #![trigger coll.transfers.contains(t)] coll.transfers.contains(t) && t.involves(shard, peer)
+}
+
+/// Every transfer `(shard, peer)` takes part in, aborted.
+pub open spec fn abort_involving(coll: Coll, shard: ShardId, peer: PeerId, skip: Option<(ShardId, PeerId)>) -> Coll {
+    if involved(coll, shard, peer) { abort(coll, involving(coll, shard, peer).key(), skip) } else { coll }
+}
+
+/// No shard present before and after loses its last source of truth.
+pub open spec fn keeps_sources(before: Coll, after: Coll) -> bool {
+    forall|sh: ShardId| #![trigger after.shards.contains_key(sh)]
+        before.shards.contains_key(sh) && after.shards.contains_key(sh) && has_source(before.shards[sh])
+            ==> has_source(after.shards[sh])
+}
+
+/// What aborting the transfer named `k` leaves (before the guard).
+pub open spec fn abort_after(coll: Coll, k: TKey) -> Coll {
+    abort(coll, k, None)
+}
+
+/// What setting replica `peer` of `shard` to `state` leaves (before the guard): deactivating a replica first aborts
+/// the transfers it takes part in.
+pub open spec fn set_after(coll: Coll, shard: ShardId, peer: PeerId, state: RState) -> Coll {
+    let c1 = if state is Dead { abort_involving(coll, shard, peer, None) } else { coll };
+    set_replica(c1, shard, peer, state)
+}
+
+/// What removing replica `peer` of `shard` leaves (before the guard): the transfers it takes part in are aborted,
+/// its own copy left to the removal.
+pub open spec fn remove_after(coll: Coll, shard: ShardId, peer: PeerId) -> Coll {
+    let c1 = abort_involving(coll, shard, peer, Some((shard, peer)));
+    drop_replica(c1, shard, peer)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The operations
+// ---------------------------------------------------------------------------------------------
+
+/// A new collection: every listed replica `Initializing` (its peer activates it once the shard is built).
+pub open spec fn new_coll(shards: Map<ShardId, Set<PeerId>>) -> Coll {
+    Coll {
+        shards: Map::new(shards.dom(), |sh: ShardId| Map::new(shards[sh], |p: PeerId| RState::Initializing)),
+        transfers: Set::empty(),
+    }
+}
+
+/// The collection after an accepted operation on it (`None`: rejected). `s` is the cluster before.
+pub open spec fn coll_step(s: CState, coll: Coll, op: Op) -> Option<Coll> {
+    match op {
+        Op::StartTransfer { c: _, t } => {
+            let ok = coll.shards.contains_key(t.shard) && s.peers.contains(t.from) && s.peers.contains(t.to)
+                && t.from != t.to
+                && coll.shards[t.shard].contains_key(t.from) && coll.shards[t.shard][t.from].active()
+                && !has_key(coll, t.key())
+                // no other transfer of the shard shares a peer with this one
+                && !involved(coll, t.shard, t.from) && !involved(coll, t.shard, t.to);
+            if ok {
+                let c1 = set_replica(coll, t.shard, t.to, t.running_state());
+                Some(Coll { transfers: c1.transfers.insert(t), ..c1 })
+            } else {
+                None
+            }
+        },
+        Op::FinishTransfer { c: _, t } => {
+            if has_key(coll, t.key()) {
+                let dest = coll.shards.contains_key(t.shard) && coll.shards[t.shard].contains_key(t.to);
+                let c1 = if dest { set_replica(coll, t.shard, t.to, RState::Active) } else { coll };
+                // a move hands the shard over: the source replica goes once the destination is active
+                let c2 = if !t.sync && dest { drop_replica(c1, t.shard, t.from) } else { c1 };
+                Some(Coll { transfers: c2.transfers.filter(|x: Transfer| x.key() != t.key()), ..c2 })
+            } else {
+                None
+            }
+        },
+        Op::AbortTransfer { c: _, k } => {
+            let after = abort_after(coll, k);
+            if has_key(coll, k) && keeps_sources(coll, after) { Some(after) } else { None }
+        },
+        Op::SetReplicaState { c: _, shard, peer, state, from } => {
+            let ok = coll.shards.contains_key(shard)
+                && (s.peers.contains(peer) || coll.shards[shard].contains_key(peer))
+                && (from is Some ==> coll.shards[shard].contains_key(peer) && coll.shards[shard][peer] == from.unwrap());
+            let after = set_after(coll, shard, peer, state);
+            if ok && keeps_sources(coll, after) { Some(after) } else { None }
+        },
+        Op::RemoveReplica { c: _, shard, peer } => {
+            let ok = coll.shards.contains_key(shard) && coll.shards[shard].contains_key(peer);
+            let after = remove_after(coll, shard, peer);
+            if ok && keeps_sources(coll, after) { Some(after) } else { None }
+        },
+        _ => None,
+    }
+}
+
+/// The collection an operation names.
+pub open spec fn op_coll(op: Op) -> CId {
+    match op {
+        Op::CreateCollection { c, .. } | Op::DeleteCollection { c } | Op::StartTransfer { c, .. }
+        | Op::FinishTransfer { c, .. } | Op::AbortTransfer { c, .. } | Op::SetReplicaState { c, .. }
+        | Op::RemoveReplica { c, .. } => c,
+    }
+}
+
+/// One committed operation. `None`: rejected (the state does not change).
+pub open spec fn step(s: CState, op: Op) -> Option<CState> {
+    match op {
+        Op::CreateCollection { c, shards } => {
+            let ok = !s.collections.contains_key(c)
+                && (forall|sh: ShardId| #![trigger shards.contains_key(sh)] shards.contains_key(sh) ==>
+                        shards[sh] != Set::<PeerId>::empty());
+            if ok { Some(CState { collections: s.collections.insert(c, new_coll(shards)), ..s }) } else { None }
+        },
+        // deleting an absent collection is accepted and changes nothing (Qdrant answers `false`)
+        Op::DeleteCollection { c } => Some(CState { collections: s.collections.remove(c), ..s }),
+        _ => {
+            let c = op_coll(op);
+            if s.collections.contains_key(c) {
+                match coll_step(s, s.collections[c], op) {
+                    Some(coll) => Some(CState { collections: s.collections.insert(c, coll), ..s }),
+                    None => None,
+                }
+            } else {
+                None
+            }
+        },
+    }
+}
+
+/// The state after an operation, accepted or rejected.
+pub open spec fn after(s: CState, op: Op) -> CState {
+    match step(s, op) { Some(s2) => s2, None => s }
+}
+
+/// The initial cluster: a set of peers, no collections.
+pub open spec fn init(s: CState) -> bool {
+    s.collections == Map::<CId, Coll>::empty()
+}
+
+/// Every peer applies the same sequence of committed operations: a behaviour of the model is that sequence's
+/// states.
+pub open spec fn run(s0: CState, ops: Seq<Op>) -> CState
+    decreases ops.len(),
+{
+    if ops.len() == 0 { s0 } else { after(run(s0, ops.drop_last()), ops.last()) }
+}
+
+} // verus!

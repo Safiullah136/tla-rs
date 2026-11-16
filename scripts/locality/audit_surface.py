@@ -22,17 +22,19 @@ CASES = {
         spec=('lib::protocol::Raft',), spec_generated=r'^arrow_',
         starts=lambda by: ['lib::protocol::Raft::ghost_log_compose::theorem_compose']
             + [p for p in by if re.search(r'^lib::ports::raftrs::(surface::couple|coupling)::impl&%\d+::inv$', p)]
-            + [p for p in by if p.startswith('lib::ports::raftrs_compose_bridge') and by[p]['mode'] == 'Proof'],
+            + [p for p in by if p.startswith('lib::ports::raftrs_compose_bridge') and by[p]['mode'] == 'Proof']
+            + [p for p in by if p == 'lib::ports::raftrs_exec_bridge::theorem_exec_raftrs'],  # [A20-4] the run model's theorem
         names=[
             ('scope', r'gate|gated|modeled_msg_type|in_gate|cs_shape|^synchronous$|store_hs_core_ok'),  # store_hs_core_ok: a gate clause's body (B42)
             ('obligations', r'persist|restart|certified|store_log_agrees|ready_matches|snap_records|start_floor|start_applied|start_commit|headroom|apply_pre|apply_ok|step_pre|prevote_refused|would_commit|read_ctx_fresh|snapshot_applied|has_ready|last_cert|singleton_persisted'),
             ('bindings', r'^wire_|comps?_recorded|reads_ok|read_witness|outs_ok|local_out|taken_read|read_outs|read_answer'),
             ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|conf_shape_ok|wf_sans_promotable|promotable_ok|^ids_ok$|^indexed$'),  # the wf split around `promotable` is structural; ids_ok, indexed: [fix F9] the pending-context index
-            ('coupling', r'^inv|coupl|frozen|append_state|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor|served_ids_ok'),  # served_ids_ok: [fix F9]
+            ('coupling', r'^inv|coupl|frozen|append_state|conf_state_matches|snapshot_ok|conf_applied|c_bound|role_inv|durable|^certs?_ok|log_conf_free|prefix_ok|dummy_term_known|compacted_floor|served_ids_ok|^hlog_inv$'),  # served_ids_ok: [fix F9]; hlog_inv: [A21] the log handle bound to the node's constants
             ('views', r'view|rank|ids_of|my_id|codec|read_as|entry_of|conf_of|cs_of|change|payload|shape|^spec_|last_change|_g$|^INVALID_|^base$|voters|universe|_ids$|status_at|ctx_at|^len$|same_as|^arrow_|is_perm|key_of|^id_bytes$|^tag_at$'),  # id_bytes, tag_at: [fix F9] a request id's bytes, a request's payload
         ],
         modules={'alpha': 'views', 'rankidx': 'views', 'outputs': 'bindings', 'certs': 'coupling',
-                 'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated'},
+                 'views': 'views', 'scope': 'scope', 'couple': 'coupling', 'bindings': 'bindings', 'scope_gen': 'scope-generated', 'views_gen': 'views-generated',
+                 '_exec_bridge': 'obligations'},  # [A20-4] the run model's premises: a fresh node, each call a wrapped step
         entries=[('lib::ports::raftrs::raw_node', 'src/ports/raftrs/raw_node.rs', [])],
         host_traits=['lib::ports::raftrs::storage::Storage'],
         instance_types=['protocol::Raft::ghost_log::RaftP'],
@@ -42,15 +44,17 @@ CASES = {
         instance=('lib::protocol::Kademlia::ghost_log', 'lib::protocol::Kademlia::compose', 'lib::protocol::Kademlia::defer'),
         spec=('lib::protocol::Kademlia',), spec_generated=r'^$',
         starts=lambda by: ['lib::protocol::Kademlia::compose::theorem_compose']
-            + [p for p in by if re.search(r'^lib::ports::kad::behaviour::impl&%\d+::(inv|poll_k3)$', p)],
+            + [p for p in by if re.search(r'^lib::ports::kad::behaviour::impl&%\d+::(inv|poll_k3)$', p)]
+            + [p for p in by if p.startswith('lib::ports::kad::surface::app::')],  # [IOMatch-app] the entry points' ensures
         names=[
             ('bindings', r'sent_ok|send_at|send_need|entry_need|entry_ok|queue_ok|event_ok|event_pred|event_need|out_need|recorded|found_output|providers_output|put_output_matches|put_key|ranks_of|reports_event|response_output|says|request_body|reply_body_ok|rpc_ok|is_message|carries_message|stream_rpc|proto_ttl|delivers_reply'),
             ('coupling', r'^inv$|live_ok|table_inv|touched_ok|query_inv|pq_ok|queries_view|puts_ok|waits_ok|boot_ok|announce_ok|jobs_ok|own_ok|node_view|^g[a-z]+$|^maint$|bucket_maint|pending_applied|keeps_key|walked|^zin$|^zout$|placed|^holds$|^mid0$|^sched|^class$|^pset$|cow_rec|answered_seq|waiting_ok|waiting_set|merged|^agree$|result_is|emitted|members|outcomes_ok|is_contacted|^pool$|key_order|^requests$|disabled|kg16|unread_now'),
             ('structural', r'^wf$|_wf$|well_formed|bounded|sorted|no_dup|len_ok|is_disjoint|it_disjoint|udom|uowner|NUM_BUCKETS|num_buckets|num_nodes|^cap$|has_room|^index$|^n$|^pos$|^fin$|^orig$|^remaining$|exact_len|delay_fired'),
             ('views', r'view|rank|key_of|value_of|addr|deadline|ticks|time_of|anon|model_config|peer_bytes|bucket_of|cands|seeds_of'
-                      r'|^spec_|_of$|_at$|^at$|^it_|npaths|owner|path|^idx$|resp_cand|honest_key|asref_kb|dur_secs|looks_up|gnext_seq|own_snapshot|log2|dist_bit|dist_val|kb_dist|into_kb|into_key|from_spec|borrow_bytes|app_key_bytes|instant_'),
+                      r'|^spec_|_of$|_at$|^at$|^it_|npaths|owner|path|^idx$|resp_cand|honest_key|asref_kb|dur_secs|looks_up|gnext_seq|own_snapshot|log2|dist_bit|dist_val|kb_dist|into_kb|into_key|from_spec|borrow_bytes|app_key_bytes|instant_|^own_key$'),
         ],
-        modules={'view': 'views', 'views': 'views', 'views_gen': 'views-generated', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings', 'couple': 'coupling', 'scope': 'scope'},
+        modules={'view': 'views', 'views': 'views', 'views_gen': 'views-generated', 'reply': 'views', 'transport': 'bindings', 'outputs': 'bindings', 'couple': 'coupling', 'scope': 'scope',
+                 'inputs': 'bindings', 'app': 'bindings'},  # [IOMatch-in], [IOMatch-app]
         entries=[('lib::ports::kad::behaviour', 'src/ports/kad/behaviour.rs', ['on_connection_handler_event_k3', 'on_swarm_event_k3', 'poll_k3', 'on_dial_failure'])],
         host_traits=['lib::ports::kad::record::store::RecordStore'],
         instance_types=['protocol::Kademlia::ghost_log::KadNodeP'],

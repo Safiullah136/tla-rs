@@ -199,12 +199,14 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
         let l = seeds_log(id, log, q, ps, now);
         &&& gl::log_inv(c, id, l) && gl::fully_closed(l) && gl::log_grows(log, l)
         &&& gl::replay(id, l) == (snode::Node { queries: s.queries.insert(q, seeded_all(s.queries[q], ps)), ..s })
+        &&& crate::ports::kad::surface::inputs::quiet(log, l) // [IOMatch-in] seeding consumes no packet
     }),
     decreases ps.len(),
 {
     let s = gl::replay(id, log);
     if ps.len() == 0 {
         assert(s.queries.insert(q, seeded_all(s.queries[q], ps)) =~= s.queries);
+        crate::ports::kad::surface::inputs::lemma_quiet_refl(log);
     } else {
         let p0 = ps.drop_last();
         assert(p0.no_duplicates()) by {
@@ -243,6 +245,9 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
             snode::Step::Seed { query: q, peer: p }));
         gl::lemma_local_seg(c, id, l, now, fs, snode::Step::Seed { query: q, peer: p });
         assert(s1.queries.insert(q, seeded(s1.queries[q], p)) =~= s.queries.insert(q, seeded_all(s.queries[q], ps)));
+        crate::ports::kad::surface::inputs::lemma_local_seg_quiet(l, now, fs, snode::Step::Seed { query: q, peer: p }); // [IOMatch-in]
+        gl::lemma_local_seg_grows(l, now, fs, snode::Step::Seed { query: q, peer: p });
+        crate::ports::kad::surface::inputs::lemma_quiet_trans(log, l, seeds_log(id, log, q, ps, now));
     }
 }
 
@@ -269,10 +274,12 @@ pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl
             && gl::replay(id, log).queries[q].paths.len() == 0, // [K7-2] no disjoint paths
     ensures
         gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
+        crate::ports::kad::surface::inputs::quiet(log, l), // [IOMatch-in]
         gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q,
             spec::Query { cands: c2, ..gl::replay(id, log).queries[q] }), ..gl::replay(id, log) }),
     decreases changed(gl::replay(id, log).queries[q].cands, c2).len(),
 {
+    broadcast use crate::ports::kad::surface::inputs::group_quiet; // [IOMatch-in] what follows logs no packet consumed
     let s = gl::replay(id, log);
     let qr = s.queries[q];
     let ch = changed(qr.cands, c2);
@@ -401,11 +408,13 @@ pub proof fn lemma_path_moves(c: spec::Config, id: spec::PeerId, log: Seq<gl::En
         path_moved(gl::replay(id, log).queries[q].cands, gl::replay(id, log).queries[q].paths[j], pb),
     ensures
         gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
+        crate::ports::kad::surface::inputs::quiet(log, l), // [IOMatch-in]
         gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, spec::Query {
             paths: gl::replay(id, log).queries[q].paths.update(j, pb), ..gl::replay(id, log).queries[q] }),
             ..gl::replay(id, log) }),
     decreases changed(gl::replay(id, log).queries[q].paths[j].cands, pb.cands).len(),
 {
+    broadcast use crate::ports::kad::surface::inputs::group_quiet; // [IOMatch-in] what follows logs no packet consumed
     let s = gl::replay(id, log);
     let qr = s.queries[q];
     let pa = qr.paths[j];
@@ -509,9 +518,11 @@ proof fn lemma_paths_moves_from(c: spec::Config, id: spec::PeerId, log: Seq<gl::
         forall|i: int| 0 <= i < j ==> #[trigger] gl::replay(id, log).queries[q].paths[i] == b.paths[i],
     ensures
         gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
+        crate::ports::kad::surface::inputs::quiet(log, l), // [IOMatch-in]
         gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q, b), ..gl::replay(id, log) }),
     decreases b.paths.len() - j,
 {
+    broadcast use crate::ports::kad::surface::inputs::group_quiet; // [IOMatch-in] what follows logs no packet consumed
     let s = gl::replay(id, log);
     let qr = s.queries[q];
     if j == b.paths.len() {
@@ -551,9 +562,11 @@ pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entr
         queries_timed_out(gl::replay(id, log).queries, q2),
     ensures
         gl::log_inv(c, id, l), gl::fully_closed(l), gl::log_grows(log, l),
+        crate::ports::kad::surface::inputs::quiet(log, l), // [IOMatch-in]
         gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log) }),
     decreases gl::replay(id, log).queries.dom().filter(|m: spec::QueryId| q2[m] != gl::replay(id, log).queries[m]).len(),
 {
+    broadcast use crate::ports::kad::surface::inputs::group_quiet; // [IOMatch-in] what follows logs no packet consumed
     let s = gl::replay(id, log);
     let chq = s.queries.dom().filter(|m: spec::QueryId| q2[m] != s.queries[m]);
     if chq.len() == 0 {

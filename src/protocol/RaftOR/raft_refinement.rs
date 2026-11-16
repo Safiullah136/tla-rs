@@ -110,8 +110,8 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     ||| exists |new_len: int, sent_packets: Seq<LRaftMessage>|
             LFlush(s, s_, c, new_len, sent_packets)
     // [S8-2, RaftOR] a crash and a restart (a leader may resume its term)
-    ||| exists |resume: bool, new_commit: int, sent_packets: Seq<LRaftMessage>|
-            LRestart(s, s_, c, resume, new_commit, sent_packets)
+    ||| exists |resume: bool, new_commit: int, new_applied: int, sent_packets: Seq<LRaftMessage>|
+            LRestart(s, s_, c, resume, new_commit, new_applied, sent_packets)
     // [A13] the addressee of a read answer takes it (no state change)
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LTakeReadAnswer(s, s_, c, sent_packets)

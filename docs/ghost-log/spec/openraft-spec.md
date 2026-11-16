@@ -535,6 +535,55 @@ The widening keeps raft-rs's runs as a special case (the O9 obligation). It is s
 not of openraft's API, and it is chosen so that the one unsafe path the 2026-10-09 survey found (F-O4) violates a
 guard instead of being absorbed.
 
+
+#### S8-3 — the applied index at a restart (2026-11-09, raft-rs B45 M1)
+
+**Change.** `LRestart` takes one more parameter, `new_applied`, with `0 <= new_applied <= new_commit`.
+- A follower restarted under the at-commit discipline (`!conf_eager`, `!resume`) takes the last configuration
+  entry at or below `new_applied`. Before, it took the one at or below `new_commit`.
+- The committed configuration entries beyond the applied index are applied afterwards by `LApplyConfChange`,
+  exactly as in a run without a crash. RaftOR's configuration already lags the commit index there.
+- A resuming leader and an eager restart have `new_applied == new_commit`, so openraft's restart is unchanged; its
+  port passes the commit index.
+
+**Why.** raft-rs restarts from the ConfState stored at apply time and `Config::applied` (B47), which may lag the
+stored committed index across a configuration entry. Lifting a raft-rs crash to RaftOR (`docs/ghost-log/raftrs/b45.md`)
+needs RaftOR's restart to admit that configuration.
+
+**Proof.** One lemma generalised (`lemma_conf_srv_restart` takes the applied index); every other restart proof was
+unchanged. RaftOR and openraft's restart module re-verified: 866 verified, 0 errors with `--verify-module` over
+the 48 RaftOR modules and `ports::openraft::coupling::restart`.
+
+#### S8-4 — a restarted follower keeps its accepted prefix (2026-11-09, raft-rs B45 M1b)
+
+**Change.** After a non-resuming restart, `accepted` is 0 as before, or, for a node that was a follower, any value
+in `(0, min(accepted, durable_len)]` (`restart_accepted_ok`). A resuming leader still accepts its durable log.
+openraft's port keeps passing 0.
+
+**Why.** raft-rs's leader keeps the match it recorded for a follower across that follower's crash, and its
+heartbeats carry commits up to that match. The raft-rs follower adopts them. RaftOR's follower commits at most up
+to its accepted prefix (S6), so with `accepted = 0` after the restart the lift of that heartbeat fails. The
+follower's acknowledged positions were durable when it acknowledged them (its replies wait for its fsync), and the
+part of the accepted prefix within the durable log still agrees with its term's leader log, so keeping it is sound.
+
+**Proof.** `AcceptedAgrees` at a restart: the kept prefix is a prefix of the old one, inside the cut log, and a
+follower's step leaves the term logs (`lemma_accepted_restart`). The new condition is a named predicate, hidden in
+`lemma_lotl_same_leader`, which does not read it and was at the edge of its limit. Re-verified: 871 verified,
+0 errors (the 48 RaftOR modules, `ports::openraft::coupling::restart`, and `subsumption::plus`).
+
+#### S8-5 — a restarted follower's replication progress is free (2026-11-09, raft-rs B45 M1c)
+
+**Change.** A non-resuming `LRestart` leaves `match_index` and `next_index` free (a resuming leader still starts
+them empty). openraft's port keeps passing empty maps.
+
+**Why.** raft-rs's restart keeps the stale progress the node held (its restart segment is an `LStepAside`, which
+leaves it), and the lift of a raft-rs crash (`LRestartRS`, `docs/ghost-log/raftrs/b45.md` §3b) must land on that
+state. Only a leader reads its progress, becoming one resets it, and `MatchIndexFromResponses` speaks of leaders
+only.
+
+**Proof.** No proof changed. RaftOR, openraft's restart module, `Raft::crash` and the subsumption⁺ modules: 927
+verified, 0 errors.
+
 #### 1. What is safe, and what is not
 
 Two configurations that can both decide (elect or commit) in overlapping terms need intersecting quorums. raft-rs

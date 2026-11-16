@@ -193,3 +193,27 @@ handed it out with its `Send` in a closed certificate, and the host persists the
 (B23, B45; §6). A crash truncates the log to the persisted certificate, which still holds every `Send`
 whose message left. The incarnations of §6 are one node's spliced log, so C1 holds across a restart.
 
+## 8. Crashes and leader early sends (B45, 2026-11-10)
+
+Section 6 splices incarnations through certificates: with every message sent after its Ready was persisted
+(B45), nothing a crash loses ever left the node, so a restarted node's log simply continues its persisted
+certificate. raft-rs's leader sends its `Ready.messages` before persisting them; then entries the crash loses may
+already be in other nodes' hands, and the run must contain the lost steps and a real restart that cuts the log back.
+`b45.md` has the design; the theorem:
+
+- **The model.** Raft⁺ (`subsumption/plus.rs`): raft-rs's distributed model with a durable length per server, a
+  flush step, and a restart step `LRestartRS` (the log cut to the durable length, the saved commit and applied
+  configuration). Its guards: a campaign needs a durable log, and a leader counts itself in a commit quorum only up to
+  its durable length. Every clean Raft⁺ run lifts to RaftOR (`theorem_subsumption_plus_safety`).
+- **A node's history** (`ports/raftrs/crash_fold.rs`): its incarnations' certified logs and, per crash, a cut: the
+  persisted certificate `P`, or the last Ready whose early messages left (the port's `ready()` guarantees that every
+  Ready from the durable one on carries that Ready's term and vote, fix F10, and that the node is a leader there).
+  Its events: each incarnation's segments before the cut, then the restart.
+- **The fold** (`ports/raftrs/crash_induct.rs`): a segment is a clean Raft⁺ `Act` step (`lemma_act`: the durable
+  rule flushes the whole log at a campaign and a commit's witnessed count past the commit index, the count the port
+  records in the log, `certs::commits_ok`); a crash is a `Restart` step (`lemma_restart`). Three of the restart's
+  conditions are facts of an earlier state of the same run (K13 and the restored configuration at `P`, the term bound
+  at a covered mark's state), so the induction carries RaftOR's invariant at every state a node has passed.
+- **The theorem** (`theorem_crash_run`): crashing nodes with valid histories, in a run that meets C1 and C2 on their
+  events (A18's stamps), have a schedule that runs every event once in stamp order; the run is a clean Raft⁺ run, and
+  RaftOR's safety invariant holds at the lift of every state of it.

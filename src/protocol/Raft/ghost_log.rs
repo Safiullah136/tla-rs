@@ -1399,6 +1399,45 @@ pub broadcast proof fn lemma_log_grows_push_auto(a: Seq<Entry>, l: Seq<Entry>, e
     crate::protocol::ghost_log_core::lemma_log_grows_trans::<RaftP>(a, l, l.push(e));
 }
 
+/// [A19] A log grows from itself (the automatic form: a path of a step that records nothing).
+pub broadcast proof fn lemma_log_grows_refl_auto(a: Seq<Entry>)
+    ensures #[trigger] log_grows(a, a),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_refl::<RaftP>(a);
+}
+
+/// [A19] Growth composes (the automatic form): what lets a step's contract chain the growth its callees
+/// promise, `H ⪯ H'` of the step template (`raw_node.rs`, `step_contract!`).
+pub broadcast proof fn lemma_log_grows_trans_auto(a: Seq<Entry>, b: Seq<Entry>, c: Seq<Entry>)
+    requires log_grows(a, b), log_grows(b, c),
+    ensures #![trigger log_grows(a, b), log_grows(b, c)] log_grows(a, c),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_trans::<RaftP>(a, b, c);
+}
+
+/// [A19] A log with a dangling opener grew from the log under it (the automatic form: what a handler that may
+/// drop its caller's opener states its growth from).
+pub broadcast proof fn lemma_log_grows_dangling(l: Seq<Entry>, l0: Seq<Entry>)
+    requires dangling_opener(l, l0),
+    ensures #![trigger dangling_opener(l, l0)] log_grows(l0, l),
+{
+    crate::protocol::ghost_log_core::lemma_log_grows_push::<RaftP>(l0, l.last());
+}
+
+/// [A19] The log-growth rules a step's contract is proved with: the growth its callees promise, chained.
+pub broadcast group group_log_grows {
+    lemma_log_grows_refl_auto,
+    lemma_log_grows_trans_auto,
+    lemma_log_grows_dangling,
+}
+
+/// [A19] And a push grows the log: for the ghost operations that write the log themselves (`coupling.rs`). Kept out
+/// of the group above: chained back along a long log's pushes it costs the large handlers their rlimit.
+pub broadcast group group_log_grows_push {
+    group_log_grows,
+    lemma_log_grows_push_auto,
+}
+
 /// A log ending in a dangling opener on top of `l0`: the shape a handler
 /// leaves when it opened a group for a message and then did nothing. [A14 T1] The core's.
 pub open spec fn dangling_opener(log: Seq<Entry>, l0: Seq<Entry>) -> bool { crate::protocol::ghost_log_core::dangling_opener(log, l0) }

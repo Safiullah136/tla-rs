@@ -48,7 +48,7 @@ verus! {
         /// The leader answers the reads up to `ctx` (spontaneous).
         ReadAnswer { ctx: int },
         Flush { new_len: int }, // [S8]
-        Restart { resume: bool, new_commit: int }, // [S8-2]
+        Restart { resume: bool, new_commit: int, new_applied: int }, // [S8-2]; [B45, M1] new_applied
         /// [A13] A read answer taken by its addressee: no state change.
         TakeReadAnswer { pkt: LRaftPacket },
         /// [A9] membership: the load at construction, a proposed change (one
@@ -214,7 +214,7 @@ verus! {
             },
             StepKind::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
             StepKind::Flush { new_len } => LFlush(s, s_, c, new_len, sent), // [S8]
-            StepKind::Restart { resume, new_commit } => LRestart(s, s_, c, resume, new_commit, sent), // [S8-2]
+            StepKind::Restart { resume, new_commit, new_applied } => LRestart(s, s_, c, resume, new_commit, new_applied, sent), // [S8-2]
             StepKind::TakeReadAnswer { pkt } => {
                 &&& pkt.msg is ReadIndexResp
                 &&& LTakeReadAnswer(s, s_, c, sent)
@@ -443,10 +443,10 @@ verus! {
                 let k = StepKind::Flush { new_len: nl };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if exists |r: bool, nc: int| LRestart(s, s_, c, r, nc, sent) {
+            } else if exists |r: bool, nc: int, na: int| LRestart(s, s_, c, r, nc, na, sent) {
                 // [S8-2]
-                let (r, nc) = choose |r: bool, nc: int| LRestart(s, s_, c, r, nc, sent);
-                let k = StepKind::Restart { resume: r, new_commit: nc };
+                let (r, nc, na) = choose |r: bool, nc: int, na: int| LRestart(s, s_, c, r, nc, na, sent);
+                let k = StepKind::Restart { resume: r, new_commit: nc, new_applied: na };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if LLoadConfig(s, s_, c, sent) {

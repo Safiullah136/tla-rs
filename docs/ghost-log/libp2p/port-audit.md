@@ -455,6 +455,14 @@ iteration (vstd has no model of `iter_mut`/`values_mut`), the analogue of the Ti
   as on the fixes branch. The query workload is at upstream's speed: 769 / 786 ms vs 756 / 772 ms, its disjoint
   variant 1715 / 1722 ms vs 1702 / 1725 ms ([evidence/perf-pk2.txt](evidence/perf-pk2.txt)). `make_fork.sh` strips
   `#[verifier::allow_complex_invariants]` on a loop, as it does `loop_isolation`.
+- **P-K3 (fixed, branch `kad-perf`, 2026-11-02).** The performance study ([perf.md](perf.md), K1) found the disjoint
+  query workload 1.30× upstream on a Sapphire Rapids machine (1.02× on the shared AMD box, which is why the earlier
+  measurements missed it), growing with the number of queries. The instruction counts were equal and the cycles and
+  L1 misses 30% and 26% higher: P-K2's walk copied each entry's key (`let k = *kr;`) at every step, so it read the
+  tree node's key array, where the original's `values_mut()` reads only the values. The key is now read only for
+  a contact (`let ghost k = *kr;` for the proof, `contacted = Some(*kr)` in the branch that needs it). The module
+  verifies (82, 0 errors, default rlimit) and the fork passes upstream's suite (90 + 4); the workload is at
+  upstream's speed ([evidence/perf-pk3.txt](evidence/perf-pk3.txt); the grid's numbers in perf.md).
 
 **As built, step 4 (2026-10-08): the shims' known-answer tests (item 2).** `scripts/bench/libp2p-kad/shim_kat/run.sh`
 compiles the faithful shims of `src/ports/kad/shims` with plain `cargo` (ghost imports guarded as in the fork) next to

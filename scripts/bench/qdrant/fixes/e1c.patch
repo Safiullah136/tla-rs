@@ -1,0 +1,57 @@
+diff --git a/lib/collection/src/collection/mod.rs b/lib/collection/src/collection/mod.rs
+index 81ab2325f..6d87d9ad4 100644
+--- a/lib/collection/src/collection/mod.rs
++++ b/lib/collection/src/collection/mod.rs
+@@ -36,6 +36,7 @@ use tokio::sync::{Mutex, RwLock};
+ pub use self::resharding::AbortReshardingScope;
+ pub use crate::collection::collection_ops::ABORT_TRANSFERS_ON_SHARD_DROP_FIX_FROM_VERSION;
+ use crate::collection::payload_index_schema::PayloadIndexSchema;
++use crate::collection::shard_transfer::AbortShardTransferScope;
+ use crate::collection_state::{ShardInfo, State};
+ use crate::common::adaptive_handle::AdaptiveSearchHandle;
+ use crate::common::collection_size_stats::{
+@@ -558,10 +559,18 @@ impl Collection {
+                 })
+             };
+ 
+-            // Terminate transfer if source or target replicas are now dead
++            // Terminate transfer if source or target replicas are now dead.
++            //
++            // The abort must leave this replica untouched: it is set `Dead` below, after the
++            // transfer is unregistered, so a replay after a crash converges.
+             for transfer in related_transfers {
+-                self.abort_shard_transfer_and_resharding(transfer.key())
+-                    .await?;
++                self.abort_shard_transfer_and_resharding_scoped(
++                    transfer.key(),
++                    AbortShardTransferScope {
++                        skip_replica: Some((shard_id, peer_id)),
++                    },
++                )
++                .await?;
+             }
+         }
+ 
+diff --git a/lib/storage/src/content_manager/consensus_state_machine/state/plan.rs b/lib/storage/src/content_manager/consensus_state_machine/state/plan.rs
+index eb224521e..e8afdd955 100644
+--- a/lib/storage/src/content_manager/consensus_state_machine/state/plan.rs
++++ b/lib/storage/src/content_manager/consensus_state_machine/state/plan.rs
+@@ -1636,7 +1636,17 @@ impl ClusterState {
+             transfers.sort_by_key(|&key| transfer_sort_key(key));
+ 
+             for key in transfers {
+-                let abort = planned.plan_abort_transfer(context, collection.clone(), key)?;
++                // Leave this replica to the `SetReplicaState` below, as replica removal does:
++                // aborting a transfer to this replica must not change it before the transfer is
++                // unregistered, or a replay after a crash fails the `from_state` check
++                let abort = planned.plan_abort_transfer_scoped(
++                    context,
++                    collection.clone(),
++                    key,
++                    AbortTransferScope {
++                        skip_replica: Some((shard_id, peer_id)),
++                    },
++                )?;
+                 apply_actions(&mut planned, &abort);
+                 actions.extend(abort);
+             }

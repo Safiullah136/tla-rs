@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""The step contract, case by case (raftrs/roadmap.md §3 A19, the paper's "core contract for a code step").
+
+The paper states one contract for every code step: the step invariant (StateMatch, IOMatch, LogLegal) before and
+after, and the log only grows (`H ⪯ H'`). Each case writes it in its own vocabulary. This script reads the VIR
+(funcs.json from parse_vir.py) and, for every entry point of a case that requires the case's invariant (a *step*),
+checks that its postcondition
+
+  - restates the invariant (`inv`),
+  - states the growth of the log (`growth`: a named predicate, or vstd's `is_prefix_of` written inline),
+  - reaches IOMatch's two halves (`send`, `recv`): a definition of that name in the closure of the postcondition
+    (spec functions unfolded through their bodies, the library's opaque ones too: a name is what is asked).
+
+Usage (from the repository root):
+  python3 scripts/locality/step_contracts.py funcs.json            # every case: the table, then the gaps
+  python3 scripts/locality/step_contracts.py funcs.json raft-rs    # one case
+  python3 scripts/locality/step_contracts.py funcs.json --check    # exit 1 on a gap not listed in KNOWN_GAPS
+A row's columns are the names found (or `-`). The per-case vocabulary is the table STEPS below: `inv` is a regex on
+the invariant's full path (its own type's, so that another type's `wf` in a premise does not count); a step is a
+`&mut self` method whose premise names it. A case whose contracts keep the invariant as an implication (Qdrant:
+`old(self).node_inv() ==> final(self).node_inv()`, so that the step is total) sets `inv_form='implication'`: there
+a step is a `&mut self` entry point with such a clause, and the `inv` column lists the invariants it restates so.
+"""
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from audit_surface import CASES, load, rel  # noqa: E402
+
+# A case's step contract in its own words. `entries`: (module, file, extra names) as in audit_surface.CASES (the
+# default), with `pub(crate) fn` counted for ports whose API is crate-visible. `inv`: the step invariant (any one,
+# required before and restated after). `growth`: the growth of the log. `send` / `recv`: IOMatch's halves, reached
+# from the postcondition.
+STEPS = {
+    'raft-rs': dict(inv=r'raw_node::impl&%\d+::wf$', growth=['log_grows'], send=['sent_ok'], recv=['recvd_ok']),
+    'kad': dict(inv=r'behaviour::impl&%\d+::inv$', growth=['log_grows'], send=['sent_ok'], recv=['recv_ok']),
+    'timely': dict(inv=r'subgraph::impl&%\d+::wf$', growth=['is_prefix_of'], send=['outputs_ok'], recv=['received']),
+    # the sequential host (the concurrent `CHost`'s steps are critical sections under its atomic invariant, not
+    # function boundaries: outside this table)
+    'tikv': dict(entries=[('lib::ports::tikv::storage::txn::scheduler', 'src/ports/tikv/storage/txn/scheduler.rs', [])],
+                 crate_visible=True, inv=r'scheduler::impl&%\d+::host_inv$', growth=['extends'], send=['io_out'], recv=['io_in']),
+    'smoltcp': dict(entries=[('lib::ports::smoltcp::socket::tcp', 'src/ports/smoltcp/socket/tcp.rs', [])], crate_visible=True,
+                    inv=r'tcp::impl&%\d+::coupled$', growth=['app_recs', 'grows_by'], send=['rel_send', 'app_recs'], recv=['rel_recv', 'app_recs']),
+    # `inv_owed`: the append path ends owing its commit step (O10-13), settled by a later call
+    # a step is an Engine entry point or a method of the carrier `CoreProtocol` (openraft/coupling.md §2.6, §3)
+    'openraft': dict(entries=[('lib::ports::openraft::engine::engine_impl', 'src/ports/openraft/engine/engine_impl.rs', []),
+                              ('lib::ports::openraft::core::protocol', 'src/ports/openraft/core/protocol.rs',
+                               ['append_membership', 'process_pending_reads', 'fail_pending_reads', 'handle_local_io',
+                                'handle_state_machine_result', 'handle_tick', 'handle_tick_election'])],
+                     crate_visible=True, inv=r'view::impl&%\d+::inv(_owed)?$', growth=['is_prefix_of', 'log_grows', 'log_grows_in'], send=['recorded'], recv=['recvs_of', 'recvs_in']),
+    # the host's apply loop and one committed entry (qdrant/host.md §3, §4): the history's invariant (StateMatch,
+    # LogRefines, IOMatch) and the event log's, each kept as an implication; the responses out (`reads`, in
+    # `node_inv`), the committed entries in (`entry_ops`, `spec_entry_op`)
+    'qdrant': dict(entries=[('lib::ports::qdrant::host::entry', 'src/ports/qdrant/host/entry.rs', [])],
+                   inv=r'host::impl&%\d+::(node_inv|events_inv)$', inv_form='implication', growth=['is_prefix_of'],
+                   send=['reads'], recv=['entry_ops', 'spec_entry_op']),
+}
+
+# Gaps a reviewer has read (2026-11-06, `theory/contract-framework.md` §8.2), each with its reason. `accepted`: the
+# contract holds in another form the vocabulary does not name; `open`: a real gap, tracked. `--check` fails only on a
+# gap not listed here, so a new step without the contract, or a contract that loses a clause, stops the gate.
+KAD_API = ['add_address', 'bootstrap', 'get_closest_peers', 'get_n_closest_peers', 'get_providers', 'get_record',
+           'on_connection_handler_event_k3', 'on_dial_failure', 'on_swarm_event_k3', 'put_record', 'put_record_to',
+           'remove_address', 'remove_peer', 'remove_record', 'start_providing', 'stop_providing']
+OPENRAFT_STEPS = ['append_entries', 'elect', 'elect_by_leadership_transfer', 'handle_append_entries',
+                  'handle_install_full_snapshot', 'handle_pre_vote_req', 'handle_pre_vote_resp', 'handle_vote_req',
+                  'handle_vote_resp', 'initialize', 'on_building_snapshot_done', 'pre_elect', 'refresh_server_state',
+                  'startup', 'trigger_purge_log', 'trigger_transfer_leader', 'try_purge_log']
+OPENRAFT_HANDLERS = ['handle_install_full_snapshot', 'handle_pre_vote_req', 'handle_pre_vote_resp', 'handle_vote_req', 'handle_vote_resp']
+# the carrier's steps (`core/protocol.rs`, openraft/coupling.md §2.6)
+OPENRAFT_CARRIER = ['append_membership', 'broadcast_heartbeat', 'fail_pending_reads', 'handle_local_io', 'handle_notification',
+                    'handle_state_machine_result', 'handle_tick', 'handle_tick_election', 'process_pending_reads',
+                    'send_heartbeat', 'write_entries']
+KNOWN_GAPS = {}
+for n in KAD_API:
+    KNOWN_GAPS[('kad', n, 'send')] = ('accepted', 'messages leave only through `poll_k3` (libp2p hands `ToSwarm` events out '
+                                      'there; the API calls queue them): `poll_k3` states the send half for what it hands out, '
+                                      'and with the growth every step states the lifetime property follows')
+for n in ['arrive', 'run_next', 'deadline']:
+    KNOWN_GAPS[('tikv', n, 'growth')] = ('accepted', 'the store is unchanged (`self.e == old(self).e`), so is its log')
+for n in ['arrive', 'run_next', 'deadline', 'effect']:
+    KNOWN_GAPS[('tikv', n, 'recv')] = ('accepted', "IOMatch's input half is the host contract on arrival: `arrive` requires "
+                                       '`cmd_ready` / `cmd_ticketed` (the evidence a command carries is in the history), a premise, '
+                                       'not a postcondition')
+KNOWN_GAPS[('openraft', 'broadcast_heartbeat', 'send')] = ('accepted', 'the Engine is unchanged (`self.engine == old(self).engine`); '
+                                                          'the heartbeats leave through the workers, whose requests are recorded (O10-15)')
+# [A20-7] openraft's receive half is stated at every step: the growth says which receipts the view gained
+# (`recvs_in`: none in `log_grows`, the readings of the step's parameters in `log_grows_in`).
+
+IO_HINT = re.compile(r'sent|send|recv|receiv|reply|recorded|output|outs_|wire|inbound|delivers|told|pushed|io_|iomatch', re.I)
+LIB_PREFIXES = ('core::', 'alloc::', 'std::', 'builtin::')
+
+
+def last(p):
+    return p.split('::')[-1]
+
+
+def entries(case, step, by):
+    """The case's entry points: the `pub fn`s (and, for a crate-visible API, `pub(crate) fn`s) of the named files,
+    plus the names listed, matched to the VIR's executable functions by module and name."""
+    spec = step.get('entries') or case.get('entries', [])
+    pat = r'^\s*pub(?:\(crate\))? fn ([A-Za-z_][A-Za-z0-9_]*)' if step.get('crate_visible') else r'^\s*pub fn ([A-Za-z_][A-Za-z0-9_]*)'
+    out = []
+    for mod, path, extra in spec:
+        names = set(extra)
+        try:
+            names |= set(re.findall(pat, open(path).read(), re.M))
+        except OSError:
+            pass
+        for p, f in by.items():
+            if f.get('module') == mod and f['mode'] == 'Exec' and last(p) in names and 'line_lo' in f:
+                out.append(p)
+    return sorted(set(out))
+
+
+def mut_self(f, name, files):
+    """Whether the function's signature takes `&mut self`: read from the source at the item, or (a method a macro
+    wraps, whose span is the macro's: raft-rs's `step_contract!`) from the first signature of that name in the
+    entry files."""
+    def sig_at(lines, lo, hi):
+        for i in range(lo, hi):
+            if re.search(r'\bfn ' + re.escape(name) + r'\b', lines[i]):
+                return ' '.join(lines[i:i + 3])
+        return None
+    try:
+        lines = open(f['file']).read().split('\n')
+        lo = max(0, f.get('line_lo', 1) - 1)
+        sig = sig_at(lines, lo, min(len(lines), lo + 60))
+    except OSError:
+        sig = None
+    for path in ([] if sig else files):
+        try:
+            ls = open(path).read().split('\n')
+        except OSError:
+            continue
+        sig = sig_at(ls, 0, len(ls))
+        if sig:
+            break
+    return bool(sig) and '&mut self' in sig
+
+
+def contract_clauses(f, name):
+    """The clauses of the function's contract, read from the source (split at top-level commas), or [] when the
+    source is not found."""
+    try:
+        lines = open(f['file']).read().split('\n')
+    except OSError:
+        return []
+    lo = max(0, f.get('line_lo', 1) - 1)
+    start = next((i for i in range(lo, min(len(lines), lo + 60)) if re.search(r'\bfn ' + re.escape(name) + r'\b', lines[i])), None)
+    if start is None:
+        return []
+    text = []
+    for i in range(start, len(lines)):
+        if re.match(r'^\s*\{\s*$', lines[i]):
+            break
+        text.append(re.sub(r'//.*', '', lines[i]))
+    m = re.search(r'\b(requires|ensures)\b', '\n'.join(text))
+    body = '\n'.join(text)[m.start():] if m else ''
+    out, cur, d = [], '', 0
+    for ch in body:
+        if ch in '([{': d += 1
+        elif ch in ')]}': d -= 1
+        if ch == ',' and d == 0:
+            out.append(cur); cur = ''
+        else:
+            cur += ch
+    return out + [cur]
+
+
+def kept_as_implication(clauses, inv):
+    """Whether a clause reads `old(self).inv() ... ==> final(self).inv()`."""
+    for c in clauses:
+        if '==>' not in c:
+            continue
+        lhs, rhs = c.split('==>', 1)
+        if re.search(r'old\(self\)\.' + inv + r'\(\)', lhs) and re.search(r'final\(self\)\.' + inv + r'\(\)', rhs):
+            return True
+    return False
+
+
+def refs(f, sec):
+    return [q for q in f['sections'].get(sec, []) if not q.startswith(LIB_PREFIXES)]
+
+
+def closure(by, roots):
+    """Every function reachable from `roots` through spec bodies (the definitions a postcondition means)."""
+    seen, todo = set(), list(roots)
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        f = by.get(p)
+        if f and f['mode'] == 'Spec':
+            todo.extend(refs(f, 'body'))
+    return seen
+
+
+def audit(name, by):
+    case, step = CASES.get(name, {}), STEPS[name]
+    rows = []
+    files = [path for _, path, _ in (step.get('entries') or case.get('entries', [])) if path]
+    for p in entries(case, step, by):
+        f = by[p]
+        pre, post = refs(f, 'require'), refs(f, 'ensure')
+        if step.get('inv_form') == 'implication':
+            cl = contract_clauses(f, last(p))
+            inv = sorted({last(q) for q in post if re.search(step['inv'], q) and kept_as_implication(cl, last(q))})
+            if not inv or not mut_self(f, last(p), files):
+                continue                                      # not a step
+        else:
+            if not any(re.search(step['inv'], q) for q in pre) or not mut_self(f, last(p), files):
+                continue                                      # not a step: an accessor, a constructor, a check
+            inv = sorted({last(q) for q in post if re.search(step['inv'], q)})
+        growth = sorted({last(q) for q in post if last(q) in step['growth']})
+        reach = {last(q) for q in closure(by, post)}
+        send = sorted(set(step['send']) & reach)
+        recv = sorted(set(step['recv']) & reach)
+        io = sorted(n for n in reach if IO_HINT.search(n))
+        rows.append(dict(name=last(p), path=p, file=rel(f['file']), line=f.get('line_lo'), inv=inv, growth=growth,
+                         send=send, recv=recv, io=io))
+    return rows
+
+
+def gaps(name, rows):
+    """(case, step, column, where, status): status `new` for a gap KNOWN_GAPS does not list."""
+    out = []
+    for r in rows:
+        for col in ('inv', 'growth', 'send', 'recv'):
+            if not r[col]:
+                status = KNOWN_GAPS.get((name, r['name'], col), ('new', ''))[0]
+                out.append((name, r['name'], col, f"{r['file']}:{r['line']}", status))
+    return out
+
+
+def main():
+    by = load(sys.argv[1])
+    args = sys.argv[2:]
+    check = '--check' in args
+    names = [a for a in args if a != '--check'] or list(STEPS)
+    allgaps = []
+    for name in names:
+        rows = audit(name, by)
+        print(f'## {name}: {len(rows)} steps (vocabulary: inv `{STEPS[name]["inv"]}`, growth {STEPS[name]["growth"]}, '
+              f'send {STEPS[name]["send"]}, recv {STEPS[name]["recv"]})\n')
+        print('| step | inv | growth | send | recv | where |')
+        print('|---|---|---|---|---|---|')
+        for r in rows:
+            c = lambda xs: ', '.join(f'`{x}`' for x in xs) if xs else '-'
+            print(f"| `{r['name']}` | {c(r['inv'])} | {c(r['growth'])} | {c(r['send'])} | {c(r['recv'])} | `{r['file']}:{r['line']}` |")
+        ios = sorted({n for r in rows for n in r['io']})
+        print(f'\nI/O-like definitions the postconditions reach: {", ".join(ios) if ios else "(none)"}\n')
+        allgaps += gaps(name, rows)
+    by_status = {}
+    for g in allgaps:
+        by_status.setdefault(g[4], []).append(g)
+    for status in ('new', 'open', 'accepted'):
+        gs = by_status.get(status, [])
+        if not gs:
+            continue
+        print(f'{status} gaps: {len(gs)}')
+        reasons = {}
+        for case, step, col, where, _ in gs:
+            why = KNOWN_GAPS.get((case, step, col), ('', 'not listed in KNOWN_GAPS'))[1]
+            reasons.setdefault((case, col, why), []).append(step)
+        for (case, col, why), steps in sorted(reasons.items()):
+            print(f'  {case} {col} ({len(steps)}): {", ".join(steps)}')
+            print(f'      {why}')
+    if check and by_status.get('new'):
+        sys.exit(1)
+    if check:
+        print(f'step contracts: no new gap ({sum(len(v) for v in by_status.values())} listed)')
+
+
+if __name__ == '__main__':
+    main()

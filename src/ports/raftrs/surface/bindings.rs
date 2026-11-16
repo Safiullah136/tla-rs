@@ -148,7 +148,7 @@ impl<T: Storage> Raft<T> {
     /// [A13 F2] Every read output waiting for the next `Ready` is a completed read,
     /// witnessed in the ghost log (`outputs.rs`).
     pub open spec fn read_outs_ok(&self) -> bool {
-        crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@)
+        crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@@)
     }
 
     /// Emission rule E1: every message of a modeled type queued for the wire
@@ -171,8 +171,70 @@ impl<T: Storage> Raft<T> {
     /// server from one semantic send).
     // [A7-5 BR1] every component (an append's entries) has its own Send
     pub open spec fn wire_recorded(&self, m: Message) -> bool {
-        comps_recorded_in(self.log@, self.universe(), m, msg_view_count(m))
+        comps_recorded_in(self.log@@, self.universe(), m, msg_view_count(m))
     }
+}
+
+/// [A19] IOMatch, the send half, over the node's lifetime: every message the node has handed its host (`RawNode`'s
+/// ghost `sent`, the outboxes of the `Ready`s and `LightReady`s it returned) has every component recorded as a
+/// `Send` of the log. `wire_ok` says it of the queue; this keeps it after the messages leave.
+pub open spec fn sent_ok(sent: Seq<Message>, voters: Set<u64>, l: Seq<GEntry>) -> bool {
+    forall|j: int| 0 <= j < sent.len() && modeled_msg_type((#[trigger] sent[j]).msg_type) ==>
+        comps_recorded_in(l, voters, sent[j], msg_view_count(sent[j]))
+}
+
+/// [A20-2] Every modeled message the node has handed out names it as the sender, by its rank `me` (what
+/// `wire_msg_ok` says of the queue): the composition reads a `Recv`'s source from it.
+pub open spec fn sent_from(sent: Seq<Message>, voters: Set<u64>, me: int) -> bool {
+    forall|j: int| 0 <= j < sent.len() && modeled_msg_type((#[trigger] sent[j]).msg_type) ==> rank(voters, sent[j].from) == me
+}
+
+/// The wire messages whose receipt opens a `Recv` group: the modeled types,
+/// except a granted pre-vote answer, which has no component (raft-rs builds
+/// it from a default message: no commit position, B24; the tally it feeds is
+/// ghost-free).
+pub open spec fn recv_modeled(m: Message) -> bool {
+    modeled_msg_type(m.msg_type) && !(m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject)
+}
+
+/// [A20-2] The wire types that carry a commit position (`ci_view`): the vote and pre-vote requests and answers.
+pub open spec fn ci_carrier(t: MessageType) -> bool {
+    ||| t == MessageType::MsgRequestVote
+    ||| t == MessageType::MsgRequestVoteResponse
+    ||| t == MessageType::MsgRequestPreVote
+    ||| t == MessageType::MsgRequestPreVoteResponse
+}
+
+/// [A19] A `Recv` record reads `m`: its source is `m`'s sender and its message one of `m`'s readings (a component,
+/// `msg_view_at`, of which `msg_view` is the first; or the commit position a vote message carries, `ci_view`).
+/// [A20-2] Only a vote message carries one (`ci_carrier`), so every reading is a recorded component.
+pub open spec fn recv_reads(voters: Set<u64>, e: GEntry, m: Message) -> bool {
+    &&& e is Recv
+    &&& e->Recv_0 == rank(voters, m.from)
+    &&& (e->Recv_1 == msg_view(voters, m) || (ci_carrier(m.msg_type) && e->Recv_1 == ci_view(m))
+        || exists|i: int| 0 <= i < msg_view_count(m) && e->Recv_1 == #[trigger] msg_view_at(voters, m, i))
+}
+
+/// [A19] IOMatch's receive half for one call that is handed `m`: every `Recv` record `post` adds to `pre` reads `m`,
+/// and a message the spec does not see as a wire message (a local one, a granted pre-vote answer) adds none.
+#[verifier::opaque] // [A19] read through the lemmas in `outputs.rs`: unfolded, the quantifier costs the large handlers
+pub open spec fn recvs_of(voters: Set<u64>, pre: Seq<GEntry>, post: Seq<GEntry>, m: Message) -> bool {
+    forall|k: int| pre.len() <= k < post.len() && (#[trigger] post[k]) is Recv ==>
+        recv_modeled(m) && recv_reads(voters, post[k], m)
+}
+
+/// [A19] A call that is handed no message adds no `Recv` record.
+#[verifier::opaque] // [A19] read through the lemmas in `outputs.rs`: unfolded, the quantifier costs the large handlers
+pub open spec fn no_recvs(pre: Seq<GEntry>, post: Seq<GEntry>) -> bool {
+    forall|k: int| pre.len() <= k < post.len() ==> !((#[trigger] post[k]) is Recv)
+}
+
+/// [A19] IOMatch's receive half over the node's lifetime: every `Recv` recorded since `base` (where this
+/// incarnation's log began) reads a message handed to `step` (`RawNode`'s ghost `recvd`).
+/// [A20-2] The message read is a modeled one (what `recvs_of` says of each call).
+pub open spec fn recvd_ok(recvd: Seq<Message>, base: nat, voters: Set<u64>, l: Seq<GEntry>) -> bool {
+    forall|k: int| base <= k < l.len() && (#[trigger] l[k]) is Recv ==>
+        exists|j: int| 0 <= j < recvd.len() && recv_modeled(recvd[j]) && #[trigger] recv_reads(voters, l[k], recvd[j])
 }
 
 } // verus!

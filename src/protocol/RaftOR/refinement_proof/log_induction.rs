@@ -1630,7 +1630,7 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
-        assert(LRestart(s, s_, c, st.kind->Restart_resume, st.kind->Restart_new_commit, st.sent));
+        assert(LRestart(s, s_, c, st.kind->Restart_resume, st.kind->Restart_new_commit, st.kind->Restart_new_applied, st.sent));
     }
 
     /// [S3, RaftOR] A refusal: the log is unchanged, or truncated at the conflicting prev.

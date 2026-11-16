@@ -55,6 +55,18 @@ impl EngineOutput
 
     /// Push a command to the queue.
     pub(crate) fn push_command(&mut self, cmd: Command)
+        requires !crate::ports::openraft::coupling::view::net_cmd(cmd),   // [O14] a command that carries a message goes through `hand_out`
+        ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
+    {
+        crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
+        self.commands.push_back(cmd)
+    }
+
+    /// [port, O14] The send interface: `push_command` for a command that carries a network message. The message
+    /// (`m`, ghost) must be certified at the node's state: it is recorded in the view, in a group that was shown to
+    /// be its action when it was opened. So no message enters the queue before its step's segment is certified.
+    pub(crate) fn hand_out(&mut self, state: &crate::ports::openraft::raft_state::RaftState, cmd: Command, Ghost(m): Ghost<crate::protocol::RaftOR::types::LRaftMessage>)
+        requires crate::ports::openraft::coupling::view::msg_cert(*state, cmd, m),
         ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
     {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
@@ -62,6 +74,7 @@ impl EngineOutput
     }
 
     pub(crate) fn prepend_command(&mut self, cmd: Command)
+        requires !crate::ports::openraft::coupling::view::net_cmd(cmd),   // [O14]
         ensures self.commands@ == seq![cmd] + old(self).commands@, self.pending_responds == old(self).pending_responds,
     {
         crate::ports::openraft::shims::tracing::debug!("push front command: {:?}", cmd);

@@ -19,6 +19,9 @@ use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 /// std's `min`: the first argument unless it is the greater.
 pub open spec fn min_spec(x: Option<LogIdOf>, y: Option<LogIdOf>) -> Option<LogIdOf> {
     if <Option<LogIdOf> as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&x, &y) == core::cmp::Ordering::Greater { y } else { x }
@@ -333,6 +336,14 @@ pub proof fn lemma_commit_ok_here(st: RaftState, l: LogIdOf)
 }
 
 
+/// [A20-7] What `ghost_learn_commit` reads: the commit share of the request's leader at the new local commit.
+pub(crate) open spec fn learn_recv(pre: Engine, e1: Engine) -> (int, LRaftMessage) {
+    let u = pre.state.universe();
+    let l = e1.state.io_state.apply_progress.accepted.unwrap();
+    let cv = e1.state.io_state.cluster_committed.value.unwrap().committed_vote.leader_id;
+    (rank(u, cv.node_id), LRaftMessage::CommitInfo { term: enc(u, cv.term, cv.node_id), commit: l.index as int, commit_term: enc(u, l.leader_id.term, l.leader_id.node_id) })
+}
+
 impl Engine {
     /// [O4-4 (d)] The carrier's commit step (`update_committed` after a request): when the commit index moves,
     /// `LLearnCommit` on the share of the new commit position at the cluster commit's vote (its leader shared every
@@ -342,8 +353,10 @@ impl Engine {
     pub(crate) fn ghost_learn_commit(&mut self, Ghost(pre): Ghost<Engine>, Ghost(v): Ghost<VoteOf>, Ghost(c): Ghost<Option<LogIdOf>>)
         requires Engine::learn_req(pre, *old(self), v, c),
         ensures
+            crate::ports::openraft::raft_state::RaftState::log_grows_in(&old(self).state, &self.state, set![learn_recv(pre, *old(self))]), // [O11] the log only grows; [A20-7] its receipt reads the message
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            self.state.gs.universe == old(self).state.gs.universe,   // [A20-7] the index space stays
     {
         let ghost e1 = *self;
         let ghost st0 = pre.state;
@@ -389,6 +402,7 @@ impl Engine {
             }
         }
         self.state.record_segment_if(Ghost(moved), Ghost(Entry::Recv(rank(u, cv.node_id), m)), Ghost(sets), Ghost(no_sends), Ghost(label), Ghost(None));
+        proof { let ghost xs = set![(rank(u, cv.node_id), m)]; crate::ports::openraft::coupling::grows::lemma_opener_reads_sub(moved, Entry::Recv(rank(u, cv.node_id), m), xs); crate::ports::openraft::coupling::grows::lemma_log_grows_in_widen(e1.state, self.state, crate::ports::openraft::coupling::segment::opener_reads(moved, Entry::Recv(rank(u, cv.node_id), m)), xs); }   // [A20-7]
         let ghost e2 = *self;
         proof {
             if moved { assert(replay(e2.state.glog()) == (LState { commit_index: n, conf_committed: cc1, ..s })); }
@@ -403,6 +417,13 @@ impl Engine {
             self.state.ghost_send_all();   // [O4-3] the eager sends at the new commit (coupling.md §2.7)
         }
         proof {
+            let ghost xs = set![learn_recv(pre, e1)];   // [A20-7] the growth: the recording, then a leader's eager sends
+            assert((rank(u, cv.node_id), m) == learn_recv(pre, e1));
+            assert(crate::ports::openraft::raft_state::RaftState::log_grows_in(&e1.state, &e2.state, xs));
+            if self.leader is Some {
+                crate::ports::openraft::coupling::grows::lemma_log_grows_is_in(e2.state, self.state, xs);
+                crate::ports::openraft::coupling::grows::lemma_log_grows_in_trans(e1.state, e2.state, self.state, xs);
+            }
             Engine::lemma_wf_ghost_only(&e2, self);
             Engine::lemma_wire_ok_frame(e2, *self);
             if self.leader is None { RaftState::lemma_moved_same(e2.state, self.state); }   // [O10-13] else `ghost_send_all` moved the history

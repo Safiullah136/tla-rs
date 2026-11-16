@@ -32,6 +32,9 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::openraft::coupling::grows::group_log_grows; // [O11] the step contract's growth, chained
+
+
 #[cfg(test)]
 mod append_entries_test;
 #[cfg(test)]
@@ -104,7 +107,7 @@ impl<'x> LeaderHandler<'x>
             // [contract audit, B row 10] with a membership payload: the effective membership lies at or below the last
             // log id, of a leader at most this one's (`mem_ids_in`; the caller states it)
             crate::ports::openraft::coupling::member::batch_mem(payloads@) is Some ==> crate::ports::openraft::coupling::member::eff_below_vote(*state),  // [O8-3d] S9's proposal guard, F-O4's clause: `append_membership`'s path proves it (the barrier), `change_membership`'s carries finding row 4
-        ensures state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
+        ensures crate::ports::openraft::raft_state::RaftState::log_grows(old(state), state), state.gs == old(state).gs, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,

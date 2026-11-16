@@ -1,0 +1,268 @@
+# Qdrant CSM: findings
+
+Bugs and leads of the Qdrant case (`roadmap.md` §5), with their witnesses. A witness is a test appended to a CSM test
+module of an experiment tree at the pin (`scripts/bench/qdrant/witness/run.sh`); its output is in
+`evidence/qd1-runs.txt`. None is reported upstream.
+
+| Id | Property | Affected | Status | Kind |
+|---|---|---|---|---|
+| E1 | P1 (a partially applied operation is never rejected) | the pin | #10894 open (flaky proptest); the authors' own test asserts the rejection | known |
+| E1b | P1 | the pin | #10894 covers replica removal only, and the authors' test exempts only that | E1's mechanism on `SetShardReplicaState(Dead)`; witnessed at the CSM level (W5) |
+| E1c | P1 | the pin | #10885's mechanism; its fix (#10887) covers replica removal only; no report found (2026-11-09) | witnessed at the CSM level (W6) |
+| K1 | P2 (every shard keeps an Active replica) | the pin | no report found (2026-11-08 searches) | lead, witnessed at the CSM level (W1); host-level witness pending |
+| L8 | P2 (one transfer per name), P3 (agreement) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W3); a premise of the refinement |
+| L9 | P1 (a partially applied operation is never rejected) | the pin | no report found (2026-11-09 searches) | witnessed at the CSM level (W4) |
+| L5 | P3 (agreement) | the pin | by design (`NodeContext` doc) | premise to state |
+| L6 | P4 (responses) | the pin | — | checked: by design (Qdrant's own test); P4 states it |
+
+**Upstream drafts (2026-11-09, not posted).** `reports/upstream-drafts/qdrant/`: 01 E1c (with the verified patch), 02
+K1 with L8 and E1b (one cause, three consequences; no patch), 03 L9. Their tests fail on `dev` 2cf6695c5, where the
+code is unchanged since the pin; 01's passes with its patch (`evidence/qd6-upstream-drafts.txt`).
+
+## E1: a replay after a crash rejects a partially applied replica removal (#10894)
+
+`plan_replica_changes` (`state/plan.rs:201-290`) validates each replica removal against the collection's state
+when the operation is planned. The plan then aborts the transfers that involve the removed replica, and the abort
+marks the transfer's destination `Dead` (a sync transfer) or removes it (a move). After a crash past the abort and
+before the removal, the replay validates again. The destination no longer counts as Active, so the removed replica is
+now "the last source of truth", and the replay is rejected. This breaks the module's first rule.
+
+**What the authors know.** `tests/replay.rs` exempts this case (`replica_removal_guard_may_reject`, "until
+validation is fixed in both implementations"). `ops/update_collection.rs`'s
+`update_collection_replica_change_guard_rejects_partial_replay_case` asserts exactly three partial rejections on the
+state below.
+
+**Run.** With the exemption off, 20,000 proptest cases pass (`e1/run.sh guard 20000`). The case needs a transfer
+whose destination is Active, which the generator rarely builds, so random search does not find it. The authors'
+deterministic test covers it.
+
+**In the proof (QD4-2d).** P1 for one replica removal is proved at the code under premise `e1_free` (`replay.rs`,
+`replay_update`). Without it, the proof fails at one place: after a crash past the abort's discard, the replay must be
+accepted (`evidence/qd4-diagnostics.txt`).
+
+## E1b: a replayed deactivation of a transfer's source is rejected (E1 through `SetShardReplicaState`)
+
+`plan_set_shard_replica_state` has E1's shape. It checks "is this the last active replica" on the state before the
+operation; then, for `Dead`, it aborts the transfers the replica takes part in, and an abort marks the destination
+`Dead`. When the destination was Active, a crash after the abort leaves a state in which the replica is the last
+active one, and the replay is rejected. The authors' test exempts only the removal (`replica_removal_guard_may_reject`
+matches `UpdateCollection`), so this case breaks their own property.
+
+**Witness W5** (`witness/w5_deactivate_replay_rejected.rs`, on the pin, `evidence/qd4-witnesses.txt`). Shard 0: 42
+Active; 43 the destination of a sync transfer from 42, set Active; 44 `Initializing`, a founding replica, so the
+uncrashed result keeps a source of truth and K1's premise holds. Then `SetShardReplicaState(42, Dead, from
+Active)`:
+
+```
+W5 goal: replicas={43: Dead, 42: Dead, 44: Initializing}
+W5 replay after 2 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+W5 replay after 4 of 5 actions: ok=false, reached_goal=false, error: Wrong input: Cannot deactivate the last active replica 42 of shard 0
+```
+
+**In the proof (QD4-2d).** P1 for `SetShardReplicaState` is proved at the code under premises `e1b_free` and
+`e1c_free` (`replay.rs`, `replay_set_state`). Without `e1b_free`, the proof fails at one place: after a crash past the
+abort's discard, the replay must be accepted (`evidence/qd4-diagnostics.txt`).
+
+After the crash at 4, the transfer is aborted and 43 is `Dead`, but 42 stays `Active`. Qdrant proposes `Dead` for
+a replica that failed to apply updates, so a replica that missed updates keeps serving.
+
+## E1c: a replayed deactivation of a transfer's destination is rejected (#10885 on `SetShardReplicaState`)
+
+A transfer's destination that fails to apply updates is deactivated: its peer proposes `SetShardReplicaState(dest,
+Dead, from Partial)`. The plan aborts the transfer, whose first state change discards the destination itself (`Dead`
+for a sync transfer, removed for a move), and only then unregisters it; the operation's own `SetReplicaState(dest,
+Dead)` comes last. After a crash past the discard, the replay checks `from_state` against a replica that is no longer
+`Partial`, and rejects. The transfer stays registered, its driver already stopped.
+
+This is the mechanism of #10885 (closed): there, a replica removal aborted a transfer that removed the same replica
+before unregistering it. Its fix, #10887, added `AbortTransferScope::skip_replica`, so that the removal's abort
+leaves the removed replica alone. `plan_set_shard_replica_state` still calls `plan_abort_transfer` with the default
+scope, so the deactivated replica is discarded by the abort.
+
+**Witness W6** (`witness/w6_deactivate_destination_replay.rs`, on the pin). A stream-records transfer from 42 to 43
+(43 `Partial`), then `SetShardReplicaState(43, Dead, from Partial)`:
+
+```
+W6 sync=true: replay after 2 of 5 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state Some(Dead), but expected Some(Partial)
+W6 sync=false: replay after 3 of 6 actions: ok=false, reached_goal=false, transfers before replay=1, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
+W6 sync=false: replay after 5 of 6 actions: ok=false, reached_goal=false, transfers before replay=0, error: Wrong input: Replica 43 of shard 0 has state None, but expected Some(Partial)
+```
+
+**In the proof (QD4-2d).** Premise `e1c_free` of `replay_set_state`. Without it, the proof fails at the same place as
+without `e1b_free`, through the `from_state` check (`evidence/qd4-diagnostics.txt`).
+
+Unlike K1, L8, E1 and E1b, this needs no unusual state: a running transfer whose destination fails is enough.
+The authors' generator has not produced it, or the failure would show in `replay_after_crash_converges`.
+
+## One enabling step behind K1, L8, E1 and E1b
+
+Each needs a transfer's destination to leave its transfer state while the transfer stays registered, which
+`SetShardReplicaState` allows at any time (`activate_shard` after a shard snapshot recovery proposes it). K1 and E1/E1b
+need the destination Active; L8 needs it out of a transfer state. A plan that ends or aborts the transfer when its
+destination is set to anything but its running state would close all four. This is a direction for the report, not
+a fix we have verified.
+
+## K1: removing the source replica during a transfer to an Active destination leaves no Active replica
+
+**The input.** The suite's own two-peer state (`transfer_state`: shard 0 Active on peer 42, peers 42 and 43 at
+1.18.0) and three committed operations:
+1. A transfer of shard 0 from 42 to 43 starts; 43 becomes `Partial`.
+2. `SetShardReplicaState(43, Active, from Partial)` is accepted. `plan_set_shard_replica_state`
+   (`state/plan.rs:1524-1653`) does not look at registered transfers.
+3. `UpdateCollection` removes 42's replica. The guard sees two Active replicas and accepts.
+
+**What happens.** The plan of step 3 aborts the transfer, which marks 43 `Dead` (sync) or removes it (move). Then it
+removes 42. Shard 0 ends with no Active replica: `{43: Dead}`, or no replica at all.
+
+**Witness W1** (`witness/w1_remove_source_during_transfer.rs`), on the pin:
+
+```
+W1 sync=true:  ... before remove: replicas={43: Active, 42: Active}, transfers=1 | remove ok=true | after: replicas=Some({43: Dead}), transfers=0, active replicas=0
+W1 sync=false: ... before remove: replicas={43: Active, 42: Active}, transfers=1 | remove ok=true | after: replicas=Some({}), transfers=0, active replicas=0
+```
+
+This is the state of the authors' E1 test, reached by operations. The authors' test runs it with crashes and
+asserts that the uncrashed plan "should be accepted". With no crash, the result breaks P2.
+
+**Two variants (witness W2, `witness/w2_k1_variants.rs`, on the pin).** Each starts the same way (a sync
+transfer from 42 to 43, then 43 set Active) and takes the source away differently:
+- **(b)** `SetShardReplicaState(42, Dead, from Active)`. This is what Qdrant proposes when a replica fails updates. 42
+  is not the last active replica, so the guard passes. Deactivating 42 aborts its transfers, which marks 43 `Dead`.
+  The result is `{42: Dead, 43: Dead}`.
+- **(c)** `SetShardReplicaState(42, Partial, from Active)`, then `AbortTransfer`, which is what a failed transfer
+  driver proposes. The abort marks 43 `Dead` and has no guard. The result is `{43: Dead, 42: Partial}`.
+
+```
+W2 (b) deactivate the source: ok=true -> replicas={42: Dead, 43: Dead}, source of truth=false
+W2 (c) source to Partial ok=true, then abort ok=true -> replicas={43: Dead, 42: Partial}, source of truth=false
+```
+
+All three share one root cause. A transfer abort discards its destination's copy without asking whether that copy
+is the shard's last source of truth, and the guards before it look at the state before the abort. In the model
+(`spec.md` §2, decision S1), the guard is stated of the state after, so every one of the three operations is
+rejected there.
+
+**Reachability outside the CSM (read, not run).** Step 2 has a real proposer. After a shard snapshot recovery on a
+peer, `activate_shard` (`content_manager/snapshots/recover.rs:28-55`) proposes this peer's replica `Active` with
+`from_state: None`. It is reached from the public shard-snapshot recovery API (`src/common/snapshots.rs:389-399`),
+always for a partial recovery. So the sequence is:
+1. replicate or move a shard from A to B;
+2. recover a shard snapshot on B while the transfer runs;
+3. remove A's replica.
+
+All three steps are operator actions. A host-level witness on a 3-node cluster is QD6 work.
+
+**Upstream (2026-11-08).** No issue or PR found: searches for "remove replica transfer active", "last active
+replica", "no active replica", "drop replica during transfer" and "is_last_source_of_truth". Related: #10885 (closed;
+a replay-safety failure of replica removal during a transfer abort), and the TODO at `state/plan.rs:209-212` (a batch
+of removals is each checked against the initial set). K1 is a single removal.
+
+**In the refinement (QD3-3, 2026-11-09).** K1 is where the plans and the model part. The refinement of
+`ConsensusStateMachine::plan` holds under premise `k1_free` (`couple.rs`): the abort, the deactivation or the removal
+leaves every shard a source of truth, which is the model's guard. Without the premise, the proof fails at the three
+operations and nowhere else (`evidence/qd3-diagnostics.txt`).
+
+## L8: a second start under a registered transfer's name adds a second record (read, not run)
+
+`validate_transfer` (`state/plan.rs:1937`) accepts a `Start` whose name (shard, source, destination) is already
+registered, if the destination replica is not in a transfer state (`:1984`). The proposer-side copy explains why
+(`collection/src/shards/transfer/helpers.rs:113-121`): this re-applies the same start after a crash. The check
+cannot tell a re-application from a different transfer with the same name. `RegisterTransfer` inserts the new
+`ShardTransfer` into a `HashSet`, so when the new start differs in `sync`, `method` or `filter`, the set holds two
+records under one name.
+
+Every later lookup by name (`transfer_by_key`, `:1865`) then takes whichever record the set's iteration finds first.
+The set is std's `HashSet` (`collection_state.rs:25`), whose iteration order is random per process, so peers can
+take different records. An abort reads the found record's `sync` (`plan_abort_transfer_record`, `:1486`): one peer
+would mark the destination `Dead` while another removes it.
+
+**How the state arises.** The destination must leave its transfer state while the transfer stays registered. That
+is K1's step 2: `SetShardReplicaState(destination, Active)`, which `activate_shard` proposes after a shard snapshot
+recovery. A second move or replication request for the same shard and peers, with another method or the other kind,
+follows.
+
+**In the refinement.** The model's `StartTransfer` requires that the name is not registered (one record per name is
+part of P2). The refinement takes this as premise `l8_free`. Without it, the proof fails at the start and nowhere
+else (`evidence/qd3-diagnostics.txt`).
+
+**Witness W3** (`witness/w3_two_records_one_name.rs`, on the pin, `evidence/qd4-witnesses.txt`). Steps 1 to 3 as
+above (a sync stream-records transfer, the destination set Active, then a snapshot move under the same name). Then
+the abort by name runs on 64 copies of the state whose transfer set was rebuilt with a fresh `RandomState`, as a
+peer that loads the collection has:
+
+```
+W3 second start under the same name: ok=true, records under the name=2
+W3 abort on 64 peers with rebuilt transfer sets: replica 43 afterwards -> {"None": 30, "Some(Dead)": 34}
+```
+
+The same committed operation removes the replica on some peers and marks it `Dead` on others, so the peers' cluster
+states diverge (P3). A cluster witness is QD6 work.
+
+## L9: a start whose destination already is in a transfer state is rejected on replay
+
+P1, the module's first rule, says that a partially applied operation is never rejected on replay. `validate_transfer`
+checks the destination's state only when the transfer's name is registered (`state/plan.rs:1984`), so a start to a
+destination that already is `Partial`, `Recovery` or `ManualRecovery` is accepted. Its plan is `RegisterTransfer`,
+then the destination's `SetReplicaState`, then the driver. After a crash past `RegisterTransfer`, the replay finds
+the name registered and the destination in a transfer state, and rejects the start as "already involved". The
+transfer stays registered: its destination never reaches the running state, and no driver is spawned.
+
+**Witness W4** (`witness/w4_start_replay_rejected.rs`, on the pin). Variant (a): 43 set `ManualRecovery`, then a
+stream-records start (running state `Partial`). Variant (b): 43 set `Partial`, then a snapshot start (running state
+`Recovery`).
+
+```
+W4 ManualRecovery/StreamRecords: replay after 1 of 3 actions: ok=false, reached_goal=false, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+W4 Partial/Snapshot: replay after 1 of 3 actions: ok=false, reached_goal=false, error: Bad request: Shard 0 is already involved in transfer 42 -> 43
+```
+
+The authors' `replay_after_crash_converges` checks exactly this, and does not exempt `Start`. Its generator does not
+build a destination in a transfer state without a transfer.
+
+**How the destination gets there.** A collection snapshot recovery on a peer proposes `ManualRecovery` for the
+peer's replicas (`Partial` when some peer runs a version before 1.16.4, `snapshots/recover.rs:243-275`) while it recovers. A start to that peer
+in this window is accepted.
+
+**In the proof (QD4-2a).** P1 for a start is proved at the code under premise `l9_free` (`replay.rs`,
+`replay_start`, since QD4-2b `replay_transfer`: the authors' test, verified). Without the premise, the proof fails at one place: the replay after
+`RegisterTransfer` must be accepted (`evidence/qd4-diagnostics.txt`).
+
+## L5: plans read node-local configuration
+
+`NodeContext` (`consensus_state_machine/mod.rs`) says: "These come from this node's config, not from consensus, so
+two peers can read different values for the same operation". Plans read:
+- `max_collections`, which can reject `CreateCollection` on one peer only;
+- the collection defaults and the WAL, optimizer and HNSW defaults, which go into the new collection's configuration;
+- the default transfer method, which goes into the registered transfer;
+- `is_distributed`;
+- `peer_id`.
+
+P3 therefore needs a premise: every peer has the same `NodeContext` except `peer_id`. **Settled (QD5c-3, 2026-11-10):** the premise is `ctx_shared`
+equality in `theorem_p3`. The plans read `peer_id` nowhere in what the compared part keeps (`p3_next` does not
+mention it; `collection_config` does not read it). It also needs a lemma: `peer_id`
+only selects actions that do not change `ClusterState` (the drivers, proxies and local shards: `state/apply.rs:128,
+225, 270-275`).
+
+## L6: a service error is reported to the client before the entry is retried
+
+`apply_normal_entry` (`consensus_manager.rs:603-618`) notifies the waiting client with the result, error included.
+On a service error, `apply_entries_impl` then stops consensus (`:438-442`). The entry stays unapplied, and is applied
+again after a restart. A client can be told that an operation failed when it is applied later. This is to check
+against P4.
+
+**Checked (QD5b, 2026-11-09): by design, not a finding.** Qdrant's own test
+`state_machine_service_error_notifies_and_reloads_for_replay` (`consensus_manager.rs`) asserts exactly this: the
+waiting client receives the service error, the entry stays unapplied, and the replay applies it. A service error is
+Qdrant's "outcome unknown". P4 is stated accordingly (`host.md` §2, `responded_one`): a success and an error that is
+not a service error carry their meaning; a service error carries none.
+
+## L7: a transfer without a method stops every peer's consensus (read, low priority)
+
+`resolve_transfer_method` (`state/plan.rs`) returns a **service error** when a `Start` transfer carries no method
+and every known peer runs 1.18 or later. A service error stops consensus (`consensus_manager.rs:438-442`). The entry
+stays unapplied and is retried, with the same result, after every restart, so one such committed entry would stall
+every peer. Qdrant's own proposers set the method: `collection/mod.rs:955`, `shard_transfer.rs:960`,
+`transfer/mod.rs:217`, `helpers.rs:241`, `shard_holder/mod.rs:564`. An older peer's proposal during a rolling
+upgrade makes `all_peers_at_version(1.18)` false, which takes the fallback branch. So the lead looks unreachable. To
+be settled in QD3, by checking every path that builds `ShardTransferOperations::Start`.
+

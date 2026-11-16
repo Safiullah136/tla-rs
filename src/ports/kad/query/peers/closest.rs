@@ -1102,7 +1102,9 @@ impl ClosestPeersIter {
                 Some(e) => e,
                 None => break,
             };
-            let k = *kr;
+            // [perf, P-K3] the key is read only for a contact: the original's walk (`values_mut`) reads no key, and a
+            // copy at every step read the tree node's key array, a cache line per two keys (+30% on disjoint queries)
+            let ghost k = *kr;
             proof {
                 assert(keys.skip(i0)[0] == keys[i0]);
                 assert(keys.skip(i0).drop_first() =~= keys.skip(i0 + 1));
@@ -1169,7 +1171,7 @@ impl ClosestPeersIter {
                         self.num_waiting += 1;
                         // [port, K2, T3] `return PeersIterState::Waiting(Some(Cow::Borrowed(peer.key.preimage())))`
                         // -> leave with the key; the same return follows the loop
-                        contacted = Some(k);
+                        contacted = Some(*kr);
                         break;
                     } else {
                         it.finish(); // [perf, P-K2] the walk ends here

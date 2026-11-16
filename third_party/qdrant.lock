@@ -1,0 +1,10 @@
+# Pinned upstream reference for the Qdrant ConsensusStateMachine case (docs/ghost-log/qdrant/roadmap.md §1).
+# The checkout itself is gitignored; scripts/fetch_qdrant.sh materialises it.
+url=https://github.com/qdrant/qdrant
+commit=0dc965afcbb9dc4a1cdcf301eb7d0ad23837a0f6
+describe=dev
+commit_date=2026-11-03
+# Qdrant's own raft-rs dependency (Cargo.toml `raft`, `raft-proto`): an ancestor of third_party/raft-rs.lock's
+# ad13f3d9, two commits apart (53cf7a5 rand 0.9 API names; ad13f3d unstable buffer shrinking)
+raft_rs=aafb07c7bab439c6139926a77dfafc5b10e9bc84
+spec=none upstream; the abstract cluster-metadata model is ours (roadmap.md §3)

@@ -48,7 +48,9 @@ use crate::ports::smoltcp::shims::config::ASSEMBLER_MAX_SEGMENT_COUNT; // [port,
 // [N2 R1] marks a body not yet verified: trusted until N2 removes the mark (port-audit.md §5).
 verus! {
 
-broadcast use crate::ports::smoltcp::storage::RingBuffer::lemma_content_len; // [N3]
+use crate::protocol::ghost_log_handle::GLog; // [A21]
+use crate::protocol::Tcp::ghost_log::TcpP; // [A21]
+broadcast use {crate::ports::smoltcp::storage::RingBuffer::lemma_content_len, crate::protocol::ghost_log_handle::GLog::lemma_spec_of, crate::protocol::ghost_log_handle::GLog::lemma_spec_of_from, crate::protocol::ghost_log_handle::GLog::lemma_of_view}; // [N3]; [A21] a handle is its records
 
 /// Error returned by [`Socket::listen`]
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, NT6] `Structural`: `==` is structural equality for Verus
@@ -783,8 +785,17 @@ pub struct Socket<'a> {
 
 /// [N3] The ghost log of the endpoint spec, and the two initial sequence numbers that turn the
 /// wire's sequence numbers into the spec's offsets.
+/// [A21] The socket's log handle is bound to the TCP configuration, holds no certification (the socket records
+/// whole closed segments) and its records satisfy the log invariant.
+pub open spec fn hlog_inv(g: GLog<TcpP>) -> bool {
+    &&& g.consts() == tcp_cfg()
+    &&& g.perm() is None
+    &&& g.start() == crate::protocol::Tcp::endpoint::init_endpoint()
+    &&& log_inv(tcp_cfg(), g@)
+}
+
 pub struct SocketGhost {
-    pub log: Ghost<Seq<Entry>>,
+    pub log: Tracked<GLog<TcpP>>, // [A21] changed only through the handle's operations
     pub iss: Ghost<int>,
     pub irs: Ghost<int>,
 }
@@ -923,7 +934,7 @@ impl<'a> Socket<'a> {
 // with `ep()` through the views (`rel`).
 impl<'a> Socket<'a> {
     pub closed spec fn ep(&self) -> Endpoint {
-        replay(self.gh.log@)
+        replay(self.gh.log@@)
     }
 
     pub closed spec fn rel(&self) -> bool {
@@ -1006,16 +1017,23 @@ impl<'a> Socket<'a> {
     }
 
     /// [N4] The ghost log, the ISNs and the window shifts, for statements outside the socket.
-    pub closed spec fn ghost_log(&self) -> Seq<Entry> { self.gh.log@ }
+    pub closed spec fn ghost_log(&self) -> Seq<Entry> { self.gh.log@@ }
     pub closed spec fn iss(&self) -> int { self.gh.iss@ }
     pub closed spec fn irs(&self) -> int { self.gh.irs@ }
     pub closed spec fn adv_shift(&self) -> u8 { self.remote_win_shift }
     pub closed spec fn peer_scale(&self) -> u8 { match self.remote_win_scale { Some(sc) => sc, None => 0u8 } }
 
     pub closed spec fn coupled(&self) -> bool {
-        &&& log_inv(tcp_cfg(), self.gh.log@)
+        &&& hlog_inv(self.gh.log@)
         &&& ep_ok(self.ep())
         &&& self.rel()
+    }
+
+    /// [A20-8] What the coupling certifies of the log, for the run model (`ports/smoltcp/exec_bridge.rs`).
+    pub proof fn lemma_exec_cert(&self)
+        requires self.coupled(),
+        ensures log_inv(tcp_cfg(), self.ghost_log()),
+    {
     }
 }
 
@@ -1023,33 +1041,33 @@ impl<'a> Socket<'a> {
     /// [N3] Close one segment of the ghost log: the spec step `r` from the current endpoint. Ghost
     /// only (compiles to nothing).
     fn log_step(&mut self, Ghost(r): Ghost<Rec>)
-        requires log_inv(tcp_cfg(), old(self).gh.log@), ep_ok(old(self).ep()), last_now(old(self).gh.log@) <= r.now,
+        requires hlog_inv(old(self).gh.log@), ep_ok(old(self).ep()), last_now(old(self).gh.log@@) <= r.now,
             endpoint_step(tcp_cfg(), r.now, old(self).ep(), r.post, r.recv, r.sent, r.step),
-        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@ + rec_entries(r)), ..old(self).gh }, ..*old(self) }),
-            log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()), self.ep() == r.post, last_now(self.gh.log@) == r.now,
+        ensures *self == (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(old(self).gh.log@@ + rec_entries(r), tcp_cfg())), ..old(self).gh }, ..*old(self) }),
+            hlog_inv(self.gh.log@), ep_ok(self.ep()), self.ep() == r.post, last_now(self.gh.log@@) == r.now,
     {
         proof {
-            lemma_push(tcp_cfg(), self.gh.log@, r);
+            lemma_push(tcp_cfg(), self.gh.log@@, r);
             crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, self.ep(), r.post, r.recv, r.sent, r.step);
         }
-        self.gh.log = Ghost(self.gh.log@ + rec_entries(r));
+        proof { self.gh.log.borrow_mut().extend_closed(rec_entries(r)); } // [A21]
     }
 
     /// [N3] Close a run of segments (possibly none). Ghost only.
     fn log_steps(&mut self, Ghost(rs): Ghost<Seq<Rec>>)
-        requires log_inv(tcp_cfg(), old(self).gh.log@), ep_ok(old(self).ep()),
+        requires hlog_inv(old(self).gh.log@), ep_ok(old(self).ep()),
             chain_ok(tcp_cfg(), old(self).ep(), old(self).log_now(), rs),
-        ensures *self == (Socket { gh: SocketGhost { log: Ghost(old(self).gh.log@ + entries_of(rs)), ..old(self).gh }, ..*old(self) }),
-            log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()),
+        ensures *self == (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(old(self).gh.log@@ + entries_of(rs), tcp_cfg())), ..old(self).gh }, ..*old(self) }),
+            hlog_inv(self.gh.log@), ep_ok(self.ep()),
             self.ep() == (if rs.len() == 0 { old(self).ep() } else { rs.last().post }),
             self.log_now() == (if rs.len() == 0 { old(self).log_now() } else { rs.last().now }),
             old(self).wf() ==> self.wf(),
     {
         proof {
-            lemma_push_chain(tcp_cfg(), self.gh.log@, rs);
+            lemma_push_chain(tcp_cfg(), self.gh.log@@, rs);
             crate::protocol::Tcp::view::lemma_ep_ok_chain(tcp_cfg(), self.ep(), self.log_now(), rs);
         }
-        self.gh.log = Ghost(self.gh.log@ + entries_of(rs));
+        proof { self.gh.log.borrow_mut().extend_closed(entries_of(rs)); } // [A21]
     }
 
     /// [N3] Close what `process` closes when it returns early (`lemma_early`). Ghost only.
@@ -1060,7 +1078,7 @@ impl<'a> Socket<'a> {
             old(self).drop_frame(sb, reply) || old(self).reset_frame(sb, repr, reply),
         ensures self.wf(), self.coupled(),
             // [N10-3] the records consume the segment received, and their one `Send`, if any, is the reply
-            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(repr))
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(repr))
                 && rec_sends(rs) == self.reply_sends(reply),
             *self == (Socket { gh: SocketGhost { log: self.gh.log, ..old(self).gh }, ..*old(self) }),
             old(self).gh == s0.gh, // [N10-3] nothing was logged since `s0`
@@ -1083,8 +1101,8 @@ impl<'a> Socket<'a> {
     /// one does), and their one `Send`, if any, is the reply as the socket after them reads it.
     proof fn lemma_early_io(&self, s1: Socket<'a>, s2: Socket<'a>, repr: TcpRepr, reply: Option<(IpRepr, TcpRepr)>, t: nat)
         requires s1.gh == self.gh,
-            s2 == (Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + entries_of(self.early_recs(s1, repr, reply, t))), ..s1.gh }, ..s1 }),
-        ensures grows_by(s1.gh.log@, s2.gh.log@, self.early_recs(s1, repr, reply, t)),
+            s2 == (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(s1.gh.log@@ + entries_of(self.early_recs(s1, repr, reply, t)), tcp_cfg())), ..s1.gh }, ..s1 }),
+        ensures grows_by(s1.gh.log@@, s2.gh.log@@, self.early_recs(s1, repr, reply, t)),
             consumes_seg(self.early_recs(s1, repr, reply, t), self.in_seg(repr)),
             rec_sends(self.early_recs(s1, repr, reply, t)) == s2.reply_sends(reply),
     {
@@ -1096,7 +1114,7 @@ impl<'a> Socket<'a> {
         assert forall|i: int| 0 <= i < rs.len() implies ((#[trigger] rs[i]).recv is Some ==> rs[i].recv == Some(seg)) by {}
         assert(consumes_seg(rs, seg));
         assert(s1.ep() == e);
-        lemma_replay_concat(s1.gh.log@, rs);
+        lemma_replay_concat(s1.gh.log@@, rs);
         if let Some(p) = reply {
             assert(rs.last() == s1.emit_rec(s1.out_seg(p.1), t));
             assert(s2.ep() == rs.last().post);
@@ -1147,7 +1165,7 @@ impl<'a> Socket<'a> {
             },
         ensures self.wf(), self.coupled(),
             // [N10-3] the records consume the segment received, and their one `Send`, if any, is the reply
-            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(repr))
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(repr))
                 && rec_sends(rs) == self.reply_sends(reply),
             *self == (Socket { gh: SocketGhost { log: self.gh.log, ..old(self).gh }, ..*old(self) }),
             old(self).gh.log == s0.gh.log, // [N10-3] nothing was logged since `s0`
@@ -1200,9 +1218,9 @@ impl<'a> Socket<'a> {
     proof fn lemma_main_io(&self, s_ur: Socket<'a>, s_pl: Socket<'a>, s2: Socket<'a>, repr: TcpRepr, ws: TcpSeqNumber,
         ss: TcpSeqNumber, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat)
         requires s_pl.gh.log == self.gh.log,
-            s2 == (Socket { gh: SocketGhost { log: Ghost(s_pl.gh.log@ + entries_of(self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t))), ..s_pl.gh }, ..s_pl }),
+            s2 == (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(s_pl.gh.log@@ + entries_of(self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t)), tcp_cfg())), ..s_pl.gh }, ..s_pl }),
             Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)) == TcpControl::Syn || self.in_seg(repr).ack is Some,
-        ensures grows_by(s_pl.gh.log@, s2.gh.log@, self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t)),
+        ensures grows_by(s_pl.gh.log@@, s2.gh.log@@, self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t)),
             consumes_seg(self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t), self.in_seg(repr)),
             rec_sends(self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t)) == s2.reply_sends(reply),
     {
@@ -1234,7 +1252,7 @@ impl<'a> Socket<'a> {
         // the sends: the reply, as the socket after the records reads it
         lemma_rec_sends_concat(rsa, rsb);
         assert(rec_sends(rs) =~= rec_sends(rsb));
-        lemma_replay_concat(s_pl.gh.log@, rs);
+        lemma_replay_concat(s_pl.gh.log@@, rs);
         lemma_run_end_concat(self.ep(), rsa, rsb);
         if let Some(p) = reply {
             assert(s2.ep() == Socket::emit_rec_e(e6, s_pl.out_seg_e(e6, p.1), t).post);
@@ -1287,7 +1305,7 @@ impl<'a> Socket<'a> {
 
     /// [N3] The time of the last closed segment (an application call, which has no clock, reuses it).
     pub closed spec fn log_now(&self) -> nat {
-        last_now(self.gh.log@)
+        last_now(self.gh.log@@)
     }
 
     /// [N3] The spec's `Abort` from the current endpoint.
@@ -1378,11 +1396,11 @@ impl<'a> Socket<'a> {
     /// [N10-3] After an emission is recorded, the socket still reads the packet as the recorded segment:
     /// `Emit` moves neither SND.UNA nor RCV.NXT, and the fields the reading uses are untouched.
     proof fn lemma_wire_view(&self, s1: Socket<'a>, seg: Segment, t: nat, w: WireSeg)
-        requires seg == s1.out_seg_w(w), self.gh.log@ == s1.gh.log@ + rec_entries(s1.emit_rec(seg, t)),
+        requires seg == s1.out_seg_w(w), self.gh.log@@ == s1.gh.log@@ + rec_entries(s1.emit_rec(seg, t)),
             self.local_seq_no == s1.local_seq_no, self.gh.irs == s1.gh.irs, self.remote_win_shift == s1.remote_win_shift,
         ensures self.out_seg_w(w) == seg,
     {
-        lemma_replay_rec(s1.gh.log@, s1.emit_rec(seg, t));
+        lemma_replay_rec(s1.gh.log@@, s1.emit_rec(seg, t));
     }
 
     pub closed spec fn emit_rec(&self, seg: Segment, now: nat) -> Rec {
@@ -1449,7 +1467,7 @@ impl<'a> Socket<'a> {
         requires self.coupled(), emit_ok(self.ep(), seg), self.log_now() <= t,
         ensures ({ let r = self.emit_rec(seg, t);
                 &&& endpoint_step(tcp_cfg(), r.now, self.ep(), r.post, r.recv, r.sent, r.step)
-                &&& log_inv(tcp_cfg(), self.gh.log@) && ep_ok(self.ep()) && last_now(self.gh.log@) <= r.now }),
+                &&& hlog_inv(self.gh.log@) && ep_ok(self.ep()) && last_now(self.gh.log@@) <= r.now }),
     {
     }
 
@@ -1554,7 +1572,7 @@ impl<'a> Socket<'a> {
         seq_b: i32, pl_b: Seq<u8>, t: nat)
         requires self.wf(), self.coupled(), self.built(repr, off, fr, zwp, ka, seq_b, pl_b),
             emit_ok(self.ep(), self.out_seg(repr)), // [fix TCP-11] (#11 gone)
-            log_inv(tcp_cfg(), s2.gh.log@), ep_ok(s2.ep()), s2.ep() == self.emit_rec(self.out_seg(repr), t).post,
+            hlog_inv(s2.gh.log@), ep_ok(s2.ep()), s2.ep() == self.emit_rec(self.out_seg(repr), t).post,
             s2.gh.iss == self.gh.iss, s2.gh.irs == self.gh.irs, s2.state == self.state,
             s2.local_seq_no == self.local_seq_no, s2.tx_buffer == self.tx_buffer, s2.rx_buffer == self.rx_buffer,
             s2.assembler == self.assembler, s2.remote_seq_no == self.remote_seq_no,
@@ -1930,7 +1948,7 @@ impl<'a> Socket<'a> {
     proof fn lemma_ap_coupled(&self, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>, repr: TcpRepr,
         sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber, ack_len: usize, t: nat)
         requires self.ap_pre(s_cw, s_us, s_ur, repr, sent_syn, sent_fin, ws, ss, ack_len, t),
-        ensures log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()),
+        ensures hlog_inv(self.gh.log@), ep_ok(self.ep()),
     {
     }
 
@@ -2330,7 +2348,7 @@ impl<'a> Socket<'a> {
         ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>) -> bool {
         let rs = self.data_recs(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)) == TcpControl::Fin, payload, off, reply, t);
         &&& chain_ok(tcp_cfg(), e3, t, rs)
-        &&& (Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl }).rel()
+        &&& (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl }).rel()
         &&& s_pl.gh.log == self.gh.log
     }
 
@@ -2361,7 +2379,7 @@ impl<'a> Socket<'a> {
         let rs = self.data_recs(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t);
         let e0 = self.ep();
         let seg = self.in_seg(repr);
-        let post = Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl };
+        let post = Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl };
         let ef = run_end(e3, rs);
         reveal_with_fuel(chain_ok, 5);
         self.rx_buffer.lemma_len_bound();
@@ -2387,6 +2405,7 @@ impl<'a> Socket<'a> {
 
     /// [N3] The data phase in a synchronized state.
     #[verifier::spinoff_prover] // [N10-3] its own solver: the shared context grew with the wire record
+    #[verifier::rlimit(30)] // [A21] the log is read through its handle
     proof fn lemma_data_sync(&self, e3: Endpoint, s_cw: Socket<'a>, s_us: Socket<'a>, s_ur: Socket<'a>,
         s_pl: Socket<'a>, repr: TcpRepr, sent_syn: bool, sent_fin: bool, ws: TcpSeqNumber, ss: TcpSeqNumber,
         ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)
@@ -2441,7 +2460,7 @@ impl<'a> Socket<'a> {
         ack_len: usize, payload: Seq<u8>, off: int, reply: Option<(IpRepr, TcpRepr)>, t: nat, log: Seq<Entry>)
         requires self.dp_pre(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, log), self.state != State::Listen, self.state != State::SynSent,
             replay(log) == self.data_ef(e3, s_ur, s_pl, repr, Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)) == TcpControl::Fin, payload, off, reply, t),
-        ensures (Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl }).rel(),
+        ensures (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl }).rel(),
     {
         let fin_in = Self::eff_ctl(repr, ws, ss, self.fin_fits(repr)) == TcpControl::Fin;
         let e0 = self.ep();
@@ -2455,7 +2474,7 @@ impl<'a> Socket<'a> {
         let e4 = dr_e4(e3, seg, stored, lo, hi, nxt);
         let e5 = dr_e5(e4, fin_in, t);
         let e6 = dr_e6(e5, closing);
-        let post = Socket { gh: SocketGhost { log: Ghost(log), ..s_pl.gh }, ..s_pl };
+        let post = Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(log, tcp_cfg())), ..s_pl.gh }, ..s_pl };
         let ef = post.ep();
         self.lemma_text_phase(e3, s_ur, s_pl, repr, ws, ss, payload, off, reply, t);
         if fin_in { self.lemma_fin_phase(s_ur, s_pl, repr, ws, ss, payload, off, reply); }
@@ -2581,7 +2600,7 @@ impl<'a> Socket<'a> {
         ensures ({
             let rs = self.main_recs(s_ur, s_pl, repr, ws, ss, payload, off, reply, t);
             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
-            &&& (Socket { gh: SocketGhost { log: Ghost(self.gh.log@ + entries_of(rs)), ..s_pl.gh }, ..s_pl }).rel()
+            &&& (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(self.gh.log@@ + entries_of(rs), tcp_cfg())), ..s_pl.gh }, ..s_pl }).rel()
             &&& s_pl.gh.log == self.gh.log
         }),
     {
@@ -2593,8 +2612,8 @@ impl<'a> Socket<'a> {
         let rsa = self.ack_recs(repr, ctl, t);
         let e3 = run_end(self.ep(), rsa);
         let rsb = self.data_recs(e3, s_ur, s_pl, repr, fin_in, payload, off, reply, t);
-        let lg = self.gh.log@ + entries_of(rsa + rsb);
-        lemma_replay_concat(self.gh.log@, rsa + rsb);
+        let lg = self.gh.log@@ + entries_of(rsa + rsb);
+        lemma_replay_concat(self.gh.log@@, rsa + rsb);
         lemma_run_end_concat(self.ep(), rsa, rsb);
         self.lemma_data_phase(e3, s_cw, s_us, s_ur, s_pl, repr, sent_syn, sent_fin, ws, ss, ack_len, payload, off, reply, t, lg);
         lemma_chain_concat(tcp_cfg(), self.ep(), self.log_now(), rsa, t, rsb);
@@ -2666,7 +2685,7 @@ impl<'a> Socket<'a> {
 
     /// [N3] The coupling from its parts (for callers that hide it).
     proof fn lemma_coupled_intro(&self)
-        requires log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()), self.rel(),
+        requires hlog_inv(self.gh.log@), ep_ok(self.ep()), self.rel(),
         ensures self.coupled(),
     {
     }
@@ -2674,7 +2693,7 @@ impl<'a> Socket<'a> {
     /// [N3] The coupling's parts.
     proof fn lemma_coupled_elim(&self)
         requires self.coupled(),
-        ensures log_inv(tcp_cfg(), self.gh.log@), ep_ok(self.ep()), self.rel(),
+        ensures hlog_inv(self.gh.log@), ep_ok(self.ep()), self.rel(),
     {
     }
 
@@ -2685,12 +2704,12 @@ impl<'a> Socket<'a> {
             s1.drop_frame(sb, reply) || s1.reset_frame(sb, repr, reply),
         ensures ({ let rs = self.early_recs(s1, repr, reply, t);
             &&& chain_ok(tcp_cfg(), self.ep(), self.log_now(), rs)
-            &&& (Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + entries_of(rs)), ..s1.gh }, ..s1 }).rel()
+            &&& (Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(s1.gh.log@@ + entries_of(rs), tcp_cfg())), ..s1.gh }, ..s1 }).rel()
             &&& rs.len() > 0 && s1.gh == self.gh }),
     {
         let rs = self.early_recs(s1, repr, reply, t);
         let e = self.ep();
-        let s2 = Socket { gh: SocketGhost { log: Ghost(s1.gh.log@ + entries_of(rs)), ..s1.gh }, ..s1 };
+        let s2 = Socket { gh: SocketGhost { log: Tracked(GLog::spec_of(s1.gh.log@@ + entries_of(rs), tcp_cfg())), ..s1.gh }, ..s1 };
         reveal_with_fuel(chain_ok, 4);
         assert(s1.ep() == e);
         if let Some(p) = reply {
@@ -2698,7 +2717,7 @@ impl<'a> Socket<'a> {
             s1.lemma_reply_ok(p.1);
         }
         assert(rs.len() > 0);
-        assert(s2.ep() == rs.last().post) by { lemma_replay_concat(s1.gh.log@, rs); }
+        assert(s2.ep() == rs.last().post) by { lemma_replay_concat(s1.gh.log@@, rs); }
         if rs.len() > 1 { assert(rs.drop_first().drop_first().len() == rs.len() - 2); }
         if s1.state == State::Listen && self.state == State::SynReceived {
             self.tx_buffer.lemma_len_bound();
@@ -2902,16 +2921,16 @@ pub proof fn lemma_wrap32_edge(l: i32, r: i32, w: int)
 /// [N3] `Socket::log_step` on the ghost field alone, for a caller that holds a borrow of another
 /// field. Ghost only.
 fn log_push(gh: &mut SocketGhost, Ghost(r): Ghost<Rec>)
-    requires log_inv(tcp_cfg(), old(gh).log@), ep_ok(replay(old(gh).log@)), last_now(old(gh).log@) <= r.now,
-        endpoint_step(tcp_cfg(), r.now, replay(old(gh).log@), r.post, r.recv, r.sent, r.step),
-    ensures *gh == (SocketGhost { log: Ghost(old(gh).log@ + rec_entries(r)), ..*old(gh) }),
-        log_inv(tcp_cfg(), gh.log@), ep_ok(replay(gh.log@)), replay(gh.log@) == r.post, last_now(gh.log@) == r.now,
+    requires hlog_inv(old(gh).log@), ep_ok(replay(old(gh).log@@)), last_now(old(gh).log@@) <= r.now,
+        endpoint_step(tcp_cfg(), r.now, replay(old(gh).log@@), r.post, r.recv, r.sent, r.step),
+    ensures *gh == (SocketGhost { log: Tracked(GLog::spec_of(old(gh).log@@ + rec_entries(r), tcp_cfg())), ..*old(gh) }),
+        hlog_inv(gh.log@), ep_ok(replay(gh.log@@)), replay(gh.log@@) == r.post, last_now(gh.log@@) == r.now,
 {
     proof {
-        lemma_push(tcp_cfg(), gh.log@, r);
-        crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, replay(gh.log@), r.post, r.recv, r.sent, r.step);
+        lemma_push(tcp_cfg(), gh.log@@, r);
+        crate::protocol::Tcp::view::lemma_ep_ok_step(tcp_cfg(), r.now, replay(gh.log@@), r.post, r.recv, r.sent, r.step);
     }
-    gh.log = Ghost(gh.log@ + rec_entries(r));
+    proof { gh.log.borrow_mut().extend_closed(rec_entries(r)); } // [A21]
 }
 
 /// [N4, N10-4] The network contract (NG-host, NG-net), over the two sockets' logs and a schedule of their
@@ -3223,6 +3242,7 @@ impl<'a> Socket<'a> {
             forall|b: SocketBuffer<'a>| #[trigger] call_ensures(T::into, (tx_buffer,), b)
                 ==> b.wf() && b.spec_capacity() <= 0x4000_0000,
         ensures r.wf(), r.spec_state() == State::Closed, r.coupled(), // [N3]
+            r.ghost_log() == Seq::<Entry>::empty(), // [A20-8] a fresh socket's log is empty (the run model's first boundary)
     {
         let (rx_buffer, tx_buffer) = (rx_buffer.into(), tx_buffer.into());
         proof { rx_buffer.lemma_len_bound(); crate::protocol::Tcp::view::lemma_ep_ok_init(); lemma_empty_log(tcp_cfg()); } // [N2], [N3], [N10-2]
@@ -3284,7 +3304,7 @@ impl<'a> Socket<'a> {
 
             synack_paused: false,
 
-            gh: SocketGhost { log: Ghost(Seq::empty()), iss: Ghost(0int), irs: Ghost(0int) }, // [N3]
+            gh: SocketGhost { log: Tracked(GLog::new(tcp_cfg())), iss: Ghost(0int), irs: Ghost(0int) }, // [N3]
         }
     }
 
@@ -3738,7 +3758,7 @@ impl<'a> Socket<'a> {
         ensures self.wf(), self.coupled(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
         let local_endpoint = local_endpoint.into();
         if local_endpoint.port == 0 {
@@ -3823,9 +3843,9 @@ impl<'a> Socket<'a> {
             call_requires(T::into, (remote_endpoint,)), call_requires(U::into, (local_endpoint,)),
         ensures self.wf(), ctx_ok(cx), self.coupled(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
-            cx.wire@ == old(cx).wire@, // [N10-3] nothing on the wire (the SYN leaves in `dispatch`)
+            cx.wire@@ == old(cx).wire@@, // [N10-3] nothing on the wire (the SYN leaves in `dispatch`)
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
         let remote_endpoint: IpEndpoint = remote_endpoint.into();
         let local_endpoint: IpListenEndpoint = local_endpoint.into();
@@ -3887,7 +3907,7 @@ impl<'a> Socket<'a> {
     #[cfg(not(test))]
     fn random_seq_no(cx: &mut Context) -> TcpSeqNumber
         requires ctx_ok(old(cx)), // [N2]
-        ensures ctx_ok(cx), cx.wire@ == old(cx).wire@, // [N10-3]
+        ensures ctx_ok(cx), cx.wire@@ == old(cx).wire@@, // [N10-3]
     {
         TcpSeqNumber(cx.rand().rand_u32() as i32)
     }
@@ -3902,7 +3922,7 @@ impl<'a> Socket<'a> {
         ensures self.wf(), self.coupled(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
         match self.state {
             // In the LISTEN state there is no established connection.
@@ -3941,7 +3961,7 @@ impl<'a> Socket<'a> {
         ensures self.wf(), self.coupled(),
             app_recs(old(self).ghost_log(), self.ghost_log()), // [N10-3] the records neither receive nor send
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
         self.set_state(State::Closed);
         self.log_step(Ghost(old(self).abort_rec())); // [N3] ⇒ Abort
@@ -4158,7 +4178,7 @@ impl<'a> Socket<'a> {
             r matches Ok(n) ==> exists|w: Rec| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), seq![w])
                 && w.step == (Step::Write { bytes: data@.subrange(0, n as int) }),
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
         // [port, T3] The original passes `send_impl` the closure
         // `|tx_buffer| { let size = tx_buffer.enqueue_slice(data); (size, size) }`. `send_impl` lends
@@ -4288,7 +4308,7 @@ impl<'a> Socket<'a> {
             r matches Ok(n) ==> exists|w: Rec| #[trigger] grows_by(old(self).ghost_log(), self.ghost_log(), seq![w])
                 && w.step == (Step::Read { n: n as nat, bytes: data@.subrange(0, n as int) }),
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_app_none(l0); }
         // [port, T3] The original passes `recv_impl` a closure that dequeues into the captured
         // `&mut data`, which a Verus closure may not capture mutably; `recv_impl`'s body with that
@@ -4687,7 +4707,7 @@ impl<'a> Socket<'a> {
                 let ghost s_e = *self; // [N10-3]
                 self.log_early(Ghost(s0), Ghost(s0), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore (+ Emit)
                 proof { // [N10-3] the records the early path closed
-                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(*repr))
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
@@ -4701,7 +4721,7 @@ impl<'a> Socket<'a> {
                 let ghost s_e = *self; // [N10-3]
                 self.log_early(Ghost(s0), Ghost(s_ck), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore (+ Emit)
                 proof { // [N10-3] the records the early path closed
-                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(*repr))
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
@@ -4717,7 +4737,7 @@ impl<'a> Socket<'a> {
                 let ghost s_e = *self; // [N10-3]
                 self.log_early(Ghost(s0), Ghost(s_cw), Ghost(*repr), Ghost(reply), Ghost(t)); // [N3] ⇒ Ignore, or ResetIn (+ Listen) (+ Emit)
                 proof { // [N10-3] the records the early path closed
-                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+                    let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(*repr))
                         && rec_sends(rs) == self.reply_sends(reply);
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
                 }
@@ -4734,7 +4754,7 @@ impl<'a> Socket<'a> {
             Ghost(window_start), Ghost(segment_start), Ghost(ack_len), Ghost(payload@), Ghost(payload_offset as int), Ghost(r),
             Ghost(t)); // [N3] ⇒ SynIn, AckIn, WndIn, DataIn, FinIn, Finish, Emit (those taken)
         proof { // [N10-3] the records the main path closed
-            let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@, self.gh.log@, rs) && consumes_seg(rs, s0.in_seg(*repr))
+            let rs = choose|rs: Seq<Rec>| #[trigger] grows_by(s_e.gh.log@@, self.gh.log@@, rs) && consumes_seg(rs, s0.in_seg(*repr))
                 && rec_sends(rs) == self.reply_sends(r);
             assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs));
         }
@@ -5600,6 +5620,7 @@ impl<'a> Socket<'a> {
 
     /// [port, NT7] `process`, part 5: the text taken, into the reassembler and the receive buffer;
     /// the delayed ACK.
+    #[verifier::rlimit(30)] // [A21] the log is read through its handle
     fn process_payload(
         &mut self,
         cx: &mut Context,
@@ -5881,36 +5902,36 @@ impl<'a> Socket<'a> {
                 #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
             // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
-                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
+                (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
         ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
             // [N10-3] IOMatch: the log grows by this call's records, which consume nothing; what `emit` put on
             // the wire, if anything, is the segment they add as a `Send`
             exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).ghost_log(), final(self).ghost_log(), rs) && no_recv(rs)
-                && final(self).wire_ok(old(cx).wire@, final(cx).wire@, rec_sends(rs)),
+                && final(self).wire_ok(old(cx).wire@@, final(cx).wire@@, rec_sends(rs)),
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
-        let ghost w0 = cx.wire@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
+        let ghost w0 = cx.wire@@; // [N10-3]
         let tuple = match self.dispatch_decide(cx) { // [port, NT7]
             Ok(tuple) => tuple,
             Err(r) => {
                 proof { // [N10-3] timer actions only; the wire is untouched
-                    let rs1 = choose|rs: Seq<Rec>| #[trigger] grows_by(l0, self.gh.log@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty();
+                    let rs1 = choose|rs: Seq<Rec>| #[trigger] grows_by(l0, self.gh.log@@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty();
                     assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs1) && no_recv(rs1));
-                    assert(self.wire_ok(w0, cx.wire@, rec_sends(rs1)));
+                    assert(self.wire_ok(w0, cx.wire@@, rec_sends(rs1)));
                 }
                 return r;
             },
         };
-        let ghost l1 = self.gh.log@; // [N10-3]
+        let ghost l1 = self.gh.log@@; // [N10-3]
         let ghost rs1 = choose|rs: Seq<Rec>| #[trigger] grows_by(l0, l1, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty();
         let r = self.dispatch_send(cx, emit, tuple); // [port, NT7] [N10-3, T3] the result named, so that the proof can follow the call
         proof {
-            let rs2 = choose|rs: Seq<Rec>| #[trigger] grows_by(l1, self.gh.log@, rs) && no_recv(rs)
-                && self.wire_ok(w0, cx.wire@, rec_sends(rs));
-            lemma_grows_concat(l0, l1, self.gh.log@, rs1, rs2);
+            let rs2 = choose|rs: Seq<Rec>| #[trigger] grows_by(l1, self.gh.log@@, rs) && no_recv(rs)
+                && self.wire_ok(w0, cx.wire@@, rec_sends(rs));
+            lemma_grows_concat(l0, l1, self.gh.log@@, rs1, rs2);
             assert(rec_sends(rs1) + rec_sends(rs2) =~= rec_sends(rs2));
             assert(grows_by(old(self).ghost_log(), self.ghost_log(), rs1 + rs2) && no_recv(rs1 + rs2));
-            assert(self.wire_ok(w0, cx.wire@, rec_sends(rs1 + rs2)));
+            assert(self.wire_ok(w0, cx.wire@@, rec_sends(rs1 + rs2)));
         }
         r
     }
@@ -5926,9 +5947,9 @@ impl<'a> Socket<'a> {
             self.coupled(), self.log_now() <= cx.now.micros, // [N3]
             // [N10-3] the context is untouched; the records are timer actions: no segment in or out
             *cx == *old(cx),
-            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, self.gh.log@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty(),
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, self.gh.log@@, rs) && no_recv(rs) && rec_sends(rs) == Seq::<Segment>::empty(),
     {
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         let ghost mut rd = Seq::<Rec>::empty(); // [N10-3] the call's records so far
         proof { lemma_grows_nil(l0); }
         if self.tuple.is_none() {
@@ -5945,7 +5966,7 @@ impl<'a> Socket<'a> {
         if !cx.has_ip_addr(tuple.local.addr) {
             net_debug!("source IP address no longer available, closing socket");
             self.reset();
-            proof { lemma_grows_push(l0, self.gh.log@, rd, old(self).abort_rec()); rd = rd.push(old(self).abort_rec()); } // [N10-3]
+            proof { lemma_grows_push(l0, self.gh.log@@, rd, old(self).abort_rec()); rd = rd.push(old(self).abort_rec()); } // [N10-3]
             self.log_step(Ghost(old(self).abort_rec())); // [N3] ⇒ Abort (the address is gone)
             return Err(Ok(())); // [port, NT7]
         }
@@ -5970,7 +5991,7 @@ impl<'a> Socket<'a> {
             // If a timeout expires, we should abort the connection.
             net_debug!("timeout exceeded");
             self.set_state(State::Closed);
-            proof { lemma_grows_push(l0, self.gh.log@, rd, self.abort_rec()); rd = rd.push(self.abort_rec()); } // [N10-3]
+            proof { lemma_grows_push(l0, self.gh.log@@, rd, self.abort_rec()); rd = rd.push(self.abort_rec()); } // [N10-3]
             self.log_step(Ghost(self.abort_rec())); // [N3] ⇒ Abort (timed out)
         } else if self.timer.should_retransmit(cx.now()) {
             if let Timer::Retransmit { .. } = self.timer {
@@ -6040,13 +6061,41 @@ impl<'a> Socket<'a> {
             tcp_trace!("TIME-WAIT timer expired");
             let ghost pre = *self; // [N3]
             self.reset();
-            proof { lemma_grows_push(l0, self.gh.log@, rd, pre.finish_rec(cx.now.micros as nat)); rd = rd.push(pre.finish_rec(cx.now.micros as nat)); } // [N10-3]
+            proof { lemma_grows_push(l0, self.gh.log@@, rd, pre.finish_rec(cx.now.micros as nat)); rd = rd.push(pre.finish_rec(cx.now.micros as nat)); } // [N10-3]
             self.log_step(Ghost(pre.finish_rec(cx.now.micros as nat))); // [N3] ⇒ Finish (TIME-WAIT is over)
             return Err(Ok(())); // [port, NT7]
         } else {
             return Err(Ok(())); // [port, NT7]
         }
         Ok(tuple) // [port, NT7]
+    }
+
+    /// [port, SR] The send interface of `dispatch`: the one call of the interface's `emit`. The packet is handed
+    /// out only when the socket's log ends with the record of its emission (`r`, after `lb`), whose send is the
+    /// packet as this socket reads it. `log_push` recorded it, and `log_push` requires the endpoint's step: the
+    /// packet is certified, then recorded, then handed out. The body is the call, nothing else.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    fn emit_recorded<F, E>(&self, emit: F, cx: &mut Context, meta: PacketMeta, pkt: (IpRepr, TcpRepr),
+        Ghost(lb): Ghost<Seq<crate::protocol::Tcp::ghost_log::Entry>>, Ghost(r): Ghost<Rec>) -> (x: Result<(), E>)
+    where
+        F: FnOnce(&mut Context, PacketMeta, (IpRepr, TcpRepr)) -> Result<(), E>,
+        requires
+            // IOMatch at the send: the log ends with this packet's record
+            self.gh.log@@ == lb + rec_entries(r),
+            r.sent == Some(self.out_seg_w(wire_of(pkt.0, pkt.1))),
+            // the interface's `emit`, as `dispatch` requires it
+            ctx_ok(old(cx)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr)| ctx_ok(c) ==> #[trigger] emit.requires((c, m, p)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>|
+                #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
+            forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
+                (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
+        ensures
+            ctx_ok(final(cx)),
+            x is Ok ==> final(cx).wire@@ == old(cx).wire@@.push(wire_of(pkt.0, pkt.1)),
+            x is Err ==> final(cx).wire@@ == old(cx).wire@@,
+    {
+        emit(cx, meta, pkt)
     }
 
     /// [port, NT7] `dispatch`, part 2: the segment, its emission, and what a sent segment updates.
@@ -6067,16 +6116,16 @@ impl<'a> Socket<'a> {
                 #[trigger] emit.ensures((c, m, p), x) ==> ctx_ok(final(c)),
             // [N10-3, NG-host] the interface records on the wire the packet it sends, and only that
             forall|c: &mut Context, m: PacketMeta, p: (IpRepr, TcpRepr), x: Result<(), E>| #[trigger] emit.ensures((c, m, p), x) ==>
-                (x is Ok ==> final(c).wire@ == c.wire@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@ == c.wire@),
+                (x is Ok ==> final(c).wire@@ == c.wire@@.push(wire_of(p.0, p.1))) && (x is Err ==> final(c).wire@@ == c.wire@@),
         ensures final(self).wf(), ctx_ok(final(cx)), final(self).coupled(), // [N3]
             // [N10-3] IOMatch: what `emit` put on the wire, if anything, is what the records add as a `Send`
-            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@, final(self).gh.log@, rs) && no_recv(rs)
-                && final(self).wire_ok(old(cx).wire@, final(cx).wire@, rec_sends(rs)),
+            exists|rs: Seq<Rec>| #[trigger] grows_by(old(self).gh.log@@, final(self).gh.log@@, rs) && no_recv(rs)
+                && final(self).wire_ok(old(cx).wire@@, final(cx).wire@@, rec_sends(rs)),
     {
         hide(Socket::coupled); // [N3] the coupling goes through the lemmas
         hide(wrap32); // [N3]
         hide(Socket::rwin_ok); // [fix TCP-05] the window relation goes through `lemma_rwin_frame` and `lemma_rwin_sent`
-        let ghost l0 = self.gh.log@; // [N10-3]
+        let ghost l0 = self.gh.log@@; // [N10-3]
         proof { lemma_grows_nil(l0); }
         let ghost s0 = *self; // [N3]
         let ghost mut g_off: int = 0; // [N3] where the text starts in the transmit buffer
@@ -6372,15 +6421,23 @@ impl<'a> Socket<'a> {
         let ghost r = self.emit_rec(seg, t); // [N3]
         let ghost w = wire_of(ip_repr, repr); // [N10-3] the packet, as the wire records it
         proof { s1.lemma_out_seg_w(ip_repr, repr); }
-        let ghost lb = self.gh.log@; // [A18-2b] the log before the emission's record
+        let ghost lb = self.gh.log@@; // [A18-2b] the log before the emission's record
         proof { assert(lb == l0); }
         // [N3, A18-2b] ⇒ Emit, recorded before the packet leaves, so that no point of the run has the packet
         // out without its closed segment (the segment still borrows the transmit buffer)
+        let tracked cp = self.gh.log.borrow().checkpoint(); // [A21] the point the Err arm below returns to
         log_push(&mut self.gh, Ghost(r));
-        match emit(cx, packet_meta, (ip_repr, repr)) { // [port, T3] `?` spelled out: the Err arm takes the record back
+        // [SB-2] IOMatch at the send, checked where the packet leaves: the log's last record is this packet's
+        // emission (so an execution that emitted and did not return has still sent only what its log records)
+        proof {
+            assert(self.gh.log@@ == lb + rec_entries(s1.emit_rec(seg, t)));
+            assert(seg == s1.out_seg_w(wire_of(ip_repr, repr)));
+            self.lemma_wire_view(s1, seg, t, wire_of(ip_repr, repr));   // the socket reads the packet as the recorded segment
+        }
+        match self.emit_recorded(emit, cx, packet_meta, (ip_repr, repr), Ghost(lb), Ghost(r)) { // [port, SR] `emit(cx, packet_meta, (ip_repr, repr))`; [port, T3] `?` spelled out: the Err arm takes the record back
             Ok(()) => {}
             Err(e) => {
-                self.gh.log = Ghost(lb); // [A18-2b] nothing left the socket
+                proof { self.gh.log.borrow_mut().rollback(cp); } // [A18-2b, A21] nothing left the socket: back to the checkpoint
                 proof { assert(*self == s1); }
                 return Err(e);
             }

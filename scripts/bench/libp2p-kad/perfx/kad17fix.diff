@@ -1,0 +1,19 @@
+--- a/src/handler.rs	2026-11-02 23:33:27.254761492 +0000
++++ b/src/handler.rs	2026-11-02 23:33:27.284762705 +0000
+@@ -508,15 +508,7 @@
+             future::Either::Right(p) => libp2p_core::util::unreachable(p),
+         };
+ 
+-        if self.protocol_status.is_none() {
+-            // Upon the first successfully negotiated substream, we know that the
+-            // remote is configured with the same protocol name and we want
+-            // the behaviour to add this peer to the routing table, if possible.
+-            self.protocol_status = Some(ProtocolStatus {
+-                supported: true,
+-                reported: false,
+-            });
+-        }
++        // KAD-17: an inbound stream does not confirm that the remote serves Kademlia (a client opens them too)
+ 
+         if self.inbound_substreams.len() == MAX_NUM_STREAMS {
+             if let Some(s) = self.inbound_substreams.iter_mut().find(|s| {

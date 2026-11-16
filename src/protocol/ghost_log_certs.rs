@@ -350,6 +350,81 @@ pub proof fn lemma_durable_pos_bounds<P: CertProtocol>(log: Seq<Entry<P>>, n: in
     if n > 0 && !covered::<P>(log, n - 1) { lemma_durable_pos_bounds::<P>(log, n - 1); }
 }
 
+/// [B45] A covered `Ready` mark lies at or below the durable position.
+pub proof fn lemma_durable_pos_ge<P: CertProtocol>(log: Seq<Entry<P>>, n: int, q: int)
+    requires covered::<P>(log, q), q < n <= log.len(),
+    ensures durable_pos_upto::<P>(log, n) >= q,
+    decreases n,
+{
+    if !covered::<P>(log, n - 1) {
+        lemma_durable_pos_ge::<P>(log, n - 1, q);
+    }
+}
+
+/// [B45] Growth keeps a covered mark covered.
+pub proof fn lemma_covered_grow<P: CertProtocol>(l: Seq<Entry<P>>, l2: Seq<Entry<P>>, p: int)
+    requires log_grows::<P>(l, l2), covered::<P>(l, p),
+    ensures covered::<P>(l2, p),
+{
+    let q = choose|q: int| p < q < l.len() && is_persisted_mark::<P>(#[trigger] l[q]) && mark_number::<P>(l[p]) <= mark_number::<P>(l[q]);
+    assert(l2.take(l.len() as int)[q] == l[q] && l2.take(l.len() as int)[p] == l[p]);
+}
+
+/// [B45] Growth that adds no `Ready` mark moves the durable position only forward, onto a mark of the old log.
+pub proof fn lemma_durable_pos_grow<P: CertProtocol>(l: Seq<Entry<P>>, l2: Seq<Entry<P>>)
+    requires log_grows::<P>(l, l2), forall|k: int| l.len() <= k < l2.len() ==> !is_ready_mark::<P>(#[trigger] l2[k]),
+    ensures
+        durable_pos::<P>(l2) >= durable_pos::<P>(l),
+        durable_pos::<P>(l2) < l.len(),
+        durable_pos::<P>(l2) >= 0 ==> is_ready_mark::<P>(l[durable_pos::<P>(l2)]) && l2[durable_pos::<P>(l2)] == l[durable_pos::<P>(l2)],
+{
+    lemma_durable_pos_bounds::<P>(l, l.len() as int);
+    lemma_durable_pos_bounds::<P>(l2, l2.len() as int);
+    let d = durable_pos::<P>(l);
+    let d2 = durable_pos::<P>(l2);
+    if d >= 0 {
+        lemma_covered_grow::<P>(l, l2, d);
+        lemma_durable_pos_ge::<P>(l2, l2.len() as int, d);
+    }
+    if d2 >= 0 {
+        assert(is_ready_mark::<P>(l2[d2]));
+        assert(d2 < l.len());
+        assert(l2.take(l.len() as int)[d2] == l[d2]);
+    }
+}
+
+/// [B45] A push that is no mark keeps the durable position.
+pub proof fn lemma_durable_pos_push_plain<P: CertProtocol>(l: Seq<Entry<P>>, e: Entry<P>)
+    requires !is_ready_mark::<P>(e), !is_persisted_mark::<P>(e),
+    ensures durable_pos::<P>(l.push(e)) == durable_pos::<P>(l),
+{
+    let l2 = l.push(e);
+    assert forall|p: int| 0 <= p < l.len() implies (covered::<P>(l2, p) <==> covered::<P>(l, p)) by {
+        if covered::<P>(l2, p) {
+            let q = choose|q: int| p < q < l2.len() && is_persisted_mark::<P>(#[trigger] l2[q]) && mark_number::<P>(l2[p]) <= mark_number::<P>(l2[q]);
+            assert(q < l.len());
+            assert(l2[q] == l[q] && l2[p] == l[p]);
+        }
+        if covered::<P>(l, p) {
+            let q = choose|q: int| p < q < l.len() && is_persisted_mark::<P>(#[trigger] l[q]) && mark_number::<P>(l[p]) <= mark_number::<P>(l[q]);
+            assert(l2[q] == l[q] && l2[p] == l[p]);
+        }
+    }
+    assert(!covered::<P>(l2, l.len() as int));
+    lemma_durable_pos_upto_same::<P>(l, l2, l.len() as int);
+}
+
+/// Below `n`, two logs with the same covered marks have the same durable position.
+proof fn lemma_durable_pos_upto_same<P: CertProtocol>(l: Seq<Entry<P>>, l2: Seq<Entry<P>>, n: int)
+    requires n <= l.len(), forall|p: int| 0 <= p < l.len() ==> (covered::<P>(l2, p) <==> covered::<P>(l, p)),
+    ensures durable_pos_upto::<P>(l2, n) == durable_pos_upto::<P>(l, n),
+    decreases n,
+{
+    if n > 0 && !covered::<P>(l, n - 1) {
+        lemma_durable_pos_upto_same::<P>(l, l2, n - 1);
+    }
+}
+
 /// A restart's log: the previous certificate, a `Ready` mark (number 0, summary
 /// `d`) right after it covered by a `Persisted` mark, then entries that are no
 /// `Ready` marks. Its durable certificate is the previous one, with summary `d`.

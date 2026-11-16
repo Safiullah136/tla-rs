@@ -1,43 +1,258 @@
 #!/usr/bin/env python3
-"""A14 H: the ghost log is the node's only history.
+"""The ghost fields of every case's port, each with its kind (theory/contract-framework.md §8.3).
 
-Lists every ghost struct field (`Ghost<..>` / `Tracked<..>`) of the raft-rs port and fails on one that is
-not in the allowed list. Allowed: the log itself, constants, a component's own model, and ghost content
-a message carries (docs/ghost-log/raftrs/roadmap.md §3 A14). A value that depends on what the node has
-done belongs in the replay of the log, as a spec function, not in a field kept beside it.
+A ghost field is a struct field in ghost or tracked mode (`ghost x: T`, `tracked x: T`) or of type `Ghost<..>` /
+`Tracked<..>`. Structs are parsed, so a tracked function parameter is not a field. The fields of a struct that is
+itself `ghost` or `tracked` are the parts of a ghost value (a view, a token's content, a step record): they are
+listed with `--list` but carry no kind and are not counted.
 
-usage: ghost_fields_lint.py [--list]
+Every other ghost field must have a kind in TABLE, or the lint fails. raft-rs keeps the stricter rule of A14 H
+(docs/ghost-log/raftrs/roadmap.md §3 A14): its fields may only be the log, constants, message content and the
+I/O record. A value that depends on what the node has done belongs in the replay of the log, as a spec function,
+not in a field kept beside it.
+
+usage: ghost_fields_lint.py [--list] [--report] [--root CASE=DIR ...]
+  --list    every field, with its kind
+  --report  the per-case counts by kind (markdown)
+  --root    read a case from another tree (a case on its own branch, exported with `git archive`)
 """
 import os
 import re
 import sys
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'ports', 'raftrs')
-ALLOWED = {
-    ('raft.rs', 'log'): 'the ghost log',
-    ('raft.rs', 'c'): 'constant: the spec constants',
-    ('raft.rs', 'universe'): 'constant: the id universe',
-    ('raft_log.rs', 'universe'): 'constant: the id universe',
-    ('eraftpb.rs', 'prefix'): "message content: the prefix the spec's Snapshot message carries",
+HERE = os.path.dirname(os.path.abspath(__file__))
+PORTS = os.path.join(HERE, '..', 'src', 'ports')
+
+CASES = ['raftrs', 'mako', 'openraft', 'tikv', 'smoltcp', 'kad', 'timely', 'deltars', 'quinn', 'qdrant']
+
+KINDS = {
+    'H': 'the history: the log',
+    'IO': 'the I/O record IOMatch compares the log with',
+    'K': 'a constant, or the state the replay starts from',
+    'MSG': 'ghost content a message or snapshot carries',
+    'MIRROR': 'spec state the code does not keep, kept as a field although the invariant fixes it by the log',
+    'AUX': 'auxiliary state outside the log and not fixed by it',
+    'LOCAL': "proof bookkeeping of the implementation's own data structure",
+    'CONC': 'a concurrency resource: a token, a ghost-variable half, an invariant, a location',
+    'COMP': "the model of a trusted component's state",
+    'PREMISE': 'a flag the theorem is conditioned on: a premise held so far, or the coupling has started',
+    'IN': "an input reading held across an entry point's helpers (a clock reading), recorded in the segments it closes",
+    'DEAD': 'never written after construction',
 }
-FIELD = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(?:Ghost|Tracked)<', re.M)
+STRICT = {'raftrs': {'H', 'IO', 'K', 'MSG'}}
 
-found = []
-for dirpath, _, files in os.walk(ROOT):
-    for fn in sorted(files):
-        if not fn.endswith('.rs'):
+# (case, file under the case's port, Struct.field) -> (kind, why)
+TABLE = {
+    # raft-rs (A14 H: five fields since H3, the I/O record since A19)
+    ('raftrs', 'raft.rs', 'Raft.log'): ('H', 'the ghost log'),
+    ('raftrs', 'raft.rs', 'Raft.c'): ('K', 'the spec constants'),
+    ('raftrs', 'raft.rs', 'Raft.universe'): ('K', 'the id universe'),
+    ('raftrs', 'raft_log.rs', 'RaftLog.universe'): ('K', 'the id universe'),
+    ('raftrs', 'eraftpb.rs', 'Snapshot.prefix'): ('MSG', "the prefix the spec's Snapshot message carries"),
+    # [A19] the side IOMatch compares the log with, so it cannot be read from the log's replay
+    ('raftrs', 'raw_node.rs', 'RawNode.sent'): ('IO', 'the messages handed to the host'),
+    ('raftrs', 'raw_node.rs', 'RawNode.recvd'): ('IO', 'the messages handed to `step`'),
+    ('raftrs', 'raw_node.rs', 'RawNode.recv_base'): ('IO', "where this incarnation's log began"),
+    # Mako
+    ('mako', 'core/src/node.rs', 'RaftCore.g_log_'): ('H', "the core's ghost log; V1-V3 are read from its replay"),
+    # OpenRaft: `alpha` reads the eleven mirrors, and `coupled` is replay(glog) == alpha
+    ('openraft', 'coupling/gstate.rs', 'GhostState.tl'): ('H', 'the ticket log: history, ledger, open tickets'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.c'): ('K', 'the spec constants'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.universe'): ('K', 'the static node set'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.log_g'): ('MIRROR', "LState.log"),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.voted_g'): ('MIRROR', 'LState.has_voted'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.voted_for_g'): ('MIRROR', 'LState.voted_for'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.votes_g'): ('MIRROR', 'LState.votes_granted'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.match_g'): ('MIRROR', 'LState.match_index'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.next_g'): ('MIRROR', 'LState.next_index'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.durable_g'): ('MIRROR', 'LState.durable_len (S8)'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.sent_g'): ('MIRROR', 'LState.sent_len (S8)'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.accepted_g'): ('MIRROR', 'LState.accepted (S6)'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.reads_g'): ('MIRROR', 'LState.pending_reads (S7)'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.served_g'): ('MIRROR', 'LState.served_ctxs (S7)'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.next_ctx_g'):
+        ('AUX', 'the next fresh read context: a counter over the history, not tied to it by the invariant'),
+    ('openraft', 'coupling/gstate.rs', 'GhostState.rkeys_g'):
+        ('AUX', "each read context's key: the code instant its read was queued at"),
+    # TiKV: the store's history, view and run are the `Engine` trait's spec accessors (surface/store.rs), not fields
+    ('tikv', 'storage/txn/scheduler.rs', 'ECell.st_half'): ('H', "the store's state, its history included (a GhostVar half)"),
+    ('tikv', 'storage/txn/scheduler.rs', 'Host.outs'): ('IO', 'the replies sent that the spec observes (CS-3)'),
+    ('tikv', 'storage/txn/scheduler.rs', 'ECell.out_half'): ('IO', 'the replies sent (CS-3; a GhostVar half)'),
+    ('tikv', 'storage/txn/scheduler.rs', 'InFlight.v'):
+        ('AUX', "the snapshot's view: the state a command read, which its later certificate is computed at"),
+    ('tikv', 'shims/concurrency_manager.rs', 'KeyHandleGuard.key'): ('COMP', 'the key a guard holds'),
+    ('tikv', 'shims/concurrency_manager.rs', 'KeyHandleGuard.published'): ('COMP', 'the memory lock the slot holds'),
+    ('tikv', 'shims/concurrency_manager.rs', 'SlotGuard.key'): ('COMP', 'the key a slot guard holds'),
+    ('tikv', 'shims/concurrency_manager.rs', 'SlotGuard.max_ts_seen'): ('COMP', "the manager's max_ts as read"),
+    ('tikv', 'shims/concurrency_manager.rs', 'SlotGuard.stored'): ('COMP', 'what the slot holds'),
+    ('tikv', 'storage/txn/clatch.rs', 'SlotCell.half'): ('CONC', "a latch slot's GhostVar half"),
+    ('tikv', 'storage/txn/clatch.rs', 'CLatches.tok_id'): ('CONC', "the token map's location"),
+    ('tikv', 'storage/txn/clatch.rs', 'CLatches.var_ids'): ('CONC', "the slots' GhostVar locations"),
+    ('tikv', 'storage/txn/clatch.rs', 'CLatches.empty'): ('CONC', 'an empty token of the map'),
+    ('tikv', 'storage/txn/latch.rs', 'Latch.toks'): ('CONC', "the tokens of the slot's free hashes"),
+    ('tikv', 'storage/txn/latch.rs', 'Latch.collected'): ('CONC', 'the hashes whose front command holds the token'),
+    ('tikv', 'storage/txn/latch.rs', 'Latches.tok_id'): ('CONC', "the token map's location"),
+    ('tikv', 'storage/txn/scheduler.rs', 'TaskContext.toks'): ('CONC', "the tokens of the command's owned hashes"),
+    ('tikv', 'storage/txn/scheduler.rs', 'TaskContext.parked'): ('CONC', 'parked at its pending hash'),
+    ('tikv', 'storage/txn/scheduler.rs', 'TaskSlotCell.half'): ('CONC', "a task slot's GhostVar half"),
+    ('tikv', 'storage/txn/scheduler.rs', 'PoolCell.half'): ('CONC', "the pool's GhostVar half"),
+    ('tikv', 'storage/txn/scheduler.rs', 'PoolCell.toks'): ('CONC', "the pooled commands' tokens"),
+    ('tikv', 'storage/txn/scheduler.rs', 'PoolCell.ftoks'): ('CONC', "the deferred commands' Finishing tokens"),
+    ('tikv', 'storage/txn/scheduler.rs', 'AllocAtomic.inv'): ('CONC', "the cid allocator's atomic invariant"),
+    ('tikv', 'storage/txn/scheduler.rs', 'CParts.inv'): ('CONC', "the scheduler's invariant"),
+    ('tikv', 'storage/txn/scheduler.rs', 'CTxnSchedulerInner.inv'): ('CONC', "the scheduler's invariant"),
+    # smoltcp
+    ('smoltcp', 'socket/tcp.rs', 'SocketGhost.log'): ('H', "the endpoint spec's ghost log"),
+    ('smoltcp', 'socket/tcp.rs', 'SocketGhost.iss'): ('K', 'the initial send sequence number (offset base)'),
+    ('smoltcp', 'socket/tcp.rs', 'SocketGhost.irs'): ('K', 'the initial receive sequence number (offset base)'),
+    ('smoltcp', 'socket/mod.rs', 'Context.wire'): ('IO', "the packets `emit` put on the wire for the socket"),
+    # Kademlia: `inv` has replay(glog) == node_view, and node_view reads grec, gqueries, glearned
+    ('kad', 'behaviour.rs', 'Behaviour.glog'): ('H', 'the ghost log'),
+    ('kad', 'behaviour.rs', 'Behaviour.gcfg'): ('K', 'the model constants'),
+    ('kad', 'behaviour.rs', 'Behaviour.ginputs'): ('IO', 'the events the host handed in (IOMatch-in)'),
+    ('kad', 'query/peers/closest/disjoint.rs', 'ClosestDisjointPeersIter.glearned'):
+        ('MIRROR', "the peers the spec's union view learned from recorded replies (KAD-10)"),
+    ('kad', 'behaviour.rs', 'Behaviour.gtab'):
+        ('AUX', 'the code-level table at the log position: the live table runs ahead until catch_up logs it'),
+    ('kad', 'surface/views.rs', 'GhostNat.v'):
+        ('AUX', "as KBucket's gnow: the clock reading of the bucket's last apply_pending, which catch_up logs later"),
+    # [ghost-mirrors 2026-11-09] not DEAD: every entry point that reads the clock sets it (six writes), and the
+    # segments it closes carry it (KadLabel.now)
+    ('kad', 'behaviour.rs', 'Behaviour.gnow'): ('IN', "the entry point's clock reading, which its segments record"),
+    ('kad', 'kbucket.rs', 'ClosestBucketsIter.gyielded'): ('LOCAL', "an iterator's cursor"),
+    ('kad', 'query/peers/fixed.rs', 'FixedPeersIter.gmembers'): ('LOCAL', 'the peers the iterator was built with'),
+    ('kad', 'record/store/memory.rs', 'MemoryStore.gpv'): ('LOCAL', "the store's providers by class (wf_parts)"),
+    # Timely
+    ('timely', 'progress/subgraph.rs', 'Subgraph.log'): ('H', "the worker's log"),
+    ('timely', 'progress/subgraph.rs', 'Subgraph.records'): ('K', 'the initial records: where the replay starts (G15)'),
+    ('timely', 'shims.rs', 'ExactFlag.flag'): ('PREMISE', "ChangeBatch: every accumulation within i64 so far (D2-1)"),
+    ('timely', 'progress/reachability.rs', 'Tracker.exact'): ('PREMISE', 'every accumulation and batch exact so far'),
+    ('timely', 'progress/reachability.rs', 'Tracker.guarded'): ('PREMISE', 'the operator contract G5 held so far'),
+    ('timely', 'progress/reachability.rs', 'Tracker.acyclic'): ('PREMISE', 'build checked the graph acyclic (G1)'),
+    ('timely', 'progress/reachability.rs', 'Tracker.tables_exact'): ('PREMISE', 'every summary composed (G3)'),
+    ('timely', 'progress/subgraph.rs', 'Subgraph.exact'): ('PREMISE', 'every buffer read was exact'),
+    ('timely', 'progress/subgraph.rs', 'Subgraph.tables_ok'): ('PREMISE', 'the summary table is complete (G3)'),
+    # delta-rs (branch delta-rs): the case's history is the object store's version history
+    ('deltars', 'coupling/store.rs', 'StoreView.h'): ('H', "the store's versions as this writer learned them"),
+    ('deltars', 'coupling/store.rs', 'StoreView.me'): ('K', "the writer's transaction id"),
+    ('deltars', 'coupling/store.rs', 'StoreView.puts'): ('IO', 'the PUTs this writer issued (IOMatch, output half)'),
+    # quinn-proto (branch quinn): `coupled_ghost` has g == replay(g0, glog)
+    ('quinn', 'connection/streams/state.rs', 'StreamsState.glog'): ('H', 'the ghost log'),
+    ('quinn', 'connection/streams/state.rs', 'StreamsState.g0'): ('K', 'the fresh endpoint the replay starts from'),
+    ('quinn', 'connection/streams/state.rs', 'StreamsState.gc'): ('K', 'the spec constants'),
+    ('quinn', 'connection/streams/state.rs', 'StreamsState.g'): ('MIRROR', 'the spec endpoint: replay(g0, glog)'),
+    ('quinn', 'connection/streams/state.rs', 'StreamsState.gon'): ('PREMISE', 'the coupling has started (set_params)'),
+    ('quinn', 'range_set/btree_range_set.rs', 'Replace.m0'): ('LOCAL', 'the set the replace started from'),
+    ('quinn', 'range_set/btree_range_set.rs', 'Replace.r0'): ('LOCAL', 'the range the replace started from'),
+    ('quinn', 'range_set/btree_range_set.rs', 'Replace.seen'): ('LOCAL', "an iterator's cursor"),
+    # Qdrant (branch qdrant): node_inv has view(storage) == run(view0, history); events_inv has hview(storage) ==
+    # ereplay(h0, ev) (qdrant/host.md §3, §4)
+    ('qdrant', 'host/mod.rs', 'ConsensusManager.log'): ('H', 'the history of applied operations, with its starting view'),
+    ('qdrant', 'host/mod.rs', 'ConsensusManager.events'): ('H', "the event log of the paper's §4 (Act, Env, Close), with its starting point"),
+    ('qdrant', 'host/mod.rs', 'ConsensusManager.responses'): ('IO', 'the results handed to the notifier (P4)'),
+}
+
+STRUCT = re.compile(r'\b(?:pub(?:\([^)]*\))?\s+)?(?:(ghost|tracked)\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)[^;{(]*\{')
+FIELD = re.compile(r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(ghost|tracked)\s+)?([a-z_][a-z0-9_]*)\s*:\s*(.+?)\s*$', re.S)
+
+
+def blank_comments(text):
+    """`//` comments become spaces (offsets stay valid)."""
+    out = []
+    for line in text.split('\n'):
+        in_str = False
+        for i, c in enumerate(line):
+            if c == '"' and (i == 0 or line[i - 1] != '\\'):
+                in_str = not in_str
+            if not in_str and line.startswith('//', i):
+                line = line[:i] + ' ' * (len(line) - i)
+                break
+        out.append(line)
+    return '\n'.join(out)
+
+
+def fields_of(path):
+    """(line, Struct.field, inside a ghost value?, type) of every ghost field in the file."""
+    text = blank_comments(open(path).read())
+    for m in STRUCT.finditer(text):
+        smode, sname = m.group(1), m.group(2)
+        depth, i = 1, m.end()
+        while i < len(text) and depth:
+            depth += {'{': 1, '}': -1}.get(text[i], 0)
+            i += 1
+        body, base = text[m.end():i - 1], m.end()
+        parts, d, start = [], 0, 0
+        for j, c in enumerate(body + ','):
+            if c in '<([{':
+                d += 1
+            elif c in '>)]}':
+                d -= 1
+            elif c == ',' and d == 0:
+                parts.append((body[start:j], base + start))
+                start = j + 1
+        for p, off in parts:
+            q = re.sub(r'#\[[^\]]*\]', '', p)
+            fm = FIELD.match(q.strip())
+            if not fm:
+                continue
+            fmode, fname, ftype = fm.group(1), fm.group(2), ' '.join(fm.group(3).split())
+            if not (smode or fmode or ftype.startswith(('Ghost<', 'Tracked<'))):
+                continue
+            line = text.count('\n', 0, off + q.index(fname)) + 1
+            yield line, f'{sname}.{fname}', bool(smode), ftype
+
+
+def scan(root):
+    for dirpath, _, files in sorted(os.walk(root)):
+        for fn in sorted(files):
+            if fn.endswith('.rs'):
+                path = os.path.join(dirpath, fn)
+                rel = os.path.relpath(path, root)
+                for line, name, inner, ftype in fields_of(path):
+                    yield rel, line, name, inner, ftype
+
+
+def main():
+    args = sys.argv[1:]
+    roots = {c: os.path.join(PORTS, c) for c in CASES}
+    for a, b in zip(args, args[1:]):
+        if a == '--root':
+            case, d = b.split('=', 1)
+            roots[case] = d
+    errors, counts, rows = [], {}, []
+    for case in CASES:
+        root = roots[case]
+        if not os.path.isdir(root):
             continue
-        path = os.path.join(dirpath, fn)
-        with open(path) as f:
-            for m in FIELD.finditer(f.read()):
-                found.append((os.path.relpath(path, ROOT), m.group(1)))
+        counts[case] = {k: 0 for k in KINDS}
+        for rel, line, name, inner, ftype in scan(root):
+            if inner:
+                rows.append(f'{case}/{rel}:{line}  {name}  (part of a ghost value)')
+                continue
+            kind, why = TABLE.get((case, rel, name), (None, None))
+            if kind is None:
+                errors.append(f'{case}/{rel}:{line}: ghost field {name} has no kind (add it to TABLE in {__file__})')
+                continue
+            if case in STRICT and kind not in STRICT[case]:
+                errors.append(f'{case}/{rel}:{line}: ghost field {name} is {kind}; {case} allows only '
+                              f'{sorted(STRICT[case])} (read it from the replay)')
+            counts[case][kind] += 1
+            rows.append(f'{case}/{rel}:{line}  {name}  {kind}: {why}')
+    if '--list' in args:
+        print('\n'.join(rows))
+    if '--report' in args:
+        cols = [k for k in KINDS if any(counts[c][k] for c in counts)]
+        print('| Case | ' + ' | '.join(cols) + ' | Total | Beside H and IO |')
+        print('|---|' + '---|' * (len(cols) + 2))
+        for c, ks in counts.items():
+            tot = sum(ks.values())
+            print(f'| {c} | ' + ' | '.join(str(ks[k]) for k in cols) + f' | {tot} | {tot - ks["H"] - ks["IO"]} |')
+    if errors:
+        print('\n'.join(errors))
+        sys.exit(1)
+    n = sum(sum(ks.values()) for ks in counts.values())
+    print(f'ghost fields: {n} in {len(counts)} cases, every one with a kind')
 
-bad = [(f, n) for f, n in found if (f, n) not in ALLOWED]
-if '--list' in sys.argv:
-    for f, n in found:
-        print(f'{f}:{n}  {ALLOWED.get((f, n), "NOT ALLOWED")}')
-if bad:
-    for f, n in bad:
-        print(f'ghost field outside the allowed kinds: {f}: {n} (read it from the replay, or allow it here with its kind)')
-    sys.exit(1)
-print(f'ghost fields: {len(found)}, all allowed')
+
+if __name__ == '__main__':
+    main()

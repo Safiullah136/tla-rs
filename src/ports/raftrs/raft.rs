@@ -65,6 +65,7 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
+use crate::ports::raftrs::coupling::{RPerm, certified, next_send}; // [SR] the send rule
 use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, recv_modeled, ci_view, ghost_frame, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
 use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, gated_conf_payload, gated_shape, simple_shape, leave_shape, enter_shape, gated_singles, adds_of, removes_of, learners_of, last_change, payload_cc, lemma_change_view, lemma_gated_shapes_exclusive, lemma_adds_removes_disjoint, lemma_ids_of_in, lemma_last_change_in, axiom_spec_cc_v2_empty, ents_view};
 use crate::ports::raftrs::eraftpb::{parse_conf_change_v1, parse_conf_change_v2, conf_change_into_v2, ConfChangeTransition};
@@ -85,7 +86,13 @@ broadcast use crate::ports::raftrs::raft_log::RaftLog::lemma_view_idem, // [A14 
     crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
     crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
     crate::ports::raftrs::certs::lemma_marks_kept_push_auto, // [A14 H2] and the last certificate
-    crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
+    crate::ports::raftrs::certs::lemma_b45_push_auto, // [fix F10] (B45, T1) and the Readies' term and vote, and no send to itself
+    crate::ports::raftrs::certs::lemma_persisted_ok_grow, // [B45, R2' (P3)] and what a leader's persisted index rests on
+    crate::ports::raftrs::certs::lemma_persisted_ok_push_auto, // [B45, R2' (P3)] (a push)
+    crate::ports::raftrs::certs::lemma_commits_push_auto, // [B45, R2' (e)] and the commits' witnesses
+    crate::ports::raftrs::outputs::lemma_read_outs_push_auto, // [A13 F2] and every read output's witness
+    crate::protocol::Raft::ghost_log::group_log_grows, // [A19] the log-growth rules of the step template
+    crate::ports::raftrs::outputs::group_recvs; // [A19] and IOMatch's receive half through them
 
 /// A constant represents invalid id of raft.
 pub const INVALID_ID: u64 = 0;
@@ -325,7 +332,7 @@ pub struct Raft<T: Storage> {
     // [port, A3] The ghost log and its coupling (coupling.rs). Ghost fields
     // are erased at compile time; they add no runtime state.
     /// The ghost log: what this node did, in the spec's vocabulary.
-    pub log: Ghost<Seq<GhostEntry>>,
+    pub log: Tracked<crate::protocol::ghost_log_handle::GLog<crate::protocol::Raft::ghost_log::RaftP>>, // [A21] changed only through the handle's operations
     /// The spec constants this node is bound to (`c_bound`).
     pub c: Ghost<LConstants>,
     // [A14 H1] the spec fields raft-rs does not keep (V1-V5) are read from the
@@ -336,6 +343,17 @@ pub struct Raft<T: Storage> {
     /// gate. Ranks are taken over the universe, never over the current voters.
     pub universe: Ghost<Set<u64>>,
     // [A14 H2] the persistence certificates are the `Ready` marks of `log` (certs.rs)
+    /// [fix F10] (B45) The term and vote the Readies carried (`certs::tv_log_ok`): a leader's messages may leave
+    /// before their Ready is persisted only while no Ready that changed them is unreported.
+    pub tv: TvTrack,
+}
+
+/// [fix F10] (B45) The term and vote of the last Ready handed out, and the number of the last Ready that changed them
+/// while the host has not reported it persisted.
+pub struct TvTrack {
+    pub term: u64,
+    pub vote: u64,
+    pub pending: Option<u64>,
 }
 
 impl<T: Storage> Deref for Raft<T> {
@@ -576,6 +594,16 @@ impl<T: Storage> Raft<T> {
         self.r.raft_log.persisted == self.r.raft_log.spec_last_index()
     }
 
+    /// [B45, R2' (P3)] What a leader's persisted index rests on: the commit index (a commit never counts the leader
+    /// there), or its log (`persisted_ok_log`): the log at its election, or a covered certificate that agrees with
+    /// the log on the entry there. M5 places the Raft+ flush that a commit counting the leader asks for on it.
+    pub open spec fn persisted_rests(&self) -> bool {
+        let p = self.r.raft_log.persisted;
+        ||| p <= self.r.raft_log.committed
+        ||| (p <= self.r.raft_log.spec_last_index()
+            && crate::ports::raftrs::certs::persisted_ok_log(self.log@@, p, self.r.term as int, self.log_view()[p - 1].term))
+    }
+
     /// [0b-0 B23] `log_persisted` where it matters for a campaign: a sole voter
     /// becomes leader on its own vote, without a persisted Ready in between.
     pub open spec fn singleton_persisted(&self) -> bool {
@@ -769,7 +797,7 @@ impl<T: Storage> Raft<T> {
                 && n.prs.progress@[id].state == ProgressState::Probe
             &&& !n.prs.group_commit
             // [A3] the ghost fields start empty (coupling.rs)
-            &&& n.log@ == Seq::<GhostEntry>::empty()
+            &&& n.log@@ == Seq::<GhostEntry>::empty()
             &&& n.votes_g() == Set::<int>::empty()
             &&& n.match_g() == Map::<u64, u64>::empty()
             &&& n.next_g() == Map::<u64, u64>::empty()
@@ -802,9 +830,10 @@ impl<T: Storage> Raft<T> {
         let mut r = Raft {
             prs: ProgressTracker::with_capacity(voters.len(), learners.len(), c.max_inflight_msgs),
             msgs: Vec::new(), // [port, T3] the literal's default values spelled out (a derived `Default` has no contract)
-            log: Ghost(Seq::empty()),
+            log: Tracked(crate::protocol::ghost_log_handle::GLog::new(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 })), // [A21] rebound to the node's constants by `RawNode::new`
             c: Ghost(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }),
             universe: Ghost(Set::empty()),
+            tv: TvTrack { term: 0, vote: 0, pending: None }, // [fix F10] (B45) no Ready yet
             r: RaftCore {
                 id: c.id,
                 read_states: Vec::new(),
@@ -842,6 +871,7 @@ impl<T: Storage> Raft<T> {
                 disable_proposal_forwarding: c.disable_proposal_forwarding,
             },
         };
+        proof { crate::protocol::ghost_log_handle::GLog::<crate::protocol::Raft::ghost_log::RaftP>::lemma_spec_of(Seq::empty(), LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }); } // [A21] the fresh handle holds no record
         // [A11-2] a malformed configuration in the store is refused up front (raft-rs's
         // changer would refuse it entry by entry: `restore_gated`'s contract needs the shape)
         if !crate::ports::raftrs::coupling::cs_shape_check(conf_state) {
@@ -1105,7 +1135,7 @@ impl<T: Storage> Raft<T> {
         while k < ids.len()
             invariant
                 k <= ids.len(), self.inv(),
-                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [fix F10] (B45)
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(), self.conf_g() == g0.conf_g(),
                 self.prs.progress@.dom() == g0.prs.progress@.dom(),
                 self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
@@ -1141,7 +1171,7 @@ impl<T: Storage> Raft<T> {
         for k in 0..ids.len()
             invariant
                 self.inv(),
-                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [fix F10] (B45)
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(), self.conf_g() == g0.conf_g(),
                 self.prs.progress@.dom() == g0.prs.progress@.dom(),
                 self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
@@ -1238,7 +1268,7 @@ impl<T: Storage> Raft<T> {
         self.r.raft_log.max_apply_unpersisted_log_limit = limit;
         proof {
             assert(self.r.raft_log.log_view_over(self.base()) =~= rl0.log_view_over(self.base()));
-            assert(self.state_view() == replay(self.log@));
+            assert(self.state_view() == replay(self.log@@));
             assert(self.inv());
         }
     }
@@ -1842,12 +1872,13 @@ impl<T: Storage> Raft<T> {
     // (coupling.rs `ghost_emit`); the caller's invariant is kept.
     pub fn send_append(&mut self, to: u64)
         requires old(self).inv(), old(self).r.state == StateRole::Leader, old(self).prs.progress@.contains_key(to), to != old(self).r.id,
-        ensures self.inv(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
-            Self::same_ghost(old(self), self), replay(self.log@) == replay(old(self).log@),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19]
+            self.inv(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
+            Self::same_ghost(old(self), self), replay(self.log@@) == replay(old(self).log@@),
     {
         let ghost pre = *self;
         let pr = self.prs.get_mut(to).unwrap();
-        let ghost base = replay(self.log@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
+        let ghost base = replay(self.log@@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
         self.r.send_append(to, pr, &mut self.msgs, Ghost(base));
         proof {
             ProgressTracker::lemma_wf_insert(old(self).prs, self.prs, to, self.prs.progress@[to]);
@@ -1862,12 +1893,13 @@ impl<T: Storage> Raft<T> {
 
     pub(super) fn send_append_aggressively(&mut self, to: u64)
         requires old(self).inv(), old(self).r.state == StateRole::Leader, old(self).prs.progress@.contains_key(to), to != old(self).r.id,
-        ensures self.inv(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
-            Self::same_ghost(old(self), self), replay(self.log@) == replay(old(self).log@),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19]
+            self.inv(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
+            Self::same_ghost(old(self), self), replay(self.log@@) == replay(old(self).log@@),
     {
         let ghost pre = *self;
         let pr = self.prs.get_mut(to).unwrap();
-        let ghost base = replay(self.log@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
+        let ghost base = replay(self.log@@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
         self.r.send_append_aggressively(to, pr, &mut self.msgs, Ghost(base));
         proof {
             ProgressTracker::lemma_wf_insert(old(self).prs, self.prs, to, self.prs.progress@[to]);
@@ -1884,8 +1916,8 @@ impl<T: Storage> Raft<T> {
     /// according to the progress recorded in r.prs().
     pub fn bcast_append(&mut self)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
-        ensures self.inv(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
-            Self::same_ghost(old(self), self), replay(self.log@) == replay(old(self).log@),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
+            Self::same_ghost(old(self), self), replay(self.log@@) == replay(old(self).log@@),
     {
         let self_id = self.id;
         // [port, T3] `iter_mut().filter(..).for_each(..)` as a key-snapshot loop
@@ -1900,8 +1932,10 @@ impl<T: Storage> Raft<T> {
                 self.prs.progress@.dom() == old(self).prs.progress@.dom(),
                 self.prs.conf == old(self).prs.conf,
                 Self::same_ghost(old(self), self),
-                replay(self.log@) == replay(old(self).log@),
+                replay(self.log@@) == replay(old(self).log@@),
                 ids@.to_set() == old(self).prs.progress@.dom(),
+                log_grows(old(self).log@@, self.log@@), // [A19]
+                crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@),
         {
             let id = ids[k];
             if id != self_id {
@@ -1909,7 +1943,7 @@ impl<T: Storage> Raft<T> {
                 let ghost prs0 = self.prs;
                 let ghost pre = *self;
                 let pr = self.prs.get_mut(id).unwrap();
-                let ghost base = replay(self.log@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
+                let ghost base = replay(self.log@@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
                 self.r.send_append(id, pr, &mut self.msgs, Ghost(base));
                 proof {
                     ProgressTracker::lemma_wf_insert(prs0, self.prs, id, self.prs.progress@[id]);
@@ -1927,7 +1961,7 @@ impl<T: Storage> Raft<T> {
     /// Broadcasts heartbeats to all the followers if it's leader.
     pub fn ping(&mut self)
         requires old(self).inv(),
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         if self.state == StateRole::Leader {
@@ -1938,7 +1972,7 @@ impl<T: Storage> Raft<T> {
     /// Sends RPC, without entries to all the peers.
     pub fn bcast_heartbeat(&mut self)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let ctx = self.read_only.last_pending_request_ctx();
@@ -1960,7 +1994,7 @@ impl<T: Storage> Raft<T> {
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
             // [A8] a context the heartbeats carry is a pending read's (LSendAppendEntries's read_ctx)
             ctx is Some ==> read_ctxs(old(self).reads_view()).contains(ctx_view(ctx.unwrap()@)),
-        ensures self.inv(), self.r == old(self).r, self.prs == old(self).prs, (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), self.r == old(self).r, self.prs == old(self).prs, (self.c == old(self).c && self.universe == old(self).universe),
             self.served_g() == old(self).served_g(), self.conf_g() == old(self).conf_g(),
     {
         let self_id = self.id;
@@ -1978,6 +2012,8 @@ impl<T: Storage> Raft<T> {
                 self.c == old(self).c, self.universe == old(self).universe,
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ctx is Some ==> read_ctxs(self.reads_view()).contains(ctx_view(ctx.unwrap()@)),
+                log_grows(old(self).log@@, self.log@@), // [A19]
+                crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@),
         {
             let id = ids[k];
             if id != self_id {
@@ -2009,6 +2045,8 @@ impl<T: Storage> Raft<T> {
     pub fn maybe_commit(&mut self) -> (r: bool)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
             self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r == (RaftCore { raft_log: self.r.raft_log, ..old(self).r }),
             self.r.raft_log == (RaftLog { committed: self.r.raft_log.committed, ..old(self).r.raft_log }),
@@ -2017,9 +2055,13 @@ impl<T: Storage> Raft<T> {
             Self::same_ghost(old(self), self),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
             self.log_view() == old(self).log_view(), // [A14 H3] the commit moves no entry, and the replay's log stays (the view reads it)
+            // [B45] the commit counts the leader only up to its persisted index (Raft+'s commit guard)
+            r ==> crate::protocol::Raft::crash::commit_quorum_plus(replay(old(self).log@@), old(self).c@,
+                self.r.raft_log.committed as int, old(self).r.raft_log.persisted as int),
+            self.r.raft_log.persisted == old(self).r.raft_log.persisted,
     {
-        let ghost l0 = self.log@;
-        let ghost s0 = replay(self.log@);
+        let ghost l0 = self.log@@;
+        let ghost s0 = replay(self.log@@);
         let mci = self.mut_prs().maximal_committed_index().0;
         self.open_tick();
         if self.r.raft_log.maybe_commit(mci, self.r.term) {
@@ -2031,9 +2073,20 @@ impl<T: Storage> Raft<T> {
                 // [A9-2] the tracker's witnesses for both halves: a quorum of the applied configuration
                 self.lemma_commit_quorum(mci);
                 assert(commit_quorum_ok(s0, self.c@, mci as int));
-                assert(LAdvanceCommitIndex(s0, replay(self.log@), self.c@, mci as int, seg_sends(self.log@)));
+                self.lemma_commit_quorum_plus(mci); // [B45]
+                assert(crate::protocol::Raft::crash::commit_quorum_plus(s0, self.c@, mci as int, old(self).r.raft_log.persisted as int));
+                assert(LAdvanceCommitIndex(s0, replay(self.log@@), self.c@, mci as int, seg_sends(self.log@@)));
+                // [B45, R2' (e)] the leader counted up to its persisted index, which rests on the log (`persisted-rests`)
+                assert(old(self).persisted_rests());
+                assert(s0.commit_index == old(self).r.raft_log.committed as int);
+                assert(s0.current_term == old(self).r.term as int);
+                assert(s0.log == old(self).log_view());
+                assert(seg_state(self.log@@) == s0);
+                assert(crate::ports::raftrs::certs::commit_witnessed(self.log@@, s0, self.c@, mci as int));
             }
-            self.close_seg(Ghost(ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }));
+            let ghost lc = self.log@@; // [B45, R2' (e)]
+            self.close_seg_cert(Ghost(RPerm { label: ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+            proof { crate::ports::raftrs::certs::lemma_commits_push_close(lc, self.c@, mci as int); }
             let (self_id, committed) = (self.id, self.raft_log.committed);
             let ghost prs0 = self.prs;
             let ghost pre = *self;
@@ -2050,12 +2103,12 @@ impl<T: Storage> Raft<T> {
                 assert(self.wire_ok());
                 assert(self.inv());
                 // [A14 H3] the replay's log is `s0`'s; the view over it is the old view
-                assert(replay(self.log@).log == s0.log);
+                assert(replay(self.log@@).log == s0.log);
                 crate::ports::raftrs::raft_log::RaftLog::lemma_view_same(self.r.raft_log, old(self).r.raft_log, s0.log);
             }
             return true;
         }
-        proof { assert(dangling_opener(self.log@, l0)); }
+        proof { assert(dangling_opener(self.log@@, l0)); }
         self.settle(Ghost(l0));
         false
     }
@@ -2076,8 +2129,8 @@ impl<T: Storage> Raft<T> {
             old(self).r.raft_log.applied <= applied, // [0b-0]
             applied <= old(self).r.raft_log.committed || applied == old(self).r.raft_log.applied, // [fix F1] a repeat is a no-op
             old(self).apply_ok(applied as int), // [A9]
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
-            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
+            crate::ports::raftrs::certs::marks_kept(old(self).log@@, self.log@@), // [A14 H2]
             self.r.raft_log.committed == old(self).r.raft_log.committed, self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
     {
         self.commit_apply_internal(applied, false)
@@ -2108,8 +2161,8 @@ impl<T: Storage> Raft<T> {
             // ([fix F1] possibly above the commit index: `Config::applied`)
             skip_check ==> old(self).r.state == StateRole::Follower && applied <= old(self).r.raft_log.spec_last_index(),
             old(self).apply_ok(applied as int), // [A9] every configuration entry up to `applied` was applied
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
-            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
+            crate::ports::raftrs::certs::marks_kept(old(self).log@@, self.log@@), // [A14 H2]
             self.r.raft_log.committed == old(self).r.raft_log.committed, !skip_check ==> self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
     {
         let ghost pre = *self;
@@ -2177,7 +2230,7 @@ impl<T: Storage> Raft<T> {
                 self.lemma_stable_iff();
                 assert(change_legal(self.config_view(), self.outgoing_view(), LConfChange::LeaveJoint));
                 assert(self.r.pending_conf_index <= self.r.raft_log.applied);
-                self.lemma_confs_applied(replay(self.log@));
+                self.lemma_confs_applied(replay(self.log@@));
             }
             let ghost pre_pend = *self;
             self.r.pending_conf_index = self.raft_log.last_index() + 1;
@@ -2210,13 +2263,16 @@ impl<T: Storage> Raft<T> {
     pub fn reset(&mut self, term: u64)
         requires
             old(self).wf(), old(self).gate_base(), old(self).coupled(), old(self).c_bound(),
-            log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@), routed(old(self).log@),
+            old(self).hlog_inv(), log_wf(old(self).log@@), routed(old(self).log@@),
             term < u64::MAX,
         ensures
+            self.tv == old(self).tv, // [fix F10] (B45) no Ready is marked
+            crate::ports::raftrs::certs::no_sends_from(self.log@@, old(self).log@@.len() as int), // [B45, T1] and nothing is sent
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
             self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,
             self.wf(), self.gate_base(), self.coupled(),
-            log_inv(self.log@, self.c@), log_wf(self.log@), routed(self.log@),
-            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@),
+            self.hlog_inv(), log_wf(self.log@@), routed(self.log@@),
+            crate::ports::raftrs::certs::marks_kept(old(self).log@@, self.log@@),
             Self::seg_frame(old(self), self),
             self.r.term == term,
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
@@ -2237,45 +2293,47 @@ impl<T: Storage> Raft<T> {
             self.next_g() == old(self).next_g(), self.conf_g() == old(self).conf_g(),
             self.served_g() == Set::<int>::empty(), // [A8]
             self.r.read_only.len() == 0,
-            log_grows(old(self).log@, self.log@),
+            log_grows(old(self).log@@, self.log@@),
             // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
             (old(self).r.term == term && old(self).votes_g() == Set::<int>::empty()
-                && old(self).r.read_only.len() == 0 && old(self).served_g() == Set::<int>::empty()) ==> self.log@ == old(self).log@,
+                && old(self).r.read_only.len() == 0 && old(self).served_g() == Set::<int>::empty()) ==> self.log@@ == old(self).log@@,
             forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 (id != self.r.id ==> self.prs.progress@[id].matched == 0)
                 && (id == self.r.id ==> self.prs.progress@[id].matched == self.r.raft_log.persisted)
                 && self.prs.progress@[id].next_idx == self.r.raft_log.spec_last_index() + 1
                 && self.prs.progress@[id].pending_snapshot == 0, // [A10] a fresh table awaits no snapshot
-            replay(self.log@) == (LState {
+            replay(self.log@@) == (LState {
                 current_term: term as int,
-                has_voted: if old(self).r.term != term { false } else { replay(old(self).log@).has_voted },
-                voted_for: if old(self).r.term != term { 0int } else { replay(old(self).log@).voted_for },
+                has_voted: if old(self).r.term != term { false } else { replay(old(self).log@@).has_voted },
+                voted_for: if old(self).r.term != term { 0int } else { replay(old(self).log@@).voted_for },
                 votes_granted: Set::<int>::empty(),
                 pending_reads: Seq::<LReadReq>::empty(), // [A8]
                 served_ctxs: Set::<int>::empty(),
-                ..replay(old(self).log@)
+                ..replay(old(self).log@@)
             }),
     {
-        let ghost lg0 = self.log@;
+        broadcast use crate::ports::raftrs::certs::lemma_no_sends_from_push; // [B45, T1] only writes are recorded
+        let ghost lg0 = self.log@@;
+        proof { crate::ports::raftrs::certs::lemma_no_sends_from_here(lg0); }
         if self.term != term {
             self.r.term = term;
-            let ghost lg1 = self.log@;
+            let ghost lg1 = self.log@@;
             self.ghost_set(Ghost(LogField::CurrentTerm), Ghost(LogValue::VInt(term as int)));
-            let ghost lg2 = self.log@;
+            let ghost lg2 = self.log@@;
             self.r.vote = INVALID_ID;
             self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(false)));
-            let ghost lg3 = self.log@;
+            let ghost lg3 = self.log@@;
             self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(0int)));
             proof {
                 lemma_log_grows_push(lg1, GEntry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)));
                 lemma_log_grows_push(lg2, GEntry::Set(LogField::HasVoted, LogValue::VBool(false)));
                 lemma_log_grows_push(lg3, GEntry::Set(LogField::VotedFor, LogValue::VInt(0int)));
                 lemma_log_grows_trans(lg1, lg2, lg3);
-                lemma_log_grows_trans(lg1, lg3, self.log@);
+                lemma_log_grows_trans(lg1, lg3, self.log@@);
             }
         }
-        proof { assert(log_grows(lg0, self.log@)) by { if self.log@ == lg0 { assert(lg0.take(lg0.len() as int) =~= lg0); } } }
-        let ghost lg4 = self.log@;
+        proof { assert(log_grows(lg0, self.log@@)) by { if self.log@@ == lg0 { assert(lg0.take(lg0.len() as int) =~= lg0); } } }
+        let ghost lg4 = self.log@@;
         self.r.leader_id = INVALID_ID;
         self.reset_randomized_election_timeout();
         self.r.election_elapsed = 0;
@@ -2294,19 +2352,19 @@ impl<T: Storage> Raft<T> {
             } else {
                 assert(lg4.take(lg4.len() as int) =~= lg4);
             }
-            lemma_log_grows_trans(lg0, lg4, self.log@);
+            lemma_log_grows_trans(lg0, lg4, self.log@@);
         }
 
         self.r.pending_conf_index = 0;
         // [A8] the read bookkeeping is recreated: a Set is recorded for each modeled
         // field that changes (the queue, the answered contexts)
-        let ghost lg5 = self.log@;
+        let ghost lg5 = self.log@@;
         proof { if self.r.read_only.len() == 0 { assert(self.reads_view() =~= Seq::<LReadReq>::empty()); } }
         let ghost reads_change = self.reads_view() != Seq::<LReadReq>::empty();
         let ghost served_change = self.served_g() != Set::<int>::empty();
         self.r.read_only = ReadOnly::new(self.read_only.option);
         self.ghost_set_if(Ghost(reads_change), Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
-        let ghost lg6 = self.log@;
+        let ghost lg6 = self.log@@;
         self.ghost_set_if(Ghost(served_change), Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(Set::<int>::empty())));
         proof {
             assert(self.reads_view() =~= Seq::<LReadReq>::empty());
@@ -2320,8 +2378,8 @@ impl<T: Storage> Raft<T> {
             } else {
                 assert(lg6.take(lg6.len() as int) =~= lg6);
             }
-            lemma_log_grows_trans(lg5, lg6, self.log@);
-            lemma_log_grows_trans(lg0, lg5, self.log@);
+            lemma_log_grows_trans(lg5, lg6, self.log@@);
+            lemma_log_grows_trans(lg0, lg5, self.log@@);
         }
         self.r.pending_request_snapshot = INVALID_INDEX;
 
@@ -2346,7 +2404,7 @@ impl<T: Storage> Raft<T> {
                 self.prs.conf == g0.prs.conf,
                 self.prs.votes@ == g0.prs.votes@,
                 self.prs.group_commit == g0.prs.group_commit,
-                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [fix F10] (B45)
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
                 self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(), // [A8]
                 ids@.to_set() == old(self).prs.progress@.dom(),
@@ -2417,7 +2475,7 @@ impl<T: Storage> Raft<T> {
                 assert(ids@.to_set().contains(id));
                 let j = choose|j: int| 0 <= j < ids@.len() && ids@[j] == id;
             }
-            assert(self.state_view() == replay(self.log@));
+            assert(self.state_view() == replay(self.log@@));
             assert(self.r.id != 0 && self.r.raft_log.spec_last_index() >= 0);
             assert(self.r.pending_request_snapshot == INVALID_INDEX);
             assert(!self.r.batch_append);
@@ -2436,6 +2494,7 @@ impl<T: Storage> Raft<T> {
     // [A3] The leader's one marked write here is the log (Set RaftLog):
     // one LClientRequest per call, in its own Tick group. One entry per call
     // inside the gate (`become_leader`'s empty entry, `RawNode::propose`).
+    #[verifier::spinoff_prover] #[verifier::rlimit(80)] // [A21] the log is read through its handle
     pub fn append_entry(&mut self, es: &mut Vec<Entry>) -> (r: bool)
         requires
             old(self).inv(), old(self).r.state == StateRole::Leader,
@@ -2445,7 +2504,7 @@ impl<T: Storage> Raft<T> {
             // (every earlier change applied, `pending_conf_index` at its index)
             is_conf_type(old(es)@[0].entry_type) ==> {
                 &&& gated_entry(old(self).universe(), old(es)@[0].entry_type, old(es)@[0].data@)
-                &&& confs_applied(replay(old(self).log@))
+                &&& confs_applied(replay(old(self).log@@))
                 &&& old(self).r.pending_conf_index == old(self).r.raft_log.spec_last_index() + 1
                 // [A9-2] legal against the applied configuration (`check_conf_change_proposals`;
                 // the automatic leave: `auto_leave` only in a joint configuration)
@@ -2453,12 +2512,14 @@ impl<T: Storage> Raft<T> {
                         change_view(old(self).universe(), old(es)@[0].entry_type, old(es)@[0].data@))
             },
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
 self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,             self.inv(), self.r.state == StateRole::Leader,
             self.r == (RaftCore { raft_log: self.r.raft_log, uncommitted_state: self.r.uncommitted_state, ..old(self).r }),
             self.prs == old(self).prs,
             self.r.raft_log.spec_last_index() >= old(self).r.raft_log.spec_last_index(),
-            !r ==> self.log@ == old(self).log@,
-            crate::ports::raftrs::certs::marks_kept(old(self).log@, self.log@), // [A14 H2]
+            !r ==> self.log@@ == old(self).log@@,
+            crate::ports::raftrs::certs::marks_kept(old(self).log@@, self.log@@), // [A14 H2]
             (self.c == old(self).c && self.universe == old(self).universe),
             // [0b-0] "append_entry never refuses entries whose size is zero" (become_leader)
             (forall|i: int| 0 <= i < old(es)@.len() ==> #[trigger] old(es)@[i].data@.len() == 0) ==> r,
@@ -2480,7 +2541,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             es[i].term = self.term;
             es[i].index = li + 1 + i as u64;
         }
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         let ghost pre = *self;
         let ghost u = self.universe();
         let ghost e0 = es@[0];
@@ -2520,11 +2581,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(s0.config == pre.config_view() && s0.outgoing == pre.outgoing_view());
                 assert(change_legal(s0.config, s0.outgoing, change));
                 assert(change_in_universe(self.c@, change));
-                assert(LProposeConfChange(s0, replay(self.log@), self.c@, change, seg_sends(self.log@)));
+                assert(LProposeConfChange(s0, replay(self.log@@), self.c@, change, seg_sends(self.log@@)));
             } else {
                 assert(change is NoChange);
                 assert(value == value_view(e0.data@));
-                assert(LClientRequest(s0, replay(self.log@), self.c@, value, seg_sends(self.log@)));
+                assert(LClientRequest(s0, replay(self.log@@), self.c@, value, seg_sends(self.log@@)));
             }
             self.lemma_seg_dsts_ok_no_sends(label);
             // the applied prefix is untouched (the gate's `apply_ok` clause)
@@ -2542,9 +2603,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(!is_conf);
                 }
             }
+            // [B45, R2' (P3)] the persisted index and the entry there stay: the log grew only at its end
+            if !(self.r.raft_log.persisted <= self.r.raft_log.committed) {
+                assert(self.r.raft_log.persisted == pre.r.raft_log.persisted);
+                assert(log1[self.r.raft_log.persisted - 1] == log0[self.r.raft_log.persisted - 1]);
+            }
             assert(self.gate_role());
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(RPerm { label: label, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
 
         // Not update self's pr.matched until on_persist_entries
         true
@@ -2556,7 +2622,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // (`maybe_commit`, LAdvanceCommitIndex) and push (`bcast_append`).
     pub fn on_persist_entries(&mut self, index: u64, term: u64)
         requires old(self).inv(),
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
+            // [B45, R2' (P3)] the Ready the host reported names this entry, and its mark is covered (`RawNode`'s
+            // records and marks)
+            index != 0 ==> crate::ports::raftrs::certs::persisted_witness(old(self).log@@, index, term as int),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             // [0b-0] what `RawNode::advance_append` needs: role, term and vote are untouched, the
             // commit index only moves up, nothing is applied, and a non-leader sends nothing
             self.r.state == old(self).r.state, self.r.term == old(self).r.term, self.r.vote == old(self).r.vote,
@@ -2570,6 +2639,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof {
             assert(self.log_view() =~= pre0.log_view());
             assert(self.state_view() == pre0.state_view());
+            // [B45, R2' (P3)] a raise rests on the reported Ready: below a pending snapshot at the commit index, else
+            // on the covered mark, whose entry there the term check found in the log
+            if update {
+                if pre0.r.raft_log.unstable.snapshot is None {
+                    assert(self.r.raft_log.entry_view_at(self.base(), index as int).term == term as int);
+                    assert(self.log_view()[index - 1] == self.r.raft_log.entry_view_at(self.base(), index as int));
+                    reveal(crate::ports::raftrs::certs::persisted_ok_log);
+                    assert(crate::ports::raftrs::certs::persisted_ok_log(self.log@@, index, self.r.term as int, self.log_view()[index - 1].term));
+                }
+                assert(self.persisted_rests());
+            }
         }
         if update && self.state == StateRole::Leader {
             // Actually, if it is a leader and persisted index is updated, this term
@@ -2603,6 +2683,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     && self.prs.progress@[idx].pending_snapshot <= self.r.raft_log.spec_last_index() by {
                     if idx != self_id { assert(self.prs.progress@[idx] == pre.prs.progress@[idx]); }
                 }
+                // [B45] the leader's own progress reaches at most the index just persisted
+                assert(self.prs.progress@[self_id].matched <= self.r.raft_log.persisted);
                 assert(self.inv());
             }
             if updated && self.maybe_commit() && self.should_bcast_commit() {
@@ -2633,7 +2715,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// Returns true to indicate that there will probably be some readiness need to be handled.
     pub fn tick(&mut self) -> bool
         requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         match self.state {
@@ -2652,7 +2734,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // in `poll` through the MsgHup self-step.
     pub fn tick_election(&mut self) -> bool
         requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let ghost pre = *self;
@@ -2674,9 +2756,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // Returns true to indicate that there will probably be some readiness need to be handled.
     // [A7-4] `check_quorum` is inside the gate: the MsgCheckQuorum self-step
     // closes LStepAside when the leader steps down.
+    #[verifier::rlimit(40)] // [A21] the log is read through its handle
     fn tick_heartbeat(&mut self) -> bool
         requires old(self).inv(),
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let ghost pre = *self;
@@ -2725,6 +2808,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     pub fn become_follower(&mut self, term: u64, leader_id: u64)
         requires old(self).inv_core(), term < u64::MAX,
         ensures
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
             self.inv_mid(),
             Self::seg_frame(old(self), self),
             self.r.state == StateRole::Follower,
@@ -2739,22 +2823,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             (self.c == old(self).c && self.universe == old(self).universe),
             self.match_g() == old(self).match_g(),
             self.next_g() == old(self).next_g(), self.conf_g() == old(self).conf_g(),
-            log_grows(old(self).log@, self.log@),
+            log_grows(old(self).log@@, self.log@@),
             // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
             (old(self).r.term == term && old(self).votes_g() == Set::<int>::empty()
                 && role_view(old(self).r.state) == LServerRole::Follower
-                && old(self).r.read_only.len() == 0 && old(self).served_g() == Set::<int>::empty()) ==> self.log@ == old(self).log@,
+                && old(self).r.read_only.len() == 0 && old(self).served_g() == Set::<int>::empty()) ==> self.log@@ == old(self).log@@,
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
             self.served_g() == Set::<int>::empty(), self.r.read_only.len() == 0, // [A8]
-            replay(self.log@) == (LState {
+            replay(self.log@@) == (LState {
                 current_term: term as int,
                 role: LServerRole::Follower,
-                has_voted: if old(self).r.term != term { false } else { replay(old(self).log@).has_voted },
-                voted_for: if old(self).r.term != term { 0int } else { replay(old(self).log@).voted_for },
+                has_voted: if old(self).r.term != term { false } else { replay(old(self).log@@).has_voted },
+                voted_for: if old(self).r.term != term { 0int } else { replay(old(self).log@@).voted_for },
                 votes_granted: Set::<int>::empty(),
                 pending_reads: Seq::<LReadReq>::empty(), // [A8]
                 served_ctxs: Set::<int>::empty(),
-                ..replay(old(self).log@)
+                ..replay(old(self).log@@)
             }),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -2767,7 +2851,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // [A7] the role is recorded only when its view changes (a pre-candidate reads as a Follower)
         let ghost role_changes = role_view(from_role) != LServerRole::Follower;
         self.r.state = StateRole::Follower;
-        let ghost lg_r = self.log@;
+        let ghost lg_r = self.log@@;
         self.ghost_set_if(Ghost(role_changes), Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Follower)));
         proof {
             if role_changes {
@@ -2775,7 +2859,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             } else {
                 assert(lg_r.take(lg_r.len() as int) =~= lg_r);
             }
-            lemma_log_grows_trans(old(self).log@, lg_r, self.log@);
+            lemma_log_grows_trans(old(self).log@@, lg_r, self.log@@);
         }
         self.r.pending_request_snapshot = pending_request_snapshot;
         // TODO: In theory, it's better to let the user control this after
@@ -2788,7 +2872,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.r.raft_log.max_apply_unpersisted_log_limit = 0;
         proof {
             assert(self.r.raft_log.log_view_over(self.base()) =~= rl0.log_view_over(self.base()));
-            assert(self.state_view() == replay(self.log@));
+            assert(self.state_view() == replay(self.log@@));
         }
         info!(
             self.logger,
@@ -2812,6 +2896,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
             log_conf_free(old(self).log_view(), old(self).conf_g(), old(self).r.raft_log.committed as int), // [A9]
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
             self.inv_mid(),
             Self::seg_frame(old(self), self),
             self.r.state == StateRole::Candidate, self.r.term == old(self).r.term + 1,
@@ -2824,7 +2910,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             (self.c == old(self).c && self.universe == old(self).universe),
             self.match_g() == old(self).match_g(),
             self.next_g() == old(self).next_g(), self.conf_g() == old(self).conf_g(),
-            replay(self.log@) == (LState {
+            replay(self.log@@) == (LState {
                 current_term: old(self).r.term + 1,
                 role: LServerRole::Candidate,
                 has_voted: true,
@@ -2832,7 +2918,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 votes_granted: Set::<int>::empty(),
                 pending_reads: Seq::<LReadReq>::empty(), // [A8]
                 served_ctxs: Set::<int>::empty(),
-                ..replay(old(self).log@)
+                ..replay(old(self).log@@)
             }),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -2871,7 +2957,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         requires old(self).inv(), old(self).r.promotable,
             old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
             log_conf_free(old(self).log_view(), old(self).conf_g(), old(self).r.raft_log.committed as int), // [A9]
-        ensures self.inv(), self.r.state == StateRole::PreCandidate, self.r.term == old(self).r.term,
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), self.r.state == StateRole::PreCandidate, self.r.term == old(self).r.term,
             self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
             self.r.vote == old(self).r.vote, (self.c == old(self).c && self.universe == old(self).universe), self.prs.conf == old(self).prs.conf,
             self.msgs == old(self).msgs, self.prs.votes@ == Map::<u64, bool>::empty(),
@@ -2883,7 +2969,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             "invalid transition [leader -> pre-candidate]"
         );
         let ghost was_cand = self.r.state == StateRole::Candidate;
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         if self.state == StateRole::Candidate {
             self.open_tick();
         }
@@ -2898,16 +2984,16 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // it will step down, and become follower without notifying others.
         self.r.leader_id = INVALID_ID;
         proof {
-            assert(self.state_view() == replay(self.log@));
+            assert(self.state_view() == replay(self.log@@));
             if was_cand {
                 // [A8] a candidate's read state is empty (role_inv)
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
                 assert(s0.served_ctxs == Set::<int>::empty());
-                assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                assert(LStepAside(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
             }
         }
-        self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+        self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
         info!(
             self.logger,
             "became pre-candidate at term {term}",
@@ -2925,18 +3011,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // through `append_entry`, LClientRequest for the empty entry. Enters
     // with the candidate's vote tally in the open segment (the caller,
     // `poll`, has just recorded the winning vote) and leaves fully closed.
-    #[verifier::rlimit(60)]
+    #[verifier::rlimit(120)] // was 60; [A21] the log is read through its handle
     pub fn become_leader(&mut self)
         requires
             old(self).inv_mid(), old(self).index_headroom(),
             old(self).r.state == StateRole::Candidate,
             old(self).at_boundary(),
-            seg_trigger(old(self).log@) is Some, old(self).no_read_answer_trigger(), // [A13] W2: a spontaneous close
-            election_quorum_ok(replay(old(self).log@)), // [A9] the tally's members of the configuration are a majority of it
+            seg_trigger(old(self).log@@) is Some, old(self).no_read_answer_trigger(), // [A13] W2: a spontaneous close
+            election_quorum_ok(replay(old(self).log@@)), // [A9] the tally's members of the configuration are a majority of it
             // [0b-0 B23] raft-rs's `assert_eq!(last_index, persisted)`: the log is persisted
             // when the winning vote arrives (a host contract, see `log_persisted`)
             old(self).log_persisted(),
-        ensures self.inv(), self.r.state == StateRole::Leader, self.r.id == old(self).r.id,
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), self.r.state == StateRole::Leader, self.r.id == old(self).r.id,
             self.prs.progress@.dom() == old(self).prs.progress@.dom(),
             self.r.term == old(self).r.term, (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
@@ -2947,7 +3033,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             StateRole::Follower,
             "invalid transition [follower -> leader]"
         );
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         proof { assert(election_quorum_ok(s0)); }
         let term = self.term;
         let ghost pre_reset = *self;
@@ -2963,9 +3049,20 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(s0.votes_granted)));
         proof {
             assert(self.match_view() =~= Map::<u64, u64>::empty());
-            assert(LBecomeLeader(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+            assert(LBecomeLeader(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
         }
-        self.close_seg(Ghost(ActionLabel::BecomeLeader));
+        let ghost pre_close_log = self.log@@; // [B45, R2' (P3)]
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::BecomeLeader, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+        proof {
+            // [B45, R2' (P3)] the leader's persisted index stands at its log at its election
+            assert(self.r.raft_log.persisted == old(self).r.raft_log.persisted);
+            assert(self.r.raft_log.spec_last_index() == old(self).r.raft_log.spec_last_index());
+            assert(replay(self.log@@) == self.state_view());
+            assert(self.state_view().log.len() == self.r.raft_log.spec_last_index());
+            crate::ports::raftrs::certs::lemma_lead_witness_close(pre_close_log, self.r.raft_log.persisted, self.r.term as int);
+            reveal(crate::ports::raftrs::certs::persisted_ok_log);
+            assert(self.persisted_rests());
+        }
 
         let last_index = self.raft_log.last_index();
         // If there is only one peer, it becomes leader after campaigning
@@ -3066,13 +3163,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // semantic send (rule E1) and, as their second component, the CommitInfo
     // of an LShareCommit recorded here. A pre-vote copy is that CommitInfo
     // alone (the pre-vote round changes no modeled state).
+    #[verifier::spinoff_prover] // [fix F10] (B45) the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn campaign_kind(&mut self, campaign_type: CampaignType)
         requires old(self).inv(), old(self).headroom(), old(self).r.promotable,
             old(self).r.state != StateRole::Leader,
             // [A9] no committed configuration entry waits to be applied (`hup`'s scan)
             log_conf_free(old(self).log_view(), old(self).conf_g(), old(self).r.raft_log.committed as int),
             old(self).singleton_persisted(), // [0b-0 B23]
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe), self.r.id == old(self).r.id,
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), (self.c == old(self).c && self.universe == old(self).universe), self.r.id == old(self).r.id,
             self.r.term >= old(self).r.term,
             campaign_type != CampaignType::PreElection ==> self.r.state != StateRole::PreCandidate,
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
@@ -3093,11 +3191,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             if pre_election { self.lemma_closed_at_boundary(); }
             // [A13] W2: an election's tally closes under the Tick group opened above
             if !pre_election {
-                assert(seg_trigger(self.log@) == Some(GEntry::Tick));
+                assert(seg_trigger(self.log@@) == Some(GEntry::Tick));
                 assert(self.no_read_answer_trigger());
             }
         }
-        if VoteResult::Won == self.poll(self_id, vote_msg, true, Ghost(true), Ghost(pre_poll.log@)) {
+        if VoteResult::Won == self.poll(self_id, vote_msg, true, Ghost(true), Ghost(pre_poll.log@@)) {
             // We won the election after voting for ourselves (which must mean that
             // this is a single-node cluster).
             return;
@@ -3107,21 +3205,21 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // LShareCommit, recorded here in a Tick group of its own
         let ghost rv = if pre_election { pre_poll.share_view() } else { pre_poll.rv_view() };
         let ghost ci = pre_poll.share_view();
-        let ghost l_poll = self.log@;
+        let ghost l_poll = self.log@@;
         proof { assert(ci == self.share_view()); }
         self.open_tick();
         self.share_commit_seg(Ghost(0int), Ghost(true));
-        let ghost k_ci = self.log@.len() - 2;
+        let ghost k_ci = self.log@@.len() - 2;
         proof {
-            assert(self.log@[k_ci] == GEntry::Send(0int, ci));
+            assert(self.log@@[k_ci] == GEntry::Send(0int, ci));
             if !pre_election {
                 // LTimeout's send, recorded in `poll`
                 let k = choose|k: int| 0 <= k < l_poll.len() && l_poll[k] == GEntry::Send(0int, rv);
-                assert(self.log@[k] == GEntry::Send(0int, rv));
+                assert(self.log@@[k] == GEntry::Send(0int, rv));
             }
         }
-        proof { assert(exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv)); }
-        proof { assert(exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, ci)); }
+        proof { assert(exists|k: int| 0 <= k < self.log@@.len() && self.log@@[k] == GEntry::Send(0int, rv)); }
+        proof { assert(exists|k: int| 0 <= k < self.log@@.len() && self.log@@[k] == GEntry::Send(0int, ci)); }
 
         let (commit, commit_term) = self.raft_log.commit_info();
         let mut voters = [0; 7];
@@ -3132,18 +3230,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // loop; `continue` (unsupported in Verus for-loops) as an if-guard
         let ghost r0 = self.r;
         let ghost prs0 = self.prs;
-        let ghost l0 = self.log@;
+        let ghost l0 = self.log@@;
         let ids = self.prs.conf().voters().ids().iter();
         for k in 0..ids.len()
             invariant self.inv(), self.r == r0, self.prs == prs0, voter_cnt <= 7,
-                self.log@ == l0,
+                self.log@@ == l0,
                 term == (if pre_election { self.r.term + 1 } else { self.r.term as int }), term > 0,
                 vote_msg == (if pre_election { MessageType::MsgRequestPreVote } else { MessageType::MsgRequestVote }),
                 self_id == self.r.id,
                 commit == self.r.raft_log.committed,
                 commit_term as int == (if self.r.raft_log.committed == 0 { 0int } else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) }),
-                exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv),
-                exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, ci),
+                exists|k: int| 0 <= k < self.log@@.len() && self.log@@[k] == GEntry::Send(0int, rv),
+                exists|k: int| 0 <= k < self.log@@.len() && self.log@@[k] == GEntry::Send(0int, ci),
                 rv == (if pre_election { self.share_view() } else { self.rv_view() }),
                 ci == self.share_view(),
         {
@@ -3171,16 +3269,16 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(x == self.r.spec_sent(m));
                     assert(msg_view(self.universe(), x) == rv);
                     assert(msg_view_at(self.universe(), x, 0) == rv);
-                    assert(comp_recorded_in(self.log@, self.universe(), x, 0));
-                    assert(comps_recorded_in(self.log@, self.universe(), x, 0));
-                    assert(comps_recorded_in(self.log@, self.universe(), x, 1));
+                    assert(comp_recorded_in(self.log@@, self.universe(), x, 0));
+                    assert(comps_recorded_in(self.log@@, self.universe(), x, 0));
+                    assert(comps_recorded_in(self.log@@, self.universe(), x, 1));
                     if pre_election {
                         assert(msg_view_count(x) == 1);
                     } else {
                         // the copy's second component is the CommitInfo shared above
                         assert(msg_view_at(self.universe(), x, 1) == ci);
-                        assert(comp_recorded_in(self.log@, self.universe(), x, 1));
-                        assert(comps_recorded_in(self.log@, self.universe(), x, 2));
+                        assert(comp_recorded_in(self.log@@, self.universe(), x, 1));
+                        assert(comps_recorded_in(self.log@@, self.universe(), x, 2));
                         assert(msg_view_count(x) == 2);
                     }
                     assert(self.wire_recorded(x));
@@ -3419,17 +3517,19 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // message's own action(s) under the same trigger; `settle` rolls a
     // group back when nothing happened.
     #[verifier::rlimit(200)] // [A9+] 120 passed with the local (PyPI) z3 but not with the release z3 on CI
+    #[verifier::spinoff_prover] // [fix F10] (B45) the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).inv(), old(self).step_pre(m), old(self).propose_in_universe(m), // [A9 B34]
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, m), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
-        let ghost l_entry = self.log@;
+        let ghost l_entry = self.log@@;
         // [A7-1] a Recv group opens only for a message with a component (`recv_modeled`):
         // an unmodeled wire message (forwarded proposal, transfer, ...) and a granted
         // pre-vote answer are zero-send messages the certificate does not see.
         let ghost wire = recv_modeled(m);
         self.open_recv_if(Ghost(wire), Ghost(rank(self.universe(), m.from)), Ghost(msg_view(self.universe(), m)));
+        proof { reveal(crate::ports::raftrs::surface::bindings::recvs_of); assert(crate::ports::raftrs::surface::bindings::recvs_of(self.universe(), l_entry, self.log@@, m)); } // [A19] the receipt reads `m`
         // Handle the message term, which may result in our stepping down to a follower.
         if m.term == 0 {
             // local message
@@ -3493,7 +3593,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     "message_term" => m.term,
                     "msg type" => ?m.get_msg_type(),
                 );
-                let ghost s_entry = replay(self.log@);
+                let ghost s_entry = replay(self.log@@);
                 // [A7-4] only a modeled message carries a term above this node's (the local
                 // types carry none, the transfer types at most this node's: B28), and it
                 // opened a group (a pre-vote request or grant never reaches this branch)
@@ -3507,10 +3607,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     self.become_follower(m.term, INVALID_ID);
                 }
                 proof {
-                    assert(LStepDown(s_entry, replay(self.log@), self.c@, m.term as int, seg_sends(self.log@)));
+                    assert(LStepDown(s_entry, replay(self.log@@), self.c@, m.term as int, seg_sends(self.log@@)));
                     self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepDown { new_term: m.term as int });
                 }
-                self.close_seg(Ghost(ActionLabel::StepDown { new_term: m.term as int }));
+                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepDown { new_term: m.term as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
             }
         } else if m.term < self.term {
             if (self.check_quorum || self.pre_vote)
@@ -3540,27 +3640,44 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // fresh election. This can be prevented with Pre-Vote phase.
                 let to_send = new_message(m.from, MessageType::MsgAppendResponse, None);
                 let ghost pre_send = *self;
-                self.r.send(to_send, &mut self.msgs);
                 // [A7] the answer to a stale leader claims nothing (index 0): the spec's
                 // refusal LRejectAppendEntries (its first guard, `ae_term < current_term`)
-                self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
                 let ghost v = msg_view(self.universe(), m);
                 let ghost lbl = ActionLabel::RejectAppendEntries {
                     ae_term: v->AppendEntries_term, ae_prev_index: v->AppendEntries_prev_index,
                     ae_prev_term: v->AppendEntries_prev_term, ae_has_entry: v->AppendEntries_has_entry,
                 };
+                // [SR] certified, then recorded, then handed out: the message the wrapper will queue is `spec_sent`'s
+                let ghost sent = self.r.spec_sent(to_send);
+                let ghost perm = RPerm { label: lbl, post: replay(self.log@@), sends: seq![msg_view(self.universe(), sent)] };
                 proof {
-                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
+                    assert(perm.sends =~= seq![LRaftMessage::AppendResponse {
                         term: self.r.term as int, success: false, match_index: 0int, follower: self.c@.my_id, read_ctx: 0int,
                     }]);
-                    assert(replay(self.log@) == seg_state(self.log@));
-                    assert(LRejectAppendEntries(seg_state(self.log@), replay(self.log@), self.c@,
+                    assert(replay(self.log@@) == seg_state(self.log@@));
+                    assert(LRejectAppendEntries(seg_state(self.log@@), replay(self.log@@), self.c@,
                         v->AppendEntries_term, v->AppendEntries_prev_index, v->AppendEntries_prev_term,
-                        v->AppendEntries_has_entry, seg_sends(self.log@)));
+                        v->AppendEntries_has_entry, perm.sends));
+                    assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                    assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                    assert(certified(self.log@@, self.c@, perm));
+                    assert(next_send(self.log@@, perm, msg_view(self.universe(), sent)));
+                }
+                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+                self.r.send(to_send, &mut self.msgs);
+                proof {
+                    assert(self.msgs@.last() == sent);
+                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    assert(seg_sends(self.log@@) =~= seq![LRaftMessage::AppendResponse {
+                        term: self.r.term as int, success: false, match_index: 0int, follower: self.c@.my_id, read_ctx: 0int,
+                    }]);
+                    assert(replay(self.log@@) == seg_state(self.log@@));
+                    assert(LRejectAppendEntries(seg_state(self.log@@), replay(self.log@@), self.c@,
+                        v->AppendEntries_term, v->AppendEntries_prev_index, v->AppendEntries_prev_term,
+                        v->AppendEntries_has_entry, seg_sends(self.log@@)));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), lbl);
                 }
-                self.close_seg(Ghost(lbl));
+                self.close_seg_cert(Ghost(perm));
             } else if m.get_msg_type() == MessageType::MsgRequestPreVote {
                 // Before pre_vote enable, there may be a receiving candidate with higher term,
                 // but less log. After update to pre_vote, the cluster may deadlock if
@@ -3583,21 +3700,36 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 to_send.term = self.term;
                 to_send.reject = true;
                 let ghost pre_send = *self;
-                let ghost s0 = seg_state(self.log@);
-                self.r.send(to_send, &mut self.msgs);
+                let ghost s0 = seg_state(self.log@@);
                 // [A7] the refusal carries no commit position: an empty share (LShareCommit
                 // with 0/0) at this term, nothing changes
-                self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+                // [SR] certified, then recorded, then handed out: the message the wrapper will queue is `spec_sent`'s
+                let ghost sent = self.r.spec_sent(to_send);
+                let ghost perm = RPerm { label: ActionLabel::ShareCommit { commit: 0int, commit_term: 0int }, post: replay(self.log@@), sends: seq![msg_view(self.universe(), sent)] };
                 proof {
-                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::CommitInfo {
+                    assert(perm.sends =~= seq![LRaftMessage::CommitInfo {
                         term: self.r.term as int, commit: 0int, commit_term: 0int,
                     }]);
-                    assert(replay(self.log@) == s0);
-                    self.lemma_share_commit(s0, 0int, 0int, seg_sends(self.log@));
+                    assert(replay(self.log@@) == s0);
+                    self.lemma_share_commit(s0, 0int, 0int, perm.sends);
+                    assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                    assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                    assert(certified(self.log@@, self.c@, perm));
+                    assert(next_send(self.log@@, perm, msg_view(self.universe(), sent)));
+                }
+                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+                self.r.send(to_send, &mut self.msgs);
+                proof {
+                    assert(self.msgs@.last() == sent);
+                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    assert(seg_sends(self.log@@) =~= seq![LRaftMessage::CommitInfo {
+                        term: self.r.term as int, commit: 0int, commit_term: 0int,
+                    }]);
+                    assert(replay(self.log@@) == s0);
+                    self.lemma_share_commit(s0, 0int, 0int, seg_sends(self.log@@));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::ShareCommit { commit: 0int, commit_term: 0int });
                 }
-                self.close_seg(Ghost(ActionLabel::ShareCommit { commit: 0int, commit_term: 0int }));
+                self.close_seg_cert(Ghost(perm));
             } else {
                 // ignore other cases
                 info!(
@@ -3616,8 +3748,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         #[cfg(feature = "failpoints")]
         fail_point!("before_step");
 
-        let ghost l_mid = self.log@;
-        let ghost s_mid = replay(self.log@);
+        let ghost l_mid = self.log@@;
+        let ghost s_mid = replay(self.log@@);
         match m.get_msg_type() {
             MessageType::MsgHup => self.hup(false),
             MessageType::MsgRequestVote | MessageType::MsgRequestPreVote => {
@@ -3651,19 +3783,21 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).at_boundary(),
             m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote,
-            l_mid == old(self).log@,
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            l_mid == old(self).log@@,
+            seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
             // the prelude aligned a vote request's term with this node's; a pre-vote
             // request is at or above it (a lower one was refused in the prelude)
             m.msg_type == MessageType::MsgRequestVote ==> m.term == old(self).r.term,
             m.msg_type == MessageType::MsgRequestPreVote ==> m.term >= old(self).r.term,
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, m), // [A19] IOMatch's receive half
             self.inv_mid(),
-            fully_closed(self.log@) || self.log@ == old(self).log@,
+            fully_closed(self.log@@) || self.log@@ == old(self).log@@,
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
-        let ghost s_mid = replay(self.log@);
+        let ghost s_mid = replay(self.log@@);
         // We can vote if this is a repeat of a vote we've already cast...
         let can_vote = (self.vote == m.from) ||
             // ...we haven't voted and we don't think there's a leader yet in this term...
@@ -3696,22 +3830,53 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.share_commit_seg(Ghost(rank(self.universe(), m.from)), Ghost(false));
             }
             let ghost pre_send = *self;
-            let ghost k_share = self.log@.len() - 2;
-            self.r.send(to_send, &mut self.msgs);
+            let ghost k_share = self.log@@.len() - 2;
+            // [SR] The grant is certified before its reply is recorded, and the reply is recorded before it is handed
+            // out. The vote is written after the hand-out, so the permission names the state the action ends in.
+            let ghost sent = self.r.spec_sent(to_send);
+            let ghost gperm = RPerm {
+                label: ActionLabel::GrantVote {
+                    candidate_term: m.term as int,
+                    candidate_last_log_term: m.log_term as int,
+                    candidate_last_log_index: m.index as int,
+                    candidate_id: rank(self.universe(), m.from),
+                },
+                post: LState { has_voted: true, voted_for: rank(self.universe(), m.from), ..replay(self.log@@) },
+                sends: seq![msg_view(self.universe(), sent)],
+            };
             if m.get_msg_type() == MessageType::MsgRequestVote {
-                self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+                proof {
+                    assert(role_view(self.r.state) == LServerRole::Follower);
+                    assert(self.state_view() == replay(self.log@@));
+                    assert(gperm.sends =~= seq![LRaftMessage::VoteResponse {
+                        term: m.term as int, granted: true, voter: self.c@.my_id,
+                    }]);
+                    assert(self.r.state != StateRole::Leader);
+                    assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g());
+                    assert(s_mid.pending_reads =~= Seq::<LReadReq>::empty());
+                    self.lemma_grant_vote_at(s_mid, gperm.post, m, self.r.vote, gperm.sends);
+                    assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                    assert(gperm.sends.take(0) =~= seg_sends(self.log@@));
+                    assert(certified(self.log@@, self.c@, gperm));
+                    assert(next_send(self.log@@, gperm, msg_view(self.universe(), sent)));
+                }
+                self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(gperm));
+            }
+            self.r.send(to_send, &mut self.msgs);
+            proof { assert(self.msgs@.last() == sent); }
+            if m.get_msg_type() == MessageType::MsgRequestVote {
                 proof {
                     let x = self.msgs@.last();
                     assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
-                    assert(comp_recorded_in(self.log@, self.universe(), x, 0));
+                    assert(comp_recorded_in(self.log@@, self.universe(), x, 0));
                     let ci0 = LRaftMessage::CommitInfo { term: self.r.term as int, commit: 0int, commit_term: 0int };
                     assert(msg_view_at(self.universe(), x, 1) == ci0);
-                    assert(pre_send.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci0));
-                    assert(self.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci0));
+                    assert(pre_send.log@@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci0));
+                    assert(self.log@@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci0));
                     assert(rank(self.universe(), m.from) == rank(self.universe(), x.to));
-                    assert(comp_recorded_in(self.log@, self.universe(), x, 1));
-                    assert(pre_send.log@.take(pre_send.log@.len() as int) =~= pre_send.log@);
-                    assert(self.log@.take(pre_send.log@.len() as int) =~= pre_send.log@);
+                    assert(comp_recorded_in(self.log@@, self.universe(), x, 1));
+                    assert(pre_send.log@@.take(pre_send.log@@.len() as int) =~= pre_send.log@@);
+                    assert(self.log@@.take(pre_send.log@@.len() as int) =~= pre_send.log@@);
                     self.lemma_wire_ok_send2(pre_send, x);
                 }
             } else {
@@ -3733,8 +3898,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     // spec here) and the candidate's log is up to date (α);
                     // [A7] a pre-candidate may grant too (it reads as a Follower)
                     assert(role_view(self.r.state) == LServerRole::Follower);
-                    assert(self.state_view() == replay(self.log@));
-                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
+                    assert(self.state_view() == replay(self.log@@));
+                    assert(seg_sends(self.log@@) =~= seq![LRaftMessage::VoteResponse {
                         term: m.term as int, granted: true, voter: self.c@.my_id,
                     }]);
                     // [A8] a non-leader's read state is empty (role_inv), and the
@@ -3742,7 +3907,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(self.r.state != StateRole::Leader);
                     assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g());
                     assert(s_mid.pending_reads =~= Seq::<LReadReq>::empty());
-                    self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
+                    self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@@));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::GrantVote {
                         candidate_term: m.term as int,
                         candidate_last_log_term: m.log_term as int,
@@ -3750,12 +3915,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         candidate_id: rank(self.universe(), m.from),
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::GrantVote {
-                    candidate_term: m.term as int,
-                    candidate_last_log_term: m.log_term as int,
-                    candidate_last_log_index: m.index as int,
-                    candidate_id: rank(self.universe(), m.from),
-                }));
+                self.close_seg_cert(Ghost(gperm));   // [SR] the vote written and the reply recorded are the permission's
             }
             // [A7] a pre-vote grant changes nothing and records nothing: the
             // request's group is dropped by `settle` below
@@ -3783,26 +3943,63 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.share_commit_seg(Ghost(rank(self.universe(), m.from)), Ghost(true));
             }
             let ghost pre_send = *self;
-            let ghost k_share = self.log@.len() - 2;
+            let ghost k_share = self.log@@.len() - 2;
+            // [SR] certified, then recorded, then handed out: a vote's refusal is LRejectVote, a pre-vote's refusal the
+            // share of this node's commit position
+            let ghost sent = self.r.spec_sent(to_send);
+            let ghost is_rv = m.msg_type == MessageType::MsgRequestVote;
+            let ghost rperm = RPerm {
+                label: if is_rv {
+                    ActionLabel::RejectVote {
+                        candidate_term: m.term as int,
+                        candidate_last_log_term: m.log_term as int,
+                        candidate_last_log_index: m.index as int,
+                        candidate_id: rank(self.universe(), m.from),
+                    }
+                } else {
+                    ActionLabel::ShareCommit { commit: commit as int, commit_term: commit_term as int }
+                },
+                post: replay(self.log@@),
+                sends: seq![msg_view(self.universe(), sent)],
+            };
+            proof {
+                if is_rv {
+                    assert(rperm.sends =~= seq![LRaftMessage::VoteResponse {
+                        term: self.r.term as int, granted: false, voter: self.c@.my_id,
+                    }]);
+                    self.lemma_reject_vote(s_mid, m, rperm.sends);
+                } else {
+                    assert(rperm.sends =~= seq![LRaftMessage::CommitInfo {
+                        term: self.r.term as int, commit: commit as int, commit_term: commit_term as int,
+                    }]);
+                    assert(replay(self.log@@) == s_mid);
+                    self.lemma_share_commit(s_mid, commit as int, commit_term as int, rperm.sends);
+                }
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(rperm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(certified(self.log@@, self.c@, rperm));
+                assert(next_send(self.log@@, rperm, msg_view(self.universe(), sent)));
+            }
+            self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(rperm));
             self.r.send(to_send, &mut self.msgs);
-            self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+            proof { assert(self.msgs@.last() == sent); }
             if m.get_msg_type() == MessageType::MsgRequestVote {
                 proof {
                     let x = self.msgs@.last();
                     assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
-                    assert(comp_recorded_in(self.log@, self.universe(), x, 0));
+                    assert(comp_recorded_in(self.log@@, self.universe(), x, 0));
                     let ci1 = pre_send.share_view();
                     assert(msg_view_at(self.universe(), x, 1) == ci1);
-                    assert(pre_send.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci1));
-                    assert(self.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci1));
+                    assert(pre_send.log@@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci1));
+                    assert(self.log@@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci1));
                     assert(rank(self.universe(), m.from) == rank(self.universe(), x.to));
-                    assert(comp_recorded_in(self.log@, self.universe(), x, 1));
-                    assert(self.log@.take(pre_send.log@.len() as int) =~= pre_send.log@);
+                    assert(comp_recorded_in(self.log@@, self.universe(), x, 1));
+                    assert(self.log@@.take(pre_send.log@@.len() as int) =~= pre_send.log@@);
                     self.lemma_wire_ok_send2(pre_send, x);
-                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
+                    assert(seg_sends(self.log@@) =~= seq![LRaftMessage::VoteResponse {
                         term: self.r.term as int, granted: false, voter: self.c@.my_id,
                     }]);
-                    self.lemma_reject_vote(s_mid, m, seg_sends(self.log@));
+                    self.lemma_reject_vote(s_mid, m, seg_sends(self.log@@));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::RejectVote {
                         candidate_term: m.term as int,
                         candidate_last_log_term: m.log_term as int,
@@ -3810,26 +4007,21 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         candidate_id: rank(self.universe(), m.from),
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::RejectVote {
-                    candidate_term: m.term as int,
-                    candidate_last_log_term: m.log_term as int,
-                    candidate_last_log_index: m.index as int,
-                    candidate_id: rank(self.universe(), m.from),
-                }));
+                self.close_seg_cert(Ghost(rperm));
             } else {
                 // [A7] the pre-vote refusal is the share of this node's commit position
                 proof {
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::CommitInfo {
+                    assert(seg_sends(self.log@@) =~= seq![LRaftMessage::CommitInfo {
                         term: self.r.term as int, commit: commit as int, commit_term: commit_term as int,
                     }]);
-                    assert(replay(self.log@) == s_mid);
-                    self.lemma_share_commit(s_mid, commit as int, commit_term as int, seg_sends(self.log@));
+                    assert(replay(self.log@@) == s_mid);
+                    self.lemma_share_commit(s_mid, commit as int, commit_term as int, seg_sends(self.log@@));
                     self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::ShareCommit {
                         commit: commit as int, commit_term: commit_term as int,
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::ShareCommit { commit: commit as int, commit_term: commit_term as int }));
+                self.close_seg_cert(Ghost(rperm));
             }
             proof { self.lemma_closed_at_boundary(); }
             self.maybe_commit_by_vote(&m);
@@ -3840,7 +4032,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         requires   // [fix F8] no `snapshot_applied` (B39 deleted)
             old(self).inv(), old(self).headroom(),   // [fix F7] `promotable` is checked below, not required
             old(self).singleton_persisted(), // [0b-0 B23]
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         if self.state == StateRole::Leader {
@@ -3997,31 +4189,43 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// beside the vote, and all a pre-vote request carries. `full` selects
     /// `share_view` (a request, a refusal) over the empty 0/0 (a grant).
     fn share_commit_seg(&mut self, Ghost(dst): Ghost<int>, Ghost(full): Ghost<bool>)
-        requires old(self).inv_mid(), old(self).at_boundary(), seg_trigger(old(self).log@) is Some,
+        requires old(self).inv_mid(), old(self).at_boundary(), seg_trigger(old(self).log@@) is Some,
             old(self).no_read_answer_trigger(), // [A13] W2: ShareCommit is spontaneous
         ensures
-self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,             self.inv_mid(), self.at_boundary(), fully_closed(self.log@),
-            replay(self.log@) == replay(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
+self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,             self.inv_mid(), self.at_boundary(), fully_closed(self.log@@),
+            replay(self.log@@) == replay(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             ghost_frame(old(self), self),
-            self.log@ == old(self).log@
+            self.log@@ == old(self).log@@
                 .push(GEntry::Send(dst, if full { old(self).share_view() } else { LRaftMessage::CommitInfo { term: old(self).r.term as int, commit: 0int, commit_term: 0int } }))
                 .push(GEntry::Close(if full { old(self).share_label() } else { ActionLabel::ShareCommit { commit: 0int, commit_term: 0int } })),
     {
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         let ghost committed = self.r.raft_log.committed as int;
         let ghost commit = if full { committed } else { 0int };
         let ghost commit_term = if full && committed > 0 { self.r.raft_log.spec_term_at(committed) } else { 0int };
         let ghost ci = LRaftMessage::CommitInfo { term: self.r.term as int, commit, commit_term };
         let ghost lbl = ActionLabel::ShareCommit { commit, commit_term };
-        self.ghost_send(Ghost(dst), Ghost(ci));
+        // [SR] the action is certified before its send is recorded
+        let ghost perm = RPerm { label: lbl, post: replay(self.log@@), sends: seq![ci] };
         proof {
-            assert(seg_sends(self.log@) =~= seq![ci]);
-            assert(replay(self.log@) == s0);
-            self.lemma_share_commit(s0, commit, commit_term, seg_sends(self.log@));
+            assert(replay(self.log@@) == s0);
+            self.lemma_share_commit(s0, commit, commit_term, perm.sends);
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+            assert(certified(self.log@@, self.c@, perm));
+            assert(next_send(self.log@@, perm, ci));
+        }
+        self.ghost_send_cert(Ghost(dst), Ghost(ci), Ghost(perm));
+        proof {
+            assert(seg_sends(self.log@@) =~= seq![ci]);
+            assert(replay(self.log@@) == s0);
+            self.lemma_share_commit(s0, commit, commit_term, seg_sends(self.log@@));
             self.lemma_seg_dsts_ok_to(dst, lbl);
         }
-        self.close_seg(Ghost(lbl));
+        self.close_seg_cert(Ghost(perm));
     }
 
     fn log_vote_approve(&self, m: &Message) {
@@ -4068,7 +4272,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     fn handle_append_response(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), *m))),
+            seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), *m))),
             old(self).r.state == StateRole::Leader,
             m.msg_type == MessageType::MsgAppendResponse,
             m.term == old(self).r.term,
@@ -4078,13 +4282,15 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             !m.reject ==> m.index <= old(self).r.raft_log.spec_last_index(),
             m.request_snapshot == INVALID_INDEX,
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, *m), // [A19] IOMatch's receive half
             self.inv_mid(),
-            fully_closed(self.log@) || self.log@ == old(self).log@,
+            fully_closed(self.log@@) || self.log@@ == old(self).log@@,
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let ghost pre = *self;
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         let mut next_probe_index: u64 = m.reject_hint;
         // pull out find_conflict_by_term for immutable borrow
         if m.reject && m.log_term > 0 {
@@ -4258,17 +4464,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     lemma_rank_bounds(self.universe(), m.from);
                     crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from);
                     vstd::set_lib::lemma_int_range(0, self.voters().len() as int);
-                    assert(LHandleAppendReject(s0, replay(self.log@), self.c@, m.term as int, false, 0int, fr,
-                        fr as u64, nn, seg_sends(self.log@)));
+                    assert(LHandleAppendReject(s0, replay(self.log@@), self.c@, m.term as int, false, 0int, fr,
+                        fr as u64, nn, seg_sends(self.log@@)));
                     self.lemma_seg_dsts_ok_no_sends(ActionLabel::HandleAppendReject {
                         resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
                         resp_follower: fr, follower: fr as u64, new_next_index: nn,
                     });
                 }
-                self.close_seg(Ghost(ActionLabel::HandleAppendReject {
+                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::HandleAppendReject {
                     resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
                     resp_follower: fr, follower: fr as u64, new_next_index: nn,
-                }));
+                }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 proof { assert(self.inv()); }
                 self.send_append(m.from);
             } else {
@@ -4320,17 +4526,17 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             lemma_rank_bounds(self.universe(), m.from);
             crate::ports::raftrs::coupling::lemma_rank_le_id(self.universe(), m.from);
             vstd::set_lib::lemma_int_range(0, self.voters().len() as int);
-            assert(LHandleAppendResponse(s0, replay(self.log@), self.c@, m.term as int, true, m.index as int,
-                fr, fr as u64, m.index, seg_sends(self.log@)));
+            assert(LHandleAppendResponse(s0, replay(self.log@@), self.c@, m.term as int, true, m.index as int,
+                fr, fr as u64, m.index, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::HandleAppendResponse {
                 resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
                 resp_follower: fr, follower: fr as u64, new_match_index: m.index,
             });
         }
-        self.close_seg(Ghost(ActionLabel::HandleAppendResponse {
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::HandleAppendResponse {
             resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
             resp_follower: fr, follower: fr as u64, new_match_index: m.index,
-        }));
+        }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
         proof {
             assert forall|idx: u64| #[trigger] self.prs.progress@.contains_key(idx) implies
                 self.prs.progress@[idx].matched <= self.r.raft_log.spec_last_index()
@@ -4389,7 +4595,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).prs.progress@.contains_key(m.from), m.from != old(self).r.id,
             m.msg_type == MessageType::MsgHeartbeatResponse,
             m.term == old(self).r.term,
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, *m), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
     {
         let ghost pre = *self;
@@ -4418,7 +4624,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         // Does it request snapshot?
         if pr.matched < self.r.raft_log.last_index() || pr.pending_request_snapshot != INVALID_INDEX
         {
-            let ghost base = replay(self.log@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
+            let ghost base = replay(self.log@@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
             self.r.send_append(m.from, pr, &mut self.msgs, Ghost(base));
         }
         proof {
@@ -4453,13 +4659,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             m.term == old(self).r.term,
             old(self).r.read_only.option == ReadOnlyOption::Safe,
             m.context@.len() > 0,
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, *m), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
     {
         // [A8] the echo's own Recv group (the context makes it an echo: a non-zero read_ctx)
         let ghost voters = self.voters();
         let ghost u = self.universe();
-        let ghost l_ack = self.log@;
+        let ghost l_ack = self.log@@;
         let ghost ctx = m.context@;
         let ghost cv = ctx_view(ctx);
         let ghost voter = rank(u, m.from);
@@ -4467,7 +4673,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost label = ActionLabel::ReadRecvAck { ack_term: term, ctx: cv, voter };
         proof { crate::ports::raftrs::coupling::lemma_ctx_view_nonneg(ctx); }
         self.open_recv_if(Ghost(true), Ghost(voter), Ghost(msg_view(u, *m)));
-        let ghost s0 = replay(self.log@);
+        proof { reveal(crate::ports::raftrs::surface::bindings::recvs_of); assert(crate::ports::raftrs::surface::bindings::recvs_of(u, l_ack, self.log@@, *m)); } // [A19] the echo's receipt reads `m`
+        let ghost s0 = replay(self.log@@);
         let ghost pre_ack = *self;
         // [port, T3] the guard's borrow bound to a local (the match-guard form loses `wf` in Verus)
         let acked = self.r.read_only.recv_ack(m.from, m.context.as_slice());
@@ -4485,7 +4692,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(self.role_inv());
                 assert(self.wire_ok());
                 assert(self.inv_mid());
-                assert(dangling_opener(self.log@, l_ack));
+                assert(dangling_opener(self.log@@, l_ack));
             }
             self.settle(Ghost(l_ack));
             return;
@@ -4504,12 +4711,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(s0.pending_reads == pre_ack.reads_view());
             assert(read_ctxs(s0.pending_reads).contains(cv));
             assert(reads_mid == read_acked(s0.pending_reads, cv, voter));
-            assert(replay(self.log@) == (LState { pending_reads: reads_mid, ..s0 }));
-            assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
-            assert(LReadRecvAck(s0, replay(self.log@), self.c@, term, cv, voter, seg_sends(self.log@)));
+            assert(replay(self.log@@) == (LState { pending_reads: reads_mid, ..s0 }));
+            assert(seg_sends(self.log@@) == Seq::<LRaftMessage>::empty());
+            assert(LReadRecvAck(s0, replay(self.log@@), self.c@, term, cv, voter, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_no_sends(label);
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(RPerm { label: label, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
         // the echo may have completed a quorum: the answer is a segment of its own
         let quorum_acked = self.prs.has_quorum(&acks);
         proof {
@@ -4526,13 +4733,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// completes a quorum, the single server's immediate answer and the
     /// re-check after a configuration change). LReadAnswer in a Tick group of
     /// its own (a spontaneous action).
+    #[verifier::rlimit(40)] // [A21] the log is read through its handle
     fn answer_reads(&mut self, ctx: &[u8])
         requires
             old(self).inv(), old(self).r.state == StateRole::Leader,
             old(self).r.read_only.option == ReadOnlyOption::Safe,
             old(self).r.read_only.has_ctx(ctx@),
             read_quorum_reached(old(self).reads_view(), ctx_view(ctx@), old(self).config_view(), old(self).outgoing_view()),
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
     {
         let ghost voters = self.voters();
@@ -4542,7 +4750,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost label = ActionLabel::ReadAnswer { ctx: cv };
         // a spontaneous action: a Tick group of its own
         self.open_tick();
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         let ghost pre_adv = *self;
         let ghost k = pre_adv.r.read_only.pos_of(ctx@);
         let ghost reads0 = pre_adv.reads_view();
@@ -4574,12 +4782,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 }
             }
         }
-        let ghost s_settled = replay(self.log@);
+        let ghost s_settled = replay(self.log@@);
         let ghost pre_loop = *self;
         let ghost n0 = pre_loop.r.read_states@.len();
         proof {
             assert(pre_loop.r.read_states@.take(n0 as int) =~= pre_loop.r.read_states@);
-            crate::protocol::Raft::ghost_log::lemma_log_grows_refl(pre_loop.log@);
+            crate::protocol::Raft::ghost_log::lemma_log_grows_refl(pre_loop.log@@);
             assert(pre_adv.wf());
             assert(pre_adv.gate_base());
             assert(pre_adv.reads_ok());
@@ -4588,18 +4796,49 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(pre_adv.coupled());
             assert(pre_adv.served_g() == s0.served_ctxs);
         }
+        // [SR] The read answer is certified before its first answer is recorded: the reads to answer are popped and
+        // the state is written, so the action's end state and its answers, in order, are known here.
+        let ghost rperm = RPerm { label, post: replay(self.log@@), sends: read_responses(term, popped) };
+        proof {
+            assert(s0.role is Leader);
+            assert(term == s0.current_term);
+            assert(s0.pending_reads == reads0);
+            assert(read_ctxs(reads0).contains(cv));
+            assert(read_quorum_reached(reads0, cv, s0.config, s0.outgoing));
+            assert(read_pos(reads0, cv) == k);
+            assert forall|x: int| 0 <= x <= k && (#[trigger] reads0[x]).has_origin implies self.c@.servers.contains(reads0[x].origin) by {
+                assert(reads0[x] == pre_adv.read_req_view(x));
+                let st = pre_adv.r.read_only.status_at(x);
+                assert(st.req.from != INVALID_ID);
+                assert(u.contains(st.req.from)); // a node of the universe (the gate)
+                lemma_rank_bounds(u, st.req.from);
+            }
+            assert(replay(self.log@@).pending_reads == reads0.skip(k + 1));
+            assert(replay(self.log@@).served_ctxs == s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))));
+            assert(replay(self.log@@) == (LState {
+                pending_reads: reads0.skip(k + 1),
+                served_ctxs: s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))),
+                ..s0
+            }));
+            assert(rperm.sends == read_responses(s0.current_term, reads0.take(k + 1)));
+            assert(read_answer_ok(s0, replay(self.log@@), self.c@, cv, rperm.sends));
+            assert(LReadAnswer(s0, replay(self.log@@), self.c@, cv, rperm.sends));
+            assert(certified(self.log@@, self.c@, rperm));
+        }
         // [port, T3] `for rs in <Vec>` as a loop that moves each status out in queue order
         let n = rss.len();
         let mut j: usize = 0;
         while j < n
             invariant
+                certified(self.log@@, self.c@, rperm), rperm.sends == read_responses(term, popped), // [SR]
                 // [A13 F2] the outputs pushed here are witnessed only once the segment closes
                 self.inv_mid_no_outs(), self.r.state == StateRole::Leader,
                 self.r.read_states@.len() >= n0, self.r.read_states@.take(n0 as int) == pre_loop.r.read_states@,
                 forall|t: int| n0 <= t < self.r.read_states@.len() ==>
                     exists|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).tag == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
                         && popped[j].read_index == self.r.read_states@[t].index as int && !popped[j].has_origin,
-                log_grows(pre_loop.log@, self.log@),
+                log_grows(pre_loop.log@@, self.log@@),
+                crate::ports::raftrs::surface::bindings::no_recvs(pre_loop.log@@, self.log@@), // [A19]
                 (self.c == pre_loop.c && self.universe == pre_loop.universe), self.voters() == voters, self.universe() == u, self.c@.my_id == rank(u, self.r.id),
                 self.r == (RaftCore { read_states: self.r.read_states, ..pre_loop.r }),
                 self.r.term as int == term,
@@ -4610,15 +4849,15 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 forall|t: int| 0 <= t < rss@.len() ==> #[trigger] rss@[t] == pre_adv.r.read_only.status_at(t + (j as int)),
                 popped.len() == n,
                 forall|t: int| 0 <= t < n ==> #[trigger] popped[t] == pre_adv.read_req_view(t),
-                seg_state(self.log@) == s0,
-                seg_trigger(self.log@) == seg_trigger(pre_adv.log@),
-                replay(self.log@) == s_settled,
+                seg_state(self.log@@) == s0,
+                seg_trigger(self.log@@) == seg_trigger(pre_adv.log@@),
+                replay(self.log@@) == s_settled,
                 // [A13 F2] what a local output's witness reads
                 s0.pending_reads == reads0, popped == reads0.take(k + 1), reads0 == pre_adv.reads_view(), k + 1 <= reads0.len(),
                 s_settled.served_ctxs == s0.served_ctxs.union(read_ctxs(popped)),
-                seg_sends(self.log@) == read_responses(term, popped.take(j as int)),
-                log_inv(self.log@, self.c@), log_wf(self.log@), routed(self.log@),
-                forall|d: int| #[trigger] dst_ok(label, seg_trigger(self.log@), d),
+                seg_sends(self.log@@) == read_responses(term, popped.take(j as int)),
+                self.hlog_inv(), log_wf(self.log@@), routed(self.log@@),
+                forall|d: int| #[trigger] dst_ok(label, seg_trigger(self.log@@), d),
             decreases n - j,
         {
             let ghost rss_before = rss@;
@@ -4643,13 +4882,44 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             let ghost req0 = rs.req;
             if let Some(msg) = self.handle_ready_read_index(rs.req, rs.index) {
                 let ghost pre_send = *self;
-                self.r.send(msg, &mut self.msgs);
-                self.ghost_send(Ghost(rank(u, self.msgs@.last().to)), Ghost(msg_view(u, self.msgs@.last())));
+                // [SR] recorded as the permission's next answer, then handed out
+                let ghost sent = self.r.spec_sent(msg);
                 proof {
+                    assert(sent.msg_type == MessageType::MsgReadIndexResp);
+                    assert(sent.term as int == term);
+                    assert(sent.entries == rs.req.entries);
+                    assert(sent.entries@.len() > 0);
+                    assert(ctx_view(sent.entries@[0].data@) == rv.tag);   // [fix F9] the answer returns the tag
+                    assert(sent.index as int == rv.read_index);
+                    assert(sent.to == rs.req.from);
+                    assert(pre_adv.voters() == voters && pre_adv.universe() == self.universe());
+                    assert(rank(u, sent.to) == rv.origin);
+                    assert(msg_view(u, sent) == (LRaftMessage::ReadIndexResp {
+                        term: term, ctx: rv.tag, index: rv.read_index, origin: rv.origin }));
+                    assert(rv.has_origin);
+                    let pt = popped.take(j as int + 1);
+                    assert(pt.len() == j + 1);
+                    assert(pt.drop_last() == popped.take(j as int));
+                    assert(pt.last() == rv);
+                    assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)).push(msg_view(u, sent)));
+                    crate::ports::raftrs::coupling::lemma_read_responses_take(term, popped, j as int + 1);
+                    let q = seg_sends(self.log@@);
+                    assert(q == read_responses(term, popped.take(j as int)));
+                    assert(rperm.sends.take(q.len() as int + 1) =~= q.push(msg_view(u, sent)));
+                    assert(rperm.sends.take(q.len() as int) =~= q) by {
+                        assert(rperm.sends.take(q.len() as int + 1).take(q.len() as int) =~= rperm.sends.take(q.len() as int));
+                    }
+                    assert(rperm.sends[q.len() as int] == rperm.sends.take(q.len() as int + 1)[q.len() as int]);
+                    assert(next_send(self.log@@, rperm, msg_view(u, sent)));
+                }
+                self.ghost_send_cert(Ghost(rank(u, sent.to)), Ghost(msg_view(u, sent)), Ghost(rperm));
+                self.r.send(msg, &mut self.msgs);
+                proof {
+                    assert(self.msgs@.last() == sent);
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                     // [A13 F2] the log grew by the send's record
-                    lemma_log_grows_push(pre_send.log@, self.log@.last());
-                    lemma_log_grows_trans(pre_loop.log@, pre_send.log@, self.log@);
+                    lemma_log_grows_push(pre_send.log@@, self.log@@.last());
+                    lemma_log_grows_trans(pre_loop.log@@, pre_send.log@@, self.log@@);
                     let sent = self.msgs@.last();
                     assert(sent == pre_send.r.spec_sent(msg));
                     assert(sent.msg_type == MessageType::MsgReadIndexResp);
@@ -4670,8 +4940,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(pt.last() == rv);
                     assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)).push(LRaftMessage::ReadIndexResp {
                         term: term, ctx: rv.tag, index: rv.read_index, origin: rv.origin }));
-                    assert(seg_sends(self.log@) == seg_sends(pre_send.log@).push(msg_view(u, self.msgs@.last())));
-                    assert(seg_sends(self.log@) =~= read_responses(term, popped.take(j as int + 1)));
+                    assert(seg_sends(self.log@@) == seg_sends(pre_send.log@@).push(msg_view(u, self.msgs@.last())));
+                    assert(seg_sends(self.log@@) =~= read_responses(term, popped.take(j as int + 1)));
                 }
             } else {
                 proof {
@@ -4697,14 +4967,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(pt.drop_last() == popped.take(j as int));
                     assert(pt.last() == rv);
                     assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)));
-                    assert(seg_sends(self.log@) =~= read_responses(term, popped.take(j as int + 1)));
+                    assert(seg_sends(self.log@@) =~= read_responses(term, popped.take(j as int + 1)));
                 }
             }
             j += 1;
         }
         proof {
             assert(popped.take(n as int) =~= popped);
-            assert(seg_sends(self.log@) == read_responses(term, popped));
+            assert(seg_sends(self.log@@) == read_responses(term, popped));
             assert(s0.role is Leader);
             assert(term == s0.current_term);
             assert(s0.pending_reads == reads0);
@@ -4718,27 +4988,27 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(u.contains(st.req.from)); // a node of the universe (the gate)
                 lemma_rank_bounds(u, st.req.from);
             }
-            assert(replay(self.log@).pending_reads == reads0.skip(k + 1));
-            assert(replay(self.log@).served_ctxs == s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))));
-            assert(replay(self.log@) == (LState {
+            assert(replay(self.log@@).pending_reads == reads0.skip(k + 1));
+            assert(replay(self.log@@).served_ctxs == s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))));
+            assert(replay(self.log@@) == (LState {
                 pending_reads: reads0.skip(k + 1),
                 served_ctxs: s0.served_ctxs.union(read_ctxs(reads0.take(k + 1))),
                 ..s0
             }));
-            assert(seg_sends(self.log@) == read_responses(s0.current_term, reads0.take(k + 1)));
-            assert(read_answer_ok(s0, replay(self.log@), self.c@, cv, seg_sends(self.log@)));
-            assert(LReadAnswer(s0, replay(self.log@), self.c@, cv, seg_sends(self.log@)));
+            assert(seg_sends(self.log@@) == read_responses(s0.current_term, reads0.take(k + 1)));
+            assert(read_answer_ok(s0, replay(self.log@@), self.c@, cv, seg_sends(self.log@@)));
+            assert(LReadAnswer(s0, replay(self.log@@), self.c@, cv, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_free(label);
         }
         let ghost pre_close = *self;
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(rperm));   // [SR] the state and the answers are the permission's
         // [A13 F2] the segment just closed witnesses every local read answered here; the
         // earlier outputs' witnesses survive the log's growth
         proof {
-            let l = self.log@;
+            let l = self.log@@;
             let rs = self.r.read_states@;
-            assert(l.drop_last() =~= pre_close.log@);
-            assert(seg_state(pre_close.log@) == s0);
+            assert(l.drop_last() =~= pre_close.log@@);
+            assert(seg_state(pre_close.log@@) == s0);
             assert(s0.role is Leader);
             assert forall|t: int| n0 <= t < rs.len() implies crate::ports::raftrs::outputs::read_out_ok(l, #[trigger] rs[t]) by {
                 let j = choose|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).tag == ctx_view(rs[t].request_ctx@)
@@ -4751,9 +5021,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 crate::ports::raftrs::outputs::lemma_local_out_closed(l, rs[t], j);
             }
             assert(pre_loop.read_outs_ok());
-            crate::protocol::Raft::ghost_log::lemma_log_grows_push(pre_close.log@, l.last());
-            crate::protocol::Raft::ghost_log::lemma_log_grows_trans(pre_loop.log@, pre_close.log@, l);
-            crate::ports::raftrs::outputs::lemma_read_outs_grow(pre_loop.r.read_states@, pre_loop.log@, l);
+            crate::protocol::Raft::ghost_log::lemma_log_grows_push(pre_close.log@@, l.last());
+            crate::protocol::Raft::ghost_log::lemma_log_grows_trans(pre_loop.log@@, pre_close.log@@, l);
+            crate::ports::raftrs::outputs::lemma_read_outs_grow(pre_loop.r.read_states@, pre_loop.log@@, l);
             crate::ports::raftrs::outputs::lemma_read_outs_extend(pre_loop.r.read_states@, rs, l);
             assert(self.read_outs_ok());
             self.lemma_inv_mid_split();
@@ -4767,7 +5037,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // LSendAppendEntries through `send_append`
     fn handle_transfer_leader(&mut self, m: &Message)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, *m), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         if self.prs().get(m.from).is_none() {
@@ -4849,7 +5119,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // the probe position); no view changes.
     fn handle_snapshot_status(&mut self, m: &Message)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
-        ensures self.inv(), self.log@ == old(self).log@, (self.c == old(self).c && self.universe == old(self).universe),
+        ensures self.inv(), self.log@@ == old(self).log@@, (self.c == old(self).c && self.universe == old(self).universe),
             self.r == old(self).r, Self::same_ghost(old(self), self), self.prs.conf == old(self).prs.conf,
             self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.msgs == old(self).msgs,
     {
@@ -4926,7 +5196,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // [A3] Unmarked bookkeeping (the probe reset stays inside the log bounds).
     fn handle_unreachable(&mut self, m: &Message)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
-        ensures self.inv(), self.log@ == old(self).log@, (self.c == old(self).c && self.universe == old(self).universe),
+        ensures self.inv(), self.log@@ == old(self).log@@, (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let ghost pre = *self;
@@ -4967,7 +5237,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     fn step_leader_read_index(&mut self, m: Message)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
             m.msg_type == MessageType::MsgReadIndex, old(self).step_pre(m),
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, m), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
     {
         // [fix F2] the context is the first entry: a request without entries is dropped
@@ -5007,7 +5277,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost has_origin = m.from != INVALID_ID && m.from != self.r.id;
         let ghost origin = rank(voters, m.from);
         let ghost label = ActionLabel::ReadRequest { ctx: cv, tag: tv, has_origin, origin };
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         let ghost req = LReadReq {
             ctx: cv, tag: tv, read_index: s0.commit_index, has_origin, origin,
             acks: Set::<int>::empty().insert(self.c@.my_id),
@@ -5068,14 +5338,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                         assert(s0.pending_reads == pre_q.reads_view());
                         assert(!read_ctxs(s0.pending_reads).contains(cv));
                         assert(!s0.served_ctxs.contains(cv));
-                        assert(replay(self.log@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
-                        assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
+                        assert(replay(self.log@@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
+                        assert(seg_sends(self.log@@) == Seq::<LRaftMessage>::empty());
                         if has_origin { assert(cur_voters.contains(mfrom)); assert(voters.contains(mfrom)); lemma_rank_bounds(voters, mfrom); assert(self.c@.servers.contains(origin)); }
-                        assert(LReadRequest(s0, replay(self.log@), self.c@, cv, tv, has_origin, origin, seg_sends(self.log@)));
+                        assert(LReadRequest(s0, replay(self.log@@), self.c@, cv, tv, has_origin, origin, seg_sends(self.log@@)));
                         self.lemma_seg_dsts_ok_no_sends(label);
                     }
                 }
-                self.close_seg_if(Ghost(!dup), Ghost(label));
+                self.close_seg_cert_if(Ghost(!dup), Ghost(RPerm { label: label, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 proof { self.lemma_reads_view_pos(ctx@); }
                 if self.prs().is_singleton() {
                     // [port, T3] the single server's immediate answer (see above)
@@ -5102,18 +5372,34 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).propose_in_universe(m), old(self).r.state == StateRole::Leader,
             old(self).at_boundary(),
-            recv_modeled(m) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
-            !recv_modeled(m) ==> fully_closed(old(self).log@),
+            recv_modeled(m) ==> seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            !recv_modeled(m) ==> fully_closed(old(self).log@@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
             log_inv(l_entry, old(self).c@), log_wf(l_entry), fully_closed(l_entry), routed(l_entry),
-            dangling_opener(old(self).log@, l_entry) || fully_closed(old(self).log@),
+            dangling_opener(old(self).log@@, l_entry) || fully_closed(old(self).log@@),
         ensures
+            // [A19] the log only grows: from before this message's group when it arrives open (`settle` may drop it)
+            dangling_opener(old(self).log@@, l_entry) ==> log_grows(l_entry, self.log@@),
+            !dangling_opener(old(self).log@@, l_entry) ==> log_grows(old(self).log@@, self.log@@),
+            dangling_opener(old(self).log@@, l_entry) ==> crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), l_entry, self.log@@, m), // [A19] IOMatch's receive half
+            !dangling_opener(old(self).log@@, l_entry) ==> crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, m),
             self.inv_mid(),
-            fully_closed(self.log@) || self.log@ == old(self).log@,
-            r is Err ==> self.log@ == old(self).log@ && m.msg_type == MessageType::MsgPropose,
+            fully_closed(self.log@@) || self.log@@ == old(self).log@@,
+            r is Err ==> self.log@@ == old(self).log@@ && m.msg_type == MessageType::MsgPropose,
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
+        // [A19] an open carrying group is the receipt of `m` (a local message opens none): what the clause grows from
+        proof {
+            if dangling_opener(old(self).log@@, l_entry) {
+                let op = old(self).log@@.last();
+                assert(old(self).log@@ == l_entry.push(op));
+                crate::protocol::Raft::ghost_log::lemma_last_boundary_push_non_close(l_entry, op);
+                crate::protocol::Raft::ghost_log::lemma_seg_open(l_entry, op, old(self).c@);
+                reveal(crate::ports::raftrs::surface::bindings::recvs_of);
+                assert(crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), l_entry, old(self).log@@, m));
+            }
+        }
         // These message types do not require any progress for m.From.
         match m.get_msg_type() {
             MessageType::MsgBeat => {
@@ -5130,13 +5416,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     );
                     let term = self.term;
                     self.open_tick();
-                    let ghost s0 = replay(self.log@);
+                    let ghost s0 = replay(self.log@@);
                     self.become_follower(term, INVALID_ID);
                     proof {
-                        assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                        assert(LStepAside(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
                         self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
                     }
-                    self.close_seg(Ghost(ActionLabel::StepAside));
+                    self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 }
                 return Ok(());
             }
@@ -5338,6 +5624,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // unapplied configuration change abdicates (LStepAside). The position
     // is the message's CommitInfo component (`ci_view`), received here as a
     // group of its own: the vote's own group is done by now.
+    #[verifier::spinoff_prover] // [fix F10] (B45) the Readies' term-and-vote clause of `inv` tipped it over its limit
     fn maybe_commit_by_vote(&mut self, m: &Message)
         requires
             old(self).inv_mid(),
@@ -5345,7 +5632,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // [A7] a message carrying no commit position returns at once (a granted pre-vote
             // answer, B24), and so does a leader; otherwise the log is closed and the
             // component is received here
-            (m.commit == 0 || m.commit_term == 0) || old(self).r.state == StateRole::Leader || fully_closed(old(self).log@),
+            (m.commit == 0 || m.commit_term == 0) || old(self).r.state == StateRole::Leader || fully_closed(old(self).log@@),
             m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse
                 || m.msg_type == MessageType::MsgRequestPreVote || m.msg_type == MessageType::MsgRequestPreVoteResponse,
             // the term prelude aligned the message's term with this node's (LLearnCommit's
@@ -5355,9 +5642,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // [A7 B24] a granted pre-vote answer carries no position
             (m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject) ==> m.commit == 0 && m.commit_term == 0,
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, *m), // [A19] IOMatch's receive half
             self.inv_mid(),
             self.at_boundary(),
-            fully_closed(self.log@) || self.log@ == old(self).log@,
+            fully_closed(self.log@@) || self.log@@ == old(self).log@@,
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -5369,11 +5658,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             return;
         }
         // receive the message's commit position (its CommitInfo component)
-        let ghost l0 = self.log@;
+        let ghost l0 = self.log@@;
         let ghost ci = ci_view(*m);
         let ghost info_term = ci->CommitInfo_term;
         self.reopen_recv_if(Ghost(true), Ghost(rank(self.universe(), m.from)), Ghost(ci));
-        let ghost s0 = replay(self.log@);
+        proof { reveal(crate::ports::raftrs::surface::bindings::recvs_of); assert(crate::ports::raftrs::surface::bindings::recvs_of(self.universe(), l0, self.log@@, *m)); } // [A19] the commit position's receipt reads `m`
+        let ghost s0 = replay(self.log@@);
         proof {
             assert(self.coupled());
             assert(s0 == self.state_view());
@@ -5405,10 +5695,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.commit as int)));
         proof {
             assert(s0.log[m.commit - 1].term == m.commit_term as int);
-            assert(LLearnCommit(s0, replay(self.log@), self.c@, info_term, m.commit as int, m.commit_term as int, seg_sends(self.log@)));
+            assert(LLearnCommit(s0, replay(self.log@@), self.c@, info_term, m.commit as int, m.commit_term as int, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int });
         }
-        self.close_seg(Ghost(ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int }));
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
 
         let log = &self.r.raft_log; // [port, T3] `&mut` → `&`: the borrow only feeds the (no-op) log line
         info!(self.r.logger, "[commit: {}, lastindex: {}, lastterm: {}] fast-forwarded commit to vote request [index: {}, term: {}]",
@@ -5427,12 +5717,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // The candidate doesn't have to step down in theory, here just for best
             // safety as we assume quorum won't change during election.
             let term = self.term;
-            let ghost s_lose = replay(self.log@);
+            let ghost s_lose = replay(self.log@@);
             let ghost was_cand = self.r.state == StateRole::Candidate;
             self.become_follower(term, INVALID_ID);
             // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
-            proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-            self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+            proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
+            self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
         } else {
             proof {
                 // [A9] the candidate's guard survives the commit: nothing waited in
@@ -5467,36 +5757,36 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).r.state == StateRole::Candidate ==> old(self).no_read_answer_trigger(),
             old(self).index_headroom(),
             old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate,
-            seg_sends(old(self).log@) == Seq::<LRaftMessage>::empty(),
+            seg_sends(old(self).log@@) == Seq::<LRaftMessage>::empty(),
             // [A7] a pre-candidate's tally records no ghost state; a win drops the (empty)
             // group of the message or tick that carried it and runs the real election
             old(self).r.state == StateRole::PreCandidate ==> {
                 &&& old(self).at_boundary()
                 &&& log_inv(l0, old(self).c@) && log_wf(l0) && routed(l0) && fully_closed(l0)
-                &&& dangling_opener(old(self).log@, l0) || old(self).log@ == l0
+                &&& dangling_opener(old(self).log@@, l0) || old(self).log@@ == l0
                 &&& old(self).headroom() && old(self).r.promotable && old(self).singleton_persisted()
                 &&& campaign ==> from == old(self).r.id && vote && old(self).prs.votes@ == Map::<u64, bool>::empty()
-                    && old(self).log@ == l0
+                    && old(self).log@@ == l0
             },
             (campaign && old(self).r.state == StateRole::Candidate) ==> {
                 &&& from == old(self).r.id && vote
-                &&& seg_trigger(old(self).log@) == Some(GEntry::Tick)
+                &&& seg_trigger(old(self).log@@) == Some(GEntry::Tick)
                 &&& old(self).prs.votes@ == Map::<u64, bool>::empty()
-                &&& (seg_state(old(self).log@).role is Follower || seg_state(old(self).log@).role is Candidate)
-                &&& replay(old(self).log@) == (LState {
-                    current_term: seg_state(old(self).log@).current_term + 1,
+                &&& (seg_state(old(self).log@@).role is Follower || seg_state(old(self).log@@).role is Candidate)
+                &&& replay(old(self).log@@) == (LState {
+                    current_term: seg_state(old(self).log@@).current_term + 1,
                     role: LServerRole::Candidate,
                     has_voted: true,
                     voted_for: rank(old(self).universe(), old(self).r.id),
                     votes_granted: Set::<int>::empty(),
                     pending_reads: Seq::<LReadReq>::empty(), // [A8]
                     served_ctxs: Set::<int>::empty(),
-                    ..seg_state(old(self).log@)
+                    ..seg_state(old(self).log@@)
                 })
             },
             !campaign ==> {
                 &&& old(self).at_boundary()
-                &&& old(self).r.state == StateRole::Candidate ==> vote_resp_trigger(old(self).log@, old(self).r.term as int, vote, rank(old(self).universe(), from))
+                &&& old(self).r.state == StateRole::Candidate ==> vote_resp_trigger(old(self).log@@, old(self).r.term as int, vote, rank(old(self).universe(), from))
                 &&& old(self).prs.progress@.contains_key(from)
                 &&& from != old(self).r.id
             },
@@ -5506,37 +5796,45 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             (from != old(self).r.id && old(self).r.state == StateRole::Candidate) ==> old(self).log_persisted(),
             from == old(self).r.id ==> old(self).singleton_persisted(),
         ensures
+            // [A19] the log only grows: from the entry for a candidate; for a pre-candidate from `l0`, the log before
+            // the carrying group, which a win drops
+            old(self).r.state == StateRole::Candidate ==> log_grows(old(self).log@@, self.log@@),
+            old(self).r.state == StateRole::PreCandidate ==> log_grows(l0, self.log@@),
+            old(self).r.state == StateRole::Candidate ==> crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
+            // (a pre-candidate adds no receipt to its entry log, or drops the carrying group and adds none to `l0`)
+            old(self).r.state == StateRole::PreCandidate ==> ((log_grows(old(self).log@@, self.log@@) && crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@))
+                || crate::ports::raftrs::surface::bindings::no_recvs(l0, self.log@@)),
             self.inv_mid(),
             self.at_boundary(),
-            fully_closed(self.log@) || self.log@ == old(self).log@,
+            fully_closed(self.log@@) || self.log@@ == old(self).log@@,
             (old(self).r.state == StateRole::Candidate || res != VoteResult::Won) ==> self.r.term == old(self).r.term,
             self.r.id == old(self).r.id,
-            res == VoteResult::Won ==> fully_closed(self.log@)
+            res == VoteResult::Won ==> fully_closed(self.log@@)
                 && (old(self).r.state == StateRole::Candidate ==> self.r.state == StateRole::Leader),
             self.r.state != StateRole::PreCandidate || (old(self).r.state == StateRole::PreCandidate && res != VoteResult::Won),
             self.r.term >= old(self).r.term,
             res != VoteResult::Won ==> self.rv_view() == old(self).rv_view() && self.r.state != StateRole::Leader
-                && seg_trigger(self.log@) == seg_trigger(old(self).log@) && self.prs.conf == old(self).prs.conf,
-            campaign ==> fully_closed(self.log@),
-            (campaign && res != VoteResult::Won && old(self).r.state == StateRole::Candidate) ==> exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, old(self).rv_view()),
+                && seg_trigger(self.log@@) == seg_trigger(old(self).log@@) && self.prs.conf == old(self).prs.conf,
+            campaign ==> fully_closed(self.log@@),
+            (campaign && res != VoteResult::Won && old(self).r.state == StateRole::Candidate) ==> exists|k: int| 0 <= k < self.log@@.len() && self.log@@[k] == GEntry::Send(0int, old(self).rv_view()),
             res != VoteResult::Won ==> self.share_view() == old(self).share_view(),
             // [A7] a pre-candidate's pending tally leaves everything as it was
             (old(self).r.state == StateRole::PreCandidate && res != VoteResult::Won) ==>
-                self.log@ == old(self).log@ && self.r.state == (if res == VoteResult::Lost { StateRole::Follower } else { StateRole::PreCandidate }),
+                self.log@@ == old(self).log@@ && self.r.state == (if res == VoteResult::Lost { StateRole::Follower } else { StateRole::PreCandidate }),
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let ghost pre = *self;
         let ghost pre_cand = pre.r.state == StateRole::Candidate;
         let ghost camp_c = campaign && pre_cand;
-        let ghost s_seg = seg_state(self.log@);
+        let ghost s_seg = seg_state(self.log@@);
         self.prs.record_vote(from, vote);
         // [A7] a pre-candidate's tally is unmarked (V1 freezes votes_granted outside Candidate)
         let ghost new_grant = pre_cand && vote && !pre.prs.votes@.contains_key(from);
         proof { Self::lemma_votes_view_record(&pre, self, from, vote); }
         self.ghost_set_if(Ghost(new_grant), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(pre.votes_g().insert(rank(pre.universe(), from)))));
         proof {
-            assert(self.state_view() == replay(self.log@));
+            assert(self.state_view() == replay(self.log@@));
             assert(self.role_inv());
         }
         // LTimeout: the segment started before become_candidate; its one
@@ -5545,14 +5843,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         proof {
             if campaign && pre_cand {
                 assert(new_grant);
-                assert(replay(self.log@).votes_granted =~= Set::<int>::empty().insert(rank(pre.universe(), pre.r.id)));
+                assert(replay(self.log@@).votes_granted =~= Set::<int>::empty().insert(rank(pre.universe(), pre.r.id)));
             }
         }
         // (ghost) the campaign's RequestVote and the LTimeout close
-        self.ghost_send_if(Ghost(camp_c), Ghost(0int), Ghost(rv));
+        // [SR] the campaign is certified before its RequestVote is recorded (the caller copies it to the peers after)
+        let ghost tperm = RPerm { label: ActionLabel::Timeout, post: replay(self.log@@), sends: seq![rv] };
         proof {
             if campaign && pre_cand {
-                assert(seg_sends(self.log@) =~= seq![rv]);
                 assert(s_seg.log.len() == pre.r.raft_log.spec_last_index());
                 if s_seg.log.len() > 0 {
                     assert(s_seg.log[s_seg.log.len() - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.spec_last_index()));
@@ -5560,7 +5858,30 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 if s_seg.commit_index > 0 {
                     assert(s_seg.log[s_seg.commit_index - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.committed as int));
                 }
-                assert(LTimeout(s_seg, replay(self.log@), self.c@, seg_sends(self.log@)));
+                assert(LTimeout(s_seg, replay(self.log@@), self.c@, tperm.sends));
+                assert(s_seg.config == pre.config_view());
+                assert(s_seg.outgoing == pre.outgoing_view());
+                assert(s_seg.log == pre.log_view());
+                assert(pre.all_voters().contains(pre.r.id));   // promotable (`hup`'s requires)
+                pre.lemma_timeout_ok(s_seg);
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(tperm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(certified(self.log@@, self.c@, tperm));
+                assert(next_send(self.log@@, tperm, rv));
+            }
+        }
+        self.ghost_send_cert_if(Ghost(camp_c), Ghost(0int), Ghost(rv), Ghost(tperm));
+        proof {
+            if campaign && pre_cand {
+                assert(seg_sends(self.log@@) =~= seq![rv]);
+                assert(s_seg.log.len() == pre.r.raft_log.spec_last_index());
+                if s_seg.log.len() > 0 {
+                    assert(s_seg.log[s_seg.log.len() - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.spec_last_index()));
+                }
+                if s_seg.commit_index > 0 {
+                    assert(s_seg.log[s_seg.commit_index - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.committed as int));
+                }
+                assert(LTimeout(s_seg, replay(self.log@@), self.c@, seg_sends(self.log@@)));
                 // [A9] the election guards (raft-rs `hup`): a voter of its
                 // configuration with no committed configuration entry pending
                 // (the segment's start state carries this node's configuration
@@ -5572,27 +5893,27 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 pre.lemma_timeout_ok(s_seg);
             }
         }
-        let ghost k_send = self.log@.len() - 1;
-        proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
-        self.close_seg_if(Ghost(camp_c), Ghost(ActionLabel::Timeout));
-        proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
+        let ghost k_send = self.log@@.len() - 1;
+        proof { if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); } }
+        self.close_seg_cert_if(Ghost(camp_c), Ghost(tperm));
+        proof { if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); } }
         // (ghost) a peer's grant: LReceiveVoteGranted
         let ghost rvg = ActionLabel::ReceiveVoteGranted { vote_term: pre.r.term as int, vote_granted: vote, voter: rank(pre.universe(), from) };
         proof {
             if !campaign && new_grant {
                 lemma_rank_bounds(self.universe(), from);
                 assert(self.c@.servers.contains(rank(self.universe(), from)));
-                assert(LReceiveVoteGranted(seg_state(self.log@), replay(self.log@), self.c@, pre.r.term as int, vote, rank(self.universe(), from), seg_sends(self.log@)));
+                assert(LReceiveVoteGranted(seg_state(self.log@@), replay(self.log@@), self.c@, pre.r.term as int, vote, rank(self.universe(), from), seg_sends(self.log@@)));
             }
         }
         let ghost grant_close = !campaign && new_grant;
         proof { if grant_close { self.lemma_seg_dsts_ok_no_sends(rvg); } }
-        self.close_seg_if(Ghost(grant_close), Ghost(rvg));
+        self.close_seg_cert_if(Ghost(grant_close), Ghost(RPerm { label: rvg, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
         proof {
-            if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); }
+            if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); }
             assert(self.at_boundary());
         }
-        let ghost l_after = self.log@;
+        let ghost l_after = self.log@@;
         let (gr, rj, res) = self.prs.tally_votes();
         // Unlike etcd, we log when necessary.
         if from != self.id {
@@ -5618,10 +5939,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     proof {
                         assert(self.all_voters().contains(self.r.id));
                         self.lemma_votes_view_quorum();
-                        assert(replay(self.log@).votes_granted == self.votes_view());
-                        assert(replay(self.log@).config == self.config_view());
-                        assert(replay(self.log@).outgoing == self.outgoing_view());
-                        assert(election_quorum_ok(replay(self.log@)));
+                        assert(replay(self.log@@).votes_granted == self.votes_view());
+                        assert(replay(self.log@@).config == self.config_view());
+                        assert(replay(self.log@@).outgoing == self.outgoing_view());
+                        assert(election_quorum_ok(replay(self.log@@)));
                         // [0b-0 B23] this node's own vote wins only as the sole voter
                         if from == pre.r.id {
                             let voters = self.voters();
@@ -5643,18 +5964,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // pb.MsgPreVoteResp contains future term of pre-candidate
                 // m.term > self.term; reuse self.term
                 let term = self.term;
-                let ghost s_lose = replay(self.log@);
-                let ghost l_lose = self.log@;
+                let ghost s_lose = replay(self.log@@);
+                let ghost l_lose = self.log@@;
                 self.become_follower(term, INVALID_ID);
                 proof {
-                    if pre_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); }
+                    if pre_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); }
                     if campaign && pre_cand {
-                        lemma_log_grows_keeps(l_lose, self.log@, k_send);
+                        lemma_log_grows_keeps(l_lose, self.log@@, k_send);
                     }
                 }
                 // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
-                self.close_seg_if(Ghost(pre_cand), Ghost(ActionLabel::StepAside));
-                proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
+                self.close_seg_cert_if(Ghost(pre_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
+                proof { if campaign && pre_cand { assert(self.log@@[k_send] == GEntry::Send(0int, rv)); } }
             }
             VoteResult::Pending => (),
         }
@@ -5669,6 +5990,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // [A3] A candidate that hears a leader at its term abdicates first
     // (LStepAside: raft-rs clears its tally) and then handles the append
     // or heartbeat as a follower; a vote response goes to `poll`.
+    #[verifier::spinoff_prover] // [fix F10] (B45) the Readies' term-and-vote clause of `inv` tipped it over its limit
     fn step_candidate(&mut self, m: Message, Ghost(l0): Ghost<Seq<GEntry>>) -> (r: Result<()>)
         requires
             old(self).inv_mid(), old(self).step_pre(m),
@@ -5676,18 +5998,29 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).at_boundary(),
             // [A7] the log before this message's group (the rollback point of a pre-vote win)
             log_inv(l0, old(self).c@), log_wf(l0), routed(l0), fully_closed(l0),
-            recv_modeled(m) ==> dangling_opener(old(self).log@, l0),
-            !recv_modeled(m) ==> old(self).log@ == l0,
-            recv_modeled(m) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
-            !recv_modeled(m) ==> fully_closed(old(self).log@),
+            recv_modeled(m) ==> dangling_opener(old(self).log@@, l0),
+            !recv_modeled(m) ==> old(self).log@@ == l0,
+            recv_modeled(m) ==> seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            !recv_modeled(m) ==> fully_closed(old(self).log@@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
+            log_grows(l0, self.log@@), // [A19] the log only grows, from before this message's group (a pre-vote win drops it)
+            crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), l0, self.log@@, m), // [A19] IOMatch's receive half
             self.inv_mid(),
-            fully_closed(self.log@) || self.log@ == old(self).log@,
-            r is Err ==> self.log@ == old(self).log@ && m.msg_type == MessageType::MsgPropose,
+            fully_closed(self.log@@) || self.log@@ == old(self).log@@,
+            r is Err ==> self.log@@ == old(self).log@@ && m.msg_type == MessageType::MsgPropose,
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
+        // [A19] the carrying group, if open, is the receipt of `m`: what the clause below grows from
+        proof {
+            if recv_modeled(m) {
+                crate::protocol::Raft::ghost_log::lemma_seg_open(l0, old(self).log@@.last(), old(self).c@);
+                assert(old(self).log@@ == l0.push(old(self).log@@.last()));
+            }
+            reveal(crate::ports::raftrs::surface::bindings::recvs_of);
+            assert(crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), l0, old(self).log@@, m));
+        }
         match m.get_msg_type() {
             MessageType::MsgPropose => {
                 info!(
@@ -5699,31 +6032,31 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
             MessageType::MsgAppend => {
                 debug_assert_eq!(self.term, m.term);
-                let ghost s_lose = replay(self.log@);
+                let ghost s_lose = replay(self.log@@);
                 let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
                 // [A7] a pre-candidate hearing its leader changes no modeled state (no segment)
-                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
+                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 self.handle_append_entries(&m);
             }
             MessageType::MsgHeartbeat => {
                 debug_assert_eq!(self.term, m.term);
-                let ghost s_lose = replay(self.log@);
+                let ghost s_lose = replay(self.log@@);
                 let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
-                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
+                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 self.handle_heartbeat(m);
             }
             MessageType::MsgSnapshot => {
                 debug_assert_eq!(self.term, m.term);
                 // [A10] as for an append: a candidate steps aside first
-                let ghost s_lose = replay(self.log@);
+                let ghost s_lose = replay(self.log@@);
                 let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
-                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
+                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@@), self.c@, seg_sends(self.log@@))); } }
+                self.close_seg_cert_if(Ghost(was_cand), Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 self.handle_snapshot(m);
             }
             MessageType::MsgRequestPreVoteResponse | MessageType::MsgRequestVoteResponse => {
@@ -5744,9 +6077,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     // not see, reaches the tally only as a pre-candidate)
                     if self.r.state == StateRole::Candidate {
                         assert(recv_modeled(m));
-                        assert(self.log@ == old(self).log@ && self.universe() == old(self).universe());
+                        assert(self.log@@ == old(self).log@@ && self.universe() == old(self).universe());
                         let mv = msg_view(old(self).universe(), m);
-                        assert(seg_trigger(self.log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), mv)));
+                        assert(seg_trigger(self.log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), mv)));
                         assert(!(mv is ReadIndexResp)) by { assert(m.msg_type != MessageType::MsgReadIndexResp); }
                         assert(self.no_read_answer_trigger());
                     }
@@ -5786,13 +6119,15 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).at_boundary(),
             // [A7-4] past the prelude a transfer request is local or at this term (B28)
             m.msg_type == MessageType::MsgTransferLeader ==> m.term == 0 || m.term == old(self).r.term,
-            recv_modeled(m) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
-            !recv_modeled(m) ==> fully_closed(old(self).log@),
+            recv_modeled(m) ==> seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            !recv_modeled(m) ==> fully_closed(old(self).log@@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, m), // [A19] IOMatch's receive half
             self.inv_mid(),
-            fully_closed(self.log@) || self.log@ == old(self).log@,
-            r is Err ==> self.log@ == old(self).log@ && m.msg_type == MessageType::MsgPropose,
+            fully_closed(self.log@@) || self.log@@ == old(self).log@@,
+            r is Err ==> self.log@@ == old(self).log@@ && m.msg_type == MessageType::MsgPropose,
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
@@ -5918,10 +6253,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(msg_view(self.universe(), m0) == (LRaftMessage::ReadIndexResp {
                         term: m0.term as int, ctx: ctx_view(out.request_ctx@), index: out.index as int,
                         origin: rank(self.universe(), m0.to) }));
-                    crate::ports::raftrs::outputs::lemma_taken_out(self.log@, out, rank(self.universe(), m0.from),
+                    crate::ports::raftrs::outputs::lemma_taken_out(self.log@@, out, rank(self.universe(), m0.from),
                         m0.term as int, rank(self.universe(), m0.to));
                     assert(pre_out.read_outs_ok());
-                    crate::ports::raftrs::outputs::lemma_read_outs_push_out(pre_out.r.read_states@, self.log@, out);
+                    crate::ports::raftrs::outputs::lemma_read_outs_push_out(pre_out.r.read_states@, self.log@@, out);
                     assert(self.r.read_states@ == pre_out.r.read_states@.push(out));
                     assert(self.read_outs_ok());
                 }
@@ -5931,16 +6266,16 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // [port, T3] `maybe_commit`'s answer guards the ghost record; [A8] LLearnCommit
                 // from the answer's position (the Recv group is settled by `step` when the
                 // position is not adopted)
-                let ghost s0 = replay(self.log@);
+                let ghost s0 = replay(self.log@@);
                 if self.r.raft_log.maybe_commit(m.index, m.term) {
                     proof { assert(self.log_view() =~= s0.log); }
                     self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.index as int)));
                     proof {
                         assert(s0.log[m.index - 1].term == m.term as int);
-                        assert(LLearnCommit(s0, replay(self.log@), self.c@, m.term as int, m.index as int, m.term as int, seg_sends(self.log@)));
+                        assert(LLearnCommit(s0, replay(self.log@@), self.c@, m.term as int, m.index as int, m.term as int, seg_sends(self.log@@)));
                         self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int });
                     }
-                    self.close_seg(Ghost(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int }));
+                    self.close_seg_cert(Ghost(RPerm { label: ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 }
                 // [A13 F2] not adopted, the group stays open: `step`'s `settle` closes it
                 // as LTakeReadAnswer (a read answer's receipt is never rolled back)
@@ -6004,11 +6339,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // [A7] the no-claim answer (accept at last-new 0); raised again for LStepAside's branch (A7-4, like `step`);
     // [A11] and once more for the persistence chain clause of `inv` (opaque, one broadcast trigger);
     // [A11-2] 300: at 200 it sat on the cliff (passing in one run, failing in the next)
-    #[verifier::rlimit(300)]
+    // [A19] 500: the growth and receive clauses of the step template (fails at 300, passes at 400, 2026-11-05)
+    #[verifier::rlimit(500)]
+    #[verifier::spinoff_prover] // [fix F10] (B45) the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), *m))),
+            seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), *m))),
             old(self).r.state == StateRole::Follower,
             m.msg_type == MessageType::MsgAppend,
             append_msg_wf(*m),
@@ -6024,10 +6361,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 forall|i: int| 0 <= i < m.entries@.len() && m.entries@[i].index <= old(self).r.raft_log.applied
                     ==> #[trigger] m.entries@[i].index <= old(self).r.raft_log.spec_last_index()
                         && old(self).r.raft_log.spec_match_term(m.entries@[i].index as int, m.entries@[i].term as int),
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, *m), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         if self.pending_request_snapshot != INVALID_INDEX {
             self.send_request_snapshot();
             return;
@@ -6043,17 +6380,30 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             to_send.index = self.raft_log.committed;
             to_send.commit = self.raft_log.committed;
             let ghost pre_send = *self;
-            self.r.send(to_send, &mut self.msgs);
-            self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+            // [SR] certified, then recorded, then handed out: the message the wrapper will queue is `spec_sent`'s
+            let ghost sent = self.r.spec_sent(to_send);
+            let ghost perm = RPerm { label: ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int }, post: replay(self.log@@), sends: seq![msg_view(self.universe(), sent)] };
             proof {
-                self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                assert(seg_sends(self.log@) =~= seq![msg_view(self.universe(), pre_send.r.spec_sent(to_send))]);
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
                 assert(s0.served_ctxs == Set::<int>::empty());
-                assert(LFollowerStaleAppend(s0, replay(self.log@), self.c@, m.term as int, m.index as int, seg_sends(self.log@)));
+                assert(LFollowerStaleAppend(s0, replay(self.log@@), self.c@, m.term as int, m.index as int, perm.sends));
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(certified(self.log@@, self.c@, perm));
+                assert(next_send(self.log@@, perm, msg_view(self.universe(), sent)));
+            }
+            self.ghost_send_cert(Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(perm));
+            self.r.send(to_send, &mut self.msgs);
+            proof { assert(self.msgs@.last() == sent); }
+            proof {
+                self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                assert(seg_sends(self.log@@) =~= seq![msg_view(self.universe(), pre_send.r.spec_sent(to_send))]);
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
+                assert(s0.served_ctxs == Set::<int>::empty());
+                assert(LFollowerStaleAppend(s0, replay(self.log@@), self.c@, m.term as int, m.index as int, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int });
             }
-            self.close_seg(Ghost(ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int }));
+            self.close_seg_cert(Ghost(perm));
             return;
         }
 
@@ -6178,9 +6528,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         to_send.set_commit(self.raft_log.committed);
         let ghost pre_send = *self;
-        self.r.send(to_send, &mut self.msgs);
         let ghost dec = accepted && decomposed;
-        self.ghost_send_if(Ghost(!dec), Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
         let ghost mv = msg_view(self.universe(), *m);
         // [A7] an accepted entry-less append at prev 0 answers with index 0: no match
         // claim, so the answer reads (msg_view) and closes as the refusal at 0
@@ -6198,24 +6546,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 ae_prev_term: m.log_term as int, ae_has_entry: m.entries@.len() > 0,
             }
         };
+        // [SR] certified, then recorded, then handed out (a decomposed append's answer is its last component's,
+        // recorded and closed with it: nothing to certify here)
+        let ghost sent = self.r.spec_sent(to_send);
+        let ghost aperm = RPerm { label, post: replay(self.log@@), sends: seq![msg_view(self.universe(), sent)] };
         proof {
-            if dec {
-                // [A7-5 BR2] the wire response is the last component's, already recorded
-                let x = self.msgs@.last();
-                let k = m.entries@.len() as int;
-                assert(x == pre_send.r.spec_sent(to_send));
-                assert(msg_view(self.universe(), x) == crate::ports::raftrs::coupling::append_resp(self.c@.my_id, *m, k - 1));
-                assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
-                assert(comp_recorded_in(self.log@, self.universe(), x, 0));
-                assert(comps_recorded_in(self.log@, self.universe(), x, 0));
-                assert(comps_recorded_in(self.log@, self.universe(), x, 1));
-                assert(self.wire_recorded(x));
-                self.lemma_wire_ok_copy(pre_send, x);
-                assert(self.inv());
-            } else {
-                self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                assert(seg_sends(self.log@) =~= seq![msg_view(self.universe(), pre_send.r.spec_sent(to_send))]);
-                assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
+            if !dec {
+                assert(aperm.sends =~= seq![LRaftMessage::AppendResponse {
                     term: m.term as int, success: claims,
                     match_index: if accepted { m.index + m.entries@.len() } else { 0int },
                     follower: self.c@.my_id,
@@ -6224,11 +6561,47 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 // [A8] a follower's read state is empty (role_inv)
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
                 assert(s0.served_ctxs =~= Set::<int>::empty());
-                self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@));
+                self.lemma_follower_append_action(s0, rl0, *m, accepted, label, aperm.sends);
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(aperm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(certified(self.log@@, self.c@, aperm));
+                assert(next_send(self.log@@, aperm, msg_view(self.universe(), sent)));
+            }
+        }
+        self.ghost_send_cert_if(Ghost(!dec), Ghost(rank(self.universe(), sent.to)), Ghost(msg_view(self.universe(), sent)), Ghost(aperm));
+        self.r.send(to_send, &mut self.msgs);
+        proof { assert(self.msgs@.last() == sent); }
+        proof {
+            if dec {
+                // [A7-5 BR2] the wire response is the last component's, already recorded
+                let x = self.msgs@.last();
+                let k = m.entries@.len() as int;
+                assert(x == pre_send.r.spec_sent(to_send));
+                assert(msg_view(self.universe(), x) == crate::ports::raftrs::coupling::append_resp(self.c@.my_id, *m, k - 1));
+                assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
+                assert(comp_recorded_in(self.log@@, self.universe(), x, 0));
+                assert(comps_recorded_in(self.log@@, self.universe(), x, 0));
+                assert(comps_recorded_in(self.log@@, self.universe(), x, 1));
+                assert(self.wire_recorded(x));
+                self.lemma_wire_ok_copy(pre_send, x);
+                assert(self.inv());
+            } else {
+                self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                assert(seg_sends(self.log@@) =~= seq![msg_view(self.universe(), pre_send.r.spec_sent(to_send))]);
+                assert(seg_sends(self.log@@) =~= seq![LRaftMessage::AppendResponse {
+                    term: m.term as int, success: claims,
+                    match_index: if accepted { m.index + m.entries@.len() } else { 0int },
+                    follower: self.c@.my_id,
+                    read_ctx: 0int,
+                }]);
+                // [A8] a follower's read state is empty (role_inv)
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
+                assert(s0.served_ctxs =~= Set::<int>::empty());
+                self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@@));
                 self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), label);
             }
         }
-        self.close_seg_if(Ghost(!dec), Ghost(label));
+        self.close_seg_cert_if(Ghost(!dec), Ghost(aperm));
     }
 
     // TODO: revoke pub when there is a better way to test.
@@ -6238,16 +6611,16 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     pub fn handle_heartbeat(&mut self, mut m: Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
             old(self).r.state == StateRole::Follower,
             m.msg_type == MessageType::MsgHeartbeat,
             m.term == old(self).r.term,
             m.from != old(self).r.id,
             m.commit <= old(self).r.raft_log.spec_last_index(), // [0b-0 B22] `commit_to`'s contract
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, m), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         self.r.raft_log.commit_to(m.commit);
         proof { assert(self.log_view() =~= s0.log); }
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(self.r.raft_log.committed as int)));
@@ -6270,24 +6643,36 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost sent_msg = self.r.spec_sent(to_send);
         let ghost src = rank(voters, m.from);
         let ghost label = ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int, ae_read_ctx: rc };
-        self.ghost_send(Ghost(src), Ghost(msg_view(voters, sent_msg)));
+        // [SR] the action is certified before its send is recorded
+        let ghost perm = RPerm { label: label, post: replay(self.log@@), sends: seq![msg_view(voters, sent_msg)] };
         proof {
             assert(sent_msg.context@ == ctx0);
-            assert(seg_sends(self.log@) =~= seq![msg_view(voters, sent_msg)]);
             assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
             assert(s0.served_ctxs == Set::<int>::empty());
-            assert(LFollowerHeartbeat(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, rc, seg_sends(self.log@)));
+            assert(LFollowerHeartbeat(s0, replay(self.log@@), self.c@, m.term as int, m.commit as int, rc, perm.sends));
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+            assert(certified(self.log@@, self.c@, perm));
+            assert(next_send(self.log@@, perm, msg_view(voters, sent_msg)));
+        }
+        self.ghost_send_cert(Ghost(src), Ghost(msg_view(voters, sent_msg)), Ghost(perm));
+        proof {
+            assert(sent_msg.context@ == ctx0);
+            assert(seg_sends(self.log@@) =~= seq![msg_view(voters, sent_msg)]);
+            assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
+            assert(s0.served_ctxs == Set::<int>::empty());
+            assert(LFollowerHeartbeat(s0, replay(self.log@@), self.c@, m.term as int, m.commit as int, rc, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_to(src, label);
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_cert(Ghost(perm));
         let ghost pre_send = *self;
         self.r.send(to_send, &mut self.msgs);
         proof {
             assert(self.msgs@.last() == sent_msg);
-            assert(self.log@.take(self.log@.len() as int) =~= self.log@);
+            assert(self.log@@.take(self.log@@.len() as int) =~= self.log@@);
             assert(msg_view_count(sent_msg) == 1);
-            assert(comp_recorded_in(self.log@, voters, sent_msg, 0));
-            assert(comps_recorded_in(self.log@, voters, sent_msg, 0));
+            assert(comp_recorded_in(self.log@@, voters, sent_msg, 0));
+            assert(comps_recorded_in(self.log@@, voters, sent_msg, 0));
             self.lemma_wire_ok_copy(pre_send, sent_msg);
         }
     }
@@ -6298,7 +6683,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     fn handle_snapshot(&mut self, mut m: Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
             old(self).r.state == StateRole::Follower,
             m.msg_type == MessageType::MsgSnapshot,
             m.term == old(self).r.term,
@@ -6306,7 +6691,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).universe().contains(m.from),
             m.snapshot is Some,
             crate::ports::raftrs::coupling::snapshot_ok(old(self).universe(), old(self).c@, m.snapshot.unwrap()),
-        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::recvs_of(old(self).universe(), old(self).log@@, self.log@@, m), self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self), // [0b-0] RawNode's apply window, [A10] the pending snapshot,
     {
         let metadata = m.get_snapshot().get_metadata();
@@ -6346,11 +6731,11 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(x.index == pre_send.r.raft_log.committed);
             assert(msg_view(u, x) == pre_send.install_reply_view());
             assert(msg_view_at(u, x, 0) == msg_view(u, x));
-            let k = choose|k: int| 0 <= k < pre_send.log@.len() && pre_send.log@[k] == GEntry::Send(rank(u, from), pre_send.install_reply_view());
-            assert(self.log@[k] == GEntry::Send(rank(u, x.to), msg_view_at(u, x, 0)));
-            assert(comp_recorded_in(self.log@, u, x, 0));
-            assert(comps_recorded_in(self.log@, u, x, 0));
-            assert(comps_recorded_in(self.log@, u, x, 1));
+            let k = choose|k: int| 0 <= k < pre_send.log@@.len() && pre_send.log@@[k] == GEntry::Send(rank(u, from), pre_send.install_reply_view());
+            assert(self.log@@[k] == GEntry::Send(rank(u, x.to), msg_view_at(u, x, 0)));
+            assert(comp_recorded_in(self.log@@, u, x, 0));
+            assert(comps_recorded_in(self.log@@, u, x, 0));
+            assert(comps_recorded_in(self.log@@, u, x, 1));
             assert(self.wire_recorded(x));
             self.lemma_wire_ok_copy(pre_send, x);
             assert(self.inv());
@@ -6382,27 +6767,29 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // wire reply is that send's copy (`lemma_wire_ok_copy`, as for a multi-entry
     // append). [port, T3] the ConfState membership test (`iter().chain(..).all(..)`)
     // as three membership tests; `confchange::restore` through its gated wrapper.
-    #[verifier::rlimit(120)]
+    #[verifier::spinoff_prover] #[verifier::rlimit(240)] // was 120; [A21] the log is read through its handle
     pub fn restore(&mut self, snap: Snapshot, Ghost(from): Ghost<u64>) -> (r: bool)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
             old(self).r.state == StateRole::Follower,
             old(self).universe().contains(from), from != old(self).r.id,
             crate::ports::raftrs::coupling::snapshot_ok(old(self).universe(), old(self).c@, snap),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), from),
+            seg_trigger(old(self).log@@) == Some(GEntry::Recv(rank(old(self).universe(), from),
                 LRaftMessage::Snapshot { term: old(self).r.term as int, index: snap.spec_metadata().index as int,
                     snap_term: snap.spec_metadata().term as int, prefix: snap.prefix@ })),
         ensures
+            log_grows(old(self).log@@, self.log@@), // [A19] the log only grows
+            crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), // [A19] IOMatch's receive half
             self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, Self::snap_kept(old(self), self),
             self.r.term == old(self).r.term, self.r.id == old(self).r.id, self.r.state == StateRole::Follower,
             self.msgs == old(self).msgs,
             r ==> self.r.raft_log.spec_last_index() == self.r.raft_log.committed,
             // the reply is recorded: an AppendResponse at the commit index after the step
-            exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(rank(self.universe(), from), self.install_reply_view()),
+            exists|k: int| 0 <= k < self.log@@.len() && self.log@@[k] == GEntry::Send(rank(self.universe(), from), self.install_reply_view()),
     {
         let ghost u = self.universe();
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         let ghost index = snap.spec_metadata().index as int;
         let ghost snap_term = snap.spec_metadata().term as int;
         let ghost pv = snap.prefix@;
@@ -6418,14 +6805,23 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
         if snap.get_metadata().index < self.raft_log.committed {
             // outcome (i): declined, nothing changes
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@@), sends: seq![self.install_reply_view()] };
             proof {
-                assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
-                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(next_send(self.log@@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            proof {
+                assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg(Ghost(label));
-            proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
+            self.close_seg_cert(Ghost(perm));
+            proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
         if self.state != StateRole::Follower {
@@ -6454,14 +6850,23 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         {
             warn!(self.logger, "attempted to restore snapshot but it is not in the ConfState"; "conf_state" => ?cs);
             // outcome (i): declined (the spec lets a follower decline any snapshot)
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@@), sends: seq![self.install_reply_view()] };
             proof {
-                assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
-                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(next_send(self.log@@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            proof {
+                assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg(Ghost(label));
-            proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
+            self.close_seg_cert(Ghost(perm));
+            proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
         let ghost csv = snap.spec_metadata().conf_state.unwrap();
@@ -6492,20 +6897,31 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(index)));
             proof {
                 assert(self.log_view() =~= lv0);
-                assert(self.state_view() == replay(self.log@));
+                assert(self.state_view() == replay(self.log@@));
             }
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@@), sends: seq![self.install_reply_view()] };
             proof {
-                assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
                 assert(s0.log[index - 1].term == snap_term);
-                assert(replay(self.log@) == (LState { commit_index: index, ..s0 }));
-                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
+                assert(replay(self.log@@) == (LState { commit_index: index, ..s0 }));
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(next_send(self.log@@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            proof {
+                assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
+                assert(s0.log[index - 1].term == snap_term);
+                assert(replay(self.log@@) == (LState { commit_index: index, ..s0 }));
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
                 assert(self.gate_base());
                 assert(self.inv_mid());
             }
-            self.close_seg(Ghost(label));
-            proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
+            self.close_seg_cert(Ghost(perm));
+            proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
 
@@ -6519,14 +6935,23 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 "snapshot_index" => snap_index,
             );
             // outcome (i): declined
-            self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+            // [SR] the action is certified before its send is recorded
+            let ghost perm = RPerm { label, post: replay(self.log@@), sends: seq![self.install_reply_view()] };
             proof {
-                assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
-                assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+                assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+                assert(certified(self.log@@, self.c@, perm));
+                assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+                assert(next_send(self.log@@, perm, self.install_reply_view()));
+            }
+            self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+            proof {
+                assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
+                assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_to(src, label);
             }
-            self.close_seg(Ghost(label));
-            proof { assert(self.log@[self.log@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
+            self.close_seg_cert(Ghost(perm));
+            proof { assert(self.log@@[self.log@@.len() - 2] == GEntry::Send(src, self.install_reply_view())); }
             return false;
         }
 
@@ -6565,7 +6990,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.config_view() == prefix_config(c, pv).0);
             assert(self.outgoing_view() == prefix_config(c, pv).1);
             assert(self.reads_view() =~= pre_install.reads_view());
-            assert(self.state_view() == replay(self.log@));
+            assert(self.state_view() == replay(self.log@@));
             // the gate: the prefix's configuration is applied up to the snapshot (the floor)
             crate::ports::raftrs::coupling::lemma_last_conf_index_free(pv);
             assert(self.conf_applied_floor() == index);
@@ -6584,19 +7009,32 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.wf_sans_promotable());
             assert(self.inv_mid_sans_promotable());
         }
-        self.ghost_send(Ghost(src), Ghost(self.install_reply_view()));
+        // [SR] the action is certified before its send is recorded
+        let ghost perm = RPerm { label, post: replay(self.log@@), sends: seq![self.install_reply_view()] };
         proof {
-            assert(seg_sends(self.log@) =~= seq![self.install_reply_view()]);
-            assert(replay(self.log@) == (LState {
+            assert(replay(self.log@@) == (LState {
                 log: pv, commit_index: index,
                 config: prefix_config(self.c@, pv).0, outgoing: prefix_config(self.c@, pv).1,
                 conf_index: last_conf_index(pv), ..s0 }));
-            assert(LInstallSnapshot(s0, replay(self.log@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@)));
+            assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, perm.sends));
+            assert(seg_sends(self.log@@) =~= Seq::<LRaftMessage>::empty());
+            assert(certified(self.log@@, self.c@, perm));
+            assert(perm.sends.take(0) =~= seg_sends(self.log@@));
+            assert(next_send(self.log@@, perm, self.install_reply_view()));
+        }
+        self.ghost_send_cert(Ghost(src), Ghost(self.install_reply_view()), Ghost(perm));
+        proof {
+            assert(seg_sends(self.log@@) =~= seq![self.install_reply_view()]);
+            assert(replay(self.log@@) == (LState {
+                log: pv, commit_index: index,
+                config: prefix_config(self.c@, pv).0, outgoing: prefix_config(self.c@, pv).1,
+                conf_index: last_conf_index(pv), ..s0 }));
+            assert(LInstallSnapshot(s0, replay(self.log@@), self.c@, self.r.term as int, index, snap_term, pv, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_to(src, label);
         }
-        self.close_seg(Ghost(label));
-        let ghost k_send = self.log@.len() - 2;
-        proof { assert(self.log@[k_send] == GEntry::Send(src, self.install_reply_view())); assert(self.inv_sans_promotable()); }
+        self.close_seg_cert(Ghost(perm));
+        let ghost k_send = self.log@@.len() - 2;
+        proof { assert(self.log@@[k_send] == GEntry::Send(src, self.install_reply_view())); assert(self.inv_sans_promotable()); }
         let new_cs = self.post_conf_change();
         let cs = self
             .r
@@ -6635,7 +7073,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.role_inv());
             assert(self.wf());
             assert(self.inv());
-            assert(self.log@[k_send] == GEntry::Send(src, self.install_reply_view()));
+            assert(self.log@@[k_send] == GEntry::Send(src, self.install_reply_view()));
         }
 
         self.r.pending_request_snapshot = INVALID_INDEX;
@@ -6741,7 +7179,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.prs.conf == g0.prs.conf,
                 self.prs.votes@ == g0.prs.votes@,
                 self.prs.group_commit == g0.prs.group_commit,
-                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe, self.tv == g0.tv, // [fix F10] (B45)
                 self.votes_g() == g0.votes_g(), self.match_g() == g0.match_g(), self.next_g() == g0.next_g(),
                 self.served_g() == g0.served_g(), self.conf_g() == g0.conf_g(),
                 ids@.to_set() == old(self).prs.progress@.dom(),
@@ -6825,10 +7263,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // F6] a leader need not be: it steps down below (B35 deleted)
             (old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate)
                 ==> old(self).all_voters().contains(old(self).r.id),
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
             // [A10] a follower runs no follow-up: only `promotable` moves
-            old(self).r.state == StateRole::Follower ==> self.log@ == old(self).log@ && self.prs == old(self).prs
+            old(self).r.state == StateRole::Follower ==> self.log@@ == old(self).log@@ && self.prs == old(self).prs
                 && self.msgs == old(self).msgs && self.r == (RaftCore { promotable: self.r.promotable, ..old(self).r }),
             // [A10] the ConfState returned is the configuration's (read before any follow-up)
             cs.voters@.to_set() == old(self).prs.conf.voters.incoming_view(),
@@ -6850,13 +7288,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // leader in office without a progress of its own: it aborted on the next commit or persist)
             let term = self.term;
             self.open_tick_core();
-            let ghost s0 = replay(self.log@);
+            let ghost s0 = replay(self.log@@);
             self.become_follower(term, INVALID_ID);
             proof {
-                assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                assert(LStepAside(s0, replay(self.log@@), self.c@, seg_sends(self.log@@)));
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
             }
-            self.close_seg(Ghost(ActionLabel::StepAside));
+            self.close_seg_cert(Ghost(RPerm { label: ActionLabel::StepAside, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
             proof { assert(self.inv()); }
             return cs;
         }
@@ -6888,8 +7326,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     self.prs.progress@.dom() == pre_probe.prs.progress@.dom(),
                     self.prs.conf == pre_probe.prs.conf,
                     Self::same_ghost(&pre_probe, self),
-                    replay(self.log@) == replay(pre_probe.log@),
+                    replay(self.log@@) == replay(pre_probe.log@@),
                     ids@.to_set() == pre_probe.prs.progress@.dom(),
+                    log_grows(pre_probe.log@@, self.log@@), // [A19]
+                    crate::ports::raftrs::surface::bindings::no_recvs(pre_probe.log@@, self.log@@),
             {
                 let id = ids[k];
                 if id != self_id {
@@ -6898,7 +7338,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     let ghost pre = *self;
                     let pr = self.prs.get_mut(id).unwrap();
                     let ghost n0 = self.msgs@.len();
-                    let ghost base = replay(self.log@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
+                    let ghost base = replay(self.log@@).log; // (`self.base()`, spelled on the field: `pr` borrows `self.prs`)
                     self.r.maybe_send_append(id, pr, false, &mut self.msgs, Ghost(base));
                     proof {
                         ProgressTracker::lemma_wf_insert(prs0, self.prs, id, self.prs.progress@[id]);
@@ -6941,7 +7381,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).inv(), old(self).r.state == StateRole::Leader,
             old(self).r.read_only.option == ReadOnlyOption::Safe,
             old(self).r.read_only.has_ctx(ctx@),
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
     {
         let ghost pre = *self;
@@ -7030,9 +7470,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // [port, T3] the `Changer` methods are reached through the gated wrappers
     // (a `Changer` borrows the tracker across the match).
     #[verifier::rlimit(80)]
+    #[verifier::spinoff_prover] // [fix F10] (B45) the Readies' term-and-vote clause of `inv` tipped it over its limit
     pub fn apply_conf_change(&mut self, cc: &ConfChangeV2) -> (r: Result<ConfState>)
         requires old(self).inv(), old(self).apply_pre(*cc),
-        ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
+        ensures log_grows(old(self).log@@, self.log@@), crate::ports::raftrs::surface::bindings::no_recvs(old(self).log@@, self.log@@), self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
             // [A9-2] accepted exactly when the spec's change applies; a refused entry is raft-rs's
             // error, the configuration untouched and the entry counted as applied
@@ -7040,7 +7481,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 gated_cc_view(old(self).universe(), cc_v2_view(*cc))),
     {
         let ghost u = self.universe();
-        let ghost s0 = replay(self.log@);
+        let ghost s0 = replay(self.log@@);
         let ghost v = cc_v2_view(*cc);
         let ghost change = gated_cc_view(u, v);
         let ghost i = choose|i: int| #[trigger] conf_entry_at(s0, i) && self.conf_g() < i <= self.r.raft_log.committed
@@ -7075,7 +7516,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(dom0 == voters0.union(out0).union(l0));
         }
         self.open_tick();
-        proof { assert(s0 == seg_state(self.log@)); }
+        proof { assert(s0 == seg_state(self.log@@)); }
         // [port, T3] the `?` on the changer's answer as a match: a refused entry is the spec's
         // no-op apply, recorded (as applied) before raft-rs's error is returned
         let res = if cc.leave_joint() {
@@ -7122,13 +7563,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             Err(e) => {
                 self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
                 proof {
-                    let s1 = replay(self.log@);
+                    let s1 = replay(self.log@@);
                     assert(self.state_view() == s1);
                     assert(s1 == (LState { config: config_after(s0.config, s0.outgoing, s0.log[i - 1].change),
                         outgoing: outgoing_after(s0.config, s0.outgoing, s0.log[i - 1].change), conf_index: i,
                         match_index: s1.match_index, ..s0 }));
                     assert(match_shrunk(s1.match_index, s0.match_index));
-                    assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@)));
+                    assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@@)));
                     self.lemma_seg_dsts_ok_no_sends(ActionLabel::ApplyConfChange { conf_index: i });
                     assert(log_conf_free(self.log_view(), i, self.conf_applied_floor())) by {
                         // [A10] the entry sits above the floor: everything up to the floor was applied
@@ -7138,7 +7579,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     assert(self.gate_role());
                     assert(self.inv_mid());
                 }
-                self.close_seg(Ghost(ActionLabel::ApplyConfChange { conf_index: i }));
+                self.close_seg_cert(Ghost(RPerm { label: ActionLabel::ApplyConfChange { conf_index: i }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
                 return Err(e);
             }
         };
@@ -7298,7 +7739,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let ghost m_new = if self.r.state == StateRole::Leader { self.match_view() } else { pre.match_g() };
         self.ghost_set_if(Ghost(m_new != pre.match_g()), Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(m_new)));
         proof {
-            let s1 = replay(self.log@);
+            let s1 = replay(self.log@@);
             // the coupling: the view is the replay
             assert(self.state_view() == s1);
             // the action
@@ -7310,7 +7751,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 Self::lemma_match_view_shrunk_by_changes(&pre, self, changes@, li);
             }
             assert(match_shrunk(s1.match_index, s0.match_index));
-            assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@)));
+            assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@@)));
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::ApplyConfChange { conf_index: i });
             // the gate: the configuration shape, the progress table, the applied index
             // [A9] the configuration stays non-empty (the changer refuses a change down to no voters)
@@ -7343,7 +7784,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // sets it (a removed or demoted follower is still marked promotable here)
             assert(self.inv_mid_sans_promotable());
         }
-        self.close_seg(Ghost(ActionLabel::ApplyConfChange { conf_index: i }));
+        self.close_seg_cert(Ghost(RPerm { label: ActionLabel::ApplyConfChange { conf_index: i }, post: replay(self.log@@), sends: seg_sends(self.log@@) }));
         Ok(self.post_conf_change())
     }
 

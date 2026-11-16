@@ -14,34 +14,34 @@ verus! {
 
 impl<T: Storage> Raft<T> {
     /// V1: the spec's `votes_granted`, frozen outside Candidate.
-    pub open spec fn votes_g(&self) -> Set<int> { replay(self.log@).votes_granted }
+    pub open spec fn votes_g(&self) -> Set<int> { replay(self.log@@).votes_granted }
 
     /// V2: the spec's `match_index`, frozen outside Leader.
-    pub open spec fn match_g(&self) -> Map<u64, u64> { replay(self.log@).match_index }
+    pub open spec fn match_g(&self) -> Map<u64, u64> { replay(self.log@@).match_index }
 
     /// V3: the spec's `next_index`.
-    pub open spec fn next_g(&self) -> Map<u64, u64> { replay(self.log@).next_index }
+    pub open spec fn next_g(&self) -> Map<u64, u64> { replay(self.log@@).next_index }
 
     /// [A8] V4: the spec's `served_ctxs`: the read contexts answered at this leader term (raft-rs forgets them).
-    pub open spec fn served_g(&self) -> Set<int> { replay(self.log@).served_ctxs }
+    pub open spec fn served_g(&self) -> Set<int> { replay(self.log@@).served_ctxs }
 
     /// [A9] V5: the spec's `conf_index`: the log index of the applied configuration (0 until the first change is applied; raft-rs keeps `pending_conf_index`, the leader's guard, not the applied one).
-    pub open spec fn conf_g(&self) -> int { replay(self.log@).conf_index }
+    pub open spec fn conf_g(&self) -> int { replay(self.log@@).conf_index }
 
     /// Records a write of `current_term`: the generic `ghost_set` at this field.
     pub fn set_current_term(&mut self, Ghost(v): Ghost<int>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::CurrentTerm, LogValue::VInt(v))),
-            replay(self.log@) == (LState { current_term: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::CurrentTerm, LogValue::VInt(v))),
+            replay(self.log@@) == (LState { current_term: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::CurrentTerm), Ghost(LogValue::VInt(v)));
@@ -49,18 +49,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `role`: the generic `ghost_set` at this field.
     pub fn set_role(&mut self, Ghost(v): Ghost<LServerRole>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::Role, LogValue::VRole(v))),
-            replay(self.log@) == (LState { role: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::Role, LogValue::VRole(v))),
+            replay(self.log@@) == (LState { role: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(v)));
@@ -68,18 +68,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `has_voted`: the generic `ghost_set` at this field.
     pub fn set_has_voted(&mut self, Ghost(v): Ghost<bool>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::HasVoted, LogValue::VBool(v))),
-            replay(self.log@) == (LState { has_voted: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::HasVoted, LogValue::VBool(v))),
+            replay(self.log@@) == (LState { has_voted: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(v)));
@@ -87,18 +87,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `voted_for`: the generic `ghost_set` at this field.
     pub fn set_voted_for(&mut self, Ghost(v): Ghost<int>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::VotedFor, LogValue::VInt(v))),
-            replay(self.log@) == (LState { voted_for: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::VotedFor, LogValue::VInt(v))),
+            replay(self.log@@) == (LState { voted_for: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(v)));
@@ -106,18 +106,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `log`: the generic `ghost_set` at this field.
     pub fn set_log(&mut self, Ghost(v): Ghost<Seq<LLogEntry>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::RaftLog, LogValue::VLog(v))),
-            replay(self.log@) == (LState { log: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::RaftLog, LogValue::VLog(v))),
+            replay(self.log@@) == (LState { log: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::RaftLog), Ghost(LogValue::VLog(v)));
@@ -125,18 +125,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `commit_index`: the generic `ghost_set` at this field.
     pub fn set_commit_index(&mut self, Ghost(v): Ghost<int>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::CommitIndex, LogValue::VInt(v))),
-            replay(self.log@) == (LState { commit_index: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::CommitIndex, LogValue::VInt(v))),
+            replay(self.log@@) == (LState { commit_index: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(v)));
@@ -144,18 +144,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `votes_granted`: the generic `ghost_set` at this field.
     pub fn set_votes_granted(&mut self, Ghost(v): Ghost<Set<int>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::VotesGranted, LogValue::VIntSet(v))),
-            replay(self.log@) == (LState { votes_granted: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::VotesGranted, LogValue::VIntSet(v))),
+            replay(self.log@@) == (LState { votes_granted: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(v)));
@@ -163,18 +163,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `match_index`: the generic `ghost_set` at this field.
     pub fn set_match_index(&mut self, Ghost(v): Ghost<Map<u64, u64>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::MatchIndex, LogValue::VU64Map(v))),
-            replay(self.log@) == (LState { match_index: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::MatchIndex, LogValue::VU64Map(v))),
+            replay(self.log@@) == (LState { match_index: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(v)));
@@ -182,18 +182,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `next_index`: the generic `ghost_set` at this field.
     pub fn set_next_index(&mut self, Ghost(v): Ghost<Map<u64, u64>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::NextIndex, LogValue::VU64Map(v))),
-            replay(self.log@) == (LState { next_index: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::NextIndex, LogValue::VU64Map(v))),
+            replay(self.log@@) == (LState { next_index: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(v)));
@@ -201,18 +201,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `pending_reads`: the generic `ghost_set` at this field.
     pub fn set_pending_reads(&mut self, Ghost(v): Ghost<Seq<LReadReq>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::PendingReads, LogValue::VReads(v))),
-            replay(self.log@) == (LState { pending_reads: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::PendingReads, LogValue::VReads(v))),
+            replay(self.log@@) == (LState { pending_reads: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(v)));
@@ -220,18 +220,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `served_ctxs`: the generic `ghost_set` at this field.
     pub fn set_served_ctxs(&mut self, Ghost(v): Ghost<Set<int>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::ServedCtxs, LogValue::VIntSet(v))),
-            replay(self.log@) == (LState { served_ctxs: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::ServedCtxs, LogValue::VIntSet(v))),
+            replay(self.log@@) == (LState { served_ctxs: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(v)));
@@ -239,18 +239,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `config`: the generic `ghost_set` at this field.
     pub fn set_config(&mut self, Ghost(v): Ghost<Set<int>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::Config, LogValue::VIntSet(v))),
-            replay(self.log@) == (LState { config: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::Config, LogValue::VIntSet(v))),
+            replay(self.log@@) == (LState { config: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(v)));
@@ -258,18 +258,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `outgoing`: the generic `ghost_set` at this field.
     pub fn set_outgoing(&mut self, Ghost(v): Ghost<Set<int>>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::Outgoing, LogValue::VIntSet(v))),
-            replay(self.log@) == (LState { outgoing: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::Outgoing, LogValue::VIntSet(v))),
+            replay(self.log@@) == (LState { outgoing: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::Outgoing), Ghost(LogValue::VIntSet(v)));
@@ -277,18 +277,18 @@ impl<T: Storage> Raft<T> {
 
     /// Records a write of `conf_index`: the generic `ghost_set` at this field.
     pub fn set_conf_index(&mut self, Ghost(v): Ghost<int>)
-        requires log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@),
+        requires old(self).hlog_inv(), log_wf(old(self).log@@),
         ensures
-            self.log@ == old(self).log@.push(GEntry::Set(LogField::ConfIndex, LogValue::VInt(v))),
-            replay(self.log@) == (LState { conf_index: v, ..replay(old(self).log@) }),
-            log_inv(self.log@, self.c@),
-            log_wf(self.log@),
-            seg_state(self.log@) == seg_state(old(self).log@),
-            seg_sends(self.log@) == seg_sends(old(self).log@),
-            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.log@@ == old(self).log@@.push(GEntry::Set(LogField::ConfIndex, LogValue::VInt(v))),
+            replay(self.log@@) == (LState { conf_index: v, ..replay(old(self).log@@) }),
+            self.hlog_inv(),
+            log_wf(self.log@@),
+            seg_state(self.log@@) == seg_state(old(self).log@@),
+            seg_sends(self.log@@) == seg_sends(old(self).log@@),
+            seg_trigger(self.log@@) == seg_trigger(old(self).log@@),
             old(self).wire_ok() ==> self.wire_ok(),
-            routed(old(self).log@) ==> routed(self.log@),
-            forall|d: int| #[trigger] seg_sends_to(old(self).log@, d) ==> seg_sends_to(self.log@, d),
+            routed(old(self).log@@) ==> routed(self.log@@),
+            forall|d: int| #[trigger] seg_sends_to(old(self).log@@, d) ==> seg_sends_to(self.log@@, d),
             ghost_frame(old(self), self),
     {
         self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(v)));

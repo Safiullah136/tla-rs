@@ -54,6 +54,16 @@ counter does not overflow, as 01 says. 05's patch
 is PR #584's source change. 02's TiKV-side fix is neither verified (TiKV is outside the verified code) nor tested,
 and 06's fix is untested.
 
+**TiKV's unsafe recovery (2026-11-04, `docs/ghost-log/tikv/perf.md` §4.1, `docs/ghost-log/raftrs/fixes.md` §3).**
+With our port as TiKV v8.5.8's `raft` crate, six of TiKV's `test_unsafe_recovery` integration tests fail, and they
+pass on stock TiKV. Force leader asks a learner to campaign, which F7's `promotable` check forbids (03). A joint
+configuration that demotes the force leader is finished through that leader, which F5/F6 and PR #584 step down
+(05). 03 and 05 now say so and propose a narrower change: refuse, or step down, only a node with no progress of its
+own, which is exactly the panic condition. With those checks in the port, the six TiKV tests pass. On `ad13f3d`
+(`patches/f7-narrow-hup-refuses-node-without-progress.patch`, `patches/f5-f6-narrow-removed-leader-steps-down.patch`,
+`run_fix.sh`), raft-rs's 271 tests and the drafts' regression tests pass. The narrower changes are not verified: a
+learner's election and a demoted leader in office are outside our specification.
+
 Not drafted:
 - Finding 2 (a `MsgReadIndex` without entries panics the leader) was reported independently as tikv/raft-rs#595
   (2026-09-28, by N0zoM1z0), with fix PR #596 open.

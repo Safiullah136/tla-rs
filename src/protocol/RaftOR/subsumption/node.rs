@@ -222,6 +222,7 @@ pub proof fn case_timeout(ds: RS::RaftDistributedState, DS: OS::RaftDistributedS
         OS::RaftActionProducesT(DS, i, r.0, r.1, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, r.1, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        r.1.durable_len == S.log.len(),   // [B45] the campaign's log is durable
 {
     lift_timeout(S, s, s_, c, sp);
     lift_timeout_ok(S, s, c);
@@ -247,6 +248,7 @@ pub proof fn case_client_request(ds: RS::RaftDistributedState, DS: OS::RaftDistr
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_client_request(S, s, s_, c, value, sp);
     let S_ = lift_state(s_, aux_client_request(S));
@@ -262,6 +264,7 @@ pub proof fn case_send_append_entries(ds: RS::RaftDistributedState, DS: OS::Raft
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, Some(follower)),
         node_step_ok(i, ds, s, s_, S, S_, sp, Some(follower)),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_send_append_entries(S, s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sp);
     let S_ = lift_state(s_, aux_sent(S, pli + OA::ae_entry_count(he)));
@@ -298,6 +301,7 @@ pub proof fn case_become_leader(ds: RS::RaftDistributedState, DS: OS::RaftDistri
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_become_leader(S, s, s_, c, sp);
     let S_ = lift_state(s_, aux_become_leader(S));
@@ -315,6 +319,7 @@ pub proof fn case_step_aside(ds: RS::RaftDistributedState, DS: OS::RaftDistribut
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_step_aside(S, s, s_, c, sp);
     let S_ = lift_state(s_, aux_step_aside_of(S, s));
@@ -343,6 +348,7 @@ pub proof fn case_read_request(ds: RS::RaftDistributedState, DS: OS::RaftDistrib
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_read_request(S, s, s_, c, ctx, tag, ho, o, sp);
     let S_ = lift_state(s_, aux_of(S));
@@ -358,6 +364,7 @@ pub proof fn case_read_answer(ds: RS::RaftDistributedState, DS: OS::RaftDistribu
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_read_answer(S, s, s_, c, ctx, sp);
     let S_ = lift_state(s_, aux_of(S));
@@ -374,6 +381,7 @@ pub proof fn case_load_config(ds: RS::RaftDistributedState, DS: OS::RaftDistribu
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_load_config(S, s, s_, c, sp);
     let S_ = lift_state(s_, aux_of(S));
@@ -389,6 +397,7 @@ pub proof fn case_propose(ds: RS::RaftDistributedState, DS: OS::RaftDistributedS
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_propose_conf_change(S, s, s_, c, ch, sp);
     let S_ = lift_state(s_, aux_propose(S));
@@ -404,6 +413,7 @@ pub proof fn case_apply(ds: RS::RaftDistributedState, DS: OS::RaftDistributedSta
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, None),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_apply_conf_change(S, s, s_, c, j, sp);
     let S_ = lift_state(s_, aux_of(S));
@@ -420,6 +430,7 @@ pub proof fn case_send_snapshot(ds: RS::RaftDistributedState, DS: OS::RaftDistri
         OS::RaftActionProducesT(DS, i, S, S_, C, lift_msgs(sp), None, Some(follower)),
         node_step_ok(i, ds, s, s_, S, S_, sp, Some(follower)),
         forall|k: int| 0 <= k < sp.len() ==> !(#[trigger] sp[k] is AppendResponse),   // a spontaneous step sends no reply
+        S_.durable_len == S.durable_len,   // [B45] the durable prefix is kept
 {
     lift_send_snapshot(S, s, s_, c, follower, si, sp);
     let S_ = lift_state(s_, aux_sent(S, si));
@@ -657,11 +668,53 @@ pub proof fn case_step_down(ds: RS::RaftDistributedState, DS: OS::RaftDistribute
         OA::LStepDown(S, S_, C, term, lift_msgs(sp)),
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
         sends_plain(sp),
+        S_.durable_len == S.durable_len,   // [B45]
 {
     lift_step_down(S, s, s_, c, term, sp);
     let S_ = lift_state(s_, aux_step_aside(S));
     lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
     S_
+}
+
+// [B45, M3] One lemma per message action, so that a step annotated with its kind lifts to that kind's RaftOR action
+// (`plus_node`); `case_msg_*` below dispatch on the message as before.
+
+pub proof fn case_grant_vote(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is RequestVote, RS::RaftMessageAction(s, s_, c, pkt.msg, sp),
+        RA::LGrantVote(s, s_, c, pkt.msg->RequestVote_term, pkt.msg->RequestVote_last_log_term, pkt.msg->RequestVote_last_log_index, pkt.msg->RequestVote_candidate, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_.durable_len == S.durable_len,   // [B45]
+{
+    lemma_lifted_fields(S, s);
+    let (term, candidate, last_log_index, last_log_term) = (pkt.msg->RequestVote_term, pkt.msg->RequestVote_candidate, pkt.msg->RequestVote_last_log_index, pkt.msg->RequestVote_last_log_term);
+    lift_grant_vote(S, s, s_, c, term, last_log_term, last_log_index, candidate, sp);
+    let S_ = lift_state(s_, aux_grant_vote(S, term));
+    assert(sp == seq![sp[0]]);
+    lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
+    S_
+}
+
+pub proof fn case_reject_vote(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is RequestVote,
+        RA::LRejectVote(s, s_, c, pkt.msg->RequestVote_term, pkt.msg->RequestVote_last_log_term, pkt.msg->RequestVote_last_log_index, pkt.msg->RequestVote_candidate, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_ == S,
+{
+    lemma_lifted_fields(S, s);
+    let (term, candidate, last_log_index, last_log_term) = (pkt.msg->RequestVote_term, pkt.msg->RequestVote_candidate, pkt.msg->RequestVote_last_log_index, pkt.msg->RequestVote_last_log_term);
+    lift_reject_vote(S, s, s_, c, term, last_log_term, last_log_index, candidate, sp);
+    assert(sp == seq![sp[0]]);
+    lemma_match_kept_clause(i, ds, s, s_);
+    lemma_nso_plain(i, ds, s, s_, S, S, sp, None);
+    S
 }
 
 pub proof fn case_msg_vote(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
@@ -676,18 +729,30 @@ pub proof fn case_msg_vote(ds: RS::RaftDistributedState, DS: OS::RaftDistributed
     if RA::LStepDown(s, s_, c, term, sp) {
         case_step_down(ds, DS, i, s, c, S, C, s_, sp, term)
     } else if RA::LGrantVote(s, s_, c, term, last_log_term, last_log_index, candidate, sp) {
-        lift_grant_vote(S, s, s_, c, term, last_log_term, last_log_index, candidate, sp);
-        let S_ = lift_state(s_, aux_grant_vote(S, term));
-        assert(sp == seq![sp[0]]);
-        lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
-        S_
+        case_grant_vote(ds, DS, i, s, c, S, C, s_, sp, pkt)
     } else {
-        lift_reject_vote(S, s, s_, c, term, last_log_term, last_log_index, candidate, sp);
-        assert(sp == seq![sp[0]]);
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_plain(i, ds, s, s_, S, S, sp, None);
-        S
+        case_reject_vote(ds, DS, i, s, c, S, C, s_, sp, pkt)
     }
+}
+
+pub proof fn case_vote_granted(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is VoteResponse, RS::RaftMessageAction(s, s_, c, pkt.msg, sp),
+        RA::LReceiveVoteGranted(s, s_, c, pkt.msg->VoteResponse_term, pkt.msg->VoteResponse_granted, pkt.msg->VoteResponse_voter, sp),
+        pkt.msg->VoteResponse_term == s.current_term,
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_.durable_len == S.durable_len,   // [B45]
+{
+    lemma_lifted_fields(S, s);
+    let (term, granted, voter) = (pkt.msg->VoteResponse_term, pkt.msg->VoteResponse_granted, pkt.msg->VoteResponse_voter);
+    lift_receive_vote_granted(S, s, s_, c, term, granted, voter, sp);
+    let S_ = lift_state(s_, aux_of(S));
+    lemma_match_kept_clause(i, ds, s, s_);
+    lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
+    S_
 }
 
 pub proof fn case_msg_vote_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
@@ -698,16 +763,107 @@ pub proof fn case_msg_vote_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistri
         sends_plain(sp),
 {
     lemma_lifted_fields(S, s);
-    let (term, granted, voter) = (pkt.msg->VoteResponse_term, pkt.msg->VoteResponse_granted, pkt.msg->VoteResponse_voter);
+    let term = pkt.msg->VoteResponse_term;
     if RA::LStepDown(s, s_, c, term, sp) {
         case_step_down(ds, DS, i, s, c, S, C, s_, sp, term)
     } else {
-        lift_receive_vote_granted(S, s, s_, c, term, granted, voter, sp);
-        let S_ = lift_state(s_, aux_of(S));
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
-        S_
+        case_vote_granted(ds, DS, i, s, c, S, C, s_, sp, pkt)
     }
+}
+
+pub proof fn case_heartbeat(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt_facts(ds, i, s, S, pkt), pkt.msg is AppendEntries,
+        RA::LFollowerHeartbeat(s, s_, c, pkt.msg->AppendEntries_term, pkt.msg->AppendEntries_leader_commit, pkt.msg->AppendEntries_read_ctx, sp),
+        !pkt.msg->AppendEntries_has_entry, pkt.msg->AppendEntries_prev_index == 0,
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        S_.durable_len == S.durable_len,   // [B45]
+{
+    lemma_lifted_fields(S, s);
+    let m = pkt.msg;
+    let (term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx) =
+        (m->AppendEntries_term, m->AppendEntries_leader, m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_entry_term,
+         m->AppendEntries_value, m->AppendEntries_entry_change, m->AppendEntries_has_entry, m->AppendEntries_leader_commit, m->AppendEntries_read_ctx);
+    assert(hb_bound(S, s, term, leader_commit));
+    lift_follower_heartbeat(S, s, s_, c, term, leader_commit, read_ctx, sp);
+    let S_ = lift_state(s_, aux_heartbeat(S, term));
+    assert(sp == seq![sp[0]]);
+    assert(OA::LFollowerHeartbeat(S, S_, C, term, leader_commit, read_ctx, lift_msgs(sp)));
+    assert(lift_msg(m) == O::LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change: lift_change(entry_change), has_entry, leader_commit, read_ctx });
+    assert(OS::RaftMessageAction(S, S_, C, lift_msg(m), lift_msgs(sp)));
+    lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, term, true, 0int);
+    S_
+}
+
+pub proof fn case_reject_append(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is AppendEntries,
+        RA::LRejectAppendEntries(s, s_, c, pkt.msg->AppendEntries_term, pkt.msg->AppendEntries_prev_index, pkt.msg->AppendEntries_prev_term, pkt.msg->AppendEntries_has_entry, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        S_ == S,
+{
+    lemma_lifted_fields(S, s);
+    let m = pkt.msg;
+    let (term, prev_index, prev_term, has_entry, read_ctx) =
+        (m->AppendEntries_term, m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_has_entry, m->AppendEntries_read_ctx);
+    lift_reject_append_entries(S, s, s_, c, term, prev_index, prev_term, has_entry, read_ctx, sp);
+    assert(sp == seq![sp[0]]);
+    assert(OA::LRejectAppendEntries(S, S, C, term, prev_index, prev_term, has_entry, read_ctx, 0int, lift_msgs(sp)));
+    lemma_rma_reject(S, C, m, lift_msgs(sp));
+    lemma_match_kept_clause(i, ds, s, s_);
+    lemma_nso_reply(i, ds, s, s_, S, S, sp, None, s.current_term, false, 0int);
+    S
+}
+
+pub proof fn case_follower_append(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is AppendEntries,
+        RA::LFollowerAppendEntries(s, s_, c, pkt.msg->AppendEntries_term, pkt.msg->AppendEntries_leader, pkt.msg->AppendEntries_prev_index, pkt.msg->AppendEntries_prev_term,
+            pkt.msg->AppendEntries_entry_term, pkt.msg->AppendEntries_value, pkt.msg->AppendEntries_entry_change, pkt.msg->AppendEntries_has_entry, pkt.msg->AppendEntries_leader_commit, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        S_.durable_len == s_.log.len(),   // [B45] the accepted log is durable when the reply is sent
+{
+    lemma_lifted_fields(S, s);
+    let m = pkt.msg;
+    let (term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit) =
+        (m->AppendEntries_term, m->AppendEntries_leader, m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_entry_term,
+         m->AppendEntries_value, m->AppendEntries_entry_change, m->AppendEntries_has_entry, m->AppendEntries_leader_commit);
+    lift_follower_append_entries(S, s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sp);
+    let lni = prev_index + OA::ae_entry_count(has_entry);
+    let S_ = lift_state(s_, aux_follower_append(S, term, lni, s_.log.len() as int));
+    assert(sp == seq![sp[0]]);
+    assert(S_.accepted == OA::ae_accepted_after(S, term, lni) && S_.accepted >= lni);
+    assert(OA::LFollowerAppendEntries(S, S_, C, term, leader, prev_index, prev_term, entry_term, value, lift_change(entry_change), has_entry, leader_commit, lift_msgs(sp)));
+    assert(OS::RaftMessageAction(S, S_, C, lift_msg(m), lift_msgs(sp)));
+    lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, term, true, lni);
+    S_
+}
+
+pub proof fn case_stale_append(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is AppendEntries,
+        RA::LFollowerStaleAppend(s, s_, c, pkt.msg->AppendEntries_term, pkt.msg->AppendEntries_prev_index, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        S_.durable_len == OA::durable_covering(S, S.commit_index),   // [B45] the reply's position is durable
+{
+    lemma_lifted_fields(S, s);
+    let m = pkt.msg;
+    let (term, prev_index) = (m->AppendEntries_term, m->AppendEntries_prev_index);
+    lift_follower_stale_append(S, s, s_, c, term, prev_index, sp);
+    let S_ = lift_state(s_, aux_stale(S, term));
+    assert(sp == seq![sp[0]]);
+    assert(OA::LFollowerStaleAppend(S, S_, C, term, prev_index, lift_msgs(sp)));
+    assert(OS::RaftMessageAction(S, S_, C, lift_msg(m), lift_msgs(sp)));
+    lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, term, true, s.commit_index);
+    S_
 }
 
 pub proof fn case_msg_append(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
@@ -724,42 +880,89 @@ pub proof fn case_msg_append(ds: RS::RaftDistributedState, DS: OS::RaftDistribut
     if RA::LStepDown(s, s_, c, term, sp) {
         case_step_down(ds, DS, i, s, c, S, C, s_, sp, term)
     } else if RA::LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, sp) && !has_entry && prev_index == 0 {
-        assert(hb_bound(S, s, term, leader_commit));
-        lift_follower_heartbeat(S, s, s_, c, term, leader_commit, read_ctx, sp);
-        let S_ = lift_state(s_, aux_heartbeat(S, term));
-        assert(sp == seq![sp[0]]);
-        assert(OA::LFollowerHeartbeat(S, S_, C, term, leader_commit, read_ctx, lift_msgs(sp)));
-        assert(lift_msg(m) == O::LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change: lift_change(entry_change), has_entry, leader_commit, read_ctx });
-        assert(OS::RaftMessageAction(S, S_, C, lift_msg(m), lift_msgs(sp)));
-        lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, term, true, 0int);
-        S_
+        case_heartbeat(ds, DS, i, s, c, S, C, s_, sp, pkt)
     } else if RA::LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sp) {
-        lift_reject_append_entries(S, s, s_, c, term, prev_index, prev_term, has_entry, read_ctx, sp);
-        assert(sp == seq![sp[0]]);
-        assert(OA::LRejectAppendEntries(S, S, C, term, prev_index, prev_term, has_entry, read_ctx, 0int, lift_msgs(sp)));
-        lemma_rma_reject(S, C, m, lift_msgs(sp));
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_reply(i, ds, s, s_, S, S, sp, None, s.current_term, false, 0int);
-        S
+        case_reject_append(ds, DS, i, s, c, S, C, s_, sp, pkt)
     } else if RA::LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sp) {
-        lift_follower_append_entries(S, s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sp);
-        let lni = prev_index + OA::ae_entry_count(has_entry);
-        let S_ = lift_state(s_, aux_follower_append(S, term, lni, s_.log.len() as int));
-        assert(sp == seq![sp[0]]);
-        assert(S_.accepted == OA::ae_accepted_after(S, term, lni) && S_.accepted >= lni);
-        assert(OA::LFollowerAppendEntries(S, S_, C, term, leader, prev_index, prev_term, entry_term, value, lift_change(entry_change), has_entry, leader_commit, lift_msgs(sp)));
-        assert(OS::RaftMessageAction(S, S_, C, lift_msg(m), lift_msgs(sp)));
-        lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, term, true, lni);
-        S_
+        case_follower_append(ds, DS, i, s, c, S, C, s_, sp, pkt)
     } else {
-        lift_follower_stale_append(S, s, s_, c, term, prev_index, sp);
-        let S_ = lift_state(s_, aux_stale(S, term));
-        assert(sp == seq![sp[0]]);
-        assert(OA::LFollowerStaleAppend(S, S_, C, term, prev_index, lift_msgs(sp)));
-        assert(OS::RaftMessageAction(S, S_, C, lift_msg(m), lift_msgs(sp)));
-        lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, term, true, s.commit_index);
-        S_
+        case_stale_append(ds, DS, i, s, c, S, C, s_, sp, pkt)
     }
+}
+
+pub proof fn case_append_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket, f: u64, nmi: u64) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt_facts(ds, i, s, S, pkt), pkt.msg is AppendResponse,
+        RA::LHandleAppendResponse(s, s_, c, pkt.msg->AppendResponse_term, pkt.msg->AppendResponse_success, pkt.msg->AppendResponse_match_index, pkt.msg->AppendResponse_follower, f, nmi, sp),
+        f as int == pkt.msg->AppendResponse_follower, nmi as int == pkt.msg->AppendResponse_match_index, pkt.msg->AppendResponse_term == s.current_term,
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_.durable_len == S.durable_len,   // [B45]
+{
+    lemma_lifted_fields(S, s);
+    let m = pkt.msg;
+    let (term, success, match_index, follower) = (m->AppendResponse_term, m->AppendResponse_success, m->AppendResponse_match_index, m->AppendResponse_follower);
+    lift_handle_append_response(S, s, s_, c, term, success, match_index, follower, f, nmi, sp);
+    let S_ = lift_state(s_, aux_of(S));
+    assert(OA::LHandleAppendResponse(S, S_, C, term, success, match_index, follower, f, nmi, lift_msgs(sp)));
+    lemma_rma_resp(S, S_, C, m, lift_msgs(sp), f, nmi);
+    assert(match_clause(i, ds, s, s_)) by {
+        assert forall|g: u64| #[trigger] s_.match_index.contains_key(g) implies
+            (s.role is Leader && s_.current_term == s.current_term && s.match_index.contains_key(g) && s_.match_index[g] == s.match_index[g])
+            || (exists|p: R::LRaftPacket| #[trigger] ds.network.contains(p) && p.dst == i && p.src == g as int
+                && p.msg is AppendResponse && p.msg->AppendResponse_term == s_.current_term && p.msg->AppendResponse_success
+                && p.msg->AppendResponse_match_index == s_.match_index[g] as int) by {
+            if g == f { assert(ds.network.contains(pkt) && pkt.src == follower); }
+        }
+    }
+    lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
+    S_
+}
+
+pub proof fn case_append_reject_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket, f: u64, nni: u64) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is AppendResponse,
+        RA::LHandleAppendReject(s, s_, c, pkt.msg->AppendResponse_term, pkt.msg->AppendResponse_success, pkt.msg->AppendResponse_match_index, pkt.msg->AppendResponse_follower, f, nni, sp),
+        f as int == pkt.msg->AppendResponse_follower,
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_.durable_len == S.durable_len,   // [B45]
+{
+    lemma_lifted_fields(S, s);
+    let m = pkt.msg;
+    let (term, success, match_index, follower) = (m->AppendResponse_term, m->AppendResponse_success, m->AppendResponse_match_index, m->AppendResponse_follower);
+    lift_handle_append_reject(S, s, s_, c, term, success, match_index, follower, f, nni, sp);
+    let S_ = lift_state(s_, aux_of(S));
+    lemma_rma_reject_resp(S, S_, C, m, lift_msgs(sp), f, nni);
+    lemma_match_kept_clause(i, ds, s, s_);
+    lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
+    S_
+}
+
+pub proof fn case_read_ack(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is AppendResponse, pkt.msg->AppendResponse_read_ctx != 0,
+        RR::LReadRecvAck(s, s_, c, pkt.msg->AppendResponse_term, pkt.msg->AppendResponse_read_ctx, pkt.msg->AppendResponse_follower, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_.durable_len == S.durable_len,   // [B45]
+{
+    lemma_lifted_fields(S, s);
+    let m = pkt.msg;
+    let (term, follower, read_ctx) = (m->AppendResponse_term, m->AppendResponse_follower, m->AppendResponse_read_ctx);
+    lift_read_recv_ack(S, s, s_, c, term, read_ctx, follower, sp);
+    let S_ = lift_state(s_, aux_of(S));
+    assert(OR::LReadRecvAck(S, S_, C, term, read_ctx, follower, RR::read_pos(s.pending_reads, read_ctx), lift_msgs(sp)));
+    lemma_rma_ack(S, S_, C, m, lift_msgs(sp), RR::read_pos(s.pending_reads, read_ctx));
+    lemma_match_kept_clause(i, ds, s, s_);
+    lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
+    S_
 }
 
 pub proof fn case_msg_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
@@ -776,38 +979,34 @@ pub proof fn case_msg_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistributed
         case_step_down(ds, DS, i, s, c, S, C, s_, sp, term)
     } else if exists|f: u64, nmi: u64| RA::LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sp) && f as int == follower && nmi as int == match_index && term == s.current_term {
         let (f, nmi) = choose|f: u64, nmi: u64| RA::LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sp) && f as int == follower && nmi as int == match_index && term == s.current_term;
-        lift_handle_append_response(S, s, s_, c, term, success, match_index, follower, f, nmi, sp);
-        let S_ = lift_state(s_, aux_of(S));
-        assert(OA::LHandleAppendResponse(S, S_, C, term, success, match_index, follower, f, nmi, lift_msgs(sp)));
-        lemma_rma_resp(S, S_, C, m, lift_msgs(sp), f, nmi);
-        assert(match_clause(i, ds, s, s_)) by {
-            assert forall|g: u64| #[trigger] s_.match_index.contains_key(g) implies
-                (s.role is Leader && s_.current_term == s.current_term && s.match_index.contains_key(g) && s_.match_index[g] == s.match_index[g])
-                || (exists|p: R::LRaftPacket| #[trigger] ds.network.contains(p) && p.dst == i && p.src == g as int
-                    && p.msg is AppendResponse && p.msg->AppendResponse_term == s_.current_term && p.msg->AppendResponse_success
-                    && p.msg->AppendResponse_match_index == s_.match_index[g] as int) by {
-                if g == f { assert(ds.network.contains(pkt) && pkt.src == follower); }
-            }
-        }
-        lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
-        S_
+        case_append_resp(ds, DS, i, s, c, S, C, s_, sp, pkt, f, nmi)
     } else if exists|f: u64, nni: u64| RA::LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sp) && f as int == follower {
         let (f, nni) = choose|f: u64, nni: u64| RA::LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sp) && f as int == follower;
-        lift_handle_append_reject(S, s, s_, c, term, success, match_index, follower, f, nni, sp);
-        let S_ = lift_state(s_, aux_of(S));
-        lemma_rma_reject_resp(S, S_, C, m, lift_msgs(sp), f, nni);
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
-        S_
+        case_append_reject_resp(ds, DS, i, s, c, S, C, s_, sp, pkt, f, nni)
     } else {
-        lift_read_recv_ack(S, s, s_, c, term, read_ctx, follower, sp);
-        let S_ = lift_state(s_, aux_of(S));
-        assert(OR::LReadRecvAck(S, S_, C, term, read_ctx, follower, RR::read_pos(s.pending_reads, read_ctx), lift_msgs(sp)));
-        lemma_rma_ack(S, S_, C, m, lift_msgs(sp), RR::read_pos(s.pending_reads, read_ctx));
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
-        S_
+        case_read_ack(ds, DS, i, s, c, S, C, s_, sp, pkt)
     }
+}
+
+/// A commit position learned from a CommitInfo or a read answer.
+pub proof fn case_learn_commit(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket, term: int, commit: int, commit_term: int) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C),
+        RA::LLearnCommit(s, s_, c, term, commit, commit_term, sp),
+        pkt.msg == (R::LRaftMessage::CommitInfo { term, commit, commit_term })
+            || (pkt.msg is ReadIndexResp && pkt.msg->ReadIndexResp_term == term && pkt.msg->ReadIndexResp_index == commit && commit_term == term),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_.durable_len == S.durable_len,   // [B45]
+{
+    lemma_lifted_fields(S, s);
+    lift_learn_commit(S, s, s_, c, term, commit, commit_term, sp);
+    let S_ = lift_state(s_, aux_of(S));
+    lemma_match_kept_clause(i, ds, s, s_);
+    lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
+    S_
 }
 
 pub proof fn case_msg_commit_info(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
@@ -822,12 +1021,23 @@ pub proof fn case_msg_commit_info(ds: RS::RaftDistributedState, DS: OS::RaftDist
     if RA::LStepDown(s, s_, c, term, sp) {
         case_step_down(ds, DS, i, s, c, S, C, s_, sp, term)
     } else {
-        lift_learn_commit(S, s, s_, c, term, commit, commit_term, sp);
-        let S_ = lift_state(s_, aux_of(S));
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
-        S_
+        case_learn_commit(ds, DS, i, s, c, S, C, s_, sp, pkt, term, commit, commit_term)
     }
+}
+
+pub proof fn case_take_read_answer(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires case_pre(i, s, c, S, C), pkt.msg is ReadIndexResp, RR::LTakeReadAnswer(s, s_, c, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        sends_plain(sp),
+        S_ == S,
+{
+    lemma_lifted_fields(S, s);
+    lift_take_read_answer(S, s, s_, c, sp);
+    lemma_match_kept_clause(i, ds, s, s_);
+    lemma_nso_plain(i, ds, s, s_, S, S, sp, None);
+    S
 }
 
 pub proof fn case_msg_read_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
@@ -842,17 +1052,28 @@ pub proof fn case_msg_read_resp(ds: RS::RaftDistributedState, DS: OS::RaftDistri
     if RA::LStepDown(s, s_, c, term, sp) {
         case_step_down(ds, DS, i, s, c, S, C, s_, sp, term)
     } else if RA::LLearnCommit(s, s_, c, term, index, term, sp) {
-        lift_learn_commit(S, s, s_, c, term, index, term, sp);
-        let S_ = lift_state(s_, aux_of(S));
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_plain(i, ds, s, s_, S, S_, sp, None);
-        S_
+        case_learn_commit(ds, DS, i, s, c, S, C, s_, sp, pkt, term, index, term)
     } else {
-        lift_take_read_answer(S, s, s_, c, sp);
-        lemma_match_kept_clause(i, ds, s, s_);
-        lemma_nso_plain(i, ds, s, s_, S, S, sp, None);
-        S
+        case_take_read_answer(ds, DS, i, s, c, S, C, s_, sp, pkt)
     }
+}
+
+pub proof fn case_install_snapshot(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
+    requires
+        case_pre(i, s, c, S, C), pkt.msg is Snapshot,
+        RA::LInstallSnapshot(s, s_, c, pkt.msg->Snapshot_term, pkt.msg->Snapshot_index, pkt.msg->Snapshot_snap_term, pkt.msg->Snapshot_prefix, sp),
+    ensures
+        OS::RaftMessageAction(S, S_, C, lift_msg(pkt.msg), lift_msgs(sp)),
+        node_step_ok(i, ds, s, s_, S, S_, sp, None),
+        S_.durable_len == aux_install(S, s, s_, pkt.msg->Snapshot_index).durable_len,   // [B45] the reply's position is durable
+{
+    lemma_lifted_fields(S, s);
+    let (term, index, snap_term, prefix) = (pkt.msg->Snapshot_term, pkt.msg->Snapshot_index, pkt.msg->Snapshot_snap_term, pkt.msg->Snapshot_prefix);
+    lift_install_snapshot(S, s, s_, c, term, index, snap_term, prefix, sp);
+    let S_ = lift_state(s_, aux_install(S, s, s_, index));
+    assert(sp == seq![sp[0]]);
+    lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, s.current_term, s_.commit_index > 0, s_.commit_index);
+    S_
 }
 
 pub proof fn case_msg_snapshot(ds: RS::RaftDistributedState, DS: OS::RaftDistributedState, i: int, s: R::LState, c: R::LConstants, S: O::LState, C: O::LConstants, s_: R::LState, sp: Seq<R::LRaftMessage>, pkt: R::LRaftPacket) -> (S_: O::LState)
@@ -862,15 +1083,11 @@ pub proof fn case_msg_snapshot(ds: RS::RaftDistributedState, DS: OS::RaftDistrib
         node_step_ok(i, ds, s, s_, S, S_, sp, None),
 {
     lemma_lifted_fields(S, s);
-    let (term, index, snap_term, prefix) = (pkt.msg->Snapshot_term, pkt.msg->Snapshot_index, pkt.msg->Snapshot_snap_term, pkt.msg->Snapshot_prefix);
+    let term = pkt.msg->Snapshot_term;
     if RA::LStepDown(s, s_, c, term, sp) {
         case_step_down(ds, DS, i, s, c, S, C, s_, sp, term)
     } else {
-        lift_install_snapshot(S, s, s_, c, term, index, snap_term, prefix, sp);
-        let S_ = lift_state(s_, aux_install(S, s, s_, index));
-        assert(sp == seq![sp[0]]);
-        lemma_nso_reply(i, ds, s, s_, S, S_, sp, None, s.current_term, s_.commit_index > 0, s_.commit_index);
-        S_
+        case_install_snapshot(ds, DS, i, s, c, S, C, s_, sp, pkt)
     }
 }
 

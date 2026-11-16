@@ -105,8 +105,9 @@ verus! {
                 // committed prefix
                 &&& (st.kind->Restart_resume ==> s.role is Leader && s_.role is Leader && nc == s.commit_index
                         && (s_.config, s_.outgoing, s_.conf_index) == conf_after_cut(st_c(ds, st), s, s.durable_len))
+                &&& 0 <= st.kind->Restart_new_applied <= nc   // [B45, M1] the applied index may lag the saved commit
                 &&& (!st.kind->Restart_resume ==> s_.role is Follower
-                        && s_.conf_index == restart_conf_index(st_c(ds, st), s.log.take(s.durable_len), nc)
+                        && s_.conf_index == restart_conf_index(st_c(ds, st), s.log.take(s.durable_len), st.kind->Restart_new_applied)
                         && s_.config == prefix_config(st_c(ds, st), s.log.take(s.durable_len).take(s_.conf_index)).0
                         && s_.outgoing == prefix_config(st_c(ds, st), s.log.take(s.durable_len).take(s_.conf_index)).1)
                 &&& (!st_c(ds, st).conf_eager ==> conf_committed_log(s_.log, nc))   // [S9] K13, at commit
@@ -217,9 +218,9 @@ verus! {
             StepKind::SendSnapshot { .. } => {},
             StepKind::InstallSnapshot { .. } => {},
             StepKind::Flush { .. } => {}, // [S8]
-            StepKind::Restart { resume, new_commit } => {
+            StepKind::Restart { resume, new_commit, new_applied } => {
                 // [S8-2] K13 in the proof's terms
-                assert(LRestart(s, s_, c, resume, new_commit, st.sent));
+                assert(LRestart(s, s_, c, resume, new_commit, new_applied, st.sent));
                 let dlog = s.log.take(s.durable_len);
                 if !c.conf_eager {
                 assert(superseded_conf_committed(dlog, new_commit));
@@ -558,12 +559,12 @@ verus! {
     }
 
     /// [S9] A follower's restart: the last configuration entry of the durable log (eager) or of
-    /// the saved committed prefix.
-    pub proof fn lemma_conf_srv_restart(c: LConstants, s_: LState, dlog: Seq<LLogEntry>, nc: int)
+    /// the saved applied prefix ([B45, M1] the applied index `na` may lag the saved commit `nc`).
+    pub proof fn lemma_conf_srv_restart(c: LConstants, s_: LState, dlog: Seq<LLogEntry>, nc: int, na: int)
         requires
             c.init_config != Set::<int>::empty(),
-            s_.log == dlog, s_.commit_index == nc, 0 <= nc <= dlog.len(), s_.role is Follower,
-            s_.conf_index == restart_conf_index(c, dlog, nc),
+            s_.log == dlog, s_.commit_index == nc, 0 <= na <= nc <= dlog.len(), s_.role is Follower,
+            s_.conf_index == restart_conf_index(c, dlog, na),
             s_.config == prefix_config(c, dlog.take(s_.conf_index)).0,
             s_.outgoing == prefix_config(c, dlog.take(s_.conf_index)).1,
         ensures conf_srv_ok(c.init_config, c.conf_eager, s_),
@@ -572,8 +573,8 @@ verus! {
         if c.conf_eager {
             lemma_last_conf_index_facts(dlog);
         } else {
-            lemma_last_conf_index_facts(dlog.take(nc));
-            if k > 0 { assert(dlog.take(nc)[k - 1] == dlog[k - 1]); }
+            lemma_last_conf_index_facts(dlog.take(na));
+            if k > 0 { assert(dlog.take(na)[k - 1] == dlog[k - 1]); }
         }
         lemma_prefix_config_take(c, dlog, k);
         if k == 0 { assert(s_.config == c.init_config); }
@@ -699,7 +700,7 @@ verus! {
             if st.kind->Restart_resume {
                 lemma_conf_srv_cut(c, eager, s, s_, s.durable_len);
             } else {
-                lemma_conf_srv_restart(c, s_, dlog, nc);
+                lemma_conf_srv_restart(c, s_, dlog, nc, st.kind->Restart_new_applied);
             }
         } else if st.kind is FollowerAppend {
             lemma_conf_srv_accept(ds, ds_, st);

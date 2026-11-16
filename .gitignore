@@ -71,3 +71,6 @@ third_party/tikv/
 scripts/bench/tikv/out/
 # delta-rs reference checkout (pinned by third_party/delta-rs.lock; fetch with scripts/fetch_deltars.sh)
 third_party/delta-rs/
+
+# Qdrant reference checkout (pinned by third_party/qdrant.lock; fetch with scripts/fetch_qdrant.sh)
+third_party/qdrant/

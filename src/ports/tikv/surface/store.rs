@@ -110,6 +110,19 @@ pub open spec fn reply_matched(log: Seq<Entry>, r: Reply) -> bool {
     }
 }
 
+/// [SR] The reply interface's premise (`SchedulerTaskCallback::execute_recorded`): the result handed to the client is
+/// what the reply `rep` the step recorded says. A recorded status reply says the transaction committed at `cts`; the
+/// result must be exactly that status. A step that recorded no reply (`None`: an error, a prewrite's answer, a status
+/// the specification does not observe) hands out any result.
+pub open spec fn reply_says(pr: crate::ports::tikv::storage::ProcessResult, rep: Option<Reply>) -> bool {
+    match rep {
+        Some(Reply::Status { cts, .. }) =>
+            pr matches crate::ports::tikv::storage::ProcessResult::TxnStatus { txn_status: crate::ports::tikv::storage::TxnStatus::Committed { commit_ts } }
+                && commit_ts.0 as int == cts,
+        _ => true,
+    }
+}
+
 /// [CS-3] The paper's IOMatch, the output half, over a host's replies: every one has its record in the history.
 pub open spec fn io_out(log: Seq<Entry>, outs: Seq<Reply>) -> bool {
     forall|j: int| 0 <= j < outs.len() ==> reply_matched(log, #[trigger] outs[j])

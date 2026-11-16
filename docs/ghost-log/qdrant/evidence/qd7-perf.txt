@@ -1,0 +1,28 @@
+# QD7-3 CSM micro-benchmark (2026-11-09): scripts/bench/qdrant/perf/run.sh 5 20000
+# qdrant 0dc965afc (orig) vs the fork (make_fork.py at 4eb2aa85), --profile perf, toolchain 1.98.1,
+# build machine (128 cores, shared; load about 3). ns per plan + apply_actions; the median of five runs' medians.
+
+
+orig: /dev/shm/zihao-qdrant/target-orig/perf/deps/storage-a3cd25001bfcda43
+fork: /dev/shm/zihao-qdrant/target-fork/perf/deps/storage-402f1576833e0a90
+operation                      orig ns   fork ns fork/orig   runs (orig | fork)
+create_collection_16x3            3740      3700      0.99   [3860, 3730, 3740, 3691, 3820] | [3710, 3680, 3700, 3690, 3750]
+delete_collection                 1140      1130      0.99   [1130, 1140, 1140, 1150, 1180] | [1110, 1130, 1160, 1120, 1140]
+set_state_partial                30401     30292      1.00   [32632, 29982, 30001, 30401, 30411] | [30331, 30332, 30101, 30051, 30292]
+remove_replica                   30642     30891      1.01   [33372, 30182, 30132, 30642, 30931] | [30891, 30452, 30942, 30621, 31442]
+transfer_start                     660       710      1.08   [650, 660, 690, 650, 680] | [680, 680, 790, 710, 730]
+transfer_finish                    510       500      0.98   [530, 500, 510, 510, 510] | [500, 530, 500, 510, 490]
+transfer_abort                     580       580      1.00   [560, 580, 580, 590, 600] | [560, 580, 580, 580, 610]
+set_state_dead_aborts            30952     31191      1.01   [33691, 30912, 30821, 30952, 31341] | [31341, 31162, 31191, 31091, 31342]
+
+# QD7-4 consensus operations on a local three-node cluster (2026-11-09): scripts/bench/qdrant/perf/cluster.sh 3 30
+# qdrant binaries (--profile perf) of the pin and the fork; storage on /dev/shm; ms per REST call through node 1, the median of three rounds' medians.
+# (a first attempt left the pin's nodes running, so the fork's nodes could not start; it is discarded, and the script now records the nodes' own PIDs)
+operation                 orig ms  fork ms fork/orig   runs (orig | fork)
+create_collection_6x2      275.24   274.36      1.00   [274.95, 275.24, 275.28] | [274.36, 273.5, 275.75]
+update_collection           37.51    37.17      0.99   [36.94, 37.54, 37.51] | [37.47, 37.17, 37.1]
+create_alias               149.07   148.96      1.00   [149.07, 149.08, 148.82] | [148.96, 148.79, 148.99]
+replicate_shard_start       37.40    37.73      1.01   [37.09, 37.82, 37.4] | [37.89, 37.73, 37.48]
+replicate_shard_done       235.20   235.25      1.00   [235.2, 235.72, 234.91] | [236.0, 235.25, 235.1]
+drop_replica                41.16    41.50      1.01   [40.66, 41.16, 41.76] | [41.5, 40.73, 41.99]
+delete_collection           52.41    52.29      1.00   [52.39, 52.63, 52.41] | [51.5, 52.77, 52.29]
