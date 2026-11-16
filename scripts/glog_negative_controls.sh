@@ -35,7 +35,7 @@ group "keep a copy of a handle and put it back" "use of moved value" 2 '
     proof fn bad2(tracked g: TlHandle) -> (tracked r: (TlHandle, TlHandle)) { let tracked a = g; let tracked b = g; (a, b) }'
 
 # --- against the rule ---
-group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history / a log value not shown legal / a certification that drops recorded sends / taking back a record that is no dangling opener / a restarted log not shown legal / a history rewritten instead of extended / a history rolled back to a point that is no prefix" "precondition not satisfied" 14 '
+group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history / a log value not shown legal / a certification that drops recorded sends / taking back a record that is no dangling opener / a restarted log not shown legal / a history rewritten instead of extended / a history rolled back to a point that is no prefix / a Qdrant history or event log rewritten" "precondition not satisfied" 16 '
     proof fn bad1<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is None { g.send(0, m); }
     proof fn bad2<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is Some { g.send(0, m); }
     proof fn bad3<P: LocalInv>(tracked g: &mut GLog<P>) requires old(g).perm() is None { g.close(); }
@@ -47,6 +47,8 @@ group "a send in an uncertified segment / one the permission does not name / a c
     proof fn bad12<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::from_log(l, c) }
     proof fn bad13<A>(tracked g: &mut GHist<A>, l: Seq<A>) { g.extend_to(l); }
     proof fn bad14<A>(tracked g: &mut GHist<A>, tracked c: HistPoint<A>) { g.rollback(c); }
+    proof fn bad15(tracked g: &mut crate::ports::qdrant::host::handles::NodeLogH, v: crate::ports::qdrant::host::NodeLog) { g.update(v, ()); }
+    proof fn bad16(tracked g: &mut crate::ports::qdrant::host::handles::EventLogH, v: crate::ports::qdrant::host::events::EventLog) { g.update(v, ()); }
     proof fn bad6(tracked g: &mut TlHandle, v: TLog, env: LConstants) { g.update(v, env); }
     proof fn bad7(tracked g: &mut TlHandle, tracked c: TlPoint) { g.rollback(c); }
     proof fn bad8(tracked g: &mut TlHandle, v: TLog) { g.reset(v); }'

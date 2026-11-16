@@ -2259,14 +2259,29 @@ send, when a batch went out. The child's `extract_progress` still takes the reco
 extended value; the caller extends the handle to it. Legality and the send rule stay where they were, in the step
 contracts (`logs`, and the proof before the transport is handed the batch). No logic changed.
 
+**A21-6, Qdrant (2026-11-16, on the Timely branch).** The node's history (`ConsensusManager::log`, a `NodeLog`:
+the view of storage where it starts and one segment per applied operation) and its event log (`events`, an
+`EventLog`: the compared part where it starts and the writes, environment writes and closes) are
+`Tracked<NodeLogH>` and `Tracked<EventLogH>`, two handles from `guarded_resource!` (`host/handles.rs`), its
+second and third users after OpenRaft's ticket history. The rule of both: the start is a constant and the
+sequence only grows; neither has a rollback (`before` accepts the current value only). The four writes (the
+operation's segment; the window's events, twice; the close) are `update`. That the history refines and the
+event log groups stay the node's invariants: they read storage, which the handles do not hold. The I/O record
+(`responses`) is left a plain ghost field: the send interface (`notify_operation`) is what writes it. No logic
+changed.
+
 **Status.** smoltcp and OpenRaft: merged into main `bbdb8f12` (gate green at `d5218975`, 2026-11-16: 9,471
 verified / 0 errors, no trigger notes; logs `~/gate-logs/log-handle-d5218975`). raft-rs: **gate green** at `6d075e8d`
 (2026-11-16: format, test, lint, rolling 9,464 verified / 0 errors, drift, mako; no trigger notes; the raft-rs audit
 index regenerated; logs `~/gate-logs/raftrs-handle-6d075e8d`), merged into main the same day. kad: **gate green** at `c3e90d81`
 (2026-11-16: 9,468 verified / 0 errors, no trigger notes; the raft-rs and kad audit indexes regenerated; logs
-`~/gate-logs/kad-handle-c3e90d81`), merged into main the same day.
+`~/gate-logs/kad-handle-c3e90d81`), merged into main the same day. Timely: **gate green** at `f613c1e3` (2026-11-16: 9,475 verified /
+0 errors, no trigger notes; the Timely audit index regenerated; negative controls all rejected; logs
+`~/gate-logs/timely-handle-f613c1e3`); branch `timely-handle`, not merged.
 
-**Next (not started).** Qdrant's `NodeLog` (a `guarded_resource!` with its own rule).
+**Not done.** The ghost fields that are not logs: the I/O records (`sent`, `recvd`, Qdrant's `responses`, written
+by the send and receive interfaces), OpenRaft's mirrors (shadow log, vote record, durable prefix), smoltcp's
+sequence-number origins; TiKV, delta-rs, quinn and Mako were not part of this line.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

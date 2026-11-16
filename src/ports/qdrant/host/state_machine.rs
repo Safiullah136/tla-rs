@@ -35,13 +35,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).wal == old(self).wal,
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
             // [QD5d] the operation's events: the environment's and the writes, no `Close`; StateMatch write by write
-            final(self).events@.h0 == old(self).events@.h0,
-            old(self).events@.ev.is_prefix_of(final(self).events@.ev),
-            events::no_close(final(self).events@.ev.skip(old(self).events@.ev.len() as int)),
-            events::ev_ok(final(self).events@.ev) && gate(old(self).storage())
-                && hview(old(self).storage()) == events::ereplay(old(self).events@.h0, old(self).events@.ev)
+            final(self).events@@.h0 == old(self).events@@.h0,
+            old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
+            events::no_close(final(self).events@@.ev.skip(old(self).events@@.ev.len() as int)),
+            events::ev_ok(final(self).events@@.ev) && gate(old(self).storage())
+                && hview(old(self).storage()) == events::ereplay(old(self).events@@.h0, old(self).events@@.ev)
                 ==> gate(final(self).storage())
-                    && hview(final(self).storage()) == events::ereplay(old(self).events@.h0, final(self).events@.ev),
+                    && hview(final(self).storage()) == events::ereplay(old(self).events@@.h0, final(self).events@@.ev),
             r is Err && !(r->Err_0 is ServiceError) ==> final(self).events == old(self).events,
             // [QD5b] an error that is not a service error is the plan's rejection: nothing was executed
             r is Err && !(r->Err_0 is ServiceError) ==> final(self).storage() == old(self).storage()
@@ -87,11 +87,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 self.responses == old(self).responses,
                 self.log == old(self).log,
                 // [QD5d]
-                self.events@.h0 == old(self).events@.h0,
-                old(self).events@.ev.is_prefix_of(self.events@.ev),
-                events::no_close(self.events@.ev.skip(old(self).events@.ev.len() as int)),
-                events::ev_ok(self.events@.ev) && gate(s0) && hview(s0) == events::ereplay(old(self).events@.h0, old(self).events@.ev)
-                    ==> gate(self.storage()) && hview(self.storage()) == events::ereplay(old(self).events@.h0, self.events@.ev),
+                self.events@@.h0 == old(self).events@@.h0,
+                old(self).events@@.ev.is_prefix_of(self.events@@.ev),
+                events::no_close(self.events@@.ev.skip(old(self).events@@.ev.len() as int)),
+                events::ev_ok(self.events@@.ev) && gate(s0) && hview(s0) == events::ereplay(old(self).events@@.h0, old(self).events@@.ev)
+                    ==> gate(self.storage()) && hview(self.storage()) == events::ereplay(old(self).events@@.h0, self.events@@.ev),
                 self.wal == old(self).wal,
                 self.persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
                 !sm.needs_reload,
@@ -118,8 +118,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 // [QD5d] the environment's writes in this window, and the write if it took effect
                 let ghost m_after = *self;
                 let ghost ev_new = record_window(m_before, m_after, plan.actions@[i as int]);
-                self.events = Ghost(events::EventLog { ev: ev_new, ..self.events@ });
-                proof { lemma_record_window(m_before, m_after, plan.actions@[i as int], old(self).events@.ev, s0); }
+                proof { let el = events::EventLog { ev: ev_new, ..self.events@@ }; assert(self.events@@.ev.is_prefix_of(ev_new)) by { assert(self.events@@.ev =~= ev_new.subrange(0, self.events@@.ev.len() as int)); } self.events.borrow_mut().update(el, ()); } // [A21] the event log is extended by the window's events
+                proof { lemma_record_window(m_before, m_after, plan.actions@[i as int], old(self).events@@.ev, s0); }
                 // An action may have persisted only part of its work. Retry from applied state.
                 self.invalidate_state_machine();
                 proof {
@@ -141,8 +141,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             // [QD5d] the environment's writes in this window, and the write
             let ghost m_after = *self;
             let ghost ev_new = record_window(m_before, m_after, plan.actions@[i as int]);
-            self.events = Ghost(events::EventLog { ev: ev_new, ..self.events@ });
-            proof { lemma_record_window(m_before, m_after, plan.actions@[i as int], old(self).events@.ev, s0); }
+            proof { let el = events::EventLog { ev: ev_new, ..self.events@@ }; assert(self.events@@.ev.is_prefix_of(ev_new)) by { assert(self.events@@.ev =~= ev_new.subrange(0, self.events@@.ev.len() as int)); } self.events.borrow_mut().update(el, ()); } // [A21] the event log is extended by the window's events
+            proof { lemma_record_window(m_before, m_after, plan.actions@[i as int], old(self).events@@.ev, s0); }
             i += 1;
         }
 
@@ -383,9 +383,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         result: StorageResult<bool>,
     )
         requires
-            old(self).log@.history.len() > 0,
-            old(self).log@.history.last().op == *operation,
-            crate::ports::qdrant::host::reads(old(self).log@.history.last().label, result),
+            old(self).log@@.history.len() > 0,
+            old(self).log@@.history.last().op == *operation,
+            crate::ports::qdrant::host::reads(old(self).log@@.history.last().label, result),
         ensures
             final(self).responses@ == old(self).responses@.push((*operation, result)),
             final(self).log == old(self).log, // [QD5c]
@@ -573,9 +573,9 @@ pub open spec fn record_window<C: CollectionContainer>(m0: ConsensusManager<C>, 
 {
     let envs = env_ops(m0, m1).map_values(|o: EnvOp| Event::Env(o));
     if act_view(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a) {
-        m0.events@.ev + envs + seq![Event::Act(a)]
+        m0.events@@.ev + envs + seq![Event::Act(a)]
     } else {
-        m0.events@.ev + envs
+        m0.events@@.ev + envs
     }
 }
 
@@ -583,10 +583,10 @@ pub open spec fn record_window<C: CollectionContainer>(m0: ConsensusManager<C>, 
 pub proof fn lemma_record_window<C: CollectionContainer>(m0: ConsensusManager<C>, m1: ConsensusManager<C>, a: Action,
     base: Seq<Event>, s0: ClusterState)
     requires
-        base.is_prefix_of(m0.events@.ev),
-        events::no_close(m0.events@.ev.skip(base.len() as int)),
-        events::ev_ok(m0.events@.ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@.h0, base)
-            ==> gate(m0.storage()) && hview(m0.storage()) == events::ereplay(m0.events@.h0, m0.events@.ev),
+        base.is_prefix_of(m0.events@@.ev),
+        events::no_close(m0.events@@.ev.skip(base.len() as int)),
+        events::ev_ok(m0.events@@.ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
+            ==> gate(m0.storage()) && hview(m0.storage()) == events::ereplay(m0.events@@.h0, m0.events@@.ev),
         gate(m0.storage()) && act_view(a) is Some ==> gate(m1.storage()),
         gate(m0.storage()) && act_view(a) is Some ==>
             hview(m1.storage()) == hview(m0.storage()) || hview(m1.storage()) == hstep(hview(m0.storage()), a),
@@ -594,12 +594,12 @@ pub proof fn lemma_record_window<C: CollectionContainer>(m0: ConsensusManager<C>
         let ev = record_window(m0, m1, a);
         &&& base.is_prefix_of(ev)
         &&& events::no_close(ev.skip(base.len() as int))
-        &&& events::ev_ok(ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@.h0, base)
-            ==> gate(m1.storage()) && hview(m1.storage()) == events::ereplay(m0.events@.h0, ev)
+        &&& events::ev_ok(ev) && gate(s0) && hview(s0) == events::ereplay(m0.events@@.h0, base)
+            ==> gate(m1.storage()) && hview(m1.storage()) == events::ereplay(m0.events@@.h0, ev)
     }),
 {
-    let h0 = m0.events@.h0;
-    let cur = m0.events@.ev;
+    let h0 = m0.events@@.h0;
+    let cur = m0.events@@.ev;
     let envs = env_ops(m0, m1).map_values(|o: EnvOp| Event::Env(o));
     let ev = record_window(m0, m1, a);
     let took = act_view(a) is None || hview(m1.storage()) == hstep(hview(m0.storage()), a);

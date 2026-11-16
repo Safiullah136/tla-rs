@@ -92,8 +92,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
-            final(self).log@.view0 == old(self).log@.view0,
-            old(self).log@.history.is_prefix_of(final(self).log@.history), // [QD5c] the history only grows
+            final(self).log@@.view0 == old(self).log@@.view0,
+            old(self).log@@.history.is_prefix_of(final(self).log@@.history), // [QD5c] the history only grows
             // [QD5c] the node's invariant, with no configuration change in the queued range (R1)
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
@@ -101,13 +101,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
+                ops(final(self).log@@.history) == ops(old(self).log@@.history) + entry_ops(old(self).wal, first as int, last + 1)
             },
             // [QD5d] the event log, with no configuration change in range (R1): it grows, and a full pass keeps the
             // node's invariant over it
-            final(self).events@.h0 == old(self).events@.h0,
+            final(self).events@@.h0 == old(self).events@@.h0,
             no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                ==> old(self).events@.ev.is_prefix_of(final(self).events@.ev),
+                ==> old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
             r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).events_inv(),
             // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
@@ -147,20 +147,20 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         ensures
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
-            final(self).log@.view0 == old(self).log@.view0,
-            old(self).log@.history.is_prefix_of(final(self).log@.history),
+            final(self).log@@.view0 == old(self).log@@.view0,
+            old(self).log@@.history.is_prefix_of(final(self).log@@.history),
             old(self).node_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).node_inv(),
             r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 && old(self).persistent.apply_progress_queue.0 is Some ==> {
                 let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
-                ops(final(self).log@.history) == ops(old(self).log@.history) + entry_ops(old(self).wal, first as int, last + 1)
+                ops(final(self).log@@.history) == ops(old(self).log@@.history) + entry_ops(old(self).wal, first as int, last + 1)
             },
             // [QD5d] the event log, with no configuration change in range (R1): it grows, and a full pass keeps the
             // node's invariant over it
-            final(self).events@.h0 == old(self).events@.h0,
+            final(self).events@@.h0 == old(self).events@@.h0,
             no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
-                ==> old(self).events@.ev.is_prefix_of(final(self).events@.ev),
+                ==> old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
             r is Ok && old(self).events_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
                 ==> final(self).events_inv(),
             // [QD5c-3] P3's run: the node's storage ends at the run of the queued entries' operations
@@ -187,10 +187,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             if q0.0 is Some {
                 let (first, last) = q0.0.unwrap();
                 assert(entry_ops(m0.wal, first as int, first as int) == Seq::<ConsensusOperations>::empty());
-                assert(ops(m0.log@.history) + Seq::<ConsensusOperations>::empty() =~= ops(m0.log@.history));
+                assert(ops(m0.log@@.history) + Seq::<ConsensusOperations>::empty() =~= ops(m0.log@@.history));
             }
-            assert(m0.log@.history.is_prefix_of(self.log@.history)) by {
-                assert(self.log@.history =~= m0.log@.history);
+            assert(m0.log@@.history.is_prefix_of(self.log@@.history)) by {
+                assert(self.log@@.history =~= m0.log@@.history);
             }
         }
 
@@ -199,8 +199,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 m0 == *old(self),
                 self.toc.spec_node_context() == m0.toc.spec_node_context(),
                 self.wal == m0.wal,
-                self.log@.view0 == m0.log@.view0,
-                m0.log@.history.is_prefix_of(self.log@.history),
+                self.log@@.view0 == m0.log@@.view0,
+                m0.log@@.history.is_prefix_of(self.log@@.history),
                 q0 == m0.persistent.apply_progress_queue,
                 scoped == no_conf_changes(m0.wal, q0),
                 // the queue only moves its cursor, inside the first range
@@ -209,12 +209,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     let (first, last) = q0.0.unwrap();
                     let (cur, l) = self.persistent.apply_progress_queue.0.unwrap();
                     &&& l == last && first <= cur && (cur <= last + 1 || cur == first) && last < u64::MAX
-                    &&& scoped ==> ops(self.log@.history) == ops(m0.log@.history) + entry_ops(m0.wal, first as int, cur as int)
+                    &&& scoped ==> ops(self.log@@.history) == ops(m0.log@@.history) + entry_ops(m0.wal, first as int, cur as int)
                 },
                 m0.node_inv() && scoped ==> self.node_inv(),
                 // [QD5d]
-                self.events@.h0 == m0.events@.h0,
-                scoped ==> m0.events@.ev.is_prefix_of(self.events@.ev),
+                self.events@@.h0 == m0.events@@.h0,
+                scoped ==> m0.events@@.ev.is_prefix_of(self.events@@.ev),
                 m0.events_inv() && scoped ==> self.events_inv(),
                 // [QD5c-3]
                 ctx == m0.toc.spec_node_context(),
@@ -333,8 +333,8 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     }
                     if entry.data@.len() > 0 && entry.entry_type == EntryType::EntryNormal {
                         let o = spec_entry_op(entry.data@).unwrap();
-                        assert(self.log@.history =~= before.log@.history.push(self.log@.history.last()));
-                        assert(ops(self.log@.history) =~= ops(before.log@.history).push(o));
+                        assert(self.log@@.history =~= before.log@@.history.push(self.log@@.history.last()));
+                        assert(ops(self.log@@.history) =~= ops(before.log@@.history).push(o));
                     } else {
                         assert(op_at(w, entry_index) =~= Seq::<ConsensusOperations>::empty());
                     }
@@ -374,7 +374,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             final(self).toc.spec_node_context() == old(self).toc.spec_node_context(),
             final(self).wal == old(self).wal,
             final(self).log == old(self).log,
-            final(self).events@.h0 == old(self).events@.h0, // [QD5d] a ghost constant
+            final(self).events@@.h0 == old(self).events@@.h0, // [QD5d] a ghost constant
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
     {
         unimplemented!("configuration changes are not in QD5 (R1)")
@@ -388,10 +388,10 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             old(self).node_inv() ==> final(self).node_inv(), // [QD5c] StateMatch, LogRefines, IOMatch
             final(self).wal == old(self).wal, // [QD5c]
             final(self).persistent.apply_progress_queue == old(self).persistent.apply_progress_queue,
-            final(self).log@.view0 == old(self).log@.view0,
+            final(self).log@@.view0 == old(self).log@@.view0,
             // [QD5d] the event log: it only grows; a completed application keeps the node's invariant over it
-            final(self).events@.h0 == old(self).events@.h0,
-            old(self).events@.ev.is_prefix_of(final(self).events@.ev),
+            final(self).events@@.h0 == old(self).events@@.h0,
+            old(self).events@@.ev.is_prefix_of(final(self).events@@.ev),
             old(self).events_inv() && !(r is Err && r->Err_0 is ServiceError) ==> final(self).events_inv(),
             // [QD5c-3] a completed application of the entry's operation, if P3 covers it
             match spec_entry_op(entry.data@) {
@@ -416,14 +416,18 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         // [QD5c] the operation's segment. [SB-1] Recorded before the result is handed out: `notify_operation` requires
         // the response to be the one the history's last segment reads.
         let ghost seg = Seg { op: operation, label: reading(m0, operation, result) };
-        self.log = Ghost(NodeLog { history: self.log@.history.push(seg), ..self.log@ });
+        proof {   // [A21] the history is extended by the operation's segment
+            let nl = NodeLog { history: self.log@@.history.push(seg), ..self.log@@ };
+            assert(self.log@@.history.is_prefix_of(nl.history)) by { assert(self.log@@.history =~= nl.history.subrange(0, self.log@@.history.len() as int)); }
+            self.log.borrow_mut().update(nl, ());
+        }
         proof {
             // [SR] certified before the response is handed out: with the segment just recorded, the history still
             // refines (every step it reads, after a known prefix, is a step the model takes there)
             if m0.node_inv() {
-                let h0 = m0.log@.history;
-                let h1 = self.log@.history;
-                let v0 = m0.log@.view0;
+                let h0 = m0.log@@.history;
+                let h1 = self.log@@.history;
+                let v0 = m0.log@@.view0;
                 assert(h1.drop_last() =~= h0);
                 assert(h1.take(h0.len() as int) =~= h0);
                 assert forall|i: int| 0 <= i < h1.len() && known(h1.take(i)) && (#[trigger] h1[i]).label is Step
@@ -440,36 +444,40 @@ impl<C: CollectionContainer> ConsensusManager<C> {
         // [QD5d] a completed application closes the operation's segment; after a service error it stays open (the
         // entry is applied again after a restart, and those writes belong to the same segment)
         let ghost completed = result is Ok || !(result->Err_0 is ServiceError);
-        let ghost ev1 = if completed { self.events@.ev.push(Event::Close(seg)) } else { self.events@.ev };
-        self.events = Ghost(events::EventLog { ev: ev1, ..self.events@ });
+        let ghost ev1 = if completed { self.events@@.ev.push(Event::Close(seg)) } else { self.events@@.ev };
+        proof {   // [A21] the event log is extended by the close, if the application completed
+            let el = events::EventLog { ev: ev1, ..self.events@@ };
+            assert(self.events@@.ev.is_prefix_of(ev1)) by { assert(self.events@@.ev =~= ev1.subrange(0, self.events@@.ev.len() as int)); }
+            self.events.borrow_mut().update(el, ());
+        }
         proof {
             assert(self.storage() == applied.storage());
             assert(self.host_inv() == applied.host_inv());
             // [QD5d] growth, and LogLegal at the close
-            assert(m0.events@.ev.is_prefix_of(self.events@.ev)) by {
-                assert forall|i: int| 0 <= i < m0.events@.ev.len() implies #[trigger] self.events@.ev[i] == m0.events@.ev[i] by {
-                    assert(applied.events@.ev[i] == m0.events@.ev[i]);
+            assert(m0.events@@.ev.is_prefix_of(self.events@@.ev)) by {
+                assert forall|i: int| 0 <= i < m0.events@@.ev.len() implies #[trigger] self.events@@.ev[i] == m0.events@@.ev[i] by {
+                    assert(applied.events@@.ev[i] == m0.events@@.ev[i]);
                 }
             }
-            if m0.events_inv() && completed && events::ev_ok(self.events@.ev) {
-                let h0 = m0.events@.h0;
-                let ev0 = m0.events@.ev;
-                let ev_mid = applied.events@.ev;
+            if m0.events_inv() && completed && events::ev_ok(self.events@@.ev) {
+                let h0 = m0.events@@.h0;
+                let ev0 = m0.events@@.ev;
+                let ev_mid = applied.events@@.ev;
                 let e = ev_mid.skip(ev0.len() as int);
                 assert(ev_mid =~= ev0 + e);
-                events::lemma_ev_ok_prefix(ev_mid, self.events@.ev);
+                events::lemma_ev_ok_prefix(ev_mid, self.events@@.ev);
                 events::lemma_ev_ok_prefix(ev0, ev_mid);
                 events::lemma_segment_bounds(h0, ev0, e);
                 events::lemma_log_legal_append(h0, ev0, e);
                 events::lemma_close(h0, ev_mid, seg);
-                assert(self.events@.ev[self.events@.ev.len() - 1] == Event::Close(seg));
+                assert(self.events@@.ev[self.events@@.ev.len() - 1] == Event::Close(seg));
                 assert(!(seg.label is Unknown));
                 assert(hview(applied.storage()) == events::ereplay(h0, ev_mid));
             }
             if m0.node_inv() {
-                let h0 = m0.log@.history;
-                let h1 = self.log@.history;
-                let v0 = m0.log@.view0;
+                let h0 = m0.log@@.history;
+                let h1 = self.log@@.history;
+                let v0 = m0.log@@.view0;
                 assert(h1.drop_last() =~= h0);
                 assert(h1.take(h0.len() as int) =~= h0);
                 assert forall|i: int| 0 <= i < h1.len() && known(h1.take(i)) && (#[trigger] h1[i]).label is Step

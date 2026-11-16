@@ -20,6 +20,7 @@ use crate::ports::qdrant::replay as rp;
 pub mod action_applier;
 pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
 pub mod entry_queue; // [QD5c] the range of committed entries still to apply
+pub mod handles; // [A21] the node's history and event log behind an interface
 pub mod events; // [QD5d] the node's event log, grouping (paper §4)
 pub mod p3; // [QD5c-3] P3 over a run of committed entries
 pub mod retry; // [QD5a-2] the retry, verified
@@ -136,10 +137,10 @@ pub struct ConsensusManager<C: CollectionContainer> {
     pub responses: Ghost<Seq<(ConsensusOperations, StorageResult<bool>)>>,
     /// [QD5c, port-owned] the node's history: one segment per committed operation applied (the roadmap's §4 log),
     /// and the view of storage where it starts (a constant).
-    pub log: Ghost<NodeLog>,
+    pub log: Tracked<self::handles::NodeLogH>, // [A21] changed only by an extension of its history
     /// [QD5d, port-owned] the node's event log (paper §4): the consensus thread's writes, the environment's writes,
     /// and the operations' closes; and the compared part where it starts (a constant).
-    pub events: Ghost<self::events::EventLog>,
+    pub events: Tracked<self::handles::EventLogH>, // [A21] changed only by an extension of its events
     // [port, QT-H2] the fields the driver does not read (the WAL, the soft state, the apply notifiers, the proposal
     // sender, the thread status, the diagnostics) are left out
 }
@@ -290,7 +291,7 @@ pub open spec fn responded_one<C: CollectionContainer>(
         } else {
             &&& m1.responses@ == m0.responses@.push((o, r))
             // [QD5c] the history gains the operation's segment
-            &&& m1.log@ == NodeLog { history: m0.log@.history.push(Seg { op: o, label: reading(m0, o, r) }), ..m0.log@ }
+            &&& m1.log@@ == NodeLog { history: m0.log@@.history.push(Seg { op: o, label: reading(m0, o, r) }), ..m0.log@@ }
             &&& r is Err && !(r->Err_0 is ServiceError) ==> m1.storage() == m0.storage()
             &&& applied_one(m0, m1, o, r) && retried_one(m0, m1, o, r) && stuttered_one(m0, m1, o, r)
         },
@@ -364,11 +365,11 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     /// - LogRefines: `log_refines`;
     /// - IOMatch: the responses and the history agree segment by segment, operation and outcome.
     pub open spec fn node_inv(self) -> bool {
-        &&& known(self.log@.history) ==> self.host_inv() && view(self.storage()) == run(self.log@.view0, self.log@.history)
-        &&& log_refines(self.log@.view0, self.log@.history)
-        &&& self.responses@.len() == self.log@.history.len()
-        &&& forall|i: int| 0 <= i < self.log@.history.len() ==> self.responses@[i].0 == (#[trigger] self.log@.history[i]).op
-            && reads(self.log@.history[i].label, self.responses@[i].1)
+        &&& known(self.log@@.history) ==> self.host_inv() && view(self.storage()) == run(self.log@@.view0, self.log@@.history)
+        &&& log_refines(self.log@@.view0, self.log@@.history)
+        &&& self.responses@.len() == self.log@@.history.len()
+        &&& forall|i: int| 0 <= i < self.log@@.history.len() ==> self.responses@[i].0 == (#[trigger] self.log@@.history[i]).op
+            && reads(self.log@@.history[i].label, self.responses@[i].1)
     }
 }
 
@@ -413,7 +414,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
     /// (`ev_ok`): the driver's invariant; StateMatch (storage's compared part is the replay of the log); no open
     /// segment; and LogLegal (the grouped log's closed segments are legal spec actions).
     pub open spec fn events_inv(self) -> bool {
-        let e = self.events@;
+        let e = self.events@@;
         self::events::ev_ok(e.ev) ==> {
             &&& self.host_inv()
             &&& hview(self.storage()) == self::events::ereplay(e.h0, e.ev)
