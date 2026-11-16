@@ -286,6 +286,14 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         crate::ports::kad::surface::views::key_of_kb(kbucket::into_kb(self.kbuckets.spec_local_key()))
     }
 
+    /// [A20-8] What the invariant certifies of the log, for the run model (`ports/kad/exec_bridge.rs`): it refines the
+    /// node's spec from its identity and no segment is open.
+    pub proof fn lemma_exec_cert(&self)
+        requires self.inv(),
+        ensures gl::log_inv(self.cfg_of(), self.gid(), self.log_of()), gl::fully_closed(self.log_of()),
+    {
+    }
+
     /// [K4] THE PORT'S COMPOSITION: N behaviours (the unmodified rust-libp2p Kademlia code, ported), each with its
     /// invariant (which every verified entry point keeps), the identities the model's index space (KG1: the nodes'
     /// ranks are 0..N), one configuration, run under a schedule under which every consumed packet had been sent in
@@ -3123,6 +3131,7 @@ where
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
         ensures r.wf(), r.inv(),
+            r.log_of() == Seq::<gl::Entry>::empty(), // [A20-8] a fresh node's log is empty (the run model's first boundary)
     {
         proof { use_type_invariant(&config); } // [fix, KAD-11, KAD-12, KAD-13] `config.wf()`, the caller's obligation before
         let local_key = kbucket::Key::from(id);

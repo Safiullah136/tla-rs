@@ -245,7 +245,13 @@ impl ExecBridge<RelayP> for RelayWire {
         w.dst as int
     }
 
-    proof fn lemma_consumed_trig(&self, cfg: (), i: int, log: Seq<Entry<RelayP>>, k: int) {
+    open spec fn is_rcv(&self, e: Entry<RelayP>) -> bool { e is Recv }
+
+    open spec fn rcv_pos(&self, cfg: (), log: Seq<Entry<RelayP>>, k: int) -> int { crate::protocol::ghost_log_exec::trig_pos::<RelayP>(log, k) }
+
+    open spec fn at_close(&self) -> bool { false }
+
+    proof fn lemma_consumed_pos(&self, cfg: (), i: int, log: Seq<Entry<RelayP>>, k: int) {
         lemma_boundaries_adjacent::<RelayP>(log, k);
         gx::lemma_opener_pos::<RelayP>(log, seg_hi::<RelayP>(log, k) - 1);
     }

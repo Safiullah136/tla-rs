@@ -604,8 +604,8 @@ commit-position reading to the vote messages that carry one); a direct send goes
 only by the broadcast labels (`lemma_bcast_kinds`). `theorem_exec_raftrs` then states cluster safety for every
 run of fresh `RawNode`s whose calls are wrapped steps, under P1–P3, with no `run_ok` and no premise over a
 schedule. OpenRaft, whose segments stay open across calls, is an instance since A20-7 (the log the model reads
-is the sequential view; `theorem_exec_openraft`). raft-rs's crash runs are still on their own branch
-(`theorem_crash_run`, `raftrs-b45`).
+is the sequential view; `theorem_exec_openraft`). raft-rs's crash runs have their own theorem
+(`theorem_crash_run`, B45).
 
 **Runs with restarts (O13, 2026-11-13; `protocol/ghost_log_crash.rs`).** A restart does not grow the log: it
 keeps some entries of the crashed incarnation's log, in their order, and records its own after them. The model
@@ -630,6 +630,31 @@ position born no later than that call. R0 is the host's sending rule (a held rep
 report that releases its ticket) and mentions no crash: that an out position stays out through every later
 step is proved (`outs_stay`, a clause of the step contract's `raw_grows`), and a restart keeps it in the new
 incarnation's certified log.
+
+**The other cases (A20-7 to A20-9, 2026-11-13).** OpenRaft is an instance since A20-7 (the run model reads the
+view `glog`, which is certified at every boundary and grows by prefix; `ports/openraft/exec_bridge.rs`). Three
+more cases were connected on 2026-11-13:
+
+- *libp2p-kad and smoltcp* (`ports/kad/exec_bridge.rs`, `ports/smoltcp/exec_bridge.rs`). Their segments carry the
+  packet they consume in the `Close` label, not in a `Recv` opener, so the bridge gained a receipt position of its
+  own (`is_rcv`, `rcv_pos`) and a second way to place it before the stamp: where receipts are read at the `Close`
+  (`at_close`), the log must be closed at every call boundary, so the call that recorded the `Close` is the call
+  that recorded the segment's first record (`lemma_closed_cut`). Both ports' invariants have `fully_closed`.
+  Neither port keeps a record of what it hands out and in (and what the receiver is handed is not what the sender
+  handed out: libp2p's handler, smoltcp's two sequence-number bases), so the wire is the model's packet and both
+  records are read off the log (`picks`): the two halves of IOMatch hold by construction, and `net_ok` says that a
+  packet a call consumed was recorded as sent by a call that had returned before. What ties the records to the
+  host's events stays the step contracts (`sent_ok` and `recv_ok` at kad, `consumes_seg` and `rec_sends` at
+  smoltcp). So for these two cases A20 removes C1 as a premise and restates C2 over calls instead of over stamps;
+  it does not reach the host's own messages, as it does for raft-rs.
+- *Timely* (`protocol/Timely/exec.rs`). The progress channels are FIFO queues, not a grow-only network, so the
+  instance is of A18-6's FIFO theorem, not of `theorem_exec_run_ok`: an event's stamp is the start of the call
+  that recorded it, `stamps_ok` follows from P1, and `fifo_ok` from its counterpart over calls (`net_fifo`).
+  `iface_t` stays a premise.
+
+Not instances: TiKV (its composition has no network; a segment is admitted by evidence about the other stores,
+`ev_ok`), Qdrant and delta-rs (the nodes meet through a replicated log or an object store, not through messages),
+Mako (no step contracts). They would need a run model over shared state, which is not built.
 
 The relay example (`examples/relay.rs`) checks the cyclic pair in Verus. Two nodes run one function each,
 `on_msg`: handed the other node's letter, it records the receipt, the send and the close, and hands its own letter

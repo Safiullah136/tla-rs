@@ -241,6 +241,7 @@ pub proof fn lemma_cconsumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg
     requires
         certs_ok::<Q>(cfg, cfinals(xs)),
         cexec_ok::<Q, B>(b, cfg, xs),
+        !b.at_close(), // [A20-8] receipts are read at the segment's trigger (the crash model's one instance, OpenRaft)
         0 <= i < xs.len(),
         0 <= k < nsegs::<Q>(final_log(xs[i].r)),
         Q::consumed(cfg, i, final_log(xs[i].r), k) is Some,
@@ -248,6 +249,7 @@ pub proof fn lemma_cconsumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg
         handed_in(xs[i].r, rt.0, rt.1),
         b.reads(cfg, i, final_log(xs[i].r)[trig_pos::<Q>(final_log(xs[i].r), k)], xs[i].r.recvd[rt.0 + 1][rt.1]),
         0 <= trig_pos::<Q>(final_log(xs[i].r), k),
+        b.rcv_pos(cfg, final_log(xs[i].r), k) == trig_pos::<Q>(final_log(xs[i].r), k), // [A20-8] the receipt is the trigger
         xs[i].r.ts[rt.0] <= cseg_stamp(xs[i], k),
 {
     let x = xs[i];
@@ -258,7 +260,8 @@ pub proof fn lemma_cconsumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg
     assert(cnode_ok::<Q, B>(b, cfg, i, x));
     assert(timing_ok(r));
     assert(node_cert_from::<Q>(Q::init_of(cfg, i), li, Q::consts(cfg, i)));
-    b.lemma_consumed_trig(cfg, i, li, k);
+    b.lemma_consumed_pos(cfg, i, li, k);
+    assert(b.rcv_pos(cfg, li, k) == trig_pos::<Q>(li, k));
     lemma_trig_le_first::<Q>(li, k);
     lemma_first_pos::<Q>(li, k);
     let q = trig_pos::<Q>(li, k);
@@ -269,7 +272,7 @@ pub proof fn lemma_cconsumer<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg
     let q1 = lemma_born_trace(x, n, q);
     let lq = r.logs[bq + 1];
     assert(recvs_read::<Q, B>(b, cfg, i, r.logs[bq + 1], r.recvd[bq + 1]));
-    assert(lq[q1] is Recv);
+    assert(b.is_rcv(lq[q1]));
     let t = choose|t: int| 0 <= t < r.recvd[bq + 1].len() && b.reads(cfg, i, lq[q1], #[trigger] r.recvd[bq + 1][t]);
     // A fresh node had been handed nothing, so the receipt has a birth call.
     assert(bq >= 0);
@@ -300,6 +303,7 @@ pub proof fn lemma_cc2_at<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::Cfg, x
     requires
         certs_ok::<Q>(cfg, cfinals(xs)),
         cexec_ok::<Q, B>(b, cfg, xs),
+        !b.at_close(), // [A20-8] receipts are read at the segment's trigger (the crash model's one instance, OpenRaft)
         0 <= i < xs.len(),
         0 <= k < nsegs::<Q>(final_log(xs[i].r)),
         Q::consumed(cfg, i, final_log(xs[i].r), k) is Some,
@@ -356,6 +360,7 @@ pub proof fn theorem_crash_run_ok<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q
     requires
         certs_ok::<Q>(cfg, cfinals(xs)),
         cexec_ok::<Q, B>(b, cfg, xs),
+        !b.at_close(), // [A20-8] receipts are read at the segment's trigger (the crash model's one instance, OpenRaft)
     ensures
         run_ok::<Q>(cfg, cfinals(xs), cexec_stamp(xs)),
 {
@@ -390,6 +395,7 @@ pub proof fn theorem_crash_run<Q: RunProtocol, B: ExecBridge<Q>>(b: B, cfg: Q::C
     requires
         certs_ok::<Q>(cfg, cfinals(xs)),
         cexec_ok::<Q, B>(b, cfg, xs),
+        !b.at_close(), // [A20-8] receipts are read at the segment's trigger (the crash model's one instance, OpenRaft)
     ensures
         sched_ok::<Q>(cfg, cfinals(xs), sched),
         causal::<Q>(cfg, cfinals(xs), sched),

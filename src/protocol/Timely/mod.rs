@@ -24,3 +24,4 @@ pub mod worker; // [R7] the worker model (views, local actions)
 pub mod ghost_log; // [R1, R7] the worker's ghost log, an instance of the common core
 pub mod ghost_log_compose; // [R5b, R7] the composition, an instance of the library's with environment events
 pub mod run; // [A18-6] the progress channels on the run theorem: FIFO per channel instead of the head premise
+pub mod exec; // [A20-9] the progress channels on the run model: C1 from the calls, FIFO over the calls
