@@ -444,9 +444,9 @@ impl<T: Storage> RawNode<T> {
     pub open spec fn wf(&self) -> bool {
         &&& self.raft.inv()
         // [A19] IOMatch's send half: what was handed out stays recorded (`Raft::inv`'s `wire_ok` covers the queue)
-        &&& crate::ports::raftrs::surface::bindings::sent_ok(self.sent@, self.raft.universe(), self.raft.log@)
+        &&& crate::ports::raftrs::surface::bindings::sent_ok(self.sent@, self.raft.universe(), self.raft.log@@)
         // [A19] IOMatch's receive half: every `Recv` this incarnation recorded reads a message handed to `step`
-        &&& crate::ports::raftrs::surface::bindings::recvd_ok(self.recvd@, self.recv_base@, self.raft.universe(), self.raft.log@)
+        &&& crate::ports::raftrs::surface::bindings::recvd_ok(self.recvd@, self.recv_base@, self.raft.universe(), self.raft.log@@)
         // [A20-2] and the handed-out messages name this node as their sender
         &&& crate::ports::raftrs::surface::bindings::sent_from(self.sent@, self.raft.universe(), self.raft.c@.my_id)
         &&& self.commit_since_index < u64::MAX
@@ -460,7 +460,7 @@ impl<T: Storage> RawNode<T> {
                 self.commit_since_index <= self.raft.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index
         // [B45, R2' (c)] a pending Ready record with entries has its mark: the certificate's log ends at its last entry
         &&& forall|i: int| 0 <= i < self.records@.len() && (#[trigger] self.records@[i]).last_entry is Some ==>
-                crate::ports::raftrs::certs::record_marked(self.raft.log@, self.records@[i].number,
+                crate::ports::raftrs::certs::record_marked(self.raft.log@@, self.records@[i].number,
                     self.records@[i].last_entry.unwrap().0, self.records@[i].last_entry.unwrap().1)
     }
 
@@ -622,7 +622,7 @@ impl<T: Storage> RawNode<T> {
     {
         assert_ne!(config.id, 0, "config.id must not be zero");
         let r = Raft::new(config, store, logger)?;
-        let ghost recv_base0 = r.log@.len(); // [A19] this incarnation's records start here
+        let ghost recv_base0 = r.log@@.len(); // [A19] this incarnation's records start here
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),
@@ -687,11 +687,11 @@ impl<T: Storage> RawNode<T> {
             &&& n.records@.len() == 0
             // [A3] the base case of the ghost-log induction: LInit
             &&& n.raft.inv()
-            &&& fully_closed(n.raft.log@) // [A9] the configuration load is the first closed segment
+            &&& fully_closed(n.raft.log@@) // [A9] the configuration load is the first closed segment
             // [A20-2] a fresh node: nothing handed out or in, and no receipt in its log
             &&& n.sent@.len() == 0 && n.recvd@.len() == 0
-            &&& n.recv_base@ == n.raft.log@.len()
-            &&& crate::ports::raftrs::surface::bindings::no_recvs(Seq::<crate::protocol::Raft::ghost_log::Entry>::empty(), n.raft.log@)
+            &&& n.recv_base@ == n.raft.log@@.len()
+            &&& crate::ports::raftrs::surface::bindings::no_recvs(Seq::<crate::protocol::Raft::ghost_log::Entry>::empty(), n.raft.log@@)
         },
     {
         if !Self::config_in_gate(config) {
@@ -735,6 +735,8 @@ impl<T: Storage> RawNode<T> {
             init_config: idx_view(voters, voters), // [A9] the universe is the initial configuration
             my_id: rank(voters, r.r.id),
         });
+        r.log = Tracked(crate::protocol::ghost_log_handle::GLog::new(r.c@)); // [A21] the fresh node's log, bound to its constants (the log was empty)
+        proof { crate::protocol::ghost_log_handle::GLog::<crate::protocol::Raft::ghost_log::RaftP>::lemma_spec_of(Seq::empty(), r.c@); }
         proof {
             r.prs.conf.learners@.lemma_len0_is_empty();
             r.prs.conf.learners_next@.lemma_len0_is_empty();
@@ -755,7 +757,7 @@ impl<T: Storage> RawNode<T> {
         // [A9] load the (static) configuration: the first closed segment
         r.load_config();
         proof { assert(r.inv()); }
-        let ghost recv_base0 = r.log@.len(); // [A19] this incarnation's records start here
+        let ghost recv_base0 = r.log@@.len(); // [A19] this incarnation's records start here
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),
@@ -969,6 +971,7 @@ impl<T: Storage> RawNode<T> {
     /// (`restart_log`), and `prev` is its durable certificate: a crash before its first
     /// Ready is persisted resumes from `prev` again.
     #[verifier::spinoff_prover] // [B45, R2' (c)] the records-and-marks clause of `wf` tipped it over its limit
+    #[verifier::rlimit(40)] // [A21] the log is read through its handle
     pub fn new_from_store(config: &Config, store: T, logger: &Logger, Ghost(u): Ghost<Set<u64>>, Ghost(prev): Ghost<Seq<GhostEntry>>) -> (r: Result<Self>)
         requires store.wf(), store.synchronous(), // [0b-0] see `Storage::synchronous`
             store.spec_first_index() - 1 == store.spec_snapshot_index(), // [A10] `Raft::new`
@@ -981,9 +984,9 @@ impl<T: Storage> RawNode<T> {
             &&& n.raft.r.id == config.id
             &&& n.raft.r.state == StateRole::Follower
             &&& n.raft.universe@ == u
-            &&& crate::ports::raftrs::certs::durable_cert(n.raft.log@).log == prev
-            &&& n.raft.log@ == Self::restart_log(prev, store.spec_hard_state())
-            &&& fully_closed(n.raft.log@)
+            &&& crate::ports::raftrs::certs::durable_cert(n.raft.log@@).log == prev
+            &&& n.raft.log@@ == Self::restart_log(prev, store.spec_hard_state())
+            &&& fully_closed(n.raft.log@@)
             &&& n.records@.len() == 0
         },
     {
@@ -1023,7 +1026,9 @@ impl<T: Storage> RawNode<T> {
             init_config: idx_view(u, u),
             my_id: rank(u, r.r.id),
         });
-        r.log = Ghost(prev);
+        proof { crate::protocol::Raft::ghost_log::lemma_fully_closed_props(prev); }
+        r.log = Tracked(crate::protocol::ghost_log_handle::GLog::from_log(prev, r.c@)); // [A21] the restarted node's log: the certificate's
+        proof { crate::protocol::ghost_log_handle::GLog::<crate::protocol::Raft::ghost_log::RaftP>::lemma_spec_of(prev, r.c@); }
         proof {
             // the log view over the certificate's log is that log: the store holds the window
             // and the snapshot's term, the certificate the rest (an empty unstable window)
@@ -1052,11 +1057,11 @@ impl<T: Storage> RawNode<T> {
             assert(r.c_bound());
             assert(r.wire_ok());
             assert(r.wf());
-            assert(crate::ports::raftrs::certs::certs_ok_of(r.c@, r.universe(), r.log@));
+            assert(crate::ports::raftrs::certs::certs_ok_of(r.c@, r.universe(), r.log@@));
         }
         // [A14 H2] the restart's marks: the previous certificate, covered
-        let ghost lp = r.log@;
-        r.log = Ghost(lp.push(crate::ports::raftrs::certs::ready_mark_of(hs, 0)));
+        let ghost lp = r.log@@;
+        proof { r.log.borrow_mut().mark(crate::ports::raftrs::certs::ready_mark_of(hs, 0)->Mark_0); } // [A21]
         proof {
             crate::protocol::Raft::ghost_log::lemma_push_mark(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0)->Mark_0, r.c@);
             lemma_routed_push_non_close(lp, crate::ports::raftrs::certs::ready_mark_of(hs, 0));
@@ -1065,8 +1070,8 @@ impl<T: Storage> RawNode<T> {
             assert(crate::ports::raftrs::certs::cert_ok_of(Cert { log: lp, view: replay(lp), durable: hs, number: 0 }, r.c@, u));
             crate::ports::raftrs::certs::lemma_certs_push_ready(r.c@, u, lp, hs, 0);
         }
-        let ghost lq = r.log@;
-        r.log = Ghost(lq.push(crate::ports::raftrs::certs::persisted_mark_of(0)));
+        let ghost lq = r.log@@;
+        proof { r.log.borrow_mut().mark(crate::ports::raftrs::certs::persisted_mark_of(0)->Mark_0); } // [A21]
         // [fix F10] (B45) the stored term and vote, nothing pending
         r.tv = crate::ports::raftrs::raft::TvTrack { term: hs.term, vote: hs.vote, pending: None };
         proof {
@@ -1077,8 +1082,8 @@ impl<T: Storage> RawNode<T> {
             assert(r.certs_ok());
         }
         // [A11] the restart segment: one step-aside
-        let ghost l0 = r.log@;
-        r.log = Ghost(l0.push(GhostEntry::Tick));
+        let ghost l0 = r.log@@;
+        proof { r.log.borrow_mut().open(GhostEntry::Tick); } // [A21]
         proof {
             crate::ports::raftrs::certs::lemma_b45_push_auto(l0, GhostEntry::Tick, r.c@.my_id, r.tv.term, r.tv.vote, r.tv.pending); // [fix F10] (B45)
             lemma_seg_open(l0, GhostEntry::Tick, r.c@);
@@ -1090,36 +1095,36 @@ impl<T: Storage> RawNode<T> {
         r.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
         r.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(Set::<int>::empty())));
         proof {
-            assert(replay(r.log@) == (LState {
+            assert(replay(r.log@@) == (LState {
                 role: LServerRole::Follower,
                 votes_granted: Set::<int>::empty(),
                 pending_reads: Seq::<LReadReq>::empty(),
                 served_ctxs: Set::<int>::empty(),
                 ..v
             }));
-            assert(r.state_view() == replay(r.log@));
+            assert(r.state_view() == replay(r.log@@));
             assert(r.coupled());
-            assert(seg_state(r.log@) == v);
-            assert(seg_sends(r.log@) == Seq::<crate::protocol::Raft::types::LRaftMessage>::empty());
-            assert(LStepAside(v, replay(r.log@), r.c@, seg_sends(r.log@)));
-            assert(seg_dsts_ok(r.log@, ActionLabel::StepAside)) by {
-                lemma_no_send_entries(r.log@, last_boundary(r.log@), r.log@.len() as int);
+            assert(seg_state(r.log@@) == v);
+            assert(seg_sends(r.log@@) == Seq::<crate::protocol::Raft::types::LRaftMessage>::empty());
+            assert(LStepAside(v, replay(r.log@@), r.c@, seg_sends(r.log@@)));
+            assert(seg_dsts_ok(r.log@@, ActionLabel::StepAside)) by {
+                lemma_no_send_entries(r.log@@, last_boundary(r.log@@), r.log@@.len() as int);
             }
         }
-        r.close_seg_cert(Ghost(crate::ports::raftrs::coupling::RPerm { label: ActionLabel::StepAside, post: replay(r.log@), sends: seg_sends(r.log@) }));   // [SR] certified before the close
+        r.close_seg_cert(Ghost(crate::ports::raftrs::coupling::RPerm { label: ActionLabel::StepAside, post: replay(r.log@@), sends: seg_sends(r.log@@) }));   // [SR] certified before the close
         proof {
-            assert(r.log@ == Self::restart_log(prev, hs));
+            assert(r.log@@ == Self::restart_log(prev, hs));
             assert(r.role_inv()); // [A14 H1] on the restart segment's replay: the tally and the answered contexts are reset
             assert(r.certs_ok());
             // [A14 H2] the durable certificate is the previous one
-            assert forall|k: int| prev.len() + 2 <= k < r.log@.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] r.log@[k]) by {}
-            assert(r.log@.take(prev.len() as int) =~= prev);
-            crate::ports::raftrs::certs::lemma_durable_pos_restart(prev, hs, r.log@);
+            assert forall|k: int| prev.len() + 2 <= k < r.log@@.len() implies !crate::ports::raftrs::certs::is_ready_mark(#[trigger] r.log@@[k]) by {}
+            assert(r.log@@.take(prev.len() as int) =~= prev);
+            crate::ports::raftrs::certs::lemma_durable_pos_restart(prev, hs, r.log@@);
             assert(r.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
-            crate::ports::raftrs::outputs::lemma_read_outs_empty(r.log@);
+            crate::ports::raftrs::outputs::lemma_read_outs_empty(r.log@@);
             assert(r.inv());
         }
-        let ghost recv_base0 = r.log@.len(); // [A19] this incarnation's records start here
+        let ghost recv_base0 = r.log@@.len(); // [A19] this incarnation's records start here
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),
@@ -1467,7 +1472,7 @@ impl<T: Storage> RawNode<T> {
             proof {
                 let u = self.raft.universe();
                 assert forall|j: int| 0 <= j < self.sent@.len() && crate::ports::raftrs::surface::scope_gen::modeled_msg_type((#[trigger] self.sent@[j]).msg_type) implies
-                    crate::ports::raftrs::surface::bindings::comps_recorded_in(self.raft.log@, u, self.sent@[j], crate::ports::raftrs::surface::views::msg_view_count(self.sent@[j])) by {
+                    crate::ports::raftrs::surface::bindings::comps_recorded_in(self.raft.log@@, u, self.sent@[j], crate::ports::raftrs::surface::views::msg_view_count(self.sent@[j])) by {
                     if j >= sent0.len() {
                         let i = j - sent0.len();
                         assert(self.sent@[j] == pre_q.msgs@[i]);
@@ -1523,11 +1528,11 @@ impl<T: Storage> RawNode<T> {
             crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.last_cert().log),
             // [fix F10] (B45) messages that may leave before this Ready is persisted: every Ready from the durable
             // one on, the durable certificate included, carries this Ready's term and vote
-            rd.spec_messages().len() > 0 ==> crate::ports::raftrs::certs::tv_early_ok(self.raft.log@),
+            rd.spec_messages().len() > 0 ==> crate::ports::raftrs::certs::tv_early_ok(self.raft.log@@),
             // [B45, M5] and the node is a leader at the Ready's mark (the last entry): a cut for the crash composition
-            rd.spec_messages().len() > 0 ==> self.raft.log@.len() > 0
-                && crate::ports::raftrs::certs::is_ready_mark(self.raft.log@.last())
-                && replay(self.raft.log@.drop_last()).role is Leader,
+            rd.spec_messages().len() > 0 ==> self.raft.log@@.len() > 0
+                && crate::ports::raftrs::certs::is_ready_mark(self.raft.log@@.last())
+                && replay(self.raft.log@@.drop_last()).role is Leader,
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -1562,7 +1567,7 @@ impl<T: Storage> RawNode<T> {
         proof {
             assert(self.raft == old(self).raft);
             assert(forall|i: int| 0 <= i < recs0.len() && (#[trigger] recs0[i]).last_entry is Some ==>
-                crate::ports::raftrs::certs::record_marked(old(self).raft.log@, recs0[i].number,
+                crate::ports::raftrs::certs::record_marked(old(self).raft.log@@, recs0[i].number,
                     recs0[i].last_entry.unwrap().0, recs0[i].last_entry.unwrap().1));
         }
 
@@ -1578,17 +1583,17 @@ impl<T: Storage> RawNode<T> {
             rd.hs = Some(hs);
         }
 
-        let ghost l_rs = self.raft.log@; // [A13 F2] the log the read outputs are witnessed in
+        let ghost l_rs = self.raft.log@@; // [A13 F2] the log the read outputs are witnessed in
         if !self.raft.read_states.is_empty() {
             let ghost pre = self.raft;
             rd.read_states = crate::ports::raftrs::shims::take_vec(&mut self.raft.r.read_states);
             proof {
                 // [A13 F2] the outputs leave with their witnesses; none wait behind
                 assert(pre.read_outs_ok());
-                assert(rd.read_states@ == pre.r.read_states@ && pre.log@ == l_rs);
+                assert(rd.read_states@ == pre.r.read_states@ && pre.log@@ == l_rs);
                 assert(crate::ports::raftrs::outputs::read_outs_ok_of(rd.read_states@, l_rs));
                 assert(self.raft.r.read_states@ =~= Seq::<ReadState>::empty());
-                crate::ports::raftrs::outputs::lemma_read_outs_empty(self.raft.log@);
+                crate::ports::raftrs::outputs::lemma_read_outs_empty(self.raft.log@@);
                 assert(self.raft.state_view() == pre.state_view());
                 assert(self.raft.match_view() =~= pre.match_view());
                 assert(self.raft.votes_view() =~= pre.votes_view());
@@ -1640,11 +1645,11 @@ impl<T: Storage> RawNode<T> {
         proof {
             // [A13 F2] the log only grew since the outputs were taken
             if rd.read_states@.len() == 0 {
-                crate::ports::raftrs::outputs::lemma_read_outs_empty(self.raft.log@);
+                crate::ports::raftrs::outputs::lemma_read_outs_empty(self.raft.log@@);
                 assert(rd.read_states@ =~= Seq::<ReadState>::empty());
             } else {
                 assert(crate::ports::raftrs::outputs::read_outs_ok_of(rd.read_states@, l_rs));
-                assert(self.raft.log@ == l_rs);
+                assert(self.raft.log@@ == l_rs);
             }
         }
         let ghost k = self.raft.cert_now(self.max_number);
@@ -1656,10 +1661,10 @@ impl<T: Storage> RawNode<T> {
         rd.is_persisted_msg = self.raft.state != StateRole::Leader || self.raft.tv.pending.is_some();
         proof {
             if !rd.is_persisted_msg {
-                crate::ports::raftrs::certs::lemma_b45_early(self.raft.log@, self.raft.c@.my_id, self.raft.tv.term, self.raft.tv.vote);
+                crate::ports::raftrs::certs::lemma_b45_early(self.raft.log@@, self.raft.c@.my_id, self.raft.tv.term, self.raft.tv.vote);
                 // [B45, M5] the mark just pushed, on the leader's state
-                assert(self.raft.log@.drop_last() =~= pre_cert.log@);
-                assert(replay(pre_cert.log@) == pre_cert.state_view());
+                assert(self.raft.log@@.drop_last() =~= pre_cert.log@@);
+                assert(replay(pre_cert.log@@) == pre_cert.state_view());
                 assert(pre_cert.r.state == StateRole::Leader);
             }
         }
@@ -1683,11 +1688,11 @@ impl<T: Storage> RawNode<T> {
         proof {
             // [B45, R2' (c)] the earlier records keep their marks: the log only grew
             assert(self.records@ == recs0);
-            assert(crate::protocol::Raft::ghost_log::log_grows(old(self).raft.log@, self.raft.log@));
+            assert(crate::protocol::Raft::ghost_log::log_grows(old(self).raft.log@@, self.raft.log@@));
             assert forall|i: int| 0 <= i < recs0.len() && (#[trigger] recs0[i]).last_entry is Some implies
-                crate::ports::raftrs::certs::record_marked(self.raft.log@, recs0[i].number,
+                crate::ports::raftrs::certs::record_marked(self.raft.log@@, recs0[i].number,
                     recs0[i].last_entry.unwrap().0, recs0[i].last_entry.unwrap().1) by {
-                crate::ports::raftrs::certs::lemma_record_marked_grow(old(self).raft.log@, self.raft.log@, recs0[i].number,
+                crate::ports::raftrs::certs::lemma_record_marked_grow(old(self).raft.log@@, self.raft.log@@, recs0[i].number,
                     recs0[i].last_entry.unwrap().0, recs0[i].last_entry.unwrap().1);
             }
         }
@@ -1707,19 +1712,19 @@ impl<T: Storage> RawNode<T> {
                 assert(pre_cert.log_view()[idx - 1] == rl.entry_view_at(pre_cert.base(), idx as int));
                 assert(rl.spec_term_at(idx as int) == tm as int);
                 assert(pre_cert.log_view()[idx - 1].term == tm as int);
-                assert(replay(pre_cert.log@) == pre_cert.state_view());
-                crate::ports::raftrs::certs::lemma_record_marked_push(pre_cert.log@, pre_cert.spec_hard_state(), self.max_number,
-                    replay(pre_cert.log@), idx, tm);
-                assert(self.raft.log@ == pre_cert.log@.push(crate::ports::raftrs::certs::ready_mark_of(pre_cert.spec_hard_state(), self.max_number)));
+                assert(replay(pre_cert.log@@) == pre_cert.state_view());
+                crate::ports::raftrs::certs::lemma_record_marked_push(pre_cert.log@@, pre_cert.spec_hard_state(), self.max_number,
+                    replay(pre_cert.log@@), idx, tm);
+                assert(self.raft.log@@ == pre_cert.log@@.push(crate::ports::raftrs::certs::ready_mark_of(pre_cert.spec_hard_state(), self.max_number)));
                 assert(rd_record.number == self.max_number);
-                assert(crate::ports::raftrs::certs::record_marked(self.raft.log@, rd_record.number, idx, tm));
+                assert(crate::ports::raftrs::certs::record_marked(self.raft.log@@, rd_record.number, idx, tm));
             }
         }
         self.records.push_back(rd_record);
         proof {
             assert(self.records@ == recs0.push(rd_record));
             assert forall|i: int| 0 <= i < self.records@.len() && (#[trigger] self.records@[i]).last_entry is Some implies
-                crate::ports::raftrs::certs::record_marked(self.raft.log@, self.records@[i].number,
+                crate::ports::raftrs::certs::record_marked(self.raft.log@@, self.records@[i].number,
                     self.records@[i].last_entry.unwrap().0, self.records@[i].last_entry.unwrap().1) by {
                 if i < recs0.len() { assert(self.records@[i] == recs0[i]); } else { assert(self.records@[i] == rd_record); }
             }
@@ -1825,7 +1830,7 @@ impl<T: Storage> RawNode<T> {
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index, // [0b-0]
             old(self).raft.apply_ok(applied as int), // [A9]
         ensures
-            crate::ports::raftrs::certs::marks_kept(old(self).raft.log@, self.raft.log@), // [A14 H2]
+            crate::ports::raftrs::certs::marks_kept(old(self).raft.log@@, self.raft.log@@), // [A14 H2]
             self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
         self.raft.commit_apply(applied);
@@ -1864,7 +1869,7 @@ impl<T: Storage> RawNode<T> {
                 // [A10] a snapshot record popped names a position `on_persist_snap` accepts
                 snap_index != 0 ==> snap_index <= self.raft.r.raft_log.committed && snap_index < self.raft.r.raft_log.unstable.offset,
                 // [B45, R2' (P3)] the entry to persist is a popped record's, reported, with its mark in the log
-                index != 0 ==> nr <= number && crate::ports::raftrs::certs::record_marked(self.raft.log@, nr, index, term),
+                index != 0 ==> nr <= number && crate::ports::raftrs::certs::record_marked(self.raft.log@@, nr, index, term),
             decreases self.records@.len(),
         {
             if self.records.len() == 0 {
@@ -1877,7 +1882,7 @@ impl<T: Storage> RawNode<T> {
             let record = self.records.pop_front().unwrap();
             proof {
                 assert(record == recs0[0]);
-                assert(record.last_entry is Some ==> crate::ports::raftrs::certs::record_marked(self.raft.log@,
+                assert(record.last_entry is Some ==> crate::ports::raftrs::certs::record_marked(self.raft.log@@,
                     record.number, record.last_entry.unwrap().0, record.last_entry.unwrap().1));
             }
 
@@ -1896,7 +1901,7 @@ impl<T: Storage> RawNode<T> {
         // [A11, A14 H2] the report is recorded: every `Ready` mark numbered up to it is
         // covered, and the durable certificate is the last of them (a Ready's, or its
         // LightReady's: `durable_cert`)
-        let ghost l0 = self.raft.log@;
+        let ghost l0 = self.raft.log@@;
         self.raft.ghost_mark_persisted(number);
         proof {
             // [B45, R2' (P3)] the popped record's mark is covered now
@@ -1904,13 +1909,13 @@ impl<T: Storage> RawNode<T> {
                 crate::ports::raftrs::certs::lemma_persisted_witness_report(l0, number, nr, index, term);
             }
         }
-        let ghost l1 = self.raft.log@;
+        let ghost l1 = self.raft.log@@;
         if snap_index != 0 {
             self.raft.on_persist_snap(snap_index);
         }
         proof {
             if index != 0 {
-                crate::ports::raftrs::certs::lemma_persisted_witness_grow(l1, self.raft.log@, index, term as int);
+                crate::ports::raftrs::certs::lemma_persisted_witness_grow(l1, self.raft.log@@, index, term as int);
             }
         }
         if index != 0 {
@@ -2067,7 +2072,7 @@ impl<T: Storage> RawNode<T> {
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index,
             old(self).raft.apply_ok(applied as int), // [A9]
         ensures
-            crate::ports::raftrs::certs::marks_kept(old(self).raft.log@, self.raft.log@), // [A14 H2]
+            crate::ports::raftrs::certs::marks_kept(old(self).raft.log@@, self.raft.log@@), // [A14 H2]
             self.prev_hs == old(self).prev_hs, self.raft.universe == old(self).raft.universe, // [A13 F3]
     {
         self.commit_apply(applied);

@@ -2145,7 +2145,7 @@ type invariant, so what its operations keep is a property of every value of the 
 - `GLog<P>`, the sequential log (one open segment at a time). Its invariant is the log-side invariant plus the
   send rule: the closed prefix refines and is well-formed, and **the open segment has recorded a `Send` only under a
   certification whose permission names it** (`handle_ok`). The operations: `open`, `set`, `mark` record freely (a
-  write needs no certification); `certify(perm)` fixes the open segment's permission, once; `send` needs the
+  write needs no certification); `certify(perm)` gives the open segment its permission; `send` needs the
   permission to name the message next; `close` needs the state reached and the messages sent to be the
   permission's, and proves nothing about the action; `extend_closed` appends whole closed segments shown legal
   together (a step that computes its segments as a value). The permission, `certified` and `next_send` are A22's
@@ -2201,14 +2201,35 @@ restart).
   therefore stay. The other ghost fields of a case (OpenRaft's shadow log, vote record, durable prefix; smoltcp's
   sequence-number origins) are still plain ghost fields tied to the log by the coupling invariant.
 
-**Status.** Branch `log-handle` (on main `c91b1efb`; the earlier `log-iface` is superseded). **Gate green** at
-`d5218975` (2026-11-16: format, test, lint, rolling 9,471 verified / 0 errors, drift, mako; no trigger notes; logs
-`~/gate-logs/log-handle-d5218975`). Negative controls: all rejected. Not merged.
+**A21-3, raft-rs (2026-11-16, branch `raftrs-handle`).** `Raft::log` is a `Tracked<GLog<RaftP>>`. raft-rs
+records entry by entry, so it uses the handle's fine-grained operations, and A22's rule is now the type's:
 
-**Next (not started).** raft-rs and kad through `LogNode` (their writes are already two primitives, `push` and
-`set_log`: `push` becomes the handle's operation for the record's kind, `set_log` a `rollback`, and A22's
-`ghost_send_cert` / `close_seg_cert` the handle's `send` / `close`); Timely (private field already); Qdrant's
-`NodeLog` (a `guarded_resource!` with its own rule).
+- the 17 writes: openers are `open`; state writes are `set`; marks are `mark`; **a send is `certify(perm)` then
+  `send`, a close is `certify(perm)` then `close`** (`ghost_send_cert`, `close_seg_cert` and their `_if` forms;
+  the private uncertified `ghost_send` / `close_seg` now take the permission too, since the handle has no
+  uncertified send or close); the leader's emission and a multi-entry append, which compute the log as a value,
+  are `extend_to`; a dangling opener is taken back by `retract_opener`.
+- the constants: `Raft::new` builds the handle on placeholder constants and `RawNode::new` rebinds it once the
+  node's constants are known (the log is still empty); a restart builds it from the certificate (`from_log`).
+  `hlog_inv` ("the handle is bound to the node's constants, and its records satisfy the log invariant") replaces
+  `log_inv(self.log@, self.c@)` in the contracts.
+- the library gained what raft-rs needed: `certify` may be repeated (raft-rs names its action at each send; the
+  new permission must begin with the sends already recorded), `extend_to`, `retract_opener`, `from_log`. The
+  handle's invariant no longer says "only an open segment holds a permission" (a raft-rs close of an empty
+  segment is certified on a closed log); smoltcp states "no certification held" in its own `hlog_inv`.
+- `ghost_log_node.rs` is reduced to the permission and its certification: the `LogNode` trait and its exec
+  operations (raft-rs was the one user) are replaced by the handle's operations.
+- the generated per-field writers (`ghost_fields_gen.rs`) come from the generator as before
+  (`scripts/ghost_log_gen.py`: a port may state the invariant through its own predicate, `log_inv_pre`).
+- rlimits raised where the extra view tipped a function over: `tick_heartbeat`, `answer_reads`,
+  `RawNode::new_from_store` (40), `append_entry` (80, own solver), `become_leader` (60 to 120), `restore`
+  (120 to 240, own solver); smoltcp's `lemma_data_sync` (30). No logic changed; no executable line changed.
+
+**Status.** smoltcp and OpenRaft: merged into main `bbdb8f12` (gate green at `d5218975`, 2026-11-16: 9,471
+verified / 0 errors, no trigger notes; logs `~/gate-logs/log-handle-d5218975`). raft-rs: branch `raftrs-handle`.
+
+**Next (not started).** kad (31 assignments; its log is a list of segments, `ghost_log_segs`); Timely (private
+field already); Qdrant's `NodeLog` (a `guarded_resource!` with its own rule).
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 

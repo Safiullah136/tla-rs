@@ -246,9 +246,8 @@ consumed, what changed, and which message entered a queue. Merely finding a log 
 state is insufficient. Code that receives 10 but writes and records 20 might preserve a state invariant
 while failing to implement the request.
 
-Treat the log as append-only by default. [LogNode::settle](../../src/protocol/ghost_log_node.rs) has a narrow
-exception: under its `dangling_opener` contract, it may retract an opener with no subsequent state writes
-or sends. This does not permit discarding certified segments, actual effects, or outputs.
+Treat the log as append-only by default. [GLog::retract_opener](../../src/protocol/ghost_log_handle.rs) has a
+narrow exception: it may retract an opener that is the log's last record (no subsequent state writes or sends). This does not permit discarding certified segments, actual effects, or outputs.
 
 The shared core's `Entry<P>` contains `Recv/Tick/Set/Send/Close/Mark`. **Replay applies only `Set` records.**
 Action conditions, log-shape constraints, and I/O bindings give `Send/Recv` their meaning. The equality
@@ -304,7 +303,7 @@ inductive proofs.
 |---|---|
 | Appending, replay, boundaries, closure, and the local execution theorem | [ghost_log_core](../../src/protocol/ghost_log_core.rs) |
 | Openers, labels, destinations, and whole-segment construction | [ghost_log_local](../../src/protocol/ghost_log_local.rs) |
-| Ghost operations called from executable code | [ghost_log_node](../../src/protocol/ghost_log_node.rs) |
+| Ghost operations called from executable code | [ghost_log_handle](../../src/protocol/ghost_log_handle.rs) (the log's handle, `GLog`); permissions in [ghost_log_node](../../src/protocol/ghost_log_node.rs) |
 | Binding queued messages, application outputs, and batch messages to records | [ghost_log_bind](../../src/protocol/ghost_log_bind.rs), [ghost_log_wire](../../src/protocol/ghost_log_wire.rs), [ghost_log_outputs](../../src/protocol/ghost_log_outputs.rs) |
 | Persistence certificates and their preservation as the log grows | [ghost_log_certs](../../src/protocol/ghost_log_certs.rs) |
 | Typed event exchange | [ExchangeWith / lemma_exchange in ghost_log_core](../../src/protocol/ghost_log_core.rs) |

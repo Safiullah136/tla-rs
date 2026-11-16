@@ -148,7 +148,7 @@ impl<T: Storage> Raft<T> {
     /// [A13 F2] Every read output waiting for the next `Ready` is a completed read,
     /// witnessed in the ghost log (`outputs.rs`).
     pub open spec fn read_outs_ok(&self) -> bool {
-        crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@)
+        crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@@)
     }
 
     /// Emission rule E1: every message of a modeled type queued for the wire
@@ -171,7 +171,7 @@ impl<T: Storage> Raft<T> {
     /// server from one semantic send).
     // [A7-5 BR1] every component (an append's entries) has its own Send
     pub open spec fn wire_recorded(&self, m: Message) -> bool {
-        comps_recorded_in(self.log@, self.universe(), m, msg_view_count(m))
+        comps_recorded_in(self.log@@, self.universe(), m, msg_view_count(m))
     }
 }
 

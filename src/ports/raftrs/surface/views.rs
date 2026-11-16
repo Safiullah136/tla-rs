@@ -337,7 +337,7 @@ impl<T: Storage> Raft<T> {
     /// [A14 H3] The spec log the ghost log replays: what `RaftLog::log_view_over` reads
     /// at the positions the node holds no entry of (compacted away). Under `coupled`
     /// the view over it is itself: what the node holds agrees with the replay.
-    pub open spec fn base(&self) -> Seq<LLogEntry> { replay(self.log@).log }
+    pub open spec fn base(&self) -> Seq<LLogEntry> { replay(self.log@@).log }
 
     /// The log as the spec reads it: the node's window, store and pending snapshot
     /// over the replay's compacted part.

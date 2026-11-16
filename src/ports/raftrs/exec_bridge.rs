@@ -247,7 +247,7 @@ impl ExecBridge<RaftP> for RaftRsWire {
 /// One call of a `RawNode`: what the step template (`surface/step.rs`) ensures of every wrapped method.
 pub open spec fn rn_call<T: Storage>(a: RawNode<T>, b: RawNode<T>) -> bool {
     &&& b.wf()
-    &&& crate::protocol::Raft::ghost_log::log_grows(a.raft.log@, b.raft.log@)
+    &&& crate::protocol::Raft::ghost_log::log_grows(a.raft.log@@, b.raft.log@@)
     &&& gx::grows(a.sent@, b.sent@)
     &&& gx::grows(a.recvd@, b.recvd@)
     &&& b.recv_base@ == a.recv_base@
@@ -259,14 +259,14 @@ pub open spec fn rn_call<T: Storage>(a: RawNode<T>, b: RawNode<T>) -> bool {
 pub open spec fn rn_fresh<T: Storage>(a: RawNode<T>) -> bool {
     &&& a.wf()
     &&& a.sent@.len() == 0 && a.recvd@.len() == 0
-    &&& a.recv_base@ == a.raft.log@.len()
-    &&& no_recvs(Seq::<GEntry>::empty(), a.raft.log@)
+    &&& a.recv_base@ == a.raft.log@@.len()
+    &&& no_recvs(Seq::<GEntry>::empty(), a.raft.log@@)
 }
 
 /// A node's run as the run model sees it: its states at the call boundaries, and the calls' times.
 pub open spec fn rn_run<T: Storage>(st: Seq<RawNode<T>>, ts: Seq<int>, te: Seq<int>) -> gx::NodeRun<RaftP, Message> {
     gx::NodeRun {
-        logs: Seq::new(st.len(), |c: int| st[c].raft.log@),
+        logs: Seq::new(st.len(), |c: int| st[c].raft.log@@),
         sent: Seq::new(st.len(), |c: int| st[c].sent@),
         recvd: Seq::new(st.len(), |c: int| st[c].recvd@),
         ts: ts,
@@ -302,17 +302,17 @@ pub proof fn lemma_rn_kept<T: Storage>(u: Set<u64>, i: int, st: Seq<RawNode<T>>,
         st[c].raft.universe() == u,
         st[c].raft.c == st[0].raft.c,
         st[c].recv_base@ == st[0].recv_base@,
-        crate::protocol::Raft::ghost_log::log_grows(st[0].raft.log@, st[c].raft.log@),
+        crate::protocol::Raft::ghost_log::log_grows(st[0].raft.log@@, st[c].raft.log@@),
     decreases c,
 {
     if c == 0 {
-        gk::lemma_log_grows_refl::<RaftP>(st[0].raft.log@);
+        gk::lemma_log_grows_refl::<RaftP>(st[0].raft.log@@);
     } else {
         lemma_rn_kept(u, i, st, ts, te, c - 1);
         let c1 = c - 1;
         assert(rn_call(st[c1], st[c1 + 1]));
         assert(c1 + 1 == c);
-        gk::lemma_log_grows_trans::<RaftP>(st[0].raft.log@, st[c - 1].raft.log@, st[c].raft.log@);
+        gk::lemma_log_grows_trans::<RaftP>(st[0].raft.log@@, st[c - 1].raft.log@@, st[c].raft.log@@);
     }
 }
 
@@ -332,23 +332,23 @@ pub proof fn lemma_rn_node_ok<T: Storage>(u: Set<u64>, i: int, st: Seq<RawNode<T
     assert forall|c: int| 0 <= c <= gx::ncalls(r) implies #[trigger] gx::bound_ok::<RaftP, RaftRsWire>(b, cfg, i, r, c) by {
         lemma_rn_kept(u, i, st, ts, te, c);
         let s = st[c];
-        assert(r.logs[c] == s.raft.log@ && r.sent[c] == s.sent@ && r.recvd[c] == s.recvd@);
+        assert(r.logs[c] == s.raft.log@@ && r.sent[c] == s.sent@ && r.recvd[c] == s.recvd@);
         // the node's rank is `i` (its constants, which every call keeps)
         st[0].raft.lemma_node_cert();
         assert(s.raft.c@.my_id == i);
-        assert(sent_ok(s.sent@, u, s.raft.log@) && sent_from(s.sent@, u, i));
-        assert forall|x: int| 0 <= x < s.sent@.len() implies b.recorded(cfg, i, s.raft.log@, #[trigger] s.sent@[x]) by {}
-        assert(recvd_ok(s.recvd@, s.recv_base@, u, s.raft.log@));
-        assert forall|q: int| 0 <= q < s.raft.log@.len() && (#[trigger] s.raft.log@[q]) is Recv implies
-            exists|t: int| 0 <= t < s.recvd@.len() && b.reads(cfg, i, s.raft.log@[q], #[trigger] s.recvd@[t]) by {
+        assert(sent_ok(s.sent@, u, s.raft.log@@) && sent_from(s.sent@, u, i));
+        assert forall|x: int| 0 <= x < s.sent@.len() implies b.recorded(cfg, i, s.raft.log@@, #[trigger] s.sent@[x]) by {}
+        assert(recvd_ok(s.recvd@, s.recv_base@, u, s.raft.log@@));
+        assert forall|q: int| 0 <= q < s.raft.log@@.len() && (#[trigger] s.raft.log@@[q]) is Recv implies
+            exists|t: int| 0 <= t < s.recvd@.len() && b.reads(cfg, i, s.raft.log@@[q], #[trigger] s.recvd@[t]) by {
             if q < st[0].recv_base@ {
                 // the fresh node's log holds no receipt
-                gk::lemma_log_grows_keeps::<RaftP>(st[0].raft.log@, s.raft.log@, q);
+                gk::lemma_log_grows_keeps::<RaftP>(st[0].raft.log@@, s.raft.log@@, q);
                 reveal(no_recvs);
-                assert(!(st[0].raft.log@[q] is Recv));
+                assert(!(st[0].raft.log@@[q] is Recv));
             } else {
-                let t = choose|t: int| 0 <= t < s.recvd@.len() && recv_modeled(s.recvd@[t]) && #[trigger] recv_reads(u, s.raft.log@[q], s.recvd@[t]);
-                assert(b.reads(cfg, i, s.raft.log@[q], s.recvd@[t]));
+                let t = choose|t: int| 0 <= t < s.recvd@.len() && recv_modeled(s.recvd@[t]) && #[trigger] recv_reads(u, s.raft.log@@[q], s.recvd@[t]);
+                assert(b.reads(cfg, i, s.raft.log@@[q], s.recvd@[t]));
             }
         }
     }
@@ -389,7 +389,7 @@ pub proof fn theorem_exec_raftrs<T: Storage>(u: Set<u64>, sts: Seq<Seq<RawNode<T
         assert(rank(u, s.raft.r.id) == s.raft.c@.my_id);
         assert(s.raft.c@.my_id == i);
         assert(logs[i] == gx::final_log(runs[i]));
-        assert(logs[i] == s.raft.log@);
+        assert(logs[i] == s.raft.log@@);
     }
     assert(certs_ok(logs, n, cfg0));
     lemma_certs_ok(logs, n, cfg0);

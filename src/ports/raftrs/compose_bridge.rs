@@ -32,7 +32,7 @@ impl<T: Storage> Raft<T> {
         requires self.inv(),
         ensures
             self.c@ == cluster_c(self.universe().len() as int, idx_view(self.universe(), self.universe()), rank(self.universe(), self.r.id)),
-            node_cert(self.log@, self.universe().len() as int, idx_view(self.universe(), self.universe()), rank(self.universe(), self.r.id)),
+            node_cert(self.log@@, self.universe().len() as int, idx_view(self.universe(), self.universe()), rank(self.universe(), self.r.id)),
     {
     }
 }

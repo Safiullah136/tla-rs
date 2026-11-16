@@ -77,7 +77,7 @@ pub open spec fn log_conf_free(log: Seq<LLogEntry>, lo: int, hi: int) -> bool {
 impl<T: Storage> Raft<T> {
     /// Coupling: the ghost log replays to the state view.
     pub open spec fn coupled(&self) -> bool {
-        replay(self.log@) == self.state_view()
+        replay(self.log@@) == self.state_view()
     }
 
     /// The ghost constants agree with the configuration: this node's id,
@@ -121,11 +121,11 @@ impl<T: Storage> Raft<T> {
     /// What a crash leaves is the durable one (`durable_cert`); a restart resumes
     /// from it (`new_from_store`).
     pub open spec fn certs_ok(&self) -> bool {
-        &&& crate::ports::raftrs::certs::certs_ok_of(self.c@, self.universe(), self.log@)
+        &&& crate::ports::raftrs::certs::certs_ok_of(self.c@, self.universe(), self.log@@)
         // [fix F10] (B45, T1) and the term and vote the Readies carried, and no append or snapshot sent to itself
-        &&& crate::ports::raftrs::certs::b45_log_ok(self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending)
+        &&& crate::ports::raftrs::certs::b45_log_ok(self.log@@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending)
         // [B45, R2' (e)] and what each commit counted the leader for
-        &&& crate::ports::raftrs::certs::commits_ok(self.log@, self.c@)
+        &&& crate::ports::raftrs::certs::commits_ok(self.log@@, self.c@)
     }
 
     /// The mid-action invariant: everything `inv` says except that the log
@@ -145,9 +145,9 @@ impl<T: Storage> Raft<T> {
         &&& self.coupled()
         &&& self.role_inv()
         &&& self.wire_ok()
-        &&& log_inv(self.log@, self.c@)
-        &&& log_wf(self.log@)
-        &&& routed(self.log@)
+        &&& self.hlog_inv()
+        &&& log_wf(self.log@@)
+        &&& routed(self.log@@)
         &&& self.certs_ok() // [A11]
         &&& self.read_outs_ok() // [A13 F2]
     }
@@ -156,7 +156,7 @@ impl<T: Storage> Raft<T> {
     /// (an open segment); re-established at every `close_seg`.
     pub open spec fn inv(&self) -> bool {
         &&& self.inv_mid()
-        &&& fully_closed(self.log@)
+        &&& fully_closed(self.log@@)
     }
 }
 

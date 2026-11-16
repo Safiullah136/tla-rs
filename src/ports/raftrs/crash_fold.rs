@@ -776,13 +776,13 @@ impl<T: crate::ports::raftrs::storage::Storage> crate::ports::raftrs::Raft<T> {
     pub proof fn lemma_inc_ok(&self)
         requires self.inv(),
         ensures
-            inc_ok(self.log@, self.c@, self.universe()),
+            inc_ok(self.log@@, self.c@, self.universe()),
             self.c@ == rc::cluster_c(self.universe().len() as int,
                 crate::ports::raftrs::coupling::idx_view(self.universe(), self.universe()),
                 crate::ports::raftrs::coupling::rank(self.universe(), self.r.id)),
     {
         self.lemma_node_cert();
-        crate::ports::raftrs::certs::lemma_b45_parts(self.log@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending);
+        crate::ports::raftrs::certs::lemma_b45_parts(self.log@@, self.c@.my_id, self.tv.term, self.tv.vote, self.tv.pending);
     }
 }
 

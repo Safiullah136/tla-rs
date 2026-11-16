@@ -34,12 +34,16 @@ group "keep a copy of a handle and put it back" "use of moved value" 2 '
     proof fn bad2(tracked g: TlHandle) -> (tracked r: (TlHandle, TlHandle)) { let tracked a = g; let tracked b = g; (a, b) }'
 
 # --- against the rule ---
-group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history" "precondition not satisfied" 8 '
+group "a send in an uncertified segment / one the permission does not name / a close uncertified / a certification that does not hold / unchecked closed segments / a change outside a resource rule / a rollback the rule does not allow / a restart from a value that is no ticket history / a log value not shown legal / a certification that drops recorded sends / taking back a record that is no dangling opener / a restarted log not shown legal" "precondition not satisfied" 12 '
     proof fn bad1<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is None { g.send(0, m); }
     proof fn bad2<P: LocalInv>(tracked g: &mut GLog<P>, m: P::Msg) requires old(g).perm() is Some { g.send(0, m); }
     proof fn bad3<P: LocalInv>(tracked g: &mut GLog<P>) requires old(g).perm() is None { g.close(); }
     proof fn bad4<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires old(g).perm() is None { g.certify(p); }
     proof fn bad5<P: LocalInv>(tracked g: &mut GLog<P>, es: Seq<Entry<P>>) { g.extend_closed(es); }
+    proof fn bad9<P: LocalInv>(tracked g: &mut GLog<P>, l2: Seq<Entry<P>>) requires old(g)@.is_prefix_of(l2) { g.extend_to(l2); }
+    proof fn bad10<P: LocalInv>(tracked g: &mut GLog<P>, p: crate::protocol::ghost_log_node::Perm<P>) requires crate::protocol::ghost_log_node::certified::<P>(old(g)@, old(g).consts(), p) { g.certify(p); }
+    proof fn bad11<P: LocalInv>(tracked g: &mut GLog<P>, l0: Seq<Entry<P>>) requires old(g)@.len() > 0, old(g)@ == l0.push(old(g)@.last()) { g.retract_opener(l0); }
+    proof fn bad12<P: LocalInv>(l: Seq<Entry<P>>, c: P::Consts) -> (tracked g: GLog<P>) { GLog::from_log(l, c) }
     proof fn bad6(tracked g: &mut TlHandle, v: TLog, env: LConstants) { g.update(v, env); }
     proof fn bad7(tracked g: &mut TlHandle, tracked c: TlPoint) { g.rollback(c); }
     proof fn bad8(tracked g: &mut TlHandle, v: TLog) { g.reset(v); }'
@@ -47,8 +51,11 @@ group "a send in an uncertified segment / one the permission does not name / a c
 # --- who may install a fresh or restarted handle ---
 # (the type cannot stop a handle being replaced by a new one; these are the only places that do)
 allowed='src/ports/smoltcp/socket/tcp.rs:GLog::new
+src/ports/raftrs/raft.rs:GLog::new
+src/ports/raftrs/raw_node.rs:GLog::new
+src/ports/raftrs/raw_node.rs:GLog::from_log
 src/ports/openraft/coupling/gstate.rs:TlHandle::new
 src/ports/openraft/coupling/restart.rs:borrow_mut().reset'
-found=$(grep -rnoE 'GLog::(<[A-Za-z]+>::)?new|TlHandle::new|borrow_mut\(\)\.reset' src --include=*.rs | grep -v '^src/protocol/ghost_log_handle.rs' | sed -E 's/^([^:]+):[0-9]+:/\1:/' | sort -u)
+found=$(grep -rnoE 'GLog::(<[A-Za-z]+>::)?(new|from_log)|TlHandle::new|borrow_mut\(\)\.reset' src --include=*.rs | grep -v '^src/protocol/ghost_log_handle.rs' | sed -E 's/^([^:]+):[0-9]+:/\1:/' | sort -u)
 if [ "$found" == "$(echo "$allowed" | sort -u)" ]; then echo "fresh/restart sites: as listed ($(echo "$found" | wc -l))"; else echo "fresh/restart sites differ from the list:"; echo "$found"; rc=1; fi
 exit $rc
