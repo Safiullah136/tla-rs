@@ -152,7 +152,7 @@ pub proof fn lemma_map_grows(a: Seq<Frame>, b: Seq<Frame>, f: spec_fn(Frame) -> 
     ensures gx::grows(a.map_values(f), b.map_values(f)),
 {
     assert(b.map_values(f).take(a.len() as int) =~= a.map_values(f)) by {
-        assert forall|k: int| 0 <= k < a.len() implies b.map_values(f).take(a.len() as int)[k] == a.map_values(f)[k] by {
+        assert forall|k: int| 0 <= k < a.len() implies b.map_values(f).take(a.len() as int)[k] == #[trigger] a.map_values(f)[k] by {
             assert(b.take(a.len() as int)[k] == a[k]);
         }
     }
