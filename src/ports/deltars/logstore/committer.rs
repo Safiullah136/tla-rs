@@ -158,14 +158,14 @@ impl FileSystemCommitter { // [port, T4] `impl Committer for FileSystemCommitter
             self.strategy_spec() == CommitStrategy::ConditionalPut,
             payload is LogBytes,
             owner(payload->LogBytes_0) == old(sv).me@,
-            version as int <= old(sv).h@.len(),
+            version as int <= old(sv).h@@.len(),
             // [DL7-2] the send rule: the request stands in the writer's log as its last segment's send. The segment was
             // certified as the writer's action before the record ([SB-4]'s guarantee `lands` is what certified it)
             crate::ports::deltars::coupling::writer::put_recorded(*wl, version as int, payload->LogBytes_0),
         ensures
             grows_except(*old(sv), *final(sv), Some((version as int, payload->LogBytes_0))),
-            r matches Ok(CommitResponse::Committed) ==> version < final(sv).h@.len() && final(sv).h@[version as int] == payload->LogBytes_0,
-            r matches Ok(CommitResponse::Conflict { .. }) ==> version < final(sv).h@.len(),
+            r matches Ok(CommitResponse::Committed) ==> version < final(sv).h@@.len() && final(sv).h@@[version as int] == payload->LogBytes_0,
+            r matches Ok(CommitResponse::Conflict { .. }) ==> version < final(sv).h@@.len(),
             r matches Err(e) ==> !(e is CommitConflict) && !(e is MaxCommitAttempts) && !(e is VersionAlreadyExists),
     {
         match (self.strategy, payload) {

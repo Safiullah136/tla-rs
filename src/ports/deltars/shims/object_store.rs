@@ -146,12 +146,12 @@ impl DynObjectStore {
         requires
             opts.mode is Create,
             uri_version(*location) is Some,
-            0 <= uri_version(*location)->0 <= old(sv).h@.len(),
+            0 <= uri_version(*location)->0 <= old(sv).h@@.len(),
             crate::ports::deltars::coupling::writer::put_recorded(*wl, uri_version(*location)->0, payload_bytes(payload)),
         ensures
             crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), Some((uri_version(*location)->0, payload_bytes(payload)))),
-            r is Ok ==> uri_version(*location)->0 < final(sv).h@.len() && final(sv).h@[uri_version(*location)->0] == payload_bytes(payload),
-            r matches Err(Error::AlreadyExists { .. }) ==> uri_version(*location)->0 < final(sv).h@.len(),
+            r is Ok ==> uri_version(*location)->0 < final(sv).h@@.len() && final(sv).h@@[uri_version(*location)->0] == payload_bytes(payload),
+            r matches Err(Error::AlreadyExists { .. }) ==> uri_version(*location)->0 < final(sv).h@@.len(),
     {
         unimplemented!("host: object store")
     }

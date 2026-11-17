@@ -107,15 +107,15 @@ pub struct WPoint {
 
 /// The requests the store was handed, as the spec's messages.
 pub open spec fn puts_sent(i: int, sv: StoreView) -> Seq<DMsg> {
-    Seq::new(sv.puts@.len(), |j: int| put_msg(i, sv.puts@[j]))
+    Seq::new(sv.puts@@.len(), |j: int| put_msg(i, sv.puts@@[j]))
 }
 
 /// IOMatch at a boundary: the receive record is the log's receipts; every request the store was handed is one the
 /// log records as sent, in order (the log may be ahead by the request recorded and not yet handed out).
 pub open spec fn io_le(p: WPoint) -> bool {
     &&& p.wl.recvd@@ == recv_rec(p.wl.log@@)
-    &&& p.sv.puts@.len() <= sent_rec(p.wl.log@@).len()
-    &&& forall|j: int| #![trigger p.sv.puts@[j]] 0 <= j < p.sv.puts@.len() ==> sent_rec(p.wl.log@@)[j] == put_msg(widx(p.wl), p.sv.puts@[j])
+    &&& p.sv.puts@@.len() <= sent_rec(p.wl.log@@).len()
+    &&& forall|j: int| #![trigger p.sv.puts@@[j]] 0 <= j < p.sv.puts@@.len() ==> sent_rec(p.wl.log@@)[j] == put_msg(widx(p.wl), p.sv.puts@@[j])
 }
 
 /// A boundary of a writer's run: what `wl_put` and `wl_finish` leave (and `WLog::new`).
@@ -146,7 +146,7 @@ pub proof fn lemma_put_bound(wl: WLog, wl0: WLog, K: crate::ports::deltars::coup
 /// One call: the log and the store's put record only grow.
 pub open spec fn w_call(a: WPoint, b: WPoint) -> bool {
     &&& log_grows::<DeltaD>(a.wl.log@@, b.wl.log@@)
-    &&& gx::grows(a.sv.puts@, b.sv.puts@)
+    &&& gx::grows(a.sv.puts@@, b.sv.puts@@)
 }
 
 /// Writer `i`'s run as the run model sees it.
@@ -173,12 +173,12 @@ pub open spec fn w_run_ok(c: DConsts, i: int, st: Seq<WPoint>, ts: Seq<int>, te:
 
 /// The store's put record, mapped, grows with it.
 proof fn lemma_puts_grow_sent(i: int, a: StoreView, b: StoreView)
-    requires gx::grows(a.puts@, b.puts@),
+    requires gx::grows(a.puts@@, b.puts@@),
     ensures gx::grows(puts_sent(i, a), puts_sent(i, b)),
 {
-    assert(puts_sent(i, b).take(a.puts@.len() as int) =~= puts_sent(i, a)) by {
-        assert forall|k: int| 0 <= k < a.puts@.len() implies puts_sent(i, b).take(a.puts@.len() as int)[k] == puts_sent(i, a)[k] by {
-            assert(b.puts@.take(a.puts@.len() as int)[k] == a.puts@[k]);
+    assert(puts_sent(i, b).take(a.puts@@.len() as int) =~= puts_sent(i, a)) by {
+        assert forall|k: int| 0 <= k < a.puts@@.len() implies puts_sent(i, b).take(a.puts@@.len() as int)[k] == #[trigger] puts_sent(i, a)[k] by {
+            assert(b.puts@@.take(a.puts@@.len() as int)[k] == a.puts@@[k]);
         }
     }
 }
@@ -206,8 +206,8 @@ pub proof fn lemma_w_node_ok(cfg: DCfg, i: int, st: Seq<WPoint>, ts: Seq<int>, t
         let sv = st[x].sv;
         assert(r.logs[x] == l && r.sent[x] == puts_sent(i, sv) && r.recvd[x] == st[x].wl.recvd@@);
         assert forall|u: int| 0 <= u < r.sent[x].len() implies b.recorded(cfg, i, l, #[trigger] r.sent[x][u]) by {
-            assert(r.sent[x][u] == put_msg(i, sv.puts@[u]));
-            assert(sent_rec(l)[u] == put_msg(widx(st[x].wl), sv.puts@[u]));
+            assert(r.sent[x][u] == put_msg(i, sv.puts@@[u]));
+            assert(sent_rec(l)[u] == put_msg(widx(st[x].wl), sv.puts@@[u]));
             gx::lemma_picks_from::<DeltaD, DMsg>(l, sent_of(), u);
         }
         assert forall|p: int| 0 <= p < l.len() && b.is_rcv(#[trigger] l[p]) implies
@@ -266,6 +266,77 @@ pub open spec fn w_last(ws: Seq<Seq<WPoint>>, w: int) -> WPoint {
     ws[w][ws[w].len() - 1]
 }
 
+/// The premises of the end-to-end theorem.
+pub open spec fn d_exec_pre(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Seq<WPoint>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> bool {
+    &&& dcfg_ok(cfg)
+    &&& ws.len() == cfg.ids.len() && ts.len() == ws.len() && te.len() == ws.len()
+    &&& store_ok(cfg, sr)
+    &&& forall|w: int| 0 <= w < ws.len() ==> w_run_ok(consts_of(cfg, w + 1), w + 1, #[trigger] ws[w], ts[w], te[w])
+    &&& gx::net_ok::<DeltaD, DeltaWire>(DeltaWire, cfg, d_runs(sr, ws, ts, te))
+}
+
+/// Writer `w`'s final log is its last point's, certified.
+proof fn lemma_d_final(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Seq<WPoint>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>, w: int)
+    requires d_exec_pre(cfg, sr, ws, ts, te), 0 <= w < ws.len(),
+    ensures
+        gx::finals(d_runs(sr, ws, ts, te))[w + 1] == w_last(ws, w).wl.log@@,
+        w_bound(consts_of(cfg, w + 1), w_last(ws, w)),
+        gc::node_cert_from::<DeltaD>(init_node(), w_last(ws, w).wl.log@@, consts_of(cfg, w + 1)),
+{
+    assert(w_run_ok(consts_of(cfg, w + 1), w + 1, ws[w], ts[w], te[w]));
+    assert(w_bound(consts_of(cfg, w + 1), ws[w][ws[w].len() - 1]));
+    lemma_w_cert(consts_of(cfg, w + 1), w_last(ws, w));
+    let r = d_runs(sr, ws, ts, te)[w + 1];
+    assert(r == w_run(w + 1, ws[w], ts[w], te[w]));
+    assert(gx::final_log(r) == ws[w][ws[w].len() - 1].wl.log@@);
+}
+
+/// The whole of writer `w`'s final log replays to its last point's node.
+proof fn lemma_d_final_node(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Seq<WPoint>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>, w: int)
+    requires d_exec_pre(cfg, sr, ws, ts, te), 0 <= w < ws.len(),
+    ensures
+        ({
+            let l = gx::finals(d_runs(sr, ws, ts, te))[w + 1];
+            replay_from::<DeltaD>(init_node(), l.take(seg_lo::<DeltaD>(l, nsegs::<DeltaD>(l)))) == wnode(w_last(ws, w).wl.log@)
+        }),
+{
+    lemma_d_final(cfg, sr, ws, ts, te, w);
+    let l = w_last(ws, w).wl.log@@;
+    lemma_all_segs(l);
+    assert(l.take(l.len() as int) =~= l);
+}
+
+/// The run model's premises hold of the runs, and every final log is certified.
+proof fn lemma_d_exec_ok(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Seq<WPoint>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>)
+    requires d_exec_pre(cfg, sr, ws, ts, te),
+    ensures
+        gc::certs_ok::<DeltaD>(cfg, gx::finals(d_runs(sr, ws, ts, te))),
+        gx::exec_ok::<DeltaD, DeltaWire>(DeltaWire, cfg, d_runs(sr, ws, ts, te)),
+{
+    let runs = d_runs(sr, ws, ts, te);
+    let logs = gx::finals(runs);
+    let n = nn(cfg);
+    assert(runs.len() == n);
+    assert forall|i: int| 0 <= i < n implies gc::node_cert_from::<DeltaD>(init_node(), #[trigger] logs[i], consts_of(cfg, i)) by {
+        if i > 0 {
+            lemma_d_final(cfg, sr, ws, ts, te, i - 1);
+        }
+    }
+    assert forall|i: int| 0 <= i < runs.len() implies gx::node_ok::<DeltaD, DeltaWire>(DeltaWire, cfg, i, #[trigger] runs[i]) by {
+        if i > 0 {
+            let w = i - 1;
+            assert(w_run_ok(consts_of(cfg, w + 1), w + 1, ws[w], ts[w], te[w]));
+            lemma_w_node_ok(cfg, i, ws[w], ts[w], te[w]);
+        }
+    }
+    assert forall|i: int| 0 <= i < runs.len() implies gx::timing_ok(#[trigger] runs[i]) by {
+        if i > 0 {
+            let w = i - 1;
+            assert(w_run_ok(consts_of(cfg, w + 1), w + 1, ws[w], ts[w], te[w]));
+        }
+    }
+}
+
 /// [DL7-5] delta-rs, end to end, for every run: a store that keeps its contract and writers whose commit loops are
 /// the verified ones, under P1 to P3, have a schedule under which their logs form a behavior of the distributed
 /// spec. It ends in a state that satisfies the distributed invariant, whose writers are the writers' logs replayed;
@@ -273,11 +344,8 @@ pub open spec fn w_last(ws: Seq<Seq<WPoint>>, w: int) -> WPoint {
 /// its application agrees with it: `Committed(v)` names its version, after `Conflict` it is in none.
 pub proof fn theorem_exec_delta(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Seq<WPoint>>, ts: Seq<Seq<int>>, te: Seq<Seq<int>>) -> (r: (Seq<int>, DState))
     requires
-        dcfg_ok(cfg),
-        ws.len() == cfg.ids.len(), ts.len() == ws.len(), te.len() == ws.len(),
-        store_ok(cfg, sr),
-        forall|w: int| 0 <= w < ws.len() ==> w_run_ok(consts_of(cfg, w + 1), w + 1, #[trigger] ws[w], ts[w], te[w]),
-        gx::net_ok::<DeltaD, DeltaWire>(DeltaWire, cfg, d_runs(sr, ws, ts, te)),
+        // the store's contract, the writers' verified loops, P1 to P3
+        d_exec_pre(cfg, sr, ws, ts, te),
     ensures
         // a behavior of the distributed spec
         gc::behavior_of::<DeltaD>(cfg, gx::finals(d_runs(sr, ws, ts, te)), r.0)[0] == dinit_s(cfg),
@@ -300,37 +368,8 @@ pub proof fn theorem_exec_delta(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Se
 {
     let runs = d_runs(sr, ws, ts, te);
     let logs = gx::finals(runs);
-    let b = DeltaWire;
-    let n = nn(cfg);
-    assert(runs.len() == n);
-    // every node's final log is certified
-    assert forall|i: int| 0 <= i < n implies gc::node_cert_from::<DeltaD>(init_node(), #[trigger] logs[i], consts_of(cfg, i)) by {
-        if i > 0 {
-            let w = i - 1;
-            assert(w_run_ok(consts_of(cfg, w + 1), w + 1, ws[w], ts[w], te[w]));
-            let p = w_last(ws, w);
-            assert(w_bound(consts_of(cfg, i), ws[w][ws[w].len() - 1]));
-            lemma_w_cert(consts_of(cfg, i), p);
-            assert(logs[i] == p.wl.log@@);
-        }
-    }
-    assert(gc::certs_ok::<DeltaD>(cfg, logs));
-    // every node keeps the per-call guarantees
-    assert forall|i: int| 0 <= i < runs.len() implies gx::node_ok::<DeltaD, DeltaWire>(b, cfg, i, #[trigger] runs[i]) by {
-        if i > 0 {
-            let w = i - 1;
-            assert(w_run_ok(consts_of(cfg, w + 1), w + 1, ws[w], ts[w], te[w]));
-            lemma_w_node_ok(cfg, i, ws[w], ts[w], te[w]);
-        }
-    }
-    assert forall|i: int| 0 <= i < runs.len() implies gx::timing_ok(#[trigger] runs[i]) by {
-        if i > 0 {
-            let w = i - 1;
-            assert(w_run_ok(consts_of(cfg, w + 1), w + 1, ws[w], ts[w], te[w]));
-        }
-    }
-    assert(gx::exec_ok::<DeltaD, DeltaWire>(b, cfg, runs));
-    let sched = gx::theorem_exec_run::<DeltaD, DeltaWire>(b, cfg, runs);
+    lemma_d_exec_ok(cfg, sr, ws, ts, te);
+    let sched = gx::theorem_exec_run::<DeltaD, DeltaWire>(DeltaWire, cfg, runs);
     gc::theorem_compose::<DeltaD>(cfg, logs, sched);
     let m = sched.len() as int;
     let ds = gc::ds_at::<DeltaD>(cfg, logs, sched, m);
@@ -338,15 +377,9 @@ pub proof fn theorem_exec_delta(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Se
     assert(ds == gc::behavior_of::<DeltaD>(cfg, logs, sched)[m]);
     // the schedule ran every segment: the writers of the last state are the logs replayed
     assert forall|w: int| 0 <= w < ws.len() implies ds.nodes[w + 1] == wnode(#[trigger] w_last(ws, w).wl.log@) by {
-        let i = w + 1;
-        assert(w_run_ok(consts_of(cfg, w + 1), w + 1, ws[w], ts[w], te[w]));
-        let p = w_last(ws, w);
-        assert(w_bound(consts_of(cfg, i), ws[w][ws[w].len() - 1]));
-        assert(logs[i] == p.wl.log@@);
-        assert(gc::count(sched, i, m) == nsegs::<DeltaD>(logs[i]));
-        lemma_all_segs(logs[i]);
-        assert(logs[i].take(logs[i].len() as int) =~= logs[i]);
-        assert(DeltaD::node_of(ds, i) == replay_from::<DeltaD>(init_node(), logs[i]));
+        assert(gc::count(sched, w + 1, m) == nsegs::<DeltaD>(logs[w + 1]));
+        lemma_d_final_node(cfg, sr, ws, ts, te, w);
+        assert(DeltaD::node_of(ds, w + 1) == ds.nodes[w + 1]);
     }
     theorem_dist_safety(cfg, ds);
     assert forall|w: int| 0 <= w < ws.len() implies match wnode(#[trigger] w_last(ws, w).wl.log@).told {

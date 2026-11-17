@@ -131,7 +131,7 @@ impl EagerSnapshot {
         ensures
             grows_except(*old(sv), *final(sv), None),
             r matches Ok(s) ==> (version matches Some(v) ==> snapshot_version(&s) == v
-                && v < final(sv).h@.len() && snap_h(&s) == final(sv).h@.take(v + 1)),
+                && v < final(sv).h@@.len() && snap_h(&s) == final(sv).h@@.take(v + 1)),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
     {
         unimplemented!("host: snapshot replay")
@@ -144,7 +144,7 @@ impl EagerSnapshot {
         ensures
             grows_except(*old(sv), *final(sv), None),
             r is Ok ==> (version matches Some(v) ==> snapshot_version(final(self)) == v
-                && v < final(sv).h@.len() && snap_h(final(self)) == final(sv).h@.take(v + 1)),
+                && v < final(sv).h@@.len() && snap_h(final(self)) == final(sv).h@@.take(v + 1)),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
     {
         unimplemented!("host: snapshot replay")

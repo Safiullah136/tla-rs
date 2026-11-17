@@ -114,8 +114,8 @@ impl WLog {
         requires !c.store,
         ensures wcert(r), wlog_ok(r.log@, c), wnode(r.log@) == init_node(), r.log@@ == Seq::<Entry<DeltaD>>::empty(), r.recvd@@ == Seq::<DMsg>::empty(), r.hk@ == Seq::<Bytes>::empty(),
     {
-        let tracked g = GLog::<DeltaD>::new(c);
-        let tracked h = GHist::<DMsg>::new(Seq::empty());
+        let tracked g: GLog<DeltaD> = GLog::new(c);
+        let tracked h: GHist<DMsg> = GHist::new(Seq::empty());
         proof {
             GLog::<DeltaD>::lemma_spec_of(Seq::<Entry<DeltaD>>::empty(), c);
             g.lemma_ok();
@@ -147,8 +147,8 @@ pub open spec fn put_msg(i: int, p: (Seq<Bytes>, Bytes)) -> DMsg {
 /// shim extends at every put), in order.
 pub open spec fn io_ok(wl: WLog, sv: StoreView) -> bool {
     &&& wl.recvd@@ == recv_rec(wl.log@@)
-    &&& sent_rec(wl.log@@).len() == sv.puts@.len()
-    &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < sv.puts@.len() ==> sent_rec(wl.log@@)[j] == put_msg(widx(wl), sv.puts@[j])
+    &&& sent_rec(wl.log@@).len() == sv.puts@@.len()
+    &&& forall|j: int| #![trigger sv.puts@@[j]] 0 <= j < sv.puts@@.len() ==> sent_rec(wl.log@@)[j] == put_msg(widx(wl), sv.puts@@[j])
 }
 
 /// THE COUPLING between the writer's log and the loop's view of the store: the log is the writer's, it has told
@@ -159,10 +159,10 @@ pub open spec fn wl_coupled(wl: WLog, K: TxnIn, sv: StoreView) -> bool {
     &&& wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K))
     &&& n.told is None
     &&& n.hist == dh(wl.hk@)
-    &&& wl.hk@.len() <= sv.h@.len()
-    &&& forall|j: int| 0 <= j < wl.hk@.len() ==> #[trigger] sv.h@[j] == wl.hk@[j]
-    &&& n.puts.len() == sv.puts@.len()
-    &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@[j].0)
+    &&& wl.hk@.len() <= sv.h@@.len()
+    &&& forall|j: int| 0 <= j < wl.hk@.len() ==> #[trigger] sv.h@@[j] == wl.hk@[j]
+    &&& n.puts.len() == sv.puts@@.len()
+    &&& forall|j: int| #![trigger sv.puts@@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@@[j].0)
     &&& io_ok(wl, sv)
     &&& wcert(wl)
 }
@@ -177,7 +177,7 @@ pub open spec fn put_recorded(wl: WLog, v: int, b: Bytes) -> bool {
 pub proof fn lemma_wl_fresh(wl: WLog, K: TxnIn, sv: StoreView)
     requires
         wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K)), wnode(wl.log@) == init_node(),
-        wl.hk@ == Seq::<Bytes>::empty(), sv.puts@.len() == 0,
+        wl.hk@ == Seq::<Bytes>::empty(), sv.puts@@.len() == 0,
         wl.log@@ == Seq::<Entry<DeltaD>>::empty(), wl.recvd@@ == Seq::<DMsg>::empty(), wcert(wl),
     ensures wl_coupled(wl, K, sv),
 {
@@ -189,8 +189,8 @@ pub proof fn lemma_wl_grow(wl: WLog, K: TxnIn, a: StoreView, n: StoreView)
     requires wl_coupled(wl, K, a), grows_except(a, n, None),
     ensures wl_coupled(wl, K, n),
 {
-    assert forall|j: int| 0 <= j < wl.hk@.len() implies #[trigger] n.h@[j] == wl.hk@[j] by {
-        assert(n.h@[j] == a.h@[j]);
+    assert forall|j: int| 0 <= j < wl.hk@.len() implies #[trigger] n.h@@[j] == wl.hk@[j] by {
+        assert(n.h@@[j] == a.h@@[j]);
     }
 }
 
@@ -198,28 +198,28 @@ pub proof fn lemma_wl_grow(wl: WLog, K: TxnIn, a: StoreView, n: StoreView)
 pub proof fn lemma_wl_push(wl: WLog, wl0: WLog, K: TxnIn, a: StoreView, n: StoreView, v: int, b: Bytes)
     requires
         wl_coupled(wl0, K, a), grows_except(a, n, Some((v, b))),
-        0 <= v <= a.h@.len(),
+        0 <= v <= a.h@@.len(),
         wl.log@.consts() == wl0.log@.consts(), wl.log@.start() == wl0.log@.start(),
         wlog_ok(wl.log@, wl0.log@.consts()),
-        wl.hk@ == a.h@,
+        wl.hk@ == a.h@@,
         wnode(wl.log@).told is None,
-        wnode(wl.log@).hist == dh(a.h@),
+        wnode(wl.log@).hist == dh(a.h@@),
         wnode(wl.log@).puts.len() == wnode(wl0.log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(wl0.log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(wl0.log@).puts[j],
-        wnode(wl.log@).puts.last().hv == dh(a.h@.take(v)),
+        wnode(wl.log@).puts.last().hv == dh(a.h@@.take(v)),
         wl.recvd@@ == recv_rec(wl.log@@), wcert(wl),
         sent_rec(wl.log@@) == sent_rec(wl0.log@@).push(DMsg::Put { from: widx(wl0), v, d: dc(b) }),
     ensures wl_coupled(wl, K, n),
 {
-    assert forall|j: int| #![trigger n.puts@[j]] 0 <= j < n.puts@.len() implies sent_rec(wl.log@@)[j] == put_msg(widx(wl), n.puts@[j]) by {
-        if j < a.puts@.len() {
-            assert(n.puts@[j] == a.puts@[j]);
+    assert forall|j: int| #![trigger n.puts@@[j]] 0 <= j < n.puts@@.len() implies sent_rec(wl.log@@)[j] == put_msg(widx(wl), n.puts@@[j]) by {
+        if j < a.puts@@.len() {
+            assert(n.puts@@[j] == a.puts@@[j]);
         }
     }
-    assert forall|j: int| 0 <= j < wl.hk@.len() implies #[trigger] n.h@[j] == wl.hk@[j] by {}
-    assert forall|j: int| #![trigger n.puts@[j]] 0 <= j < wnode(wl.log@).puts.len() implies wnode(wl.log@).puts[j].hv == dh(n.puts@[j].0) by {
-        if j < a.puts@.len() {
-            assert(n.puts@[j] == a.puts@[j]);
+    assert forall|j: int| 0 <= j < wl.hk@.len() implies #[trigger] n.h@@[j] == wl.hk@[j] by {}
+    assert forall|j: int| #![trigger n.puts@@[j]] 0 <= j < wnode(wl.log@).puts.len() implies wnode(wl.log@).puts[j].hv == dh(n.puts@@[j].0) by {
+        if j < a.puts@@.len() {
+            assert(n.puts@@[j] == a.puts@@[j]);
             assert(wnode(wl.log@).puts[j] == wnode(wl0.log@).puts[j]);
         }
     }
@@ -231,10 +231,10 @@ pub proof fn lemma_wl_push(wl: WLog, wl0: WLog, K: TxnIn, a: StoreView, n: Store
 pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>, Ghost(v): Ghost<int>, Ghost(b): Ghost<Bytes>)
     requires
         wl_coupled(*old(wl), K, sv),
-        absent(sv.h@, sv.me@),
+        absent(sv.h@@, sv.me@),
         puts_lost(sv),
-        0 <= v <= sv.h@.len(),
-        lands(K, sv.h@.take(v), b),
+        0 <= v <= sv.h@@.len(),
+        lands(K, sv.h@@.take(v), b),
         owner(b) == sv.me@,
         views_eq(decode(b), K.acts),
         K.app_ids == app_ids_of(K.acts).to_set(),
@@ -243,25 +243,25 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         wlog_ok(wl.log@, old(wl).log@.consts()),
         old(wl).log@@.is_prefix_of(wl.log@@),
         put_recorded(*wl, v, b),
-        wl.hk@ == sv.h@,
+        wl.hk@ == sv.h@@,
         wnode(wl.log@).told is None,
-        wnode(wl.log@).hist == dh(sv.h@),
+        wnode(wl.log@).hist == dh(sv.h@@),
         wnode(wl.log@).puts.len() == wnode(old(wl).log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(old(wl).log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(old(wl).log@).puts[j],
-        wnode(wl.log@).puts.last().hv == dh(sv.h@.take(v)),
+        wnode(wl.log@).puts.last().hv == dh(sv.h@@.take(v)),
         wl.recvd@@ == recv_rec(wl.log@@), wcert(*wl),
         sent_rec(wl.log@@) == sent_rec(old(wl).log@@).push(DMsg::Put { from: widx(*old(wl)), v, d: dc(b) }),
 {
     let ghost c = wconsts(widx(*wl), sv.me@, K);
     let ghost n0 = wnode(wl.log@);
-    let ghost hd = dh(sv.h@);
-    let ghost t = abs_txn(K, sv.h@.take(v));
+    let ghost hd = dh(sv.h@@);
+    let ghost t = abs_txn(K, sv.h@@.take(v));
     let ghost wf = unique_adds(decode(b));
     proof {
         // the view it learns extends the one it had
         assert(n0.hist.is_prefix_of(hd)) by {
-            assert forall|j: int| 0 <= j < n0.hist.len() implies n0.hist[j] == hd[j] by {
-                assert(sv.h@[j] == wl.hk@[j]);
+            assert forall|j: int| 0 <= j < n0.hist.len() implies n0.hist[j] == #[trigger] hd[j] by {
+                assert(sv.h@@[j] == wl.hk@[j]);
             }
         }
         wl_learn(wl.log.borrow_mut(), wl.recvd.borrow_mut(), hd);
@@ -269,21 +269,21 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         // the writer is nowhere in the history, and every earlier request is lost
         assert(absent_s(hd, c.id)) by {
             assert forall|k: int| 0 <= k < hd.len() implies (#[trigger] hd[k]).c.txn != c.id by {
-                assert(owner(sv.h@[k]) != sv.me@);
+                assert(owner(sv.h@@[k]) != sv.me@);
             }
         }
         assert forall|j: int| 0 <= j < n1.puts.len() implies (#[trigger] n1.puts[j]).hv.len() < n1.hist.len() by {
             assert(put_lost(sv, j));
-            assert(n1.puts[j].hv == dh(sv.puts@[j].0));
+            assert(n1.puts[j].hv == dh(sv.puts@@[j].0));
         }
-        lemma_guar(widx(*wl), K, sv.h@.take(v), b);
-        lemma_dh_take(sv.h@, v);
+        lemma_guar(widx(*wl), K, sv.h@@.take(v), b);
+        lemma_dh_take(sv.h@@, v);
         wl_attempt(wl.log.borrow_mut(), v, t, wf);
         assert(wnode(wl.log@).puts.last() == PutRec { hv: hd.take(v), known: hd, t, wf });
         assert forall|j: int| 0 <= j < n0.puts.len() implies wnode(wl.log@).puts[j] == #[trigger] n0.puts[j] by {}
         wl.log.borrow().lemma_ok();
     }
-    wl.hk = Ghost(sv.h@);
+    wl.hk = Ghost(sv.h@@);
 }
 
 /// AT THE RETURN: the writer learns the history the loop ends with, and tells its application what the loop
@@ -292,8 +292,8 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
 pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>, Ghost(o): Ghost<model::Outcome>)
     requires
         wl_coupled(*old(wl), K, sv),
-        o matches model::Outcome::Committed(v) ==> mine_at(sv.h@, sv.me@, v),
-        o is Conflict ==> absent(sv.h@, sv.me@) && puts_lost(sv),
+        o matches model::Outcome::Committed(v) ==> mine_at(sv.h@@, sv.me@, v),
+        o is Conflict ==> absent(sv.h@@, sv.me@) && puts_lost(sv),
     ensures
         wl_done(*wl, K, sv, o),
         wl.log@.consts() == old(wl).log@.consts(), wl.log@.start() == old(wl).log@.start(),
@@ -301,11 +301,11 @@ pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreVi
 {
     let ghost c = wconsts(widx(*wl), sv.me@, K);
     let ghost n0 = wnode(wl.log@);
-    let ghost hd = dh(sv.h@);
+    let ghost hd = dh(sv.h@@);
     proof {
         assert(n0.hist.is_prefix_of(hd)) by {
-            assert forall|j: int| 0 <= j < n0.hist.len() implies n0.hist[j] == hd[j] by {
-                assert(sv.h@[j] == wl.hk@[j]);
+            assert forall|j: int| 0 <= j < n0.hist.len() implies n0.hist[j] == #[trigger] hd[j] by {
+                assert(sv.h@@[j] == wl.hk@[j]);
             }
         }
         let l0 = wl.log@@;
@@ -317,12 +317,12 @@ pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreVi
             model::Outcome::Conflict => {
                 assert(absent_s(hd, c.id)) by {
                     assert forall|k: int| 0 <= k < hd.len() implies (#[trigger] hd[k]).c.txn != c.id by {
-                        assert(owner(sv.h@[k]) != sv.me@);
+                        assert(owner(sv.h@@[k]) != sv.me@);
                     }
                 }
                 assert forall|j: int| 0 <= j < n1.puts.len() implies (#[trigger] n1.puts[j]).hv.len() < n1.hist.len() by {
                     assert(put_lost(sv, j));
-                    assert(n1.puts[j].hv == dh(sv.puts@[j].0));
+                    assert(n1.puts[j].hv == dh(sv.puts@@[j].0));
                 }
             },
             model::Outcome::Unknown => {},
@@ -333,7 +333,7 @@ pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreVi
             assert forall|k: int| 0 <= k < l0.len() implies #[trigger] l0[k] == wl.log@@[k] by { assert(l0[k] == l1[k]); }
         }
     }
-    wl.hk = Ghost(sv.h@);
+    wl.hk = Ghost(sv.h@@);
 }
 
 /// What the writer's log says when the loop has returned: it told `o`, its view is the loop's history, its
@@ -342,9 +342,9 @@ pub open spec fn wl_done(wl: WLog, K: TxnIn, sv: StoreView, o: model::Outcome) -
     let n = wnode(wl.log@);
     &&& wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K))
     &&& n.told == Some(o)
-    &&& n.hist == dh(sv.h@)
-    &&& n.puts.len() == sv.puts@.len()
-    &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@[j].0)
+    &&& n.hist == dh(sv.h@@)
+    &&& n.puts.len() == sv.puts@@.len()
+    &&& forall|j: int| #![trigger sv.puts@@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@@[j].0)
     &&& io_ok(wl, sv)
     &&& wcert(wl)
 }

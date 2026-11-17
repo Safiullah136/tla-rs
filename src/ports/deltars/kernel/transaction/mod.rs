@@ -386,34 +386,34 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
     #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, diff-2]
     pub async fn into_future_body(self, sv: &mut StoreView, wl: &mut WLog) -> (r: DeltaResult<PostCommit>) // [port, DT2] `fn into_future(self) -> Self::IntoFuture {`; [port, diff-2] `sv`; [port, DL7-2] `wl`
         requires
-            wl_coupled(*old(wl), self.txn_in(old(sv).h@), *old(sv)), // [port, DL7-2] the writer's log, bound to this transaction
+            wl_coupled(*old(wl), self.txn_in(old(sv).h@@), *old(sv)), // [port, DL7-2] the writer's log, bound to this transaction
             self.gate_ok(), // [port, diff-2] gate (port-audit.md §5)
             self.txn_owner() == old(sv).me@,
-            absent(old(sv).h@, old(sv).me@),
-            self.prepared(old(sv).h@),
-            old(sv).puts@.len() == 0,
+            absent(old(sv).h@@, old(sv).me@),
+            self.prepared(old(sv).h@@),
+            old(sv).puts@@.len() == 0,
         ensures
             final(sv).me@ == old(sv).me@,
             // P2: a success names the transaction's one version; a conflict verdict means it is in none
-            r matches Ok(pc) ==> mine_at(final(sv).h@, final(sv).me@, pc.version_spec() as int),
-            r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@, final(sv).me@)),
+            r matches Ok(pc) ==> mine_at(final(sv).h@@, final(sv).me@, pc.version_spec() as int),
+            r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@@, final(sv).me@)),
             // the guarantee: the writer's version, whatever it reports, is a landed spec commit
-            forall|k: int| 0 <= k < final(sv).h@.len() && owner(#[trigger] final(sv).h@[k]) == final(sv).me@ ==> self.lands_at(final(sv).h@, k),
+            forall|k: int| 0 <= k < final(sv).h@@.len() && owner(#[trigger] final(sv).h@@[k]) == final(sv).me@ ==> self.lands_at(final(sv).h@@, k),
             // IOMatch (step 3c): every put it issued carries the guarantee; at most the last can land; after a
             // conflict verdict none can (a delayed put included); a success is the last put's version
-            puts_ok(self.txn_in(old(sv).h@), *final(sv)),
-            forall|i: int| #![trigger final(sv).puts@[i]] 0 <= i < final(sv).puts@.len() - 1 ==> put_lost(*final(sv), i),
+            puts_ok(self.txn_in(old(sv).h@@), *final(sv)),
+            forall|i: int| #![trigger final(sv).puts@@[i]] 0 <= i < final(sv).puts@@.len() - 1 ==> put_lost(*final(sv), i),
             r matches Err(e) ==> (definitive(e) ==> puts_lost(*final(sv))),
-            r matches Ok(pc) ==> final(sv).puts@.len() > 0 && final(sv).puts@.last().0.len() == pc.version_spec(),
+            r matches Ok(pc) ==> final(sv).puts@@.len() > 0 && final(sv).puts@@.last().0.len() == pc.version_spec(),
             // the same, as the composition reads it (coupling/compose.rs)
-            writer_ok(WriterRun { me: old(sv).me@, k: self.txn_in(old(sv).h@), sv: *final(sv), report: report_of(r) }),
+            writer_ok(WriterRun { me: old(sv).me@, k: self.txn_in(old(sv).h@@), sv: *final(sv), report: report_of(r) }),
             // [port, DL7-2] the writer's log: every put certified and recorded before it was handed to the store; it
             // told what the loop reports
-            wl_done(*final(wl), self.txn_in(old(sv).h@), *final(sv), report_of(r)),
+            wl_done(*final(wl), self.txn_in(old(sv).h@@), *final(sv), report_of(r)),
             final(wl).log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(final(wl).log@@),
     {
         let this = self;
-        let ghost K = this.txn_in(old(sv).h@); // [port, DL7-2]
+        let ghost K = this.txn_in(old(sv).h@@); // [port, DL7-2]
 
         { // [port, DT2] `Box::pin(async move {`
             let commit_or_bytes = this.commit_or_bytes;
@@ -443,34 +443,34 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                 wl: &mut WLog, // [port, DL7-2] the writer's ghost log
             ) -> (r: DeltaResult<PostCommit>)
                 requires
-                    wl_coupled(*old(wl), txn_in_of(table_data, &data, &read_files, old(sv).h@), *old(sv)), // [port, DL7-2]
+                    wl_coupled(*old(wl), txn_in_of(table_data, &data, &read_files, old(sv).h@@), *old(sv)), // [port, DL7-2]
                     max_retries < usize::MAX - 1, // [port, diff-2]
                     committer.strategy_spec() == CommitStrategy::ConditionalPut,
                     commit_or_bytes is LogBytes,
                     owner(commit_or_bytes->LogBytes_0) == old(sv).me@,
-                    absent(old(sv).h@, old(sv).me@),
+                    absent(old(sv).h@@, old(sv).me@),
                     views_eq(decode(commit_or_bytes->LogBytes_0), data.actions@),
-                    old(sv).puts@.len() == 0,
-                    table_data matches Some(td) ==> snapshot_version(td) < old(sv).h@.len()
-                        && snap_h(td) == old(sv).h@.take(snapshot_version(td) + 1),
-                    prepared_ok(txn_in_of(table_data, &data, &read_files, old(sv).h@), old(sv).h@),
+                    old(sv).puts@@.len() == 0,
+                    table_data matches Some(td) ==> snapshot_version(td) < old(sv).h@@.len()
+                        && snap_h(td) == old(sv).h@@.take(snapshot_version(td) + 1),
+                    prepared_ok(txn_in_of(table_data, &data, &read_files, old(sv).h@@), old(sv).h@@),
                 ensures
                     final(sv).me@ == old(sv).me@,
-                    r matches Ok(pc) ==> mine_at(final(sv).h@, final(sv).me@, pc.version_spec() as int),
-                    r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@, final(sv).me@)),
-                    forall|k: int| 0 <= k < final(sv).h@.len() && owner(#[trigger] final(sv).h@[k]) == final(sv).me@ ==>
-                        lands(txn_in_of(table_data, &data, &read_files, final(sv).h@), final(sv).h@.take(k), final(sv).h@[k]),
-                    puts_ok(txn_in_of(table_data, &data, &read_files, old(sv).h@), *final(sv)),
-                    forall|i: int| #![trigger final(sv).puts@[i]] 0 <= i < final(sv).puts@.len() - 1 ==> put_lost(*final(sv), i),
+                    r matches Ok(pc) ==> mine_at(final(sv).h@@, final(sv).me@, pc.version_spec() as int),
+                    r matches Err(e) ==> (definitive(e) ==> absent(final(sv).h@@, final(sv).me@)),
+                    forall|k: int| 0 <= k < final(sv).h@@.len() && owner(#[trigger] final(sv).h@@[k]) == final(sv).me@ ==>
+                        lands(txn_in_of(table_data, &data, &read_files, final(sv).h@@), final(sv).h@@.take(k), final(sv).h@@[k]),
+                    puts_ok(txn_in_of(table_data, &data, &read_files, old(sv).h@@), *final(sv)),
+                    forall|i: int| #![trigger final(sv).puts@@[i]] 0 <= i < final(sv).puts@@.len() - 1 ==> put_lost(*final(sv), i),
                     r matches Err(e) ==> (definitive(e) ==> puts_lost(*final(sv))),
-                    r matches Ok(pc) ==> final(sv).puts@.len() > 0 && final(sv).puts@.last().0.len() == pc.version_spec(),
+                    r matches Ok(pc) ==> final(sv).puts@@.len() > 0 && final(sv).puts@@.last().0.len() == pc.version_spec(),
                     // [port, DL7-2] the writer's log follows the loop
-                    wl_coupled(*final(wl), txn_in_of(table_data, &data, &read_files, old(sv).h@), *final(sv)),
+                    wl_coupled(*final(wl), txn_in_of(table_data, &data, &read_files, old(sv).h@@), *final(sv)),
                     final(wl).log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(final(wl).log@@),
             {
                 let mut attempt_number: usize = 1;
                 // [port, diff-2] the loop's fixed inputs (step 3b)
-                let ghost K = txn_in_of(table_data, &data, &read_files, old(sv).h@);
+                let ghost K = txn_in_of(table_data, &data, &read_files, old(sv).h@@);
 
                 // Handle the case where table doesn't exist yet (initial table creation)
                 let read_snapshot: EagerSnapshot = if let Some(table_data) = table_data { // [port, DT2] `this.table_data`
@@ -479,7 +479,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                     debug!("committing initial table version 0");
                     let ghost sv0 = *sv; // [port, diff-2]
                     let ghost b0 = commit_or_bytes->LogBytes_0; // [port, diff-2]
-                    proof { lemma_lands(K, sv.h@, 0, b0); } // [port, diff-2] the guarantee, before the put
+                    proof { lemma_lands(K, sv.h@@, 0, b0); } // [port, diff-2] the guarantee, before the put
                     let ghost wl0 = *wl; // [port, DL7-2]
                     wl_put(wl, Ghost(K), Ghost(*sv), Ghost(0), Ghost(b0)); // [port, DL7-2] certified and recorded, before the put
                     match committer.commit(0, commit_or_bytes.clone(), sv, &*wl).await { // [port, diff-2] `sv`
@@ -488,7 +488,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 lemma_landed(sv0, *sv, 0, b0);
                                 lemma_mine_lands(K, sv0, *sv, 0, b0);
                                 lemma_puts_push(K, sv0, *sv, 0, b0); lemma_wl_push(*wl, wl0, K, sv0, *sv, 0, b0);
-                                lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                             }
                             return Ok(PostCommit {
                                 version: 0,
@@ -512,8 +512,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                         lemma_mine_lands_grow(K, sv1, *sv);
                                         lemma_puts_grow(K, sv1, *sv); lemma_wl_grow(*wl, K, sv1, *sv);
-                                        lemma_prefix_trans(old(sv).h@, sv1.h@, sv.h@);
-                                        lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                        lemma_prefix_trans(old(sv).h@@, sv1.h@@, sv.h@@);
+                                        lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                                     }
                                     return Err(e);
                                 }
@@ -522,8 +522,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 lemma_grows_trans(sv0, sv1, *sv, Some((0, b0)));
                                 lemma_mine_lands_grow(K, sv1, *sv);
                                 lemma_puts_grow(K, sv1, *sv); lemma_wl_grow(*wl, K, sv1, *sv);
-                                lemma_prefix_trans(old(sv).h@, sv1.h@, sv.h@);
-                                lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                lemma_prefix_trans(old(sv).h@@, sv1.h@@, sv.h@@);
+                                lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                             }
                             if let (Some(entry), CommitOrBytes::LogBytes(own)) = (&entry, commit_or_bytes) {
                                 if own_entry(entry, own) {
@@ -552,7 +552,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                 lemma_mine_lands(K, sv0, *sv, 0, b0);
                                 lemma_puts_push(K, sv0, *sv, 0, b0); lemma_wl_push(*wl, wl0, K, sv0, *sv, 0, b0);
-                                lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                             }
                             return Err(e.into())
                         }
@@ -561,8 +561,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
 
                 let mut read_snapshot = read_snapshot;
                 proof { // [port, diff-2]
-                    assert(old(sv).h@.is_prefix_of(sv.h@));
-                    lemma_grow(K, old(sv).h@, sv.h@, K.r0 + 1);
+                    assert(old(sv).h@@.is_prefix_of(sv.h@@));
+                    lemma_grow(K, old(sv).h@@, sv.h@@, K.r0 + 1);
                 }
 
                 let commit_span = info_span!(
@@ -585,21 +585,21 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             commit_or_bytes is LogBytes,
                             owner(commit_or_bytes->LogBytes_0) == sv.me@,
                             sv.me@ == old(sv).me@,
-                            absent(sv.h@, sv.me@),
+                            absent(sv.h@@, sv.me@),
                             // step 3b
-                            K == txn_in_of(table_data, &data, &read_files, old(sv).h@),
-                            K.r0 < old(sv).h@.len(),
+                            K == txn_in_of(table_data, &data, &read_files, old(sv).h@@),
+                            K.r0 < old(sv).h@@.len(),
                             K.r0 >= 0,
                             views_eq(decode(commit_or_bytes->LogBytes_0), data.actions@),
                             puts_ok(K, *sv),
                             wl_coupled(*wl, K, *sv), wl.log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(wl.log@@), // [port, DL7-2]
                             puts_lost(*sv),
-                            old(sv).h@.is_prefix_of(sv.h@),
-                            prepared_ok(K, sv.h@),
-                            K.iso == tp_iso(table_props(sv.h@.take(K.r0 + 1))),
-                            K.r0 <= snapshot_version(&read_snapshot) < sv.h@.len(),
-                            snap_h(&read_snapshot) == sv.h@.take(snapshot_version(&read_snapshot) + 1),
-                            forall|k: int| K.r0 < k <= snapshot_version(&read_snapshot) ==> #[trigger] checked(K, sv.h@, k),
+                            old(sv).h@@.is_prefix_of(sv.h@@),
+                            prepared_ok(K, sv.h@@),
+                            K.iso == tp_iso(table_props(sv.h@@.take(K.r0 + 1))),
+                            K.r0 <= snapshot_version(&read_snapshot) < sv.h@@.len(),
+                            snap_h(&read_snapshot) == sv.h@@.take(snapshot_version(&read_snapshot) + 1),
+                            forall|k: int| K.r0 < k <= snapshot_version(&read_snapshot) ==> #[trigger] checked(K, sv.h@@, k),
                         decreases total_retries + 1 - attempt_number,
                     {
                         Span::current().record("attempt", attempt_number);
@@ -640,23 +640,23 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     initial_steps < 0x7fff_ffff,
                                     conflicts_checked + steps == initial_steps,
                                     sv.me@ == old(sv).me@,
-                                    absent(sv.h@, sv.me@),
+                                    absent(sv.h@@, sv.me@),
                                     // step 3b
-                                    K == txn_in_of(table_data, &data, &read_files, old(sv).h@),
-                                    K.r0 < old(sv).h@.len(),
+                                    K == txn_in_of(table_data, &data, &read_files, old(sv).h@@),
+                                    K.r0 < old(sv).h@@.len(),
                                     K.r0 >= 0,
                                     views_eq(decode(commit_or_bytes->LogBytes_0), data.actions@),
                                     puts_ok(K, *sv),
                                     wl_coupled(*wl, K, *sv), wl.log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(wl.log@@), // [port, DL7-2]
                             wl_coupled(*wl, K, *sv), wl.log@.consts() == old(wl).log@.consts(), old(wl).log@@.is_prefix_of(wl.log@@), // [port, DL7-2]
                                     puts_lost(*sv),
-                                    old(sv).h@.is_prefix_of(sv.h@),
-                                    prepared_ok(K, sv.h@),
-                                    K.iso == tp_iso(table_props(sv.h@.take(K.r0 + 1))),
+                                    old(sv).h@@.is_prefix_of(sv.h@@),
+                                    prepared_ok(K, sv.h@@),
+                                    K.iso == tp_iso(table_props(sv.h@@.take(K.r0 + 1))),
                                     K.r0 <= snapshot_version(&read_snapshot),
-                                    latest_version - steps < sv.h@.len(),
-                                    snap_h(&read_snapshot) == sv.h@.take(snapshot_version(&read_snapshot) + 1),
-                                    forall|k: int| K.r0 < k <= latest_version - steps ==> #[trigger] checked(K, sv.h@, k),
+                                    latest_version - steps < sv.h@@.len(),
+                                    snap_h(&read_snapshot) == sv.h@@.take(snapshot_version(&read_snapshot) + 1),
+                                    forall|k: int| K.r0 < k <= latest_version - steps ==> #[trigger] checked(K, sv.h@@, k),
                                 decreases steps,
                             {
                                 conflicts_checked += 1;
@@ -673,10 +673,10 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 proof { // [port, diff-2]
                                     lemma_grows_absent(sv_pre, *sv);
                                     lemma_puts_grow(K, sv_pre, *sv); lemma_wl_grow(*wl, K, sv_pre, *sv);
-                                    lemma_grow(K, sv_pre.h@, sv.h@, k);
-                                    lemma_take_prefix(sv_pre.h@, sv.h@, s + 1);
-                                    lemma_prefix_trans(old(sv).h@, sv_pre.h@, sv.h@);
-                                    lemma_snapshot_bounds(K, sv.h@, s);
+                                    lemma_grow(K, sv_pre.h@@, sv.h@@, k);
+                                    lemma_take_prefix(sv_pre.h@@, sv.h@@, s + 1);
+                                    lemma_prefix_trans(old(sv).h@@, sv_pre.h@@, sv.h@@);
+                                    lemma_snapshot_bounds(K, sv.h@@, s);
                                 }
                                 let conflict_read_set = read_snapshot
                                     .snapshot()
@@ -699,11 +699,11 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 match conflict_checker.check_conflicts() {
                                     Ok(_) => {
                                         proof { // [port, diff-2] version k passed: `checked`
-                                            if decode(sv.h@[k]).len() > 0 {
+                                            if decode(sv.h@@[k]).len() > 0 {
                                                 assert(conflict_checker.check_in().iso == K.iso);
-                                                assert(conflict_checker.check_in() == check_at(K, sv.h@, s, k));
+                                                assert(conflict_checker.check_in() == check_at(K, sv.h@@, s, k));
                                             }
-                                            assert(check_ok_at(K, sv.h@, s, k));
+                                            assert(check_ok_at(K, sv.h@@, s, k));
                                         }
                                     }
                                     Err(err) => {
@@ -730,8 +730,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                             proof { // [port, diff-2]
                                 lemma_grows_absent(sv_pre, *sv);
                                 lemma_puts_grow(K, sv_pre, *sv); lemma_wl_grow(*wl, K, sv_pre, *sv);
-                                lemma_grow(K, sv_pre.h@, sv.h@, latest_version as int + 1);
-                                lemma_prefix_trans(old(sv).h@, sv_pre.h@, sv.h@);
+                                lemma_grow(K, sv_pre.h@@, sv.h@@, latest_version as int + 1);
+                                lemma_prefix_trans(old(sv).h@@, sv_pre.h@@, sv.h@@);
                             }
                         }
                         let version: Version = latest_version + 1;
@@ -760,7 +760,7 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
 
                         let ghost sv0 = *sv; // [port, diff-2]
                         let ghost attempt_bytes = updated_commit_or_bytes->LogBytes_0; // [port, diff-2]
-                        proof { lemma_lands(K, sv.h@, version as int, attempt_bytes); } // [port, diff-2] the guarantee, before the put
+                        proof { lemma_lands(K, sv.h@@, version as int, attempt_bytes); } // [port, diff-2] the guarantee, before the put
                         let ghost wl0 = *wl; // [port, DL7-2]
                         wl_put(wl, Ghost(K), Ghost(*sv), Ghost(version as int), Ghost(attempt_bytes)); // [port, DL7-2] certified and recorded, before the put
                         match committer.commit(version, updated_commit_or_bytes, sv, &*wl).await { // [port, diff-2] `sv`
@@ -769,8 +769,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     lemma_landed(sv0, *sv, version as int, attempt_bytes);
                                     lemma_mine_lands(K, sv0, *sv, version as int, attempt_bytes);
                                     lemma_puts_push(K, sv0, *sv, version as int, attempt_bytes); lemma_wl_push(*wl, wl0, K, sv0, *sv, version as int, attempt_bytes);
-                                    lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
-                                    lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                    lemma_prefix_trans(old(sv).h@@, sv0.h@@, sv.h@@);
+                                    lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                                 }
                                 info!(
                                     version = version,
@@ -810,9 +810,9 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                         proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                             lemma_mine_lands_grow(K, sv1, *sv);
                                             lemma_puts_grow(K, sv1, *sv); lemma_wl_grow(*wl, K, sv1, *sv);
-                                            lemma_prefix_trans(old(sv).h@, sv0.h@, sv1.h@);
-                                            lemma_prefix_trans(old(sv).h@, sv1.h@, sv.h@);
-                                            lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                            lemma_prefix_trans(old(sv).h@@, sv0.h@@, sv1.h@@);
+                                            lemma_prefix_trans(old(sv).h@@, sv1.h@@, sv.h@@);
+                                            lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                                         }
                                         return Err(e);
                                     }
@@ -826,8 +826,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                     if own_entry(entry, own) {
                                         proof { // [port, diff-2]
                                             lemma_landed(sv0, *sv, version as int, attempt_bytes);
-                                            lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
-                                            lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                            lemma_prefix_trans(old(sv).h@@, sv0.h@@, sv.h@@);
+                                            lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                                         }
                                             return Ok(PostCommit { // [fix D1] as the `Committed` arm
                                                 version,
@@ -850,10 +850,10 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 }
                                 proof { // [port, diff-2]
                                     lemma_not_landed(sv0, *sv, version as int, attempt_bytes);
-                                    assert(put_lost(*sv, sv.puts@.len() - 1));
-                                    lemma_grow(K, sv0.h@, sv.h@, version as int);
-                                    lemma_take_prefix(sv0.h@, sv.h@, snapshot_version(&read_snapshot) as int + 1);
-                                    lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
+                                    assert(put_lost(*sv, sv.puts@@.len() - 1));
+                                    lemma_grow(K, sv0.h@@, sv.h@@, version as int);
+                                    lemma_take_prefix(sv0.h@@, sv.h@@, snapshot_version(&read_snapshot) as int + 1);
+                                    lemma_prefix_trans(old(sv).h@@, sv0.h@@, sv.h@@);
                                 }
                                 warn!(
                                     version = version,
@@ -873,8 +873,8 @@ impl<'a> PreparedCommit<'a> { // [port, DT2] `impl IntoFuture`: the impl is host
                                 proof { // [port, diff-2] the put may have landed: the guarantee holds of it
                                     lemma_mine_lands(K, sv0, *sv, version as int, attempt_bytes);
                                     lemma_puts_push(K, sv0, *sv, version as int, attempt_bytes); lemma_wl_push(*wl, wl0, K, sv0, *sv, version as int, attempt_bytes);
-                                    lemma_prefix_trans(old(sv).h@, sv0.h@, sv.h@);
-                                    lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@, sv.h@);
+                                    lemma_prefix_trans(old(sv).h@@, sv0.h@@, sv.h@@);
+                                    lemma_txn_in_of_stable(table_data, &data, &read_files, old(sv).h@@, sv.h@@);
                                 }
                                 return Err(err.into());
                             }

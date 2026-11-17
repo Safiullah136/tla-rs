@@ -378,8 +378,8 @@ impl WinningCommitSummary {
         ensures
             crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
-            r matches Ok(s) ==> winning_commit_version < final(sv).h@.len()
-                && s.actions@ == decode(final(sv).h@[winning_commit_version as int])
+            r matches Ok(s) ==> winning_commit_version < final(sv).h@@.len()
+                && s.actions@ == decode(final(sv).h@@[winning_commit_version as int])
                 && s.blind_spec() == blind_of(s.actions@),
     {
         // NOTE using assert, since a wrong version would right now mean a bug in our code.

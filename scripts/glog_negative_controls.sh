@@ -61,6 +61,9 @@ src/ports/raftrs/raw_node.rs:GHist::new
 src/ports/tikv/storage/txn/scheduler.rs:GHist::new
 src/ports/kad/behaviour.rs:GLog::new_from
 src/ports/raftrs/raft.rs:GLog::new
+src/ports/deltars/coupling/writer.rs:GLog::new
+src/ports/deltars/coupling/writer.rs:GHist::new
+src/ports/deltars/coupling/store.rs:GHist::new
 src/ports/raftrs/raw_node.rs:GLog::new
 src/ports/raftrs/raw_node.rs:GLog::from_log
 src/ports/openraft/coupling/gstate.rs:TlHandle::new

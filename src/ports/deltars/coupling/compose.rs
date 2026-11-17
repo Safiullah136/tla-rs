@@ -42,9 +42,9 @@ pub struct WriterRun {
 pub open spec fn writer_ok(w: WriterRun) -> bool {
     &&& w.sv.me@ == w.me
     &&& puts_ok(w.k, w.sv)
-    &&& forall|i: int| #![trigger w.sv.puts@[i]] 0 <= i < w.sv.puts@.len() - 1 ==> put_lost(w.sv, i)
+    &&& forall|i: int| #![trigger w.sv.puts@@[i]] 0 <= i < w.sv.puts@@.len() - 1 ==> put_lost(w.sv, i)
     &&& match w.report {
-        model::Outcome::Committed(v) => w.sv.puts@.len() > 0 && w.sv.puts@.last().0.len() == v && mine_at(w.sv.h@, w.me, v),
+        model::Outcome::Committed(v) => w.sv.puts@@.len() > 0 && w.sv.puts@@.last().0.len() == v && mine_at(w.sv.h@@, w.me, v),
         model::Outcome::Conflict => puts_lost(w.sv),
         model::Outcome::Unknown => true,
     }
@@ -53,15 +53,15 @@ pub open spec fn writer_ok(w: WriterRun) -> bool {
 /// Writer `w`'s put `i` is version v of `h`.
 pub open spec fn put_at(ws: Seq<WriterRun>, h: Seq<Bytes>, v: int, w: int, i: int) -> bool {
     &&& 0 <= w < ws.len()
-    &&& 0 <= i < ws[w].sv.puts@.len()
-    &&& ws[w].sv.puts@[i].0.len() == v
-    &&& ws[w].sv.puts@[i].1 == h[v]
+    &&& 0 <= i < ws[w].sv.puts@@.len()
+    &&& ws[w].sv.puts@@[i].0.len() == v
+    &&& ws[w].sv.puts@@[i].1 == h[v]
 }
 
 /// The closed world (gate class 2): the store's versions are the writers' puts (`src[v]` names version v's writer
 /// and put), their views are prefixes of the store's history, transaction ids and data file paths are fresh.
 pub open spec fn world_ok(h: Seq<Bytes>, ws: Seq<WriterRun>, src: Seq<(int, int)>) -> bool {
-    &&& forall|w: int, j: int| 0 <= w < ws.len() && 0 <= j < ws[w].sv.h@.len() ==> j < h.len() && #[trigger] ws[w].sv.h@[j] == h[j]
+    &&& forall|w: int, j: int| 0 <= w < ws.len() && 0 <= j < ws[w].sv.h@@.len() ==> j < h.len() && #[trigger] ws[w].sv.h@@[j] == h[j]
     &&& forall|a: int, b: int| 0 <= a < ws.len() && 0 <= b < ws.len() && #[trigger] ws[a].me == #[trigger] ws[b].me ==> a == b
     &&& src.len() == h.len()
     &&& forall|v: int| 0 <= v < h.len() ==> put_at(ws, h, v, (#[trigger] src[v]).0, src[v].1)
@@ -76,17 +76,17 @@ pub proof fn lemma_version_put(h: Seq<Bytes>, ws: Seq<WriterRun>, src: Seq<(int,
         0 <= v < h.len(),
     ensures
         put_at(ws, h, v, r.0, r.1),
-        ws[r.0].sv.puts@[r.1].0 == h.take(v),
+        ws[r.0].sv.puts@@[r.1].0 == h.take(v),
         lands(ws[r.0].k, h.take(v), h[v]),
         owner(h[v]) == ws[r.0].me,
 {
     let (w, i) = src[v];
     assert(put_at(ws, h, v, w, i));
     assert(writer_ok(ws[w]));
-    let (hv, b) = ws[w].sv.puts@[i];
+    let (hv, b) = ws[w].sv.puts@@[i];
     assert forall|j: int| 0 <= j < hv.len() implies #[trigger] hv[j] == h.take(v)[j] by {
-        assert(ws[w].sv.h@[j] == hv[j]);
-        assert(ws[w].sv.h@[j] == h[j]);
+        assert(ws[w].sv.h@@[j] == hv[j]);
+        assert(ws[w].sv.h@@[j] == h[j]);
     }
     assert(hv =~= h.take(v));
     (w, i)
@@ -111,10 +111,10 @@ pub proof fn lemma_owners_distinct(h: Seq<Bytes>, ws: Seq<WriterRun>, src: Seq<(
         assert(writer_ok(ws[w1]));
         if i1 < i2 {
             assert(put_lost(sv, i1));
-            assert(sv.h@[v1] == h[v1]);
+            assert(sv.h@@[v1] == h[v1]);
         } else if i2 < i1 {
             assert(put_lost(sv, i2));
-            assert(sv.h@[v2] == h[v2]);
+            assert(sv.h@@[v2] == h[v2]);
         }
     }
 }
@@ -250,7 +250,7 @@ pub proof fn theorem_store(h: Seq<Bytes>, ws: Seq<WriterRun>, src: Seq<(int, int
         let sv = ws[w].sv;
         match ws[w].report {
             model::Outcome::Committed(v) => {
-                assert(sv.h@[v] == h[v]);
+                assert(sv.h@@[v] == h[v]);
             },
             model::Outcome::Conflict => {
                 assert forall|v: int| 0 <= v < h.len() implies (#[trigger] abs_log(h)[v]).txn != ws[w].me by {
@@ -259,7 +259,7 @@ pub proof fn theorem_store(h: Seq<Bytes>, ws: Seq<WriterRun>, src: Seq<(int, int
                         assert(ws[w2].me == ws[w].me);
                         assert(w2 == w);
                         assert(put_lost(sv, i));
-                        assert(sv.h@[v] == h[v]);
+                        assert(sv.h@@[v] == h[v]);
                     }
                 }
             },

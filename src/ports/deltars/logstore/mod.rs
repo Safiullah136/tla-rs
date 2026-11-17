@@ -68,8 +68,8 @@ impl LogStoreHandle {
     pub async fn read_commit_entry(&self, version: Version, sv: &mut crate::ports::deltars::coupling::store::StoreView) -> (r: DeltaResult<Option<Bytes>>)
         ensures
             crate::ports::deltars::coupling::store::grows_except(*old(sv), *final(sv), None),
-            r matches Ok(Some(b)) ==> version < final(sv).h@.len() && final(sv).h@[version as int] == b,
-            version < old(sv).h@.len() ==> !(r matches Ok(None)),
+            r matches Ok(Some(b)) ==> version < final(sv).h@@.len() && final(sv).h@@[version as int] == b,
+            version < old(sv).h@@.len() ==> !(r matches Ok(None)),
             r matches Err(e) ==> !crate::ports::deltars::errors::definitive(e),
     {
         unimplemented!("host: object store")
