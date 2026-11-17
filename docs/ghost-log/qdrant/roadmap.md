@@ -368,3 +368,9 @@ with no close recorded; the reading keeping a segment outside the machine's scop
 reading keeping an application that did not complete; a close that records another result than the one handed
 out; and the vacuity controls.
 
+**Gate (2026-11-17).** Green on `a795825e`: 6/6 in one run; rolling 10,298 verified, 0 errors, no trigger notes;
+step contracts no new gap (logs `~/gate-logs/qdrant-onelog-a795825e`). The eight negative controls all fail as
+expected. In the controls that mutate `entry.rs`, the apply loop also exceeds its resource limit; the unmutated
+module verifies alone at the default limit and at half of it, so that is the mutation's effect, not a thin
+margin. On branch `qdrant-onelog`; not merged into main.
+
