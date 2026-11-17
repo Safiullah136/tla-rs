@@ -125,6 +125,15 @@ pub open spec fn agree_step(a: AgreeLog, b: AgreeLog) -> bool {
     &&& b.live@@ ==> a.live@@
 }
 
+pub proof fn lemma_agree_step_trans(a: AgreeLog, b: AgreeLog, c: AgreeLog)
+    requires agree_step(a, b), agree_step(b, c),
+    ensures agree_step(a, c),
+{
+    assert forall|k: int| 0 <= k < a.log@@.len() implies a.log@@[k] == #[trigger] c.log@@[k] by {
+        assert(a.log@@[k] == b.log@@[k]);
+    }
+}
+
 impl AgreeLog {
     /// A fresh agreement log for peer `i` with context `ctx`, from the compared part `h`.
     pub fn new(Ghost(i): Ghost<int>, Ghost(ctx): Ghost<NodeContext>, Ghost(h): Ghost<HView>) -> (r: Self)

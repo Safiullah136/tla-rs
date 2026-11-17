@@ -61,6 +61,8 @@ src/ports/raftrs/raw_node.rs:GHist::new
 src/ports/tikv/storage/txn/scheduler.rs:GHist::new
 src/ports/kad/behaviour.rs:GLog::new_from
 src/ports/raftrs/raft.rs:GLog::new
+src/ports/qdrant/host/agreement.rs:GLog::new_from
+src/ports/qdrant/host/agreement.rs:GHist::new
 src/ports/quinn/connection/streams/state.rs:GLog::new_from
 src/ports/quinn/connection/streams/state.rs:GHist::new
 src/ports/deltars/coupling/writer.rs:GLog::new

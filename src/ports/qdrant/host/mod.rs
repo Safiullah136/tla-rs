@@ -22,6 +22,7 @@ pub mod entry; // [QD5b] `apply_normal_entry`; [QD5c] `apply_entries`
 pub mod entry_queue; // [QD5c] the range of committed entries still to apply
 pub mod handles; // [A21] the node's history and event log behind an interface
 pub mod agreement; // [QD9] the node's agreement log: a peer of the apply layer's distributed spec
+pub mod dist_bridge; // [QD9-5] the run-model bridge and the end-to-end theorem (agreement) against the apply layer's spec
 pub mod events; // [QD5d] the node's event log, grouping (paper §4)
 pub mod p3; // [QD5c-3] P3 over a run of committed entries
 pub mod retry; // [QD5a-2] the retry, verified

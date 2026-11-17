@@ -155,6 +155,10 @@ TABLE = {
     ('qdrant', 'host/mod.rs', 'ConsensusManager.log'): ('H', 'the history of applied operations, with its starting view'),
     ('qdrant', 'host/mod.rs', 'ConsensusManager.events'): ('H', "the event log of the paper's §4 (Act, Env, Close), with its starting point"),
     ('qdrant', 'host/mod.rs', 'ConsensusManager.responses'): ('IO', 'the results handed to the notifier (P4)'),
+    # [QD9] the agreement log: the peer as a node of the apply layer's distributed spec
+    ('qdrant', 'host/agreement.rs', 'AgreeLog.log'): ('H', "the peer's ghost log of applied committed operations (P3's machine)"),
+    ('qdrant', 'host/agreement.rs', 'AgreeLog.recvd'): ('IO', 'the entries the peer applied (IOMatch, input half)'),
+    ('qdrant', 'host/agreement.rs', 'AgreeLog.live'): ('PREMISE', 'the agreement log still follows storage (falls at a service error or an operation outside P3)'),
 }
 
 STRUCT = re.compile(r'\b(?:pub(?:\([^)]*\))?\s+)?(?:(ghost|tracked)\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)[^;{(]*\{')

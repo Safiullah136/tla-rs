@@ -124,6 +124,16 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 super::p3::p3_run(hview(old(self).storage()), old(self).toc.spec_node_context(),
                     entry_ops(old(self).wal, first as int, last + 1))
             },
+            // [QD9] the agreement log, with no configuration change in range (R1): its coupling is kept; the flag
+            // only falls; after a full pass that left it live, it gained the queued entries' operations, in order
+            old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> final(self).agree_inv(),
+            agree_step(old(self).agree, final(self).agree),
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some && final(self).agree.live@@ ==> {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                pnode(final(self).agree.log@).ops == pnode(old(self).agree.log@).ops + entry_ops(old(self).wal, first as int, last + 1)
+            },
     {
         let result = self.apply_entries_impl(raw_node);
 
@@ -177,6 +187,16 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 super::p3::p3_run(hview(old(self).storage()), old(self).toc.spec_node_context(),
                     entry_ops(old(self).wal, first as int, last + 1))
             },
+            // [QD9] the agreement log, with no configuration change in range (R1): its coupling is kept; the flag
+            // only falls; after a full pass that left it live, it gained the queued entries' operations, in order
+            old(self).agree_inv() && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                ==> final(self).agree_inv(),
+            agree_step(old(self).agree, final(self).agree),
+            r == Ok::<bool, StorageError>(false) && no_conf_changes(old(self).wal, old(self).persistent.apply_progress_queue)
+                && old(self).persistent.apply_progress_queue.0 is Some && final(self).agree.live@@ ==> {
+                let (first, last) = old(self).persistent.apply_progress_queue.0.unwrap();
+                pnode(final(self).agree.log@).ops == pnode(old(self).agree.log@).ops + entry_ops(old(self).wal, first as int, last + 1)
+            },
     {
         let ghost m0 = *self;
         let ghost q0 = self.persistent.apply_progress_queue;
@@ -195,6 +215,9 @@ impl<C: CollectionContainer> ConsensusManager<C> {
             assert(m0.log@@.history.is_prefix_of(self.log@@.history)) by {
                 assert(self.log@@.history =~= m0.log@@.history);
             }
+            // [QD9]
+            assert(m0.agree.log@@.is_prefix_of(self.agree.log@@));
+            assert(pnode(m0.agree.log@).ops + Seq::<ConsensusOperations>::empty() =~= pnode(m0.agree.log@).ops);
         }
 
         loop
@@ -213,7 +236,12 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                     let (cur, l) = self.persistent.apply_progress_queue.0.unwrap();
                     &&& l == last && first <= cur && (cur <= last + 1 || cur == first) && last < u64::MAX
                     &&& scoped ==> ops(self.log@@.history) == ops(m0.log@@.history) + entry_ops(m0.wal, first as int, cur as int)
+                    // [QD9]
+                    &&& scoped && self.agree.live@@ ==> pnode(self.agree.log@).ops == pnode(m0.agree.log@).ops + entry_ops(m0.wal, first as int, cur as int)
                 },
+                // [QD9]
+                m0.agree_inv() && scoped ==> self.agree_inv(),
+                agree_step(m0.agree, self.agree),
                 m0.node_inv() && scoped ==> self.node_inv(),
                 // [QD5d]
                 self.events@@.h0 == m0.events@@.h0,
@@ -254,6 +282,7 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                 match entry.get_entry_type() {
                     EntryType::EntryNormal => {
                         let operation_result = self.apply_normal_entry(&entry);
+                        proof { lemma_agree_step_trans(m0.agree, before.agree, self.agree); } // [QD9]
                         proof { // [QD5c-3] a completed application moves the compared part by the run's next step
                             if p3c && (operation_result is Ok || !(operation_result->Err_0 is ServiceError)) {
                                 let (first, last) = q0.0.unwrap();
@@ -340,6 +369,13 @@ impl<C: CollectionContainer> ConsensusManager<C> {
                         assert(ops(self.log@@.history) =~= ops(before.log@@.history).push(o));
                     } else {
                         assert(op_at(w, entry_index) =~= Seq::<ConsensusOperations>::empty());
+                    }
+                    // [QD9] the agreement log gained the entry's operation, if it is still live
+                    if self.agree.live@@ {
+                        let a0 = pnode(m0.agree.log@).ops;
+                        let e0 = entry_ops(w, first as int, entry_index as int);
+                        assert(pnode(self.agree.log@).ops == pnode(before.agree.log@).ops + op_at(w, entry_index));
+                        assert((a0 + e0) + op_at(w, entry_index) =~= a0 + (e0 + op_at(w, entry_index)));
                     }
                 }
             }

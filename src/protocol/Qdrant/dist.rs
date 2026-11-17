@@ -128,7 +128,7 @@ impl<M: Machine> LogProtocol for Apply<M> {
     type Consts = AConsts<M>;
     type Mark = ();
 
-    /// A node's start state is its own (`GLog::new_from`, `ComposeProtocol::init_of`): every peer starts from the
+    /// A node's start state is its own (the handle's `new_from`, `ComposeProtocol::init_of`): every peer starts from the
     /// configuration's state.
     open spec fn init() -> ANode<M> { arbitrary() }
     open spec fn apply(s: ANode<M>, f: AField<M>, v: ()) -> ANode<M> { match f { AField::Node(n) => n } }
