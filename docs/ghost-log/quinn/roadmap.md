@@ -344,3 +344,7 @@ Q8-2, Q8-6, then the gate, the audit of the six points, and the merge into main 
   `~/gate-logs/quinn-64e26daa`.
 - **Final gate.** Green at `fa95f8e7` (all of Q8, with the census entries for `gsent` and `grecvd`): 6/6; rolling
   9,990 verified / 0 errors, no trigger notes; logs `~/gate-logs/quinn-fa95f8e7`. Not merged into main.
+- **Merged into main (2026-11-17, the user asked).** With delta-rs (branch `merge-quinn-delta`, no conflicts); gate
+  green on the merged tree `081ea03d`: 6/6, rolling 10,247 verified / 0 errors, no trigger notes (logs
+  `~/gate-logs/merge-qd-081ea03d`). In the merged crate `received_max_stream_data` exceeded its resource limit
+  (30, now 60), as did raft-rs's `RawNode::ready` (20, now 40); neither proof changed.

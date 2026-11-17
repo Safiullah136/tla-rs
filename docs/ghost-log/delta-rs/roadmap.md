@@ -172,6 +172,7 @@ measured after the port.
 | 2026-11-16 | DL7 spec side: the distributed spec (`Delta/dist.rs`), its composition instance and safety (`dist_compose.rs`: `theorem_dist_safety`), the writer's log operations through the handle (`dist_log.rs`) | `9ac679e9`, `37f0ff32` | §9 |
 | 2026-11-17 | DL7 port side: the writer's log in the commit loop (`coupling/writer.rs`), the send interface requires the record, IOMatch both halves, the store view behind handles, the run-model bridge and `theorem_exec_delta` (`coupling/dist_bridge.rs`); five negative controls; 464 verified, 0 errors stand-alone | `d0f79f1b` .. this commit | §9.1 |
 | 2026-11-17 | Gate on `4eb6ff6c`: format, test, lint, rolling (9,770 verified, 0 errors, no trigger notes), mako pass; drift failed in the full run on a cargo registry race with the test job (`clap` unpack, "File exists"), and passes rerun alone on the same checkout | `4eb6ff6c` | logs `~/gate-logs/delta-rs-4eb6ff6c`; not merged into main |
+| 2026-11-17 | Merged into main with quinn (the user asked; branch `merge-quinn-delta`, no conflicts). Gate green on the merged tree: 6/6 in one run, rolling 10,247 verified, 0 errors, no trigger notes. Two resource limits raised in the merged crate (raft-rs `RawNode::ready` 20 to 40, quinn `received_max_stream_data` 30 to 60) | `081ea03d` | logs `~/gate-logs/merge-qd-081ea03d` |
 
 ## 9. DL7: the case on the current framework (planned 2026-11-16; the user's six points)
 
