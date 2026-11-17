@@ -267,4 +267,7 @@ handle (in `WLog::new` and `StoreView::new`) are on its list.
 fresh log, as it did for the view before DL7; the preconditions of `into_future_body` are the caller's. (b) The
 store view's `me` is still a plain ghost field (a constant: every function that takes the view ensures it kept).
 (c) The verbatim share was not recomputed (the original sources are not checked out in this worktree); DL7 adds
-lines and changes the two `commit` call lines, which were diff-2 lines already.
+lines and changes the two `commit` call lines, which were diff-2 lines already. (d) The fork generator of DL5
+(`scripts/bench/delta-rs/fork/make_fork.py`) strips the store view by line patterns; it was not extended to the
+transaction argument of SB-4 or to the writer's log of DL7, so the fork must be regenerated with those patterns
+added before the next performance run (the executable code is unchanged, so the measured fork stands).
