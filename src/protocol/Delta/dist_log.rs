@@ -79,6 +79,7 @@ proof fn wl_segment(tracked g: &mut GLog<DeltaD>, opener: Entry<DeltaD>, post: D
         old(g)@.is_prefix_of(g@),
         sends.len() == 1 ==> sent_last(g@, sends[0]),
         sent_rec(g@) == sent_rec(old(g)@) + sends,
+        g@.len() > 0 && g@.last() is Close,
         recv_rec(g@) == (match recv_of()(opener) { Some(m) => recv_rec(old(g)@).push(m), None => recv_rec(old(g)@) }),
 {
     let s0 = g.start();
@@ -137,6 +138,7 @@ pub proof fn wl_learn(tracked g: &mut GLog<DeltaD>, tracked recvd: &mut GHist<DM
         recvd@ == old(recvd)@.push(DMsg::Hist { to: old(g).consts().me, h }),
         recv_rec(g@) == recv_rec(old(g)@).push(DMsg::Hist { to: old(g).consts().me, h }),
         sent_rec(g@) == sent_rec(old(g)@),
+        g@.len() > 0 && g@.last() is Close,
 {
     let c = g.consts();
     let n0 = wnode(*g);
@@ -165,6 +167,7 @@ pub proof fn wl_attempt(tracked g: &mut GLog<DeltaD>, v: int, t: Txn, wf: bool)
         sent_last(g@, DMsg::Put { from: old(g).consts().me, v, d: put_commit(old(g).consts().id, t, wf) }),
         sent_rec(g@) == sent_rec(old(g)@).push(DMsg::Put { from: old(g).consts().me, v, d: put_commit(old(g).consts().id, t, wf) }),
         recv_rec(g@) == recv_rec(old(g)@),
+        g@.len() > 0 && g@.last() is Close,
 {
     let c = g.consts();
     let n0 = wnode(*g);
@@ -186,6 +189,7 @@ pub proof fn wl_tell(tracked g: &mut GLog<DeltaD>, o: Outcome)
         wnode(*g) == (DNode { told: Some(o), ..wnode(*old(g)) }),
         old(g)@.is_prefix_of(g@),
         sent_rec(g@) == sent_rec(old(g)@), recv_rec(g@) == recv_rec(old(g)@),
+        g@.len() > 0 && g@.last() is Close,
 {
     let n0 = wnode(*g);
     let ghost l0 = g@;

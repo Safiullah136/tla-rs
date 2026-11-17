@@ -7,3 +7,4 @@ pub mod history;
 pub mod landing;
 pub mod compose;
 pub mod writer; // [DL7-2] the writer's ghost log beside the store's view: the abstraction, lands => guar, the two record points
+pub mod dist_bridge; // [DL7-3, DL7-5] the run-model bridge and the end-to-end theorem against the distributed spec

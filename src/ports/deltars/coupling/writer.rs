@@ -14,7 +14,8 @@ use crate::ports::deltars::shims::bytes::Bytes;
 use crate::protocol::Delta::model;
 use crate::protocol::Delta::dist::*;
 use crate::protocol::Delta::dist_log::*;
-use crate::protocol::ghost_log_core::Entry;
+use crate::protocol::ghost_log_core::{Entry, log_inv_from};
+use crate::protocol::ghost_log_local::wf;
 use crate::protocol::ghost_log_handle::{GLog, GHist};
 use vstd::prelude::*;
 
@@ -111,12 +112,13 @@ impl WLog {
     /// A fresh writer's log: empty, bound to the writer's constants.
     pub fn new(Ghost(c): Ghost<DConsts>) -> (r: Self)
         requires !c.store,
-        ensures wlog_ok(r.log@, c), wnode(r.log@) == init_node(), r.log@@ == Seq::<Entry<DeltaD>>::empty(), r.recvd@@ == Seq::<DMsg>::empty(), r.hk@ == Seq::<Bytes>::empty(),
+        ensures wcert(r), wlog_ok(r.log@, c), wnode(r.log@) == init_node(), r.log@@ == Seq::<Entry<DeltaD>>::empty(), r.recvd@@ == Seq::<DMsg>::empty(), r.hk@ == Seq::<Bytes>::empty(),
     {
         let tracked g = GLog::<DeltaD>::new(c);
         let tracked h = GHist::<DMsg>::new(Seq::empty());
         proof {
             GLog::<DeltaD>::lemma_spec_of(Seq::<Entry<DeltaD>>::empty(), c);
+            g.lemma_ok();
         }
         WLog { log: Tracked(g), recvd: Tracked(h), hk: Ghost(Seq::empty()) }
     }
@@ -125,6 +127,14 @@ impl WLog {
 /// The writer's index among the spec's nodes.
 pub open spec fn widx(wl: WLog) -> int {
     wl.log@.consts().me
+}
+
+/// What the handle guarantees of the log (`GLog::lemma_ok`), stated where the composition reads it: the log is
+/// certified from its start state, well formed, and ends at a `Close`.
+pub open spec fn wcert(wl: WLog) -> bool {
+    &&& log_inv_from::<DeltaD>(wl.log@.start(), wl.log@@, wl.log@.consts())
+    &&& wf::<DeltaD>(wl.log@@)
+    &&& (wl.log@@.len() == 0 || wl.log@@.last() is Close)
 }
 
 /// A put as the request the spec's writer sends: the version is the length of the history below it.
@@ -154,6 +164,7 @@ pub open spec fn wl_coupled(wl: WLog, K: TxnIn, sv: StoreView) -> bool {
     &&& n.puts.len() == sv.puts@.len()
     &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@[j].0)
     &&& io_ok(wl, sv)
+    &&& wcert(wl)
 }
 
 /// THE SEND INTERFACE'S CONDITION (`shims/object_store.rs::put_opts`, `FileSystemCommitter::commit`): the request
@@ -167,7 +178,7 @@ pub proof fn lemma_wl_fresh(wl: WLog, K: TxnIn, sv: StoreView)
     requires
         wlog_ok(wl.log@, wconsts(widx(wl), sv.me@, K)), wnode(wl.log@) == init_node(),
         wl.hk@ == Seq::<Bytes>::empty(), sv.puts@.len() == 0,
-        wl.log@@ == Seq::<Entry<DeltaD>>::empty(), wl.recvd@@ == Seq::<DMsg>::empty(),
+        wl.log@@ == Seq::<Entry<DeltaD>>::empty(), wl.recvd@@ == Seq::<DMsg>::empty(), wcert(wl),
     ensures wl_coupled(wl, K, sv),
 {
     assert(dh(wl.hk@) =~= init_node().hist);
@@ -196,7 +207,7 @@ pub proof fn lemma_wl_push(wl: WLog, wl0: WLog, K: TxnIn, a: StoreView, n: Store
         wnode(wl.log@).puts.len() == wnode(wl0.log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(wl0.log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(wl0.log@).puts[j],
         wnode(wl.log@).puts.last().hv == dh(a.h@.take(v)),
-        wl.recvd@@ == recv_rec(wl.log@@),
+        wl.recvd@@ == recv_rec(wl.log@@), wcert(wl),
         sent_rec(wl.log@@) == sent_rec(wl0.log@@).push(DMsg::Put { from: widx(wl0), v, d: dc(b) }),
     ensures wl_coupled(wl, K, n),
 {
@@ -238,7 +249,7 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         wnode(wl.log@).puts.len() == wnode(old(wl).log@).puts.len() + 1,
         forall|j: int| 0 <= j < wnode(old(wl).log@).puts.len() ==> wnode(wl.log@).puts[j] == #[trigger] wnode(old(wl).log@).puts[j],
         wnode(wl.log@).puts.last().hv == dh(sv.h@.take(v)),
-        wl.recvd@@ == recv_rec(wl.log@@),
+        wl.recvd@@ == recv_rec(wl.log@@), wcert(*wl),
         sent_rec(wl.log@@) == sent_rec(old(wl).log@@).push(DMsg::Put { from: widx(*old(wl)), v, d: dc(b) }),
 {
     let ghost c = wconsts(widx(*wl), sv.me@, K);
@@ -270,6 +281,7 @@ pub fn wl_put(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreView>
         wl_attempt(wl.log.borrow_mut(), v, t, wf);
         assert(wnode(wl.log@).puts.last() == PutRec { hv: hd.take(v), known: hd, t, wf });
         assert forall|j: int| 0 <= j < n0.puts.len() implies wnode(wl.log@).puts[j] == #[trigger] n0.puts[j] by {}
+        wl.log.borrow().lemma_ok();
     }
     wl.hk = Ghost(sv.h@);
 }
@@ -316,6 +328,7 @@ pub fn wl_finish(wl: &mut WLog, Ghost(K): Ghost<TxnIn>, Ghost(sv): Ghost<StoreVi
             model::Outcome::Unknown => {},
         }
         wl_tell(wl.log.borrow_mut(), o);
+        wl.log.borrow().lemma_ok();
         assert(l0.is_prefix_of(wl.log@@)) by {
             assert forall|k: int| 0 <= k < l0.len() implies #[trigger] l0[k] == wl.log@@[k] by { assert(l0[k] == l1[k]); }
         }
@@ -333,6 +346,7 @@ pub open spec fn wl_done(wl: WLog, K: TxnIn, sv: StoreView, o: model::Outcome) -
     &&& n.puts.len() == sv.puts@.len()
     &&& forall|j: int| #![trigger sv.puts@[j]] 0 <= j < n.puts.len() ==> n.puts[j].hv == dh(sv.puts@[j].0)
     &&& io_ok(wl, sv)
+    &&& wcert(wl)
 }
 
 } // verus!
