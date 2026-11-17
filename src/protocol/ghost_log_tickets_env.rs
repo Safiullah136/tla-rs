@@ -217,6 +217,47 @@ pub open spec fn th_new<P: LogProtocol>(s0: P::State) -> TH<P> {
     TH { h: Seq::empty(), book: empty_book(), cur: None, base: s0, open: Seq::empty() }
 }
 
+/// The history after each operation (what the operations below return).
+pub open spec fn th_begin_s<P: LogProtocol>(s0: P::State, th: TH<P>) -> TH<P> {
+    let t = th.book.next;
+    TH {
+        h: th.h.push(Rec::Eff(Entry::<P>::Tick)),
+        book: th.book.begin().record(t, th.h.len() as int),
+        cur: Some(t),
+        base: raw_replay_from::<P>(s0, th.h),
+        open: seq![Entry::<P>::Tick],
+    }
+}
+
+pub open spec fn th_eff_s<P: LogProtocol>(th: TH<P>, e: Entry<P>) -> TH<P> {
+    TH {
+        h: th.h.push(Rec::Eff(e)),
+        book: th.book.record(th.cur.unwrap(), th.h.len() as int),
+        open: th.open.push(e),
+        ..th
+    }
+}
+
+pub open spec fn th_env_s<P: EnvStutter>(th: TH<P>) -> TH<P> {
+    let u = th.book.next;
+    let b2 = th.book.begin().record(u, th.h.len() as int);
+    TH {
+        h: th.h.push(Rec::Eff(Entry::<P>::Tick)).push(Rec::Close(P::env_label(), b2.ids(u), u)),
+        book: b2.retire(u),
+        ..th
+    }
+}
+
+pub open spec fn th_close_s<P: LogProtocol>(th: TH<P>, label: P::Label) -> TH<P> {
+    let t = th.cur.unwrap();
+    TH {
+        h: th.h.push(Rec::Close(label, th.book.ids(t), t)),
+        book: th.book.retire(t),
+        cur: None,
+        ..th
+    }
+}
+
 /// The empty history.
 pub proof fn lemma_th_new<P: EnvStutter>(s0: P::State, c: P::Consts)
     ensures th_ok::<P>(s0, th_new::<P>(s0), c), raw_replay_from::<P>(s0, th_new::<P>(s0).h) == s0,
@@ -238,6 +279,7 @@ pub proof fn lemma_th_idle<P: EnvStutter>(s0: P::State, th: TH<P>, c: P::Consts)
 pub proof fn th_begin<P: EnvStutter>(s0: P::State, th: TH<P>, c: P::Consts) -> (r: TH<P>)
     requires th_ok::<P>(s0, th, c), th.cur is None,
     ensures
+        r == th_begin_s::<P>(s0, th),
         th_ok::<P>(s0, r, c), r.cur is Some,
         r.base == raw_replay_from::<P>(s0, th.h),
         r.open == seq![Entry::<P>::Tick],
@@ -276,6 +318,7 @@ pub proof fn th_begin<P: EnvStutter>(s0: P::State, th: TH<P>, c: P::Consts) -> (
 pub proof fn th_eff<P: EnvStutter>(s0: P::State, th: TH<P>, e: Entry<P>, c: P::Consts) -> (r: TH<P>)
     requires th_ok::<P>(s0, th, c), th.cur is Some, pendable::<P>(e), !is_opener::<P>(e),
     ensures
+        r == th_eff_s::<P>(th, e),
         th_ok::<P>(s0, r, c), r.cur == th.cur, r.base == th.base,
         r.open == th.open.push(e),
         raw_replay_from::<P>(s0, r.h) == (match e {
@@ -310,17 +353,17 @@ pub proof fn th_eff<P: EnvStutter>(s0: P::State, th: TH<P>, e: Entry<P>, c: P::C
     r
 }
 
-/// AN ENVIRONMENT WRITE between the action's effects: a ticket of its own, opened, recorded as a tick and closed at
-/// once as the environment's stutter. The open action and the raw state are as they were.
+/// AN ENVIRONMENT WRITE, between the action's effects or with no action open: a ticket of its own, opened, recorded
+/// as a tick and closed at once as the environment's stutter. The open action and the raw state are as they were.
 pub proof fn th_env<P: EnvStutter>(s0: P::State, th: TH<P>, c: P::Consts) -> (r: TH<P>)
-    requires th_ok::<P>(s0, th, c), th.cur is Some,
+    requires th_ok::<P>(s0, th, c),
     ensures
+        r == th_env_s::<P>(th),
         th_ok::<P>(s0, r, c), r.cur == th.cur, r.base == th.base, r.open == th.open,
         raw_replay_from::<P>(s0, r.h) == raw_replay_from::<P>(s0, th.h),
         th.h.is_prefix_of(r.h),
 {
     let h = th.h;
-    let t = th.cur.unwrap();
     let u = th.book.next;
     let gs = cert_groups::<P>(h);
     let cert = certified_from::<P>(s0, h);
@@ -360,25 +403,33 @@ pub proof fn th_env<P: EnvStutter>(s0: P::State, th: TH<P>, c: P::Consts) -> (r:
     let r = TH { h: h2, book: b3, cur: th.cur, base: th.base, open: th.open };
     let gs2 = cert_groups::<P>(h2);
     assert(gs2 == gs.push(g));
-    // the invariant
-    assert(b3.ids(t) == th.book.ids(t));
-    assert(pending::<P>(h2) == b3.ids(t));
-    assert(select::<P>(h2, b3.ids(t)) == th.open) by {
-        lemma_ids_range::<P>(h, th.book, t);
-        lemma_select_extension::<P>(h, Rec::Eff(Entry::<P>::Tick), th.book.ids(t));
-        assert forall|i: int| th.book.ids(t).contains(i) implies 0 <= i < h1.len() by {}
-        lemma_select_extension::<P>(h1, Rec::Close(label, b2.ids(u), u), th.book.ids(t));
-    }
-    assert forall|k: int| 0 <= k < gs2.len() && (#[trigger] gs2[k]).t > t implies is_env::<P>(gs2[k]) by {
-        if k < gs.len() { assert(gs2[k] == gs[k]); }
-    }
-    lemma_below_push::<P>(gs, g, t);
-    assert forall|w: Ticket| w < b3.next && w != t implies #[trigger] b3.closed.contains(w) by {
-        if w != u { assert(th.book.closed.contains(w)); }
-    }
-    assert(b3.open(t));
+    assert(pending::<P>(h2) == pending::<P>(h));
     assert(h.is_prefix_of(h2)) by {
         assert forall|k: int| 0 <= k < h.len() implies h[k] == #[trigger] h2[k] by { assert(h1[k] == h[k]); }
+    }
+    match th.cur {
+        None => {
+            assert forall|w: Ticket| w < b3.next implies #[trigger] b3.closed.contains(w) by {
+                if w != u { assert(th.book.closed.contains(w)); }
+            }
+        },
+        Some(t) => {
+            assert(b3.ids(t) == th.book.ids(t));
+            assert(select::<P>(h2, b3.ids(t)) == th.open) by {
+                lemma_ids_range::<P>(h, th.book, t);
+                lemma_select_extension::<P>(h, Rec::Eff(Entry::<P>::Tick), th.book.ids(t));
+                assert forall|i: int| th.book.ids(t).contains(i) implies 0 <= i < h1.len() by {}
+                lemma_select_extension::<P>(h1, Rec::Close(label, b2.ids(u), u), th.book.ids(t));
+            }
+            assert forall|k: int| 0 <= k < gs2.len() && (#[trigger] gs2[k]).t > t implies is_env::<P>(gs2[k]) by {
+                if k < gs.len() { assert(gs2[k] == gs[k]); }
+            }
+            lemma_below_push::<P>(gs, g, t);
+            assert forall|w: Ticket| w < b3.next && w != t implies #[trigger] b3.closed.contains(w) by {
+                if w != u { assert(th.book.closed.contains(w)); }
+            }
+            assert(b3.open(t));
+        },
     }
     r
 }
@@ -461,10 +512,10 @@ proof fn lemma_close_ok<P: EnvStutter>(s0: P::State, th: TH<P>, label: P::Label,
 pub proof fn th_close<P: EnvStutter>(s0: P::State, th: TH<P>, label: P::Label, c: P::Consts) -> (r: TH<P>)
     requires th_ok::<P>(s0, th, c), th.cur is Some, close_pre::<P>(th, label, c),
     ensures
+        r == th_close_s::<P>(th, label),
         th_ok::<P>(s0, r, c), r.cur is None,
         raw_replay_from::<P>(s0, r.h) == raw_replay_from::<P>(s0, th.h),
         certified_from::<P>(s0, r.h) == raw_replay_from::<P>(s0, th.h),
-        r.h == th.h.push(Rec::Close(label, th.book.ids(th.cur.unwrap()), th.cur.unwrap())),
         th.h.is_prefix_of(r.h),
 {
     let h = th.h;
@@ -481,6 +532,199 @@ pub proof fn th_close<P: EnvStutter>(s0: P::State, th: TH<P>, label: P::Label, c
     assert(h.is_prefix_of(h1));
     lemma_th_idle::<P>(s0, r, c);
     r
+}
+
+// ---------------------------------------------------------------
+// The reading of an event sequence
+// ---------------------------------------------------------------
+//
+// A node that records its events in the order they happened (its own effects, the environment's writes, its
+// closes) need not keep the ticket history beside them: the history is a function of the events (`tick`). The
+// node's action begins at its first effect after a close (or at its close, if it has no effect).
+
+/// One event of the node's record.
+pub enum Ev<P: LogProtocol> {
+    /// an effect of the node's action: a write or a send
+    Eff(Entry<P>),
+    /// a write of the environment
+    Env,
+    /// the node's action closes, with this label
+    Close(P::Label),
+}
+
+/// The effects are writes and sends.
+pub open spec fn evs_ok<P: LogProtocol>(evs: Seq<Ev<P>>) -> bool {
+    forall|k: int| 0 <= k < evs.len() ==> (#[trigger] evs[k] matches Ev::Eff(e) ==> pendable::<P>(e) && !is_opener::<P>(e))
+}
+
+pub open spec fn no_close_ev<P: LogProtocol>(evs: Seq<Ev<P>>) -> bool {
+    forall|k: int| 0 <= k < evs.len() ==> !(#[trigger] evs[k] is Close)
+}
+
+/// The state after the events: the writes applied, in order.
+pub open spec fn eraw<P: LogProtocol>(s0: P::State, evs: Seq<Ev<P>>) -> P::State
+    decreases evs.len(),
+{
+    if evs.len() == 0 { s0 } else {
+        let r = eraw::<P>(s0, evs.drop_last());
+        match evs.last() {
+            Ev::Eff(Entry::Set(f, v)) => P::apply(r, f, v),
+            _ => r,
+        }
+    }
+}
+
+/// The history with the node's action open: as it is, or begun.
+pub open spec fn begun<P: LogProtocol>(s0: P::State, th: TH<P>) -> TH<P> {
+    if th.cur is None { th_begin_s::<P>(s0, th) } else { th }
+}
+
+/// THE READING: the ticket history of an event sequence.
+pub open spec fn tick<P: EnvStutter>(s0: P::State, evs: Seq<Ev<P>>) -> TH<P>
+    decreases evs.len(),
+{
+    if evs.len() == 0 { th_new::<P>(s0) } else {
+        let p = tick::<P>(s0, evs.drop_last());
+        match evs.last() {
+            Ev::Eff(e) => th_eff_s::<P>(begun::<P>(s0, p), e),
+            Ev::Env => th_env_s::<P>(p),
+            Ev::Close(label) => th_close_s::<P>(begun::<P>(s0, p), label),
+        }
+    }
+}
+
+/// The records of the open action after a stretch of events with no close, from a point with no action open: a
+/// tick, then the stretch's effects.
+pub open spec fn eopen<P: LogProtocol>(e: Seq<Ev<P>>) -> Seq<Entry<P>>
+    decreases e.len(),
+{
+    if e.len() == 0 { seq![Entry::<P>::Tick] } else {
+        match e.last() {
+            Ev::Eff(x) => eopen::<P>(e.drop_last()).push(x),
+            _ => eopen::<P>(e.drop_last()),
+        }
+    }
+}
+
+/// The reading is a legal ticket history, and its raw replay is the events'.
+pub open spec fn tick_ok<P: EnvStutter>(s0: P::State, evs: Seq<Ev<P>>, c: P::Consts) -> bool {
+    &&& th_ok::<P>(s0, tick::<P>(s0, evs), c)
+    &&& raw_replay_from::<P>(s0, tick::<P>(s0, evs).h) == eraw::<P>(s0, evs)
+}
+
+/// The empty record.
+pub proof fn lemma_tick_empty<P: EnvStutter>(s0: P::State, c: P::Consts)
+    ensures tick_ok::<P>(s0, Seq::<Ev<P>>::empty(), c), tick::<P>(s0, Seq::<Ev<P>>::empty()).cur is None,
+{
+    lemma_th_new::<P>(s0, c);
+}
+
+/// Beginning the action, if none is open, keeps the invariant and the raw state.
+proof fn lemma_begun<P: EnvStutter>(s0: P::State, th: TH<P>, c: P::Consts)
+    requires th_ok::<P>(s0, th, c),
+    ensures
+        th_ok::<P>(s0, begun::<P>(s0, th), c), begun::<P>(s0, th).cur is Some,
+        raw_replay_from::<P>(s0, begun::<P>(s0, th).h) == raw_replay_from::<P>(s0, th.h),
+        th.cur is None ==> begun::<P>(s0, th).base == raw_replay_from::<P>(s0, th.h) && begun::<P>(s0, th).open == seq![Entry::<P>::Tick],
+{
+    if th.cur is None {
+        let r = th_begin::<P>(s0, th, c);
+    }
+}
+
+/// A stretch of events with no close, after a point with no action open: the reading stays legal; with the action
+/// begun, it starts from the state at that point, its records are the stretch's effects, and the raw state is the
+/// events'.
+pub proof fn lemma_tick_window<P: EnvStutter>(s0: P::State, ev0: Seq<Ev<P>>, e: Seq<Ev<P>>, c: P::Consts)
+    requires
+        tick_ok::<P>(s0, ev0, c), tick::<P>(s0, ev0).cur is None,
+        no_close_ev::<P>(e), evs_ok::<P>(e),
+    ensures
+        tick_ok::<P>(s0, ev0 + e, c),
+        ({
+            let p = begun::<P>(s0, tick::<P>(s0, ev0 + e));
+            &&& th_ok::<P>(s0, p, c)
+            &&& p.cur is Some
+            &&& p.base == eraw::<P>(s0, ev0)
+            &&& p.open == eopen::<P>(e)
+            &&& raw_replay_from::<P>(s0, p.h) == eraw::<P>(s0, ev0 + e)
+        }),
+    decreases e.len(),
+{
+    if e.len() == 0 {
+        assert(ev0 + e =~= ev0);
+        lemma_begun::<P>(s0, tick::<P>(s0, ev0), c);
+    } else {
+        let d = e.drop_last();
+        let x = e.last();
+        assert forall|k: int| 0 <= k < d.len() implies !(#[trigger] d[k] is Close) by { assert(d[k] == e[k]); }
+        assert forall|k: int| 0 <= k < d.len() implies (#[trigger] d[k] matches Ev::Eff(y) ==> pendable::<P>(y) && !is_opener::<P>(y)) by { assert(d[k] == e[k]); }
+        lemma_tick_window::<P>(s0, ev0, d, c);
+        assert((ev0 + e).drop_last() =~= ev0 + d);
+        assert((ev0 + e).last() == x);
+        assert(e[e.len() - 1] == x);
+        let q = tick::<P>(s0, ev0 + d);
+        let qb = begun::<P>(s0, q);
+        match x {
+            Ev::Eff(y) => {
+                let r = th_eff::<P>(s0, qb, y, c);
+                assert(tick::<P>(s0, ev0 + e) == r);
+                assert(begun::<P>(s0, r) == r);
+            },
+            Ev::Env => {
+                let r = th_env::<P>(s0, q, c);
+                assert(tick::<P>(s0, ev0 + e) == r);
+                lemma_begun::<P>(s0, r, c);
+                if q.cur is None {
+                    // still not begun: it will begin from the same raw state
+                    assert(begun::<P>(s0, r).base == raw_replay_from::<P>(s0, r.h));
+                    assert(qb.base == raw_replay_from::<P>(s0, q.h));
+                    assert(qb.open == seq![Entry::<P>::Tick]);
+                }
+            },
+            Ev::Close(l) => {},
+        }
+    }
+}
+
+/// THE CLOSE of the node's action after such a stretch: if the label's action holds from the state where the
+/// stretch began to the state it reached, with the stretch's sends, the reading with the close is legal, and no
+/// action is open.
+pub proof fn lemma_tick_close<P: EnvStutter>(s0: P::State, ev0: Seq<Ev<P>>, e: Seq<Ev<P>>, label: P::Label, c: P::Consts)
+    requires
+        tick_ok::<P>(s0, ev0, c), tick::<P>(s0, ev0).cur is None,
+        no_close_ev::<P>(e), evs_ok::<P>(e),
+        P::label_compatible(label, Some(Entry::<P>::Tick)),
+        forall|k: int| 0 <= k < eopen::<P>(e).len() && (#[trigger] eopen::<P>(e)[k]) is Send ==>
+            P::dst_ok(label, Some(Entry::<P>::Tick), eopen::<P>(e)[k]->Send_0),
+        P::action_holds(label, eraw::<P>(s0, ev0), eraw::<P>(s0, ev0 + e), c, sends_of::<P>(eopen::<P>(e))),
+    ensures
+        tick_ok::<P>(s0, (ev0 + e).push(Ev::Close(label)), c),
+        tick::<P>(s0, (ev0 + e).push(Ev::Close(label))).cur is None,
+        eraw::<P>(s0, (ev0 + e).push(Ev::Close(label))) == eraw::<P>(s0, ev0 + e),
+{
+    lemma_tick_window::<P>(s0, ev0, e, c);
+    let ev = ev0 + e;
+    let p = begun::<P>(s0, tick::<P>(s0, ev));
+    assert(ev.push(Ev::Close(label)).drop_last() =~= ev);
+    assert(replay_from::<P>(p.base, p.open) == eraw::<P>(s0, ev));
+    assert(close_pre::<P>(p, label, c));
+    let r = th_close::<P>(s0, p, label, c);
+    assert(tick::<P>(s0, ev.push(Ev::Close(label))) == r);
+}
+
+/// LOGLEGAL: with no action open, the certified states of the reading form a behavior of the specification, and
+/// the last of them is the events' state.
+pub proof fn theorem_tick_refines<P: EnvStutter>(s0: P::State, evs: Seq<Ev<P>>, c: P::Consts)
+    requires tick_ok::<P>(s0, evs, c), tick::<P>(s0, evs).cur is None, P::init_ok(s0, c),
+    ensures
+        crate::protocol::ghost_log_core::is_behavior::<P>(cert_trace::<P>(s0, cert_groups::<P>(tick::<P>(s0, evs).h)), c),
+        cert_trace::<P>(s0, cert_groups::<P>(tick::<P>(s0, evs).h)).last() == eraw::<P>(s0, evs),
+{
+    let th = tick::<P>(s0, evs);
+    theorem_tickets_refines_from::<P>(s0, th.h, c);
+    lemma_cert_trace_basic::<P>(s0, cert_groups::<P>(th.h));
+    lemma_th_idle::<P>(s0, th, c);
 }
 
 } // verus!
