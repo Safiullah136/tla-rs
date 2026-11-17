@@ -17,14 +17,15 @@ spec_names = {it['name'] for f in SPECF + LIB for it in IT.index(f)[0]}
 own = lambda f: f.startswith(PORT) or f in INST
 # Not read (README section 7):
 # - the guarantee a put carries and the transaction it is about (`lands`, `landed`, `TxnIn`, `txn_in_of`): the
-#   writers prove it, `theorem_store` needs it, so the verifier checks it from both sides;
-# - the premises' definitions, gate conditions (section 6): the closed world (`world_ok`, `put_at`, `adds_fresh`),
+#   writers prove it, the writer's certification (`lemma_guar`) needs it, so the verifier checks it from both sides;
+# - the premises' definitions, gate conditions (section 6): the end-to-end theorem's premises (`d_exec_pre`: the
+#   store's contract `store_ok`, the writers' runs `w_run_ok`, the network `net_ok`, fresh ids and files `dcfg_ok`),
 #   the commit strategy (`gate_ok`), the operations' contract (`prepared`, `views_eq`);
 # - the witnesses the theorem's conclusions are about (`run_of`, `run_state`, `mid_state`, `glog`, `version_segs`,
-#   `txns_of`): the conclusions hold of them whatever they are (`is_run`, `log_inv`, `is_behavior`, and the replay and
-#   the run's last state pinned to `abs_log(h)`), so the verifier checks their definitions.
-STOP = {'lands', 'landed', 'TxnIn', 'txn_in_of', 'txn_in', 'world_ok', 'put_at', 'adds_fresh', 'gate_ok', 'prepared',
-        'views_eq', 'run_of', 'run_state', 'mid_state', 'glog', 'version_segs', 'txns_of'} | spec_names
+#   `txns_at`): the conclusions hold of them whatever they are (`is_run`, `log_inv`, `is_behavior`, and the replay and
+#   the run's last state pinned to the store's log), so the verifier checks their definitions.
+STOP = {'lands', 'landed', 'TxnIn', 'txn_in_of', 'txn_in', 'd_exec_pre', 'store_ok', 'w_run_ok', 'net_ok', 'dcfg_ok', 'adds_fresh', 'gate_ok', 'prepared',
+        'views_eq', 'run_of', 'run_state', 'mid_state', 'glog', 'version_segs', 'txns_at'} | spec_names
 GHOST_TYPES = {'StoreView', 'WriterRun'}
 
 
@@ -117,8 +118,9 @@ report['IOMatch'] = rows
 
 # --- The top-level theorem: its statement (signature and contract).
 rows = []
-it = pick('theorem_store')[0]
-rows.append(('theorem_store (signature and contract)', where(it), take(lines_of(it, 'sig+contract'))))
+# [DL7] the end-to-end theorem (`coupling/dist_bridge.rs`); until 2026-11-17 `theorem_store`
+it = pick('theorem_exec_delta')[0]
+rows.append(('theorem_exec_delta (signature and contract)', where(it), take(lines_of(it, 'sig+contract'))))
 report["The theorem's statement"] = rows
 
 tot = 0

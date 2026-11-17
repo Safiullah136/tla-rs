@@ -9,8 +9,9 @@
 //!
 //! What a writer certifies before it sends a request is `guar`: under the rely of the history it knows, its commit
 //! lands there as the model's `commit` (`compose::landed`: the conflict rules, against every version it has not
-//! read). It is the writer's permission for the one message of its `Attempt`. The safety argument is the old
-//! `theorem_store`'s, as the distributed invariant (`dinv`): a request lands only when the store's log is the
+//! read). It is the writer's permission for the one message of its `Attempt`. The safety argument is that of the
+//! former store-level composition (`theorem_store`, removed 2026-11-17), as the distributed invariant (`dinv`): a
+//! request lands only when the store's log is the
 //! history it was certified against, so every version is landed, owners are distinct (a writer attempts again only
 //! when its view shows every earlier request lost), and what a writer told its application agrees with the log.
 //!

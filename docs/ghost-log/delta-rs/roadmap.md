@@ -173,6 +173,7 @@ measured after the port.
 | 2026-11-17 | DL7 port side: the writer's log in the commit loop (`coupling/writer.rs`), the send interface requires the record, IOMatch both halves, the store view behind handles, the run-model bridge and `theorem_exec_delta` (`coupling/dist_bridge.rs`); five negative controls; 464 verified, 0 errors stand-alone | `d0f79f1b` .. this commit | §9.1 |
 | 2026-11-17 | Gate on `4eb6ff6c`: format, test, lint, rolling (9,770 verified, 0 errors, no trigger notes), mako pass; drift failed in the full run on a cargo registry race with the test job (`clap` unpack, "File exists"), and passes rerun alone on the same checkout | `4eb6ff6c` | logs `~/gate-logs/delta-rs-4eb6ff6c`; not merged into main |
 | 2026-11-17 | Merged into main with quinn (the user asked; branch `merge-quinn-delta`, no conflicts). Gate green on the merged tree: 6/6 in one run, rolling 10,247 verified, 0 errors, no trigger notes. Two resource limits raised in the merged crate (raft-rs `RawNode::ready` 20 to 40, quinn `received_max_stream_data` 30 to 60) | `081ea03d` | logs `~/gate-logs/merge-qd-081ea03d` |
+| 2026-11-17 | `theorem_store`, `world_ok` and their lemmas removed (the user asked); `table_refines` added to `theorem_dist_safety` and `theorem_exec_delta`; the audit script reads `theorem_exec_delta`; 458 verified, 0 errors stand-alone | this commit | §9.1 |
 
 ## 9. DL7: the case on the current framework (planned 2026-11-16; the user's six points)
 
@@ -241,8 +242,10 @@ end (the loop retries at the version it computed before it read further).
 keep the run model's per-call guarantees. This is gate class 2 (the object store's conditional put and its
 listing), stated as one certified node. The closed world of `compose.rs` (`world_ok`: every version is some
 writer's put, every view a prefix of the store's history) is no longer a premise of the end-to-end theorem: it
-follows from the store's log and P2/P3. `theorem_store` and `writer_ok` stay in the tree (the loop's postcondition
-still gives `writer_ok`); `theorem_exec_delta` is the case's theorem.
+follows from the store's log and P2/P3. `theorem_exec_delta` is the case's theorem. `theorem_store`, `world_ok`
+and their lemmas were removed on 2026-11-17 (the user asked); its LogRefines conclusion (the table's ghost log
+refines the abstract spec) moved into `theorem_dist_safety` and `theorem_exec_delta` (`table_refines`).
+`writer_ok` stays: the loop's postcondition still gives it.
 
 **The loop (DL7-2).** Two record points, both ghost: `wl_put` before each of the two puts (the writer learns the
 history the loop has read, then attempts), and `wl_finish` once, after the retry block returns (it learns and

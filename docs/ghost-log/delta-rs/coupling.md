@@ -213,17 +213,19 @@ Negative controls (`scripts/deltars/negative_controls.py`). Each fails at exactl
   - every put but the last was lost, its version another writer's (`put_lost`);
   - after a conflict verdict every put was lost, so no delayed put can land;
   - `Ok(v)` names the last put's version.
-- **The composition at the store** (`coupling/compose.rs`, `theorem_store`). The world (`world_ok`) is closed:
-  - every version is some writer's put (`src` names it);
-  - every writer's view is a prefix of the store's history;
-  - transaction ids are fresh, and so are data file paths.
-
-  From the writers' `writer_ok` the theorem proves:
-  - owners are distinct (P1), because a writer's two versions would include a lost put;
-  - the rely of every prefix, by induction over versions;
+- **The composition** (`coupling/dist_bridge.rs`, `theorem_exec_delta`; since DL7, 2026-11-17). The writers'
+  ghost logs and the store's are composed by the library into a behavior of the distributed spec
+  (`protocol/Delta/dist.rs`). The store is one certified node (its contract, gate class 2), the network's premises
+  are P1 to P3, and transaction ids and data file paths are fresh (`dcfg_ok`). From the distributed invariant:
+  - owners are distinct (P1), because a writer attempts again only when every earlier request is lost;
   - every version is landed, so the store's spec log is the log of a spec behaviour satisfying `inv`;
   - every report agrees with it: `Committed(v)` is the writer's version, and after `Conflict` the writer is in no
     version, delayed puts included.
+
+  Until DL7 this was `theorem_store` in `coupling/compose.rs`, a composition of its own under a closed world
+  (`world_ok`: every version is some writer's put, every view a prefix of the store's history). It was removed on
+  2026-11-17 (the user asked); `compose.rs` keeps `WriterRun` and `writer_ok`, which `into_future_body` still
+  ensures.
 - **New preparation contracts** (`prepared_ok`, gate class 2):
   - one reconciling action per file (no file both added and removed, one Add per file);
   - a creator writes Metadata and Protocol;
@@ -249,9 +251,10 @@ composition is the table:
   to the run's state.
 - `theorem_log_refines` of the core makes its trace a behaviour of the spec.
 
-`theorem_store` states this too, so the store-level theorem is LogRefines in the core's terms.
+`theorem_dist_safety` and `theorem_exec_delta` state this too (`table_refines`), so the end-to-end theorem is
+LogRefines in the core's terms.
 
-**Not covered yet:** the writers' reports as `Respond` steps of the run. `theorem_store` proves they agree with the
+**Not covered yet:** the writers' reports as `Respond` steps of the run. `theorem_exec_delta` proves they agree with the
 history directly, which gives P2 at the store.
 
 ## 5. Steps

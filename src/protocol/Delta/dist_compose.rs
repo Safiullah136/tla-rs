@@ -530,6 +530,16 @@ pub open spec fn txns_at(l: Seq<Commit>) -> Seq<Txn> {
     Seq::new(l.len(), |k: int| choose|t: Txn| #[trigger] landed(l, k, t))
 }
 
+/// The table's ghost log of the history `l` (`ghost_log.rs`: one `Prepare` and one `Commit` segment per version)
+/// refines the abstract spec.
+pub open spec fn table_refines(l: Seq<Commit>) -> bool {
+    let g = crate::protocol::Delta::ghost_log::glog(l, txns_at(l), l.len() as int);
+    &&& crate::protocol::ghost_log_core::log_inv::<crate::protocol::Delta::ghost_log::DeltaP>(g, ())
+    &&& crate::protocol::ghost_log_core::fully_closed::<crate::protocol::Delta::ghost_log::DeltaP>(g)
+    &&& crate::protocol::ghost_log_core::is_behavior::<crate::protocol::Delta::ghost_log::DeltaP>(crate::protocol::ghost_log_core::trace_of::<crate::protocol::Delta::ghost_log::DeltaP>(g), ())
+    &&& crate::protocol::ghost_log_core::replay::<crate::protocol::Delta::ghost_log::DeltaP>(g).log == l
+}
+
 /// THE SAFETY THEOREM OF THE DISTRIBUTED SPEC: in every state that satisfies the distributed invariant, the store's
 /// log is the log of a run of the abstract model (`model.rs`: every version a `commit`, its conflict check against
 /// the whole log below it), the model's invariant holds there (P1, P2, P4, P5; `safety.rs`), and what every writer
@@ -540,6 +550,9 @@ pub proof fn theorem_dist_safety(cfg: DCfg, ds: DState)
         is_run(run_of(clog(store_log(ds)), txns_at(clog(store_log(ds))), store_log(ds).len() as int)),
         run_of(clog(store_log(ds)), txns_at(clog(store_log(ds))), store_log(ds).len() as int).last().log == clog(store_log(ds)),
         inv(run_of(clog(store_log(ds)), txns_at(clog(store_log(ds))), store_log(ds).len() as int).last()),
+        // LogRefines through the shared core: the table's ghost log of the store's history is certified and fully
+        // closed, its trace is a behaviour of the abstract spec, and it replays to the store's log
+        table_refines(clog(store_log(ds))),
         forall|i: int| 1 <= i < nn(cfg) ==> match (#[trigger] ds.nodes[i]).told {
             Some(Outcome::Committed(v)) => 0 <= v < store_log(ds).len() && clog(store_log(ds))[v].txn == idw(cfg, i),
             Some(Outcome::Conflict) => forall|k: int| 0 <= k < store_log(ds).len() ==> (#[trigger] clog(store_log(ds))[k]).txn != idw(cfg, i),
@@ -553,6 +566,7 @@ pub proof fn theorem_dist_safety(cfg: DCfg, ds: DState)
         assert(is_landed(l, j));
     }
     theorem_compose(l, ts);
+    crate::protocol::Delta::ghost_log::theorem_glog(l, ts);
     assert forall|i: int| 1 <= i < nn(cfg) implies match (#[trigger] ds.nodes[i]).told {
         Some(Outcome::Committed(v)) => 0 <= v < s.len() && l[v].txn == idw(cfg, i),
         Some(Outcome::Conflict) => forall|k: int| 0 <= k < s.len() ==> (#[trigger] l[k]).txn != idw(cfg, i),

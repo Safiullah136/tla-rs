@@ -16,7 +16,8 @@
 //!
 //! What stays trusted (P1 to P3 at this wire): a node's calls do not overlap; a message a call was handed was
 //! handed out by a call, of some node, that had returned before; it is addressed to the node that reads it. This
-//! replaces the closed world of `compose.rs` (`world_ok`: every version is some writer's put, every view a prefix
+//! replaces the closed world of the former store-level composition (`world_ok`, removed with `theorem_store`:
+//! every version is some writer's put, every view a prefix
 //! of the store's history), which is now a consequence: the store's certified log and the network's premises.
 use crate::ports::deltars::coupling::store::StoreView;
 use crate::ports::deltars::coupling::writer::*;
@@ -360,6 +361,8 @@ pub proof fn theorem_exec_delta(cfg: DCfg, sr: NodeRun<DeltaD, DMsg>, ws: Seq<Se
         is_run(run_of(clog(store_log(r.1)), txns_at(clog(store_log(r.1))), store_log(r.1).len() as int)),
         run_of(clog(store_log(r.1)), txns_at(clog(store_log(r.1))), store_log(r.1).len() as int).last().log == clog(store_log(r.1)),
         inv(run_of(clog(store_log(r.1)), txns_at(clog(store_log(r.1))), store_log(r.1).len() as int).last()),
+        // LogRefines in the core's terms: the table's ghost log of the store's history refines the abstract spec
+        table_refines(clog(store_log(r.1))),
         forall|w: int| 0 <= w < ws.len() ==> match wnode(#[trigger] w_last(ws, w).wl.log@).told {
             Some(Outcome::Committed(v)) => 0 <= v < store_log(r.1).len() && clog(store_log(r.1))[v].txn == idw(cfg, w + 1),
             Some(Outcome::Conflict) => forall|k: int| 0 <= k < store_log(r.1).len() ==> (#[trigger] clog(store_log(r.1))[k]).txn != idw(cfg, w + 1),
